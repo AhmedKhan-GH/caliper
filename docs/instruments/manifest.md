@@ -38,7 +38,7 @@ To install a library or blueprint instrument into the user instruments folder, r
 | `[instrument]` | `tag`       | string            | No       | Free-form category label, e.g. `EDA`. Shown in the Instruments table, which sorts by it by default. |
 | `[instrument]` | `kind`      | string            | No       | `"library"`, the default, for an instrument with a library, or `"blueprint"` for an [instrument written as a blueprint](#blueprint-based-instruments). Any other value is a manifest error. |
 | `[compat]`     | `abi_epoch` | integer           | Yes      | Instrument ABI epoch of the build. Must be an integer ≥ 1.              |
-| `[compat]`     | `min_host`  | string            | No       | Minimum host version floor, strict semver `x.y.z`. Omit for no floor.   |
+| `[compat]`     | `min_host`  | string            | No       | Minimum host compatibility version, strict semver `x.y.z`. Omit for no floor. |
 | `[compat]`     | `torch`     | string            | No       | Exact libtorch version the instrument was built against, e.g. `"2.5.1"`. Present only for instruments that link libtorch. |
 | `[services]`   | `required`  | array of strings  | No       | Service IDs the instrument cannot run without, e.g. `["caliper.ui.v1"]`. |
 | `[services]`   | `optional`  | array of strings  | No       | Service IDs the instrument uses if present, e.g. `["caliper.log.v1"]`.  |
@@ -98,7 +98,7 @@ A caller can name another manifest id with the `manifest_id` argument of `instru
 
 The Copy dialog requests the occupied workspace IDs with `instrument.list {"include_occupied":true}`. The optional `occupied_ids` result includes reserved names and folders without a saved blueprint.
 
-Use `instrument.copy {"from":"grand_tour","id":"my_tour"}` to copy the saved blueprint and manifest in the same workspace. Add the optional `title` argument to set the display name in both the blueprint and the manifest. Without this argument, the copy keeps the source name. One Undo removes the copy.
+Use `instrument.copy {"from":"class_separation","id":"my_tour"}` to copy the saved blueprint and manifest in the same workspace. Add the optional `title` argument to set the display name in both the blueprint and the manifest. Without this argument, the copy keeps the source name. One Undo removes the copy.
 
 The copy gets the manifest ID `local.my-tour` and uses the same pieces and run. The open document keeps its ID and its unsaved edits. Use `instrument.open {"id":"my_tour"}` to open the copy.
 

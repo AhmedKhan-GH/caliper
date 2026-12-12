@@ -20,9 +20,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>@CALIPER_HOST_VERSION@</string>
+    <string>@CALIPER_PRODUCT_VERSION@</string>
     <key>CFBundleVersion</key>
-    <string>@CALIPER_HOST_VERSION@</string>
+    <string>@CALIPER_PRODUCT_VERSION@</string>
     <key>LSMinimumSystemVersion</key>
     <string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
     <key>NSHighResolutionCapable</key>

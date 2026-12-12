@@ -90,7 +90,7 @@ Every request passes the same checks as the stream ([Upgrade Request](../referen
 
 A request sends its token in an `Authorization: Bearer <token>` header. A `GET` request may pass it as the query parameter `token` instead, which WebSocket clients and browser links use. A `POST` request accepts only the header, thus state-changing requests never place a token in the URL. The server compares the token in constant time against every active token. It refuses a missing, wrong, or revoked token with 401 and `WWW-Authenticate: Bearer`. On the stream it answers 403 as the wire protocol specifies, and the viewer token never opens the stream.
 
-The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app. Only you decide an approval: in the app, or in the page of your [browser session](#browser-session) with `approval.decide`, which decides only the run starts and forks that this page asked for. Every other token is refused `approval.decide`.
+The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app. Only you decide an approval in the app, or in your [browser session](#browser-session) with `approval.decide` for run starts from that page. Every other token is refused `approval.decide`, and `run.fork` refuses until the Training Debugger arrives.
 
 Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and the `X-Caliper-Group`, `X-Caliper-Turn`, and `X-Caliper-Preview` headers. No other header reaches the command layer or journal, and the server never logs a token. Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only the MCP connection stays open after its response.
 
@@ -101,7 +101,7 @@ Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses a
 The browser session has three tokens, and the app holds one browser session at most:
 
 - The launch code of the Open in browser link opens `GET /v0/blueprint`, which does not use it up, and `POST /v0/session`, which uses it up.
-- The browser session token runs from origin `ui`, as the app's own UI does. It comes only in the `Authorization` header. Thus the page keeps it in its memory and never puts it in an address. It runs only the commands of the app's own instrument page, Runs panel, project tabs and review cards, listed below. It also reads `GET /v0/approvals/{id}` and the page, and it ends its session with `DELETE /v0/session`.
+- The browser session token runs from origin `ui`, as the app's own UI does. It comes only in the `Authorization` header. Thus the page keeps it in its memory and never puts it in an address. It runs only the commands of the app's own instrument page, project tabs and review cards, and the run commands, listed below. It also reads `GET /v0/approvals/{id}` and the page, and it ends its session with `DELETE /v0/session`.
 - The asset token opens only the three view files, in the query of their addresses.
 
 Every other route and command is refused with 403, and the stream refuses all three tokens. When a request with one of them carries an `Origin` header, it must be the server itself (`http://127.0.0.1:<port>` or `http://localhost:<port>`), not another loopback page. The session ends, and its tokens answer 401 on every route at once, in these cases:
@@ -121,11 +121,11 @@ The browser session token runs these commands, which match what the app's own UI
 | Run controls | `run.state`, `run.pause`, `run.set_param`, `run.action` |
 | State, controls and picks | `state.get`, `state.set`, `control.set`, `selection.get`, `selection.set` |
 | Page data and piece evaluations | `blueprint.get`, `panel.data`, `run.eval` |
-| Runs panel | `run.list`, `run.start`, `run.fork`, `run.stop` |
+| Run commands | `run.list`, `run.start`, `run.fork`, `run.stop` |
 | Project tabs | `instrument.list`, `instrument.open` |
 | Review cards | `approval.decide` |
 
-A start and a fork of a run still wait for a card, from the browser as from the app's Runs panel. The browser page can approve such a card only when it asked for that start or fork in the same session. Every other card, such as an agent's loader run, an instrument write or the review of an edit, waits for you in the app. Thus no blueprint or saved instrument edit, file or workspace write, loader, intervention or trace runs from the browser session.
+A start of a run waits for a card in the app approval tray, also from a browser session. The Runs panel is hidden in the beta, and the browser page has no control for this command. The browser page can approve such a card only when it asked for that start in the same session. The Training Debugger adds run forks. Until then, `run.fork` refuses and shows no card. Every other card, such as an agent's loader run, an instrument write or the review of an edit, waits for you in the app. Thus no blueprint or saved instrument edit, file or workspace write, loader, intervention or trace runs from the browser session.
 
 ### Command Origin
 
@@ -137,7 +137,7 @@ The origin of a command decides what the app reviews. The server derives origin 
 | Token in `api.json` | `api.json` | `mcp` | Blueprint edits wait for review, and destructive commands wait for approval | Watches only |
 | Agent session token | `api-agent-<pid>-<n>.json` | `agent` | Same as `mcp` | Watches only |
 | Viewer token | Blueprint page link | `viewer` | Reads only | Refused |
-| Browser session token | Memory of the browser page | `ui` | None, as for the app's own UI. A run start or fork waits for a card | Refused |
+| Browser session token | Memory of the browser page | `ui` | None, as for the app's own UI. A run start waits for a card, and `run.fork` refuses until the Training Debugger arrives | Refused |
 
 The HTTP interface ignores `X-Caliper-Origin` for every token except the viewer token, thus no client can spoof an origin.
 
@@ -154,10 +154,10 @@ Modes do not govern Caliper AI in its widget role, your session token, or the vi
 
 ### `GET /v0/info`
 
-Returns what `caliper info` prints as JSON. `sdk`, `libtorch`, and `ui_stack` are `null` when unknown or absent.
+Returns what `caliper info` prints as JSON. `version` gives the Caliper version. `host` gives the app's host compatibility version, which `[compat].min_host` checks. `sdk`, `libtorch`, and `ui_stack` are `null` when unknown or absent.
 
 ```json
-{"abi_epoch":4,"host":"0.6.0","libtorch":"2.5.1","sdk":"0.3.0","services":["caliper.artifacts.v1","caliper.data.v1","caliper.log.v1","caliper.ui.v1"],"ui_stack":"03c557182adc5cd9"}
+{"abi_epoch":4,"host":"0.6.0","libtorch":"2.5.1","sdk":"0.3.0","services":["caliper.artifacts.v1","caliper.data.v1","caliper.log.v1","caliper.ui.v1"],"ui_stack":"03c557182adc5cd9","version":"0.1.0"}
 ```
 
 ### `GET /v0/instruments`
@@ -188,12 +188,14 @@ During an `instrument.list` or `piece.list` scan, the app can check the open blu
 {"already_open":false,"id":"com.example.my-viewer","status":"ACTIVE","version":"0.1.0"}
 ```
 
+If a library launch returns HTTP `409` with `{"error":"The previous instrument process is still closing."}`, wait for cleanup and retry. The app keeps the current page open for this response.
+
 | Status | Condition |
 |---|---|
 | 200 | The app accepted the launch. `ACTIVE` means the page is open. On macOS, `PENDING` means the library host has not supplied its first complete frame. `already_open` is true when the page was already open. |
 | 400 | The id is not 1 to 128 characters of lowercase `a-z`, `0-9`, and `-` in non-empty dot-separated segments. |
 | 404 | No folder in the search order holds an instrument with that id (`app.instrument_not_found`). |
-| 409 | The instrument cannot launch, with the `caliper list` status and reason, or launch failed with the loader reason. |
+| 409 | The previous process is still closing. Other launch refusals include the `caliper list` status and reason. Launch failures include the loader reason. |
 
 ### `GET /v0/capture.png`
 
@@ -281,7 +283,7 @@ A held request blocks no other traffic, and the HTTP interface serves other requ
 
 The app displays each pending approval as a card above the jobs tray on every page. The card shows the origin badge (`MCP agent`, `Side chat`, `Widget agent`, `API`, `App` for your own panels, or `Caliper Web` for the page of your browser session), the command, its target, and the remaining wait time. For a blueprint edit, it shows changed keys with validator warnings and the full diff on demand. For a destructive command, it shows what the command would lose. Choose Approve or Deny, or for rule-eligible commands from the chat agent or `api.json`, choose Allow once, Allow always for this session, or Always allow `<command>`. On the blueprint page, affected panels show REVIEW, and stale cards replace automatically if the blueprint changes. Hidden app tests decide through `CALIPER_TEST_APPROVALS` ([Host Variables](../reference/folders-and-environment.md#host-variables)).
 
-**`approval.decide`.** The command approves or denies one pending card by its id, as the card's Approve and Deny buttons do: `{"approval": "ap-3", "decision": "approve"}` or `"deny"`. It answers at once, the decided command runs or is refused at the next frame, and `GET /v0/approvals/{id}` reads its outcome. An id that no card waits under answers `command.unknown_approval`. Only the app's own UI and the browser session token, both origin `ui`, run it. The browser session token decides only the card of a `run.start` or `run.fork` that it sent itself, in the same session, and gets `command.not_allowed` for any other card. The command layer refuses `approval.decide` to every other origin with `command.not_allowed`, and the HTTP interface refuses it to the viewer token with 403. The journal records each command of the browser session with `"client": "browser"`.
+**`approval.decide`.** The command approves or denies one pending card by its id, as the card's Approve and Deny buttons do: `{"approval": "ap-3", "decision": "approve"}` or `"deny"`. It answers at once, the decided command runs or is refused at the next frame, and `GET /v0/approvals/{id}` reads its outcome. An id that no card waits under answers `command.unknown_approval`. Only the app's own UI and the browser session token, both origin `ui`, run it. The browser session token decides only the card of a `run.start` that it sent itself, in the same session, and gets `command.not_allowed` for any other card. The Training Debugger adds run forks. Until then, `run.fork` refuses and shows no card. The command layer refuses `approval.decide` to every other origin with `command.not_allowed`, and the HTTP interface refuses it to the viewer token with 403. The journal records each command of the browser session with `"client": "browser"`.
 
 ### `GET /v0/approvals/{id}`
 
@@ -291,7 +293,7 @@ Returns the state of a pending or decided approval `{id}`. `state` takes one of 
 - `decided` after a decision, with the command result envelope in `result`. The app retains the last 64 decisions.
 - `unknown` for an unknown or evicted id.
 
-A pending approval also reports the command `name`, `origin`, and `review`. For a blueprint edit under review, `review` holds `{"diff", "warnings"}`: the unified diff of canonical blueprint text and validator warnings. It is null for other commands. While a loader runs on the app worker, lookups read the snapshot captured before the loader started and never block.
+A pending approval also reports the command `name`, `origin`, and `review`. For a blueprint edit under review, `review` holds `{"diff", "warnings"}`: the unified diff of canonical blueprint text and validator warnings. For a pending `run.start`, only the browser session that sent the request receives `{"interpreter": {"path", "source"}}`. Other requests for that review receive null. While a loader runs on the app worker, lookups read the snapshot captured before the loader started and never block.
 
 ```json
 {"approval":"ap-2","name":"panel.create","origin":"mcp","result":null,"review":{"diff":"--- run42-dashboard.blueprint.toml\n+++ ...","warnings":[]},"state":"pending"}

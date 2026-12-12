@@ -1,5 +1,10 @@
 #include "pages/workspace_restore.h"
+#include "pages/recent_projects.h"
 #include "stderr_line.h"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
 
 #include "builder/app_hooks.h"
 
@@ -33,6 +38,34 @@ std::string landing_workspace(const CommandLine& cl) {
     return options.workspace;
 }
 
+LastDemo last_demo(const std::string& demo_root) {
+    LastDemo last;
+#if CALIPER_WITH_BUILDER
+    const std::filesystem::path root(demo_root);
+    std::string id;
+    if (caliper_workspace::read_regular(root, "last-demo", caliper_builder::blueprint::limits::kIdChars, id) ||
+        !is_valid_demo_id(id))
+        return last;
+    const auto folder = std::filesystem::path(id) / "workspace";
+    // A removed demo does not reopen. Symlinks are ignored, as in landing_workspace().
+    if (caliper_workspace::read_regular(root, folder / "session/state.json",
+                                        [](std::FILE*, std::uintmax_t) { return std::error_code{}; }))
+        return last;
+    std::error_code ec;
+    const auto written = std::filesystem::last_write_time(root / "last-demo", ec);
+    if (ec) return last;
+    // The file's age on its own clock, taken from the system clock's now:
+    // C++17 has no conversion between the two clocks.
+    const auto age = std::filesystem::file_time_type::clock::now() - written;
+    const auto at = std::chrono::system_clock::now() - std::chrono::duration_cast<std::chrono::system_clock::duration>(age);
+    last.id = id;
+    last.opened_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(at.time_since_epoch()).count();
+#else
+    (void)demo_root;
+#endif
+    return last;
+}
+
 #if CALIPER_WITH_BUILDER
 void remember_demo_workspace(const std::string& id) {
     if (auto ec = caliper_workspace::write_regular(caliper::demo_workspaces_root(), "last-demo", id))
@@ -56,13 +89,13 @@ void request_demo_workspace(SavePrompt& prompt, const std::string& current, cons
 
 void open_demo_document(SavePrompt& prompt, const BuiltInDemo& demo, const std::string& requested,
                         DemoNavigation navigation, std::function<std::string()> resume) {
-    const auto part = requested.empty() ? demo.default_instrument : requested;
+    const auto part = requested.empty() ? demo_start_instrument(demo) : requested;
     prompt.ask("open " + demo.title, [navigation, part] {
         navigation.pending_document = part;
         navigation.source = {"ui"};
         navigation.opening = true;
         navigation.pending_run = part;
-    }, part, [navigation, resume = std::move(resume), fallback = demo.default_instrument] {
+    }, part, [navigation, resume = std::move(resume), fallback = demo_start_instrument(demo)] {
         const std::string id = resume();
         navigation.pending_run = id.empty() ? fallback : id;
     }, requested.empty());

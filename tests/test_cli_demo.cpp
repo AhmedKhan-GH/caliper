@@ -391,10 +391,15 @@ TEST_CASE("cli demo: installed instrument launch metadata comes from the registr
     CHECK(sd->runs[0].instruments == std::vector<std::string>{"unet", "word_attribution"});
     CHECK(sd->runs[0].script == "scripts/capture.py");
     CHECK(sd->runs[0].args == std::vector<std::string>{"--with-daam", "--no-export"});
+    CHECK(sd->runs[1].id == "finetune-1");
     CHECK(sd->runs[1].args == std::vector<std::string>{"--steps", "200", "--sample-every", "50"});
-    CHECK(sd->runs[1].fork_id == "finetune-2");
-    CHECK(sd->runs[1].fork_step == 100);
-    CHECK(sd->runs[1].fork_params_json == "{\"lr\":0.001}");
+    for (const auto& demo : catalog) {
+        for (const auto& run : demo.runs) {
+            CHECK(run.fork_id.empty());
+            CHECK(run.fork_step == 0);
+            CHECK(run.fork_params_json == "{}");
+        }
+    }
     const auto* circuit = caliper_host::find_demo_by_id(catalog, "circuit-trace");
     REQUIRE(circuit);
     CHECK(circuit->runs.empty());
@@ -641,7 +646,7 @@ TEST_CASE("cli demo: offline install, license gating, pin checks, update, and cl
         fx.write_catalog(fx.commit_a, "dist/fixture_demo-0.1.0-py3-none-any.whl", "99.0.0");
         const RunResult r_bad_ver = run_cli({"demo", "install", "fixture-demo", "--accept-license"}, ctx);
         CHECK(r_bad_ver.code == 1);
-        CHECK(r_bad_ver.err.find("requires Caliper 99.0.0") != std::string::npos);
+        CHECK(r_bad_ver.err.find("requires host compatibility version 99.0.0") != std::string::npos);
         CHECK_FALSE(fs::exists(fx.runtime_dir / "demos"));
 
         // Restore valid commit A catalog.

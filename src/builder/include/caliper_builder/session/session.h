@@ -277,6 +277,7 @@ struct SessionOptions {
     ResolveLimits resolve;
     PreviewLimits preview;
     ReviewSettings review;
+    bool scope_instrument_evaluations = false;
     // The saved agent permissions (permissions.h): agent-permissions.json in
     // the app-data folder. Empty: modes and rules live in memory only.
     std::string permissions_file;
@@ -307,6 +308,7 @@ struct OpenBlueprint {
     std::optional<std::string> path;  // relative to the workspace; empty when never saved
     bool dirty = true;                // changed since it was opened or saved
     std::string text;                 // its canonical TOML
+    std::uint64_t document_id = 0;    // the session's identity for this document
 };
 
 // A stacked preview as the app draws it in place.

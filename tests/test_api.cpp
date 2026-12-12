@@ -655,7 +655,7 @@ struct FakeGateway final : caliper_api::CommandGateway {
         threads.push_back(std::this_thread::get_id());
         return p;
     }
-    std::string approval_json(const std::string& id) override {
+    std::string approval_json(const std::string& id, const std::string&) override {
         std::lock_guard<std::mutex> g(mu);
         lookups.push_back(id);
         threads.push_back(std::this_thread::get_id());
@@ -1805,7 +1805,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--instruments", fixtures,
                           "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
-                     "CALIPER_WINDOW_SIZE=640x400"}));
+                     "CALIPER_WINDOW_SIZE=640x400", "CALIPER_THROWING_WHERE=frame"}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
            p.pid > 0) {
@@ -1839,12 +1839,15 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     Response info = http(port, "GET", "/v0/info", bearer(token));
     REQUIRE(info.status == 200);
     CHECK(parse_json(info.body).find("services")->size() > 0);
-    auto status_of = [&](const std::string& id) {
+    auto status_of = [&](const std::string& id, std::string* reason = nullptr) {
         Response r = http(port, "GET", "/v0/instruments", bearer(token));
         REQUIRE(r.status == 200);
         const Json j = parse_json(r.body);
-        for (const Json& e : j.find("instruments")->items())
-            if (e.find("id")->as_string() == id) return e.find("status")->as_string();
+        for (const Json& e : j.find("instruments")->items()) {
+            if (e.find("id")->as_string() != id) continue;
+            if (reason) *reason = e.find("reason")->as_string();
+            return e.find("status")->as_string();
+        }
         return std::string("absent");
     };
     CHECK(status_of("ai.caliperapp.hello-world") == "READY");
@@ -1873,13 +1876,16 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     Response launched = http(port, "POST", "/v0/instruments/ai.caliperapp.hello-world/launch", bearer(token));
     REQUIRE_MESSAGE(launched.status == 200, launched.body);
     CHECK(parse_json(launched.body).find("id")->as_string() == "ai.caliperapp.hello-world");
-    auto reaches = [&](const std::string& id, const std::string& status) {
+    auto poll_until = [&](const auto& done) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);  // hang guard
         do {
-            if (status_of(id) == status) return true;
+            if (done()) return true;
             p.read_some(20);
         } while (std::chrono::steady_clock::now() < until);
         return false;
+    };
+    auto reaches = [&](const std::string& id, const std::string& status, std::string* reason = nullptr) {
+        return poll_until([&] { return status_of(id, reason) == status; });
     };
     REQUIRE(reaches("ai.caliperapp.hello-world", "ACTIVE"));
     capture(&page);
@@ -1904,19 +1910,30 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     const auto launch = [&](const std::string& id) {
         return http(port, "POST", "/v0/instruments/" + id + "/launch", bearer(token));
     };
-    REQUIRE(launch(throwing).status == 200);
-    REQUIRE(reaches(throwing, "QUARANTINED"));
+    const auto first = launch(throwing);
+    REQUIRE_MESSAGE(first.status == 200, first.body);
+    std::string reason;
+    REQUIRE(reaches(throwing, "QUARANTINED", &reason));
+    REQUIRE(reason == "crashed in frame(): C++ exception: throwing_instrument.frame");
     // Replace only this app's copy. The rebuilt library keeps the descriptor
     // and draws successfully where the original always throws.
     const auto replacement = fs::path(fixtures) / "replacement.dylib";
     fs::copy_file(build_dir / "test-rebuilt/libthrowing.dylib", replacement);
     fs::rename(replacement, fs::path(fixtures) / "libthrowing.dylib");
-    const auto restart = launch(throwing);
-    REQUIRE(restart.status == 200);
+    const std::string closing = caliper_api::error_json("The previous instrument process is still closing.");
+    Response restart;
+    const bool finished = poll_until([&] {
+        restart = launch(throwing);
+        return restart.status != 409 || restart.body != closing;
+    });
+    REQUIRE_MESSAGE(finished, restart.body);
+    REQUIRE_MESSAGE(restart.status == 200, restart.body);
     const Json reply = parse_json(restart.body);
-    CHECK(reply.find("status")->as_string() == "PENDING");
+    const Json* status = reply.find("status");
+    REQUIRE(status);
+    REQUIRE(status->as_string() == "PENDING");
     REQUIRE(reaches(throwing, "ACTIVE"));
-    CHECK_MESSAGE(p.read_until("The rebuilt instrument drew its first frame.", 10000), p.text);  // hang guard
+    REQUIRE_MESSAGE(p.read_until("The rebuilt instrument drew its first frame.", 10000), p.text);  // hang guard
 #endif
 
     // SIGTERM closes the hidden window as a click would: the teardown runs, the

@@ -9,6 +9,7 @@
 #include "instrument_loader.h"
 #include "net/json.h"
 #include "sha256.h"
+#include "headless_landing_ui.h"
 #include "pages/landing_screen.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -127,85 +128,16 @@ void check_bundled_digest(const fs::path& workspace, const std::string& rel) {
     CHECK_FALSE(files.has("user_notes.txt"));
 }
 
-struct HeadlessLandingUi {
-    ImGuiContext* ctx = nullptr;
-    static constexpr float kWidth = 1440.0f;
-    static constexpr float kHeight = 900.0f;
-
-    HeadlessLandingUi() {
-        ctx = ImGui::CreateContext();
-        ImGuiIO& io = ImGui::GetIO();
-        io.IniFilename = nullptr;
-        io.LogFilename = nullptr;
-        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-        io.DisplaySize = ImVec2(kWidth, kHeight);
-        io.DeltaTime = 1.0f / 60.0f;
-        sternbild::FontPaths fonts = sternbild::default_font_paths();
-        fonts.display_font.clear();
-        sternbild::load_fonts(fonts);
-        sternbild::apply_style();
-    }
-
-    ~HeadlessLandingUi() {
-        ImGui::DestroyContext(ctx);
-    }
-
-    void frame(const std::function<void()>& draw_fn) {
-        ImGui::NewFrame();
-        draw_fn();
-        ImGui::Render();
-        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
-            if (tex->Status == ImTextureStatus_WantCreate ||
-                tex->Status == ImTextureStatus_WantUpdates) {
-                tex->SetTexID(static_cast<ImTextureID>(1));
-                tex->SetStatus(ImTextureStatus_OK);
-            } else if (tex->Status == ImTextureStatus_WantDestroy) {
-                tex->SetTexID(ImTextureID_Invalid);
-                tex->SetStatus(ImTextureStatus_Destroyed);
-            }
-        }
-    }
-
-    void click_center(const float rect[4], const std::function<void()>& draw_fn) {
-        ImGuiIO& io = ImGui::GetIO();
-        const float cx = rect[0] + rect[2] * 0.5f;
-        const float cy = rect[1] + rect[3] * 0.5f;
-        io.AddMousePosEvent(cx, cy);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, true);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, false);
-        frame(draw_fn);
-    }
-
-    void double_click_center(const float rect[4], const std::function<void()>& draw_fn) {
-        ImGuiIO& io = ImGui::GetIO();
-        const float cx = rect[0] + rect[2] * 0.5f;
-        const float cy = rect[1] + rect[3] * 0.5f;
-        io.AddMousePosEvent(cx, cy);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, true);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, false);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, true);
-        frame(draw_fn);
-        io.AddMouseButtonEvent(0, false);
-        frame(draw_fn);
-    }
-};
-
 BuiltInDemo make_sample_demo() {
     BuiltInDemo d;
     d.id = "mnist";
     d.title = "MNIST";
     d.summary = "Handwritten digit training and live inspection on the published PyTorch MNIST network.";
-    d.default_instrument = "grand_tour";
+    d.default_instrument = "class_separation";
     d.python_features = {"examples"};
     d.run_script = "mnist.py";
     d.run_args = {"--mode", "app", "--steps", "400"};
-    d.part_names = {"Grand Tour"};
+    d.part_names = {"Class Separation"};
     return d;
 }
 
@@ -213,7 +145,7 @@ BuiltInDemo make_sample_demo() {
 
 TEST_CASE("demo workspace: is_valid_demo_id accepts safe ids and rejects unsafe ones") {
     CHECK(is_valid_demo_id("mnist"));
-    CHECK(is_valid_demo_id("grand_tour-2"));
+    CHECK(is_valid_demo_id("class_separation-2"));
     CHECK_FALSE(is_valid_demo_id(""));
     CHECK_FALSE(is_valid_demo_id("MNIST"));
     CHECK_FALSE(is_valid_demo_id("../escape"));
@@ -233,11 +165,11 @@ TEST_CASE("demo workspace: discover_builtin_demos reads repo examples/mnist") {
     CHECK(it->title == "MNIST");
     CHECK_FALSE(it->summary.empty());
     CHECK(it->python_features == std::vector<std::string>{"examples"});
-    CHECK(it->default_instrument == "grand_tour");
-    REQUIRE(it->part_names.size() == 4u);
-    CHECK(it->part_names.front() == "Grand Tour");
-    CHECK(it->part_ids == std::vector<std::string>{"grand_tour", "digit_occlusion", "draw", "spatial_invariance"});
-    CHECK(it->part_names == std::vector<std::string>{"Grand Tour", "Digit Occlusion", "Draw", "Spatial Invariance"});
+    CHECK(it->default_instrument == "class_separation");
+    REQUIRE(it->part_names.size() == 5u);
+    CHECK(it->part_names.front() == "Class Separation");
+    CHECK(it->part_ids == std::vector<std::string>{"class_separation", "decision_boundary", "digit_occlusion", "spatial_robustness", "stroke_evidence"});
+    CHECK(it->part_names == std::vector<std::string>{"Class Separation", "Decision Boundary", "Digit Occlusion", "Spatial Robustness", "Stroke Evidence"});
     CHECK(it->run_script == "mnist.py");
     CHECK_FALSE(it->run_args.empty());
 
@@ -274,6 +206,27 @@ TEST_CASE("demo workspace: discover_builtin_demos orders default instrument firs
     CHECK(demos[0].part_names[1] == "Beta View");
 }
 
+TEST_CASE("demo workspace: a default instrument that has no folder leaves the tabs in the order of their names") {
+    // An edited demo.toml of an older app still names grand_tour, which no bundle has since the rename.
+    TempDir tmp("discover_missing_default");
+    write_text_file(tmp.path / "alpha" / "demo.toml",
+                    "caliper_demo = 1\nid = \"alpha\"\ntitle = \"Alpha\"\ndefault_instrument = \"grand_tour\"\n");
+    write_text_file(tmp.path / "alpha" / "instruments" / "class_separation" / "class_separation.caliper.toml",
+                    "[instrument]\nname = \"Class Separation\"\n");
+    write_text_file(tmp.path / "alpha" / "instruments" / "stroke_evidence" / "stroke_evidence.caliper.toml",
+                    "[instrument]\nname = \"Stroke Evidence\"\n");
+    const std::vector<BuiltInDemo> demos = discover_builtin_demos(tmp.path.string());
+    REQUIRE(demos.size() == 1);
+    CHECK(demos[0].default_instrument == "grand_tour");
+    CHECK(demos[0].part_ids == std::vector<std::string>{"class_separation", "stroke_evidence"});
+    // The launch opens the first tab, not the missing name.
+    CHECK(demo_start_instrument(demos[0]) == "class_separation");
+    BuiltInDemo named = demos[0];
+    named.default_instrument = "stroke_evidence";
+    named.part_ids = {"stroke_evidence", "class_separation"};
+    CHECK(demo_start_instrument(named) == "stroke_evidence");
+}
+
 TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and preserves user files") {
     const fs::path repo_examples = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples";
     const std::vector<BuiltInDemo> demos = discover_builtin_demos(repo_examples.string());
@@ -293,24 +246,29 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     CHECK(ws == (demos_root / "mnist" / "workspace").lexically_normal());
     require_regular_non_symlink(ws / "demo.toml");
     require_regular_non_symlink(ws / "mnist.py");
-    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.caliper.toml");
-    require_regular_non_symlink(ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml");
-    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.caliper.toml");
-    require_regular_non_symlink(ws / "instruments" / "draw" / "draw.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "class_separation" / "class_separation.blueprint.toml");
+    require_regular_non_symlink(ws / "instruments" / "stroke_evidence" / "stroke_evidence.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml");
+    // Instrument id stroke_evidence and workspace piece stroke_evidence coexist without collision.
+    require_regular_non_symlink(ws / "pieces" / "stroke_evidence" / "1" / "piece.toml");
+    require_regular_non_symlink(ws / "pieces" / "stroke_evidence" / "1" / "ui.luau");
+    require_regular_non_symlink(ws / "instruments" / "decision_boundary" / "decision_boundary.caliper.toml");
+    require_regular_non_symlink(ws / "instruments" / "decision_boundary" / "decision_boundary.blueprint.toml");
 
-    for (const std::string name : {"digit_occlusion", "spatial_invariance"}) {
+    for (const std::string name : {"digit_occlusion", "spatial_robustness"}) {
         require_regular_non_symlink(ws / "instruments" / name / (name + ".caliper.toml"));
         require_regular_non_symlink(ws / "instruments" / name / (name + ".blueprint.toml"));
     }
 
-    // Verify pieces/ contents were copied as regular non-symlink files (all 8 workspace pieces).
+    // Verify all 13 workspace pieces were copied as regular non-symlink files.
     const fs::path pieces_dir = ws / "pieces";
     REQUIRE(fs::is_directory(pieces_dir));
     int piece_dirs = 0;
     for (const auto& entry : fs::directory_iterator(pieces_dir)) {
         if (entry.is_directory()) ++piece_dirs;
     }
-    CHECK(piece_dirs == 8);
+    CHECK(piece_dirs == 13);
     int piece_files = 0;
     for (const auto& entry : fs::recursive_directory_iterator(pieces_dir)) {
         std::error_code ec;
@@ -331,7 +289,7 @@ TEST_CASE("demo workspace: materialize_demo_workspace copies regular files and p
     CHECK(workspace_str_2 == workspace_str);
     CHECK(skipped == std::vector<std::string>{"demo.toml"});
     CHECK(read_text_file(ws / "demo.toml") == "# local manifest\n");
-    check_bundled_digest(ws, "instruments/grand_tour/grand_tour.blueprint.toml");
+    check_bundled_digest(ws, "instruments/class_separation/class_separation.blueprint.toml");
     check_bundled_digest(ws, "mnist.py");
     CHECK(read_text_file(ws / "user_notes.txt") == "keep my notes\n");
 }
@@ -445,12 +403,169 @@ TEST_CASE("demo update: an unchanged instrument that left the bundle is deleted,
     REQUIRE(f.publish(f.second));
     CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
     CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));   // an update never leaves its staging folder behind
     CHECK(folder_bytes(f.ws / "instruments/keep") == keep);
     CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
     CHECK(f.notes == Notes{{"demo instrument deleted", "instruments/morph"}});
     for (const auto& entry : fs::directory_iterator(f.ws / "instruments"))
         CHECK(entry.path().filename() != "morph");
+}
+
+namespace {
+
+// The rename of Grand Tour: the first bundle has `grand_tour`, the second one has `class_separation` instead.
+struct RenameFixture : RetireFixture {
+    explicit RenameFixture(const std::string& name) : RetireFixture(name) {
+        write_text_file(first / "instruments/grand_tour/grand_tour.caliper.toml", "[instrument]\nname = \"Grand Tour\"\n");
+        write_text_file(first / "instruments/grand_tour/grand_tour.blueprint.toml", "caliper_blueprint = 4\n# tour\n");
+        write_text_file(second / "instruments/class_separation/class_separation.caliper.toml",
+                        "[instrument]\nname = \"Class Separation\"\n");
+        write_text_file(second / "instruments/class_separation/class_separation.blueprint.toml",
+                        "caliper_blueprint = 4\n# separation\n");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("demo update: an unchanged grand_tour is deleted and class_separation is published") {
+    RenameFixture f("rename_unchanged");
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/grand_tour"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));
+    CHECK(read_text_file(f.ws / "instruments/class_separation/class_separation.blueprint.toml") ==
+          "caliper_blueprint = 4\n# separation\n");
+    CHECK(removed_ids(f.ws).count("grand_tour") == 1);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/class_separation"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/grand_tour"));
+}
+
+TEST_CASE("demo update: an edited grand_tour stays as the person's own and class_separation is published") {
+    RenameFixture f("rename_edited");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml", "caliper_blueprint = 4\n# my tour\n");
+    REQUIRE(f.publish(f.second));
+    CHECK(read_text_file(f.ws / "instruments/grand_tour/grand_tour.blueprint.toml") == "caliper_blueprint = 4\n# my tour\n");
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/grand_tour"));
+    CHECK(removed_ids(f.ws).count("grand_tour") == 0);
+    CHECK(fs::exists(f.ws / "instruments/class_separation/class_separation.blueprint.toml"));
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/class_separation"));
+}
+
+namespace {
+
+// The rename of Draw: the first bundle has `draw`, the second one has `stroke_evidence` instead.
+struct StrokeEvidenceRenameFixture : RetireFixture {
+    explicit StrokeEvidenceRenameFixture(const std::string& name) : RetireFixture(name) {
+        write_text_file(first / "instruments/draw/draw.caliper.toml", "[instrument]\nname = \"Draw\"\n");
+        write_text_file(first / "instruments/draw/draw.blueprint.toml", "caliper_blueprint = 4\n# draw\n");
+        write_text_file(second / "instruments/stroke_evidence/stroke_evidence.caliper.toml",
+                        "[instrument]\nname = \"Stroke Evidence\"\n");
+        write_text_file(second / "instruments/stroke_evidence/stroke_evidence.blueprint.toml",
+                        "caliper_blueprint = 4\n# stroke evidence\n");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("demo update: an unchanged draw is deleted and stroke_evidence is published") {
+    StrokeEvidenceRenameFixture f("rename_draw_unchanged");
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/draw/draw.blueprint.toml"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/draw"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));
+    CHECK(read_text_file(f.ws / "instruments/stroke_evidence/stroke_evidence.blueprint.toml") ==
+          "caliper_blueprint = 4\n# stroke evidence\n");
+    CHECK(removed_ids(f.ws).count("draw") == 1);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/stroke_evidence"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/draw"));
+}
+
+TEST_CASE("demo update: an edited draw stays as the person's own and stroke_evidence is published") {
+    StrokeEvidenceRenameFixture f("rename_draw_edited");
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/draw/draw.blueprint.toml", "caliper_blueprint = 4\n# my draw\n");
+    REQUIRE(f.publish(f.second));
+    CHECK(read_text_file(f.ws / "instruments/draw/draw.blueprint.toml") == "caliper_blueprint = 4\n# my draw\n");
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/draw"));
+    CHECK(removed_ids(f.ws).count("draw") == 0);
+    CHECK(fs::exists(f.ws / "instruments/stroke_evidence/stroke_evidence.blueprint.toml"));
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/stroke_evidence"));
+}
+
+// Spatial Invariance became Spatial Robustness: the instrument ID and its folder follow the display name.
+static void write_rename_bundles(RetireFixture& f) {
+    write_text_file(f.first / "instruments/spatial_invariance/spatial_invariance.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.spatial-invariance\"\nname = \"Spatial Invariance\"\n");
+    write_text_file(f.first / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "caliper_blueprint = 4\n# invariance\n");
+    write_text_file(f.second / "instruments/spatial_robustness/spatial_robustness.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.spatial-robustness\"\nname = \"Spatial Robustness\"\n");
+    write_text_file(f.second / "instruments/spatial_robustness/spatial_robustness.blueprint.toml", "caliper_blueprint = 4\n# robustness\n");
+}
+
+TEST_CASE("demo update: the unchanged Spatial Invariance folder is deleted and Spatial Robustness is published") {
+    RetireFixture f("rename_sr_unchanged");
+    write_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/spatial_invariance"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/spatial_invariance"));
+    CHECK(fs::exists(f.ws / "instruments/spatial_robustness/spatial_robustness.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("spatial_invariance") == 1);
+}
+
+TEST_CASE("demo update: an edited Spatial Invariance folder stays as the person's instrument and Spatial Robustness is published") {
+    RetireFixture f("rename_sr_edited");
+    write_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/spatial_invariance/spatial_invariance.blueprint.toml", "caliper_blueprint = 4\n# my invariance\n");
+    const auto before = folder_bytes(f.ws / "instruments/spatial_invariance");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/spatial_invariance") == before);
+    CHECK(fs::exists(f.ws / "instruments/spatial_robustness/spatial_robustness.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("spatial_invariance") == 0);
+}
+
+// Morph became Decision Boundary: the instrument ID and its folder follow the display name.
+static void write_decision_boundary_rename_bundles(RetireFixture& f) {
+    write_text_file(f.first / "instruments/morph/morph.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.morph\"\nname = \"Morph\"\n");
+    write_text_file(f.first / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# morph\n");
+    write_text_file(f.second / "instruments/decision_boundary/decision_boundary.caliper.toml",
+                    "[instrument]\nid = \"ai.caliperapp.decision-boundary\"\nname = \"Decision Boundary\"\n");
+    write_text_file(f.second / "instruments/decision_boundary/decision_boundary.blueprint.toml",
+                    "caliper_blueprint = 4\n# decision boundary\n");
+}
+
+TEST_CASE("demo update: the unchanged Morph folder is deleted and Decision Boundary is published") {
+    RetireFixture f("rename_db_unchanged");
+    write_decision_boundary_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    REQUIRE(fs::exists(f.ws / "instruments/morph"));
+    REQUIRE(f.publish(f.second));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));
+    CHECK(fs::exists(f.ws / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("morph") == 1);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/decision_boundary"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
+}
+
+TEST_CASE("demo update: an edited Morph folder stays as the person's instrument and Decision Boundary is published") {
+    RetireFixture f("rename_db_edited");
+    write_decision_boundary_rename_bundles(f);
+    REQUIRE(f.publish(f.first));
+    write_text_file(f.ws / "instruments/morph/morph.blueprint.toml", "caliper_blueprint = 4\n# my morph\n");
+    const auto before = folder_bytes(f.ws / "instruments/morph");
+    REQUIRE(f.publish(f.second));
+    CHECK(folder_bytes(f.ws / "instruments/morph") == before);
+    CHECK(fs::exists(f.ws / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+    CHECK(removed_ids(f.ws).count("morph") == 0);
+    CHECK(lists_folder(bundled_list(f.ws), "instruments/decision_boundary"));
+    CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
 }
 
 TEST_CASE("demo update: an instrument with one edited file stays in place as the person's instrument") {
@@ -462,6 +577,7 @@ TEST_CASE("demo update: an instrument with one edited file stays in place as the
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     CHECK_FALSE(lists_folder(bundled_list(f.ws), "instruments/morph"));
     CHECK_FALSE(fs::exists(f.ws / "instruments/.staging/caliper-removing-morph"));
+    CHECK_FALSE(fs::exists(f.ws / "instruments/.staging"));   // an update that deletes nothing leaves none either
     CHECK(removed_ids(f.ws).empty());
     CHECK(f.notes == Notes{{"demo instrument kept", "instruments/morph"}});
 }
@@ -543,7 +659,8 @@ TEST_CASE("demo update: a move that fails leaves the instrument whole in place a
     fs::create_directories(staging);
     fs::permissions(staging, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
     REQUIRE(f.publish(f.second));
-    fs::permissions(staging, fs::perms::owner_all, fs::perm_options::replace);
+    // The update removes its empty staging folder when it ends, also after a move that failed.
+    CHECK_FALSE(fs::exists(staging));
     CHECK(folder_bytes(f.ws / "instruments/morph") == before);
     REQUIRE(f.notes.size() == 1);
     CHECK(f.notes[0].first == "demo delete failed");
@@ -841,6 +958,68 @@ TEST_CASE("demo update: the removed list drops an id when its folder exists agai
     CHECK(removed_ids(f.ws) == std::set<std::string>{"morph"});
 }
 
+TEST_CASE("demo update: the real Decision Boundary returns after a build that removed it, and an edited copy stays the person's") {
+    const fs::path repo_mnist = fs::path(CALIPER_TEST_SOURCE_ROOT) / "examples" / "mnist";
+    REQUIRE(fs::exists(repo_mnist / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+    for (const bool edited : {false, true}) {
+        TempDir tmp(edited ? "decision_boundary_return_edited" : "decision_boundary_return");
+        // The build that removed Decision Boundary: the bundle of this repository without its instrument and its pieces.
+        const fs::path without = tmp.path / "without-decision-boundary";
+        fs::copy(repo_mnist, without, fs::copy_options::recursive);
+        fs::remove_all(without / "instruments/decision_boundary");
+        std::vector<fs::path> morph_pieces;
+        for (const auto& entry : fs::directory_iterator(without / "pieces"))
+            if (entry.path().filename().string().rfind("morph_", 0) == 0) morph_pieces.push_back(entry.path());
+        for (const auto& piece : morph_pieces) fs::remove_all(piece);
+        BuiltInDemo demo;
+        demo.id = "mnist";
+        const fs::path demos_root = tmp.path / "demos";
+        const fs::path ws = demos_root / demo.id / "workspace";
+        std::vector<std::pair<std::string, std::string>> notes;
+        auto publish = [&](const fs::path& bundle) {
+            demo.source_dir = bundle.string();
+            std::string err;
+            const bool done = materialize_demo_workspace(
+                demo, demos_root.string(), nullptr, &err, [](const std::string&) {},
+                [&](const std::string& event, const std::string& detail) { notes.emplace_back(event, detail); });
+            INFO(err);
+            return done;
+        };
+        // The person's build before the cut has Decision Boundary, then the removing build, then this build.
+        REQUIRE(publish(repo_mnist));
+        REQUIRE(fs::exists(ws / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+        if (edited)
+            write_text_file(ws / "instruments/decision_boundary/decision_boundary.blueprint.toml",
+                            "caliper_blueprint = 4\n# my decision boundary\n");
+        const auto edited_bytes =
+            edited ? folder_bytes(ws / "instruments/decision_boundary") : std::map<std::string, std::string>{};
+        REQUIRE(publish(without));
+        if (edited) {
+            CHECK(folder_bytes(ws / "instruments/decision_boundary") == edited_bytes);
+            CHECK(removed_ids(ws).empty());
+        } else {
+            CHECK_FALSE(fs::exists(ws / "instruments/decision_boundary"));
+            CHECK(removed_ids(ws).count("decision_boundary") == 1u);
+        }
+        notes.clear();
+        REQUIRE(publish(repo_mnist));
+        // Decision Boundary is not in the removed list any more, and a later update does not delete it.
+        CHECK_FALSE(removed_ids(ws).count("decision_boundary"));
+        REQUIRE(publish(repo_mnist));
+        CHECK_FALSE(removed_ids(ws).count("decision_boundary"));
+        for (const auto& note : notes) CHECK(note.first != "demo instrument deleted");
+        if (edited) {
+            CHECK(folder_bytes(ws / "instruments/decision_boundary") == edited_bytes);
+        } else {
+            CHECK(read_text_file(ws / "instruments/decision_boundary/decision_boundary.blueprint.toml") ==
+                  read_text_file(repo_mnist / "instruments/decision_boundary/decision_boundary.blueprint.toml"));
+            CHECK(lists_folder(bundled_list(ws), "instruments/decision_boundary"));
+            for (const char* piece : {"morph_boundary_stage", "morph_digit_selector"})
+                CHECK(fs::exists(ws / "pieces" / piece));
+        }
+    }
+}
+
 TEST_CASE("demo update: an instrument skipped for an edit keeps its list entries and updates again once the edit is undone") {
     RetireFixture f("skipped_entries");
     REQUIRE(f.publish(f.first));
@@ -1123,6 +1302,12 @@ TEST_CASE("landing screen: missing examples feature offers install and blocks la
 
     auto draw = [&] { landing.draw(ctx); };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
+    // The demos are in the rail's Demos section.
+    {
+        float section[4] = {};
+        REQUIRE(landing.item_rect("section:demos", section));
+        ui.click_center(section, draw);
+    }
 
     REQUIRE(landing.demo_rows() == std::vector<std::string>{"mnist"});
 
@@ -1180,6 +1365,12 @@ TEST_CASE("landing screen: ready built-in demo launches on Launch click and doub
 
     auto draw = [&] { landing.draw(ctx); };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
+    // The demos are in the rail's Demos section.
+    {
+        float section[4] = {};
+        REQUIRE(landing.item_rect("section:demos", section));
+        ui.click_center(section, draw);
+    }
 
     float row_rect[4] = {};
     REQUIRE(landing.item_rect("demo:mnist", row_rect));
@@ -1256,6 +1447,12 @@ TEST_CASE("installed demos: receipts produce Projects rows and instrument search
     context.launch_demo = [&](const auto& id) { launches.push_back(id); };
     auto draw = [&] { landing.draw(context); };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
+    // The demos are in the rail's Demos section.
+    {
+        float section[4] = {};
+        REQUIRE(landing.item_rect("section:demos", section));
+        ui.click_center(section, draw);
+    }
     CHECK(landing.demo_rows() == std::vector<std::string>{spec.id});
     float rect[4] = {};
     REQUIRE(landing.item_rect("demo:" + spec.id, rect));

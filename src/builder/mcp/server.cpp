@@ -72,7 +72,11 @@ const std::string& instructions_text() {
         "saved data waits until the person approves it in the app, for up to two minutes. The resources hold the "
         "Caliper documentation, " +
         std::string(caliper_names::kProductSdkTitle) +
-        " headers, the JSON Schema of the blueprint format and the command table.\n\n"
+        " headers, the JSON Schema of the blueprint format and the command table. Tools use the group prefixes app, "
+        "catalog, data, loader, blueprint, source, panel, layout, preview, instrument, review, capture, control, "
+        "state, selection, entity, annotation, cursor, camera, run, events, program, piece, feature, trace, patch, "
+        "intervene, and history, and tool_schema returns the full argument schema and example for any tool or nested "
+        "argument path.\n\n"
         "If a question asks to see, compare, or explore something in a model or run, build a native instrument that "
         "answers it. Check it and leave it in the blueprint. Answer quick factual questions directly. You can offer "
         "to build an instrument to watch the value over time. Keep any temporary analysis you write to answer a "
@@ -81,7 +85,7 @@ const std::string& instructions_text() {
         "(caliper://docs/agents/instrument-design.md) via MCP resources first, inspect live sources (catalog_list, "
         "catalog_describe, run_state), and choose one primary geometric visual (at most 4 panels) and at least one "
         "continuous direct-manipulation control (scene, canvas, draggable plot handle, cursor scrub, or run_eval) "
-        "yourself without asking the person for widget or chart choices. Build non-dashboard instruments: avoid "
+        "yourself without asking the person for widget or chart choices. Build instruments that are not grids of stock charts: avoid "
         "stacked stock charts, run-control button decks, deferred-apply sliders, and discrete click-filtered tables. "
         "Name the published method citation (authors, venue, year) in [instrument].description and copy its exact "
         "formula, baseline, and parameter schedule verbatim; never invent unreferenced \"exploratory\" ranges, window "
@@ -93,8 +97,8 @@ const std::string& instructions_text() {
         "every piece with piece_check for token and gesture lints, prime run_eval for live:eval.* outputs, "
         "and run blueprint_check with gestures, check_sizes true, and check_bad_data true "
         "offscreen before first display. Fix every runtime error, missing or empty source, NaN value, clipped or "
-        "overlapping text item, blank render, frame-time overrun, and UI lint finding before blueprint_check reveals "
-        "the instrument.";
+        "overlapping text item, blank render, and UI lint error before blueprint_check reveals the instrument; "
+        "design lints and slow-frame checks return severity warning with a concrete remedy while ok stays true.";
     return text;
 }
 
@@ -351,6 +355,20 @@ struct Server::Impl {
         auto t = app->table();
         note_table(t, true);
         const std::string& tool = name->get_ref<const std::string&>();
+        if (tool == kToolSchemaName) {
+            const auto t0 = std::chrono::steady_clock::now();
+            json result = call_tool_schema(*t, args);
+            const auto ms =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+            std::string outcome = "ok";
+            if (result.value("isError", false)) {
+                const json e = json::parse(result["content"][0].value("text", std::string("{}")), nullptr, false);
+                outcome =
+                    e.is_object() && e.contains("error") ? e["error"].value("code", std::string("error")) : "error";
+            }
+            diag("tools/call " + tool + ": " + outcome + " in " + std::to_string(ms) + " ms");
+            return Reply::ok(std::move(result));
+        }
         const CommandDescriptor* d = t->find_tool(tool);
         if (!d) {
             const std::string shown = tool.size() <= 128 ? tool : tool.substr(0, 128) + "...";

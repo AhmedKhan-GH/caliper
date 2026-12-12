@@ -216,9 +216,8 @@ def main(args) -> dict:
     ui = "; ".join([
         "setup until offered 30", "setup skip cli", "setup install python", "setup until done 300",
         "setup install feature examples", "setup until done 600", "setup dismiss",
-        f"patience {args.limit_s:g}", "click demo:mnist", "click demo-launch:mnist",
-        "page blueprint", "tab grand_tour", "cards 1", f"append {approvals} approve run.start ui",
-        "key cmd+shift+r", f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
+        f"patience {args.limit_s:g}", "click section:demos", "click demo:mnist", "click demo-launch:mnist",
+        "page blueprint", "tab class_separation", f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
     ])
     env = dict(os.environ, CALIPER_AGENT_OFFLINE="1", CALIPER_HIDDEN="1", CALIPER_TEST_NO_WINDOW="1",
                CALIPER_TEST_RUN="1", CALIPER_DATA_DIR=str(work / "data"),
@@ -247,13 +246,17 @@ def main(args) -> dict:
             if app.poll() is not None or time.monotonic() > end:
                 raise Fail(f"stock app did not start: {app_log.read_text()[-1200:]}")
             time.sleep(.05)
+        # The app starts the demo's run itself at the launch, which also switches the workspace. Connect after that, or
+        # the first poll meets the switch and fails with command.shutdown: wait for the run's folder, as the old
+        # script waited for the approval of the card.
         end = time.monotonic() + 90
-        while not approvals.stat().st_size and time.monotonic() < end:
+        runs_dir = work / "data/demos/mnist/workspace/runs"
+        while not (runs_dir.is_dir() and any(runs_dir.iterdir())) and time.monotonic() < end:
             time.sleep(.05)
         mcp = Mcp([str(mcp_path), "--api-file", str(api)], env)
         mcp.request("server/discover", {})
         s = Session(mcp, approvals, captures, transcript)
-        run = s.until("stock run approved", lambda: next((r for r in s.runs().values() if r.get("attached")), None), 90)
+        run = s.until("stock run started", lambda: next((r for r in s.runs().values() if r.get("attached")), None), 90)
         rid = run["id"]
         s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
 

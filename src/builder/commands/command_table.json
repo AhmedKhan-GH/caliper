@@ -8,6 +8,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Returns the Caliper App version, ABI epoch, SDK version, and active services.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -24,7 +25,7 @@
             "type": "integer"
           },
           "host": {
-            "description": "The app's version.",
+            "description": "The app's host compatibility version, which min_host checks.",
             "type": "string"
           },
           "libtorch": {
@@ -54,6 +55,10 @@
               "string",
               "null"
             ]
+          },
+          "version": {
+            "description": "The Caliper version.",
+            "type": "string"
           }
         },
         "required": [
@@ -62,7 +67,8 @@
           "libtorch",
           "sdk",
           "services",
-          "ui_stack"
+          "ui_stack",
+          "version"
         ],
         "type": "object"
       },
@@ -76,6 +82,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists discovered instruments with their manifest IDs, versions, kinds, and statuses.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -158,6 +165,7 @@
         ],
         "type": "object"
       },
+      "brief": "Opens or starts an instrument page by ID and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -217,6 +225,7 @@
         ],
         "type": "object"
       },
+      "brief": "Stops a named instrument process without undo and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -275,6 +284,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists catalog tables, tensors, live feeds, metrics, and runs available to bind.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -552,6 +562,7 @@
         ],
         "type": "object"
       },
+      "brief": "Returns the schema, shape, dtype, row count, and origin of one catalog source.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -838,6 +849,7 @@
         ],
         "type": "object"
       },
+      "brief": "Reads sample rows or tensor slice values and summary statistics from a catalog source.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -1111,6 +1123,7 @@
         ],
         "type": "object"
       },
+      "brief": "Runs a read-only DuckDB SQL SELECT query with cursor pagination over workspace tables.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -1223,6 +1236,7 @@
         ],
         "type": "object"
       },
+      "brief": "Imports workspace tabular, tensor, image, or audio files into the data catalog.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -1323,6 +1337,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists saved workspace data loaders with their readers, input paths, and run statuses.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -1418,6 +1433,7 @@
         ],
         "type": "object"
       },
+      "brief": "Returns the TOML recipe, last run outcome, and catalog outputs of one saved loader.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -1542,6 +1558,7 @@
         ],
         "type": "object"
       },
+      "brief": "Saves a TOML data loader that can run Python and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -1606,6 +1623,7 @@
         ],
         "type": "object"
       },
+      "brief": "Replaces a saved loader recipe that can run Python and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -1658,6 +1676,7 @@
         ],
         "type": "object"
       },
+      "brief": "Runs a saved or Python loader process without undo and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -1748,6 +1767,7 @@
         ],
         "type": "object"
       },
+      "brief": "Deletes a saved data loader and optional outputs and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -1809,6 +1829,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Creates a new empty or staged blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -1853,6 +1874,7 @@
         ],
         "type": "object"
       },
+      "brief": "Opens a workspace blueprint TOML file by path and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -1922,6 +1944,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Returns the active or saved blueprint as TOML text and canonical JSON.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -2002,6 +2025,7 @@
         ],
         "type": "object"
       },
+      "brief": "Replaces or stages the active blueprint TOML and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -2075,6 +2099,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Checks blueprint TOML text for schema errors, camera conflicts, and UI lint warnings.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -2320,6 +2345,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Renders a blueprint offscreen to check layout, gestures, sizes, bad data, and lints.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -2389,7 +2415,15 @@
                         "type": "integer"
                       },
                       "message": {
-                        "description": "One plain sentence describing the finding.",
+                        "description": "Description of the finding. Warnings include a remedy.",
+                        "type": "string"
+                      },
+                      "severity": {
+                        "description": "An error blocks reveal. A warning supplies guidance and allows reveal when all other checks pass.",
+                        "enum": [
+                          "error",
+                          "warning"
+                        ],
                         "type": "string"
                       },
                       "where": {
@@ -2398,6 +2432,7 @@
                       }
                     },
                     "required": [
+                      "severity",
                       "code",
                       "message",
                       "where",
@@ -3018,7 +3053,15 @@
                   "type": "integer"
                 },
                 "message": {
-                  "description": "One plain sentence describing the finding.",
+                  "description": "Description of the finding. Warnings include a remedy.",
+                  "type": "string"
+                },
+                "severity": {
+                  "description": "An error blocks reveal. A warning supplies guidance and allows reveal when all other checks pass.",
+                  "enum": [
+                    "error",
+                    "warning"
+                  ],
                   "type": "string"
                 },
                 "where": {
@@ -3027,6 +3070,7 @@
                 }
               },
               "required": [
+                "severity",
                 "code",
                 "message",
                 "where",
@@ -3052,7 +3096,7 @@
             "type": "array"
           },
           "ok": {
-            "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, broken same-frame links, or lint findings occur.",
+            "description": "True when schema validation passes, at least one panel exists, all panels are ready, and the check reports no blocking findings. Runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, broken same-frame links, and error-severity lints block reveal. Design and slow-frame warnings allow reveal when all other checks pass.",
             "type": "boolean"
           },
           "overlapping_text": {
@@ -3728,7 +3772,7 @@
         ],
         "type": "object"
       },
-      "summary": "Checks a staged blueprint offscreen before display. Follow the five-step method in docs/agents/instrument-design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every returned image and resolve all findings before reveal."
+      "summary": "Checks a staged blueprint offscreen before display. Follow the five-step method in docs/agents/instrument-design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every returned image. Review design warnings and fix errors before reveal."
     },
     {
       "agents": true,
@@ -4056,6 +4100,7 @@
         ],
         "type": "object"
       },
+      "brief": "Adds a catalog, SQL, or transform data source and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -4482,6 +4527,7 @@
         ],
         "type": "object"
       },
+      "brief": "Patches a source query, catalog, or transform and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -4893,6 +4939,7 @@
         ],
         "type": "object"
       },
+      "brief": "Removes an unused data source from the blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -5947,6 +5994,7 @@
         ],
         "type": "object"
       },
+      "brief": "Adds a plot, table, image, text, scene, or UI panel and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -7298,6 +7346,7 @@
         ],
         "type": "object"
       },
+      "brief": "Patches a panel title, primitive, data, or legend and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -8325,6 +8374,7 @@
         ],
         "type": "object"
       },
+      "brief": "Removes a closable panel from the blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -8420,6 +8470,7 @@
         ],
         "type": "object"
       },
+      "brief": "Renders one panel of the active blueprint offscreen and returns a PNG image.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -8496,6 +8547,7 @@
         ],
         "type": "object"
       },
+      "brief": "Reads the resolved plot, table, scene, or UI data of one blueprint panel.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -8705,6 +8757,7 @@
         ],
         "type": "object"
       },
+      "brief": "Places a panel or control beside or in tabs and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -8969,6 +9022,7 @@
         ],
         "type": "object"
       },
+      "brief": "Replaces the blueprint split and tab layout tree and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -9163,6 +9217,7 @@
         ],
         "type": "object"
       },
+      "brief": "Locks or unlocks the blueprint layout for edits and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -9256,6 +9311,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Starts an isolated preview copy of the active blueprint for stacked draft edits.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -9316,6 +9372,7 @@
         ],
         "type": "object"
       },
+      "brief": "Returns the unified TOML diff and validation warnings of a blueprint preview.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -9413,6 +9470,7 @@
         ],
         "type": "object"
       },
+      "brief": "Applies all stacked edits of a blueprint preview as one undoable step.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -9494,6 +9552,7 @@
         ],
         "type": "object"
       },
+      "brief": "Discards a blueprint preview and drops its stacked edits without workspace changes.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -9529,8 +9588,13 @@
       "args": {
         "additionalProperties": false,
         "properties": {
+          "document_id": {
+            "description": "The open document identity to save; refuses the save if another document is open.",
+            "minimum": 1,
+            "type": "integer"
+          },
           "id": {
-            "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled).",
+            "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled).",
             "maxLength": 64,
             "minLength": 1,
             "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -9552,6 +9616,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Writes or overwrites instrument files without undo and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -9559,7 +9624,7 @@
           "id": "attention-entropy"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.save",
       "result": {
@@ -9585,7 +9650,7 @@
         ],
         "type": "object"
       },
-      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
+      "summary": "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest <id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's id if already saved or opened, or derives one from the blueprint's title (the id dashboard when untitled). The manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone."
     },
     {
       "agents": true,
@@ -9619,6 +9684,7 @@
         ],
         "type": "object"
       },
+      "brief": "Copies a saved or bundled instrument to a new ID and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -9627,7 +9693,7 @@
           "id": "my_tour"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.copy",
       "result": {
@@ -9674,6 +9740,7 @@
         ],
         "type": "object"
       },
+      "brief": "Renames the workspace ID of a saved instrument and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -9682,7 +9749,7 @@
           "to": "digit_view"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.rename",
       "result": {
@@ -9721,6 +9788,7 @@
         ],
         "type": "object"
       },
+      "brief": "Deletes a saved workspace blueprint instrument and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -9728,7 +9796,7 @@
           "id": "digit_view"
         }
       ],
-      "frame_thread": true,
+      "frame_thread": false,
       "mutates": true,
       "name": "instrument.remove",
       "result": {
@@ -9767,6 +9835,7 @@
         ],
         "type": "object"
       },
+      "brief": "Opens a saved workspace instrument by ID and waits for approval unless allowed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -9838,6 +9907,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists saved blueprint instruments in the workspace with dirty and read-only flags.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -9929,6 +9999,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reports whether blueprint edits and destructive commands wait for user approval.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -9977,6 +10048,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Captures the current Caliper App window frame and returns it as a PNG image.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -10207,6 +10279,7 @@
         ],
         "type": "object"
       },
+      "brief": "Adds a slider, button, or transport control and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -10503,6 +10576,7 @@
         ],
         "type": "object"
       },
+      "brief": "Patches a control kind, title, target, or range and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -10748,6 +10822,7 @@
         ],
         "type": "object"
       },
+      "brief": "Removes a closable control from the blueprint and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -10876,6 +10951,7 @@
         ],
         "type": "object"
       },
+      "brief": "Adds a typed shared blueprint state variable and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -10971,6 +11047,7 @@
         ],
         "type": "object"
       },
+      "brief": "Patches a blueprint state variable or its bounds and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11060,6 +11137,7 @@
         ],
         "type": "object"
       },
+      "brief": "Removes an unused blueprint state variable and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11145,6 +11223,7 @@
         ],
         "type": "object"
       },
+      "brief": "Sets the current session value of a shared state variable in the active blueprint.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -11195,6 +11274,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reads the current values, defaults, writers, and readers of blueprint state variables.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -11287,6 +11367,7 @@
         ],
         "type": "object"
       },
+      "brief": "Sets the current session value of a slider control bound to a value or state.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -11359,6 +11440,7 @@
         ],
         "type": "object"
       },
+      "brief": "Selects or clears an entity item or piece item in a blueprint panel.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -11403,6 +11485,7 @@
         ],
         "type": "object"
       },
+      "brief": "Returns the picked item fields of the current selection in a blueprint panel.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -11454,6 +11537,7 @@
         ],
         "type": "object"
       },
+      "brief": "Adds or replaces a 3D scene panel entity and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11552,6 +11636,7 @@
         ],
         "type": "object"
       },
+      "brief": "Removes a 3D scene entity by path from a panel and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11643,6 +11728,7 @@
         ],
         "type": "object"
       },
+      "brief": "Adds or replaces a panel annotation or marker and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11744,6 +11830,7 @@
         ],
         "type": "object"
       },
+      "brief": "Removes an annotation by ID from a panel and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -11816,6 +11903,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Returns the step history cursor position, playback state, and retained source ranges.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -11953,6 +12041,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Moves the step history cursor or updates live follow, playback, and speed.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -12031,6 +12120,7 @@
         ],
         "type": "object"
       },
+      "brief": "Advances or rewinds the step history cursor by a signed step count.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -12109,6 +12199,7 @@
         ],
         "type": "object"
       },
+      "brief": "Returns the current 3D orbit camera pose and saved presets of a scene panel.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -12277,6 +12368,7 @@
         ],
         "type": "object"
       },
+      "brief": "Moves the 3D orbit camera of a scene panel to a pose or named preset.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -12366,6 +12458,7 @@
         ],
         "type": "object"
       },
+      "brief": "Saves a 3D scene panel camera pose as a preset and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -12446,6 +12539,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Returns the attachment status, step, parameters, and actions of a script run.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -12651,6 +12745,7 @@
         ],
         "type": "object"
       },
+      "brief": "Queues a script parameter update for the next step and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -12716,6 +12811,7 @@
         ],
         "type": "object"
       },
+      "brief": "Triggers a script action on the next run step and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -12780,6 +12876,7 @@
         ],
         "type": "object"
       },
+      "brief": "Pauses, resumes, or steps an attached script run and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -12826,6 +12923,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists managed workspace runs and any attached user script with their states and steps.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -13055,6 +13153,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Starts a managed Python script or model run and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -13398,6 +13497,7 @@
         ],
         "type": "object"
       },
+      "brief": "Refuses until the Training Debugger arrives.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -13542,7 +13642,7 @@
         ],
         "type": "object"
       },
-      "summary": "Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script and arguments from it. It always waits for the person's approval on a review card. The result comes at once, in the state starting; a run event of change runner or run.list says when the fork runs."
+      "summary": "Refuses until the Training Debugger arrives."
     },
     {
       "agents": true,
@@ -13569,6 +13669,7 @@
         ],
         "type": "object"
       },
+      "brief": "Stops or terminates a managed workspace run and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -13735,6 +13836,7 @@
         ],
         "type": "object"
       },
+      "brief": "Reads the most recent stdout and stderr log lines of a managed workspace run.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -13811,7 +13913,7 @@
                     "type": "array"
                   },
                   "fill": {
-                    "description": "The value of samples outside the input, in model input space.",
+                    "description": "Values are in model input space: what the training script gives the model after its own normalization. Gives the fill value of samples outside the input.",
                     "type": "number"
                   }
                 },
@@ -13828,7 +13930,7 @@
                 "description": "Row 0 is the input, then one row for each square origin, oy outer and ox inner, from 0 to H - size and W - size in steps of stride, on every channel.",
                 "properties": {
                   "fill": {
-                    "description": "The value of the covered square, in model input space.",
+                    "description": "Values are in model input space: what the training script gives the model after its own normalization. Gives the fill value of the covered square.",
                     "type": "number"
                   },
                   "size": {
@@ -13885,7 +13987,7 @@
             "type": "array"
           },
           "source": {
-            "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID whose float32 tensor supplies the evaluation input without marshalling through JSON.",
+            "description": "Values are in model input space: what the training script gives the model after its own normalization. Names the blueprint source ID, bound UI slot, or catalog tensor ID whose float32 tensor supplies the evaluation input.",
             "maxLength": 255,
             "minLength": 1,
             "type": "string"
@@ -13898,7 +14000,7 @@
           },
           "values": {
             "additionalProperties": false,
-            "description": "Flat row-major finite float32 input elements (1 to 4,194,304 numbers), a source slot reference {\"source\": \"<slot>\"}, or an out-of-band binary float32 buffer from cmd.run.",
+            "description": "Values are in model input space: what the training script gives the model after its own normalization. Accepts 1 to 4,194,304 row-major finite float32 elements, a {\"source\": \"<slot>\"} reference, or a binary float32 buffer from cmd.run.",
             "items": {
               "type": "number"
             },
@@ -13906,7 +14008,7 @@
             "minItems": 1,
             "properties": {
               "source": {
-                "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the evaluation tensor.",
+                "description": "Values are in model input space: what the training script gives the model after its own normalization. Names the blueprint source ID, bound UI slot, or catalog tensor ID that supplies the evaluation tensor.",
                 "maxLength": 255,
                 "minLength": 1,
                 "type": "string"
@@ -13924,6 +14026,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Evaluates a tensor in model input space or an occlusion or affine batch on the model.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -13974,7 +14077,7 @@
         ],
         "type": "object"
       },
-      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device. A scores request with a key replies in eval.reply.<key>, and a newer request replaces only the waiting request of its own key."
+      "summary": "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and eval.<module>.act live sources. Values are in model input space: what the training script gives the model after its own normalization. With reply scores it publishes only eval.reply, one row for each evaluated input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine batch from one [1, C, H, W] input on the model device. A scores request with a key replies in eval.reply.<key>, and a newer request replaces only the waiting request of its own key."
     },
     {
       "agents": true,
@@ -14037,6 +14140,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Waits for new pick, control, run, blueprint, program, state, or cursor events.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -14084,7 +14188,7 @@
                   "type": "string"
                 },
                 "change": {
-                  "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, refused by a check, or stopped by a limit.",
+                  "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, failed on a pass, refused by a check, or stopped by a limit.",
                   "enum": [
                     "state",
                     "param",
@@ -14094,6 +14198,7 @@
                     "intervene",
                     "compiled",
                     "warned",
+                    "failed",
                     "refused",
                     "stopped",
                     "live",
@@ -14568,7 +14673,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -14661,7 +14766,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"
@@ -15364,7 +15469,7 @@
                 "type": "integer"
               },
               "time_ms": {
-                "description": "The most GPU time of one pass in milliseconds; 4 when absent. A program over it on 3 passes in a row stops.",
+                "description": "The wish for the GPU time of one pass in milliseconds. Slower passes lower the rate of the program (program.slow_pass), never a stop.",
                 "maximum": 50,
                 "minimum": 0.01,
                 "type": "number"
@@ -15577,6 +15682,7 @@
         ],
         "type": "object"
       },
+      "brief": "Adds a WGSL compute program or piece instance and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -15797,7 +15903,7 @@
                     ]
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one pass in milliseconds; 4 when absent. A program over it on 3 passes in a row stops.",
+                    "description": "The wish for the GPU time of one pass in milliseconds. Slower passes lower the rate of the program (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": [
@@ -16094,6 +16200,7 @@
         ],
         "type": "object"
       },
+      "brief": "Patches a GPU program source, bindings, or params and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -16237,7 +16344,7 @@
                     "type": "integer"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one pass in milliseconds; 4 when absent. A program over it on 3 passes in a row stops.",
+                    "description": "The wish for the GPU time of one pass in milliseconds. Slower passes lower the rate of the program (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -16512,6 +16619,7 @@
         ],
         "type": "object"
       },
+      "brief": "Stops and removes a GPU program or piece instance and waits for approval unless allowed.",
       "destructive": false,
       "effect": "edit",
       "examples": [
@@ -16590,6 +16698,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Returns compile state, cadence, GPU pass time, memory use, and errors of GPU programs.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -16739,7 +16848,7 @@
                   "description": "The last error, or null.",
                   "properties": {
                     "code": {
-                      "description": "A stable code, such as program.over_time.",
+                      "description": "A stable code, such as program.device_lost.",
                       "type": "string"
                     },
                     "column": {
@@ -16782,6 +16891,11 @@
                     "null"
                   ]
                 },
+                "failed_passes": {
+                  "description": "The number of passes that the GPU driver ended with an error.",
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "host": {
                   "description": "Where it runs: script for a program in the attached script, viewer for the draw half of a piece, none when nothing runs it.",
                   "enum": [
@@ -16813,6 +16927,42 @@
                     "null"
                   ]
                 },
+                "last_failure": {
+                  "additionalProperties": false,
+                  "description": "The latest GPU failure, when present.",
+                  "properties": {
+                    "code": {
+                      "description": "A stable code, such as program.pass_failed.",
+                      "type": "string"
+                    },
+                    "column": {
+                      "description": "The column in the source, or 0.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "line": {
+                      "description": "The line in the source, or 0.",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "description": "The diagnostic text for the failed pass.",
+                      "type": "string"
+                    },
+                    "occurrence": {
+                      "description": "The number of GPU failures that affected this program.",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message",
+                    "line",
+                    "column"
+                  ],
+                  "type": "object"
+                },
                 "last_pass_ms": {
                   "description": "The GPU time of the last pass or frame in milliseconds, or null.",
                   "type": [
@@ -16824,6 +16974,14 @@
                   "description": "The script's step of the last pass, or null.",
                   "type": [
                     "integer",
+                    "null"
+                  ]
+                },
+                "median_pass_ms": {
+                  "description": "The median GPU time of the last 3 passes in milliseconds, or null.",
+                  "minimum": 0,
+                  "type": [
+                    "number",
                     "null"
                   ]
                 },
@@ -16889,7 +17047,7 @@
                   "type": "object"
                 },
                 "runs": {
-                  "description": "The count of passes.",
+                  "description": "The number of successful passes.",
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -16959,6 +17117,7 @@
                 "every",
                 "every_min",
                 "last_pass_ms",
+                "median_pass_ms",
                 "last_cost_ms",
                 "step_ms",
                 "overhead_share",
@@ -17080,7 +17239,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -17173,7 +17332,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"
@@ -17838,6 +17997,7 @@
         ],
         "type": "object"
       },
+      "brief": "Validates a WGSL or UI piece manifest, shaders, Luau script, and static design lints.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -18014,6 +18174,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists built-in library, workspace, and inline pieces with their inputs and hashes.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -18169,6 +18330,7 @@
         ],
         "type": "object"
       },
+      "brief": "Returns the manifest, shader and script files, hash, and pins of one piece.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -18285,7 +18447,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -18378,7 +18540,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"
@@ -19082,6 +19244,7 @@
         ],
         "type": "object"
       },
+      "brief": "Extracts an inline piece from the active blueprint into a versioned workspace piece.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -19226,6 +19389,7 @@
         ],
         "type": "object"
       },
+      "brief": "Copies a library, workspace, or inline piece to version 1 under a workspace name.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -19368,7 +19532,7 @@
                     "type": "array"
                   },
                   "time_ms": {
-                    "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent.",
+                    "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop.",
                     "maximum": 50,
                     "minimum": 0.01,
                     "type": "number"
@@ -19461,7 +19625,7 @@
                     "type": "string"
                   },
                   "frame_ms": {
-                    "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
+                    "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing.",
                     "maximum": 16,
                     "minimum": 0.1,
                     "type": "number"
@@ -20126,6 +20290,7 @@
         ],
         "type": "object"
       },
+      "brief": "Writes a new checked version of a workspace piece and optionally updates blueprint pins.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -20267,6 +20432,7 @@
         ],
         "type": "object"
       },
+      "brief": "Deletes an unused workspace piece version and waits for approval unless allowed.",
       "destructive": true,
       "effect": "change",
       "examples": [
@@ -20343,6 +20509,7 @@
         ],
         "type": "object"
       },
+      "brief": "Reads elements of a published GPU program buffer or texture resource at a step.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -20448,6 +20615,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reads sparse feature dictionary metadata from the attached model at a run boundary.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -20520,6 +20688,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reads the label, activation count, maximum, and top tokens of one dictionary feature.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -20601,6 +20770,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reads top corpus token windows for a dictionary feature and publishes strip data.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -20726,6 +20896,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Queues a circuit attribution trace on the model and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -20782,6 +20953,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reads progress and state of the latest circuit attribution trace without a model wait.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -20860,6 +21032,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reads a page of nodes and edges from the completed circuit attribution graph.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -20951,6 +21124,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Queues an activation patch sweep on the model and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -21012,6 +21186,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Queues faithfulness validation of the latest trace and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -21066,6 +21241,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists model modules, attention heads, and semantic probes available for interventions.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -21305,6 +21481,7 @@
         ],
         "type": "object"
       },
+      "brief": "Schedules an intervention on a model probe point and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -21360,6 +21537,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Clears active interventions on one or all points and waits for approval unless allowed.",
       "destructive": false,
       "effect": "run",
       "examples": [
@@ -21401,6 +21579,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists queued, active, and finished interventions on the attached model.",
       "destructive": false,
       "effect": "read",
       "examples": [
@@ -21607,6 +21786,7 @@
         ],
         "type": "object"
       },
+      "brief": "Approves or denies a command held on a user review card in Caliper App.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -21658,6 +21838,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reverts one or more recent workspace steps from the session undo stack.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -21757,6 +21938,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Reapplies one or more recently undone workspace steps from the redo stack.",
       "destructive": false,
       "effect": "change",
       "examples": [
@@ -21856,6 +22038,7 @@
         "required": [],
         "type": "object"
       },
+      "brief": "Lists recent undo and redo steps with their commands, groups, origins, and timestamps.",
       "destructive": false,
       "effect": "read",
       "examples": [

@@ -170,7 +170,8 @@ std::string approval_loss(const caliper_builder::CommandInvocation& invocation,
 // the interventions on blocks.0.attn#3 in train.py at the next step." and,
 // with all true, "Clear every intervention in train.py at the next step."
 // "" for any other command.
-std::string approval_run_text(const caliper_builder::CommandInvocation& invocation, const std::string& script);
+std::string approval_run_text(const caliper_builder::CommandInvocation& invocation, const std::string& script,
+                              const caliper_builder::RunInterpreter* interpreter = nullptr);
 
 enum class ApprovalState { waiting, deciding, approved, denied, timed_out, conflict, failed, withdrawn };
 const char* approval_state_tag(ApprovalState state);   // "APPROVED", ...; "" while waiting
@@ -180,7 +181,9 @@ struct ApprovalCard {
     std::string name;     // the command
     std::string origin;   // the origin's name: agent, mcp, api
     std::string who, what, loss;
-    bool review = false;                  // the pending approval carries a review
+    std::string detail;                   // full unclipped detail text shown in the Details popup when !review
+    std::vector<std::string> body_lines;  // explicit lines shown in the card body when !review (interpreter first for run.start)
+    bool review = false;                  // the pending approval carries a diff review
     std::vector<WidgetDiffLine> diff;     // the compact diff of the review
     std::string full_diff;                // its unified diff of the canonical TOML
     std::vector<std::string> warnings;    // the validator's warnings, "code: message"
@@ -200,6 +203,12 @@ struct ApprovalCard {
 // edit no longer applies to the open blueprint: a removed and an added line of the
 // same key pair up as a change.
 std::vector<WidgetDiffLine> approval_diff_from_unified(const std::string& diff, size_t max_value = 40);
+
+// Wraps `text` into lines whose widths measured by `measure_width` fit within
+// `max_width`, breaking at spaces first and on UTF-8 codepoint boundaries when
+// a single token exceeds `max_width`. Preserves every non-break character.
+std::vector<std::string> wrap_card_text(const std::string& text, float max_width,
+                                        const std::function<float(const std::string&)>& measure_width);
 
 // ---- where the cards come from -------------------------------------------------------------
 
@@ -328,9 +337,12 @@ struct ApprovalCardShape {
     bool review = false;      // diff lines and the Diff button
     int diff_lines = 0;
     bool warnings = false;
+    std::vector<std::string> warning_texts; // full warning lines for wrapped layout sizing
     bool decided = false;     // an outcome line and no buttons
     bool rules = false;       // a row of the two rule answers above the buttons
     std::string what_command; // the rule key a rule names, for the rule labels (permission_rule_key())
+    bool details = false;     // full details popup button ("Details") when !review
+    int body_lines = 1;       // body lines when !review (1 by default; multi-line for run.start)
 };
 
 struct ApprovalLayoutInput {
@@ -351,7 +363,7 @@ struct ApprovalCardLayout {
     int diff_shown = 0;       // compact lines shown; the rest fold into "+N"
     bool diff_folded = false;
     WidgetRect warnings;      // empty when none or no room
-    WidgetRect approve, deny, diff;   // the buttons; empty when decided (diff: without a review)
+    WidgetRect approve, deny, diff;   // the buttons; empty when decided (diff: Diff for review, Details for detail card)
     WidgetRect session, always;       // the rule answers, a row above; empty without rules
 };
 
@@ -386,6 +398,9 @@ const char* approval_approve_label(bool rules);
 const char* approval_session_label();
 std::string approval_session_label(const std::string& rule);
 std::string approval_always_label(const std::string& rule);
+
+// The label of the detail popup button ("Diff", "Details", or "" when none).
+const char* approval_detail_label(bool review, bool details);
 
 // The layout input of the cards for a window.
 ApprovalLayoutInput approval_layout_input(const ApprovalCards& cards, float width, float window_h);

@@ -100,10 +100,39 @@ blueprint::Blueprint preview_blueprint(const json& v) {
     return std::move(parsed.blueprint);
 }
 
+bool history_edits_document(const std::vector<HistoryStep>& steps, std::uint64_t id) {
+    for (const auto& step : steps)
+        for (const auto& record : step.records)
+            if (record.undo.kind == UndoRecord::kBlueprintChange && undo_names_document(record.undo, id)) return true;
+    return false;
+}
+
+std::string_view renamed_bundled_instrument(const std::string& id) {
+    if (id == "morph") return "decision_boundary";
+    if (id == "grand_tour") return "class_separation";
+    if (id == "draw") return "stroke_evidence";
+    if (id == "spatial_invariance") return "spatial_robustness";
+    return {};
+}
+
+bool has_preview_for(const json& items, std::uint64_t id) {
+    for (const auto& item : items) {
+        if (!item.is_object()) continue;
+        const auto it = item.find("doc");
+        if (it == item.end()) continue;
+        if (it->is_number_unsigned() && it->get<std::uint64_t>() == id) return true;
+        if (it->type() == json::value_t::number_integer && it->get<std::int64_t>() > 0 &&
+            it->get<std::uint64_t>() == id)
+            return true;
+    }
+    return false;
+}
+
 // Whether a blueprint has no edits of its own and its saved file is gone because a demo update deleted the
 // instrument. The update names the instrument in the bundled file list. False for any other blueprint, so that
 // a person's own deletion keeps the document to save again.
-bool deleted_by_update(const std::filesystem::path& workspace, const Document& d) {
+bool deleted_by_update(const std::filesystem::path& workspace, const Document& d,
+                       const std::set<std::string>& removed) {
     namespace fs = std::filesystem;
     if (!d.path || !d.instrument_id || d.staged || blueprint::to_toml(d.blueprint) != d.saved_text) return false;
     const std::string& id = *d.instrument_id;
@@ -112,8 +141,6 @@ bool deleted_by_update(const std::filesystem::path& workspace, const Document& d
     if (part == path.end() || *part != "instruments" || ++part == path.end() || part->u8string() != id) return false;
     std::error_code ec;
     if (fs::symlink_status(workspace / path, ec).type() != fs::file_type::not_found) return false;
-    std::set<std::string> bundled, removed;
-    if (session_detail::bundled_instruments(workspace, bundled, &removed)) return false;
     return removed.count(id) != 0;
 }
 
@@ -192,10 +219,21 @@ void Session::Impl::write_state() {
          {"undo", stack_json(stacks.undo_stack())}, {"redo", stack_json(stacks.redo_stack())}}, options.before_checkpoint_publish);
 }
 
-void Session::Impl::check_saved_file(Document& d) const {
-    if (!d.path) return;
-    const auto disk = load_blueprint_file(*d.path, {});
-    d.saved_file_changed = disk.error || blueprint::to_toml(disk.blueprint) != d.saved_text;
+bool Session::Impl::check_saved_file(Document& d, bool refresh_bundled) const {
+    if (!d.path) return false;
+    const bool can_refresh = refresh_bundled && d.instrument_id && !d.staged && !d.dirty();
+    std::string disk_digest;
+    auto disk = load_blueprint_file(*d.path, {}, can_refresh ? &disk_digest : nullptr);
+    auto disk_text = disk.error ? std::string{} : blueprint::to_toml(disk.blueprint);
+    d.saved_file_changed = disk.error || disk_text != d.saved_text;
+    if (!can_refresh || !d.saved_file_changed || disk.error || disk.instrument_id != d.instrument_id ||
+        disk.path != *d.path || !session_detail::bundled_blueprint_refreshed(ws(), *d.path, d.saved_text, disk_digest))
+        return false;
+    d.blueprint = std::move(disk.blueprint);
+    d.saved_text = std::move(disk_text);
+    d.saved_file_changed = false;
+    d.display_working();
+    return true;
 }
 
 void Session::Impl::restore_preview(const json& item) {
@@ -246,17 +284,8 @@ bool Session::Impl::restore_state() {
         const auto doc_counter = positive(state.at("next_document"));
         const auto preview_counter = positive(state.at("next_preview"));
         require(!restored || restored->id < doc_counter, "Invalid next document ID.");
-        if (restored) check_saved_file(*restored);
-        // A blueprint with no edits of its own whose instrument a demo update deleted has nothing left to show.
-        // The session opens without it, its previews and the history records that name it.
-        std::optional<std::uint64_t> dropped;
-        std::string dropped_note;
-        if (restored && deleted_by_update(ws(), *restored)) {
-            dropped_note = "The open blueprint of " + *restored->instrument_id +
-                           " was not restored, because a demo update deleted the instrument.";
-            dropped = restored->id;
-            restored.reset();
-        }
+        const auto& items = state.at("previews");
+        require(items.is_array() && items.size() <= options.preview.max_previews, "Invalid preview list.");
         const auto& limits = options.registry.history;
         const auto& u = state.at("undo");
         const auto& r = state.at("redo");
@@ -283,6 +312,44 @@ bool Session::Impl::restore_state() {
         };
         auto undo = stack(u);
         auto redo = stack(r);
+        std::set<std::string> bundled, removed;
+        if (session_detail::bundled_instruments(ws(), bundled, &removed)) {
+            bundled.clear();
+            removed.clear();
+        }
+        auto migrate_renamed_doc = [&](Document& d) {
+            if (!deleted_by_update(ws(), d, removed)) return false;
+            const std::string successor(renamed_bundled_instrument(*d.instrument_id));
+            if (successor.empty() || bundled.count(successor) == 0 || has_preview_for(items, d.id) ||
+                history_edits_document(undo, d.id) || history_edits_document(redo, d.id))
+                return false;
+            LoadedBlueprint disk = load_instrument(successor, {});
+            if (disk.error || disk.path.empty() || disk.instrument_id != successor) return false;
+            d.instrument_id = successor;
+            d.path = disk.path;
+            d.blueprint = std::move(disk.blueprint);
+            d.saved_text = blueprint::to_toml(d.blueprint);
+            d.saved_file_changed = false;
+            d.display_working();
+            repaired = true;
+            return true;
+        };
+        // A clean bundled instrument renamed by a demo update reopens on its successor; one that left the
+        // bundle with no successor has nothing left to show, so the session opens without it.
+        std::optional<std::uint64_t> dropped;
+        std::string dropped_note;
+        if (restored && !migrate_renamed_doc(*restored) && deleted_by_update(ws(), *restored, removed)) {
+            dropped_note = "The open blueprint of " + *restored->instrument_id +
+                           " was not restored, because a demo update deleted the instrument.";
+            dropped = restored->id;
+            restored.reset();
+        }
+        if (restored) {
+            // An edit in either stack expects the old blueprint. Keep it usable even if the current text is clean.
+            const bool refresh_bundled = items.empty() && !history_edits_document(undo, restored->id) &&
+                                         !history_edits_document(redo, restored->id);
+            if (check_saved_file(*restored, refresh_bundled)) repaired = true;
+        }
         if (dropped) {
             auto prune = [&](std::vector<HistoryStep>& steps) {
                 std::vector<HistoryStep> kept;
@@ -298,8 +365,26 @@ bool Session::Impl::restore_state() {
             prune(undo);
             prune(redo);
         }
-        const auto& items = state.at("previews");
-        require(items.is_array() && items.size() <= options.preview.max_previews, "Invalid preview list.");
+        if (!removed.empty()) {
+            auto migrate_history = [&](std::vector<HistoryStep>& steps) {
+                for (auto& step : steps) {
+                    for (auto& record : step.records.edit()) {
+                        if (record.undo.kind != "document_replace") continue;
+                        for (json* fields : {&record.undo.fields, &record.undo.merged_redo}) {
+                            if (!fields->is_object()) continue;
+                            for (const char* key : {"previous", "redo"}) {
+                                const auto it = fields->find(key);
+                                if (it == fields->end() || !it->is_object()) continue;
+                                auto snapshot = read_document(*it);
+                                if (snapshot && migrate_renamed_doc(*snapshot)) *it = document_fields(*snapshot);
+                            }
+                        }
+                    }
+                }
+            };
+            migrate_history(undo);
+            migrate_history(redo);
+        }
         doc = std::move(restored);
         for (const auto& item : items) {
             if (dropped) break;

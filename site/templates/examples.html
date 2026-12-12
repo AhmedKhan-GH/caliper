@@ -128,6 +128,64 @@
   }
   .card-media:hover { border-color: var(--caliper-rule); }
   .card-media img { width: 100%; height: auto; display: block; }
+  .example-card-wide { grid-template-columns: minmax(0, 1fr); }
+  @media (width > 960px) {
+    .example-card-wide {
+      /* Let the MNIST card extend into the desktop gutters. */
+      width: min(calc(100% + 64px), calc(100vw / var(--s-text) - 32px));
+      justify-self: center;
+    }
+  }
+  .example-card-wide .card-stage {
+    padding: 0;
+    background: var(--caliper-night);
+    border-bottom: 1px solid var(--caliper-rule-faint);
+  }
+  .card-shots {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+    padding: 14px;
+  }
+  .card-shots:focus-visible { outline-offset: -2px; }
+  .card-shot {
+    margin: 0;
+    min-width: 0;
+    grid-column: span 2;
+    display: flex;
+    flex-direction: column;
+    background: var(--caliper-ground);
+    border: 1px solid var(--caliper-rule-faint);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .card-shot:nth-child(-n+2) { grid-column: span 3; }
+  .card-shot img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 10;
+    object-fit: contain;
+    background: var(--caliper-night);
+    border-bottom: 1px solid var(--caliper-rule-faint);
+  }
+  .card-cap {
+    margin: 0;
+    padding: 8px 11px 9px;
+    font: 400 13px/1.35 var(--caliper-text);
+    color: var(--caliper-secondary);
+    overflow-wrap: break-word;
+  }
+  .card-cap b { font-weight: 400; color: var(--caliper-parchment); }
+  .example-card-wide .card-body {
+    grid-template-columns: minmax(0, 1.38fr) minmax(280px, 1fr);
+    gap: 28px;
+  }
+  .example-card-wide .card-aside {
+    border-top: 0;
+    padding-top: 0;
+    border-left: 1px solid var(--caliper-rule-faint);
+    padding-left: 24px;
+  }
   .card-body {
     min-width: 0;
     display: grid;
@@ -226,17 +284,34 @@
   }
   .empty-note { color: var(--caliper-faint); margin: 0; }
 
+  @media (max-width: 1000px) {
+    .card-shots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card-shot, .card-shot:nth-child(-n+2) { grid-column: auto; }
+    .card-shot:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  }
   @media (max-width: 960px) {
     .example-card { grid-template-columns: minmax(0, 1fr); }
     .card-stage { padding: 20px 20px 0; }
-    .card-body { gap: 20px; padding: 22px 22px 24px; }
+    .example-card-wide .card-stage { padding: 0; }
+    .card-body, .example-card-wide .card-body { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 22px 22px 24px; }
+    .example-card-wide .card-aside {
+      border-left: 0;
+      padding-left: 0;
+      border-top: 1px solid var(--caliper-rule-faint);
+      padding-top: 18px;
+    }
+  }
+  @media (max-width: 760px) {
+    .card-shots { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }
+    .card-shot, .card-shot:nth-child(-n+2), .card-shot:last-child:nth-child(odd) { grid-column: auto; }
   }
   @media (max-width: 520px) {
     header.page-head { padding: 48px 0 28px; }
     section.gallery { padding-bottom: 64px; }
     section.gallery > .wrap { padding-top: 32px; }
     .card-stage { padding: 14px 14px 0; }
-    .card-body { padding: 18px 16px 20px; }
+    .example-card-wide .card-stage { padding: 0; }
+    .card-body, .example-card-wide .card-body { padding: 18px 16px 20px; }
   }
 </style>
 <link rel="stylesheet" href="../site.css?v=202612022400">
@@ -253,14 +328,14 @@
 <!-- CALIPER_NAV_MENUS -->
   <a href="https://AhmedKhan-GH.github.io/caliper/docs/">Docs</a>
   <a href="https://github.com/AhmedKhan-GH/caliper" data-icon="github" aria-label="Source">Source</a>
-  <a href="../contact/" data-style="outline">Contact Sales</a>
+  <span data-style="outline" role="link" aria-disabled="true" title="Opens soon">Contact Sales</span>
   <a href="../#download" data-style="filled">Download</a>
 </sternbild-product-header>
 
 <header class="page-head">
   <div class="wrap">
     <h1>Examples</h1>
-    <p class="lede">The MNIST demo ships with Caliper App. The external examples are complete instruments that build on Caliper Py. Each external example pins a source commit, lists its hardware requirements, and links to a setup guide in the documentation.</p>
+    <p class="lede">The built-in MNIST demo ships with Caliper App and includes Class Separation, Stroke Evidence, Spatial Robustness, Decision Boundary, and Digit Occlusion. These instruments inspect simplex projection across training steps, drawn-digit activations and occlusion evidence, shift-and-rotation loss landscapes, and decision-boundary blends. The external examples are complete instruments that build on Caliper Py. Each external example pins a source commit, lists its hardware requirements, and links to a setup guide in the documentation.</p>
   </div>
 </header>
 

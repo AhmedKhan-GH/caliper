@@ -12,6 +12,7 @@
 
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/values.h>
 
 #include <doctest/doctest.h>
@@ -30,6 +31,9 @@ struct Answers final : BlueprintPanelSource {
     std::map<std::string, PanelData> by_panel;
     bool busy = false;
     std::uint64_t rev = 1;
+    caliper_builder::DataSources* served = nullptr;
+    caliper_builder::DataSources* frame_sources() override { return busy ? nullptr : served; }
+    bool frame_held() const override { return busy; }
     PanelData resolve(const blueprint::Blueprint&, std::string_view id) override {
         if (busy) {
             PanelData d;
@@ -417,6 +421,169 @@ TEST_CASE("frame model: a busy loader at a run switch draws no frame of the old 
     // The heatmap's bright diagonal of run-a is gone: only the surface's text stays bright.
     CHECK(uncovered.count(bright, (int)lr_b.x, (int)lr_b.y, (int)lr_b.right(), (int)lr_b.bottom()).n < old_pixels / 4);
     CHECK(rt->prepared("live")->state.kind == PanelStateKind::waiting);
+    rt->set_instrument_state(nullptr, nullptr);
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("frame model: a worker keeps the evaluation text only at its drawn cursor") {
+    auto* c = canvas();
+    if (!c) return;
+    namespace cb = caliper_builder;
+    const auto bp = parse(R"(caliper_blueprint = 4
+[[source]]
+id = "score"
+catalog = "live:eval.score"
+transform = [{ op = "slice", axis = 0, index = 0 }]
+[[source]]
+id = "clock"
+catalog = "live:clock"
+history = 4
+[[state]]
+id = "count"
+type = "number"
+default = 1.0
+[[panel]]
+id = "answer"
+primitive = "text"
+options = { format = "{score:.0f} {count:.0f}", fields = { score = "score", count = { state = "count" } } }
+[layout]
+panel = "answer"
+)");
+    struct Reply final : cb::CatalogDataSource {
+        cb::TensorData value;
+        std::uint64_t generation(const std::string&) override { return 1; }
+        cb::ServedData read(const std::string&, const cb::ServedRequest&) override {
+            cb::ServedData result;
+            result.tensor = value;
+            return result;
+        }
+    };
+    auto reply = std::make_shared<Reply>();
+    auto raw = cb::TensorData::allocate(cb::DType::f32, {32});
+    REQUIRE(raw.error.ok());
+    auto* score = reinterpret_cast<float*>(raw.tensor.mutable_data());
+    *score = 888888;
+    reply->value = raw.tensor;
+    cb::DataSources served;
+    REQUIRE(served.set(cb::CatalogKind::live, reply));
+    cb::StepHistory history(64);
+    auto tick = cb::TensorData::allocate(cb::DType::f32, {1});
+    REQUIRE(tick.error.ok());
+    history.configure(bp);
+    history.append_view("live:clock", 10, tick.tensor);
+    history.append_view("live:clock", 20, tick.tensor);
+    history.append_view("live:eval.score", 20, raw.tensor);
+    REQUIRE_FALSE(history.at("live:eval.score", 20));
+    cb::CursorState held;
+    held.live = false;
+    held.step = 10;
+    REQUIRE(history.set_cursor(held).step == 10);
+    Answers source;
+    source.served = &served;
+    source.by_panel["answer"] = data({}, blueprint::Primitive::text, "answer");
+    cb::ValueStore values;
+    values.reset(bp);
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    rt->set_instrument_state(&values, &history);
+    rt->set_blueprint(bp);
+    ImRect content;
+    rt->set_overlay([&](const BlueprintPanelFrame& frame) { content = frame.content; });
+    Page page{c, *rt};
+    const auto ink = [&](const Image& image) {
+        return image.count(bright, int(content.Min.x), int(content.Min.y), int(content.Min.x) + 180,
+                           int(content.Min.y) + 60).n;
+    };
+    const auto before = ink(page.frame());
+    REQUIRE(before > 0);
+    source.busy = true;
+    ++source.rev;
+    *score = 222222;
+    CHECK(ink(page.frame()) == before);
+    REQUIRE(values.set_state("count", 88888, "test", cb::CommandOrigin::ui, nullptr).ok());
+    const auto changed = ink(page.frame());
+    CHECK(changed > before);
+    held.step = 20;
+    REQUIRE(history.set_cursor(held).step == 20);
+    const auto waiting = ink(page.frame());
+    CHECK(waiting < changed);
+    source.busy = false;
+    ++source.rev;
+    CHECK(ink(page.frame()) > waiting);
+    c->with_context([&] { rt.reset(); });
+}
+
+// An evaluation that states no history answers the present model, so at a held cursor the resolver
+// gives its newest reply with no step for the gate (test_resolve.cpp). The panel that shows it with a
+// timed source at the cursor is Settled, with no held mark and no wait for the evaluation.
+TEST_CASE("frame model: a newest evaluation reply at a held cursor settles its panel without a held mark") {
+    BlueprintOffscreen* c = canvas();
+    if (!c) return;
+    blueprint::Blueprint bp = parse(R"(caliper_blueprint = 4
+[[source]]
+id = "left"
+catalog = "live:left"
+[[source]]
+id = "eval_probs"
+catalog = "live:eval.probs"
+[[panel]]
+id = "scores"
+primitive = "ui"
+bind = { left = "left", probs = "eval_probs" }
+[layout]
+panel = "scores"
+)");
+    const blueprint::Piece piece = inline_piece("scores_piece", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local probs = sources.tensor("probs")
+    local left = sources.tensor("left")
+    ui.text(if probs then "Evaluated" else "Awaiting evaluation")
+    state.set("shown_reply", if probs then probs.values[1] else -1)
+    state.set("shown_left", if left then left.values[1] else -1)
+end }
+)luau");
+    add_ui_program(bp, piece, "scores", piece.hash);
+    caliper_builder::StepHistory history;
+    caliper_builder::ValueStore values;
+    history.configure(bp);
+    for (std::int64_t step : {10, 30}) {
+        caliper_builder::TensorResult t = caliper_builder::TensorData::allocate(caliper_builder::DType::f32, {1});
+        REQUIRE(t.error.ok());
+        *reinterpret_cast<float*>(t.tensor.mutable_data()) = float(step);
+        history.append_view("live:left", step, t.tensor);
+    }
+    caliper_builder::CursorState hold;
+    hold.live = false;
+    hold.step = 10;
+    REQUIRE(history.set_cursor(hold).step == 10);
+    values.set_cursor(history.cursor());
+    // What the resolver gives at the held cursor: the timed source at step 10 and the newest reply,
+    // stamped step 30, with no step for the gate.
+    PanelData held = data({f32("left", "left", {1}, {10.0f}), f32("probs", "eval_probs", {1}, {30.0f})},
+                          blueprint::Primitive::ui, "scores");
+    held.sources = {{"left", "left", caliper::SourceState::ready, 10},
+                    {"eval_probs", "probs", caliper::SourceState::ready, std::nullopt, true}};
+    held.slots[1].snapshot_step = 30;
+    held.slots[1].live_only = true;
+    Answers source;
+    source.by_panel["scores"] = held;
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures()); });
+    rt->set_source(&source);
+    rt->set_instrument_state(&values, &history);
+    rt->set_blueprint(bp);
+    Page page{c, *rt};
+    for (int frame = 0; frame < 3; ++frame) page.frame();
+    CHECK_FALSE(rt->page_covered());
+    CHECK(rt->panel_phase("scores") == BlueprintPanelPhase::settled);
+    const auto out = rt->ui_panel_output("scores");
+    REQUIRE(out);
+    CHECK_FALSE(out->loading);
+    CHECK_FALSE(out->held_mark);
+    CHECK(out->source_gate.complete());
+    CHECK(out->source_gate.step == 10);
     rt->set_instrument_state(nullptr, nullptr);
     c->with_context([&] { rt.reset(); });
 }

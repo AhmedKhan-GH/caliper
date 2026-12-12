@@ -14,7 +14,9 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <filesystem>
+#include <future>
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -52,6 +54,8 @@ struct FakeRunner final : ModelRunner {
     FakeControl control;   // the control of the run "train-1"
     std::vector<InterventionPoint> points;   // what intervention_points() lists for every run
     std::vector<std::string> points_asked;
+    RunInterpreter interp;
+    RunInterpreter interpreter() override { return interp; }
 
     std::vector<RunEntry> list() override { return runs; }
     Error start(const RunStartRequest& r, RunEntry* out) override {
@@ -159,7 +163,7 @@ TEST_CASE("runner commands: a session without a model runner answers command.not
     CHECK(s->model_runner() == nullptr);
     CHECK(err(*s, "run.list") == "command.not_available");
     CHECK(err(*s, "run.start", {{"script", "train.py"}}) == "command.not_available");
-    CHECK(err(*s, "run.fork", {{"run", "train-1"}}) == "command.not_available");
+    CHECK(err(*s, "run.fork", {{"run", "train-1"}}) == kRunForkUnavailable);
     CHECK(err(*s, "run.stop", {{"run", "train-1"}}) == "command.not_available");
     CHECK(err(*s, "run.logs", {{"run", "train-1"}}) == "command.not_available");
     // The run commands of M1 know only the attached script, user, without a runner.
@@ -212,7 +216,7 @@ TEST_CASE("runner commands: run.start takes only a file of the workspace and che
     CHECK(list["runs"][0]["id"] == "base");
 }
 
-TEST_CASE("runner commands: a start and a fork show a card in every mode but Allow all, and no rule removes it") {
+TEST_CASE("runner commands: start shows a card in every mode but Allow all, and no rule removes it") {
     Fixture f("runner_card");
     f.runner.runs.push_back(running("train-1"));
     const json start{{"script", "scripts/train.py"}};
@@ -226,12 +230,12 @@ TEST_CASE("runner commands: a start and a fork show a card in every mode but All
     REQUIRE(f.s->registry().approve(p.approval).ok);
     CHECK(f.runner.starts.size() == 1);
 
-    // Allow all runs them without a card, for the chat's agent and for mcp clients.
+    // Allow all runs run.start without a card; run.fork still refuses in the beta.
     REQUIRE(f.s->set_agent_mode(AgentPrincipal::chat, AgentMode::allow_all).ok());
     CHECK(send(*f.s, "run.start", start, CommandOrigin::agent, "chat").ok);
-    CHECK(send(*f.s, "run.fork", {{"run", "train-1"}}, CommandOrigin::agent, "chat").ok);
+    CHECK(send(*f.s, "run.fork", {{"run", "train-1"}}, CommandOrigin::agent, "chat").error.code == kRunForkUnavailable);
     CHECK(f.runner.starts.size() == 2);
-    CHECK(f.runner.forks.size() == 1);
+    CHECK(f.runner.forks.empty());
     REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
     CHECK(send(*f.s, "run.start", start, CommandOrigin::mcp, "").ok);
     CHECK(f.runner.starts.size() == 3);
@@ -247,15 +251,15 @@ TEST_CASE("runner commands: a start and a fork show a card in every mode but All
     CHECK(send(*f.s, "run.start", start, CommandOrigin::api, "").error.code == "command.needs_approval");
     CHECK(send(*f.s, "run.start", start, CommandOrigin::ui, "").error.code == "command.needs_approval");
     CHECK(send(*f.s, "run.fork", {{"run", "train-1"}}, CommandOrigin::builder, "").error.code ==
-          "command.needs_approval");
+          kRunForkUnavailable);
     f.s->registry().cancel_pending();
     CHECK(f.runner.starts.size() == 3);
-    CHECK(f.runner.forks.size() == 1);
+    CHECK(f.runner.forks.empty());
     approved(*f.s, "run.start", start, CommandOrigin::builder);
     CHECK(f.runner.starts.size() == 4);
     // A request that its handler refuses gets no card: the reason comes at once.
     CHECK(send(*f.s, "run.start", {{"script", "missing.py"}}, CommandOrigin::mcp, "").error.code == kRunScriptRefused);
-    CHECK(send(*f.s, "run.fork", {{"run", "gone"}}, CommandOrigin::mcp, "").error.code == kRunNotFound);
+    CHECK(send(*f.s, "run.fork", {{"run", "gone"}}, CommandOrigin::mcp, "").error.code == kRunForkUnavailable);
     CHECK(f.s->registry().pending_approvals().empty());
 
     // Read only refuses them.
@@ -339,7 +343,9 @@ TEST_CASE("runner commands: the browser page's approval.decide decides only its 
     const CommandResult others = browser("run.start", start, "7");
     const CommandResult own = browser("run.start", start, "8");
     const CommandResult fork = browser("run.fork", {{"run", "train-1"}}, "8");
-    for (const CommandResult* r : {&agents, &apps, &others, &own, &fork}) REQUIRE(r->error.code == "command.needs_approval");
+    CHECK(fork.error.code == kRunForkUnavailable);
+    CHECK(fork.error.message == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    for (const CommandResult* r : {&agents, &apps, &others, &own}) REQUIRE(r->error.code == "command.needs_approval");
     // A review of its own edit asks too when the person reviews the UI's edits.
     REQUIRE(browser("blueprint.new", {{"title", "Dash"}}, "8").ok);
     f.s->set_review(CommandOrigin::ui, true);
@@ -351,10 +357,9 @@ TEST_CASE("runner commands: the browser page's approval.decide decides only its 
     }
     CHECK(decide(own.approval, "").error.code == "command.not_allowed");
     REQUIRE(decide(own.approval, "8").ok);
-    REQUIRE(decide(fork.approval, "8").ok);
     f.s->queue().drain();
     CHECK(f.runner.starts.size() == 1);
-    CHECK(f.runner.forks.size() == 1);
+    CHECK(f.runner.forks.empty());
     // The app decides any card, as its buttons do.
     REQUIRE(send(*f.s, "approval.decide", {{"approval", agents.approval}, {"decision", "deny"}}, CommandOrigin::ui, "").ok);
     f.s->queue().drain();
@@ -376,19 +381,21 @@ TEST_CASE("runner commands: run.fork, run.stop and run.logs need a managed run a
     RunEntry ended = running("ended-1");
     ended.state = "exited";
     f.runner.runs.push_back(ended);
-    CHECK(err(*f.s, "run.fork", {{"run", "user"}}) == kRunNotManaged);
+    CHECK(err(*f.s, "run.fork", {{"run", "user"}}) == kRunForkUnavailable);
     CHECK(err(*f.s, "run.stop", {{"run", "user"}}) == kRunNotManaged);
     CHECK(err(*f.s, "run.logs", {{"run", "user"}}) == kRunNotManaged);
-    CHECK(err(*f.s, "run.fork", {{"run", "nope"}}) == kRunNotFound);
-    CHECK(err(*f.s, "run.fork", {{"run", "ended-1"}}) == kRunNotReady);
+    CHECK(err(*f.s, "run.fork", {{"run", "nope"}}) == kRunForkUnavailable);
+    CHECK(err(*f.s, "run.fork", {{"run", "ended-1"}}) == kRunForkUnavailable);
     CHECK(f.runner.forks.empty());
 
-    const json fork =
-        approved(*f.s, "run.fork", {{"run", "train-1"}, {"params", json::array({{{"name", "lr"}, {"value", 0.001}}})}});
-    CHECK(fork["run"]["parent"] == "train-1");
-    CHECK(fork["run"]["id"] == "train-2");
-    REQUIRE(f.runner.forks.size() == 1);
-    CHECK(f.runner.forks[0].params == json{{"lr", 0.001}});
+    const CommandResult fork = send(*f.s, "run.fork",
+                                    {{"run", "train-1"}, {"params", json::array({{{"name", "lr"}, {"value", 0.001}}})}},
+                                    CommandOrigin::ui, "");
+    CHECK_FALSE(fork.ok);
+    CHECK(fork.error.code == kRunForkUnavailable);
+    CHECK(fork.error.message == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    CHECK(f.s->registry().pending_approvals().empty());
+    CHECK(f.runner.forks.empty());
 
     CHECK(ok(*f.s, "run.stop", {{"run", "train-1"}})["run"]["stopping"] == true);
     ok(*f.s, "run.stop", {{"run", "train-1"}, {"kill_after_s", 0}});
@@ -514,7 +521,8 @@ TEST_CASE("runner commands: a start past the limits gets no card, and the card s
     json many = json::array();
     for (int i = 0; i < 5; ++i) many.push_back(json{{"name", "p" + std::to_string(i)}, {"value", std::string(250, 'x')}});
     refused("run.start", {{"script", "scripts/train.py"}, {"params", many}});
-    refused("run.fork", {{"run", "train-1"}, {"params", many}});
+    CHECK(send(*f.s, "run.fork", {{"run", "train-1"}, {"params", many}}, CommandOrigin::mcp, "").error.code ==
+          kRunForkUnavailable);
     CHECK(f.s->registry().pending_approvals().empty());
     CHECK(f.runner.starts.empty());
     CHECK(f.runner.forks.empty());
@@ -566,32 +574,32 @@ InterventionPoint point_named(const std::string& name) {
 
 }  // namespace
 
-TEST_CASE("runner commands: run.fork passes its step and its interventions to the runner") {
+TEST_CASE("runner commands: run.fork refuses step and intervention requests in the beta") {
     Fixture f("runner_fork_interventions");
     f.runner.runs.push_back(running("train-1"));
     json both = iv("blocks.1.attn#2");
     both["from_step"] = std::uint64_t(5);
     both["until_step"] = std::uint64_t(9);
-    approved(*f.s, "run.fork",
-             {{"run", "train-1"}, {"step", std::uint64_t(17)}, {"interventions", json::array({iv("blocks.0.mlp"), both})}});
-    REQUIRE(f.runner.forks.size() == 1);
-    REQUIRE(f.runner.forks[0].step);
-    CHECK(*f.runner.forks[0].step == 17);
-    const json& given = f.runner.forks[0].interventions;
-    REQUIRE(given.size() == 2);
-    CHECK(given[0] == json{{"point", "blocks.0.mlp"}, {"op", "ablate"}});
-    CHECK_FALSE(given[0].contains("from_step"));
-    CHECK_FALSE(given[0].contains("until_step"));
-    CHECK(given[1] == json{{"point", "blocks.1.attn#2"}, {"op", "ablate"}, {"from_step", 5}, {"until_step", 9}});
+    const CommandResult with_step = send(
+        *f.s, "run.fork",
+        {{"run", "train-1"}, {"step", std::uint64_t(17)}, {"interventions", json::array({iv("blocks.0.mlp"), both})}},
+        CommandOrigin::ui, "");
+    CHECK_FALSE(with_step.ok);
+    CHECK(with_step.error.code == kRunForkUnavailable);
+    CHECK(with_step.error.message ==
+          "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    CHECK(f.s->registry().pending_approvals().empty());
+    CHECK(f.runner.forks.empty());
 
-    // Without a step and interventions, the runner gets none of them.
-    approved(*f.s, "run.fork", {{"run", "train-1"}});
-    REQUIRE(f.runner.forks.size() == 2);
-    CHECK_FALSE(f.runner.forks[1].step);
-    CHECK(f.runner.forks[1].interventions.empty());
+    const CommandResult plain = send(*f.s, "run.fork", {{"run", "train-1"}}, CommandOrigin::ui, "");
+    CHECK_FALSE(plain.ok);
+    CHECK(plain.error.code == kRunForkUnavailable);
+    CHECK(plain.error.message == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    CHECK(f.s->registry().pending_approvals().empty());
+    CHECK(f.runner.forks.empty());
 }
 
-TEST_CASE("runner commands: a fork with a refused intervention gets no card and reaches no runner") {
+TEST_CASE("runner commands: run.fork with interventions gets no card and reaches no runner in the beta") {
     Fixture f("runner_fork_refusals");
     f.runner.runs.push_back(running("train-1"));
     const auto fork_error = [&f](json interventions) {
@@ -600,47 +608,44 @@ TEST_CASE("runner commands: a fork with a refused intervention gets no card and 
         INFO("run.fork answered " << r.error.code << ": " << r.error.message);
         return r.error.code;
     };
-    CHECK(fork_error(json::array({iv("blocks.1.attn#2", "steer")})) == kInterveneOpReserved);
+    CHECK(fork_error(json::array({iv("blocks.1.attn#2", "steer")})) == kRunForkUnavailable);
     json same = iv("a");
     same["from_step"] = std::uint64_t(5);
     same["until_step"] = std::uint64_t(5);
-    CHECK(fork_error(json::array({same})) == kInterveneBadRange);
+    CHECK(fork_error(json::array({same})) == kRunForkUnavailable);
     same["until_step"] = std::uint64_t(3);
-    CHECK(fork_error(json::array({same})) == kInterveneBadRange);
+    CHECK(fork_error(json::array({same})) == kRunForkUnavailable);
 
-    // The points together hold at most 1024 bytes.
+    // The schema still rejects point strings past its length limit before the handler runs.
     CHECK(fork_error(json::array({iv(std::string(1024, 'p')), iv("q")})) == "command.invalid_args");
     CHECK(fork_error(json::array({iv(std::string(600, 'p')), iv(std::string(425, 'q'))})) == "command.invalid_args");
     CHECK(f.s->registry().pending_approvals().empty());
     CHECK(f.runner.forks.empty());
 
-    // The precheck gives the same refusals directly, before any card.
+    // The precheck refuses run.fork directly, before any card.
     CommandInvocation inv;
     inv.name = "run.fork";
     inv.args = {{"run", "train-1"}, {"interventions", json::array({iv("a", "steer")})}};
-    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kInterveneOpReserved);
+    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kRunForkUnavailable);
     inv.args = {{"run", "train-1"}, {"interventions", json::array({same})}};
-    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kInterveneBadRange);
+    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kRunForkUnavailable);
     inv.args = {{"run", "train-1"}, {"interventions", json::array({iv(std::string(600, 'p')), iv(std::string(425, 'q'))})}};
-    CHECK(runner_precheck(inv, &f.runner, f.ws).code == "command.invalid_args");
+    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kRunForkUnavailable);
 
-    // The points that the runner lists decide: an unlisted point is refused,
-    // and an empty list accepts any point.
     f.runner.points = {point_named("blocks.0.mlp"), point_named("blocks.1.attn#2")};
-    CHECK(fork_error(json::array({iv("blocks.9.mlp")})) == kInterveneUnknownPoint);
-    CHECK(fork_error(json::array({iv("blocks.0.mlp"), iv("blocks.9.mlp")})) == kInterveneUnknownPoint);
+    CHECK(fork_error(json::array({iv("blocks.9.mlp")})) == kRunForkUnavailable);
+    CHECK(fork_error(json::array({iv("blocks.0.mlp"), iv("blocks.9.mlp")})) == kRunForkUnavailable);
     inv.args = {{"run", "train-1"}, {"interventions", json::array({iv("blocks.9.mlp")})}};
-    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kInterveneUnknownPoint);
-    CHECK(f.runner.points_asked.size() > 0);
-    CHECK(f.runner.points_asked.back() == "train-1");
+    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kRunForkUnavailable);
     CHECK(f.runner.forks.empty());
-    approved(*f.s, "run.fork", {{"run", "train-1"}, {"interventions", json::array({iv("blocks.1.attn#2")})}});
-    CHECK(f.runner.forks.size() == 1);
+    CHECK(fork_error(json::array({iv("blocks.1.attn#2")})) == kRunForkUnavailable);
+    CHECK(f.runner.forks.empty());
 
     f.runner.points.clear();
-    CHECK(runner_precheck(inv, &f.runner, f.ws).code.empty());
-    approved(*f.s, "run.fork", {{"run", "train-1"}, {"interventions", json::array({iv("blocks.9.mlp")})}});
-    CHECK(f.runner.forks.size() == 2);
+    CHECK(runner_precheck(inv, &f.runner, f.ws).code == kRunForkUnavailable);
+    CHECK(fork_error(json::array({iv("blocks.9.mlp")})) == kRunForkUnavailable);
+    CHECK(f.s->registry().pending_approvals().empty());
+    CHECK(f.runner.forks.empty());
 }
 
 TEST_CASE("runner commands: the card of a fork shows its step and each intervention in full") {
@@ -663,16 +668,18 @@ TEST_CASE("runner commands: the card of a fork shows its step and each intervent
     CHECK(card.find("newest kept checkpoint") == std::string::npos);
 }
 
-TEST_CASE("runner commands: a fork retains all structured intervention fields") {
+TEST_CASE("runner commands: a fork retains structured intervention card text while run.fork refuses in the beta") {
     Fixture f("runner_fork_m8");
     f.runner.runs.push_back(running("train-1"));
     const json spec{{"point","layers.0.mlp_out"},{"kind","clamp"},{"feature",7},{"value",-.5},
                     {"positions",{1,2}},{"dictionary","fixture"}};
-    approved(*f.s,"run.fork",{{"run","train-1"},{"interventions",json::array({spec})}});
-    REQUIRE(f.runner.forks.size() == 1);
-    const auto& sent = f.runner.forks[0].interventions.at(0);
-    for (auto it = spec.begin(); it != spec.end(); ++it) CHECK(sent[it.key()] == it.value());
-    CHECK(sent["op"] == "clamp");
+    const CommandResult refused =
+        send(*f.s, "run.fork", {{"run", "train-1"}, {"interventions", json::array({spec})}}, CommandOrigin::ui, "");
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.error.code == kRunForkUnavailable);
+    CHECK(refused.error.message == "Forking a run arrives with the Training Debugger. This version cannot fork a run.");
+    CHECK(f.s->registry().pending_approvals().empty());
+    CHECK(f.runner.forks.empty());
     CommandInvocation invocation;
     invocation.name = "run.fork";
     invocation.args = {{"run","train-1"},{"interventions",json::array({spec})}};
@@ -746,4 +753,113 @@ TEST_CASE("runner commands: explicit script kind preserves script arguments and 
     unknown["kind"] = "unknown";
     CHECK(err(*f.s, "run.start", unknown) == "command.invalid_args");
     CHECK(f.runner.starts.size() == 1);
+}
+
+TEST_CASE("runner commands: run.fork refuses in the beta from builder, mcp, api, ui, and agent origins without a card") {
+    constexpr const char* kExpectedCode = kRunForkUnavailable;
+    CHECK(std::string(kExpectedCode) == "run.fork_unavailable");
+    constexpr const char* kExpectedMessage =
+        "Forking a run arrives with the Training Debugger. This version cannot fork a run.";
+
+    Fixture f("runner_fork_beta_refusal");
+    f.runner.runs.push_back(running("train-1"));
+    const json args{{"run", "train-1"}, {"params", json::array({{{"name", "lr"}, {"value", 0.001}}})}};
+
+    for (const auto& item : std::vector<std::pair<CommandOrigin, std::string>>{
+             {CommandOrigin::builder, ""},
+             {CommandOrigin::mcp, ""},
+             {CommandOrigin::api, ""},
+             {CommandOrigin::ui, ""},
+             {CommandOrigin::agent, "chat"},
+         }) {
+        const CommandOrigin origin = item.first;
+        const std::string& client = item.second;
+        CAPTURE(command_origin_name(origin));
+        const CommandResult r = send(*f.s, "run.fork", args, origin, client);
+        CHECK_FALSE(r.ok);
+        CHECK(r.error.code == kExpectedCode);
+        CHECK(r.error.message == kExpectedMessage);
+        CHECK(r.approval.empty());
+        CHECK(f.s->registry().pending_approvals().empty());
+        CHECK(f.runner.starts.empty());
+        CHECK(f.runner.forks.empty());
+    }
+
+    // Even in Allow all mode, run.fork refuses without raising a card or starting a run.
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::chat, AgentMode::allow_all).ok());
+    for (const auto& [origin, client] : std::vector<std::pair<CommandOrigin, std::string>>{
+             {CommandOrigin::mcp, ""},
+             {CommandOrigin::agent, "chat"},
+         }) {
+        const CommandResult r = send(*f.s, "run.fork", args, origin, client);
+        CHECK_FALSE(r.ok);
+        CHECK(r.error.code == kExpectedCode);
+        CHECK(r.error.message == kExpectedMessage);
+        CHECK(f.s->registry().pending_approvals().empty());
+        CHECK(f.runner.starts.empty());
+        CHECK(f.runner.forks.empty());
+    }
+}
+
+TEST_CASE("runner commands: stale run.start approval never launches after switching MCP mode to Allow all") {
+    Fixture f("runner_stale_allow_all");
+    const RunInterpreter initial{f.ws + "/python-a", "workspace"};
+    const RunInterpreter changed{f.ws + "/python-b", "environment"};
+    write_text(initial.path, "# Interpreter fixture\n");
+    write_text(changed.path, "# Interpreter fixture\n");
+    f.runner.interp = initial;
+
+    // Park a held MCP run.start while mode is Ask.
+    CommandInvocation inv;
+    inv.name = "run.start";
+    inv.args = {{"script", "scripts/train.py"}};
+    inv.origin = CommandOrigin::mcp;
+    std::future<CommandResult> held = f.s->queue().submit(inv);
+    f.s->queue().drain();
+    REQUIRE(f.s->registry().pending_approvals().size() == 1);
+    const std::string stale_id = f.s->registry().pending_approvals()[0].approval;
+
+    // Interpreter changes AND the person switches MCP mode to Allow all before approving the stale card.
+    f.runner.interp = changed;
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
+    f.s->queue().approve(stale_id);
+    f.s->queue().drain();
+
+    // The stale approval must NOT launch a run on the changed interpreter; it ends with history.conflict.
+    REQUIRE(held.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
+    const CommandResult outcome = held.get();
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.error.code == caliper_codes::kHistoryConflict);
+    CHECK(f.runner.starts.empty());
+    CHECK(f.s->registry().pending_approvals().empty());
+
+    // A brand-new MCP run.start still follows Allow all and launches normally.
+    const CommandResult fresh = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::mcp, "");
+    REQUIRE(fresh.ok);
+    REQUIRE(f.runner.starts.size() == 1);
+}
+
+TEST_CASE("runner commands: pending start review holds only the selected interpreter") {
+    Fixture f("runner_pending_review_json");
+    const RunInterpreter choice{"/ws/.venv/bin/python", "workspace"};
+    f.runner.interp = choice;
+    const auto parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    const auto pending = f.s->registry().pending_approvals();
+    REQUIRE(pending.size() == 1);
+    CHECK(pending.front().review == json{{"interpreter", {{"path", choice.path}, {"source", choice.source}}}});
+    CHECK(run_review_interpreter(pending.front().review) == std::optional<RunInterpreter>(choice));
+}
+
+TEST_CASE("runner commands: a selected interpreter needs metadata for approval") {
+    Fixture f("runner_missing_interpreter_metadata");
+    f.runner.interp = {f.ws + "/missing-python", "option"};
+    REQUIRE(run_interpreter_identity(f.runner.interp.path).empty());
+
+    const auto parked = send(*f.s, "run.start", {{"script", "scripts/train.py"}}, CommandOrigin::ui, "browser");
+    REQUIRE(parked.error.code == "command.needs_approval");
+    const auto approved = f.s->registry().approve(parked.approval);
+    CHECK(approved.error.code == caliper_codes::kHistoryConflict);
+    CHECK(f.runner.starts.empty());
 }

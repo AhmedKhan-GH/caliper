@@ -327,7 +327,7 @@ HANDOFF_SCHEMA = {
 
 HANDOFF_DESCRIPTION = (
     "Hand the request to the side chat instead of doing it. Use it when the request does not fit this one target "
-    "or your tools: building a dashboard from nothing, making or changing a loader, changing project code, a long "
+    "or your tools: building an instrument from nothing, making or changing a loader, changing project code, a long "
     "explanation, another panel or source, or anything your tools cannot do. Caliper then offers the person to ask "
     "in the side chat. Make no edits before or after it.")
 

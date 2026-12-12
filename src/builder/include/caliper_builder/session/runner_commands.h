@@ -40,6 +40,7 @@ inline constexpr const char* kUserRunId = "user";
 inline constexpr const char* kRunScriptRefused = caliper_codes::kRunScriptRefused;  // outside the workspace, or not a file
 inline constexpr const char* kRunBadId = caliper_codes::kRunBadId;                  // not [a-z0-9-]{1,40}
 inline constexpr const char* kRunExists = caliper_codes::kRunExists;                // a run of this id exists in the workspace
+inline constexpr const char* kRunForkUnavailable = caliper_codes::kRunForkUnavailable;  // forking arrives with the Training Debugger
 inline constexpr const char* kRunNotFound = caliper_codes::kRunNotFound;            // no run of this id
 inline constexpr const char* kRunNotReady = caliper_codes::kRunNotReady;            // no connection yet, or the run ended
 inline constexpr const char* kRunNotManaged = caliper_codes::kRunNotManaged;        // `user` where a managed run is needed
@@ -87,6 +88,34 @@ bool valid_run_id(const std::string& id);
 // back to the same names and values.
 std::string run_params_text(const nlohmann::json& params);
 
+// The Python interpreter that the model runner chooses for a start, as it chooses it now.
+struct RunInterpreter {
+    std::string path;     // absolute; empty when the runner finds none
+    std::string source;   // "workspace", "demo", "option", "environment", "managed", or "path"
+
+    bool operator==(const RunInterpreter& other) const {
+        return path == other.path && source == other.source;
+    }
+    bool operator!=(const RunInterpreter& other) const { return !(*this == other); }
+};
+
+inline constexpr char kNoRunInterpreterText[] = "No Python interpreter was found.";
+
+// Escape one field with the same rules as run_card_text().
+std::string run_card_field_text(const std::string& field);
+
+// The review path for JSON. Escape invalid UTF-8 bytes as the card does.
+std::string run_review_path_text(const std::string& path);
+
+// One sentence naming who chose the interpreter for `source`, or "" when unknown.
+std::string run_interpreter_source_text(const std::string& source);
+
+// The target file's identity and metadata, or empty when the path cannot be inspected.
+std::string run_interpreter_identity(const std::string& path);
+
+// The path and source saved in the registry's pending review.
+std::optional<RunInterpreter> run_review_interpreter(const nlohmann::json& review);
+
 // The card text of run.start, run.fork and run.stop (design/hosted-runs.md,
 // Review Card), the one source of the agent's card and of the runs panel's:
 // the script, its arguments and its parameters of a start; the run and the
@@ -97,8 +126,10 @@ std::string run_params_text(const nlohmann::json& params);
 // character as \uXXXX, so that no argument reads as two and no value ends the
 // card. A parameter name with '=' and a string value that reads as a number,
 // true or false are in quotes too. The handlers refuse what passes the
-// limits above, so nothing is cut. "" for any other command.
-std::string run_card_text(const CommandInvocation& invocation, const std::string& script);
+// limits above, so nothing is cut. "" for any other command. A start of a
+// script or of local inference also names the interpreter path and source.
+std::string run_card_text(const CommandInvocation& invocation, const std::string& script,
+                          const RunInterpreter* interpreter = nullptr);
 
 // A start of run.start, after the handler checked it.
 struct RunStartRequest {
@@ -109,6 +140,15 @@ struct RunStartRequest {
     std::vector<std::string> args;
     nlohmann::json params = nlohmann::json::object();
     std::string id;              // empty: the runner chooses one from the script's name
+    // The app's own start of a script that it shipped, unchanged: the runner then picks the interpreter without
+    // the workspace and keeps the workspace off the import path. Commands never set it.
+    bool shipped = false;
+    // The interpreter named on the review card when run.start went through approval; empty for
+    // unreviewed internal, shipped, or Allow all starts. When set, ModelRunner::start() refuses
+    // if the current choice no longer matches.
+    std::optional<RunInterpreter> reviewed_interpreter;
+    // Identity of the interpreter's target file at review time.
+    std::string reviewed_interpreter_identity;
 };
 
 // The most interventions of a fork, and the byte limit of all their points
@@ -141,7 +181,8 @@ public:
     // The same list, or nothing when the runner is busy, so that a frame never waits on its lock.
     virtual std::optional<std::vector<RunEntry>> try_list() { return list(); }
     // Starts the script as a managed run; *out is the new run, in the state
-    // starting. Fails with run.bad_id, run.exists or run.start_failed.
+    // starting. Fails with run.bad_id, run.exists, run.start_failed, or
+    // history.conflict when reviewed_interpreter no longer matches.
     virtual Error start(const RunStartRequest& request, RunEntry* out) = 0;
     // Asks the parent for a checkpoint and starts the fork when it comes, or
     // with `step` starts the fork at once from the parent's newest kept
@@ -170,6 +211,9 @@ public:
         (void)run;
         return {};
     }
+    // The interpreter that a start would use now, the one choice that start() itself makes, so that a card
+    // never names another interpreter than the one that runs.
+    virtual RunInterpreter interpreter() { return {}; }
 };
 
 // The handler of run.list, run.start, run.fork, run.stop and run.logs, by the

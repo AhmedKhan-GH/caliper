@@ -68,7 +68,8 @@ public:
                                   {"libtorch", nullptr},
                                   {"sdk", nullptr},
                                   {"services", json::array()},
-                                  {"ui_stack", nullptr}});
+                                  {"ui_stack", nullptr},
+                                  {"version", "0.0.0-test"}});
     }
     CommandOutput app_instruments() override { return CommandOutput::ok({{"instruments", json::array()}}); }
     CommandOutput app_launch(const std::string& id) override {
@@ -97,6 +98,10 @@ TEST_CASE("opening a workspace makes its folders, binds every windowless command
     CHECK(f.s->registry().descriptors().size() == command_table().size() + 1);
     CHECK(f.s->registry().is_bound("provenance.approve"));
     CHECK(find_command_descriptor("provenance.approve") == nullptr);
+    const auto prov = f.s->registry().descriptor("provenance.approve");
+    REQUIRE(prov.has_value());
+    CHECK_FALSE(prov->agents);
+    CHECK(prov->brief.find("piece or program") != std::string::npos);
     for (const auto& d : command_table()) {
         CAPTURE(d.name);
         const bool app = std::find(session_host_commands().begin(), session_host_commands().end(), d.name) !=
@@ -645,6 +650,64 @@ TEST_CASE("instruments are saved atomically, listed, opened, and overwritten onl
 #endif
     write_text(f.ws + "/big.blueprint.toml", std::string(600 * 1024, '#'));
     CHECK(err(*f.s, "blueprint.open", {{"path", "big.blueprint.toml"}}) == "blueprint.too_large");
+}
+
+TEST_CASE("a named first save changes the draft only after its files are written") {
+    Fixture f("named-save-failure");
+    ok(*f.s, "blueprint.new", {{"title", "Draft"}});
+    const auto before = f.s->open_blueprint()->text;
+    const auto staging = fs::path(f.ws) / "instruments/.staging";
+    write_text(staging.string(), "occupied");
+    CommandInvocation save;
+    save.name = "instrument.save";
+    save.args = {{"id", "named"}, {"document_id", f.s->open_blueprint()->document_id}};
+    save.origin = kUi;
+    save.instrument_save_title = "Named";
+    CHECK(f.s->invoke(save).error.code == "instrument.write_failed");
+    CHECK(f.s->open_blueprint()->text == before);
+    CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/named"));
+    fs::remove(staging);
+    REQUIRE(f.s->invoke(save).ok);
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Named");
+    CHECK(read_text(f.ws + "/instruments/named/named.blueprint.toml") == f.s->open_blueprint()->text);
+}
+
+TEST_CASE("a save refuses a document that replaced the named draft") {
+    Fixture f("save-document-identity");
+    ok(*f.s, "blueprint.new", {{"title", "First"}});
+    const auto identity = f.s->open_blueprint()->document_id;
+    ok(*f.s, "blueprint.new", {{"title", "Second"}});
+    CHECK(err(*f.s, "instrument.save", {{"id", "first"}, {"document_id", identity}}, kUi) ==
+          "history.conflict");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Second");
+    CHECK_FALSE(fs::exists(fs::path(f.ws) / "instruments/first"));
+}
+
+TEST_CASE("a queued open leaves a saved copy on disk when the open document changes") {
+    Fixture f("open-copy-document-identity");
+    ok(*f.s, "blueprint.new", {{"title", "Original"}});
+    ok(*f.s, "instrument.save", {{"id", "original"}});
+    const auto identity = f.s->open_blueprint()->document_id;
+    ok(*f.s, "instrument.copy", {{"from", "original"}, {"id", "copy"}});
+
+    CommandInvocation replacement;
+    replacement.name = "blueprint.new";
+    replacement.args = {{"title", "Replacement"}};
+    auto replaced = f.s->queue().submit(std::move(replacement));
+    CommandInvocation open;
+    open.name = "instrument.open";
+    open.args = {{"id", "copy"}};
+    open.expected_document = identity;
+    auto opened = f.s->queue().submit(open);
+    f.s->queue().drain();
+
+    REQUIRE(replaced.get().ok);
+    CHECK(opened.get().error.code == "history.conflict");
+    CHECK(f.s->open_blueprint()->blueprint.instrument.title == "Replacement");
+    CHECK(fs::is_regular_file(fs::path(f.ws) / "instruments/copy/copy.blueprint.toml"));
+    open.expected_document = f.s->open_blueprint()->document_id;
+    REQUIRE(f.s->invoke(open).ok);
+    CHECK(f.s->open_blueprint()->id == "copy");
 }
 
 TEST_CASE("a bundled instrument stays read-only and its saved files can be copied with approval") {
@@ -1281,6 +1344,7 @@ TEST_CASE("each registered undo record preserves its fields through JSON text") 
     const auto applied = f.s->registry().history_snapshot();
     CommandDescriptor replay;
     replay.name = "test.record";
+    replay.brief = "Installs a record from its JSON text.";
     replay.summary = "Install a record from its JSON text.";
     replay.args = replay.result = {{"type", "object"}};
     replay.mutates = true;
@@ -1506,4 +1570,130 @@ TEST_CASE("a restart after a demo update deleted the instrument of an edited ope
     REQUIRE(f.s->open_blueprint());
     CHECK(f.s->open_blueprint()->text == edited);
     CHECK(f.s->open_blueprint()->dirty);
+}
+
+TEST_CASE("a restart after a demo update renamed Morph to Decision Boundary migrates the open document and history cleanly") {
+    auto write_instrument = [](const std::string& ws, const std::string& id, const std::string& manifest_id,
+                               const std::string& title) -> std::pair<std::string, std::string> {
+        const std::string manifest = "[instrument]\nid = \"" + manifest_id + "\"\nname = \"" + title +
+                                     "\"\nversion = \"0.1.0\"\nkind = \"blueprint\"\nblueprint = \"" + id +
+                                     ".blueprint.toml\"\n";
+        const std::string bp = "caliper_blueprint = 4\n\n[instrument]\ntitle = \"" + title + "\"\n";
+        write_text(ws + "/instruments/" + id + "/" + id + ".caliper.toml", manifest);
+        write_text(ws + "/instruments/" + id + "/" + id + ".blueprint.toml", bp);
+        return {manifest, bp};
+    };
+
+    {
+        Fixture f("restore-renamed-morph-open");
+        const auto [other_m, other_b] = write_instrument(f.ws, "other", "ai.caliperapp.other", "Other");
+        write_instrument(f.ws, "morph", "ai.caliperapp.morph", "Morph");
+        ok(*f.s, "instrument.open", {{"id", "other"}});
+        ok(*f.s, "instrument.open", {{"id", "morph"}});
+        REQUIRE(f.s->open_blueprint());
+        REQUIRE(f.s->open_blueprint()->id == std::optional<std::string>("morph"));
+        f.s.reset();
+
+        fs::remove_all(fs::path(f.ws) / "instruments/morph");
+        const auto [db_m, db_b] =
+            write_instrument(f.ws, "decision_boundary", "ai.caliperapp.decision-boundary", "Decision Boundary");
+        write_text(f.ws + "/.caliper-bundled-files.json",
+                   json{{".caliper-removed/morph", command_sha256_hex("morph")},
+                        {"instruments/other/other.caliper.toml", command_sha256_hex(other_m)},
+                        {"instruments/other/other.blueprint.toml", command_sha256_hex(other_b)},
+                        {"instruments/decision_boundary/decision_boundary.caliper.toml", command_sha256_hex(db_m)},
+                        {"instruments/decision_boundary/decision_boundary.blueprint.toml", command_sha256_hex(db_b)}}
+                       .dump());
+
+        std::vector<std::string> notes;
+        SessionOptions options;
+        options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
+        f.reopen(std::move(options));
+        CHECK(notes.empty());
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("decision_boundary"));
+        CHECK(f.s->open_blueprint()->path ==
+              std::optional<std::string>("instruments/decision_boundary/decision_boundary.blueprint.toml"));
+        CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Decision Boundary"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.undo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("other"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.redo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("decision_boundary"));
+        CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Decision Boundary"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+    }
+
+    {
+        Fixture f("restore-renamed-morph-history");
+        const auto [other_m, other_b] = write_instrument(f.ws, "other", "ai.caliperapp.other", "Other");
+        write_instrument(f.ws, "morph", "ai.caliperapp.morph", "Morph");
+        ok(*f.s, "instrument.open", {{"id", "morph"}});
+        ok(*f.s, "instrument.open", {{"id", "other"}});
+        f.s.reset();
+
+        fs::remove_all(fs::path(f.ws) / "instruments/morph");
+        const auto [db_m, db_b] =
+            write_instrument(f.ws, "decision_boundary", "ai.caliperapp.decision-boundary", "Decision Boundary");
+        write_text(f.ws + "/.caliper-bundled-files.json",
+                   json{{".caliper-removed/morph", command_sha256_hex("morph")},
+                        {"instruments/other/other.caliper.toml", command_sha256_hex(other_m)},
+                        {"instruments/other/other.blueprint.toml", command_sha256_hex(other_b)},
+                        {"instruments/decision_boundary/decision_boundary.caliper.toml", command_sha256_hex(db_m)},
+                        {"instruments/decision_boundary/decision_boundary.blueprint.toml", command_sha256_hex(db_b)}}
+                       .dump());
+
+        std::vector<std::string> notes;
+        SessionOptions options;
+        options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
+        f.reopen(std::move(options));
+        CHECK(notes.empty());
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("other"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.undo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("decision_boundary"));
+        CHECK(f.s->open_blueprint()->blueprint.instrument.title == std::optional<std::string>("Decision Boundary"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+
+        ok(*f.s, "history.redo");
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("other"));
+        CHECK_FALSE(f.s->open_blueprint()->dirty);
+    }
+
+    {
+        Fixture f("restore-renamed-morph-edited");
+        write_instrument(f.ws, "morph", "ai.caliperapp.morph", "Morph");
+        ok(*f.s, "instrument.open", {{"id", "morph"}});
+        ok(*f.s, "source.add", {{"id", "rows"}, {"sql", "SELECT 1"}});
+        const auto edited = f.s->open_blueprint()->text;
+        f.s.reset();
+
+        fs::remove_all(fs::path(f.ws) / "instruments/morph");
+        const auto [db_m, db_b] =
+            write_instrument(f.ws, "decision_boundary", "ai.caliperapp.decision-boundary", "Decision Boundary");
+        write_text(f.ws + "/.caliper-bundled-files.json",
+                   json{{".caliper-removed/morph", command_sha256_hex("morph")},
+                        {"instruments/decision_boundary/decision_boundary.caliper.toml", command_sha256_hex(db_m)},
+                        {"instruments/decision_boundary/decision_boundary.blueprint.toml", command_sha256_hex(db_b)}}
+                       .dump());
+
+        std::vector<std::string> notes;
+        SessionOptions options;
+        options.on_instrument_warning = [&](const std::string& note) { notes.push_back(note); };
+        f.reopen(std::move(options));
+        CHECK(notes.empty());
+        REQUIRE(f.s->open_blueprint());
+        CHECK(f.s->open_blueprint()->id == std::optional<std::string>("morph"));
+        CHECK(f.s->open_blueprint()->text == edited);
+        CHECK(f.s->open_blueprint()->dirty);
+    }
 }

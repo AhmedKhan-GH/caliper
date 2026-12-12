@@ -21,6 +21,24 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
+// Select the piece's three contexts together and restore the caller on exit.
+class UiPieceContextScope {
+public:
+    UiPieceContextScope() = default;
+    explicit UiPieceContextScope(const UiPanelHost& host) { select(host); }
+    ~UiPieceContextScope() { restore(); }
+
+    UiPieceContextScope(const UiPieceContextScope&) = delete;
+    UiPieceContextScope& operator=(const UiPieceContextScope&) = delete;
+
+    void select(const UiPanelHost& host) const;
+    void restore() const;
+
+    ImGuiContext* const imgui = ImGui::GetCurrentContext();
+    ImPlotContext* const implot = ImPlot::GetCurrentContext();
+    ImPlot3DContext* const implot3d = ImPlot3D::GetCurrentContext();
+};
+
 // Images up to 16,384 px (e.g. 128x128 feature maps and 28x28 digits) draw via
 // crisp pixel-exact merged rects; larger images (such as 256x256 maps) upload
 // through ImTextureData so draw lists stay compact.
@@ -34,6 +52,7 @@ public:
     UiImageTexturePool(const UiImageTexturePool&) = delete;
     UiImageTexturePool& operator=(const UiImageTexturePool&) = delete;
 
+    void prepare(ImGuiContext* destination);
     void begin_frame();
     ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
@@ -92,7 +111,8 @@ public:
         std::vector<UiWidgetRect>& widgets,
         std::string panel_id = {},
         UiSceneProvider* scene_provider = nullptr,
-        UiImageTexturePool* image_pool = nullptr);
+        UiImageTexturePool* image_pool = nullptr,
+        bool include_overlays = false);
     ~ImGuiUiBackend() override;
 
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
@@ -121,9 +141,14 @@ public:
     void dummy(float w, float h) override;
     void indent_begin(float w) override;
     void indent_end(float w) override;
+    // In the control chrome, a disabled block draws with the chrome's own disabled tokens (label faint, border
+    // rule_faint, no fill), as sternbild::key_button does, and not with the style alpha. Other pieces keep the alpha.
+    void set_control_chrome(bool on) { control_chrome_ = on; }
+    void set_table_font(ImFont* font) { table_font_ = font; }
     void disabled_begin(bool disabled) override;
     void disabled_end() override;
     void set_cursor_pos(float x, float y) override;
+    std::pair<float, float> cursor_pos() override;
     void set_next_width(float w) override;
     float text_width(std::string_view text, bool mono) const override;
     float frame_height() const override;
@@ -846,15 +871,19 @@ public:
     void draw_field_value_column(ImVec2 origin, float value_w, float row_h, std::string_view value_text);
 
     const UiLookColors& look_;
+    ImFont* table_font_ = nullptr;
+    bool control_chrome_ = false;
+    // One entry for each open disabled block: whether it pushed the chrome's tokens, and so must pop them.
+    std::vector<bool> disabled_tokens_;
     ImVec2 panel_min_;
     ImVec2 panel_max_;
     std::vector<UiWidgetRect>& widgets_;
+    bool include_overlays_ = false;
     // The panel window that this backend draws into, and its draw data before the frame.
     ImGuiWindow* root_window_ = nullptr;
     std::size_t root_base_bytes_ = 0;
-    // Draw bytes of each window of the panel that a check saw as the current window. Only the current
-    // window grows between two checks (ImPlot opens no child window), and an exact walk at the end of
-    // the frame counts what a call added to a window that it closed itself.
+    // Cache the draw bytes of the current window between checks. The final walk also counts
+    // draw bytes that a host call adds to a window it opens and closes.
     mutable std::map<const ImGuiWindow*, std::size_t> seen_draw_bytes_;
     mutable std::size_t draw_bytes_ = 0;
     std::size_t scene_staged_bytes_ = 0;

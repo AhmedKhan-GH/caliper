@@ -677,7 +677,7 @@ State and source tables connect a UI piece to the open blueprint session without
 
 Frame metadata, cursor state, and linked selections arrive through `ctx`, `cursor`, and `picks`. The `ctx` table supplies `ctx.width`, `ctx.height`, `ctx.dt`, `ctx.frame`, `ctx.step`, and `ctx.viewer_only`. `cursor.get()` returns a read-only `CursorInfo` table with the active step, kept step bounds, live flag, playback state, and kept `steps` array. `cursor.set(target)` jumps to a step number or applies a `CursorSetOpts` table, `cursor.step(delta)` steps through kept history, and `cursor.follow()` resumes live mode. `picks.selection(space_or_panel?)` and `picks.hovered(space_or_panel?)` read versioned picks across key spaces, while `picks.select(target?)`, `picks.hover(target?)`, and `picks.version(space?)` update or query pick state.
 
-Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` update values directly, and `cmd.run(name, args?)` queues typed commands. Each `cmd.run` call appends a typed request to a per-frame buffer and never invokes session code inside Dear ImGui. After panel draw finishes, `BlueprintRuntime` drains that buffer into `CommandQueue` (`src/builder/include/caliper_builder/commands/queue.h`). Every command thus runs through schema validation, `CommandJournal` (`src/builder/include/caliper_builder/commands/journal.h`), `CommandHistory` (`src/builder/include/caliper_builder/commands/history.h`), and `run.start` or `run.fork` review cards. Offscreen `panel.render` frames suppress outbound commands completely. In Caliper Web, `ctx.viewer_only` is `true`, `cmd.run` sends no HTTP write requests, and `state.set`, `picks.select`, and `cursor.*` stay local to the page.
+Interactive writes use two paths: `state.set`, `picks.select`, and `cursor.*` update values directly, and `cmd.run(name, args?)` queues typed commands. Each `cmd.run` call appends a typed request to a per-frame buffer and never invokes session code inside Dear ImGui. After panel draw finishes, `BlueprintRuntime` drains that buffer into `CommandQueue` (`src/builder/include/caliper_builder/commands/queue.h`). Every command thus runs through schema validation, `CommandJournal` (`src/builder/include/caliper_builder/commands/journal.h`), `CommandHistory` (`src/builder/include/caliper_builder/commands/history.h`), and `run.start` review cards, while `run.fork` refuses until the Training Debugger arrives. Offscreen `panel.render` frames suppress outbound commands completely. In Caliper Web, `ctx.viewer_only` is `true`, `cmd.run` sends no HTTP write requests, and `state.set`, `picks.select`, and `cursor.*` stay local to the page.
 
 | Module | Members and Signatures | Scope and Access |
 |---|---|---|
@@ -814,13 +814,17 @@ Luau `buffer` values pass as binary sidecar payloads, not JSON number arrays, th
 
 `RunControls` keeps at most one `run.eval` request in flight on the wire for each requester. A request without a key is one requester, and each `key` of a scores request is another requester ([Requests by Key](#requests-by-key)). While the request of a requester waits for a reply, newer calls of that requester overwrite its single pending slot. When the reply arrives, the transport dispatches the newest pending input of that requester immediately. Rapid pointer drags thus stay responsive and never trigger `interpret.busy`.
 
-A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. Use a newer `eval.classification` snapshot to pair class scores with their input. Check its input values too, because other controls can submit evaluations.
+A tensor snapshot exposes `generation`, the version of its served source. Zero means that the source has no version. A native instrument binds its own evaluation results through the usual `live:eval.*` names. The app keeps those results with the instrument that sends the request.
+
+A native `cmd.run("run.eval", args)` call returns the ID of the new request. Call `sources.evaluation_id(slot)` to read the ID of a ready tensor. Compare the IDs before you display a result for new input. All tensors in one full reply carry the same ID. A held cursor reads that complete record at its retained step.
+
+A scores request can take the full reply's ID as the third argument to `cmd.run`. The second value from `sources.evaluation_id(slot)` gives that ID on the scores reply. Use it when a panel displays scores beside the input from another reply. An explicit recording source can show legacy data through `run:<id>/eval.*`.
 
 A classification evaluation also publishes `live:eval.classification` as one tensor. Each row contains the model step, flattened input, and class probabilities, in that order. A step of `-1` means that the step is unknown. The row pairs input and output in one snapshot, even when other panels submit evaluations. For MNIST, its shape is `[B, 795]`: one step, 784 normalized pixels, and ten probabilities.
 
 A grayscale evaluation batch exposes every sample in the tiled `live:eval.input` source. A single sample keeps its two-dimensional image shape.
 
-Each completed evaluation publishes read-only live sources on every watched model: `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act`. A single-sample evaluation also publishes `live:eval.single.*` sources. Batch evaluations leave these sources unchanged, so their shapes and retained steps remain stable. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card ([Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)).
+Each completed evaluation supplies `live:eval.input`, `live:eval.output`, `live:eval.probs`, and `live:eval.<module>.act` to the requester. The instrument's `live:eval.single.*` sources keep its most recent single-sample reply when a batch arrives. The shared views for external callers keep their own most recent single-sample reply. In `LiveCatalog`, 4-D `(B, C, H, W)` feature maps untile into `[C, H, W]` tensors for `sources.tensor(slot)`. `run.eval` carries `effect = "read"` and runs with no review card. [Read-Only Model Evaluation](../agents/run-control-and-events.md#read-only-model-evaluation)
 
 ```luau
 --!strict
@@ -905,12 +909,13 @@ cmd.run("run.eval", {
 
 ### Example Instruments
 
-The built-in MNIST workspace (`examples/mnist/`) ships four blueprint instruments in `examples/mnist/instruments/` backed by versioned pieces in `examples/mnist/pieces/`:
+The built-in MNIST workspace (`examples/mnist/`) ships five blueprint instruments in `examples/mnist/instruments/` backed by versioned pieces in `examples/mnist/pieces/`:
 
-1. **Grand Tour** uses `mnist_class_axes@2` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@2` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#grand-tour)
-2. **Draw** (`examples/mnist/instruments/draw/draw.blueprint.toml`, [MNIST](../examples/mnist.md#draw)): Pairs `digit_draw_pad@3` on a 2-D vector surface with `conv_layer_maps@1`, `pool_and_channel_detail@1`, and `dense_layer_response@1` to inspect live activations through `run.eval`.
-3. **Digit Occlusion** ([MNIST](../examples/mnist.md#digit-occlusion)): Moves an occlusion square over a probe digit and shows the linked class scores through `run.eval`.
-4. **Spatial Invariance** ([MNIST](../examples/mnist.md#spatial-invariance)): Moves a translation handle over a probe digit and shows the prediction across nine shifts through `run.eval`.
+1. **Class Separation** uses `mnist_class_axes@5` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@4` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#class-separation)
+2. **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`, [MNIST](../examples/mnist.md#stroke-evidence)): Pairs `digit_draw_pad@4` on a 2-D vector surface with `conv_layer_maps@2`, `pool_and_channel_detail@2`, `dense_layer_response@2`, and `stroke_evidence@1` to inspect live activations and occlusion evidence through `run.eval`.
+3. **Decision Boundary** (`examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml`, [MNIST](../examples/mnist.md#decision-boundary)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@3` and `morph_boundary_stage@5` to trace class flips across probe digits.
+4. **Digit Occlusion** ([MNIST](../examples/mnist.md#digit-occlusion)): Moves an occlusion square over a probe digit and shows the linked class scores through `run.eval`.
+5. **Spatial Robustness** ([MNIST](../examples/mnist.md#spatial-robustness)): Moves a translation handle over a probe digit and shows the prediction across nine shifts. It also shows the loss landscape over rotation and shift through `run.eval`.
 
 Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explorer/` and `tests/fixtures/mnist_dashboard/`) verify offscreen capture, layout, and runtime checks across Caliper App and Caliper Web. [Instrument Design](../agents/instrument-design.md) explains the design method, reference breakdowns, readability budgets, and UI lint rules for UI pieces.
 
@@ -958,7 +963,9 @@ The last good frame includes child windows from `ui.area`, scroll regions, and t
 
 Scene views also retain separate color targets for tentative frames. Texture leases keep cached targets alive after viewport eviction. A persistent error clears the saved frame before texture release. The texture retirement owner survives panel closure until the renderer releases uploaded textures.
 
-The soak test (`caliper_ui_soak_tests`, `tests/ui_piece/test_ui_soak.cpp`) runs 2,000 frames after warmup on all six MNIST exemplar pieces. It covers `conv_layer_maps`, `dense_layer_response`, `digit_draw_pad`, `mnist_class_axes`, `mnist_digit_inspector`, and `pool_and_channel_detail`. Every exemplar finishes 2,000 frames with zero refusals and a flat post-GC heap. Acceptance tests in `caliper_ui_tests` and `caliper_blueprint_runtime_gpu` verify a `256x256` map and a `100,000`-point `scene.points` call with zero refusal.
+The nightly soak test (`caliper_ui_soak_tests`, `tests/ui_piece/test_ui_soak.cpp`) draws 2,000 frames after warmup for eleven MNIST cases. It covers `conv_layer_maps`, `dense_layer_response`, `digit_draw_pad`, `mnist_class_axes`, `mnist_digit_inspector`, `morph_boundary_stage`, `morph_digit_selector`, and `pool_and_channel_detail`. It also covers `digit_occlusion`, `mnist_probe_scores`, and `spatial_robustness`.
+
+The test checks for drawing errors and error cards. It allows up to 2 KiB of post-GC heap span and up to 2 KiB of growth from warmup or frame 500. It also requires peak heap to stay below `caliper_ui::limits::kMemoryBytesMax`. Acceptance tests in `caliper_ui_tests` and the three Blueprint Runtime GPU shards verify a `256x256` map and a `100,000`-point `scene.points` call with zero refusal. Those three shards are `caliper_blueprint_runtime_gpu`, `caliper_blueprint_runtime_gpu_gallery`, and `caliper_blueprint_runtime_gpu_exemplars`.
 
 ### Foreign Piece Review Card
 
@@ -980,7 +987,6 @@ The table below lists the UI guards, their limits, and the failure that each gua
 | Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
 | Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`). A runaway allocation fails inside the piece, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
 | Frame host memory guard (`kFrameHostBytesMax`) | `134,217,728 B` (`128 MiB`) | Native memory that one frame allocates: draw lists, textures, staged scene data, widget records, state values, paths and transforms. Equals the cap on one resource version. To be derived (`piece_ui_frame_host_bytes_max`) |
-| Static type-check timeout (`kTypeCheckMsMax`) | `500.0 ms` | Luau's own `Luau::FrontendOptions::moduleTimeLimitSec` at load (`piece_ui_typecheck_ms_max`) |
 | Scene viewport guard (`kSceneViewsMax`) | `32` viewports | Equals `UiSceneHost::kMaxCachedViewports` (`piece_ui_scene_views_max`) |
 | Tensor value guard (`kTensorValuesMax`) | `1,048,576` values | Bounds the native copy of a tensor source outside the Luau heap. To be derived (`piece_ui_tensor_values_max`) |
 | Table row guard (`kTableRowsMax`) | `262,144` rows | Bounds the native copy of table rows outside the Luau heap. To be derived (`piece_ui_table_rows_max`) |
@@ -1025,7 +1031,6 @@ Before it freezes `globalTypes`, the checker removes all forbidden globals (`os`
 Registered UI piece refusal, lint, and runtime codes (registry/codes.toml):
   piece.ui_parse_error      Luau syntax/compile error, source over 256 KiB, or rejected directive / type function
   piece.ui_type_error       Strict Luau type-check diagnostic with 1-based line and column
-  piece.ui_check_timeout    Static type check exceeded moduleTimeLimitSec (0.5 s)
   piece.ui_lint_slow_frame  Panel or control frame exceeded its quality budget (16.0 ms or [ui].frame_ms) in blueprint.check
   program.ui_error          Runtime Luau error or missing draw export caught by UiCheckpoint
   program.ui_over_memory    Luau heap passed the 64 MiB heap guard, or native frame data passed the 128 MiB frame guard
@@ -1047,6 +1052,8 @@ Replay records state, pick, cursor, parameter, and source reads inside each area
 `check_bad_data: true` adds empty, NaN, constant, and oversized source probes at each selected size. The checker replaces resolved slots in an isolated copy. Tensor probes preserve shape when possible. Oversized probes represent truncated input. Tensor payloads reach the script-copy limit with complete rows, and all slots set the truncation flag.
 
 The `checks` array contains the images and telemetry for each size and fixture. Expected empty and NaN inputs remain in those reports. Runtime errors and layout faults also enter the aggregate result and prevent reveal. Gesture replay uses real data at each selected size.
+
+The `piece.ui_lint_slow_frame` warning identifies the panel or control, the measured phase, and the time and quality budget. A panel warning reports the slowest successful settle or gesture frame that exceeded its budget. Reduce the work in each frame or move it into a program. The warning does not prevent reveal.
 
 The [Custom Interface Call Card](../reference/ui-call-card.md) lists every public declaration. [Instrument Design](../agents/instrument-design.md) defines the method and static token and gesture rules.
 
@@ -1077,13 +1084,17 @@ On every rendered frame inside a step, the checker diffs `ValueStore` versions, 
 
 ### Reference Gallery
 
-The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the four MNIST exemplars (`exemplars/grand_tour.png`, `exemplars/draw.png`, `exemplars/digit_occlusion.png`, and `exemplars/spatial_invariance.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`). It also holds `linked_picks/linked_picks.blueprint.toml`, its hover replay (`linked_picks/gestures.json`), and its `baseline.png` and `hovered.png` captures.
+The `tests/gallery/` folder stores reference PNG files at `960x600` and a manifest (`tests/gallery/manifest.json`) for visual regression checks. It holds baseline captures of the five MNIST exemplars (`exemplars/class_separation.png`, `exemplars/stroke_evidence.png`, `exemplars/decision_boundary.png`, `exemplars/digit_occlusion.png`, and `exemplars/spatial_robustness.png`) seeded from synthetic probe tensors. It holds a two-panel drag showcase (`gesture_replay/gesture_replay.blueprint.toml`), its scripted drag sequence (`gesture_replay/gestures.json`), and its `before.png` and `after.png` captures. For host motion, `tests/gallery/motion/` holds `motion.blueprint.toml`, `pieces/motion_tiles/1/`, `gestures.json`, `mid_flight.png`, and `settled.png`. It also holds `unified_drawing/unified_drawing.blueprint.toml` (`reference.png`) and `host_gestures/host_gestures.blueprint.toml` (`baseline.png`, `path_drag.png`, `plot_brush.png`, and `scene_lasso.png`). It also holds `linked_picks/linked_picks.blueprint.toml`, its hover replay (`linked_picks/gestures.json`), and its `baseline.png` and `hovered.png` captures.
 
 Four bad-data furniture fixtures under `tests/gallery/furniture/` cover empty, NaN, constant, and oversized data at `960x600`.
 
-The `caliper_blueprint_runtime_gpu` suite renders every gallery target and compares pixels against stored references. Its test files are in `src/host/blueprint_runtime/tests/`. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
+Three GPU shards render every gallery target and compare pixels against stored references: `caliper_blueprint_runtime_gpu`, `caliper_blueprint_runtime_gpu_gallery`, and `caliper_blueprint_runtime_gpu_exemplars`. Their test files are in `src/host/blueprint_runtime/tests/`. `tests/gallery/source_views/` adds `activation_1024.png` for a `1024x1024` activation tensor and `points_1m.png` for a `1,000,000`-point manifold in 3-D. The functional tests check peak Luau heap below `2 MiB` during range and camera changes. They impose no wall-clock speed limit. Each check requires pixel differences at or below `0.5%`.
 
-Furniture gallery checks also verify zero runtime errors, zero clipped text, zero text overlap, and PNG sizes below `150 KiB`. Run `caliper_blueprint_runtime_tests` with `CALIPER_TEST_UPDATE_GALLERY=1` to update reference images after an intentional visual change.
+Furniture gallery checks also verify zero runtime errors, zero clipped text, zero text overlap, and PNG sizes below `150 KiB`. To update reference images after an intentional visual change, run all three shards with `CALIPER_TEST_UPDATE_GALLERY=1`:
+
+```sh
+CALIPER_TEST_UPDATE_GALLERY=1 ctest --test-dir cmake-build-release -R '^caliper_blueprint_runtime_gpu(_gallery|_exemplars)?$'
+```
 
 Run the optional source-view benchmarks on an idle machine:
 
@@ -1159,7 +1170,7 @@ M9 (UI Piece Runtime) delivered the runtime in two phases. Later milestones exte
 2. **M9 Phase 2 (Full Interface and Builder Integration):** Done in [#117](https://github.com/AhmedKhan-GH/caliper/pull/117), [#120](https://github.com/AhmedKhan-GH/caliper/pull/120), [#122](https://github.com/AhmedKhan-GH/caliper/pull/122), [#124](https://github.com/AhmedKhan-GH/caliper/pull/124), [#125](https://github.com/AhmedKhan-GH/caliper/pull/125), and [#128](https://github.com/AhmedKhan-GH/caliper/pull/128). Phase 2 completed the v1 `ui`, `plot`, `canvas`, `theme`, `sources`, `picks`, and `cmd` bindings across Caliper App and Caliper Web. It added `plot.heatmap`, interactive plot handles, canvas input, small-tensor images, Builder `bind` schemas, foreign-piece review cards (`SPC-53`), Caliper MCP tools, and test fixtures.
 3. **M11 (Live Linked Views):** Done in [#130](https://github.com/AhmedKhan-GH/caliper/pull/130), [#132](https://github.com/AhmedKhan-GH/caliper/pull/132), [#142](https://github.com/AhmedKhan-GH/caliper/pull/142), [#149](https://github.com/AhmedKhan-GH/caliper/pull/149), and [#169](https://github.com/AhmedKhan-GH/caliper/pull/169). M11 fixed the `clicked` boolean and added a same-frame continuous channel from UI pieces to GPU views and the step cursor. It also embedded GPU scene views inside `ui` panels.
 4. **M15 (Custom Interface Layer):** In progress. Pull request [#204](https://github.com/AhmedKhan-GH/caliper/pull/204) delivered the initial foundation and slider component. M15 unifies vector drawing across `canvas`, `plot`, and `scene`, and it adds host gestures, same-frame linked keys, `anim` motion, and `ui.area` layout. It also adds host-loaded furniture modules, gesture replay and a gallery in `blueprint.check`, exemplar rebuilds, and blueprint format cleanup. M22 verifies browser gallery parity, and native app chrome and C++ instruments stay native.
-5. **M17 (Saved Instruments):** In progress. M17 adds saved and editable blueprint-based instruments and workspace pieces, opening any built-in exemplar as a saved instrument, undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`).
+5. **M17 (Saved Instruments):** Done. M17 added saved and editable blueprint-based instruments and workspace pieces, opening any built-in exemplar as a saved instrument, undo across restarts (`SPC-41`), one undo step per agent turn (`AGT-20`), and instruments in separate processes (`COR-22`). [Saved Instruments](../builder/saved-instruments.md) shows the steps.
 6. **M19 (Node Editor):** Planned. M19 adds a node editor for building and wiring instruments. Installable packages will extend Demo Manager when the ecosystem phase starts, with a catalog outside the app and an instrument entry type that installs pinned pieces without a Python environment.
 7. **M20 (Compiled WebAssembly Modules):** Planned. M20 adds sandboxed Rust, C, or C++ modules compiled to WebAssembly for irregular CPU-heavy work in Caliper App and Caliper Web, with a managed `caliper setup` toolchain and cached builds (`SPC-21`).
 8. **M22 (Browser Parity):** In progress. M22 brings M11 through M21 to Caliper Web with parity per component.

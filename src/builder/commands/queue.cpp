@@ -175,6 +175,35 @@ void CommandQueue::shutdown() {
     registry_.cancel_pending();
 }
 
+void CommandQueue::reject_next(Error error) {
+    Item item;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shut_ || items_.empty()) return;
+        item = std::move(items_.front());
+        items_.pop_front();
+    }
+    const bool decision = item.kind != Kind::invoke;
+    std::string id = std::move(item.invocation.id);
+    if (decision) registry_.cancel_approval(item.approval, &id);
+
+    CommandResult result = CommandResult::failure(id, std::move(error));
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (shut_) {
+            result = shutdown_result(id);
+        } else if (decision) {
+            remember(item.approval, result);
+            const auto waiting = waiting_approval_.find(item.approval);
+            if (waiting != waiting_approval_.end()) {
+                waiting->second.promise.set_value(result);
+                waiting_approval_.erase(waiting);
+            }
+        }
+    }
+    item.promise.set_value(std::move(result));
+}
+
 std::optional<QueuedItem> CommandQueue::peek() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (shut_ || items_.empty()) return std::nullopt;

@@ -5,6 +5,7 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <string>
@@ -131,4 +132,73 @@ TEST_CASE("sternbild_fonts: missing display font clears GPOS kerning and falls b
     ImGui::Render();
     ui.complete_textures();
     CHECK(x_after > x_before);
+}
+
+TEST_CASE("sternbild_fonts: escape_missing_glyphs preserves supported glyphs and escapes missing code points reversibly") {
+    // Without an active ImGui context and with a null font, all non-ASCII bytes escape.
+    CHECK(sternbild::escape_missing_glyphs(nullptr, "/opt/plain/bin/python") == "/opt/plain/bin/python");
+    CHECK(sternbild::escape_missing_glyphs(nullptr, "caf\xC3\xA9") == R"(caf\u00e9)");
+
+    HeadlessFontContext ui;
+    REQUIRE(sternbild::load_fonts(sternbild::default_font_paths()));
+    ImFont* ui_font = sternbild::fonts().ui;
+    ImFont* mono_font = sternbild::fonts().mono;
+    REQUIRE(ui_font != nullptr);
+    REQUIRE(mono_font != nullptr);
+
+    // Bundled Sternbild fonts cover Latin-1 accents and punctuation but lack CJK glyphs.
+    CHECK(ui_font->IsGlyphInFont(static_cast<ImWchar>(0x00E9)));
+    CHECK(mono_font->IsGlyphInFont(static_cast<ImWchar>(0x00E9)));
+    CHECK(ui_font->IsGlyphInFont(static_cast<ImWchar>(0x00B7)));
+    CHECK(ui_font->IsGlyphInFont(static_cast<ImWchar>(0x2026)));
+    CHECK_FALSE(ui_font->IsGlyphInFont(static_cast<ImWchar>(0x9879)));
+    CHECK_FALSE(mono_font->IsGlyphInFont(static_cast<ImWchar>(0x9879)));
+    CHECK_FALSE(ui_font->IsGlyphInFont(static_cast<ImWchar>(0x76EE)));
+    CHECK_FALSE(mono_font->IsGlyphInFont(static_cast<ImWchar>(0x76EE)));
+
+    const std::string raw_path =
+        "/workspace/caf\xC3\xA9/" + std::string(R"(\u9879)") + "/\xE9\xA1\xB9\xE7\x9B\xAE/\xF0\x9F\xA7\xAA/.venv/bin/python";
+    // Quoted JSON string as produced by run_card_field_text (literal backslash doubled to \\).
+    const std::string quoted =
+        "\"/workspace/caf\xC3\xA9/\\\\u9879/\xE9\xA1\xB9\xE7\x9B\xAE/\xF0\x9F\xA7\xAA/.venv/bin/python\"";
+    const std::string expected_escaped =
+        "\"/workspace/caf\xC3\xA9/\\\\u9879/\\u9879\\u76ee/\\ud83e\\uddea/.venv/bin/python\"";
+
+    for (ImFont* font : {ui_font, mono_font, static_cast<ImFont*>(nullptr)}) {
+        const std::string escaped = sternbild::escape_missing_glyphs(font, quoted);
+        CHECK(escaped == expected_escaped);
+        CHECK(nlohmann::json::parse(escaped).get<std::string>() == raw_path);
+
+        // Invalid UTF-8 sequences (lone high byte, overlong, truncated, surrogate, > U+10FFFF) escape byte-by-byte.
+        const std::string invalid_mixed =
+            "caf\xC3\xA9/\xFF/\xC0\xAF/\xE9\xA1/\xED\xA0\x80/\xF4\x90\x80\x80/\xE9\xA1\xB9\xE7\x9B\xAE/\xF0\x9F\xA7\xAA";
+        CHECK(sternbild::escape_missing_glyphs(font, invalid_mixed) ==
+              "caf\xC3\xA9/\\xff/\\xc0\\xaf/\\xe9\\xa1/\\xed\\xa0\\x80/\\xf4\\x90\\x80\\x80/"
+              "\\u9879\\u76ee/\\ud83e\\uddea");
+    }
+
+    // Rendering the escaped string in both bundled faces must never require the fallback glyph.
+    sternbild::apply_style();
+    auto draw_once = [&] {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(1200.0f, 120.0f));
+        if (ImGui::Begin("##escape_glyphs_check")) {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddText(ui_font, sternbild::font_size::ui, ImVec2(8.0f, 8.0f), 0xFFFFFFFFu, expected_escaped.c_str());
+            dl->AddText(mono_font, sternbild::font_size::mono, ImVec2(8.0f, 40.0f), 0xFFFFFFFFu,
+                        expected_escaped.c_str());
+        }
+        ImGui::End();
+        ImGui::Render();
+        ui.complete_textures();
+    };
+    draw_once();
+    draw_once();
+    ImFontBaked* ui_baked = ui_font->GetFontBaked(sternbild::font_size::ui);
+    ImFontBaked* mono_baked = mono_font->GetFontBaked(sternbild::font_size::mono);
+    REQUIRE(ui_baked != nullptr);
+    REQUIRE(mono_baked != nullptr);
+    CHECK(ui_baked->FallbackGlyphIndex == -1);
+    CHECK(mono_baked->FallbackGlyphIndex == -1);
 }

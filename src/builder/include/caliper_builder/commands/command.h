@@ -60,8 +60,11 @@ enum class CommandEffect { unset, read, edit, change, run };
 const char* command_effect_name(CommandEffect effect);
 std::optional<CommandEffect> command_effect_from_name(std::string_view name);
 
+inline constexpr std::size_t kMaxCommandBriefChars = 90;
+
 struct CommandDescriptor {
     std::string name;     // group.verb
+    std::string brief;    // one sentence of at most kMaxCommandBriefChars characters, for tool selection
     std::string summary;  // what the command does, for an agent that has never seen Caliper
     nlohmann::json args = nlohmann::json::object();    // JSON Schema of the arguments (an object schema)
     nlohmann::json result = nlohmann::json::object();  // JSON Schema of the result
@@ -79,12 +82,13 @@ struct CommandDescriptor {
 
 Error check_command_name(std::string_view name);
 
-// Checks the name, the summary, both schemas (within the subset; `args` an
-// object schema) and that every example passes `args` ("command.bad_descriptor").
+// Checks the name, the brief, the summary, both schemas (within the subset;
+// `args` an object schema) and that every example passes `args`
+// ("command.bad_descriptor").
 Error check_command_descriptor(const CommandDescriptor& descriptor);
 
-// {"name", "summary", "args", "result", "examples", "mutates", "destructive",
-// "frame_thread", "agents", "effect"}.
+// {"name", "brief", "summary", "args", "result", "examples", "mutates",
+// "destructive", "frame_thread", "agents", "effect"}.
 nlohmann::json command_descriptor_to_json(const CommandDescriptor& descriptor);
 
 // "panel_create" for "panel.create", and back; an empty string when the input
@@ -113,6 +117,12 @@ struct CommandInvocation {
     std::string client;
     // The UI panel that issued cmd.run. Internal context, never a JSON argument.
     std::string source_panel;
+    // Native instrument context for a run.eval submitted by a UI piece.
+    std::string evaluation_owner;
+    std::string evaluation_id;
+    std::string parent_evaluation;
+    std::string evaluation_run;
+    std::string evaluation_attachment;
     // Out-of-band binary payloads (for example, a Luau buffer passed via cmd.run)
     // keyed by argument field name so JSON schema checks and CommandJournal stay tiny.
     std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
@@ -126,6 +136,12 @@ struct CommandInvocation {
     std::shared_ptr<const std::atomic<bool>> turn_open;  // shared with the authenticated connection or prompt
     // A view refresh reads data without a command from the person.
     bool view_refresh = false;
+    // The app's Save Instrument dialog names the draft in the same write.
+    // This context comes from the local dialog and is never serialized.
+    std::string instrument_save_title;
+    // A local file action can open its copy only while the original document
+    // is still open. Zero expects an empty workspace. Never serialized.
+    std::optional<std::uint64_t> expected_document;
 };
 
 // Checks the id, the name, the group and the merge key, and that `args` is an

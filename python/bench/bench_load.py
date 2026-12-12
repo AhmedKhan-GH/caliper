@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "acceptance"))
 
-from grand_tour_instrument import (  # noqa: E402
+from class_separation_instrument import (  # noqa: E402
     DEFAULT_DATA_DIR,
     EXAMPLE_DIR,
     AgentSession,
@@ -33,13 +33,13 @@ from grand_tour_instrument import (  # noqa: E402
     stop_proc,
 )
 
-TABS = ("digit_occlusion", "draw", "spatial_invariance", "grand_tour")
+TABS = ("digit_occlusion", "stroke_evidence", "decision_boundary", "spatial_robustness", "class_separation")
 # The first five live passes recorded publications up to 6.10 seconds after a switch.
 # Ten seconds is an observation window estimate and carries no readiness requirement.
 OBSERVE_S = {"launch": 3, "live": 10, "paused": 5, "ended": 2}
 POLL_S = 0.05
 SETTLE_NS = 150_000_000  # Allow several frames after a logged state change.
-GUARD_S = 90  # Grand Tour startup guard. An expired guard fails the pass.
+GUARD_S = 90  # Class Separation startup guard. An expired guard fails the pass.
 FINISH_GUARD_S = 180
 STEPS = 400
 # The default Mac Studio run finished in 2.29 s. Ten such intervals allow five live observations.
@@ -338,20 +338,32 @@ def check_state(state, entry, paused_step):
     )
 
 
-def finish_run(app, session, work, run, expected_steps=STEPS):
+def finish_run(app, session, work, run, expected_steps=STEPS, *, stop_at_finish=False, log_name="run-tail.log"):
+    terminal = ("exited", "stopped", "failed")
+    states = (*terminal, "finished") if stop_at_finish else terminal
+    deadline = time.monotonic() + FINISH_GUARD_S
     exit_entry = wait_for(
-        app, "natural MNIST exit",
-        lambda: (entry if (entry := run_status(session, run)).get("state") in ("exited", "stopped", "failed")
-                 else None),
+        app, "MNIST to finish" if stop_at_finish else "natural MNIST exit",
+        lambda: (entry if (entry := run_status(session, run)).get("state") in states else None),
         FINISH_GUARD_S,
     )
+    if exit_entry["state"] == "finished":
+        if exit_entry.get("step") != expected_steps:
+            raise Fail(f"MNIST finished at step {exit_entry.get('step')}, expected {expected_steps}")
+        session.call("run_stop", {"run": run})
+        exit_entry = wait_for(
+            app, "MNIST to exit after its final step",
+            lambda: (entry if (entry := run_status(session, run)).get("state") in terminal else None),
+            max(0.0, deadline - time.monotonic()),
+        )
     logs = session.call("run_logs", {"run": run, "lines": 200})["lines"]
-    (work / "run-tail.log").write_text("\n".join(logs) + "\n", encoding="utf-8")
+    log_path = work / log_name
+    log_path.write_text("\n".join(logs) + "\n", encoding="utf-8")
     summary = next((m for line in reversed(logs) if (m := re.fullmatch(
         r"done\s+steps=(\d+)\s+elapsed=([\d.]+)s\s+rate=([\d.]+) steps/s\s+.*", line.strip()
     ))), None)
     if not check_state("ended", exit_entry, None) or not summary or int(summary[1]) != expected_steps:
-        raise Fail(f"MNIST did not finish {expected_steps} steps. See {work / 'run-tail.log'}")
+        raise Fail(f"MNIST did not finish {expected_steps} steps. See {log_path}")
     if not any(line.startswith("device mps,") for line in logs):
         raise Fail("The MNIST run did not report Metal training")
     return exit_entry, {"steps": int(summary[1]), "elapsed_s": float(summary[2]),
@@ -368,24 +380,28 @@ def demo_id(session):
 
 def scan_progress(session, tab, state, start_ns):
     # The MNIST probe piece scans a 23-by-23 cover or nine shifts of 512 digits.
-    total = {"digit_occlusion": 23 * 23, "spatial_invariance": 512 * 9}.get(tab)
+    total = {"digit_occlusion": 23 * 23, "spatial_robustness": 512 * 9}.get(tab)
     if total is None or state == "ended":
         return {}
     deadline = time.monotonic() + (15 if state == "paused" else 0)
     while True:
-        values = {v["id"]: v["value"] for v in session.call(
-            "state_get", {"ids": ["completed", "scan_step"]})["states"]}
+        ids = (["sr_scan_digits", "sr_scan_total", "sr_scan_step_lo", "sr_scan_step_hi"]
+               if tab == "spatial_robustness" else ["completed", "scan_step"])
+        values = {v["id"]: v["value"] for v in session.call("state_get", {"ids": ids})["states"]}
         now = time.monotonic_ns()
-        if values["completed"] == total or time.monotonic() >= deadline:
-            return {"scan": {**values, "total": total, "observed_ns": now - start_ns}}
+        complete = (values["sr_scan_digits"] == values["sr_scan_total"] == 512
+                    if tab == "spatial_robustness" else values["completed"] == total)
+        if complete or time.monotonic() >= deadline:
+            return {"scan": {**values, "total": 512 if tab == "spatial_robustness" else total,
+                             "observed_ns": now - start_ns}}
         time.sleep(POLL_S)
 
 
 def switch_pass(args, work, state, repeat, programs, rows):
     ui = "; ".join([
         f"patience {GUARD_S + FINISH_GUARD_S}", "setup dismiss", "page landing",
-        "click demo:mnist", "touch launch.ready", "wait-file launch.go",
-        "click demo-launch:mnist", "page blueprint", "cards 1", "tab grand_tour", "touch launch.selected",
+        "click section:demos", "click demo:mnist", "touch launch.ready", "wait-file launch.go",
+        "click demo-launch:mnist", "page blueprint", "cards 0", "tab class_separation", "touch launch.selected",
         *[action for tab in TABS for action in (
             f"wait-file {tab}.go", f"click tab:{tab}", f"tab {tab}", "leave", f"touch {tab}.selected",
         )],
@@ -397,18 +413,10 @@ def switch_pass(args, work, state, repeat, programs, rows):
         wait_for(app, "the MNIST landing selection", (work / "launch.ready").is_file)
         launch_start = time.monotonic_ns()
         (work / "launch.go").touch()
-        wait_for(app, "the default tab and run approval", (work / "launch.selected").is_file)
-        with session.approvals.open("a", encoding="utf-8") as approvals:
-            decision = "deny" if state == "live" else "approve"
-            approvals.write(f"{decision} run.start ui\n")
-        if state == "live":
-            # The Runs command uses the shipped arguments with a longer live observation interval.
-            config = tomllib.loads((EXAMPLE_DIR / "demo.toml").read_text(encoding="utf-8"))["run"]
-            run_args = list(config["args"])
-            run_args[run_args.index("--steps") + 1] = str(LIVE_STEPS)
-            run = session.call("run_start", {"script": config["script"], "args": run_args})["run"]["id"]
-        else:
-            run = wait_for(app, "the managed MNIST run", lambda: demo_id(session))
+        wait_for(app, "the default tab without an approval card", (work / "launch.selected").is_file)
+        runs_dir = work / "data" / "demos" / "mnist" / "workspace" / "runs"
+        wait_for(app, "the stock run's folder", lambda: runs_dir.is_dir() and any(runs_dir.iterdir()))
+        run = wait_for(app, "the managed MNIST run", lambda: demo_id(session))
         paused_step = None
         if state == "paused":
             wait_for(app, "a running MNIST checkpoint", lambda: check_state("live", run_status(session, run), None))
@@ -419,24 +427,32 @@ def switch_pass(args, work, state, repeat, programs, rows):
                          and entry.get("attached") and entry.get("step") else None),
             )
             paused_step = paused["step"]
-        launch = observe(app, trace, "grand_tour", "launch", launch_start, programs["grand_tour"], ())
+        launch = observe(app, trace, "class_separation", "launch", launch_start, programs["class_separation"], ())
         first_entry = run_status(session, run)
         outcome, end, before, window, publication = launch
         if not any(e.stage in REBUILD for e in window):
             raise Fail(f"No viewer load records for the landing launch in {work.name}")
         rows.extend(describe({
-            "state": "launch", "pass_state": state, "pass": repeat, "from": "landing", "tab": "grand_tour",
+            "state": "launch", "pass_state": state, "pass": repeat, "from": "landing", "tab": "class_separation",
             "start_ns": launch_start, "end_ns": end, "view": outcome, "valid_state": True,
             "viewer_pid": app.pid, "run_id": run, "run_after": first_entry, "work": work.name,
             "load_1m": [load_start, os.getloadavg()[0]],
-        }, before, window, publication, args.blueprints["grand_tour"]))
+        }, before, window, publication, args.blueprints["class_separation"]))
 
         if state == "ended":
-            finish_run(app, session, work, run)
+            finish_run(app, session, work, run, stop_at_finish=True)
         elif state == "live":
+            # Record the stock launch first, then use the long run for the tab switches.
+            finish_run(app, session, work, run, stop_at_finish=True, log_name="stock-run-tail.log")
+            config = tomllib.loads((EXAMPLE_DIR / "demo.toml").read_text(encoding="utf-8"))["run"]
+            run_args = list(config["args"])
+            run_args[run_args.index("--steps") + 1] = str(LIVE_STEPS)
+            live_start = time.monotonic_ns()
+            run = session.call("run_start", {"script": config["script"], "args": run_args})["run"]["id"]
             wait_for(app, "a running MNIST checkpoint", lambda: check_state("live", run_status(session, run), None))
+            trace.events = [event for event in trace.read() if event.start_ns >= live_start]
 
-        previous = "grand_tour"
+        previous = "class_separation"
         for tab in TABS:
             prior = run_status(session, run)
             if not check_state(state, prior, paused_step):
@@ -463,7 +479,7 @@ def switch_pass(args, work, state, repeat, programs, rows):
         if state != "ended":
             if state == "paused":
                 session.call("run_pause", {"run": run, "op": "resume"})
-            finish_run(app, session, work, run, LIVE_STEPS if state == "live" else STEPS)
+            finish_run(app, session, work, run, LIVE_STEPS if state == "live" else STEPS, stop_at_finish=True)
 
 
 def blueprint_path(tab):
@@ -528,7 +544,7 @@ def report(stream, mode, metadata, rows):
     print(f"# MNIST {'Tab Switches' if mode == 'switch' else 'Shared Program Training Rate'}", file=stream)
     if mode == "switch":
         print("\nThe app opens the MNIST demo from the landing page. Paused and ended runs use the default 400 steps. "
-              f"Live passes use the same training arguments with {LIVE_STEPS} steps. The return to Grand Tour follows its use at launch. "
+              f"Live passes use the same training arguments with {LIVE_STEPS} steps. The return to Class Separation follows its use at launch. "
               "A host frame records renderer submission after the gate clears. "
               "An unresolved state records only the bounded observation.", file=stream)
         print("\nView times and run wait start at instrument.open when the command has a trace. "

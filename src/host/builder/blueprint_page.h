@@ -62,6 +62,7 @@
 struct BlueprintInstrumentFacts;   // ui/landing_screen.h
 namespace caliper_builder {
 class Session;
+struct ProgramStatus;
 }
 struct CaliperCore;       // embed/embed_core.h: the core whose live views hold an attached script's scenes
 
@@ -212,6 +213,17 @@ public:
     void set_open_in_browser(std::function<std::string(const std::string& instrument_id)> open);
     // The Save button offers a new ID for a bundled original.
     void set_save_copy(std::function<bool(const std::string&, std::function<void()>)> offer);
+    // New Instrument on the workspace page (JetBrains and Xcode make a new
+    // file inside the project window): F3, shown in the page bar, the "+" at
+    // the end of the instrument tabs, and the action of a project with no
+    // instrument, whose page says so in one sentence. Null leaves them out.
+    void set_new_instrument(std::function<void()> make);
+    // The built-in demo's Run Again action in the page bar while the demo has an ended run and no live run;
+    // empty when no restart is offered. Named after GitHub Actions' completed-run Re-run header action.
+    void set_run_again(std::function<void()> run_again);
+    // The open project's name, which the page bar and title() give while no
+    // instrument is open.
+    void set_project_name(std::string name);
     // Where Properties reads the names of a catalog source's dims, such as a
     // live view's (AppProviders::dim_names()); none without it.
     void set_dim_names(std::function<std::vector<std::string>(const std::string& catalog_id)> names);
@@ -220,6 +232,9 @@ public:
     // core), asked at each frame. Without it every scene panel shows that
     // its source is offline.
     void set_live_core(std::function<CaliperCore*()> core);
+    // The statuses of the attached script's programs, asked at each frame: a panel whose program
+    // runs at a lower rate by its own limits.time_ms shows the Slow badge.
+    void set_script_statuses(std::function<std::vector<caliper_builder::ProgramStatus>()> statuses);
     // The app's test seam for a pick in a scene panel: a click at (u, v),
     // each from 0 to 1 across the panel's content, at the next frame. Its
     // result is a pick event with the panel's id (design/instruments.md).
@@ -251,6 +266,9 @@ public:
     // the browser shows the saved dashboard, once a link was given out while
     // the open blueprint has unsaved changes; "" otherwise. For the input driver.
     std::string browser_note() const;
+    // One more fact in the status bar, such as the app's note that a demo script was changed; "" for none.
+    // `title` is the title of the same note as a page notice in the panels' place.
+    void set_status_note(const std::string& note, const std::string& title);
     // For the hidden app's input driver (builder/blueprint_ui_driver.h): a shown
     // panel's rectangle in window points, and the inline surface's state
     // ("idle" before any ⌘K).

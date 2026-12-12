@@ -28,6 +28,7 @@ EVAL_WAITERS_MAX = 256
 # in flight with their replies (limit live_interpretations_max), so that the app and the run agree.
 EVAL_KEYS_MAX = 64
 REPLY_VIEW = protocol.EVAL_REPLY_VIEW
+_OWNED_REPLY_PREFIXES = (f"{protocol.EVAL_OWNED_VIEW}.", f"{protocol.EVAL_OWNED_SINGLE_VIEW}.")
 FLOAT32_MIN_NORMAL = 1.17549435e-38
 
 
@@ -294,11 +295,12 @@ class WatchEvalService:
         self._modules = _filter_modules(picked_modules)
         self._lock = threading.Lock()
         self._closed = False
-        self._waiting: dict[str, _Waiting] = {}     # by key, in the order in which the keys began to wait
+        self._waiting: dict[tuple[bool, str], _Waiting] = {}  # by namespace and key, in arrival order
         self._waiter_count = 0
         self._republish_views: set[str] = set()
         self._last_views: list[tuple[str, Any, dict]] = []
         self._last_replies: dict[str, tuple[str, Any, dict]] = {}   # by reply view
+        self._owned_publications: dict[str, int] = {}
         self._last_view_names: tuple[str, ...] = ()
         self._seen_subs: set = set()
         self._has_pending = False
@@ -353,6 +355,11 @@ class WatchEvalService:
             self._republish_views.clear()
             self._last_views.clear()
             self._last_replies.clear()
+            if self._owned_publications:
+                from . import _publish
+
+                _publish._remove_versions(self._owned_publications)
+                self._owned_publications.clear()
             self._last_view_names = ()
             self._seen_subs.clear()
             self._has_pending = False
@@ -369,6 +376,9 @@ class WatchEvalService:
             raise Refused(INTERPRET_BAD_REQUEST, "Invalid model evaluation request.")
         params = deepcopy(metadata["params"])
         key = params.get("key", "")
+        scoped = "eval_id" in params
+        lane = (scoped, key)
+        superseded = ()
         owned_section = None
         if section is not None:
             from . import _wire_frame
@@ -387,25 +397,39 @@ class WatchEvalService:
                     INTERPRET_BUSY,
                     f"At most {EVAL_WAITERS_MAX} model evaluation requests can wait for a step.",
                 )
-            if key not in self._waiting and len(self._waiting) >= EVAL_KEYS_MAX:
+            if lane not in self._waiting and len(self._waiting) >= EVAL_KEYS_MAX:
                 raise Refused(
                     INTERPRET_BUSY,
                     f"At most {EVAL_KEYS_MAX} keys of model evaluation can wait for a step "
                     "(live_interpretations_max).",
                 )
-            if key and key not in self._waiting:
-                self._check_view_name(protocol.reply_view(key))
-                self._check_view_room(protocol.reply_view(key), [protocol.reply_view(k) for k in self._waiting if k])
+            if key and (scoped or lane not in self._waiting):
+                views = protocol.requested_reply_views(params)
+                coming = [name for other, request in self._waiting.items() if other != lane
+                          for name in protocol.requested_reply_views(request.params)]
+                for view in views:
+                    self._check_view_name(view)
+                self._check_view_room(views[0], coming + list(views[1:]))
             if acknowledge is not None:
                 acknowledge()
-            waiting = self._waiting.get(key)
+            waiting = self._waiting.get(lane)
             if waiting is None:
-                self._waiting[key] = _Waiting(params, owned_section, [reply])
+                self._waiting[lane] = _Waiting(params, owned_section, [reply])
+            elif scoped:
+                superseded = waiting.waiters
+                self._waiter_count -= len(superseded)
+                self._waiting[lane] = _Waiting(params, owned_section, [reply])
             else:
                 waiting.params, waiting.section = params, owned_section
                 waiting.waiters.append(reply)
             self._waiter_count += 1
             self._has_pending = True
+
+        for finish in superseded:
+            try:
+                finish("error", None, {"code": INTERPRET_REFUSED, "message": "A newer evaluation replaced this request."})
+            except Exception:
+                pass
         return "queued", None
 
     def _wire_rings(self):
@@ -509,6 +533,8 @@ class WatchEvalService:
 
     def step(self, step_num=None) -> int:
         """Execute the waiting evaluations on the run thread, one for each key, and return their number."""
+        from . import _programs
+
         with self._lock:
             if self._closed:
                 return 0
@@ -526,21 +552,29 @@ class WatchEvalService:
         publications = []
         outcomes = []
         coming: list[str] = []
+        owned = {name: tensor for name, tensor, _ in cached_views if name.startswith(_OWNED_REPLY_PREFIXES)}
         for item in waiting:
             publication = None
             try:
                 # Views that came while the key waited can take the room of its reply view.
-                key = item.params.get("key", "")
-                if key:
-                    self._check_view_room(protocol.reply_view(key), coming)
-                    coming.append(protocol.reply_view(key))
+                views = protocol.requested_reply_views(item.params)
+                if views:
+                    self._check_view_room(views[0], coming + list(views[1:]))
+                    coming.extend(views)
                 result, publication = self._evaluate(item.params, step_num, section=item.section)
-                publications.append(publication)
                 if not protocol.bounded(result):
                     raise Refused(
                         INTERPRET_RESULT_LIMIT,
                         "The model evaluation result exceeds the structured metadata limits.",
                     )
+                if "eval_id" in item.params:
+                    proposed = owned | publication[1]
+                    unique = {id(tensor): tensor for tensor in proposed.values()}
+                    used = sum(tensor.numel() * tensor.element_size() for tensor in unique.values())
+                    if used > _programs.PUBLISHED_BYTES_MAX:
+                        raise Refused(INTERPRET_RESULT_LIMIT, "The retained evaluation replies exceed the publication budget.")
+                    owned = proposed
+                publications.append(publication)
                 status, payload, err = "ok", result, None
             except BaseException as exc:
                 if not isinstance(exc, Exception):
@@ -603,7 +637,12 @@ class WatchEvalService:
                 and (attached_model is None or not _publish._model_name(attached_model, name))
             }
             try:
-                if safe_pub:
+                if any(name.startswith(_OWNED_REPLY_PREFIXES) for name in safe_pub):
+                    with self._lock:
+                        if self._closed:
+                            raise Refused(INTERPRET_CLOSED, "The model evaluation service closed.")
+                        _publish._publish_many(safe_pub, versions=self._owned_publications)
+                elif safe_pub:
                     _publish._publish_many(safe_pub)
             except Exception as exc:
                 failed[id(publication)] = exc
@@ -625,7 +664,8 @@ class WatchEvalService:
                 if not self._closed:
                     for items, _pub_tensors, reply in publications:
                         if reply:
-                            self._last_replies[items[0][0]] = items[0]
+                            for item in items:
+                                self._last_replies[item[0]] = item
                         else:
                             self._last_views = list(items)
                     self._last_view_names = tuple(name for name, _, _ in self._cached_views())
@@ -633,8 +673,8 @@ class WatchEvalService:
                     self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
         not_shown = self._show_views(show_items + list(cached))
-        self._mark_reply_views([items[0][0] for items, _, reply in publications
-                                if reply and items[0][0] not in not_shown])
+        self._mark_reply_views([name for items, _, reply in publications if reply for name, _, _ in items
+                                if name not in not_shown])
         for publication in publications:
             for name, _, _ in publication[0]:
                 if name in not_shown:
@@ -665,7 +705,7 @@ class WatchEvalService:
         x = x_cpu.to(device=device, dtype=dtype)
         if options["reply"] == protocol.EVAL_REPLY_SCORES:
             return self._evaluate_scores(x, options, step_num)
-        return self._evaluate_full(x, step_num)
+        return self._evaluate_full(x, options, step_num)
 
     def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
         """The scores reply: one ``[rows, 2 + classes]`` view of the tag, the model step and the
@@ -694,16 +734,35 @@ class WatchEvalService:
         ), dim=1).contiguous()
         prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
         view = protocol.reply_view(options["key"])
-        return {
+        result = {
             "step": step_val,
-            "input_shape": [int(d) for d in batch.shape],
-            "output_shape": [int(d) for d in out.shape],
+            "input_shape": list(batch.shape),
+            "output_shape": list(out.shape),
             "prediction": prediction,
             "sources": [view],
             "tag": options["tag"],
-        }, ([(view, reply, _reply_budget())], {view: reply}, True)
+        }
+        if "eval_id" in options:
+            return self._owned_result(result, options, [("reply", reply)])
+        return result, ([(view, reply, _reply_budget())], {view: reply}, True)
 
-    def _evaluate_full(self, x, step_num) -> tuple[dict, tuple]:
+    def _owned_result(self, result, options, tensors, *, single=False):
+        from ._eval_frame import pack_evaluation
+
+        eval_id = options["eval_id"]
+        view = protocol.reply_view(options["key"], owned=True)
+        try:
+            frame = pack_evaluation(eval_id, result["step"], tensors, single=single,
+                                    parent=options.get("parent_eval_id"))
+        except ValueError as error:
+            raise Refused(INTERPRET_RESULT_LIMIT, str(error)) from error
+        views = [view]
+        if single:
+            views.append(f"{protocol.EVAL_OWNED_SINGLE_VIEW}.{options['key']}")
+        result.update(eval_id=eval_id, sources=views)
+        return result, ([(name, frame, _reply_budget()) for name in views], dict.fromkeys(views, frame), True)
+
+    def _evaluate_full(self, x, options, step_num) -> tuple[dict, tuple]:
         """The full reply: the input, output, scores and every picked module's activation."""
         from . import _publish
 
@@ -773,6 +832,17 @@ class WatchEvalService:
             pub_tensors[act_name] = act_f32
             sources.append(act_name)
 
+        result = {
+            "step": step_val,
+            "input_shape": list(x_f32.shape),
+            "output_shape": list(out_f32.shape),
+            "prediction": prediction,
+            "sources": sources,
+        }
+        if "eval_id" in options:
+            roles = [(name[5:], tensor) for name, tensor, _ in show_items]
+            return self._owned_result(result, options, roles, single=x_f32.ndim >= 2 and x_f32.shape[0] == 1)
+
         if x_f32.ndim >= 2 and x_f32.shape[0] == 1:
             single_items = []
             for name, tensor, kwargs in show_items:
@@ -783,10 +853,4 @@ class WatchEvalService:
                     pub_tensors[single_name] = pub_tensors[name]
             show_items.extend(single_items)
 
-        return {
-            "step": step_val,
-            "input_shape": [int(d) for d in x_f32.shape],
-            "output_shape": [int(d) for d in out_f32.shape],
-            "prediction": prediction,
-            "sources": sources,
-        }, (show_items, pub_tensors, False)
+        return result, (show_items, pub_tensors, False)

@@ -102,6 +102,8 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
     }
     starting_ = state == "starting";
     if (auto action = run_action(state)) return action;
+    if (!attached && !notice_.empty() && (state.empty() || state == "none"))
+        return LoadSurface{notice_title_, notice_, 0, 0, false, true};
     if (!attached && had_attachment_ && (state.empty() || state == "none"))
         return LoadSurface{"Run Disconnected", "Reconnect the run, or start a new run.", 0, 0, false, true};
     return {};

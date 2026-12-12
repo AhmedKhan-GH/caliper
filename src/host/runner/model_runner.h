@@ -49,8 +49,10 @@ public:
     struct Options {
         std::string workspace;                 // the canonical workspace folder
         // The interpreter: an absolute path, or a name on the PATH. "" uses
-        // $CALIPER_RUN_PYTHON, else <workspace>/.venv's, else python3.
+        // $CALIPER_RUN_PYTHON, else <workspace>/.venv's, else Caliper's managed Python, else python3 on PATH.
         std::string python;
+        // Source tag when `python` is set (for example, "demo"); empty defaults to "option".
+        std::string python_source;
         // Workspace-specific values, such as an installed demo's model caches.
         std::vector<std::pair<std::string, std::string>> environment;
         double start_limit_s = 120.0;          // the wait for a link file, and for a fork's checkpoint
@@ -81,6 +83,7 @@ public:
     caliper_builder::Error logs(const std::string& run, int lines, std::vector<std::string>* out) override;
     caliper_builder::RunControl* control_of(const std::string& run, caliper_builder::Error* error) override;
     std::vector<caliper_builder::InterventionPoint> intervention_points(const std::string& run) override;
+    caliper_builder::RunInterpreter interpreter() override;
 
     // Frame thread, once per frame: whether the app is attached and the
     // stream link it shows ("" for none, or for a session that is not a
@@ -117,7 +120,12 @@ private:
     std::shared_ptr<RunnerState> state_;
 };
 
-// The name of the child's interpreter for `options`, or "" with *error.
-std::string runner_python(const ModelRunner::Options& options, std::string* error);
+// The name of the child's interpreter for `options`, or "" with *error. With `shipped`, the workspace's
+// .venv is skipped: the choice is the option, CALIPER_RUN_PYTHON, then the managed Python.
+std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped = false);
+
+// The same choice with its source. runner_python() gives the path of it, and start() takes that path.
+caliper_builder::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error,
+                                                   bool shipped = false);
 
 }  // namespace caliper_runner

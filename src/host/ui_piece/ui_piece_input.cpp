@@ -1,0 +1,1483 @@
+#include "ui_piece_input.h"
+
+#include <imgui_internal.h>
+
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cstdint>
+#include <deque>
+#include <vector>
+
+namespace caliper_ui {
+namespace {
+
+constexpr ImVec2 no_pointer{-FLT_MAX, -FLT_MAX};
+constexpr ImGuiKey modifiers[]{ImGuiMod_Ctrl, ImGuiMod_Shift, ImGuiMod_Alt, ImGuiMod_Super};
+constexpr ImGuiKey wheel_keys[]{ImGuiKey_MouseWheelX, ImGuiKey_MouseWheelY};
+constexpr ImGuiKey navigation_keys[]{
+    ImGuiKey_Tab, ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_UpArrow, ImGuiKey_DownArrow,
+    ImGuiKey_PageUp, ImGuiKey_PageDown, ImGuiKey_Home, ImGuiKey_End, ImGuiKey_Enter,
+    ImGuiKey_KeypadEnter, ImGuiKey_Space, ImGuiKey_Escape,
+    ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadDpadDown,
+    ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight,
+};
+
+using Axes = unsigned int;
+constexpr Axes axis_bit(int axis) { return 1u << axis; }
+
+Axes scroll_axes(const ImGuiWindow& window) {
+    if (window.Collapsed || (window.Flags & (ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMouseInputs)))
+        return 0;
+    return (window.ScrollMax.x != 0.0f ? axis_bit(ImGuiAxis_X) : 0) |
+        (window.ScrollMax.y != 0.0f ? axis_bit(ImGuiAxis_Y) : 0);
+}
+
+class CurrentContext {
+public:
+    explicit CurrentContext(ImGuiContext& context) : saved_(ImGui::GetCurrentContext()) {
+        ImGui::SetCurrentContext(&context);
+    }
+    ~CurrentContext() { ImGui::SetCurrentContext(saved_); }
+
+private:
+    ImGuiContext* saved_;
+};
+
+struct InputBatch {
+    int frame;
+    double time;
+    std::vector<ImGuiInputEvent> events;
+    bool blur = false;
+    bool dismiss_popup = false;
+};
+
+ImGuiInputEvent pointer_event(ImVec2 pos, ImGuiMouseSource source) {
+    ImGuiInputEvent event;
+    event.Type = ImGuiInputEventType_MousePos;
+    event.Source = ImGuiInputSource_Mouse;
+    event.MousePos = {pos.x, pos.y, source};
+    return event;
+}
+
+ImGuiInputEvent key_event(ImGuiKey key, bool down, float analog) {
+    ImGuiInputEvent event;
+    event.Type = ImGuiInputEventType_Key;
+    event.Source = ImGui::IsGamepadKey(key) ? ImGuiInputSource_Gamepad : ImGuiInputSource_Keyboard;
+    event.Key = {key, down, analog};
+    return event;
+}
+
+ImGuiInputEvent button_event(int button, bool down, ImGuiMouseSource source) {
+    ImGuiInputEvent event;
+    event.Type = ImGuiInputEventType_MouseButton;
+    event.Source = ImGuiInputSource_Mouse;
+    event.MouseButton = {button, down, source};
+    return event;
+}
+
+ImGuiInputEvent text_event(unsigned int character) {
+    ImGuiInputEvent event;
+    event.Type = ImGuiInputEventType_Text;
+    event.Source = ImGuiInputSource_Keyboard;
+    event.Text.Char = character;
+    return event;
+}
+
+void blur_piece(ImGuiContext* piece, ImGuiContextHook* hook) {
+    ImGui::RemoveContextHook(piece, hook->HookId);
+    ImGui::ClearActiveID();
+    ImGui::FocusWindow(nullptr);
+}
+
+const char* get_clipboard(ImGuiContext* piece) {
+    auto* host = static_cast<ImGuiContext*>(piece->PlatformIO.Platform_ClipboardUserData);
+    if (!host || !host->PlatformIO.Platform_GetClipboardTextFn)
+        return nullptr;
+    const CurrentContext current(*host);
+    return host->PlatformIO.Platform_GetClipboardTextFn(host);
+}
+
+void set_clipboard(ImGuiContext* piece, const char* text) {
+    auto* host = static_cast<ImGuiContext*>(piece->PlatformIO.Platform_ClipboardUserData);
+    if (host && host->PlatformIO.Platform_SetClipboardTextFn) {
+        const CurrentContext current(*host);
+        host->PlatformIO.Platform_SetClipboardTextFn(host, text);
+    }
+}
+
+int key_index(ImGuiKey key) {
+    return ImGui::ConvertSingleModFlagToKey(key) - ImGuiKey_NamedKey_BEGIN;
+}
+
+}  // namespace
+
+struct UiPieceInput::State {
+    explicit State(UiPieceInput& input) : input(input) {}
+
+    struct ScrollHit {
+        ImRect rect;
+        ImRect hole;
+        Axes axes;
+    };
+
+    UiPieceInput& input;
+    Host* host = nullptr;
+    int observed_frame = -1;
+    ImGuiID child_id = 0;
+    ImGuiID viewport_id = 0;
+    ImVec2 body_origin;
+    ImRect body;
+    std::vector<HitRect> popups;
+    std::uint64_t popup_order = 0;
+    ImGuiID popup_viewport_id = 0;
+    ImGuiWindow* private_body = nullptr;
+    ImGuiID nav_body_id = 0;
+    short nav_layers = 0;
+    bool nav_scroll_y = false;
+    bool activate_body = false;
+    ImGuiID scroll_viewport_id = 0;
+    std::vector<ScrollHit> scroll_hits;
+    ImVec2 wheel_item_pointer = no_pointer;
+    Axes hovered_wheel_axes = 0;
+    Axes active_wheel_axes = 0;
+    Axes locked_scroll_axes = 0;
+    float scroll_lock_time = 0.0f;
+    ImVec2 scroll_lock_pointer;
+    bool dismiss_popup = false;
+    bool cancel_input = false;
+    ImGuiKeyChord initial_modifiers = 0;
+    std::deque<InputBatch> batches;
+    ImVec2 pointer = no_pointer;
+    double input_time = 0.0;
+    ImGuiPlatformImeData ime;
+    ImGuiMouseCursor cursor = ImGuiMouseCursor_Arrow;
+    bool capture_keyboard = false;
+    bool active_text = false;
+    unsigned int motion_first_id = 0;
+    unsigned int motion_host_first_id = 0;
+    int motion_count = 0;
+    int motion_trail_start = 0;
+
+    void accept_scroll(const ImGuiContext& piece);
+    Axes wheel_axes(ImVec2 position, const ImGuiIO& io, bool ctrl, bool shift) const;
+    void apply_nav(ImGuiWindow& child) const;
+};
+
+void UiPieceInput::State::accept_scroll(const ImGuiContext& piece) {
+    scroll_viewport_id = viewport_id;
+    scroll_hits.clear();
+    hovered_wheel_axes = active_wheel_axes = locked_scroll_axes = 0;
+    scroll_lock_time = 0.0f;
+    if (!private_body)
+        return;
+
+    const auto* root = private_body->RootWindow;
+    const auto within_body = [&](ImGuiWindow* window) {
+        return window && window->RootWindow == root &&
+            ImGui::IsWindowChildOf(window, private_body, false, false);
+    };
+    const ImVec2 origin = private_body->Pos;
+    const ImVec2 offset(-origin.x, -origin.y);
+    wheel_item_pointer = piece.IO.MousePos;
+    wheel_item_pointer.x -= origin.x;
+    wheel_item_pointer.y -= origin.y;
+    for (int axis = 0; axis < IM_COUNTOF(wheel_keys); ++axis) {
+        const auto owner = piece.KeysOwnerData[key_index(wheel_keys[axis])].OwnerNext;
+        if (owner == ImGuiKeyOwner_NoOwner || owner == ImGuiKeyOwner_Any ||
+            piece.WindowsById.GetVoidPtr(owner)) {
+            continue;
+        }
+        if (owner == piece.ActiveId && within_body(piece.ActiveIdWindow))
+            active_wheel_axes |= axis_bit(axis);
+        if (within_body(piece.HoveredWindow))
+            hovered_wheel_axes |= axis_bit(axis);
+    }
+
+    if (within_body(piece.WheelingWindow)) {
+        locked_scroll_axes = scroll_axes(*piece.WheelingWindow);
+        scroll_lock_time = piece.WheelingWindowReleaseTimer;
+        scroll_lock_pointer = piece.WheelingWindowRefMousePos;
+    }
+
+    // Use the order that FindHoveredWindowEx sees on the next private frame.
+    for (int index = piece.Windows.Size - 1; index >= 0; --index) {
+        auto* window = piece.Windows[index];
+        if (!window->Active || window->Hidden || !within_body(window) ||
+            (window->Flags & (ImGuiWindowFlags_NoMouseInputs | ImGuiWindowFlags_Tooltip))) {
+            continue;
+        }
+        auto padding = piece.Style.TouchExtraPadding;
+        if (!(window->Flags & (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize))) {
+            padding.x = std::max(padding.x, piece.Style.WindowBorderHoverPadding);
+            padding.y = std::max(padding.y, piece.Style.WindowBorderHoverPadding);
+        }
+        ImRect rect = window->OuterRectClipped;
+        rect.Expand(padding);
+        rect.Translate(offset);
+        ImRect hole;
+        if (window->HitTestHoleSize.x != 0) {
+            const ImVec2 min(window->Pos.x + window->HitTestHoleOffset.x + offset.x,
+                             window->Pos.y + window->HitTestHoleOffset.y + offset.y);
+            hole = ImRect(min, ImVec2(min.x + window->HitTestHoleSize.x, min.y + window->HitTestHoleSize.y));
+        }
+
+        // FindBestWheelingWindow walks the parents independently for each axis.
+        Axes axes = 0;
+        for (int axis = 0; !window->Collapsed && axis < IM_COUNTOF(wheel_keys); ++axis) {
+            for (auto* ancestor = window; within_body(ancestor); ancestor = ancestor->ParentWindow) {
+                const bool bubbles = (ancestor->Flags & ImGuiWindowFlags_NoScrollWithMouse) &&
+                    !(ancestor->Flags & ImGuiWindowFlags_NoMouseInputs);
+                if (ancestor->ScrollMax[axis] != 0.0f && !bubbles) {
+                    axes |= scroll_axes(*ancestor) & axis_bit(axis);
+                    break;
+                }
+            }
+        }
+        scroll_hits.push_back({rect, hole, axes});
+    }
+}
+
+Axes UiPieceInput::State::wheel_axes(ImVec2 position, const ImGuiIO& io, bool ctrl, bool shift) const {
+    const ImVec2 local(position.x - body_origin.x, position.y - body_origin.y);
+    Axes owned = active_wheel_axes;
+    if (body.Contains(position) && local.x == wheel_item_pointer.x && local.y == wheel_item_pointer.y)
+        owned |= hovered_wheel_axes;
+    if (ctrl)
+        return owned;
+
+    Axes scroll = 0;
+    const ImVec2 distance(position.x - scroll_lock_pointer.x, position.y - scroll_lock_pointer.y);
+    if (scroll_lock_time > io.DeltaTime && ImLengthSqr(distance) <= io.MouseDragThreshold * io.MouseDragThreshold) {
+        scroll = locked_scroll_axes;
+    } else if (body.Contains(position)) {
+        for (const auto& hit : scroll_hits) {
+            if (hit.rect.Contains(local) && !hit.hole.Contains(local)) {
+                scroll = hit.axes;
+                break;
+            }
+        }
+    }
+    if (shift && !io.ConfigMacOSXBehaviors)
+        scroll = (scroll & axis_bit(ImGuiAxis_X)) ? axis_bit(ImGuiAxis_Y) : 0;
+    return owned | scroll;
+}
+
+void UiPieceInput::State::apply_nav(ImGuiWindow& child) const {
+    child.DC.NavLayersActiveMask = nav_layers;
+    child.DC.NavWindowHasScrollY = nav_scroll_y;
+}
+
+struct UiPieceInput::Host {
+    explicit Host(ImGuiContext& context) : context(context) {}
+
+    enum class Region { none, host, body, popup, outside_popup };
+    enum class Visibility { recent, observed, current };
+
+    struct Hit {
+        State* state = nullptr;
+        Region region = Region::none;
+
+        bool popup_press() const { return region == Region::popup || region == Region::outside_popup; }
+    };
+
+    struct Button {
+        Hit hit;
+        std::uint64_t order = 0;
+        int released_frame = -1;
+    };
+
+    struct Key {
+        State* owner = nullptr;
+        bool down = false;
+        float analog = 0.0f;
+    };
+
+    ImGuiContext& context;
+    std::vector<State*> pieces;
+    std::array<Button, ImGuiMouseButton_COUNT> buttons{};
+    std::array<Key, ImGuiKey_NamedKey_COUNT> keys{};
+    State* keyboard = nullptr;
+    State* navigation = nullptr;
+    State* pointer_piece = nullptr;
+    ImVec2 pointer = no_pointer;
+    ImGuiMouseSource mouse_source = ImGuiMouseSource_Mouse;
+    int sampled_frame = -1;
+    std::vector<ImGuiInputEvent> pending_events;
+    std::size_t next_event = 0;
+    int sampled_modifiers_frame = -1;
+    ImGuiKeyChord sampled_modifiers = 0;
+    std::uint64_t sequence = 0;
+    bool focused = true;
+    bool host_popup_at_start = false;
+    bool piece_text_input = false;
+    Hit wheel_target;
+    Axes claimed_axes = 0;
+    ImVec2 claimed_wheel;
+
+    static Host* find(ImGuiContext& context) {
+        for (const auto& hook : context.Hooks)
+            if (hook.Type == ImGuiContextHookType_EndFramePre && hook.Callback == end_frame)
+                return static_cast<Host*>(hook.UserData);
+        return nullptr;
+    }
+
+    static Host& get(ImGuiContext& context) {
+        if (auto* existing = find(context))
+            return *existing;
+        auto* host = new Host(context);
+        ImGuiContextHook hook;
+        hook.UserData = host;
+        hook.Type = ImGuiContextHookType_Shutdown;
+        hook.Callback = shutdown;
+        ImGui::AddContextHook(&context, &hook);
+        hook.Type = ImGuiContextHookType_EndFramePre;
+        hook.Callback = end_frame;
+        ImGui::AddContextHook(&context, &hook);
+        hook.Type = ImGuiContextHookType_NewFramePre;
+        hook.Callback = before_new_frame;
+        ImGui::AddContextHook(&context, &hook);
+        hook.Type = ImGuiContextHookType_NewFramePost;
+        hook.Callback = new_frame;
+        ImGui::AddContextHook(&context, &hook);
+        return *host;
+    }
+
+    static void shutdown(ImGuiContext*, ImGuiContextHook* hook) {
+        auto* host = static_cast<Host*>(hook->UserData);
+        for (auto* state : host->pieces)
+            state->host = nullptr;
+        delete host;
+    }
+
+    static void end_frame(ImGuiContext*, ImGuiContextHook* hook) {
+        auto& host = *static_cast<Host*>(hook->UserData);
+        for (auto* state : host.pieces) {
+            if (state->observed_frame != host.context.FrameCount)
+                state->input.release();
+        }
+        host.collect(true);
+        host.publish();
+    }
+
+    static void before_new_frame(ImGuiContext* context, ImGuiContextHook* hook) {
+        auto& host = *static_cast<Host*>(hook->UserData);
+        host.host_popup_at_start = !context->OpenPopupStack.empty();
+        host.claim_navigation();
+        host.claim_wheel();
+    }
+
+    static void new_frame(ImGuiContext* context, ImGuiContextHook* hook) {
+        auto& host = *static_cast<Host*>(hook->UserData);
+        host.sampled_modifiers_frame = context->FrameCount;
+        host.sampled_modifiers = context->IO.KeyMods;
+        if (host.navigation && !host.host_popup() &&
+            (!context->NavWindow || context->NavWindow->ID != host.navigation->child_id)) {
+            host.set_keyboard(nullptr);
+        }
+        if (host.piece_text_input && !host.keyboard_target())
+            context->IO.WantTextInput = false;
+        if (host.wheel_target.state && (context->IO.AppFocusLost || !context->MouseViewport ||
+            context->MouseViewport->ID != host.wheel_target.state->viewport_id)) {
+            host.wheel_target = {};
+            host.claimed_axes = 0;
+        }
+        host.claimed_wheel = {};
+        float* wheel[]{&context->IO.MouseWheelH, &context->IO.MouseWheel};
+        for (int axis = 0; axis < IM_COUNTOF(wheel_keys); ++axis) {
+            if (host.claimed_axes & axis_bit(axis)) {
+                host.claimed_wheel[axis] = *wheel[axis];
+                *wheel[axis] = 0.0f;
+                if (host.claimed_wheel[axis] != 0.0f)
+                    ImGui::SetKeyOwner(wheel_keys[axis], wheel_claim_id(), ImGuiInputFlags_LockThisFrame);
+            }
+        }
+        host.lock_host_input();
+    }
+
+    static void offer_camera_motion(ImGuiContext* piece, ImGuiContextHook* hook) {
+        auto& state = *static_cast<State*>(hook->UserData);
+        ImGui::RemoveContextHook(piece, hook->HookId);
+        if (!state.host || state.host->context.InputEventsQueue.empty() ||
+            !piece->InputEventsQueue.empty()) {
+            return;
+        }
+
+        // camera_press_input can advance adjacent mouse motion while its item
+        // owns the press. Offer the host's pending prefix after normal trickle.
+        state.motion_first_id = piece->InputEventsNextEventId;
+        state.motion_host_first_id = state.host->context.InputEventsQueue.front().EventId;
+        state.motion_count = 0;
+        state.motion_trail_start = piece->InputEventsTrail.Size;
+        for (auto event : state.host->context.InputEventsQueue) {
+            if (event.Type != ImGuiInputEventType_MousePos ||
+                event.MousePos.MouseSource != ImGuiMouseSource_Mouse) {
+                break;
+            }
+            const ImVec2 position(event.MousePos.PosX, event.MousePos.PosY);
+            if (!ImGui::IsMousePosValid(&position))
+                break;
+            event.EventId = piece->InputEventsNextEventId++;
+            piece->InputEventsQueue.push_back(event);
+            ++state.motion_count;
+        }
+    }
+
+    static void retire_camera_motion(ImGuiContext* piece, ImGuiContextHook* hook) {
+        auto& state = *static_cast<State*>(hook->UserData);
+        ImGui::RemoveContextHook(piece, hook->HookId);
+        const auto offered = [&](const ImGuiInputEvent& event) {
+            return event.EventId - state.motion_first_id < static_cast<unsigned int>(state.motion_count);
+        };
+        const int count = state.motion_count;
+        if (count == 0)
+            return;
+
+        auto& queue = piece->InputEventsQueue;
+        int unread = 0;
+        while (unread < queue.Size && offered(queue[unread]))
+            ++unread;
+        if (unread)
+            queue.erase(queue.Data, queue.Data + unread);
+
+        int consumed = 0;
+        const auto& trail = piece->InputEventsTrail;
+        for (int i = state.motion_trail_start; i < trail.Size && consumed < count; ++i) {
+            if (offered(trail[i]))
+                ++consumed;
+        }
+        state.motion_count = 0;
+        if (!state.host || !consumed)
+            return;
+
+        auto& host = *state.host;
+        auto& context = host.context;
+        auto& source = context.InputEventsQueue;
+        if (source.Size < consumed || source.front().EventId != state.motion_host_first_id)
+            return;
+        for (int i = 0; i < consumed; ++i)
+            context.InputEventsTrail.push_back(source[i]);
+        source.erase(source.Data, source.Data + consumed);
+
+        auto& io = context.IO;
+        host.pointer = state.pointer = io.MousePos = context.MouseLastValidPos = piece->IO.MousePos;
+        host.mouse_source = io.MouseSource = piece->IO.MouseSource;
+        io.MouseDelta = ImGui::IsMousePosValid(&io.MousePosPrev)
+            ? ImVec2(io.MousePos.x - io.MousePosPrev.x, io.MousePos.y - io.MousePosPrev.y) : ImVec2();
+        for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+            if (!io.MouseDown[button])
+                continue;
+            io.MouseDragMaxDistanceSqr[button] =
+                std::max(io.MouseDragMaxDistanceSqr[button], piece->IO.MouseDragMaxDistanceSqr[button]);
+            auto& distance = io.MouseDragMaxDistanceAbs[button];
+            const auto piece_distance = piece->IO.MouseDragMaxDistanceAbs[button];
+            distance.x = std::max(distance.x, piece_distance.x);
+            distance.y = std::max(distance.y, piece_distance.y);
+        }
+        context.MouseStationaryTimer = 0.0f;
+        context.NavHighlightItemUnderNav = false;
+    }
+
+    bool visible(const State& state) const {
+        return state.observed_frame >= 0 && state.observed_frame >= context.FrameCount - 1;
+    }
+
+    bool host_popup() const {
+        return host_popup_at_start || !context.OpenPopupStack.empty();
+    }
+
+    ImGuiWindow* window_at(ImVec2 pos, bool current_only, const ImGuiViewport* viewport) const {
+        const CurrentContext current(context);
+        if (auto* moving = context.MovingWindow; moving && !(moving->Flags & ImGuiWindowFlags_NoMouseInputs))
+            return moving;
+
+        // NewFrame tests WasActive. A piece draw also sees windows submitted
+        // since then, including a new child and its new parent.
+        const auto padding = context.Style.TouchExtraPadding;
+        const auto border = context.Style.WindowBorderHoverPadding;
+        const ImVec2 resize_padding(std::max(padding.x, border), std::max(padding.y, border));
+        ImGuiWindow* top = nullptr;
+        for (auto* window : context.Windows) {
+            if ((!window->Active && (current_only || !window->WasActive)) || window->Hidden ||
+                (window->Flags & ImGuiWindowFlags_NoMouseInputs) || window->Viewport != viewport) {
+                continue;
+            }
+            const auto hit_padding = (window->Flags & (ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize))
+                ? padding : resize_padding;
+            if (!window->OuterRectClipped.ContainsWithPad(pos, hit_padding))
+                continue;
+            if (window->HitTestHoleSize.x != 0) {
+                const ImVec2 min(window->Pos.x + window->HitTestHoleOffset.x,
+                                 window->Pos.y + window->HitTestHoleOffset.y);
+                const ImVec2 max(min.x + window->HitTestHoleSize.x, min.y + window->HitTestHoleSize.y);
+                if (ImRect(min, max).Contains(pos))
+                    continue;
+            }
+            if (!top || window_above(*window, *top))
+                top = window;
+        }
+        return top;
+    }
+
+    static bool window_above(ImGuiWindow& window, ImGuiWindow& other) {
+        if (window.RootWindow != other.RootWindow)
+            return ImGui::IsWindowAbove(window.RootWindow, other.RootWindow);
+        if (ImGui::IsWindowChildOf(&window, &other, false, false))
+            return true;
+        if (ImGui::IsWindowChildOf(&other, &window, false, false))
+            return false;
+
+        // ImGui renders each child subtree together, in sibling order.
+        auto* a = &window;
+        auto* b = &other;
+        while (!ImGui::IsWindowChildOf(b, a->ParentWindow, false, false))
+            a = a->ParentWindow;
+        while (b->ParentWindow != a->ParentWindow)
+            b = b->ParentWindow;
+        if (a->Active != b->Active)
+            return a->Active;
+        if (!a->Active)
+            return ImGui::IsWindowAbove(a, b);
+        constexpr ImGuiWindowFlags overlay_flags = ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip;
+        const auto a_overlay = a->Flags & overlay_flags;
+        const auto b_overlay = b->Flags & overlay_flags;
+        return a_overlay != b_overlay ? a_overlay > b_overlay : a->BeginOrderWithinParent > b->BeginOrderWithinParent;
+    }
+
+    State* open_popup() const {
+        if (host_popup() || context.IO.AppFocusLost)
+            return nullptr;
+        State* top = nullptr;
+        for (auto* state : pieces) {
+            if (state->popup_order && visible(*state) &&
+                (!top || state->popup_order > top->popup_order)) {
+                top = state;
+            }
+        }
+        return top;
+    }
+
+    State* keyboard_target() const {
+        if (host_popup() || context.IO.AppFocusLost)
+            return nullptr;
+        if (State* popup = open_popup())
+            return popup;
+        return keyboard;
+    }
+
+    static bool host_item_hovered(const ImGuiContext& context) {
+        return context.HoveredWindow && (context.HoveredId || context.HoveredIdIsDisabled);
+    }
+
+    Hit hit_at(ImVec2 pos, bool dismiss = false, Visibility visibility = Visibility::recent,
+               const ImGuiViewport* viewport = nullptr) const {
+        if (host_popup())
+            return {nullptr, Region::host};
+        if (!ImGui::IsMousePosValid(&pos) || (context.IO.ConfigFlags & ImGuiConfigFlags_NoMouse))
+            return {};
+        if (!viewport)
+            viewport = context.MouseViewport;
+        if (auto* popup = open_popup()) {
+            const auto contains = [&](const HitRect& rect) {
+                return ImRect(rect.min, rect.max).Contains(pos);
+            };
+            if (std::any_of(popup->popups.begin(), popup->popups.end(), contains))
+                return {popup, Region::popup};
+            if (dismiss)
+                return {popup, Region::outside_popup};
+            return {};
+        }
+        const auto* window = window_at(pos, visibility == Visibility::current, viewport);
+        if (!window)
+            return {};
+        const auto& mouse_pos = context.IO.MousePos;
+        if (pos.x == mouse_pos.x && pos.y == mouse_pos.y && host_item_hovered(context) &&
+            context.HoveredWindow->RootWindow == window->RootWindow) {
+            return {nullptr, Region::host};
+        }
+        for (auto* state : pieces) {
+            if (state->child_id == window->ID && state->body.Contains(pos) &&
+                (visibility == Visibility::recent ? visible(*state) : state->observed_frame == context.FrameCount)) {
+                return {state, Region::body};
+            }
+        }
+        return {};
+    }
+
+    const Button* first_press(bool include_release = false) const {
+        const Button* first = nullptr;
+        for (const auto& button : buttons) {
+            if (button.order && (button.released_frame < 0 ||
+                (include_release && button.released_frame == context.FrameCount)) &&
+                (!first || button.order < first->order)) {
+                first = &button;
+            }
+        }
+        return first;
+    }
+
+    Hit pointer_hit(bool include_release, Visibility visibility = Visibility::recent) const {
+        if (context.IO.AppFocusLost)
+            return {};
+        if (const auto* press = first_press(include_release))
+            return press->hit;
+        const auto& io = context.IO;
+        const bool new_press =
+            std::any_of(io.MouseDown, io.MouseDown + ImGuiMouseButton_COUNT,
+                        [](bool down) { return down; });
+        return hit_at(io.MousePos, new_press, visibility);
+    }
+
+    InputBatch& batch(State& state) const {
+        if (state.batches.empty() || state.batches.back().frame != context.FrameCount)
+            state.batches.push_back({context.FrameCount, context.Time, {}});
+        return state.batches.back();
+    }
+
+    void send(State& state, const ImGuiInputEvent& event) const {
+        batch(state).events.push_back(event);
+    }
+
+    void send_pointer(State& state, ImVec2 pos) const {
+        if (state.pointer.x == pos.x && state.pointer.y == pos.y)
+            return;
+        state.pointer = pos;
+        send(state, pointer_event(pos, mouse_source));
+    }
+
+    void move_pointer(Hit hit) {
+        State* next = hit.region == Region::outside_popup ? nullptr : hit.state;
+        if (pointer_piece && pointer_piece != next)
+            send_pointer(*pointer_piece, no_pointer);
+        pointer_piece = next;
+        if (next)
+            send_pointer(*next, pointer);
+    }
+
+    void set_keyboard(State* next) {
+        if (keyboard && keyboard != next) {
+            auto& batches = keyboard->batches;
+            const auto has_edit_input = [](const ImGuiInputEvent& event) {
+                return event.Type == ImGuiInputEventType_Key || event.Type == ImGuiInputEventType_Text;
+            };
+            if (!batches.empty() && batches.back().frame == context.FrameCount &&
+                std::any_of(batches.back().events.begin(), batches.back().events.end(), has_edit_input))
+                batches.back().frame = -1;
+            batch(*keyboard).blur = true;
+        }
+        if (navigation && navigation != next) {
+            navigation->activate_body = false;
+            navigation = nullptr;
+        }
+        keyboard = next;
+    }
+
+    void route(const ImGuiInputEvent& event, Hit target) {
+        switch (event.Type) {
+        case ImGuiInputEventType_MousePos:
+            pointer = {event.MousePos.PosX, event.MousePos.PosY};
+            mouse_source = event.MousePos.MouseSource;
+            if (const auto* press = first_press(true))
+                move_pointer(press->hit);
+            else
+                move_pointer(hit_at(pointer));
+            break;
+        case ImGuiInputEventType_MouseButton: {
+            mouse_source = event.MouseButton.MouseSource;
+            auto& button = buttons[event.MouseButton.Button];
+            if (event.MouseButton.Down) {
+                button = {target, ++sequence, -1};
+                if (navigation && navigation != target.state)
+                    leave_navigation(*navigation);
+                set_keyboard(target.state);
+            } else {
+                button.released_frame = context.FrameCount;
+            }
+            if (auto* owner = button.hit.state) {
+                move_pointer(button.hit);
+                if (button.hit.region != Region::outside_popup)
+                    send(*owner, event);
+                else if (event.MouseButton.Down)
+                    batch(*owner).dismiss_popup = true;
+            }
+            break;
+        }
+        case ImGuiInputEventType_MouseWheel: {
+            mouse_source = event.MouseWheel.MouseSource;
+            auto owned = event;
+            if (!(claimed_axes & axis_bit(ImGuiAxis_X)))
+                owned.MouseWheel.WheelX = 0.0f;
+            if (!(claimed_axes & axis_bit(ImGuiAxis_Y)))
+                owned.MouseWheel.WheelY = 0.0f;
+            if (target.state && (owned.MouseWheel.WheelX != 0.0f || owned.MouseWheel.WheelY != 0.0f)) {
+                move_pointer(target);
+                send(*target.state, owned);
+            }
+            break;
+        }
+        case ImGuiInputEventType_Key: {
+            Key& key = keys[key_index(event.Key.Key)];
+            if (event.Key.Key & ImGuiMod_Mask_) {
+                for (auto* state : pieces)
+                    if (visible(*state))
+                        send(*state, event);
+            } else {
+                if (event.Key.Down && !key.down)
+                    key.owner = keyboard_target();
+                if (key.owner)
+                    send(*key.owner, event);
+                if (!event.Key.Down)
+                    key.owner = nullptr;
+            }
+            key.down = event.Key.Down;
+            key.analog = event.Key.AnalogValue;
+            break;
+        }
+        case ImGuiInputEventType_Text:
+            if (State* owner = keyboard_target())
+                send(*owner, event);
+            break;
+        case ImGuiInputEventType_Focus:
+            focused = event.AppFocused.Focused;
+            for (auto* state : pieces)
+                if (visible(*state))
+                    send(*state, event);
+            break;
+        default:
+            break;
+        }
+    }
+
+    void sample_events();
+    void collect(bool final = false);
+    static ImGuiID wheel_claim_id() { return ImHashStr("##ui_piece_wheel"); }
+    void claim_wheel();
+    void claim_navigation();
+    void enter_navigation(State& state, ImGuiWindow& child);
+    void leave_navigation(State& state);
+    void publish();
+    void publish_text_input();
+    void lock_host_input() const;
+    void forget(State& state);
+};
+
+void UiPieceInput::Host::claim_navigation() {
+    const ImGuiID owner = ImHashStr("##ui_piece_navigation");
+    for (const auto key : navigation_keys) {
+        if (context.KeysOwnerData[key_index(key)].OwnerNext == owner)
+            ImGui::SetKeyOwner(key, ImGuiKeyOwner_NoOwner);
+    }
+    if (!navigation || host_popup() || context.IO.AppFocusLost ||
+        !context.NavWindow || context.NavWindow->ID != navigation->child_id) {
+        return;
+    }
+
+    // Native windowing and host shortcuts still get their modified chords.
+    constexpr ImGuiKeyChord shortcut_mods = ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiMod_Super;
+    bool shortcut = (context.IO.KeyMods & shortcut_mods) != 0;
+    for (const auto& event : context.InputEventsQueue) {
+        if (event.Type == ImGuiInputEventType_Key && event.Key.Down && (event.Key.Key & shortcut_mods))
+            shortcut = true;
+    }
+    const bool capture = UiPieceInput::keyboard_captured(context);
+    for (const auto key : navigation_keys) {
+        if (shortcut && !capture && key != ImGuiKey_Escape && ImGui::IsKeyboardKey(key))
+            continue;
+        if (context.KeysOwnerData[key_index(key)].OwnerNext == ImGuiKeyOwner_NoOwner)
+            ImGui::SetKeyOwner(key, owner, ImGuiInputFlags_LockUntilRelease);
+    }
+}
+
+void UiPieceInput::Host::enter_navigation(State& state, ImGuiWindow& child) {
+    if (!state.nav_body_id || context.NavActivateId != child.ChildId || host_popup() || open_popup() ||
+        context.IO.AppFocusLost || (child.ChildFlags & ImGuiChildFlags_NavFlattened) ||
+        (!child.DC.NavLayersActiveMask && !child.DC.NavWindowHasScrollY)) {
+        return;
+    }
+
+    // The private state arrives after the placeholder's BeginChild call.
+    // Perform the same activation as BeginChildEx at this boundary.
+    ImGui::FocusWindow(&child);
+    ImGui::NavInitWindow(&child, false);
+    ImGui::SetActiveID(ImHashStr("##Child", 0, child.ChildId), &child);
+    context.ActiveIdSource = context.NavInputSource;
+    set_keyboard(&state);
+    navigation = &state;
+    state.activate_body = true;
+}
+
+void UiPieceInput::Host::leave_navigation(State& state) {
+    if (navigation != &state)
+        return;
+    auto* child = context.NavWindow;
+    if (child && child->ID == state.child_id && child->ParentWindow && !host_popup()) {
+        auto* parent = child->ParentWindow;
+        ImGui::FocusWindow(parent);
+        ImGui::SetNavID(child->ChildId, ImGuiNavLayer_Main, 0, ImGui::WindowRectAbsToRel(parent, child->Rect()));
+        ImGui::SetNavCursorVisibleAfterMove();
+    }
+    set_keyboard(nullptr);
+}
+
+void UiPieceInput::Host::claim_wheel() {
+    for (const auto key : wheel_keys) {
+        if (context.KeysOwnerData[key_index(key)].OwnerNext == wheel_claim_id())
+            ImGui::SetKeyOwner(key, ImGuiKeyOwner_NoOwner);
+    }
+    wheel_target = {};
+    claimed_axes = 0;
+    const auto& io = context.IO;
+    if (host_popup() || io.AppFocusLost || (io.ConfigFlags & ImGuiConfigFlags_NoMouse))
+        return;
+
+    auto position = io.MousePos;
+    ImVec2 wheel(io.MouseWheelH, io.MouseWheel);
+    ImGuiID hovered_viewport = io.MouseHoveredViewport;
+    bool ctrl = io.KeysData[key_index(ImGuiMod_Ctrl)].Down;
+    bool shift = io.KeysData[key_index(ImGuiMod_Shift)].Down;
+    for (const auto& event : context.InputEventsQueue) {
+        if (event.Type == ImGuiInputEventType_MouseWheel) {
+            wheel.x += event.MouseWheel.WheelX;
+            wheel.y += event.MouseWheel.WheelY;
+        } else if (event.Type == ImGuiInputEventType_MousePos && !io.WantSetMousePos) {
+            // The pin defers a wheel event after motion or a button edge.
+            if (io.ConfigInputTrickleEventQueue)
+                break;
+            position = {event.MousePos.PosX, event.MousePos.PosY};
+        } else if (event.Type == ImGuiInputEventType_MouseButton && io.ConfigInputTrickleEventQueue) {
+            break;
+        } else if (event.Type == ImGuiInputEventType_MouseViewport) {
+            hovered_viewport = event.MouseViewport.HoveredViewportID;
+        } else if (event.Type == ImGuiInputEventType_Key) {
+            if (event.Key.Key == ImGuiMod_Ctrl)
+                ctrl = event.Key.Down;
+            else if (event.Key.Key == ImGuiMod_Shift)
+                shift = event.Key.Down;
+        }
+    }
+    if ((wheel.x == 0.0f && wheel.y == 0.0f) || !ImGui::IsMousePosValid(&position))
+        return;
+
+    const ImGuiViewport* viewport = context.MouseViewport;
+    if ((io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) &&
+        (io.BackendFlags & ImGuiBackendFlags_HasMouseHoveredViewport) && hovered_viewport) {
+        if (const auto* reported = ImGui::FindViewportByID(hovered_viewport);
+            reported && !(reported->Flags & ImGuiViewportFlags_NoInputs)) {
+            viewport = reported;
+        }
+    }
+    if (!viewport)
+        return;
+    if (io.ConfigFlags & ImGuiConfigFlags_NoKeyboard)
+        ctrl = shift = false;
+    position = ImFloor(position);
+    const auto* press = first_press();
+    auto target = press ? press->hit : hit_at(position, false, Visibility::current, viewport);
+    if (!target.state || target.state->viewport_id != viewport->ID)
+        return;
+
+    Axes eligible = 0;
+    if (target.region == Region::popup && target.state->popup_viewport_id == viewport->ID)
+        eligible = axis_bit(ImGuiAxis_X) | axis_bit(ImGuiAxis_Y);
+    else if (target.region == Region::body && target.state->scroll_viewport_id == viewport->ID && !open_popup())
+        eligible = target.state->wheel_axes(position, io, ctrl, shift);
+
+    for (int axis = 0; axis < IM_COUNTOF(wheel_keys); ++axis) {
+        if (!(eligible & axis_bit(axis)) || wheel[axis] == 0.0f)
+            continue;
+        const auto owner = context.KeysOwnerData[key_index(wheel_keys[axis])].OwnerNext;
+        // A host window can own the axis from a previous scroll. Preserve
+        // host item ownership when the axis already belongs to a widget.
+        if (target.region == Region::body && owner != ImGuiKeyOwner_NoOwner &&
+            !context.WindowsById.GetVoidPtr(owner)) {
+            continue;
+        }
+        claimed_axes |= axis_bit(axis);
+        ImGui::SetKeyOwner(wheel_keys[axis], wheel_claim_id(), ImGuiInputFlags_LockUntilRelease);
+    }
+    if (claimed_axes)
+        wheel_target = target;
+}
+
+void UiPieceInput::Host::sample_events() {
+    const ImGuiIO& io = context.IO;
+
+    std::array<const ImGuiInputEvent*, ImGuiKey_NamedKey_COUNT> traced_keys{};
+    std::vector<ImWchar> traced_text;
+    bool traced_position = false;
+    ImVec2 traced_wheel;
+    ImVec2 last_position = pointer;
+    bool last_focus = focused;
+    std::array<bool, ImGuiMouseButton_COUNT> down{};
+    std::array<bool, ImGuiMouseButton_COUNT> released{};
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        const auto& state = buttons[button];
+        down[button] = state.order && state.released_frame < 0;
+        released[button] = state.released_frame == context.FrameCount;
+    }
+
+    for (const auto& event : context.InputEventsTrail) {
+        if (event.Type == ImGuiInputEventType_Key)
+            traced_keys[key_index(event.Key.Key)] = &event;
+        else if (event.Type == ImGuiInputEventType_MousePos) {
+            traced_position = true;
+            last_position = {event.MousePos.PosX, event.MousePos.PosY};
+        } else if (event.Type == ImGuiInputEventType_MouseButton) {
+            down[event.MouseButton.Button] = event.MouseButton.Down;
+            released[event.MouseButton.Button] = !event.MouseButton.Down;
+        } else if (event.Type == ImGuiInputEventType_Focus) {
+            last_focus = event.AppFocused.Focused;
+        } else if (event.Type == ImGuiInputEventType_MouseWheel) {
+            traced_wheel.x += event.MouseWheel.WheelX;
+            traced_wheel.y += event.MouseWheel.WheelY;
+        }
+    }
+
+    if (!traced_position &&
+        (pointer.x != io.MousePos.x || pointer.y != io.MousePos.y || mouse_source != io.MouseSource)) {
+        last_position = io.MousePos;
+        pending_events.push_back(pointer_event(io.MousePos, io.MouseSource));
+    }
+
+    // Read direct modifiers before dependent events. The queued modifiers and
+    // button numbers already carry ImGui's macOS translation.
+    const bool modifier_flags[]{io.KeyCtrl, io.KeyShift, io.KeyAlt, io.KeySuper};
+    const auto direct_modifiers = [&](bool after_trail) {
+        for (int i = 0; i < IM_COUNTOF(modifiers); ++i) {
+            const auto mod = modifiers[i];
+            const int index = key_index(mod);
+            const auto* traced = traced_keys[index];
+            if ((traced != nullptr) != after_trail)
+                continue;
+            const bool merged = (io.KeyMods & mod) != 0;
+            const bool named = io.KeysData[index].Down;
+            bool down = modifier_flags[i] || merged || named;
+            if (sampled_modifiers_frame == context.FrameCount) {
+                const bool sampled = (sampled_modifiers & mod) != 0;
+                down = modifier_flags[i] != sampled ? modifier_flags[i]
+                    : merged != sampled ? merged : named;
+            }
+            if ((traced ? traced->Key.Down : keys[index].down) != down)
+                pending_events.push_back(key_event(mod, down, down ? 1.0f : 0.0f));
+        }
+    };
+
+    bool modifiers_read = false;
+    for (const auto& event : context.InputEventsTrail) {
+        if (!modifiers_read && event.Type != ImGuiInputEventType_MousePos) {
+            direct_modifiers(false);
+            modifiers_read = true;
+        }
+        pending_events.push_back(event);
+        if (event.Type == ImGuiInputEventType_Text) {
+            traced_text.push_back(event.Text.Char <= IM_UNICODE_CODEPOINT_MAX
+                ? static_cast<ImWchar>(event.Text.Char) : IM_UNICODE_CODEPOINT_INVALID);
+        }
+    }
+    if (!modifiers_read)
+        direct_modifiers(false);
+
+    if (last_focus == io.AppFocusLost) {
+        ImGuiInputEvent event;
+        event.Type = ImGuiInputEventType_Focus;
+        event.AppFocused.Focused = !io.AppFocusLost;
+        pending_events.push_back(event);
+    }
+    if (io.AppFocusLost)
+        return;
+    direct_modifiers(true);
+
+    if (last_position.x != io.MousePos.x || last_position.y != io.MousePos.y)
+        pending_events.push_back(pointer_event(io.MousePos, io.MouseSource));
+
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        if (io.MouseDown[button] != down[button])
+            pending_events.push_back(button_event(button, io.MouseDown[button], io.MouseSource));
+        else if (!down[button] && io.MouseClicked[button] && !released[button])
+            pending_events.push_back(button_event(button, true, io.MouseSource));
+    }
+
+    // Direct writes have no trail entry. Keep their transitions and avoid
+    // adding a second event for a key or character already in the trail.
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
+        const auto code = static_cast<ImGuiKey>(key);
+        const int index = key - ImGuiKey_NamedKey_BEGIN;
+        if (traced_keys[index] || ImGui::IsAliasKey(code) ||
+            (code >= ImGuiKey_ReservedForModCtrl && code <= ImGuiKey_ReservedForModSuper)) {
+            continue;
+        }
+        const auto& data = io.KeysData[index];
+        if (keys[index].down != data.Down || keys[index].analog != data.AnalogValue)
+            pending_events.push_back(key_event(code, data.Down, data.AnalogValue));
+    }
+    auto character = traced_text.begin();
+    for (const auto value : io.InputQueueCharacters) {
+        if (character != traced_text.end() && *character == value)
+            ++character;
+        else
+            pending_events.push_back(text_event(value));
+    }
+
+    const float wheel_x = io.MouseWheelH + claimed_wheel.x - traced_wheel.x;
+    const float wheel_y = io.MouseWheel + claimed_wheel.y - traced_wheel.y;
+    if (wheel_x != 0.0f || wheel_y != 0.0f) {
+        ImGuiInputEvent event;
+        event.Type = ImGuiInputEventType_MouseWheel;
+        event.Source = ImGuiInputSource_Mouse;
+        event.MouseWheel = {wheel_x, wheel_y, io.MouseSource};
+        pending_events.push_back(event);
+    }
+}
+
+void UiPieceInput::Host::collect(bool final) {
+    if (sampled_frame != context.FrameCount) {
+        sampled_frame = context.FrameCount;
+        sample_events();
+    }
+
+    for (; next_event < pending_events.size(); ++next_event) {
+        const auto& event = pending_events[next_event];
+        const bool press = event.Type == ImGuiInputEventType_MouseButton && event.MouseButton.Down;
+        Hit target;
+        if (event.Type == ImGuiInputEventType_MouseWheel) {
+            target = wheel_target;
+        } else if (press) {
+            if (const auto* held = first_press())
+                target = held->hit;
+            else {
+                const auto visibility = final ? Visibility::current : Visibility::observed;
+                target = hit_at(pointer, press, visibility);
+                // A later draw can submit the window under this edge. Leave
+                // the rest queued so follow-up events keep their order.
+                if (target.region == Region::none && !final && !context.IO.AppFocusLost &&
+                    !(context.IO.ConfigFlags & ImGuiConfigFlags_NoMouse) &&
+                    ImGui::IsMousePosValid(&pointer) && !open_popup()) {
+                    return;
+                }
+            }
+        }
+        route(event, target);
+        if (press && target.region == Region::body) {
+            ImGui::SetKeyOwner(ImGui::MouseButtonToKey(event.MouseButton.Button), ImGuiKeyOwner_Any,
+                               ImGuiInputFlags_LockThisFrame);
+        }
+    }
+    pending_events.clear();
+    next_event = 0;
+
+    if (!focused) {
+        if (navigation)
+            leave_navigation(*navigation);
+        else
+            set_keyboard(nullptr);
+        move_pointer({});
+        buttons = {};
+        keys = {};
+        pointer = no_pointer;
+        return;
+    }
+
+    // Geometry or an overlay can move under a stationary pointer.
+    if (const auto* held = first_press(true))
+        move_pointer(held->hit);
+    else
+        move_pointer(hit_at(pointer, false, final ? Visibility::current : Visibility::recent));
+}
+
+void UiPieceInput::Host::lock_host_input() const {
+    if (UiPieceInput::keyboard_captured(context)) {
+        context.IO.WantCaptureKeyboard = true;
+        for (int code = ImGuiKey_Keyboard_BEGIN; code < ImGuiKey_Keyboard_END; ++code) {
+            const auto key = static_cast<ImGuiKey>(code);
+            const auto& data = context.IO.KeysData[key_index(key)];
+            if (data.Down || data.DownDurationPrev >= 0.0f)
+                ImGui::SetKeyOwner(key, ImGuiKeyOwner_Any, ImGuiInputFlags_LockThisFrame);
+        }
+    }
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        const auto& press = buttons[button];
+        const bool edge_or_hold = context.IO.MouseDown[button] || context.IO.MouseReleased[button];
+        if (!edge_or_hold)
+            continue;
+        if ((press.order && (press.released_frame < 0 || press.released_frame == context.FrameCount))
+            ? (press.hit.state || press.hit.popup_press())
+            : (open_popup() && context.IO.MouseDown[button])) {
+            ImGui::SetKeyOwner(ImGui::MouseButtonToKey(button), ImGuiKeyOwner_Any,
+                               ImGuiInputFlags_LockThisFrame);
+        }
+    }
+}
+
+void UiPieceInput::Host::publish() {
+    auto& io = context.IO;
+    // The placeholder has no active item to prevent ImGui from starting a
+    // window move on an owned body press. Keep the edge locked through EndFrame.
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        if (buttons[button].hit.state && io.MouseClicked[button]) {
+            ImGui::SetKeyOwner(ImGui::MouseButtonToKey(button), ImGuiKeyOwner_Any,
+                               ImGuiInputFlags_LockThisFrame);
+        }
+    }
+    const auto hit = pointer_hit(true, Visibility::current);
+    if (hit.state || hit.popup_press()) {
+        io.WantCaptureMouse = true;
+        io.WantCaptureMouseUnlessPopupClose |= hit.region != Region::outside_popup;
+        if (hit.state && hit.region != Region::outside_popup &&
+            context.MouseCursor == ImGuiMouseCursor_Arrow) {
+            context.MouseCursor = hit.state->cursor;
+        }
+    }
+    if (open_popup())
+        io.WantCaptureMouse = true;
+    if (const auto* owner = keyboard_target()) {
+        if (!context.PlatformImeData.WantTextInput && !context.PlatformImeData.WantVisible &&
+            (owner->ime.WantTextInput || owner->ime.WantVisible)) {
+            context.PlatformImeData = owner->ime;
+            context.PlatformImeData.ViewportId = owner->viewport_id;
+        }
+        io.WantCaptureKeyboard |= owner->capture_keyboard || owner->active_text;
+    }
+    publish_text_input();
+}
+
+void UiPieceInput::Host::publish_text_input() {
+    auto& io = context.IO;
+    const auto* owner = keyboard_target();
+    const bool wants_piece_text = owner && owner->ime.WantTextInput;
+    if (piece_text_input || wants_piece_text)
+        io.WantTextInput = context.PlatformImeData.WantTextInput || wants_piece_text;
+    piece_text_input = wants_piece_text;
+}
+
+void UiPieceInput::Host::forget(State& state) {
+    if (keyboard == &state)
+        keyboard = nullptr;
+    if (navigation == &state)
+        navigation = nullptr;
+    if (pointer_piece == &state)
+        pointer_piece = nullptr;
+    if (wheel_target.state == &state)
+        wheel_target = {};
+    for (auto& button : buttons)
+        if (button.hit.state == &state)
+            button.hit.state = nullptr;
+    for (auto& key : keys)
+        if (key.owner == &state)
+            key.owner = nullptr;
+}
+
+UiPieceInput::UiPieceInput() : state_(std::make_unique<State>(*this)) {}
+UiPieceInput::~UiPieceInput() { reset(); }
+
+void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
+    auto& router = Host::get(host);
+    auto& state = *state_;
+    if (state.host != &router) {
+        reset();
+        state.host = &router;
+        router.pieces.push_back(&state);
+    }
+    if (!router.visible(state)) {
+        state.input_time = host.Time - host.IO.DeltaTime;
+        state.initial_modifiers = 0;
+        for (const auto mod : modifiers) {
+            if (router.keys[key_index(mod)].down)
+                state.initial_modifiers |= mod;
+        }
+    }
+    state.observed_frame = host.FrameCount;
+    state.child_id = child.ID;
+    state.viewport_id = child.Viewport ? child.Viewport->ID : 0;
+    state.body_origin = child.Pos;
+    state.body = child.OuterRectClipped;
+    state.apply_nav(child);
+    router.enter_navigation(state, child);
+}
+
+void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
+    auto& state = *state_;
+    auto& router = Host::get(host);
+    if (router.sampled_frame != host.FrameCount || !router.pending_events.empty() ||
+        state.body.Contains(router.pointer)) {
+        router.collect();
+    }
+
+    auto& io = piece.IO;
+    io.DisplaySize = host.IO.DisplaySize;
+    io.DisplayFramebufferScale = host.IO.DisplayFramebufferScale;
+    io.ConfigMacOSXBehaviors = host.IO.ConfigMacOSXBehaviors;
+    io.ConfigInputTrickleEventQueue = host.IO.ConfigInputTrickleEventQueue;
+    io.ConfigNavCaptureKeyboard = host.IO.ConfigNavCaptureKeyboard;
+    io.ConfigNavSwapGamepadButtons = host.IO.ConfigNavSwapGamepadButtons;
+    io.MouseDoubleClickTime = host.IO.MouseDoubleClickTime;
+    io.MouseDoubleClickMaxDist = host.IO.MouseDoubleClickMaxDist;
+    io.MouseDragThreshold = host.IO.MouseDragThreshold;
+    io.KeyRepeatDelay = host.IO.KeyRepeatDelay;
+    io.KeyRepeatRate = host.IO.KeyRepeatRate;
+    constexpr ImGuiConfigFlags input_flags = ImGuiConfigFlags_NavEnableKeyboard |
+        ImGuiConfigFlags_NavEnableGamepad | ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoKeyboard;
+    io.ConfigFlags = (io.ConfigFlags & ~input_flags) | (host.IO.ConfigFlags & input_flags);
+    io.BackendFlags = (io.BackendFlags & ~ImGuiBackendFlags_HasGamepad) |
+        (host.IO.BackendFlags & ImGuiBackendFlags_HasGamepad);
+    if (state.activate_body && router.navigation == &state) {
+        piece.NavInputSource = host.NavInputSource;
+        piece.NavNextActivateId = state.nav_body_id;
+        piece.NavNextActivateFlags = host.NavActivateFlags;
+        state.activate_body = false;
+    }
+
+    piece.PlatformIO.Platform_GetClipboardTextFn = get_clipboard;
+    piece.PlatformIO.Platform_SetClipboardTextFn = set_clipboard;
+    piece.PlatformIO.Platform_SetImeDataFn = nullptr;
+
+    bool blur = state.cancel_input;
+    bool dismiss_popup = state.dismiss_popup;
+    state.dismiss_popup = false;
+    if (state.cancel_input) {
+        io.ClearEventsQueue();
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+        io.AppFocusLost = !router.focused;
+        for (const auto mod : modifiers) {
+            if (state.initial_modifiers & mod) {
+                auto& key = io.KeysData[key_index(mod)];
+                key.Down = true;
+                key.AnalogValue = 1.0f;
+            }
+        }
+        state.cancel_input = false;
+    }
+
+    double input_time = piece.InputEventsQueue.empty() ? host.Time : state.input_time;
+    if (!state.batches.empty() && piece.InputEventsQueue.empty()) {
+        auto& batch = state.batches.front();
+        blur |= batch.blur;
+        dismiss_popup |= batch.dismiss_popup;
+        input_time = batch.time;
+        for (auto event : batch.events) {
+            event.EventId = piece.InputEventsNextEventId++;
+            piece.InputEventsQueue.push_back(event);
+        }
+        state.batches.pop_front();
+    }
+    io.DeltaTime = input_time > state.input_time
+        ? static_cast<float>(input_time - state.input_time) : host.IO.DeltaTime;
+    state.input_time = input_time;
+
+    const auto has_key_press = [](const ImGuiInputEvent& event) {
+        return event.Type == ImGuiInputEventType_Key && event.Key.Down &&
+            ImGui::IsKeyboardKey(event.Key.Key);
+    };
+    const auto& queue = piece.InputEventsQueue;
+    // A held batch can contain a paste or copy from before focus changed.
+    piece.PlatformIO.Platform_ClipboardUserData = router.keyboard_target() == &state ||
+        (!queue.empty() && std::any_of(queue.begin(), queue.end(), has_key_press)) ? &host : nullptr;
+
+    if (dismiss_popup && !piece.OpenPopupStack.empty()) {
+        const CurrentContext current(piece);
+        ImGui::ClosePopupToLevel(0, true);
+    }
+
+    if (blur) {
+        ImGuiContextHook hook;
+        hook.Type = ImGuiContextHookType_NewFramePost;
+        hook.Callback = blur_piece;
+        ImGui::AddContextHook(&piece, &hook);
+    }
+
+    const auto* press = router.first_press();
+    if (press && press->hit.state == &state && press->hit.region == Host::Region::body &&
+        input_time == host.Time && state.batches.empty() && !host.InputEventsQueue.empty() &&
+        !host.IO.WantSetMousePos) {
+        ImGuiContextHook hook;
+        hook.UserData = &state;
+        hook.Type = ImGuiContextHookType_NewFramePost;
+        hook.Callback = Host::offer_camera_motion;
+        ImGui::AddContextHook(&piece, &hook);
+        hook.Type = ImGuiContextHookType_EndFramePost;
+        hook.Callback = Host::retire_camera_motion;
+        ImGui::AddContextHook(&piece, &hook);
+    }
+}
+
+void UiPieceInput::prepare_body(ImGuiContext& piece, ImGuiWindow& child) {
+    state_->private_body = &child;
+    // BeginChild initializes the private focus. The host's nav cursor was
+    // already visible when it activated the placeholder.
+    if (state_->host && state_->host->navigation == state_.get() &&
+        piece.NavActivateId == child.ChildId && piece.NavWindow == &child) {
+        ImGui::SetNavCursorVisibleAfterMove();
+    }
+    if (piece.HoveredWindow || !piece.OpenPopupStack.empty() || child.Hidden ||
+        !child.OuterRectClipped.Contains(piece.IO.MousePos)) {
+        return;
+    }
+
+    // NewFrame could not hover a child that first became visible at BeginChild.
+    const bool was_active = child.WasActive;
+    child.WasActive = true;
+    ImGui::UpdateHoveredWindowAndCaptureFlags(piece.IO.MousePos);
+    child.WasActive = was_active;
+}
+
+void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish) {
+    piece.PlatformIO.Platform_ClipboardUserData = nullptr;
+    auto& state = *state_;
+    auto* router = state.host && &state.host->context == &host ? state.host : nullptr;
+    const auto* body = state.private_body;
+    // NavUpdateCancelRequest first clears an active item, leaves the menu
+    // layer, or closes a popup. It selects the body item only when it exits.
+    if (router && body && piece.NavWindow == body->ParentWindow && piece.NavId == body->ChildId)
+        router->leave_navigation(state);
+    if (!publish)
+        return;
+
+    state.accept_scroll(piece);
+    state.nav_body_id = 0;
+    state.nav_layers = 0;
+    state.nav_scroll_y = false;
+    if (body && !(body->ChildFlags & ImGuiChildFlags_NavFlattened)) {
+        state.nav_body_id = body->ChildId;
+        // Begin() promotes Next to Active before BeginChildEx tests eligibility.
+        state.nav_layers = body->DC.NavLayersActiveMaskNext;
+        state.nav_scroll_y = body->DC.NavWindowHasScrollY;
+    }
+    if (router && host.CurrentWindow && host.CurrentWindow->ID == state.child_id)
+        state.apply_nav(*host.CurrentWindow);
+    state.cursor = piece.MouseCursor;
+    state.ime = piece.PlatformImeData;
+    state.capture_keyboard = piece.IO.WantCaptureKeyboard;
+    state.active_text = piece.ActiveId != 0 && piece.ActiveId == piece.InputTextState.ID;
+    if (router) {
+        router->publish_text_input();
+        router->lock_host_input();
+    }
+}
+
+void UiPieceInput::accept_hits(const std::vector<HitRect>& popups, bool popup_open) {
+    auto& state = *state_;
+    state.popups = popups;
+    state.popup_order = popup_open && state.host ? ++state.host->sequence : 0;
+    state.popup_viewport_id = state.viewport_id;
+}
+
+void UiPieceInput::discard_hits() {
+    auto& state = *state_;
+    state.popups.clear();
+    state.popup_order = 0;
+    state.popup_viewport_id = 0;
+    state.scroll_viewport_id = 0;
+    state.scroll_hits.clear();
+    state.nav_body_id = 0;
+    state.nav_layers = 0;
+    state.nav_scroll_y = false;
+    state.dismiss_popup = true;
+    if (state.host) {
+        auto& host = state.host->context;
+        if (state.host->wheel_target.state == &state)
+            state.host->wheel_target = {};
+        if (host.CurrentWindow && host.CurrentWindow->ID == state.child_id)
+            state.apply_nav(*host.CurrentWindow);
+        if (state.observed_frame == host.FrameCount) {
+            const CurrentContext current(host);
+            state.host->leave_navigation(state);
+        }
+    }
+}
+
+void UiPieceInput::release() {
+    auto& state = *state_;
+    discard_hits();
+    if (state.host)
+        state.host->forget(state);
+    state.observed_frame = -1;
+    state.private_body = nullptr;
+    state.activate_body = false;
+    state.batches.clear();
+    state.pointer = no_pointer;
+    state.cancel_input = true;
+    state.ime = {};
+    state.cursor = ImGuiMouseCursor_Arrow;
+    state.capture_keyboard = state.active_text = false;
+}
+
+void UiPieceInput::reset() {
+    auto& state = *state_;
+    release();
+    if (auto* host = state.host) {
+        host->pieces.erase(std::remove(host->pieces.begin(), host->pieces.end(), &state), host->pieces.end());
+        state.host = nullptr;
+    }
+}
+
+bool UiPieceInput::body_hovered(ImGuiContext& host) const {
+    const auto* router = Host::find(host);
+    if (!router || host.IO.AppFocusLost)
+        return false;
+    const auto hit = router->hit_at(host.IO.MousePos);
+    const auto* press = router->first_press(true);
+    return hit.region == Host::Region::body && hit.state == state_.get() &&
+        (!press || press->hit.state == state_.get());
+}
+
+bool UiPieceInput::has_body(ImGuiContext& host) const {
+    return state_->host && &state_->host->context == &host && state_->host->visible(*state_);
+}
+
+bool UiPieceInput::owns_body_button(ImGuiContext& host, ImGuiMouseButton button) const {
+    const auto* router = Host::find(host);
+    if (!router || host.IO.AppFocusLost)
+        return false;
+    const auto& press = router->buttons[button];
+    auto hit = press.hit;
+    if (press.order == 0 || (press.released_frame >= 0 && press.released_frame != host.FrameCount)) {
+        if (!host.IO.MouseDown[button])
+            return false;
+        const auto* existing = router->first_press();
+        hit = existing ? existing->hit : router->hit_at(host.IO.MousePos, true);
+    }
+    return hit.region == Host::Region::body && hit.state == state_.get();
+}
+
+const UiPieceInput* UiPieceInput::pointer_owner(ImGuiContext& host) {
+    if (const auto* router = Host::find(host)) {
+        if (const auto hit = router->pointer_hit(true); hit.state)
+            return &hit.state->input;
+    }
+    return nullptr;
+}
+
+bool UiPieceInput::host_owns_pointer(ImGuiContext& host) {
+    if (const auto* router = Host::find(host)) {
+        const auto hit = router->pointer_hit(true);
+        return hit.region == Host::Region::host || (!hit.state && router->first_press(true));
+    }
+    return !host.OpenPopupStack.empty() || Host::host_item_hovered(host);
+}
+
+const UiPieceInput* UiPieceInput::popup_owner(ImGuiContext& host) {
+    if (const auto* router = Host::find(host))
+        if (const auto* popup = router->open_popup())
+            return &popup->input;
+    return nullptr;
+}
+
+bool UiPieceInput::popup_owns_pointer(ImGuiContext& host) {
+    if (const auto* router = Host::find(host)) {
+        const auto hit = router->pointer_hit(true);
+        return hit.popup_press();
+    }
+    return false;
+}
+
+bool UiPieceInput::keyboard_captured(ImGuiContext& host) {
+    const auto* router = Host::find(host);
+    if (!router)
+        return false;
+    if (router->open_popup())
+        return true;
+    const auto* owner = router->keyboard_target();
+    return owner && (owner->active_text || owner->ime.WantTextInput);
+}
+
+}  // namespace caliper_ui

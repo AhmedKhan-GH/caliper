@@ -3,12 +3,15 @@
 // that do not depend on exact pixels: colours present in a region, their
 // centroid, and lines of text.
 #include "blueprint_runtime/blueprint_offscreen.h"
+#include "env_gen.h"
 
 #include <doctest/doctest.h>
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -24,7 +27,18 @@ inline caliper_host::BlueprintOffscreen* canvas() {
         tried = true;
         std::string why;
         c = caliper_host::BlueprintOffscreen::create(640, 400, 1.0f, &why);
-        if (!c) MESSAGE("skipped: no offscreen canvas (" << why << ")");
+        if (c) {
+            std::printf("[blueprint] renderer: %s\n", c->renderer_name());
+            std::fflush(stdout);
+        } else {
+            std::printf("[blueprint] skipped: no offscreen canvas (%s)\n", why.c_str());
+            std::fflush(stdout);
+            const char* req = std::getenv(caliper_env::kRequireGpu);
+            if (req && std::strcmp(req, "1") == 0) {
+                FAIL(caliper_env::kRequireGpu << "=1 but no offscreen canvas: " << why);
+            }
+            MESSAGE("skipped: no offscreen canvas (" << why << ")");
+        }
     }
     return c.get();
 }

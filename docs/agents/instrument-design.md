@@ -74,7 +74,7 @@ Include each dependent area in gesture replay, and check browser behavior separa
 
 ### Complete Source Frames
 
-Bind every required source. Each timed source supplies its latest complete publication at or before the cursor step. A UI piece can request its first evaluation while its `live:eval.*` sources are empty.
+Bind every required source. Each timed source supplies its latest complete publication at or before the cursor step. A `live:eval.*` source is timed only when `history` is positive. If `history` is absent or zero, the source supplies its newest reply at any cursor step. A UI piece can request its first evaluation while its `live:eval.*` sources are empty.
 
 The loading gate waits for all required sources and GPU uploads before it shows the first complete frame. On later requests, the last complete frame and its controls stay visible until the next frame is ready. If a required source is unavailable, the empty state shows its name.
 
@@ -88,24 +88,25 @@ The [MNIST workspace](../examples/mnist.md) supplies these reference instruments
 
 | Exemplar | Question | Geometry and Control |
 |---|---|---|
-| Grand Tour | When do the ten classes separate? | Handles on a class projection |
-| Draw | Which features respond to a stroke? | Input image as a freehand control |
+| Class Separation | When do the ten classes separate? | Handles on a class projection |
+| Stroke Evidence | Which features respond to a stroke? | Input image as a freehand control |
+| Decision Boundary | Where between two digits does the class flip? | Blend control with an interpolated crossing mark |
 | Digit Occlusion | Which region changes the predicted class? | Movable occlusion square with linked scores |
-| Spatial Invariance | Which translations preserve the prediction? | Image translation handle with a consistency map |
+| Spatial Robustness | Which rotations and shifts keep the prediction? | Image translation handle with a consistency map and a loss landscape |
 
-The source blueprints live under `examples/mnist/instruments/`. Their UI pieces live under `examples/mnist/pieces/`. Grand Tour uses the method from Li, Zhao, and Scheidegger, *Visualizing Neural Networks with the Grand Tour*, Distill, 2020. Use that method's basis and orthogonalization procedure when you adapt the projection.
+The source blueprints live under `examples/mnist/instruments/`. Their UI pieces live under `examples/mnist/pieces/`. Class Separation uses the method from Li, Zhao, and Scheidegger, *Visualizing Neural Networks with the Grand Tour*, Distill, 2020. Use that method's basis and orthogonalization procedure when you adapt the projection.
 
-## Dashboard Patterns to Avoid
+## Chart Grid Patterns to Avoid { #dashboard-patterns-to-avoid }
 
 Avoid separate charts that force the reader to assemble one answer across unrelated scales. Put related values in one geometry or use tabs for secondary detail. A table can support a geometric view, but discrete filters alone do not make an instrument.
 
-Avoid banks of sliders without a visual target. Place a handle on the quantity it controls. Keep buttons for discrete actions and use continuous control for continuous quantities. The existing chart, button, table, and panel-count lints remain active.
+Avoid banks of sliders without a visual target. Place a handle on the quantity it controls. Keep buttons for discrete actions and use continuous control for continuous quantities. The chart, button, and table lints emit design warnings with remedies, and the panel limit stays an error.
 
 ## Layout and Readability
 
 Use Sternbild colors through `theme`, including `theme.series_color`, `theme.colormap`, and `theme.with_alpha`. Use `theme.pad`, `theme.gap`, `theme.space_1`, `theme.space_2`, `theme.space_3`, and `theme.row_height` for layout spacing. Numeric data coordinates and content dimensions remain valid.
 
-Measure labels with `canvas.text_size` and keep them inside their region. Prefer theme text sizes. Explicit sizes must remain between 9 and 72 logical pixels. The upper limit is an estimate. Give a heatmap a scale or colorbar, and keep control marks legible across the full color range.
+Measure labels with `canvas.text_size` and keep them inside their region. Prefer theme text sizes. Explicit sizes must stay at least 9 logical pixels. Give a heatmap a scale or colorbar, and keep control marks legible across the full color range.
 
 Draw a defined state for absent, empty, non-finite, constant, and truncated data. Name a missing source and the action that supplies it. Keep valid evaluation results visible during a later request.
 
@@ -116,10 +117,10 @@ Use the [resource limits](../development/ui-pieces.md#resource-limits) as runawa
 Stage each draft before its first display. Use this verification sequence:
 
 1. Create or replace the blueprint with `staged: true`.
-2. Run `piece.check` on each piece and resolve every static finding.
+2. Run `piece.check` on each piece, fix every error, and inspect each design warning.
 3. Prime required evaluation sources with a valid input.
 4. Run `blueprint.check` with gestures, two sizes, and bad-data probes.
-5. Inspect each image and diagnostic, then fix the faults before reveal.
+5. Inspect each image and design warning, then fix every error before reveal.
 
 For example, use this check request after you replace the panel ID and gesture coordinates:
 
@@ -142,32 +143,34 @@ Replay returns an image and `linked_changed` for each step. A broken link emits 
 
 The checker also reports peak heap, post-GC heap growth, and the highest use of each guard. Four heap samples, 20 frames apart, detect sustained growth above the 2 KiB allowance. This bounded check does not replace the longer exemplar soak test.
 
-Each panel must meet its declared quality budget, up to 16 ms. Timing tests use a deterministic clock. Reference images live in `tests/gallery/`. Native and browser suites verify their respective render paths.
+Each panel targets its declared quality budget, up to 16 ms. A slow-frame warning reports the measured time, the budget, and a remedy. Runtime errors block reveal. Timing tests use a deterministic clock. Reference images live in `tests/gallery/`. Native and browser suites verify their respective render paths.
 
 Reveal only after `ok` is true and every image shows the intended result. Update the pin hash after a piece changes. Keep concurrent MCP calls at four or fewer.
 
 ## UI Lint Rules
 
-The tools retain the existing rules and add token and gesture checks. Resolve each finding at its reported source location. Use the generated [refusal-code reference](../reference/refusal-codes.md) for the complete code list.
+The tools apply the UI lint rules with token and gesture checks. Fix each error from `piece.check` and `blueprint.check` at its reported source location before reveal. Design warnings do not block reveal, but inspect each warning to improve layout and typography. Use the generated [refusal-code reference](../reference/refusal-codes.md) for the complete code list.
+
+Each `lint` item in `blueprint.check` carries a `severity` field with the value `error` or `warning`. Correctness lints use `error`, set `ok` to `false`, and keep a staged blueprint offscreen. Design lints use `warning` and leave `ok` as `true` when no error is present. Each warning stays in the result and states a concrete one-step remedy with its source citation. The review card also displays design warnings before the person approves an edit.
 
 Token checks resolve immutable aliases and numeric colors in any notation. They leave reassigned aliases and computed colors unclassified. Manual capture requires a press, coordinate movement under capture, and release. The rule uses behavior, not variable names. Pixel writes, retained stroke samples, and direct path strokes remain legal. Helper calls and ambiguous control flow can escape static checks, thus review those cases with gesture replay.
 
-| Code | Condition |
-|---|---|
-| `piece.ui_lint_empty_panel` | No visible output |
-| `piece.ui_lint_unreadable_text` | Explicit text size outside 9–72 pixels |
-| `piece.ui_lint_stock_chart_stack` | More than two stock plots without custom geometry |
-| `piece.ui_lint_button_panel` | Button deck or sliders without a geometric view |
-| `piece.ui_lint_discrete_filter_table` | Discrete table selection without a continuous visual control |
-| `piece.ui_lint_baked_data` | More than 128 numeric constants in one table |
-| `piece.ui_lint_raw_color` | Constant color in a draw or style position |
-| `piece.ui_lint_raw_spacing` | Pixel constant where a spacing token fits |
-| `piece.ui_lint_manual_drag` | Manual handle or region capture state |
-| `blueprint.lint_no_continuous_link` | No continuous control with a linked view |
-| `blueprint.lint_broken_link` | Linked pixels fail to update in the event frame |
-| `piece.ui_lint_text_clipped` | Text extends beyond its clip rectangle |
-| `piece.ui_lint_text_overlap` | Distinct text items overlap |
-| `blueprint.lint_empty_render` | Blank content area |
-| `blueprint.lint_partial_frame` | Candidate frame cannot be retained safely |
-| `piece.ui_lint_slow_frame` | Frame exceeds its quality budget |
-| `piece.ui_lint_heap_growth` | Sustained post-GC heap growth beyond the allowance |
+| Code | Severity | Condition |
+|---|---|---|
+| `piece.ui_lint_empty_panel` | `error` | No visible output |
+| `piece.ui_lint_unreadable_text` | `error` | Explicit text size below 9 pixels |
+| `piece.ui_lint_stock_chart_stack` | `warning` | More than two stock plots without custom geometry |
+| `piece.ui_lint_button_panel` | `warning` | Button deck or sliders without a geometric view |
+| `piece.ui_lint_discrete_filter_table` | `warning` | Discrete table selection without a continuous visual control |
+| `piece.ui_lint_baked_data` | `error` | More than 128 numeric constants in one table |
+| `piece.ui_lint_raw_color` | `warning` | Constant color in a draw or style position |
+| `piece.ui_lint_raw_spacing` | `warning` | Pixel constant where a spacing token fits |
+| `piece.ui_lint_manual_drag` | `warning` | Manual handle or region capture state |
+| `blueprint.lint_no_continuous_link` | `warning` | No continuous control with a linked view |
+| `blueprint.lint_broken_link` | `error` | Linked pixels fail to update in the event frame |
+| `piece.ui_lint_text_clipped` | `error` | Text extends beyond its clip rectangle |
+| `piece.ui_lint_text_overlap` | `error` | Distinct text items overlap |
+| `blueprint.lint_empty_render` | `error` | Blank content area |
+| `blueprint.lint_partial_frame` | `error` | Candidate frame cannot be retained safely |
+| `piece.ui_lint_slow_frame` | `warning` | Frame exceeds its quality budget |
+| `piece.ui_lint_heap_growth` | `error` | Sustained post-GC heap growth beyond the allowance |

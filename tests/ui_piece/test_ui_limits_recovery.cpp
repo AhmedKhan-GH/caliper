@@ -5,16 +5,25 @@
 #include "ui_piece/ui_limits.h"
 #include "ui_piece/ui_vm.h"
 
+#include <Luau/Common.h>
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <implot.h>
+#include <lua.h>
+#include <lualib.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
 #include <string>
 #include "test_clock.h"
 #include <vector>
+
+LUAU_DYNAMIC_FASTFLAG(LuauGcHeapShrinkFix)
 
 namespace {
 
@@ -131,6 +140,48 @@ bool draw_data_has_color_near(const ImDrawData* dd, ImU32 color, float min_x, fl
         }
     }
     return false;
+}
+
+struct VisibleColorOrder {
+    bool found = false;
+    std::size_t first_tri = 0;
+    std::size_t last_tri = 0;
+};
+
+VisibleColorOrder draw_data_visible_color_order(const ImDrawData* dd, ImU32 color) {
+    VisibleColorOrder res;
+    if (!dd)
+        return res;
+    std::size_t seq = 0;
+    for (int i = 0; i < dd->CmdListsCount; ++i) {
+        const ImDrawList* dl = dd->CmdLists[i];
+        if (!dl)
+            continue;
+        for (int c = 0; c < dl->CmdBuffer.Size; ++c) {
+            const ImDrawCmd& cmd = dl->CmdBuffer[c];
+            if (cmd.UserCallback != nullptr || cmd.ElemCount == 0)
+                continue;
+            for (unsigned int k = 0; k + 2 < cmd.ElemCount; k += 3) {
+                ++seq;
+                const ImDrawVert& v0 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + k]];
+                const ImDrawVert& v1 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + k + 1]];
+                const ImDrawVert& v2 = dl->VtxBuffer[cmd.VtxOffset + dl->IdxBuffer[cmd.IdxOffset + k + 2]];
+                if (v0.col != color || v1.col != color || v2.col != color)
+                    continue;
+                const float x0 = std::max(cmd.ClipRect.x, std::min({v0.pos.x, v1.pos.x, v2.pos.x}));
+                const float y0 = std::max(cmd.ClipRect.y, std::min({v0.pos.y, v1.pos.y, v2.pos.y}));
+                const float x1 = std::min(cmd.ClipRect.z, std::max({v0.pos.x, v1.pos.x, v2.pos.x}));
+                const float y1 = std::min(cmd.ClipRect.w, std::max({v0.pos.y, v1.pos.y, v2.pos.y}));
+                if (x1 <= x0 || y1 <= y0)
+                    continue;
+                if (!res.found)
+                    res.first_tri = seq;
+                res.last_tri = seq;
+                res.found = true;
+            }
+        }
+    }
+    return res;
 }
 
 }  // namespace
@@ -1693,6 +1744,210 @@ end}
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
 }
 
+TEST_CASE("ui_piece: a kept frame holds the font atlas texture it samples until it is replaced or removed") {
+    // When the atlas grows it asks to destroy the texture it replaced, and Dear ImGui frees that texture once the
+    // backend destroyed it. A kept frame draws its commands again with that texture and its UVs, so the texture
+    // must live while a kept frame samples it, and go once no kept frame does. Here the backend destroys a texture
+    // as imgui_impl_wgpu and imgui_impl_metal do: in WantDestroy with UnusedFrames > 0.
+    ScopedUiClock clock(1);
+    HeadlessImGui ui(/*renderer_has_textures=*/true);
+    ImGuiErrorCounter errors;
+    caliper_ui::UiFrameLimits lim;
+    lim.quality_frame_ms = 0.000001;
+    auto host = std::make_unique<caliper_ui::UiPanelHost>();
+    host->set_piece("atlas_hold", "h", R"luau(
+return {draw = function(ctx: UiContext)
+    ui.text("Kept frame " .. tostring(ctx.frame))
+    if ctx.frame == 5 then
+        local _big = buffer.create(65 * 1024 * 1024)
+    end
+end}
+)luau", lim);
+    REQUIRE_MESSAGE(host->diagnostic().ok(), host->diagnostic().message);
+    auto sampled_texture = []() -> ImTextureData* {
+        for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+            if (!list->_OwnerName || std::string_view(list->_OwnerName).find("##ui_piece_body") == std::string_view::npos)
+                continue;
+            for (const auto& cmd : list->CmdBuffer)
+                if (cmd.ElemCount > 0 && cmd.TexRef._TexData) return cmd.TexRef._TexData;
+        }
+        return nullptr;
+    };
+    const auto& destination_textures = ImGui::GetCurrentContext()->UserTextures;
+    caliper_ui::UiPanelDrawOutput out;
+    // One frame: the piece, when there is one and it draws, then the backend's texture requests.
+    auto frame = [&](std::uint64_t n, ImTextureData* grow_from = nullptr, bool draw_piece = true) {
+        ui.new_frame();
+        if (grow_from) {
+            caliper_ui::UiPieceContextScope piece(*host);
+            ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+            ImTextureData* old_atlas = atlas->TexData;
+            CHECK(grow_from->UniqueID == old_atlas->UniqueID);
+            ImFontAtlasTextureGrow(atlas);
+            REQUIRE(atlas->TexData != old_atlas);
+        }
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImVec2(640, 480));
+        ImGui::Begin("Atlas Hold");
+        if (host && draw_piece) {
+            caliper_ui::UiFrameInput input;
+            input.frame = n;
+            out = host->draw(ImVec2(20, 30), ImVec2(320, 260), input, {});
+        }
+        ImGui::End();
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(texture)));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames > 0) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    };
+    auto samples = [](const ImTextureData* texture) {
+        int n = 0;
+        for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+            for (const ImDrawCmd& cmd : list->CmdBuffer)
+                n += cmd.ElemCount > 0 && cmd.TexRef._TexData == texture;
+        return n;
+    };
+
+    frame(1);
+    // The atlas grows while the piece keeps frame 1's cached draw list; frames 3 and 4 pass the frame at which the
+    // backend would destroy and NewFrame would free the replaced texture without the hold.
+    ImTextureData* first = sampled_texture();
+    REQUIRE(first != nullptr);
+    frame(2, first, /*draw_piece=*/false);
+    frame(3, nullptr, /*draw_piece=*/false);
+    frame(4, nullptr, /*draw_piece=*/false);
+    // Frame 5 trips the heap guard and replays the kept frame after the free frame: every drawn command must still
+    // reference a texture listed by Dear ImGui, and the replayed frame still samples the replaced texture.
+    frame(5);
+    CHECK(out.kept_last_good_frame);
+    CHECK(destination_textures.contains(first));
+    if (destination_textures.contains(first)) CHECK(first->Status == ImTextureStatus_OK);
+    int stale = 0;
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+        for (const ImDrawCmd& cmd : list->CmdBuffer)
+            if (cmd.ElemCount > 0 && cmd.TexRef._TexData)
+                stale += !ImGui::GetPlatformIO().Textures.contains(cmd.TexRef._TexData);
+    CHECK(stale == 0);
+    CHECK(samples(first) > 0);
+    // A good frame replaces the kept one; the texture's destroy request returns, the backend destroys it, and the
+    // atlas lets it go.
+    frame(6);
+    CHECK_FALSE(out.kept_last_good_frame);
+    for (std::uint64_t n = 7; n <= 8; ++n) frame(n);
+    ImTextureData* second = sampled_texture();
+    REQUIRE(second != nullptr);
+    ui.new_frame();
+    CHECK_FALSE(destination_textures.contains(first));
+    ImGui::EndFrame();
+
+    // A piece that is removed while its kept frame holds a replaced texture lets that texture go too. The atlas
+    // grows in a frame where the piece does not draw, so its kept frame (of frame 8) still samples the old texture.
+    frame(9, second, /*draw_piece=*/false);
+    frame(10, nullptr, /*draw_piece=*/false);
+    CHECK(destination_textures.contains(second));
+    if (destination_textures.contains(second)) CHECK(second->Status == ImTextureStatus_OK);
+    host.reset();
+    for (std::uint64_t n = 11; n <= 12; ++n) frame(n);
+    ui.new_frame();
+    CHECK_FALSE(destination_textures.contains(second));
+    ImGui::EndFrame();
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("ui_piece: a candidate frame that waits for its uploads draws with the atlas texture it sampled") {
+    // The path of the browser failure: a piece's candidate frame waits for its uploads while the atlas grows, and is
+    // shown when they finish, after the frame at which the replaced texture would have been freed. Every command
+    // that the shown frame draws must sample a texture that Dear ImGui still lists.
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = false;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui(/*renderer_has_textures=*/true);
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("upload_atlas", "upload_atlas", R"luau(
+--!strict
+return { draw = function(ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.text(20, 70, "Candidate Label", theme.text)
+    canvas.finish()
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    const auto& destination_textures = ImGui::GetCurrentContext()->UserTextures;
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+    auto frame = [&](bool grow) {
+        ui.new_frame();
+        ImTextureData* replaced = nullptr;
+        if (grow) {
+            caliper_ui::UiPieceContextScope piece(host);
+            ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+            ImTextureData* old_atlas = atlas->TexData;
+            bool sampled = false;
+            for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+                for (const auto& cmd : list->CmdBuffer)
+                    sampled |= cmd.ElemCount > 0 && cmd.TexRef._TexData == old_atlas;
+            REQUIRE(sampled);
+            for (auto* texture : destination_textures) {
+                if (texture->UniqueID != old_atlas->UniqueID) continue;
+                REQUIRE(replaced == nullptr);
+                replaced = texture;
+            }
+            REQUIRE(replaced != nullptr);
+            ImFontAtlasTextureGrow(atlas);
+            REQUIRE(atlas->TexData != old_atlas);
+        }
+        ImGui::Begin("Upload Atlas");
+        const auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(texture)));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames > 0) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+        return std::make_pair(out, replaced);
+    };
+    CHECK(frame(false).first.loading);   // the candidate waits for its uploads
+    ImTextureData* first = frame(true).second;
+    for (int n = 0; n < 3; ++n) CHECK(frame(false).first.loading);
+    provider.complete = true;
+    const auto shown = frame(false).first;
+    CHECK_FALSE(shown.loading);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    // The shown frame's text samples the texture it was drawn with, which is still listed.
+    int stale = 0, sampled = 0;
+    for (const ImDrawList* list : ImGui::GetDrawData()->CmdLists)
+        for (const ImDrawCmd& cmd : list->CmdBuffer) {
+            if (cmd.ElemCount == 0 || !cmd.TexRef._TexData) continue;
+            stale += !ImGui::GetPlatformIO().Textures.contains(cmd.TexRef._TexData);
+            sampled += cmd.TexRef._TexData == first;
+        }
+    CHECK(stale == 0);
+    CHECK(sampled > 0);
+}
+
 TEST_CASE("ui_piece: source fallback shares the image pool and preserves pinned pixels") {
     HeadlessImGui ui(true);
     caliper_ui::UiImageTexturePool pool;
@@ -2006,22 +2261,24 @@ end }
     const auto answered = draw();
     CHECK(shown_reply(answered) == 30.0);
     CHECK(answered.commands.empty());
-    // At a held cursor before step 30 the host gives the slot no reply, because the resolver reads the
-    // evaluation source's step history at the cursor; test_resolve.cpp checks that rule ("the loading
-    // gate accepts mixed cadences ...": the reply at step 30 gives no slot at a held cursor of 20).
-    // This test checks the piece side: with no reply in its slot at a held cursor, the piece reads nil
-    // and asks again in each frame, and no earlier reply shows.
+    // At a held cursor before step 30 the host gives the slot the newest reply, because an evaluation
+    // source that states no history reads its newest reply at any cursor; at a held cursor the reply
+    // gives the gate no step (test_resolve.cpp, "a held cursor reads the newest evaluation reply ...").
+    // This test checks the piece side: the piece shows that reply, asks nothing, and its frame is
+    // neither loading nor marked as held.
     for (const std::int64_t step : {10, 1}) {
         CAPTURE(step);
         input.cursor.live = false;
         input.cursor.step = step;
         for (int frame = 0; frame < 2; ++frame) {
             CAPTURE(frame);
-            serve(false);
+            input.bound_sources = {{"eval_probs", "eval_probs", caliper::SourceState::ready, {}, true}};
+            input.tensors["eval_probs"] = {{1}, "f64", {30.0}};
             const auto held = draw();
-            CHECK(shown_reply(held) == -1.0);
-            REQUIRE(held.commands.size() == 1);
-            CHECK(held.commands.front().name == "run.eval");
+            CHECK(shown_reply(held) == 30.0);
+            CHECK(held.commands.empty());
+            CHECK_FALSE(held.loading);
+            CHECK_FALSE(held.held_mark);
         }
     }
 }
@@ -2118,6 +2375,152 @@ end }
     CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
 }
 
+// An evaluation source that states no history reads its newest reply at any cursor, so the resolver
+// gives it no gate step at any cursor (test_resolve.cpp, "a held cursor reads the newest evaluation
+// reply ..."). Its content does not depend on the cursor: when the cursor holds, the panel makes no new
+// frame for it, and its shown frame carries no held mark, also while an upload is still pending.
+TEST_CASE("ui_piece: a newest evaluation reply keeps its frame unmarked when the cursor holds") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = true;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("newest", "newest", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local probs = sources.tensor("probs")
+    canvas.begin("reply", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if probs and probs.values[1] == 2 then 0xFF2266CC else 0xFF228844)
+    canvas.finish()
+    state.set("shown_reply", if probs then probs.values[1] else -1)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    // The reply that answered at step 48, as the resolver gives it: ready, on demand, no gate step.
+    input.bound_sources = {{"eval_reply", "probs", caliper::SourceState::ready, {}, true}};
+    input.tensors["probs"] = {{1}, "f64", {1.0}};
+    input.source_revision = 1;
+    input.cursor.live = true;
+    input.cursor.step = 48;
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Newest Reply");
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    // The first frame is published in the second draw.
+    draw();
+    auto live = draw();
+    REQUIRE_FALSE(live.loading);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    // The cursor holds at step 20 while an upload of the scene provider is still pending.
+    provider.complete = false;
+    input.cursor.live = false;
+    input.cursor.step = 20;
+    for (int frame = 0; frame < 3; ++frame) {
+        CAPTURE(frame);
+        const auto held = draw();
+        CHECK_FALSE(held.held_mark);
+        CHECK_FALSE(held.loading);
+        CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+    }
+    // A new reply at the held cursor makes a new frame; while it uploads, the shown frame stays unmarked.
+    input.tensors["probs"] = {{1}, "f64", {2.0}};
+    input.source_revision = 2;
+    const auto arriving = draw();
+    CHECK_FALSE(arriving.held_mark);
+    provider.complete = true;
+    const auto answered = draw();
+    CHECK_FALSE(answered.loading);
+    CHECK_FALSE(answered.held_mark);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
+// A panel that mixes a timed source with a newest evaluation reply takes its gate step from the timed
+// source. A move of the cursor to another step of that source is a real step change: while the new
+// frame uploads, the panel keeps its frame and marks it with the step it shows.
+TEST_CASE("ui_piece: a panel that mixes a timed source with a newest reply holds on a real step change") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = true;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("mixed", "mixed", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local left = sources.tensor("left")
+    local probs = sources.tensor("probs")
+    canvas.begin("mixed", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if left and left.values[1] == 20 then 0xFF2266CC else 0xFF228844)
+    canvas.finish()
+    state.set("shown_reply", if probs then probs.values[1] else -1)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"left", "left", caliper::SourceState::ready, 48},
+                           {"eval_reply", "probs", caliper::SourceState::ready, {}, true}};
+    input.tensors["left"] = {{1}, "f64", {48.0}};
+    input.tensors["probs"] = {{1}, "f64", {1.0}};
+    input.source_revision = 1;
+    input.cursor.live = true;
+    input.cursor.step = 48;
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Mixed Panel");
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    auto live = draw();
+    REQUIRE_FALSE(live.loading);
+    CHECK(live.shown_step == 48);
+    // The cursor holds at step 20, where the timed source has another value, while an upload is pending.
+    provider.complete = false;
+    input.cursor.live = false;
+    input.cursor.step = 20;
+    input.bound_sources[0].step = 20;
+    input.tensors["left"] = {{1}, "f64", {20.0}};
+    input.source_revision = 2;
+    const auto held = draw();
+    CHECK(held.loading);
+    CHECK(held.kept_last_good_frame);
+    CHECK(held.held_mark);
+    CHECK(held.shown_step == 48);
+    provider.complete = true;
+    const auto shown = draw();
+    CHECK_FALSE(shown.loading);
+    CHECK_FALSE(shown.held_mark);
+    CHECK(shown.shown_step == 20);
+    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+}
+
 TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
     HeadlessImGui ui(true);
     caliper_ui::UiImageTexturePool pool;
@@ -2133,4 +2536,245 @@ TEST_CASE("ui_piece: upload promotion releases previous texture pins") {
     CHECK_FALSE(retired.expired());
     pool.promote_pending();
     CHECK(retired.expired());
+}
+
+TEST_CASE("ui_piece: UiVm enables LuauGcHeapShrinkFix before VM creation") {
+    struct NoopUiBackend final : caliper_ui::UiBackend {
+        void text(std::string_view, bool, bool) override {}
+        bool button(std::string_view, float, float) override { return false; }
+        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return false; }
+        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+        void plot_finish() override {}
+    };
+
+    SUBCASE("UiVm full GC shrink and post-shrink frames") {
+        // Drives the pinned Luau 0.748 Conformance.test.cpp:3509-3542 table counts
+        // through UiVm::frame and UiVm::collect_garbage under default UiFrameLimits{}.
+        const std::string src = R"luau(
+--!strict
+local persistent: { { number } } = {}
+local scratch: { { number } } = {}
+return {
+    draw = function(ctx: UiContext): ()
+        if ctx.frame == 1 then
+            for i = 1, 10000 do
+                persistent[i] = { i }
+            end
+        elseif ctx.frame >= 2 and ctx.frame <= 6 then
+            local offset = (ctx.frame - 2) * 20000
+            for i = 1, 20000 do
+                scratch[offset + i] = { i }
+            end
+        elseif ctx.frame == 7 then
+            scratch = {}
+        else
+            local transient: { { number } } = {}
+            for i = 1, 1000 do
+                transient[i] = { i }
+            end
+        end
+        ui.text("Frame " .. tostring(ctx.frame))
+    end,
+}
+)luau";
+
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        CHECK(DFFlag::LuauGcHeapShrinkFix.value);
+
+        NoopUiBackend backend;
+        caliper_ui::UiFrameInput in;
+
+        in.frame = 1;
+        const auto f1 = vm.frame(in, backend);
+        REQUIRE_MESSAGE(f1.ok(), f1.error.code << ": " << f1.error.message);
+        const std::size_t baseline_bytes = vm.current_memory_bytes();
+
+        for (std::uint64_t frame = 2; frame <= 7; ++frame) {
+            CAPTURE(frame);
+            in.frame = frame;
+            const auto res = vm.frame(in, backend);
+            REQUIRE_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            REQUIRE_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        }
+
+        const std::size_t pre_full_gc_bytes = vm.current_memory_bytes();
+        CHECK(pre_full_gc_bytes > baseline_bytes);
+
+        const std::size_t live_after_full_gc = vm.collect_garbage();
+        CHECK(live_after_full_gc > 0);
+        CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+        const std::size_t post_full_gc_bytes = vm.current_memory_bytes();
+        CHECK(post_full_gc_bytes < pre_full_gc_bytes);
+
+        // Exceed VM/src/lgc.cpp:1407 durationthreshold = 1e-3 s (Conformance.test.cpp:3530).
+        double start = lua_clock();
+        while (lua_clock() - start < 0.002) {
+        }
+
+        constexpr std::uint64_t kFirstPostShrinkFrame = 8;
+        const std::uint64_t last_post_shrink_frame =
+            kFirstPostShrinkFrame + static_cast<std::uint64_t>(caliper_ui::limits::kLintHeapSampleFrames) - 1;
+        for (std::uint64_t frame = kFirstPostShrinkFrame; frame <= last_post_shrink_frame; ++frame) {
+            CAPTURE(frame);
+            in.frame = frame;
+            const auto res = vm.frame(in, backend);
+            CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+            CHECK_MESSAGE(vm.diagnostic().ok(), vm.diagnostic().code << ": " << vm.diagnostic().message);
+            if (frame < last_post_shrink_frame) {
+                // Advance lua_clock() by one production frame period (UiFrameInput::dt, ui_vm.h:334)
+                // between post-shrink frames so incremental marking spans realistic frame intervals.
+                start = lua_clock();
+                while (lua_clock() - start < static_cast<double>(in.dt)) {
+                }
+            }
+        }
+    }
+
+    SUBCASE("upstream ApiAllocationRateAfterFullGC allocation-rate property") {
+        // Trigger UiVm::load so DFFlag::LuauGcHeapShrinkFix activation depends solely on UiVm.
+        const std::string minimal_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        ui.text("ok")
+    end,
+}
+)luau";
+
+        caliper_ui::UiVm vm;
+        REQUIRE_MESSAGE(vm.load(minimal_src), vm.diagnostic().code << ": " << vm.diagnostic().message);
+        CHECK(DFFlag::LuauGcHeapShrinkFix.value);
+
+        // Published upstream Luau 0.748 Conformance.test.cpp:3505-3545 procedure.
+        std::unique_ptr<lua_State, void (*)(lua_State*)> state(luaL_newstate(), lua_close);
+        lua_State* L = state.get();
+        REQUIRE(L != nullptr);
+
+        lua_createtable(L, 0, 0);
+        for (int i = 1; i <= 10000; ++i) {
+            lua_createtable(L, 1, 0);
+            lua_rawseti(L, -2, i);
+        }
+
+        lua_createtable(L, 0, 0);
+        for (int i = 1; i <= 100000; ++i) {
+            lua_createtable(L, 1, 0);
+            lua_rawseti(L, -2, i);
+        }
+        lua_pop(L, 1);
+
+        lua_gc(L, LUA_GCCOLLECT, 0);
+
+        double start = lua_clock();
+        while (lua_clock() - start < 0.002) {
+        }
+
+        const std::int64_t idle_rate = lua_allocationrate(L);
+        CHECK(idle_rate == 0);
+
+        lua_createtable(L, 0, 0);
+        for (int i = 1; i <= 1000; ++i) {
+            lua_createtable(L, 1, 0);
+            lua_rawseti(L, -2, i);
+        }
+
+        const std::int64_t active_rate = lua_allocationrate(L);
+        CHECK(active_rate > 0);
+        CHECK(active_rate < std::numeric_limits<std::int64_t>::max());
+    }
+}
+
+TEST_CASE("ui_piece: ui.scan_progress keeps the last good frame and draws a thin recompute bar above cached content") {
+    for (const bool flush_padding : {false, true}) {
+        CAPTURE(flush_padding);
+        HeadlessImGui ui;
+        caliper_ui::UiPanelHost host;
+        host.set_piece("scan_recompute", "scan_recompute", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        local done = state_typed.int("done", 0)
+        local total = state_typed.int("total", 4)
+        local color = state_typed.int("color", 0xFF228844)
+        ui.scan_progress(done, total)
+        local w, h = ui.avail_size()
+        canvas.begin("stage", w, h)
+        canvas.rect_filled(0, 0, w, h, color)
+        canvas.finish()
+    end,
+}
+)luau");
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "scan_panel";
+        input.width = 292.0f;
+        input.height = 172.0f;
+        input.flush_padding = flush_padding;
+        input.step = 10;
+        input.cursor.step = 10;
+        input.cursor.latest = 10;
+        input.cursor.live = true;
+        input.bound_sources = {{"src", "src", caliper::SourceState::ready, 10}};
+
+        auto draw = [&]() {
+            ++input.frame;
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(320.0f, 200.0f));
+            ImGui::Begin("ScanProgressHost");
+            const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(300.0f, 180.0f), input, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            return out;
+        };
+
+        // First load before any complete frame exists: shows the loading surface, not the partial draw.
+        input.states = {{"done", 0}, {"total", 4}, {"color", 0xFF228844u}};
+        auto out = draw();
+        CHECK(out.loading);
+        CHECK_FALSE(out.kept_last_good_frame);
+        CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+
+        // Complete initial frame: shows the complete color with no recompute mark.
+        input.states = {{"done", 4}, {"total", 4}, {"color", 0xFF228844u}};
+        out = draw();
+        CHECK_FALSE(out.loading);
+        CHECK_FALSE(out.kept_last_good_frame);
+        CHECK_FALSE(out.held_mark);
+        CHECK(draw_data_visible_color_order(ImGui::GetDrawData(), 0xFF228844u).found);
+        CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+
+        // Recompute in flight: keeps the last good frame on screen, rejects the partial color,
+        // and draws an unclipped thin status_wait bar strictly after the cached frame in ImDrawData order.
+        input.states = {{"done", 1}, {"total", 4}, {"color", 0xFFAA3311u}};
+        out = draw();
+        CHECK(out.loading);
+        CHECK(out.kept_last_good_frame);
+        CHECK(out.held_mark);
+        CHECK(out.held_stage.id == caliper::LoadStageId::scan);
+        REQUIRE(out.held_stage.units.has_value());
+        CHECK(out.held_stage.units->done == 1);
+        CHECK(out.held_stage.units->total == 4);
+        CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFFAA3311u));
+        const auto cached_order = draw_data_visible_color_order(ImGui::GetDrawData(), 0xFF228844u);
+        const auto bar_order = draw_data_visible_color_order(ImGui::GetDrawData(), sternbild::col::status_wait);
+        REQUIRE(cached_order.found);
+        REQUIRE(bar_order.found);
+        CHECK(bar_order.first_tri > cached_order.last_tri);
+
+        // Recompute complete: swaps in one frame to the new complete color and clears the recompute bar.
+        input.states = {{"done", 4}, {"total", 4}, {"color", 0xFF2266CCu}};
+        out = draw();
+        CHECK_FALSE(out.loading);
+        CHECK_FALSE(out.kept_last_good_frame);
+        CHECK_FALSE(out.held_mark);
+        CHECK(draw_data_visible_color_order(ImGui::GetDrawData(), 0xFF2266CCu).found);
+        CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+        CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+    }
 }

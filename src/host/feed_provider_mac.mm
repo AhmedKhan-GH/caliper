@@ -7,6 +7,7 @@
 #include <mach/mach.h>
 #include <mach/mach_host.h>
 #include <mach/mach_time.h>
+#include <mach/mach_vm.h>
 #include <mach/processor_info.h>
 #include <sys/sysctl.h>
 
@@ -15,7 +16,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <thread>
+#include <vector>
 
 // The macOS telemetry provider (feed spec §4 / T2). Every signal here was probed
 // SUDO-FREE on this box before it was written (see the T2 report); a signal that
@@ -105,6 +108,7 @@ struct Provider {
 
     // CPU delta baseline (aggregate busy/total ticks across all cores).
     uint64_t prev_busy = 0, prev_total = 0;
+    std::vector<processor_cpu_load_info_data_t> cpu_samples;
     uint64_t total_pages = 0;            // for the memory-pressure denominator
 
     // Cached IOKit handles (opened at start, released at stop).
@@ -122,23 +126,47 @@ Provider g_prov;
 
 // Aggregate CPU busy/total ticks over all cores.
 bool read_cpu_ticks(uint64_t* busy, uint64_t* total) {
-    natural_t ncpu = 0;
-    processor_info_array_t info = nullptr;
-    mach_msg_type_number_t cnt = 0;
-    if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO,
-                            &ncpu, &info, &cnt) != KERN_SUCCESS)
-        return false;
-    auto* load = (processor_cpu_load_info_t)info;
+    auto& samples = g_prov.cpu_samples;
+    {
+        struct ProcessorInfo {
+            processor_info_array_t values = nullptr;
+            mach_msg_type_number_t count = 0;
+
+            ~ProcessorInfo() {
+                if (values) {
+                    const auto bytes = static_cast<mach_vm_size_t>(count) * sizeof(*values);
+                    mach_vm_deallocate(mach_task_self(), reinterpret_cast<mach_vm_address_t>(values), bytes);
+                }
+            }
+        } info;
+        natural_t ncpu = 0;
+        if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO,
+                                &ncpu, &info.values, &info.count) != KERN_SUCCESS ||
+            !info.values || ncpu == 0 || ncpu > info.count / PROCESSOR_CPU_LOAD_INFO_COUNT)
+            return false;
+        try {
+            samples.resize(ncpu);
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        // Read only from sampler-owned storage. The Mach reply address can be
+        // reused independently after the kernel releases its mapping.
+        const auto bytes = static_cast<mach_vm_size_t>(ncpu) * sizeof(samples.front());
+        mach_vm_size_t copied = 0;
+        if (mach_vm_read_overwrite(mach_task_self(), reinterpret_cast<mach_vm_address_t>(info.values), bytes,
+                                   reinterpret_cast<mach_vm_address_t>(samples.data()), &copied) != KERN_SUCCESS ||
+            copied != bytes)
+            return false;
+    }
     uint64_t b = 0, tot = 0;
-    for (natural_t i = 0; i < ncpu; ++i) {
-        uint64_t u = load[i].cpu_ticks[CPU_STATE_USER];
-        uint64_t s = load[i].cpu_ticks[CPU_STATE_SYSTEM];
-        uint64_t n = load[i].cpu_ticks[CPU_STATE_NICE];
-        uint64_t idle = load[i].cpu_ticks[CPU_STATE_IDLE];
+    for (const auto& sample : samples) {
+        uint64_t u = sample.cpu_ticks[CPU_STATE_USER];
+        uint64_t s = sample.cpu_ticks[CPU_STATE_SYSTEM];
+        uint64_t n = sample.cpu_ticks[CPU_STATE_NICE];
+        uint64_t idle = sample.cpu_ticks[CPU_STATE_IDLE];
         b += u + s + n;
         tot += u + s + n + idle;
     }
-    vm_deallocate(mach_task_self(), (vm_address_t)info, cnt * sizeof(int));
     *busy = b;
     *total = tot;
     return true;

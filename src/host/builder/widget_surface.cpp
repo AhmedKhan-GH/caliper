@@ -141,7 +141,7 @@ const char* widget_action_key(WidgetAction action) {
 namespace {
 
 const char* handoff_tag(const std::string& kind) {
-    if (kind == "build_from_scratch") return "NEW DASHBOARD";
+    if (kind == "build_from_scratch") return "NEW INSTRUMENT";
     if (kind == "loader") return "LOADER";
     if (kind == "project_code") return "PROJECT CODE";
     if (kind == "explanation") return "EXPLANATION";

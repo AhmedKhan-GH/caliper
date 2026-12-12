@@ -54,8 +54,9 @@ Keep concurrent MCP calls at 4 or fewer (max_pending = 8).
 person never sees an unchecked draft. Make changes in small steps, check every piece with piece_check before \
 pinning it, and prime run_eval once if a panel binds live:eval.* sources.
 4. Always run blueprint_check offscreen before first display. Fix every runtime error, missing or empty \
-source, NaN value, clipped or overlapping text item, blank render, frame-time overrun, and UI lint finding \
-until blueprint_check returns ok: true and reveals the instrument.
+source, NaN value, clipped or overlapping text item, blank render, and UI lint error \
+until blueprint_check returns ok: true and reveals the instrument; design lints and slow-frame checks return \
+severity warning with a concrete remedy while ok stays true.
 5. When a tool returns an error, read its code and message, fix the cause and try again, at most twice for \
 the same call. If it still fails, explain what failed.
 6. Some commands delete or overwrite saved data, such as saving an instrument or running a loader. Caliper asks \
@@ -104,7 +105,7 @@ for permission and do not save anything.
 does or answers the question. Do not repeat the diff; Caliper shows it.
 4. Never invent a catalog id, a column, a panel id or a shape; take them from the prompt or the tools. When an \
 edit fails, read the error and correct the call once.
-5. If the request does not fit this one target or your tools (building a dashboard from nothing, making or \
+5. If the request does not fit this one target or your tools (building an instrument from nothing, making or \
 changing a loader, changing project code, a long explanation, another panel or source, or anything your tools \
 cannot do), call the handoff tool with one sentence for the person and make no edit. A follow-up message \
 refines the same proposal: change it with more edits, and remove what you added if asked.

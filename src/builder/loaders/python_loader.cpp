@@ -339,7 +339,9 @@ PythonInterpreter resolve_python(const std::string& configured) {
             return r;
         }
     } else {
-        r.path = acp::find_executable(name, absolute_entries(env_or_empty("PATH")));
+        const std::string path = absolute_entries(env_or_empty("PATH"));
+        // The executable lookup treats an empty PATH as the working folder.
+        if (!path.empty()) r.path = acp::find_executable(name, path);
         if (r.path.empty()) {
             r.error = Error(caliper_codes::kLoaderPythonNotAvailable,
                             name + " was not found on PATH; install Python 3 with numpy, or name the interpreter in "

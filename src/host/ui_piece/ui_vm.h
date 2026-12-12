@@ -97,7 +97,6 @@ UiPieceAnalysis analyze_ui_piece(std::string_view source);
 // function), then compiles to Luau bytecode on success. Thread-safe.
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
-    double timeout_ms = limits::kTypeCheckMsMax,
     std::size_t max_source_bytes = limits::kSourceBytesMax,
     std::string_view piece = {});
 
@@ -289,6 +288,9 @@ struct UiCommandCall {
     std::string name;
     nlohmann::json args = nlohmann::json::object();
     std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> buffers;
+    std::string evaluation_id;
+    std::string parent_evaluation;
+    std::string evaluation_run;
 };
 
 struct UiFrameLimits {
@@ -324,6 +326,7 @@ struct UiFrameInput {
     bool can_evaluate = true;
     // The run state words of run.state, or none when no run is attached.
     std::optional<std::string> run_state;
+    std::string run;
     // The host chrome shows the held mark in the panel's title strip; otherwise the panel draws it.
     bool held_mark_in_chrome = false;
     bool flush_padding = false;
@@ -847,6 +850,7 @@ public:
     virtual void disabled_begin(bool /*disabled*/) {}
     virtual void disabled_end() {}
     virtual void set_cursor_pos(float /*x*/, float /*y*/) {}
+    virtual std::pair<float, float> cursor_pos() { return {0, 0}; }
     virtual void set_next_width(float /*w*/) {}
     virtual float text_width(std::string_view text, bool mono) const {
         const float sz = mono ? 13.0f : 15.0f;

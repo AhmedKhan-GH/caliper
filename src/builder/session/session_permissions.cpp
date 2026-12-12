@@ -83,6 +83,11 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
         if (target.blueprint) before = std::move(*target.blueprint);
         before_label = after_label = "instruments/" + id + "/" + id + ".blueprint.toml";
         diagnostics = blueprint::validate(doc->blueprint, resolver()).diagnostics;
+        for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, doc->blueprint)) {
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+                d.code != caliper_codes::kPieceUiLintUnreadableText)
+                diagnostics.push_back(std::move(d));
+        }
     } else if (replaces_document(inv.name)) {
         // The open blueprint with unsaved changes against the one that would replace it.
         if (!doc->dirty()) return out;
@@ -99,6 +104,11 @@ Session::Impl::Content Session::Impl::content_of(const CommandInvocation& inv) {
             next = std::move(loaded.blueprint);
             diagnostics = std::move(loaded.diagnostics);
             next_label = loaded.path;
+        }
+        for (blueprint::Diagnostic& d : lint_blueprint_ui(PieceLibrary::builtin(), workspace, next)) {
+            if (d.code != caliper_codes::kPieceUiLintEmptyPanel && d.code != caliper_codes::kPieceUiLintBakedData &&
+                d.code != caliper_codes::kPieceUiLintUnreadableText)
+                diagnostics.push_back(std::move(d));
         }
         before = blueprint::to_toml(doc->blueprint);
         after = blueprint::to_toml(next);
@@ -164,17 +174,6 @@ bool Session::Impl::runs_python(const CommandInvocation& inv) {
 // which reaches its handler only once the person approved it.
 bool Session::Impl::python_approved(const CommandInvocation& inv) {
     if (user_origin(inv.origin)) return true;
-    const std::string key = invocation_key(inv);
-    std::lock_guard<std::mutex> lock(python_mutex);
-    const auto it = std::find(python_asked.begin(), python_asked.end(), key);
-    if (it == python_asked.end()) return false;
-    python_asked.erase(it);
-    return true;
-}
-
-// Whether the policy asked about this start or fork, which reaches its
-// handler only once the person approved it; the key is used up.
-bool Session::Impl::run_approved(const CommandInvocation& inv) {
     const std::string key = invocation_key(inv);
     std::lock_guard<std::mutex> lock(python_mutex);
     const auto it = std::find(python_asked.begin(), python_asked.end(), key);
@@ -333,7 +332,7 @@ ApprovalDecision Session::Impl::policy(const CommandDescriptor& d, const Command
     // a fork of a managed run runs Python code, as a Python loader does:
     // no rule covers it, and only its card or Allow all lets it run.
     c.bound = base == ApprovalDecision::ask && is_bound(key);
-    c.python = base == ApprovalDecision::ask && (python_pending(key) || starts_run(inv.name));
+    c.python = base == ApprovalDecision::ask && (starts_run(inv.name) || python_pending(key));
     std::lock_guard<std::mutex> lock(perm_mutex);
     if (base == ApprovalDecision::ask) recheck_allow_all(who);
     c.mode = mode_of(who);
@@ -363,9 +362,6 @@ ApprovalDecision Session::Impl::base_policy(const CommandDescriptor& d, const Co
         // (design/hosted-runs.md, Review Card). A request that its handler
         // refuses anyway goes through, so that the reason comes at once.
         if (runner_precheck(inv, model_runner.load(), workspace)) return ApprovalDecision::allow;
-        std::lock_guard<std::mutex> lock(python_mutex);
-        python_asked.push_back(invocation_key(inv));
-        while (python_asked.size() > 256) python_asked.pop_front();
         return ApprovalDecision::ask;
     }
     if (!user_origin(inv.origin) && runs_python(inv)) {

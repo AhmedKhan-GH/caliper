@@ -290,9 +290,19 @@ TEST_CASE("a modern session drives every route of the fake API") {
     for (const auto& c : app_table["commands"])
         if (c.value("agents", true)) agents_may.push_back(c);
     app_table["commands"] = agents_may;
-    REQUIRE(list["result"]["tools"].size() == app_table["commands"].size());
+    REQUIRE(list["result"]["tools"].size() == app_table["commands"].size() + 1);
     for (std::size_t i = 0; i < app_table["commands"].size(); ++i)
         CHECK(list["result"]["tools"][i]["name"] == command_tool_name(app_table["commands"][i]["name"].get<std::string>()));
+    CHECK(list["result"]["tools"].back()["name"] == "tool_schema");
+    CHECK(list["result"]["tools"].back()["_meta"] ==
+          json{{"anthropic/alwaysLoad", true}, {"antigravity/alwaysLoad", true}});
+
+    // tool_schema answers from the cached table without sending a command to the app.
+    const std::size_t before_schema = api.log_size();
+    const json ts = child.call("ts", "tool_schema", {{"name", "panel_patch"}, {"path", "patch"}});
+    CHECK(ts["isError"] == false);
+    CHECK(ts["structuredContent"]["schema"]["properties"].contains("title"));
+    CHECK(api.log_size() == before_schema);
 
     // The four tools of API v0.
     const json info = child.call(1, "app_info", json::object());
@@ -439,7 +449,7 @@ TEST_CASE("the app restarting, a stale token, a changed table and an app without
     CHECK(ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == "sub");
 
     CHECK(child.call(2, "app_info", json::object(), false)["isError"] == false);
-    const std::size_t full = api.table()["commands"].size() - 3;  // not history.undo, history.redo, approval.decide
+    const std::size_t full = api.table()["commands"].size() - 3 + 1;  // 101 commands plus tool_schema
     CHECK(child.request(3, "tools/list", json::object(), false)["result"]["tools"].size() == full);
 
     // The app's token changes but the file still names the old one.
@@ -485,7 +495,7 @@ TEST_CASE("the app restarting, a stale token, a changed table and an app without
     CHECK(none["code"] == "mcp.no_command_layer");
     CHECK(none["message"].get<std::string>().find("no command layer yet") != std::string::npos);
     CHECK(child.request(10, "tools/list", json::object(), false)["result"]["tools"].size() ==
-          command_table().size() - 3);  // not history.undo, history.redo, approval.decide
+          command_table().size() - 3 + 1);  // 101 commands plus tool_schema
 
     // The app exits and leaves its file, then the file goes.
     api.server->stop();

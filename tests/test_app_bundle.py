@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -136,16 +137,25 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "fonts" / "SourceCodePro-Regular.ttf",
             contents / "Resources" / "fonts" / "CaliperDisplay-Regular.otf",
             contents / "Resources" / "fonts" / "COPYRIGHT-caliperdisplay.txt",
+            contents / "Resources" / "icons" / "caliper-icon-minerals-256.png",
             contents / "Resources" / "examples" / "mnist" / "demo.toml",
             contents / "Resources" / "examples" / "mnist" / "mnist.py",
-            contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.caliper.toml",
-            contents / "Resources" / "examples" / "mnist" / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
+            contents / "Resources" / "examples" / "mnist" / "instruments" / "class_separation" / "class_separation.caliper.toml",
+            contents / "Resources" / "examples" / "mnist" / "instruments" / "class_separation" / "class_separation.blueprint.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "1" / "ui.luau",
-            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "2" / "piece.toml",
-            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "2" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "3" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "3" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "4" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "4" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "5" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "5" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "3" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "3" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "4" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "4" / "ui.luau",
         ]
         for path in required_files:
             self.assertTrue(path.is_file(), f"missing bundle file: {path}")
@@ -202,6 +212,13 @@ class AppBundleTest(unittest.TestCase):
             value = info.get(key)
             self.assertIsInstance(value, str, f"{key} must be a string")
             self.assertTrue(value and "@" not in value, f"invalid {key}: {value!r}")
+
+        # The bundle shows the release version from registry/versions.toml, not
+        # the host compatibility version that an instrument's min_host checks.
+        registry = tomllib.loads((REPO_ROOT / "registry" / "versions.toml").read_text(encoding="utf-8"))
+        product = registry["entries"]["product"]["value"]
+        self.assertEqual(info.get("CFBundleShortVersionString"), product)
+        self.assertEqual(info.get("CFBundleVersion"), product)
 
     def test_demos_catalog(self) -> None:
         demos_path = self.bundle_path / "Contents" / "Resources" / "demos.json"

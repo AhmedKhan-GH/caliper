@@ -110,7 +110,10 @@ target_sources(caliper_view_layer PRIVATE
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vector.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_widgets.cpp
-    ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_graphics.cpp)
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_graphics.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_piece_fonts.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_piece_input.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_piece_replay.cpp)
 # The theme and the fonts read the design tokens (generated header and font files) that the
 # native build uses, from the one declaration in cmake/SternbildTokens.cmake.
 include("${CALIPER_ROOT}/cmake/SternbildTokens.cmake")
@@ -240,4 +243,3 @@ add_custom_command(TARGET caliper-views POST_BUILD
             ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js
             ${CMAKE_CURRENT_SOURCE_DIR}/demo.html
             $<TARGET_FILE_DIR:caliper-views>/)
-

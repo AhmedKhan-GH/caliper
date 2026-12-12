@@ -18,6 +18,7 @@
 #include "scene/scene_palette.h"
 #include "ui/sternbild_theme.h"
 #include "ui_piece/ui_limits.h"
+#include "ui_piece/ui_piece_render_owner.h"
 
 #if defined(CALIPER_HAVE_DRAW)
 #include "draw/draw_host.h"
@@ -701,7 +702,7 @@ struct UiSceneHost::Impl {
     int highlight_frame = -1;
     void refresh_cpu_highlights() {
 #if defined(CALIPER_HAVE_DRAW)
-        if (!masks || highlight_frame != ImGui::GetFrameCount()) return;
+        if (!masks || highlight_frame != caliper_ui::UiPieceRenderOwner::frame()) return;
         for (const auto& mark : cpu_highlights)
             if (const auto mask = masks->snapshot(mark.space); mask && mask->version)
                 mark.update(mask->hovered == mark.key, mask->selected(mark.key));
@@ -2009,9 +2010,9 @@ void UiSceneHost::track_key_highlight(std::string_view space, const caliper_ui::
                                      std::function<void(bool, bool)> update) {
     const auto value = key.as_int();
     if (!value || *value < 0 || *value >= caliper_pick::kMaskKeysMax) return;
-    if (impl_->highlight_frame != ImGui::GetFrameCount()) {
+    if (impl_->highlight_frame != caliper_ui::UiPieceRenderOwner::frame()) {
         impl_->cpu_highlights.clear();
-        impl_->highlight_frame = ImGui::GetFrameCount();
+        impl_->highlight_frame = caliper_ui::UiPieceRenderOwner::frame();
     }
     impl_->cpu_highlights.push_back({std::string(space), std::uint32_t(*value), std::move(update)});
 }
@@ -2027,7 +2028,7 @@ caliper_draw::KeyMasks* UiSceneHost::ensure_key_masks() {
 }
 
 bool UiSceneHost::begin_key_mask_frame() {
-    impl_->saved_highlight_count = impl_->highlight_frame == ImGui::GetFrameCount()
+    impl_->saved_highlight_count = impl_->highlight_frame == caliper_ui::UiPieceRenderOwner::frame()
         ? impl_->cpu_highlights.size() : 0;
 #if defined(CALIPER_HAVE_DRAW)
     if (impl_->masks && !impl_->masks->begin_frame()) return false;
@@ -2069,7 +2070,7 @@ void UiSceneHost::flush_key_masks() {
     impl_->sync_cpu_masks();
     for (auto& [key, viewport] : impl_->viewports)
         if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
-    impl_->masks->readback(ImGui::GetFrameCount());
+    impl_->masks->readback(caliper_ui::UiPieceRenderOwner::frame());
     impl_->refresh_cpu_highlights();
 #endif
 }
@@ -2086,7 +2087,7 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> UiSceneHost::key_mask_snapshot
 #if defined(CALIPER_HAVE_DRAW)
     if (impl_->masks) {
         impl_->sync_cpu_masks();
-        impl_->masks->readback(ImGui::GetFrameCount());
+        impl_->masks->readback(caliper_ui::UiPieceRenderOwner::frame());
         impl_->refresh_cpu_highlights();
         return impl_->masks->snapshot(std::string(space));
     }
@@ -2097,7 +2098,7 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> UiSceneHost::key_mask_snapshot
 void UiSceneHost::merge_key_masks(std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces) {
 #if defined(CALIPER_HAVE_DRAW)
     if (impl_->masks && spaces) {
-        impl_->masks->readback(ImGui::GetFrameCount());
+        impl_->masks->readback(caliper_ui::UiPieceRenderOwner::frame());
         impl_->refresh_cpu_highlights();
         for (const auto& [name, space] : impl_->masks->spaces()) (*spaces)[name].mask = space.snapshot;
     }
@@ -2230,7 +2231,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     if (rect_w < 2.0f || rect_h < 2.0f)
         return res;
 
-    const int cur_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : ++impl_->fallback_frame;
+    const int cur_frame = ImGui::GetCurrentContext() ? caliper_ui::UiPieceRenderOwner::frame() : ++impl_->fallback_frame;
     impl_->collect_dying_source_textures(cur_frame);
     Impl::ViewportKey key{std::string(panel_id), std::string(viewport_id)};
     impl_->evict_stale_viewports(cur_frame, key);
@@ -3550,7 +3551,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
         return empty;
     }
 
-    const int cur_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : ++impl_->fallback_frame;
+    const int cur_frame = ImGui::GetCurrentContext() ? caliper_ui::UiPieceRenderOwner::frame() : ++impl_->fallback_frame;
     std::uint64_t data_digest = fnv1a_init();
     fnv1a_mix_bytes(data_digest, req.source.source_id.data(), req.source.source_id.size());
     // Preparation can assign a new serial to the same immutable history bytes.
@@ -3993,7 +3994,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
                     std::any_of(part.keys.begin(), part.keys.end(), [&](const auto& k) { return !numeric(k); }))
                     used_gpu_pick = false;
             impl_->sync_cpu_masks();
-            impl_->masks->poll(ImGui::GetFrameCount());
+            impl_->masks->poll(caliper_ui::UiPieceRenderOwner::frame());
             std::map<std::pair<std::string, int>, SceneView::PickBinding> bindings;
             for (const auto& [key, part] : vp.staged_marks) {
                 SceneView::PickBinding binding;
@@ -4059,7 +4060,7 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
             for (auto& [key, viewport] : impl_->viewports)
                 if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
             view->refresh_key_colors();
-            impl_->masks->readback(ImGui::GetFrameCount());
+            impl_->masks->readback(caliper_ui::UiPieceRenderOwner::frame());
             impl_->refresh_cpu_highlights();
         }
 #endif

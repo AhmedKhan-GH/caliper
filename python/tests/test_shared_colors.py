@@ -64,8 +64,14 @@ def test_theme_tokens_and_categorical_palette():
         _colors_gen.THEME_TOKENS["cat"],
         _colors_gen.THEME_TOKENS["other"],
     )
-    assert len(_colors_gen.UNTOKENIZED_THEME_COLORS) == 20
-    assert _colors_gen.UNTOKENIZED_THEME_COLORS["flat_point"] == (220, 220, 230, 255)
+    colors = _colors_gen.UNTOKENIZED_THEME_COLORS
+    assert len(colors) == 25
+    assert colors["flat_point"] == (220, 220, 230, 255)
+    assert colors["caliper_teal_light"] == (86, 198, 189, 255)
+    assert colors["caliper_teal"] == (44, 159, 151, 255)
+    assert colors["caliper_teal_dark"] == (2, 123, 116, 255)
+    assert colors["caliper_teal_rule"] == (86, 198, 189, 51)
+    assert colors["caliper_teal_faint"] == (44, 159, 151, 31)
     assert len(_colors_gen.CATEGORICAL_PALETTE) == 16
 
 

@@ -50,11 +50,12 @@ json move_result_schema(const char* verb) {
     return s;
 }
 
-CommandDescriptor make_history(const char* name, const char* summary, json args, json result, json example,
-                               bool mutates) {
+CommandDescriptor make_history(const char* name, const char* brief, const char* summary, json args, json result,
+                               json example, bool mutates) {
     CommandDescriptor d;
     d.agents = !mutates;  // undo and redo are the person's; the list is everyone's
     d.name = name;
+    d.brief = brief;
     d.summary = summary;
     d.args = std::move(args);
     d.result = std::move(result);
@@ -108,6 +109,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
     std::vector<CommandDescriptor> out;
     out.push_back(make_history(
         "history.undo",
+        "Reverts one or more recent workspace steps from the session undo stack.",
         "Undoes the most recent change to the workspace, or the given number of steps. A step is one command, "
         "several commands sent with the same group, or a run of commands merged by a merge key, such as a slider "
         "drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or "
@@ -117,6 +119,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
         steps_arg_schema, move_result_schema("undone"), json{{"steps", 1}}, true));
     out.push_back(make_history(
         "history.redo",
+        "Reapplies one or more recently undone workspace steps from the redo stack.",
         "Redoes the step that was undone most recently, or the given number of steps. Any new change to the "
         "workspace clears what can be redone. Redo is the person's tool, as undo is: an agent may not redo.",
         steps_arg_schema, move_result_schema("redone"), json{{"steps", 1}}, true));
@@ -135,6 +138,7 @@ std::vector<CommandDescriptor> history_command_descriptors() {
     list_result["properties"]["redo"]["items"] = json::parse(kStepSummarySchema);
     out.push_back(make_history(
         "history.list",
+        "Lists recent undo and redo steps with their commands, groups, origins, and timestamps.",
         "Lists the steps that can be undone and redone, newest first, with the command that began each step, how "
         "many commands it holds, its group, who sent it and when. It changes nothing.",
         list_args, list_result, json{{"limit", 20}}, false));
@@ -441,8 +445,11 @@ void CommandRegistry::journal_history(const CommandInvocation& inv, bool undo, c
     if (appended.error) journal_error_ = appended.error;
 }
 
-CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo, const std::string* approved_digest) {
-    CommandContext ctx{inv, entry.descriptor, redo, approved_digest};
+CommandOutput CommandRegistry::call(const Entry& entry, const CommandInvocation& inv, bool redo,
+                                    const ApprovalContent* approved, std::string_view allowed_by) {
+    CommandContext ctx{inv, entry.descriptor, redo,
+                       approved && approved->digest ? &*approved->digest : nullptr,
+                       approved ? &approved->review : nullptr, allowed_by};
     HandlerScope scope;
     try {
         CommandOutput out = entry.handler(ctx);
@@ -570,6 +577,9 @@ CommandResult CommandRegistry::park(const CommandInvocation& inv, const Entry& e
         : inv.name == "instrument.save"
             ? " overwrites a saved instrument, and the person reviews the content it writes in Caliper first. It runs "
               "once they approve it."
+        : inv.name == "run.start"
+            ? " starts Python code on this computer, and the person reviews the script and interpreter in Caliper "
+              "first. It runs once they approve it."
             : " changes the open blueprint, and the person reviews such changes in Caliper before they apply. It runs "
               "once they approve it.";
     CommandResult r = CommandResult::failure(inv.id, Error(caliper_codes::kCommandNeedsApproval, inv.name + why, ""));
@@ -619,19 +629,24 @@ CommandResult CommandRegistry::approve(const std::string& approval_id, bool reis
     }
     if (!holds) {
         // What the person approved changed while the card waited.
-        if (!reissue)
+        const auto conflict = [&] {
             return finish_refused(parked.invocation, cmd->second, caliper_codes::kHistoryConflict,
                                   parked.invocation.name +
                                       " was approved for content that changed while the person decided, so it did "
                                       "not run; send it again to have the new content approved.");
+        };
+        if (!reissue) return conflict();
+        const bool run_start = parked.invocation.name == "run.start";
         const ApprovalDecision again = ask_policy(cmd->second.descriptor, parked.invocation);
+        if (run_start) (void)ask_notes(cmd->second.descriptor, parked.invocation);
         if (again == ApprovalDecision::deny)
             return finish_refused(parked.invocation, cmd->second, caliper_codes::kCommandDenied,
                                   parked.invocation.name + " was denied by the approval policy.");
         if (again == ApprovalDecision::ask) return park(parked.invocation, cmd->second, parked.steps);
+        // A held run.start needs a new invocation if the interpreter changed and policy now allows it.
+        if (run_start) return conflict();
     }
-    return run(parked.invocation, cmd->second, parked.steps, {},
-               parked.content.digest ? &*parked.content.digest : nullptr);
+    return run(parked.invocation, cmd->second, parked.steps, {}, &parked.content);
 }
 
 CommandResult CommandRegistry::deny(const std::string& approval_id) { return decide(approval_id, caliper_codes::kCommandDenied); }
@@ -659,10 +674,15 @@ CommandResult CommandRegistry::decide(const std::string& approval_id, const std:
 }
 
 bool CommandRegistry::cancel_approval(const std::string& approval_id) {
+    return cancel_approval(approval_id, nullptr);
+}
+
+bool CommandRegistry::cancel_approval(const std::string& approval_id, std::string* invocation_id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     const auto it = std::find_if(pending_.begin(), pending_.end(),
                                  [&](const Parked& p) { return p.approval == approval_id; });
     if (it == pending_.end()) return false;
+    if (invocation_id) *invocation_id = std::move(it->invocation.id);
     pending_.erase(it);
     return true;
 }
@@ -676,7 +696,7 @@ std::size_t CommandRegistry::cancel_pending() {
 
 CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
                                    const std::vector<std::uint64_t>& steps, const std::string& allowed_by,
-                                   const std::string* approved_digest) {
+                                   const ApprovalContent* approved) {
     CommandResult result;
     if (inv.name == "history.undo" || inv.name == "history.redo") {
         result = run_history_move(inv, inv.name == "history.undo", steps);
@@ -684,7 +704,7 @@ CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
     } else if (inv.name == "history.list") {
         result = run_history_list(inv);
     } else {
-        CommandOutput out = call(entry, inv, false, approved_digest);
+        CommandOutput out = call(entry, inv, false, approved, allowed_by);
         const bool changed = entry.descriptor.mutates && !out.no_effect;
         if (changed && !out.error) history_.group_edit(inv);
         if (!out.error && !out.follow_ups.empty()) {

@@ -293,32 +293,43 @@ private:
     std::map<std::string, caliper_builder::TensorData> tensors_;
 };
 
+// The ten draws of worst-of-10 for each of the 512 probe digits, as the demo script publishes them: for draw k the
+// shift dx, the shift dy, the angle, the loss and 1 when it is wrong.
+inline std::vector<float> synthetic_robust_draws() {
+    std::vector<float> draws(512 * 50, 0.0f);
+    for (int digit = 0; digit < 512; ++digit)
+        for (int k = 0; k < 10; ++k) {
+            const std::size_t base = static_cast<std::size_t>(digit * 50 + k * 5);
+            draws[base] = std::sin(static_cast<float>(digit * 10 + k)) * 3.0f;
+            draws[base + 1] = std::cos(static_cast<float>(digit * 7 + k)) * 3.0f;
+            draws[base + 2] = std::sin(static_cast<float>(digit + k * 3)) * 30.0f;
+            draws[base + 3] = 0.2f + 0.4f * static_cast<float>(k);
+            draws[base + 4] = k >= 7 ? 1.0f : 0.0f;
+        }
+    return draws;
+}
+
 inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     auto live = std::make_shared<SyntheticMnistLiveSource>();
 
     const std::vector<float> logits = make_probe_logits_for_alpha(1.0f);
     std::vector<float> labels(512, 0.0f);
     std::vector<float> images(512 * 784, 0.0f);
-    std::vector<float> img_top(512 * 392, 0.0f);
-    std::vector<float> img_bot(512 * 392, 0.0f);
     for (int i = 0; i < 512; ++i) {
         const int cls = i % 10;
         labels[static_cast<std::size_t>(i)] = static_cast<float>(cls);
         const std::vector<float> d = synthetic_digit_image(cls, i / 10);
         std::memcpy(&images[static_cast<std::size_t>(i * 784)], d.data(), 784 * sizeof(float));
-        std::memcpy(&img_top[static_cast<std::size_t>(i * 392)], d.data(), 392 * sizeof(float));
-        std::memcpy(&img_bot[static_cast<std::size_t>(i * 392)], d.data() + 392, 392 * sizeof(float));
     }
     for (int page = 0; page < 8; ++page) {
         const auto first = images.begin() + page * 50176;
         live->set_tensor("live:program.probe_images_" + std::to_string(page),
                          make_f32_tensor({224, 224}, std::vector<float>(first, first + 50176)));
     }
-    live->set_tensor("live:probe.labels", make_f32_tensor({512}, labels));
-    live->set_tensor("live:program.probe_logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.class_separation.labels", make_f32_tensor({1, 512}, labels));
     live->set_tensor("live:program.probe_labels", make_f32_tensor({512}, labels));
-    live->set_tensor("live:program.probe_img_top", make_f32_tensor({512, 392}, img_top));
-    live->set_tensor("live:program.probe_img_bot", make_f32_tensor({512, 392}, img_bot));
+    live->set_tensor("live:probe.class_separation.logits", make_f32_tensor({512, 10}, logits));
+    live->set_tensor("live:probe.class_separation.images", make_f32_tensor({512, 784}, images));
 
     std::vector<float> loss_vals(32), acc_vals(32);
     for (int i = 0; i < 32; ++i) {
@@ -328,13 +339,47 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     }
     live->set_tensor("live:loss", make_f32_tensor({32}, loss_vals));
     live->set_tensor("live:accuracy", make_f32_tensor({32}, acc_vals));
+    // The accuracy series and the draws that the demo script logs for Spatial Robustness at its probe steps.
+    for (const auto& [name, level] : {std::pair<const char*, float>{"natural", 0.97f}, {"random", 0.92f}, {"worst10", 0.70f}}) {
+        std::vector<float> values(32);
+        for (int i = 0; i < 32; ++i) values[static_cast<std::size_t>(i)] = std::min(level, 0.3f + level * 0.03f * static_cast<float>(i + 1));
+        live->set_tensor(std::string("live:robust.") + name, make_f32_tensor({32}, values));
+    }
+    {
+        const std::vector<float> draws = synthetic_robust_draws();
+        live->set_tensor("live:robust.draws", make_f32_tensor({512, 50}, draws));
+        // The blueprint reads the draws through its copy program, as the probe logits.
+        live->set_tensor("live:program.robust_draws", make_f32_tensor({512, 50}, draws));
+    }
 
-    // Draw conv1 filters [32, 1, 3, 3].
+    // Stroke Evidence conv1 filters [32, 1, 3, 3].
     std::vector<float> filters(32 * 9, 0.0f);
     for (std::size_t i = 0; i < filters.size(); ++i) filters[i] = std::sin(static_cast<float>(i) * 0.43f) * 0.6f;
     live->set_tensor("live:conv1.filters", make_f32_tensor({32, 1, 3, 3}, filters));
 
-    // Eval tensors (digit 3 normalized for Draw).
+    // Decision Boundary digit atlas [280, 224] (10 rows x 8 cols of 28x28 synthetic digits) & metadata [80, 4].
+    std::vector<float> bank(280 * 224, 0.0f);
+    std::vector<float> meta(80 * 4, 0.0f);
+    for (int d = 0; d < 10; ++d) {
+        for (int ex = 0; ex < 8; ++ex) {
+            const std::vector<float> glyph = synthetic_digit_image(d, ex);
+            for (int r = 0; r < 28; ++r) {
+                for (int c = 0; c < 28; ++c) {
+                    bank[static_cast<std::size_t>((d * 28 + r) * 224 + (ex * 28 + c))] =
+                        glyph[static_cast<std::size_t>(r * 28 + c)];
+                }
+            }
+            const int slot = d * 8 + ex;
+            meta[static_cast<std::size_t>(slot * 4 + 0)] = static_cast<float>(d);
+            meta[static_cast<std::size_t>(slot * 4 + 1)] = static_cast<float>(d);
+            meta[static_cast<std::size_t>(slot * 4 + 2)] = 0.94f + 0.005f * static_cast<float>(ex);
+            meta[static_cast<std::size_t>(slot * 4 + 3)] = static_cast<float>(slot);
+        }
+    }
+    live->set_tensor("live:program.probe_digit_bank", make_f32_tensor({280, 224}, bank));
+    live->set_tensor("live:program.probe_digit_meta", make_f32_tensor({80, 4}, meta));
+
+    // Eval tensors (digit 3 normalized for Stroke Evidence and Decision Boundary).
     const std::vector<float> digit3 = synthetic_digit_image(3, 0);
     std::vector<float> eval_in(784, 0.0f);
     for (std::size_t i = 0; i < 784; ++i) eval_in[i] = (digit3[i] - 0.1307f) / 0.3081f;
@@ -400,7 +445,7 @@ inline std::shared_ptr<SyntheticMnistLiveSource> make_synthetic_mnist_source() {
     return live;
 }
 
-inline void seed_grand_tour_history(caliper_builder::StepHistory& history, const blueprint::Blueprint& bp) {
+inline void seed_class_separation_history(caliper_builder::StepHistory& history, const blueprint::Blueprint& bp) {
     history.configure(bp);
     const std::array<std::pair<std::int64_t, float>, 4> steps = {{
         {10, 0.10f},
@@ -410,8 +455,27 @@ inline void seed_grand_tour_history(caliper_builder::StepHistory& history, const
     }};
     for (const auto& [step, alpha] : steps) {
         const std::vector<float> logits = make_probe_logits_for_alpha(alpha);
-        history.append("live:program.probe_logits", step, make_f32_tensor({512, 10}, logits));
+        history.append("live:probe.class_separation.logits", step, make_f32_tensor({512, 10}, logits));
         history.append_series("live:accuracy", step, alpha);
+    }
+    caliper_builder::CursorState cur = history.cursor();
+    cur.step = 40;
+    cur.live = true;
+    cur.playing = false;
+    history.set_cursor(cur);
+}
+
+// The kept steps of Spatial Robustness: the three accuracy series and the draws at the demo's probe steps, so
+// that the chart's windows over the series have steps, as Grand Tour's accuracy window has.
+inline void seed_spatial_robustness_history(caliper_builder::StepHistory& history, const blueprint::Blueprint& bp) {
+    history.configure(bp);
+    const std::vector<float> draws = synthetic_robust_draws();
+    for (std::int64_t step = 2; step <= 40; step += 2) {
+        const float t = static_cast<float>(step) / 40.0f;
+        history.append_series("live:robust.natural", step, 0.30f + 0.67f * t);
+        history.append_series("live:robust.random", step, 0.20f + 0.50f * t);
+        history.append_series("live:robust.worst10", step, 0.02f + 0.10f * t);
+        history.append("live:program.robust_draws", step, make_f32_tensor({512, 50}, draws));
     }
     caliper_builder::CursorState cur = history.cursor();
     cur.step = 40;
@@ -474,9 +538,11 @@ inline json invoke_ok(caliper_builder::Session& s, const std::string& cmd, const
     return r.result;
 }
 
-inline std::unique_ptr<caliper_builder::Session> open_test_session(const std::string& ws_dir) {
+inline std::unique_ptr<caliper_builder::Session> open_test_session(const std::string& ws_dir,
+                                                                 bool scope_evaluations = false) {
     caliper_builder::SessionOptions opts;
     opts.registry.check_results = true;
+    opts.scope_instrument_evaluations = scope_evaluations;
     auto opened = caliper_builder::Session::open(ws_dir, opts);
     REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
     return std::move(opened.session);

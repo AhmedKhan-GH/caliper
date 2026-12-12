@@ -26,6 +26,8 @@ EVAL_REPLY_FULL = "full"
 EVAL_REPLY_SCORES = "scores"
 # The view of a scores reply. A request with a key replies in the view eval.reply.<key> (reply_view).
 EVAL_REPLY_VIEW = "eval.reply"
+EVAL_OWNED_VIEW = "eval.owned"
+EVAL_OWNED_SINGLE_VIEW = "eval.own1"
 # The byte limit of a view name (limit wire_name_max), which eval.reply.<key> must fit.
 VIEW_NAME_MAX = 63
 EVAL_KEY_MAX = VIEW_NAME_MAX - len(EVAL_REPLY_VIEW) - 1
@@ -37,7 +39,7 @@ EVAL_EXPANSIONS = {
     "affine": frozenset(("dx", "dy", "angles", "fill")),
 }
 _EVAL_PAYLOAD_KEYS = frozenset(("shape", "data_b64", "section"))
-_EVAL_OPTION_KEYS = frozenset(("reply", "tag", "expand", "key"))
+_EVAL_OPTION_KEYS = frozenset(("reply", "tag", "expand", "key", "eval_id", "parent_eval_id"))
 _DTYPE_F32 = 0
 _ENCODING_RAW = 0
 READ_METHODS = frozenset((
@@ -169,9 +171,23 @@ def eval_key(value):
     return type(value) is str and len(value) <= EVAL_KEY_MAX and _EVAL_KEY.fullmatch(value) is not None
 
 
-def reply_view(key):
-    """The view of a scores reply: ``eval.reply`` without a key, ``eval.reply.<key>`` with one."""
-    return f"{EVAL_REPLY_VIEW}.{key}" if key else EVAL_REPLY_VIEW
+def reply_view(key, owned=False):
+    """Return a keyed evaluation view in its own publication namespace."""
+    prefix = EVAL_OWNED_VIEW if owned else EVAL_REPLY_VIEW
+    return f"{prefix}.{key}" if key else prefix
+
+
+def requested_reply_views(params):
+    """Return the keyed views that this request can publish."""
+    key = params.get("key")
+    if not key:
+        return ()
+    owned = "eval_id" in params
+    primary = reply_view(key, owned)
+    if (owned and params.get("reply", EVAL_REPLY_FULL) == EVAL_REPLY_FULL
+            and len(params["shape"]) >= 2 and params["shape"][0] == 1):
+        return primary, f"{EVAL_OWNED_SINGLE_VIEW}.{key}"
+    return (primary,)
 
 
 def eval_options(params):
@@ -188,7 +204,16 @@ def eval_options(params):
     reply = params.get("reply", EVAL_REPLY_FULL)
     if reply not in (EVAL_REPLY_FULL, EVAL_REPLY_SCORES) or type(reply) is not str:
         return None
-    if reply != EVAL_REPLY_SCORES and ("tag" in params or "expand" in params or "key" in params):
+    eval_id = params.get("eval_id")
+    owned = "eval_id" in params
+    if owned and (type(eval_id) is not str or re.fullmatch(r"[0-9a-f]{32}", eval_id) is None
+                  or "key" not in params):
+        return None
+    parent = params.get("parent_eval_id")
+    if "parent_eval_id" in params and (not owned or reply != EVAL_REPLY_SCORES
+                                       or type(parent) is not str or re.fullmatch(r"[0-9a-f]{32}", parent) is None):
+        return None
+    if reply != EVAL_REPLY_SCORES and ("tag" in params or "expand" in params or ("key" in params and not owned)):
         return None
     tag = params.get("tag", 0)
     if not integer(tag, 0, EVAL_REPLY_TAG_MAX):
@@ -229,7 +254,12 @@ def eval_options(params):
         expand = (kind, spec)
     if reply == EVAL_REPLY_SCORES and rows > EVAL_REPLY_ROWS_MAX:
         return None
-    return {"reply": reply, "tag": tag, "expand": expand, "rows": rows, "key": requester}
+    options = {"reply": reply, "tag": tag, "expand": expand, "rows": rows, "key": requester}
+    if owned:
+        options["eval_id"] = eval_id
+    if parent is not None:
+        options["parent_eval_id"] = parent
+    return options
 
 
 def request(value, section=None):

@@ -23,6 +23,15 @@
 #include <system_error>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
 namespace caliper_builder {
 
 namespace {
@@ -255,6 +264,12 @@ Error not_approved(const std::string& name) {
                 name + " runs a Python script, so it runs only after the person approves it on its card.", name);
 }
 
+Error fork_unavailable() {
+    return fail(kRunForkUnavailable,
+                "Forking a run arrives with the Training Debugger. This version cannot fork a run.",
+                "run.fork");
+}
+
 // The script argument as a canonical file in the workspace. The argument
 // must be that file's path relative to the workspace, with '/' and no '.',
 // '..' or link in it, so that the card, which shows the argument, names the
@@ -327,13 +342,21 @@ Error start_source(const json& args, const std::string& workspace, RunStartReque
     return {};
 }
 
-CommandOutput start(const json& args, ModelRunner& runner, const std::string& workspace, bool approved) {
+CommandOutput start(const CommandContext& context, ModelRunner& runner, const std::string& workspace, bool approved) {
+    const json& args = context.invocation.args;
     RunStartRequest req;
     if (Error e = start_source(args, workspace, &req)) return CommandOutput::fail(std::move(e));
     if (Error e = args_arg(args, &req.args)) return CommandOutput::fail(std::move(e));
     if (Error e = params_arg(args, &req.params)) return CommandOutput::fail(std::move(e));
     if (Error e = id_arg(args, &req.id)) return CommandOutput::fail(std::move(e));
     if (!approved) return CommandOutput::fail(not_approved("run.start"));
+    if (context.approved_review) {
+        req.reviewed_interpreter = run_review_interpreter(*context.approved_review);
+        if (!req.reviewed_interpreter || !context.approved_digest)
+            return CommandOutput::fail(Error(caliper_codes::kHistoryConflict,
+                                             "The reviewed Python interpreter is unavailable. Review the run again."));
+        req.reviewed_interpreter_identity = *context.approved_digest;
+    }
     RunEntry entry;
     if (Error e = runner.start(req, &entry)) return CommandOutput::fail(std::move(e));
     return CommandOutput::ok(json{{"run", run_entry_json(entry)}});
@@ -465,6 +488,8 @@ CommandOutput logs(const json& args, ModelRunner& runner) {
 }  // namespace
 
 Error runner_precheck(const CommandInvocation& inv, ModelRunner* runner, const std::string& workspace) {
+    // Run forking arrives with the Training Debugger; refuse before any card is raised while keeping the fork path intact.
+    if (inv.name == "run.fork") return fork_unavailable();
     if (!runner) return fail(caliper_codes::kCommandNotAvailable, "This session has no model runner.", inv.name);
     try {
         const json& args = inv.args;
@@ -518,7 +543,77 @@ std::string run_params_text(const json& params) {
     return out;
 }
 
-std::string run_card_text(const CommandInvocation& inv, const std::string& script) {
+std::string run_card_field_text(const std::string& field) { return shown(field); }
+
+std::string run_review_path_text(const std::string& path) {
+    return valid_utf8(path) ? path : run_card_field_text(path);
+}
+
+std::string run_interpreter_source_text(const std::string& source) {
+    if (source == "workspace") return "The workspace chose it with its .venv folder.";
+    if (source == "demo") return "The demo environment chose it.";
+    if (source == "option") return "The app option for the run Python chose it.";
+    if (source == "environment") return "The environment variable CALIPER_RUN_PYTHON chose it.";
+    if (source == "managed") return "Caliper chose its managed Python.";
+    if (source == "path") return "The PATH lookup for python3 chose it.";
+    return {};
+}
+
+std::string run_interpreter_identity(const std::string& path) {
+    if (path.empty()) return {};
+#ifdef _WIN32
+    HANDLE file = CreateFileW(fs::u8path(path).c_str(), FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    BY_HANDLE_FILE_INFORMATION info{};
+    FILE_BASIC_INFO basic{};
+    const bool ok = GetFileInformationByHandle(file, &info) &&
+                    GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic));
+    CloseHandle(file);
+    if (!ok) return {};
+    return std::to_string(info.dwVolumeSerialNumber) + ":" + std::to_string(info.nFileIndexHigh) + ":" +
+           std::to_string(info.nFileIndexLow) + ":" + std::to_string(info.dwFileAttributes) + ":" +
+           std::to_string(info.nFileSizeHigh) + ":" + std::to_string(info.nFileSizeLow) + ":" +
+           std::to_string(info.ftLastWriteTime.dwHighDateTime) + ":" + std::to_string(info.ftLastWriteTime.dwLowDateTime) +
+           ":" + std::to_string(basic.ChangeTime.QuadPart);
+#else
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) return {};
+#ifdef __APPLE__
+    const auto modified = st.st_mtimespec;
+    const auto changed = st.st_ctimespec;
+#else
+    const auto modified = st.st_mtim;
+    const auto changed = st.st_ctim;
+#endif
+    return std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" + std::to_string(st.st_mode) + ":" +
+           std::to_string(st.st_size) + ":" + std::to_string(modified.tv_sec) + ":" + std::to_string(modified.tv_nsec) +
+           ":" + std::to_string(changed.tv_sec) + ":" + std::to_string(changed.tv_nsec);
+#endif
+}
+
+std::optional<RunInterpreter> run_review_interpreter(const json& review) {
+    const auto it = review.find("interpreter");
+    if (it == review.end() || !it->is_object()) return std::nullopt;
+    const auto path = it->find("path");
+    const auto source = it->find("source");
+    if (path == it->end() || !path->is_string() || source == it->end() || !source->is_string()) return std::nullopt;
+    return RunInterpreter{path->get<std::string>(), source->get<std::string>()};
+}
+
+namespace {
+std::string interpreter_text(const RunInterpreter* interpreter) {
+    if (!interpreter) return {};
+    if (interpreter->path.empty()) return std::string(" ") + kNoRunInterpreterText;
+    std::string out = " It runs with the Python at " + run_card_field_text(interpreter->path) + ".";
+    const std::string who_chose = run_interpreter_source_text(interpreter->source);
+    if (!who_chose.empty()) out += " " + who_chose;
+    return out;
+}
+}  // namespace
+
+std::string run_card_text(const CommandInvocation& inv, const std::string& script, const RunInterpreter* interpreter) {
     // Every text in full and escaped (shown()): the handlers refuse what
     // passes the limits, so nothing here is cut.
     const json& a = inv.args;
@@ -530,7 +625,7 @@ std::string run_card_text(const CommandInvocation& inv, const std::string& scrip
         if (str_arg(a, "kind") == "inference") {
             return "Start local inference with model " + shown(str_arg(a, "model")) + ", dictionary " +
                    shown(str_arg(a, "dictionary")) + ", and prompt " + shown(str_arg(a, "prompt")) +
-                   ". The built-in Caliper module loads local resources on this computer.";
+                   ". The built-in Caliper module loads local resources on this computer." + interpreter_text(interpreter);
         }
         std::string args;
         if (const auto it = a.find("args"); it != a.end() && it->is_array())
@@ -542,7 +637,7 @@ std::string run_card_text(const CommandInvocation& inv, const std::string& scrip
                (id.empty() ? std::string(" as a new managed run") : " as the managed run " + shown(id)) + ", with " +
                (args.empty() ? std::string("no arguments") : "the arguments " + args) + " and " +
                (p.empty() ? std::string("no parameters") : "the parameters " + p) +
-               ". The script runs as Python code on this computer.";
+               ". The script runs as Python code on this computer." + interpreter_text(interpreter);
     }
     if (inv.name == "run.fork") {
         const std::string p = params();
@@ -595,6 +690,8 @@ json run_entry_json(const RunEntry& e) {
 CommandOutput runner_command(const CommandContext& context, ModelRunner* runner, const std::string& workspace,
                              bool approved) {
     const std::string& name = context.invocation.name;
+    // Run forking arrives with the Training Debugger; refuse at the entry point while keeping the fork path intact.
+    if (name == "run.fork") return CommandOutput::fail(fork_unavailable());
     if (!runner)
         return CommandOutput::fail(fail(caliper_codes::kCommandNotAvailable,
                                         "Managed runs need " + std::string(caliper_names::kProductAppTitle) +
@@ -610,7 +707,7 @@ CommandOutput runner_command(const CommandContext& context, ModelRunner* runner,
         if (name == "run.start" || name == "run.fork") {
             // The same reasons as the policy's, before the approval counts.
             if (Error e = runner_precheck(context.invocation, runner, workspace)) return CommandOutput::fail(std::move(e));
-            if (name == "run.start") return start(args, *runner, workspace, approved);
+            if (name == "run.start") return start(context, *runner, workspace, approved);
             return fork(args, *runner, approved);
         }
         if (name == "run.stop") return stop(args, *runner);

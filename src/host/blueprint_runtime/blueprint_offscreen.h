@@ -104,6 +104,7 @@ struct BlueprintCheckLint {
     std::string where;
     int line = 0;
     int column = 0;
+    std::string severity = "error";
 };
 
 // Offscreen check telemetry and PNG output for a single panel.
@@ -211,9 +212,11 @@ public:
                                          const caliper_builder::BlueprintCheckOptions& options = {});
     // The session's values and kept steps, which the panel's annotations,
     // cursor line and bound texts read; null reads their defaults.
-    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history) {
+    void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistory* history,
+                              caliper_builder::DataSources* sources = nullptr) {
         values_ = values;
         history_ = history;
+        sources_ = sources;
     }
     // Optional workspace path used to resolve workspace UI pieces when the
     // global program workspace is not set.
@@ -225,6 +228,7 @@ private:
         const caliper_builder::BlueprintCheckOptions& options);
     caliper_builder::ValueStore* values_ = nullptr;
     caliper_builder::StepHistory* history_ = nullptr;
+    caliper_builder::DataSources* sources_ = nullptr;
     std::string workspace_;
     BlueprintOffscreen* shared_ = nullptr;
     float text_scale_;

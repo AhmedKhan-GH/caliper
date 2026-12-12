@@ -26,6 +26,7 @@
 
 #include "scene/label_layout.h"
 
+#include <caliper_builder/session/resolve.h>
 #include <caliper_builder/text/bound_text.h>
 
 #include <implot.h>
@@ -112,7 +113,24 @@ std::map<std::string, json> blueprint_bound_text_values(const blueprint::BoundTe
         json v = nullptr;
         if (host.history) {
             const caliper_builder::CursorState cursor = host.history->cursor();
-            if (auto kept = host.history->at(source, cursor.step)) v = tensor_json(kept->second);
+            const auto* named = host.bound_evaluations && host.blueprint ? host.blueprint->find_source(source) : nullptr;
+            auto* kept_fields = named && caliper_builder::reads_newest_evaluation(*host.blueprint, *named)
+                                    ? host.bound_evaluations : nullptr;
+            if (kept_fields && (kept_fields->step != cursor.step || kept_fields->live != cursor.live)) {
+                kept_fields->values.clear();
+                kept_fields->step = cursor.step;
+                kept_fields->live = cursor.live;
+            }
+            if (kept_fields && host.hold_evaluations) {
+                const auto it = kept_fields->values.find(source);
+                if (it != kept_fields->values.end()) {
+                    out[name] = it->second;
+                    continue;
+                }
+            }
+            if (auto kept = caliper_builder::kept_value_at(*host.history, host.blueprint, source, cursor.step, host.sources))
+                v = tensor_json(kept->second);
+            if (kept_fields && !host.hold_evaluations) kept_fields->values[source] = v;
         }
         out[name] = std::move(v);
     }

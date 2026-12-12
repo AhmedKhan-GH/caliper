@@ -577,45 +577,93 @@ function comparePictures(w: number, h: number, app: Uint8Array, web: Uint8Array,
 // ============================================================================
 
 test.describe('standalone browser UI pieces', () => {
-  for (const name of ['digit_occlusion', 'spatial_invariance']) {
-    test(`${name} displays all 512 probe digits without write commands`, async ({ page }, info) => {
+  // The probe panels draw the data their sources already hold. These browser fixtures send no evaluation commands.
+  const probePages = (): Json => {
+    const tensors: Json = {
+      labels: { shape: [512], dtype: 'f32', values: Array.from({ length: 512 }, (_, i) => i % 10), truncated: false },
+    };
+    for (let p = 0; p < 8; p++) {
+      tensors[`images_${p}`] = {
+        shape: [64, 784], dtype: 'f32', truncated: false,
+        values: Array.from({ length: 64 * 784 }, (_, i) => (i % 28) / 27),
+      };
+    }
+    return tensors;
+  };
+  const partialReply = (rows: number): Json => ({
+    shape: [rows, 12], dtype: 'f32', generation: 1, truncated: false,
+    values: Array.from({ length: rows }, () => [1, 99, ...Array(10).fill(Math.log(0.1))]).flat(),
+  });
+  const probeCases = [
+    {
+      name: 'digit_occlusion', panel: 'probe_stage', piece: 'mnist_transform_probe/8',
+      states: { probe_method: 'occlusion', probe_digit: 511 } as Record<string, unknown>,
+      extra: {} as Json,
+      expectStates: { probe_count: 512, probe_digit: 511 } as Record<string, unknown>, widget: 'Probe Digit', primitives: true,
+    },
+    {
+      name: 'spatial_robustness', panel: 'landscape', piece: 'spatial_robustness/2',
+      states: { probe_digit: 511 } as Record<string, unknown>,
+      extra: {
+        eval_reply: partialReply(1 + 6 * 13 * 31),
+        draws: { shape: [512, 50], dtype: 'f32', values: Array.from({ length: 512 * 50 }, () => 0), truncated: false },
+      } as Json,
+      expectStates: { probe_digit: 511, sr_land_done: 0 } as Record<string, unknown>, widget: 'Test Digit', primitives: true,
+    },
+    {
+      name: 'spatial_robustness', panel: 'probe_scores', piece: 'mnist_probe_scores/4',
+      states: { probe_digit: 511, sr_digit: 511, sr_true: 1, sr_wrong: 0,
+        ...Object.fromEntries(Array.from({ length: 10 }, (_, c) => [`sr_score_${c}`, c === 1 ? 0.91 : 0.01])),
+      } as Record<string, unknown>,
+      extra: {
+        eval_reply: partialReply(256 * 9),
+      } as Json,
+      expectStates: { probe_digit: 511, sr_digit: 511, sr_scan_digits: 0 } as Record<string, unknown>, widget: '', primitives: true,
+    },
+    {
+      name: 'spatial_robustness', panel: 'robustness_chart', piece: 'robustness_chart/1',
+      states: { sr_acc_natural: -1, sr_acc_random: -1, sr_acc_worst: -1, sr_acc_grid: -1, sr_acc_step: -1 } as Record<string, unknown>,
+      extra: {} as Json,
+      // The chart draws a plot of the served series, with the step cursor.
+      series: true,
+      expectStates: {} as Record<string, unknown>, widget: '', primitives: false,
+    },
+  ];
+  for (const c of probeCases) {
+    const name = c.name;
+    test(`${name} ${c.panel} displays from its served sources without write commands`, async ({ page }, info) => {
       test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
       test.setTimeout(120_000);
-      const source = fs.readFileSync(path.join(REPO, 'examples/mnist/pieces/mnist_transform_probe/1/ui.luau'), 'utf8');
+      const source = fs.readFileSync(path.join(REPO, `examples/mnist/pieces/${c.piece}/ui.luau`), 'utf8');
       const fixtureDir = process.env.CALIPER_EXEMPLAR_LIVE_DIR;
       let mock: MockApp;
-      if (fixtureDir) {
+      if (fixtureDir && name === 'digit_occlusion') {
         mock = JSON.parse(fs.readFileSync(path.join(fixtureDir, `fix-pr9-${name}-web.json`), 'utf8'));
       } else {
-        mock = standaloneUiMock(name, 'probe_stage', name, source, {
-          probe_method: name === 'spatial_invariance' ? 'shift' : 'occlusion', probe_digit: 511,
-        }, false);
-        const tensors: Json = {
-          // The probe blueprint binds the loss snapshot from its initialized MNIST run.
-          loss: { shape: [], dtype: 'f32', values: [0.12], generation: 100, truncated: false },
-          labels: { shape: [512], dtype: 'f32', values: Array.from({ length: 512 }, (_, i) => i % 10), truncated: false },
-        };
-        for (let p = 0; p < 8; p++) {
-          tensors[`images_${p}`] = {
-            shape: [64, 784], dtype: 'f32', truncated: false,
-            values: Array.from({ length: 64 * 784 }, (_, i) => (i % 28) / 27),
+        mock = standaloneUiMock(name, c.panel, name, source, c.states, false);
+        mock.data[name][c.panel].data.tensors = { ...probePages(), ...c.extra };
+        if (name === 'digit_occlusion') {
+          mock.data[name][c.panel].data.series = { loss: { x: f64([99]), y: f64([0.12]) } };
+        } else if (c.series) {
+          const steps = Array.from({ length: 64 }, (_, i) => 2 * (i + 1));
+          const line = (level: number) => ({ x: f64(steps), y: f64(steps.map((_, i) => level + 0.001 * i)) });
+          mock.data[name][c.panel].data.series = {
+            natural: line(0.9), random: line(0.8), worst: line(0.5),
           };
         }
-        mock.data[name].probe_stage.data.tensors = tensors;
       }
       const errors: string[] = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await mockApp(page, mock, WASM);
       await page.setViewportSize({ width: 1440, height: 900 });
       await openBlueprint(page, name);
-      const stats = await waitUiStats(page, 'probe_stage', {
-        minFrames: 3, expectErrorCard: false, expectStates: { probe_count: 512 },
+      const stats = await waitUiStats(page, c.panel, {
+        minFrames: 3, expectErrorCard: false, expectStates: c.expectStates,
       }, errors);
       expect(stats.state).toBe('ready');
-      expect(stats.stateValues.probe_count).toBe(512);
-      expect(stats.stateValues.probe_digit).toBe(511);
-      expect(stats.widgets.some((w) => w.label === 'Probe Digit')).toBe(true);
-      expect(stats.canvasPrimitivesDrawn).toBeGreaterThan(0);
+      if (c.widget) expect(stats.widgets.some((w) => w.label === c.widget)).toBe(true);
+      if (c.primitives) expect(stats.canvasPrimitivesDrawn).toBeGreaterThan(0);
+      if (c.series) expect(stats.plotPointsDrawn).toBeGreaterThan(0);
       expect(stats.commandsQueued).toBe(0);
       expect(mock.requests.every((r) => r.name.startsWith('GET ') ||
         ['instrument.list', 'blueprint.get', 'panel.data'].includes(r.name))).toBe(true);
@@ -652,11 +700,12 @@ end }`;
     ];
     await mockApp(page, mock, WASM);
     await openBlueprint(page, 'loading_gate');
-    const waitGate = async (state: string, ready: number, shown: number | null) => {
-      await page.waitForFunction(([state, ready, shown]) => {
+    const waitGate = async (state: string, ready: number, shown: number | null, leftValue?: number) => {
+      await page.waitForFunction(([state, ready, shown, leftValue]) => {
         const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
-        return s?.state === state && s.sourcesReady === ready && s.shownStep === shown;
-      }, [state, ready, shown], { timeout: WAIT_MS });
+        return s?.state === state && s.sourcesReady === ready && s.shownStep === shown &&
+          (leftValue === undefined || s.stateValues?.left_value === leftValue);
+      }, [state, ready, shown, leftValue], { timeout: WAIT_MS });
       return page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
     };
     const loading = await waitGate('loading', 2, null);
@@ -706,7 +755,9 @@ end }`;
     // Scrub using the piece while the server still has the latest payload in flight.
     panel.data.bound_sources[0].step = 30;
     panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: 30, on_demand: true };
+    // The server gives an evaluation source without a stated history no step, live or held: the reply
+    // has no time axis (its data holds the model step).
+    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: null, on_demand: true };
     panel.data.tensors.left.values = [30];
     panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
     panel.version = 'live-30';
@@ -717,15 +768,17 @@ end }`;
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
     const scrubbed = await waitGate('loading', 2, 30);
     expect(scrubbed.keptLastGoodFrame).toBe(true);
+    // While the scrub is in flight, the kept frame still holds the reply.
+    expect(scrubbed.stateValues.evaluation_value).toBe(1);
     // The kept step 30 frame is marked from the first held frame because the cursor asks for step 10.
     expect(scrubbed.heldMark).toBe(true);
     await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
 
-    // The evaluation reply carries step 30, the step of the model that answered it. At the held cursor
-    // the host reads the source at step 10, where no reply is kept, so the piece reads nil (-1). The pull
-    // request that makes an evaluation source without a declared history window read its newest reply
-    // at any cursor changes this one line to the reply's value, 1.
-    const evaluationAtHeldCursor = -1;
+    // An evaluation answers the present model, so at the held cursor of step 10 the piece still reads
+    // the newest reply, 1, as in the app. The server sends that reply with no step, so this case is a
+    // guard: the controller's exemption for on-demand sources matters for a source with a stated
+    // history, which the next test checks.
+    const evaluationAtHeldCursor = 1;
     panel.data.bound_sources[0].step = 10;
     panel.data.tensors.left.values = [10];
     panel.version = 'held-10';
@@ -734,6 +787,17 @@ end }`;
     expect(retained.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
     expect(retained.stateValues.has_evaluation).toBe(evaluationAtHeldCursor !== -1);
     expect(retained.heldMark).toBe(false);
+
+    panel.data.bound_sources[0] = { source: 'left', slot: 'left', state: 'ready', step: 30, no_history: true };
+    panel.data.bound_sources[1].step = 10;
+    panel.data.bound_sources[2].no_history = true;
+    panel.data.tensors.left.values = [30];
+    panel.version = 'newest-only-at-held-10';
+    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    const newestOnly = await waitGate('ready', 3, 10, 30);
+    expect(newestOnly.stateValues.left_value).toBe(30);
+    expect(newestOnly.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
+    expect(newestOnly.heldMark).toBe(false);
 
     panel.data.programs = [{ run_attached: true }];
     await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
@@ -759,6 +823,68 @@ end }`;
     await page.evaluate(() => (window as any).caliperBlueprint.refresh());
     await expect.poll(() => page.evaluate(() =>
       (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.runState)).toBe(null);
+  });
+
+  test('a recorded evaluation keeps its reply while a scrub is in flight', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
+    test.setTimeout(120_000);
+    const script = `--!strict
+return { draw = function(ctx: UiContext): ()
+    local recorded = sources.tensor("recorded")
+    local newest = sources.tensor("newest")
+    state.set("recorded_value", if recorded then recorded.values[1] else -1)
+    state.set("newest_value", if newest then newest.values[1] else -1)
+    state.set("drawn_step", ctx.step or 0)
+    if ui.button("Review step 10") then cursor.set(10) end
+end }`;
+    const mock = standaloneUiMock('recorded_eval', 'pair', 'Recorded Evaluation', script, {}, false);
+    const panel = mock.data.recorded_eval.pair;
+    panel.data.cursor_info = { step: 30, first: 10, latest: 30, live: true, playing: false,
+      speed: 10, has_history: true, steps: [10, 30] };
+    // As the server sends them at a live cursor: the evaluation source with a stated history carries the
+    // step of its reply, and the one without a stated history carries no step.
+    panel.data.bound_sources = [
+      { source: 'eval_recorded', slot: 'recorded', state: 'ready', step: 30, on_demand: true },
+      { source: 'eval_reply', slot: 'newest', state: 'ready', step: null, on_demand: true },
+    ];
+    panel.data.tensors = {
+      recorded: { dtype: 'f32', shape: [1], values: [30] },
+      newest: { dtype: 'f32', shape: [1], values: [1] },
+    };
+    await mockApp(page, mock, WASM);
+    await openBlueprint(page, 'recorded_eval');
+    const stats = () => page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
+    await page.waitForFunction(() => {
+      const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
+      return s?.state === 'ready' && s.stateValues?.recorded_value === 30;
+    }, null, { timeout: WAIT_MS });
+    const live = await stats();
+    expect(live.stateValues.newest_value).toBe(1);
+    const box = await page.evaluate(() => {
+      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('pair') as HTMLCanvasElement;
+      const r = canvas.getBoundingClientRect();
+      return { left: r.left, top: r.top };
+    });
+    const review = live.widgets.find((w: any) => w.label === 'Review step 10');
+    await page.mouse.click(box.left + review.rect[0] + review.rect[2] / 2,
+      box.top + review.rect[1] + review.rect[3] / 2, { delay: 40 });
+    // The scrub is in flight: the piece draws at step 10 before the held payload comes. It keeps the
+    // recorded reply of step 30 and the newest reply, and it never reads nil, which would make it ask
+    // again. The held payload then brings the recorded reply of step 10.
+    await page.waitForFunction(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.drawn_step === 10,
+      null, { timeout: WAIT_MS });
+    const inFlight = await stats();
+    expect(inFlight.stateValues.recorded_value).toBe(30);
+    expect(inFlight.stateValues.newest_value).toBe(1);
+    panel.data.bound_sources[0].step = 10;
+    panel.data.tensors.recorded.values = [10];
+    panel.version = 'held-10';
+    await page.waitForFunction(() =>
+      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.recorded_value === 10,
+      null, { timeout: WAIT_MS });
+    expect((await stats()).stateValues.newest_value).toBe(1);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
@@ -830,6 +956,69 @@ end }`;
     );
     expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
     expect(pageErrors).toEqual([]);
+  });
+
+  test.describe('piece text input on a scaled canvas', () => {
+    test.use({ deviceScaleFactor: 2 });
+
+    test('focus and local clipboard survive a canvas resize', async ({ page }, info) => {
+      test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+      if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+        appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+      }
+
+      const script = `
+return { draw = function(_ctx: UiContext)
+    local saved = state.get("filter")
+    local filter = if type(saved) == "string" then saved else ""
+    local edited, changed = ui.input_text("Filter", filter)
+    if changed then state.set("filter", edited) end
+end }
+`;
+      const consoleLines: string[] = [];
+      const pageErrors: string[] = [];
+      page.on('console', (message) => consoleLines.push(message.text()));
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+
+      const panel = 'editor';
+      const mock = standaloneUiMock('ui_text_resize', panel, 'Text Editor', script);
+      await mockApp(page, mock, WASM);
+      await page.setViewportSize({ width: 800, height: 600 });
+      await openBlueprint(page, 'ui_text_resize');
+      const before = await waitUiStats(page, panel, { minFrames: 3, expectErrorCard: false }, consoleLines);
+      const input = before.widgets.find((widget) => widget.kind === 'input_text' && widget.label === 'Filter');
+      expect(input).toBeDefined();
+
+      const canvasSize = () => page.evaluate((id) => {
+        const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf(id) as HTMLCanvasElement;
+        const rect = canvas.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, width: rect.width, pixels: canvas.width };
+      }, panel);
+      const size = await canvasSize();
+      expect(size.pixels).toBeGreaterThan(size.width);
+      await page.mouse.click(size.left + input!.rect[0] + input!.rect[2] / 4,
+        size.top + input!.rect[1] + input!.rect[3] / 2);
+      await page.keyboard.type('ab');
+      const typed = await waitUiStats(page, panel, {
+        minFrames: before.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'ab' },
+      }, consoleLines);
+
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Control+C');
+      await page.setViewportSize({ width: 1024, height: 720 });
+      await expect.poll(async () => (await canvasSize()).width).toBeGreaterThan(size.width);
+      await page.keyboard.press('End');
+      await page.keyboard.press('Control+V');
+      const pasted = await waitUiStats(page, panel, {
+        minFrames: typed.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'abab' },
+      }, consoleLines);
+      expect(pasted.stateValues.filter).toBe('abab');
+      expect(pageErrors).toEqual([]);
+    });
   });
 
   test('sandbox and static check refusals render Sternbild statusError cards cleanly', async ({ page }, info) => {

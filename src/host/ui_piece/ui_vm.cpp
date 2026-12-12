@@ -23,16 +23,20 @@
 #include "Luau/TypeArena.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cinttypes>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -41,6 +45,7 @@
 #include <vector>
 
 LUAU_FASTINT(DebugLuauTypeFunctionRuntimeHeapLimit)
+LUAU_DYNAMIC_FASTFLAG(LuauGcHeapShrinkFix)
 
 namespace caliper_ui {
 namespace {
@@ -719,6 +724,36 @@ int l_sources_series_nearest(lua_State* state) {
     if (best == count) { lua_pushnil(state); lua_pushnil(state); }
     else { lua_pushnumber(state, series.x[best]); lua_pushnumber(state, series.y[best]); }
     return 2;
+}
+
+int l_sources_tensor_step(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const std::string_view slot = luaL_checkstring(state, 1);
+    for (const auto& source : self->active_input->bound_sources) {
+        if (source.slot == slot && source.step && source.state == caliper::SourceState::ready) {
+            lua_pushnumber(state, static_cast<double>(*source.step));
+            return 1;
+        }
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+int l_sources_evaluation_id(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const std::string_view slot = luaL_checkstring(state, 1);
+    for (const auto& source : self->active_input->bound_sources) {
+        if (source.slot == slot && source.state == caliper::SourceState::ready && !source.evaluation_id.empty()) {
+            lua_pushlstring(state, source.evaluation_id.data(), source.evaluation_id.size());
+            if (source.parent_evaluation.empty()) lua_pushnil(state);
+            else lua_pushlstring(state, source.parent_evaluation.data(), source.parent_evaluation.size());
+            return 2;
+        }
+    }
+    lua_pushnil(state);
+    return 1;
 }
 
 int l_sources_tensor(lua_State* state) {
@@ -1898,6 +1933,22 @@ int l_cursor_follow(lua_State* state) {
     return 0;
 }
 
+std::string next_evaluation_id() {
+    static const std::uint64_t prefix = [] {
+        std::random_device random;
+        const auto high = static_cast<std::uint64_t>(random());
+        return (high << 32) | static_cast<std::uint64_t>(random());
+    }();
+    static std::atomic<std::uint64_t> next{0};
+    std::uint64_t serial = next.load(std::memory_order_relaxed);
+    do {
+        if (serial == std::numeric_limits<std::uint64_t>::max()) return {};
+    } while (!next.compare_exchange_weak(serial, serial + 1, std::memory_order_relaxed));
+    char id[33];
+    std::snprintf(id, sizeof(id), "%016" PRIx64 "%016" PRIx64, prefix, serial);
+    return id;
+}
+
 int l_cmd_run(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1931,9 +1982,33 @@ int l_cmd_run(lua_State* state) {
 
     self->consume_command(state);
 
-    if (!self->active_input->viewer_only)
-        self->pending_commands.push_back(UiCommandCall{name, std::move(args), std::move(buffers)});
-    return 0;
+    if (self->active_input->viewer_only) return 0;
+
+    std::string evaluation_id;
+    std::string parent_evaluation;
+    if (name == "run.eval" && !args.contains("request_id")) {
+        evaluation_id = next_evaluation_id();
+        if (evaluation_id.empty()) luaL_error(state, "This app has no evaluation IDs left.");
+    }
+    if (!lua_isnoneornil(state, 3)) {
+        if (evaluation_id.empty()) luaL_error(state, "A parent evaluation needs run.eval.");
+        std::size_t len = 0;
+        const char* bytes = luaL_checklstring(state, 3, &len);
+        const std::string_view parent(bytes, len);
+        const bool hex = len == 32 && std::all_of(parent.begin(), parent.end(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        });
+        if (!hex) luaL_error(state, "A parent evaluation needs an evaluation ID.");
+        const auto reply = args.find("reply");
+        if (reply == args.end() || *reply != "scores")
+            luaL_error(state, "A parent evaluation needs a scores reply.");
+        parent_evaluation.assign(parent);
+    }
+    self->pending_commands.push_back(UiCommandCall{name, std::move(args), std::move(buffers), evaluation_id,
+                                                   std::move(parent_evaluation), self->active_input->run});
+    if (evaluation_id.empty()) return 0;
+    lua_pushlstring(state, evaluation_id.data(), evaluation_id.size());
+    return 1;
 }
 
 int setup_vm_protected(lua_State* state) {
@@ -1976,6 +2051,8 @@ int setup_vm_protected(lua_State* state) {
         {"series_bounds", &l_sources_series_bounds},
         {"series_nearest", &l_sources_series_nearest},
         {"tensor", &l_sources_tensor},
+        {"tensor_step", &l_sources_tensor_step},
+        {"evaluation_id", &l_sources_evaluation_id},
         {"table", &l_sources_table},
         {"resource", &l_sources_resource},
         {nullptr, nullptr},
@@ -2061,6 +2138,10 @@ int call_draw_protected(lua_State* state) {
         lua_pushnil(state);
     }
     lua_setfield(state, -2, "run_state");
+    if (!in.run.empty()) {
+        lua_pushlstring(state, in.run.data(), in.run.size());
+        lua_setfield(state, -2, "run");
+    }
     if (!in.props.is_null()) {
         push_json_value(state, in.props, 0, /*freeze=*/true);
     } else {
@@ -3497,7 +3578,6 @@ DecodedUiImage parse_and_rasterize_ui_image(
 
 UiCheckResult check_and_compile_ui_piece(
     std::string_view source,
-    double timeout_ms,
     std::size_t max_source_bytes,
     std::string_view piece) {
     UiCheckResult out;
@@ -3526,8 +3606,6 @@ UiCheckResult check_and_compile_ui_piece(
         Luau::FrontendOptions options;
         options.retainFullTypeGraphs = false;
         options.runLintChecks = false;
-        if (timeout_ms > 0.0)
-            options.moduleTimeLimitSec = timeout_ms / 1000.0;
 
         Luau::Frontend frontend(Luau::SolverMode::New, &file_resolver, &config_resolver, options);
 
@@ -3614,12 +3692,6 @@ UiCheckResult check_and_compile_ui_piece(
         }
 
         const Luau::CheckResult check_res = frontend.check(kUiModuleName);
-
-        if (!check_res.timeoutHits.empty()) {
-            out.diagnostic.code = caliper_codes::kPieceUiCheckTimeout;
-            out.diagnostic.message = "UI piece static type check exceeded time limit.";
-            return out;
-        }
 
         if (!check_res.errors.empty()) {
             const Luau::TypeError& err = check_res.errors.front();
@@ -4449,14 +4521,27 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     impl_->memory.last_collected_live_bytes = 0;
     impl_->memory.exceeded = false;
 
-    const UiCheckResult checked = check_and_compile_ui_piece(
-        source,
-        limits::kTypeCheckMsMax,
-        lim.max_source_bytes, piece);
+    const UiCheckResult checked = check_and_compile_ui_piece(source, lim.max_source_bytes, piece);
     if (!checked.ok()) {
         impl_->diagnostic = checked.diagnostic;
         return false;
     }
+
+    // Enable upstream Luau 0.748 heap-shrink GC fix once after static constructors complete:
+    // - Native targets compile src/host/ui_piece/ui_vm.cpp into caliper_ui_vm
+    //   (src/host/ui_piece/CMakeLists.txt).
+    // - WebAssembly compiles this identical src/host/ui_piece/ui_vm.cpp source into
+    //   caliper_view_layer (web/wasm/CMakeLists.txt), where
+    //   caliper_web::WebUiPieceController (web/wasm/src/web_ui_piece.h) hosts
+    //   caliper_ui::UiPanelHost -> UiVm::load.
+    // - lua_newstate immediately below is the sole lua_newstate / luaL_newstate call
+    //   site in the repository, so initializing DFFlag::LuauGcHeapShrinkFix once here
+    //   runs after all translation-unit static constructors (including Luau.VM
+    //   VM/src/lgc.cpp:24) complete on both targets without duplicate initialization.
+    static std::once_flag s_init_luau_gc_flags;
+    std::call_once(s_init_luau_gc_flags, []() {
+        DFFlag::LuauGcHeapShrinkFix.value = true;
+    });
 
     impl_->L = lua_newstate(&budgeted_alloc, &impl_->memory);
     if (!impl_->L) {

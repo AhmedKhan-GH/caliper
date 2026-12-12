@@ -42,15 +42,13 @@ inline constexpr std::size_t kProgramSourceBytes = 64 * 1024;   // a program's `
 inline constexpr std::size_t kInputs = 8;                       // a program's `inputs`
 inline constexpr std::uint32_t kMaxCount = 1000000;             // geometry `max_count`
 inline constexpr std::uint32_t kPixelsSide = 2048;              // pixels `width` and `height`
-inline constexpr double kTimeMsDefault = 4.0;                   // `limits.time_ms`: GPU time of one pass
-inline constexpr double kTimeMsMax = 50.0;
+inline constexpr double kTimeMsMax = 50.0;                      // `limits.time_ms`: the program's wish for its GPU time of a pass
 inline constexpr std::uint32_t kMemoryMbDefault = 64;           // `limits.memory_mb`: outputs and bound tensors
 inline constexpr std::uint32_t kMemoryMbMax = 512;
 inline constexpr std::uint32_t kEveryMax = 10000;               // `limits.every`, and the cadence N
 inline constexpr std::uint32_t kWorkgroupInvocations = 256;     // x * y * z of the entry's workgroup size
 inline constexpr std::uint32_t kWorkgroupsPerDimension = 65535; // `workgroups`, each
 inline constexpr std::uint32_t kFrameUniformBytes = 32;         // the uniform `caliper` (CaliperFrame)
-inline constexpr std::uint32_t kOverTimePasses = 3;             // passes over time_ms in a row that stop a program
 inline constexpr double kRuntimeShare = 0.04;                   // the runtime's target share of training step time (Cadence; training runs only)
 }  // namespace program_limits
 
@@ -161,13 +159,12 @@ using Params = std::map<std::string, ValueOr<double>>;
 inline constexpr std::size_t kParams = 16;
 inline constexpr const char* kParamsVar = "params";
 
-// The limits of a program. An absent limit takes its default.
+// The limits of a program. An absent limit takes its default; an absent time_ms is no wish.
 struct ProgramLimits {
-    std::optional<double> time_ms;           // GPU time of one pass, in ms
+    std::optional<double> time_ms;           // the wish for the GPU time of a pass, in ms: sets the program's rate, never a stop
     std::optional<std::uint32_t> memory_mb;  // output buffers and bound tensors, in MiB
     std::optional<std::uint32_t> every;      // the fewest steps between two passes
 
-    double time_ms_or_default() const { return time_ms.value_or(program_limits::kTimeMsDefault); }
     std::uint64_t memory_bytes_or_default() const {
         return std::uint64_t(memory_mb.value_or(program_limits::kMemoryMbDefault)) << 20;
     }

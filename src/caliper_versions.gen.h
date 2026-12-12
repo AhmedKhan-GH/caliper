@@ -3,6 +3,10 @@
 
 #include <cstdint>
 
+#define CALIPER_VERSION_PRODUCT "0.1.0"
+#define CALIPER_VERSION_PRODUCT_MAJOR 0
+#define CALIPER_VERSION_PRODUCT_MINOR 1
+#define CALIPER_VERSION_PRODUCT_PATCH 0
 #define CALIPER_VERSION_ABI_EPOCH 4
 #define CALIPER_VERSION_ABI_EPOCH_STR "4"
 #define CALIPER_VERSION_SDK_VERSION "0.3.0"
@@ -43,9 +47,15 @@
 #define CALIPER_VERSION_ARROW_IPC_LIBRARY_MAJOR 19
 #define CALIPER_VERSION_ARROW_IPC_LIBRARY_MINOR 0
 #define CALIPER_VERSION_ARROW_IPC_LIBRARY_PATCH 1
+#define CALIPER_VERSION_PRODUCER_ABI 6
+#define CALIPER_VERSION_PRODUCER_ABI_STR "6"
 
 namespace caliper_versions {
 
+inline constexpr char kProduct[] = "0.1.0";
+inline constexpr int kProductMajor = 0;
+inline constexpr int kProductMinor = 1;
+inline constexpr int kProductPatch = 0;
 inline constexpr std::int64_t kAbiEpoch = 4;
 inline constexpr char kSdkVersion[] = "0.3.0";
 inline constexpr int kSdkVersionMajor = 0;
@@ -81,5 +91,6 @@ inline constexpr char kArrowIpcLibrary[] = "19.0.1";
 inline constexpr int kArrowIpcLibraryMajor = 19;
 inline constexpr int kArrowIpcLibraryMinor = 0;
 inline constexpr int kArrowIpcLibraryPatch = 1;
+inline constexpr std::int64_t kProducerAbi = 6;
 
 }  // namespace caliper_versions

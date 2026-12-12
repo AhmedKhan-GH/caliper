@@ -954,20 +954,48 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         return j;
     };
 
-    // 1. All Grand Tour and Draw pieces pass piece.check with ok == true and zero warnings.
-    const char* kGoodPieces[] = {
-        "mnist_class_axes",
-        "mnist_digit_inspector",
-        "digit_draw_pad",
-        "conv_layer_maps",
-        "pool_and_channel_detail",
-        "dense_layer_response",
-        "mnist_transform_probe",
-        "mnist_probe_scores",
+    // 1. The exemplar pieces pass piece.check with ok == true and zero warnings.
+    struct GoodPiece {
+        const char* name;
+        int version;
     };
-    for (const char* name : kGoodPieces) {
-        CAPTURE(name);
-        const json r = check_piece_json(load_piece_json(mnist_ws / "pieces" / name / "1"), false, nullptr);
+    const GoodPiece kGoodPieces[] = {
+        {"mnist_class_axes", 1},
+        {"mnist_class_axes", 4},
+        {"mnist_class_axes", 5},
+        {"mnist_digit_inspector", 1},
+        {"digit_draw_pad", 1},
+        {"conv_layer_maps", 1},
+        {"pool_and_channel_detail", 1},
+        {"dense_layer_response", 1},
+        {"morph_boundary_stage", 3},
+        {"morph_boundary_stage", 4},
+        {"morph_boundary_stage", 5},
+        {"morph_digit_selector", 2},
+        {"morph_digit_selector", 3},
+        {"digit_draw_pad", 4},
+        {"conv_layer_maps", 2},
+        {"pool_and_channel_detail", 2},
+        {"dense_layer_response", 2},
+        {"mnist_transform_probe", 4},
+        {"mnist_transform_probe", 5},
+        {"mnist_transform_probe", 6},
+        {"mnist_transform_probe", 7},
+        {"mnist_transform_probe", 8},
+        {"mnist_probe_scores", 1},
+        {"mnist_probe_scores", 2},
+        {"mnist_probe_scores", 3},
+        {"mnist_probe_scores", 4},
+        {"spatial_robustness", 1},
+        {"spatial_robustness", 2},
+        {"robustness_chart", 1},
+        {"stroke_evidence", 1},
+    };
+    for (const GoodPiece& piece : kGoodPieces) {
+        CAPTURE(piece.name);
+        CAPTURE(piece.version);
+        const json r = check_piece_json(
+            load_piece_json(mnist_ws / "pieces" / piece.name / std::to_string(piece.version)), false, nullptr);
         CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
         CHECK_MESSAGE(r["messages"].empty(), r["messages"].dump());
     }
@@ -1008,16 +1036,17 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
 #endif
     }
 
-    // 3. The Grand Tour, Draw, Digit Occlusion, and Spatial Invariance blueprints pass both lint_blueprint_ui and blueprint.validate with zero UI lint warnings.
+    // 3. All five exemplar blueprints pass lint and validation with zero UI lint warnings.
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());
 
     const fs::path kGoodBlueprints[] = {
-        mnist_ws / "instruments" / "grand_tour" / "grand_tour.blueprint.toml",
-        mnist_ws / "instruments" / "draw" / "draw.blueprint.toml",
+        mnist_ws / "instruments" / "class_separation" / "class_separation.blueprint.toml",
+        mnist_ws / "instruments" / "stroke_evidence" / "stroke_evidence.blueprint.toml",
+        mnist_ws / "instruments" / "decision_boundary" / "decision_boundary.blueprint.toml",
         mnist_ws / "instruments" / "digit_occlusion" / "digit_occlusion.blueprint.toml",
-        mnist_ws / "instruments" / "spatial_invariance" / "spatial_invariance.blueprint.toml",
+        mnist_ws / "instruments" / "spatial_robustness" / "spatial_robustness.blueprint.toml",
     };
     for (const fs::path& bp_path : kGoodBlueprints) {
         CAPTURE(bp_path.string());

@@ -196,6 +196,9 @@ def test_fork_resumes_with_a_changed_parameter(tmp_path, runs, mode):
     assert stat.S_IMODE(parent.link_file.stat().st_mode) == 0o600
     assert link in parent.output()                            # the link that serve() printed
 
+    first = parent.line_at(1)
+    assert first["lr"] == 0.02 and first["noise"] == 0.5 and first["depth"] == 3
+
     state, done = _act(link, M.CHECKPOINT)
     params = {p["name"]: p["value"] for p in state.params}
     assert params == {"noise": 0.5, "lr": 0.02, "depth": 3}   # before, inside and after watch()
@@ -212,8 +215,6 @@ def test_fork_resumes_with_a_changed_parameter(tmp_path, runs, mode):
     torch.manual_seed(0)
     torch.nn.Sequential(torch.nn.Linear(8, 16), torch.nn.Tanh(),
                         torch.nn.Linear(16, 1)).load_state_dict(ckpt["model"])
-    first = parent.line_at(1)
-    assert first["lr"] == 0.02 and first["noise"] == 0.5 and first["depth"] == 3
     at = parent.line_at(step)
     nxt = parent.line_at(step + 1)
 

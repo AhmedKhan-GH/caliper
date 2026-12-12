@@ -439,6 +439,13 @@ std::vector<std::string> installed_demo_instrument_dirs(const std::vector<BuiltI
     return dirs;
 }
 
+std::string demo_start_instrument(const BuiltInDemo& demo) {
+    if (demo.part_ids.empty()) return demo.default_instrument;
+    for (const auto& id : demo.part_ids)
+        if (id == demo.default_instrument) return id;
+    return demo.part_ids.front();
+}
+
 bool is_valid_demo_id(const std::string& id) {
     if (id.empty() || id.size() > 64) return false;
     for (char c : id) {

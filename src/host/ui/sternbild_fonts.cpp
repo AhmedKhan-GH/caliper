@@ -714,4 +714,98 @@ float display_kern(unsigned int left_cp, unsigned int right_cp) {
     return g_fonts.display ? g_display_kern.lookup(left_cp, right_cp) : 0.0f;
 }
 
+std::string escape_missing_glyphs(ImFont* font, const std::string& text) {
+    bool all_ascii = true;
+    for (const unsigned char c : text) {
+        if (c >= 0x80u) {
+            all_ascii = false;
+            break;
+        }
+    }
+    if (all_ascii) return text;
+
+    if (!font && ImGui::GetCurrentContext()) {
+        font = ImGui::GetFont();
+        ImGuiIO& io = ImGui::GetIO();
+        if (!font) font = io.FontDefault;
+        if (!font && io.Fonts && !io.Fonts->Fonts.empty()) font = io.Fonts->Fonts[0];
+    }
+
+    static constexpr char kHex[] = "0123456789abcdef";
+    auto append_u4 = [](std::string& dst, std::uint32_t value) {
+        dst += "\\u";
+        dst += kHex[(value >> 12) & 0xFu];
+        dst += kHex[(value >> 8) & 0xFu];
+        dst += kHex[(value >> 4) & 0xFu];
+        dst += kHex[value & 0xFu];
+    };
+    auto append_x2 = [](std::string& dst, unsigned char byte) {
+        dst += "\\x";
+        dst += kHex[(byte >> 4) & 0xFu];
+        dst += kHex[byte & 0xFu];
+    };
+
+    std::string out;
+    out.reserve(text.size() + 16);
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80u) {
+            out.push_back(static_cast<char>(c));
+            ++i;
+            continue;
+        }
+
+        std::size_t len = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t min_cp = 0;
+        if ((c & 0xE0u) == 0xC0u) {
+            len = 2;
+            cp = c & 0x1Fu;
+            min_cp = 0x80u;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            len = 3;
+            cp = c & 0x0Fu;
+            min_cp = 0x800u;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            len = 4;
+            cp = c & 0x07u;
+            min_cp = 0x10000u;
+        } else {
+            append_x2(out, c);
+            ++i;
+            continue;
+        }
+
+        bool ok = (i + len <= text.size());
+        for (std::size_t k = 1; ok && k < len; ++k) {
+            const unsigned char d = static_cast<unsigned char>(text[i + k]);
+            if ((d & 0xC0u) != 0x80u) {
+                ok = false;
+            } else {
+                cp = (cp << 6) | (d & 0x3Fu);
+            }
+        }
+        if (!ok || cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+            append_x2(out, c);
+            ++i;
+            continue;
+        }
+
+        const bool has_glyph = font != nullptr && font->OwnerAtlas != nullptr &&
+                               cp <= static_cast<std::uint32_t>(IM_UNICODE_CODEPOINT_MAX) &&
+                               font->IsGlyphInFont(static_cast<ImWchar>(cp));
+        if (has_glyph) {
+            out.append(text, i, len);
+        } else if (cp <= 0xFFFFu) {
+            append_u4(out, cp);
+        } else {
+            const std::uint32_t u = cp - 0x10000u;
+            append_u4(out, 0xD800u + (u >> 10));
+            append_u4(out, 0xDC00u + (u & 0x3FFu));
+        }
+        i += len;
+    }
+    return out;
+}
+
 }  // namespace sternbild

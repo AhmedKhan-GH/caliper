@@ -52,7 +52,7 @@ jobs:
   #                         build and, in the merge lane, the browser layout checks. In the nightly lane
   #                         the app-versus-browser pixel comparisons.
   #   - Python group:       Python extension build, parallel pytest over python/tests, MNIST example,
-  #                         interpretation checks, and the 7 acceptance suites (merge lane only).
+  #                         interpretation checks, and the acceptance suites (merge lane only).
   # After the build step, every group runs also when a check of another group failed, as the three jobs
   # did. A group that depends on an earlier step of its own (the Python modules, the browser fixtures)
   # skips its later steps when that step fails.
@@ -90,6 +90,7 @@ jobs:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - timeout-minutes: 45
+        id: sccache
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
@@ -97,45 +98,15 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - timeout-minutes: 45
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/uv
-          key: uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-tv0.29.2-${{ hashFiles('pyproject.toml') }}
-          restore-keys: |
-            uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
-            uv-acceptance-macos-arm64-interp-
       # C++ tests that invoke Python (builder_loaders_python, builder_loaders_python_host,
       # caliper_runner including caliper.interp._service, caliper_runs_panel,
       # caliper_widget_surface_agent, caliper_agent_settings_agent, caliper_test_data_guard)
-      # need the full test Python stack. Installing with uv against the shared uv cache keeps
-      # environment creation fast.
+      # need the full test Python stack. The local action makes it in $RUNNER_TEMP/acceptance-py with the
+      # shared uv cache, as the sanitizer jobs of sanitizers.yml do.
       - timeout-minutes: 45
-        name: Make the test Python
-        run: |
-          uv venv --seed --python "$(which python3)" "$RUNNER_TEMP/acceptance-py"
-          uv pip install --python "$RUNNER_TEMP/acceptance-py/bin/python" \
-            "torch==$ACCEPTANCE_TORCH_VERSION" \
-            torchvision==0.29.2 \
-            transformers==5.24.0 \
-            transformer-lens==3.9.0 \
-            sae-lens==6.56.3 \
-            nnsight==0.8.4 \
-            "circuit-tracer @ git+https://github.com/decoderesearch/circuit-tracer.git@82996f144b3371ae858ea5713590d004c218f0c2" \
-            "pydantic-ai-slim[anthropic]>=2.74.0,<3" \
-            "anthropic>=2.14.0,<3" \
-            "openai>=3.59.0,<4" \
-            "agent-client-protocol>=1.0,<2" \
-            numpy pyarrow pyyaml anywidget Pillow websockets nanobind "pytest>=9.2.0" "pytest-xdist>=3.8.0" safetensors psutil datasets jsonschema
-          "$RUNNER_TEMP/acceptance-py/bin/python" - <<'PY'
-          import os, pathlib, sysconfig
-          purelib = pathlib.Path(sysconfig.get_path("purelib"))
-          (purelib / "caliper_repo.pth").write_text(
-              f"{os.getcwd()}/python\n",
-              encoding="utf-8",
-          )
-          PY
-          PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import torch, torchvision, circuit_tracer, transformer_lens, sae_lens, pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, numpy, websockets, caliper, caliper.agent, caliper.interp._service; print('C++ test Python ready, torch', torch.__version__)"
+        uses: ./.github/actions/test-python
+        with:
+          torch-version: ${{ env.ACCEPTANCE_TORCH_VERSION }}
       # The runtime WGSL compiler (tools/shaders/caliper-wgsl) is built from source in this job
       # (CALIPER_WGSL_FROM_SOURCE=ON below), so the programs of the GPU programs tests compile and run.
       # The hosted macOS image carries a Rust toolchain; nothing is installed or pinned here. Cargo's
@@ -203,6 +174,11 @@ jobs:
       - timeout-minutes: 45
         id: build
         run: cmake --build cmake-build-release --parallel
+      # The sccache counters of this build. The server stops after ten idle minutes, thus the stats step at the end
+      # of the job shows only the later compiles.
+      - timeout-minutes: 45
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
+        run: sccache --show-stats
       # Every binary must say macOS 14.0 as its minimum (cmake/CaliperMacOSTarget.cmake).
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && (!inputs.nightly) }}
@@ -217,9 +193,7 @@ jobs:
       # availability is not guaranteed, so skips are accepted here, and the CTest summary step at the end of the
       # job lists them as not run, never as passed; a lane
       # that must have a GPU sets CALIPER_REQUIRE_GPU=1 to turn them into
-      # failures. builder_agent_py runs in its own step below, and the 7
-      # acceptance tests with dedicated skip-validation steps run in the Python group below
-      # (avoiding duplicate execution while keeping caliper_dashboard_viewer_acceptance here).
+      # failures. builder_agent_py and the acceptance tests below run in their own steps.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         name: Run CTest in parallel
@@ -227,11 +201,11 @@ jobs:
           ncpu="$(sysctl -n hw.ncpu)"
           echo "Running CTest with --parallel ${ncpu}"
           if [ "${{ inputs.nightly }}" = true ]; then
-            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
+            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
             exit
           fi
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
-            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|piece_path|mnist_agent|mnist_ui_piece)_acceptance)$'
+          ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
+            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
       - timeout-minutes: 45
         if: failure()
         uses: actions/upload-artifact@v7
@@ -306,7 +280,7 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/builder-agent-py.log"
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/builder_agent_py.xml" -R '^builder_agent_py$' -LE '^(nightly|manual)$' --output-on-failure -V --timeout 900 | tee "$log"
+          ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/builder_agent_py.xml" -R '^builder_agent_py$' -LE '^(nightly|manual)$' --output-on-failure -V --timeout 900 | tee "$log"
           if grep -q "builder_agent_py skipped" "$log"; then
             echo "::error::Builder agent Python tests: SKIPPED (CI setup error)"
             exit 1
@@ -476,142 +450,149 @@ jobs:
           test -x "$CALIPER_MCP_EXE"
           "$RUNNER_TEMP/acceptance-py/bin/python" -m pytest -q -p no:cacheprovider tests/interp/test_command_sidecar.py
       # The instrument acceptance test on its own, so that its result is visible. A skip because the runner has
-      # no Metal device is accepted. A skip because torch or the native network sender is missing is a
-      # setup error, and so is any other outcome that is neither a pass nor a Metal skip.
+      # no Metal or MPS device is accepted and logged as a notice. A skip because torch or the native network
+      # sender is missing is a setup error, and so is any other outcome that is neither a pass nor a GPU skip.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Instrument acceptance test
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/instrument-acceptance.log"
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_instrument_acceptance.xml" -R caliper_instrument_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_instrument_acceptance.xml" -R '^caliper_instrument_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_instrument_acceptance passed" "$log"; then
             echo "Instrument acceptance: RAN and passed"
-          elif grep -q "caliper_instrument_acceptance skipped: .*Metal" "$log"; then
-            echo "Instrument acceptance: SKIPPED because the runner has no Metal device"
-          elif grep -q "caliper_instrument_acceptance skipped: torch or the native network sender is missing" "$log"; then
-            echo "::error::Instrument acceptance: SKIPPED because torch or the native network sender is missing (CI setup error)"
+          elif grep -qE "caliper_instrument_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_instrument_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_instrument_acceptance skipped" "$log"; then
+            echo "::error::Instrument acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::Instrument acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::Instrument acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
-      # The hosted runs acceptance test on its own. A skip because the runner has no Metal device is
-      # accepted. A skip because torch or the native network sender is missing is a setup error, and so
-      # is any other outcome that is neither a pass nor a Metal skip.
+      # The hosted runs acceptance test on its own. A skip because the runner has no Metal or MPS device is
+      # accepted and logged as a notice. Any other skip is a setup error, and so is any outcome that is
+      # neither a pass nor a GPU skip.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Hosted runs acceptance test
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/hosted-runs-acceptance.log"
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_hosted_runs_acceptance.xml" -R caliper_hosted_runs_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_hosted_runs_acceptance.xml" -R '^caliper_hosted_runs_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_hosted_runs_acceptance passed" "$log"; then
             echo "Hosted runs acceptance: RAN and passed"
-          elif grep -q "caliper_hosted_runs_acceptance skipped: .*Metal" "$log"; then
-            echo "Hosted runs acceptance: SKIPPED because the runner has no Metal device"
-          elif grep -q "caliper_hosted_runs_acceptance skipped: torch or the native network sender is missing" "$log"; then
-            echo "::error::Hosted runs acceptance: SKIPPED because torch or the native network sender is missing (CI setup error)"
+          elif grep -qE "caliper_hosted_runs_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_hosted_runs_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_hosted_runs_acceptance skipped" "$log"; then
+            echo "::error::Hosted runs acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::Hosted runs acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::Hosted runs acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       # The GPU programs acceptance test on its own. It runs the agent's WGSL programs in a training
       # script, so it needs the compiler library, caliper._producer and caliper._netio, all built above.
-      # A skip because the runner has no Metal device is accepted. Any other skip (a missing compiler
-      # library, producer module, sender or torch, or a program that is not built) is a setup error,
-      # and so is any outcome that is neither a pass nor a Metal skip.
+      # A skip because the runner has no Metal or MPS device is accepted and logged as a notice. Any other
+      # skip (a missing compiler library, producer module, sender or torch, or a program that is not built)
+      # is a setup error, and so is any outcome that is neither a pass nor a GPU skip.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: GPU programs acceptance test
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/gpu-programs-acceptance.log"
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_gpu_programs_acceptance.xml" -R caliper_gpu_programs_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_gpu_programs_acceptance.xml" -R '^caliper_gpu_programs_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_gpu_programs_acceptance passed" "$log"; then
             echo "GPU programs acceptance: RAN and passed"
-          elif grep -qE "caliper_gpu_programs_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
-            echo "GPU programs acceptance: SKIPPED because the runner has no Metal device"
+          elif grep -qE "caliper_gpu_programs_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_gpu_programs_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
           elif grep -q "caliper_gpu_programs_acceptance skipped" "$log"; then
-            echo "::error::GPU programs acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
+            echo "::error::GPU programs acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::GPU programs acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::GPU programs acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       # The instrument building acceptance test on its own. It uses both build folders of this job: the app
       # and caliper-mcp of cmake-build-release, and caliper._producer, which cmake-build-python builds with
       # the compiler library of cmake-build-release and the step above copies into python/caliper beside
       # caliper._netio, because the surface operator runs as a program in the training script. A skip
-      # because the runner has no Metal device is accepted. Any other skip (a program that is not built,
-      # or a missing torch, sender or producer module) is a setup error, and so is any outcome that is
-      # neither a pass nor a Metal skip.
+      # because the runner has no Metal or MPS device is accepted and logged as a notice. Any other skip
+      # (a program that is not built, or a missing torch, sender or producer module) is a setup error, and
+      # so is any outcome that is neither a pass nor a GPU skip.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Instrument building acceptance test
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/instrument-building-acceptance.log"
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_instrument_building_acceptance.xml" -R caliper_instrument_building_acceptance --output-on-failure -V --timeout 600 | tee "$log"
+          ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_instrument_building_acceptance.xml" -R '^caliper_instrument_building_acceptance$' --output-on-failure -V --timeout 600 | tee "$log"
           if grep -q "caliper_instrument_building_acceptance passed" "$log"; then
             echo "Instrument building acceptance: RAN and passed"
-          elif grep -qE "caliper_instrument_building_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
-            echo "Instrument building acceptance: SKIPPED because the runner has no Metal device"
+          elif grep -qE "caliper_instrument_building_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_instrument_building_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
           elif grep -q "caliper_instrument_building_acceptance skipped" "$log"; then
-            echo "::error::Instrument building acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
+            echo "::error::Instrument building acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::Instrument building acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::Instrument building acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       # The programmable graphics acceptance test on its own. The agent builds the MNIST probe dashboard from
       # pieces through caliper-mcp on a managed run of caliper.examples.mnist, with the same two build
       # folders as the step above. It picks a digit column, ablates fc1, forks the run from an early step and warns on a
-      # draw that is over its time. A skip because the runner has no Metal device is accepted. Any other skip,
-      # and any outcome that is neither a pass nor a Metal skip, is a setup error.
+      # draw that is over its time. A skip because the runner has no Metal or MPS device is accepted and logged
+      # as a notice. Any other skip, and any outcome that is neither a pass nor a GPU skip, is a setup error.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Programmable graphics acceptance test
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/programmable-graphics-acceptance.log"
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_programmable_graphics_acceptance.xml" -R caliper_programmable_graphics_acceptance --output-on-failure -V --timeout 900 | tee "$log"
+          ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_programmable_graphics_acceptance.xml" -R '^caliper_programmable_graphics_acceptance$' --output-on-failure -V --timeout 900 | tee "$log"
           if grep -q "caliper_programmable_graphics_acceptance passed" "$log"; then
             echo "Programmable graphics acceptance: RAN and passed"
-          elif grep -qE "caliper_programmable_graphics_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
-            echo "Programmable graphics acceptance: SKIPPED because the runner has no Metal device"
+          elif grep -qE "caliper_programmable_graphics_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_programmable_graphics_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
           elif grep -q "caliper_programmable_graphics_acceptance skipped" "$log"; then
-            echo "::error::Programmable graphics acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
+            echo "::error::Programmable graphics acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::Programmable graphics acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::Programmable graphics acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       # The piece path acceptance test on its own: a workspace piece with both halves through the command layer,
-      # with the same two build folders as the steps above. A skip because the runner has no Metal device is
-      # accepted. Any other skip, and any outcome that is neither a pass nor a Metal skip, is a setup error.
+      # with the same two build folders as the steps above. A skip because the runner has no Metal or MPS device
+      # is accepted and logged as a notice. Any other skip, and any outcome that is neither a pass nor a GPU skip,
+      # is a setup error.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: Piece path acceptance test
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/piece-path-acceptance.log"
-          ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_piece_path_acceptance.xml" -R caliper_piece_path_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+          ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_piece_path_acceptance.xml" -R '^caliper_piece_path_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_piece_path_acceptance passed" "$log"; then
             echo "Piece path acceptance: RAN and passed"
-          elif grep -qE "caliper_piece_path_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
-            echo "Piece path acceptance: SKIPPED because the runner has no Metal device"
+          elif grep -qE "caliper_piece_path_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_piece_path_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
           elif grep -q "caliper_piece_path_acceptance skipped" "$log"; then
-            echo "::error::Piece path acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
+            echo "::error::Piece path acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::Piece path acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::Piece path acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       # MNIST agent instrument and filter intervention acceptance test through caliper-mcp.
-      # A skip because the runner has no Metal device is accepted. Any other skip, and any
-      # outcome that is neither a pass nor a Metal skip, is a setup error.
+      # A skip because the runner has no Metal or MPS device is accepted and logged as a notice. Any other
+      # skip, and any outcome that is neither a pass nor a GPU skip, is a setup error.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
         name: MNIST agent instrument acceptance test
@@ -619,16 +600,17 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/mnist-agent-acceptance.log"
           CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_mnist_agent_acceptance.xml" -R caliper_mnist_agent_acceptance --output-on-failure -V --timeout 300 | tee "$log"
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_mnist_agent_acceptance.xml" -R '^caliper_mnist_agent_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
           if grep -q "caliper_mnist_agent_acceptance passed" "$log"; then
             echo "MNIST agent instrument acceptance: RAN and passed"
-          elif grep -qE "caliper_mnist_agent_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
-            echo "MNIST agent instrument acceptance: SKIPPED because the runner has no Metal device"
+          elif grep -qE "caliper_mnist_agent_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_mnist_agent_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
           elif grep -q "caliper_mnist_agent_acceptance skipped" "$log"; then
-            echo "::error::MNIST agent instrument acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
+            echo "::error::MNIST agent instrument acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::MNIST agent instrument acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::MNIST agent instrument acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       # MNIST training-control UI piece acceptance test through caliper-mcp.
@@ -639,16 +621,122 @@ jobs:
           set -o pipefail
           log="$RUNNER_TEMP/mnist-ui-piece-acceptance.log"
           CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release --output-junit "$RUNNER_TEMP/ctest-junit/caliper_mnist_ui_piece_acceptance.xml" -R caliper_mnist_ui_piece_acceptance --output-on-failure -V --timeout 360 | tee "$log"
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_mnist_ui_piece_acceptance.xml" -R '^caliper_mnist_ui_piece_acceptance$' --output-on-failure -V --timeout 360 | tee "$log"
           if grep -q "caliper_mnist_ui_piece_acceptance passed" "$log"; then
             echo "MNIST UI piece instrument acceptance: RAN and passed"
-          elif grep -qE "caliper_mnist_ui_piece_acceptance skipped: (this machine has no Metal device|the renderer is .*, not Metal)" "$log"; then
-            echo "MNIST UI piece instrument acceptance: SKIPPED because the runner has no Metal device"
+          elif grep -qE "caliper_mnist_ui_piece_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_mnist_ui_piece_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
           elif grep -q "caliper_mnist_ui_piece_acceptance skipped" "$log"; then
-            echo "::error::MNIST UI piece instrument acceptance: SKIPPED for a reason other than a missing Metal device (CI setup error)"
+            echo "::error::MNIST UI piece instrument acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
             exit 1
           else
-            echo "::error::MNIST UI piece instrument acceptance: neither passed nor skipped for lack of Metal"
+            echo "::error::MNIST UI piece instrument acceptance: neither passed nor skipped for lack of Metal or MPS"
+            exit 1
+          fi
+      # Class Separation acceptance test (TIMEOUT 300 in tests/CMakeLists.txt).
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+        name: Class Separation acceptance test
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/class-separation-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_class_separation_acceptance.xml" -R '^caliper_class_separation_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
+          if grep -q "caliper_class_separation_acceptance passed" "$log"; then
+            echo "Class Separation acceptance: RAN and passed"
+          elif grep -qE "caliper_class_separation_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_class_separation_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_class_separation_acceptance skipped" "$log"; then
+            echo "::error::Class Separation acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
+            exit 1
+          else
+            echo "::error::Class Separation acceptance: neither passed nor skipped for lack of Metal or MPS"
+            exit 1
+          fi
+      # Demo Run Again acceptance test (TIMEOUT 300 in tests/CMakeLists.txt).
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+        name: Demo Run Again acceptance test
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/demo-run-again-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_demo_run_again_acceptance.xml" -R '^caliper_demo_run_again_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
+          if grep -q "caliper_demo_run_again_acceptance passed" "$log"; then
+            echo "Demo Run Again acceptance: RAN and passed"
+          elif grep -qE "caliper_demo_run_again_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_demo_run_again_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_demo_run_again_acceptance skipped" "$log"; then
+            echo "::error::Demo Run Again acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
+            exit 1
+          else
+            echo "::error::Demo Run Again acceptance: neither passed nor skipped for lack of Metal or MPS"
+            exit 1
+          fi
+      # M17 demo acceptance test (TIMEOUT 300 in tests/CMakeLists.txt).
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+        name: M17 demo acceptance test
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/m17-demo-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_m17_demo_acceptance.xml" -R '^caliper_m17_demo_acceptance$' --output-on-failure -V --timeout 300 | tee "$log"
+          if grep -q "caliper_m17_demo_acceptance passed" "$log"; then
+            echo "M17 demo acceptance: RAN and passed"
+          elif grep -qE "caliper_m17_demo_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_m17_demo_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_m17_demo_acceptance skipped" "$log"; then
+            echo "::error::M17 demo acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
+            exit 1
+          else
+            echo "::error::M17 demo acceptance: neither passed nor skipped for lack of Metal or MPS"
+            exit 1
+          fi
+      # Finished Stock acceptance test (TIMEOUT 600 in tests/CMakeLists.txt).
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+        name: Finished Stock acceptance test
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/finished-stock-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_finished_stock_acceptance.xml" -R '^caliper_finished_stock_acceptance$' --output-on-failure -V --timeout 600 | tee "$log"
+          if grep -q "caliper_finished_stock_acceptance passed" "$log"; then
+            echo "Finished Stock acceptance: RAN and passed"
+          elif grep -qE "caliper_finished_stock_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_finished_stock_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_finished_stock_acceptance skipped" "$log"; then
+            echo "::error::Finished Stock acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
+            exit 1
+          else
+            echo "::error::Finished Stock acceptance: neither passed nor skipped for lack of Metal or MPS"
+            exit 1
+          fi
+      # Finished Stock early acceptance test (TIMEOUT 600 in tests/CMakeLists.txt).
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
+        name: Finished Stock early acceptance test
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/finished-stock-early-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/caliper_finished_stock_early_acceptance.xml" -R '^caliper_finished_stock_early_acceptance$' --output-on-failure -V --timeout 600 | tee "$log"
+          if grep -q "caliper_finished_stock_early_acceptance passed" "$log"; then
+            echo "Finished Stock early acceptance: RAN and passed"
+          elif grep -qE "caliper_finished_stock_early_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+            reason="$(grep -oE 'caliper_finished_stock_early_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q "caliper_finished_stock_early_acceptance skipped" "$log"; then
+            echo "::error::Finished Stock early acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
+            exit 1
+          else
+            echo "::error::Finished Stock early acceptance: neither passed nor skipped for lack of Metal or MPS"
             exit 1
           fi
       - timeout-minutes: 45
@@ -724,6 +812,43 @@ jobs:
           npm ci
           node build.mjs
           npx playwright install chromium-headless-shell
+      # The Viewer runs the real Python MNIST example on MPS, with the Python modules and Chromium above
+      # (TIMEOUT 900 in tests/programmable_graphics/CMakeLists.txt). Hosted macOS runners expose no GPU for
+      # PyTorch MPS, so a missing Metal or MPS skip is logged as a notice and listed in CTest summary; any
+      # non-GPU skip or missing pass fails the step.
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
+        name: Dashboard Viewer Acceptance
+        env:
+          PYTHON_MODULES_OUTCOME: ${{ steps.pymods.outcome }}
+          BROWSER_FIXTURES_OUTCOME: ${{ steps.fixtures.outcome }}
+        run: |
+          set -euo pipefail
+          if [ "$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success" ]; then
+            echo "::error::Dashboard Viewer prerequisites failed (Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
+             "$RUNNER_TEMP/draw-parity-views"/caliper-views.js \
+             "$RUNNER_TEMP/draw-parity-views"/caliper-views.wasm \
+             python/caliper/_web/
+          log="$RUNNER_TEMP/dashboard-viewer-acceptance.log"
+          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 \
+              --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" \
+              -R '^caliper_dashboard_viewer_acceptance$' --output-on-failure -V --timeout 900 | tee "$log"
+          if grep -Eq '^[[:space:]]*[0-9]+: caliper_dashboard_viewer_acceptance passed$' "$log"; then
+            echo "Dashboard Viewer acceptance: RAN and passed"
+          elif grep -Eq 'caliper_dashboard_viewer_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)' "$log"; then
+            reason="$(grep -oE 'caliper_dashboard_viewer_acceptance skipped: .*' "$log" | tail -n 1)"
+            echo "::notice title=GPU test skipped::$reason"
+          elif grep -q 'caliper_dashboard_viewer_acceptance skipped' "$log"; then
+            echo "::error::Dashboard Viewer acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
+            exit 1
+          else
+            echo "::error::Dashboard Viewer acceptance: neither passed nor skipped for lack of Metal or MPS"
+            exit 1
+          fi
       - timeout-minutes: 45
         name: Browser Layout and Selection
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && (!inputs.nightly) }}
@@ -898,7 +1023,7 @@ jobs:
         name: CTest summary
         run: python3 scripts/ctest_summary.py "$RUNNER_TEMP/ctest-junit"
       - timeout-minutes: 45
-        if: always()
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: sccache --show-stats
       - timeout-minutes: 45
         if: ${{ !cancelled() }}
@@ -1016,8 +1141,8 @@ jobs:
           mode: save
 
   windows:
-    # Pushes to main and a manual nightly run only. The beta is Mac-only, so a pull request does not run it.
-    if: ${{ github.event_name == 'push' || inputs.nightly }}
+    # Pushes to main, manual runs, and nightly runs. The beta is Mac-only, so a pull request does not run it.
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.nightly }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
     # "USE_CUDA is ON but no CUDA toolkit found"), libtorch comes as the CPU
     # zip, and Vulkan through volk (no SDK) with glslang fetched and built
@@ -1062,9 +1187,9 @@ jobs:
       - name: Run CTest Lane
         run: |
           if [ "${{ inputs.nightly }}" = true ]; then
-            ctest --test-dir cmake-build-release --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
+            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
           else
-            ctest --test-dir cmake-build-release --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -LE '^(nightly|manual)$'
+            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -LE '^(nightly|manual)$'
           fi
       - if: failure()
         uses: actions/upload-artifact@v7

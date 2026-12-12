@@ -1049,6 +1049,11 @@ bool InstrumentLoader::check_blueprint(int idx, std::vector<BlueprintDiagnostic>
 #endif
 }
 
+bool InstrumentLoader::has_closing_catalog_entry(const InstrumentEntry& entry) const {
+    return std::any_of(closing_catalog_entries_.begin(), closing_catalog_entries_.end(),
+                       [&](const auto& closing) { return closing->manifest.id == entry.manifest.id; });
+}
+
 bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
     if (idx < 0 || idx >= count()) return false;
     InstrumentEntry& a = at(idx);
@@ -1059,11 +1064,9 @@ bool InstrumentLoader::launch(int idx, CaliperHost host_proto) {
         a.status_text = kBlueprintPageUnavailable;
         return false;
     }
-    for (const auto& closing : closing_catalog_entries_) {
-        if (closing->manifest.id == a.manifest.id) {
-            a.status_text = "The previous instrument process is still closing.";
-            return false;
-        }
+    if (has_closing_catalog_entry(a)) {
+        a.status_text = "The previous instrument process is still closing.";
+        return false;
     }
     if (a.process_fault && restartable(idx)) return restart(idx, host_proto);
     if (a.status == InstrumentStatus::Active) teardown(idx);

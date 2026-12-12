@@ -364,7 +364,7 @@ const std::pair<const char*, const char*> kFragments[] = {
         "key": {"type": "string", "description": "control: the shortcut key that made the change, when a key did."},
         "control": {"type": "string", "description": "control: the control's id."},
         "bind": {"type": "string", "description": "control: the control's target, such as param:lr."},
-        "change": {"type": "string", "enum": ["state", "param", "action", "attach", "runner", "intervene", "compiled", "warned", "refused", "stopped", "live", "held", "playing", "moved", "clamped"], "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, refused by a check, or stopped by a limit."},
+        "change": {"type": "string", "enum": ["state", "param", "action", "attach", "runner", "intervene", "compiled", "warned", "failed", "refused", "stopped", "live", "held", "playing", "moved", "clamped"], "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, failed on a pass, refused by a check, or stopped by a limit."},
         "state": {"type": "string", "description": "state: the state variable's id; run with change state: the run's new state; approval: pending, approved, denied or expired."},
         "step": {"type": ["integer", "null"], "description": "run: the script's step when it changed, or null before the first step; cursor: the step that the cursor shows; pick of a piece's item: the step of the resource version that the frame showed."},
         "first": {"type": "integer", "description": "cursor: the first kept step."},
@@ -441,7 +441,7 @@ const std::pair<const char*, const char*> kFragments[] = {
     {"program_limits", R"json({
       "type": "object", "additionalProperties": false, "required": [],
       "properties": {
-        "time_ms": {"type": "number", "minimum": 0.01, "maximum": 50, "description": "The most GPU time of one pass in milliseconds; 4 when absent. A program over it on 3 passes in a row stops."},
+        "time_ms": {"type": "number", "minimum": 0.01, "maximum": 50, "description": "The wish for the GPU time of one pass in milliseconds. Slower passes lower the rate of the program (program.slow_pass), never a stop."},
         "memory_mb": {"type": "integer", "minimum": 1, "maximum": 512, "description": "The budget of the output buffers and the bound tensors in MiB; 64 when absent."},
         "every": {"type": "integer", "minimum": 1, "maximum": 10000, "description": "The fewest steps between two passes; the runtime may run the program less often to keep training at 95 percent of its speed, never more often."}}})json"},
 
@@ -470,11 +470,11 @@ const std::pair<const char*, const char*> kFragments[] = {
 
     {"piece_resource", R"json({"type": "object", "additionalProperties": false, "required": ["id", "kind"], "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The resource's id, a WGSL name, unique among the piece's inputs, resources and draw buffers."}, "kind": {"type": "string", "enum": ["buffer", "texture"], "description": "buffer: count elements of a layout; texture: an image of a format and a size per version, which the derive half writes as a packed array<u32> with the size in <id>_size and the draw half samples as texture_2d<f32>, or texture_2d<u32> for r32uint."}, "element": {"type": "string", "enum": ["f32", "i32", "u32", "vec2<f32>", "vec4<f32>", "vec2<u32>", "vec4<u32>", "u8", "u16"], "description": "buffer: a plain element type, or the narrow u8 or u16 packed four or two to a 32-bit word; give either element, or struct with fields."}, "struct": {"type": "string", "pattern": "^[A-Z][A-Za-z0-9_]{0,31}$", "description": "buffer: the name of the struct that the composer generates from fields."}, "fields": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}: (f32|i32|u32|vec2<f32>|vec4<f32>|vec2<u32>|vec4<u32>)$"}, "description": "buffer: the struct's fields in order, each written name: type."}, "count": {"type": "integer", "minimum": 1, "maximum": 134217728, "description": "buffer: the elements, at most 33,554,432 words: 134,217,728 u8 or 67,108,864 u16 elements."}, "counted": {"type": "boolean", "description": "buffer: the derive half also gets the counter <id>_count, an atomic<u32> set to zero before each run, and the valid elements are the first min(counter, count); false when absent."}, "width": {"type": "integer", "minimum": 1, "maximum": 8192, "description": "texture: the largest width of a version in pixels."}, "height": {"type": "integer", "minimum": 1, "maximum": 8192, "description": "texture: the largest height of a version in pixels."}, "format": {"type": "string", "enum": ["rgba8unorm", "r8unorm", "r32uint"], "description": "texture: rgba8unorm when absent, r8unorm (one byte a texel) or r32uint (sampled with textureLoad)."}, "texels": {"type": "integer", "minimum": 1, "maximum": 67108864, "description": "texture: the most texels of a version, width times height when absent; the largest version holds at most 128 MiB when published."}, "publish": {"type": "boolean", "description": "false: a private resource of the derive half that keeps state between runs and is never sent; true when absent, and the resource is an output that viewers and other pieces read."}, "clear": {"type": "boolean", "description": "true: zeroed before each run of the derive passes; false when absent, and the contents stay from the run before."}, "keep": {"type": "integer", "minimum": 1, "maximum": 4096, "description": "The versions that the app's step history keeps, thinned evenly over the run; 256 when absent."}}})json"},
 
-    {"piece_derive", R"json({"type": "object", "additionalProperties": false, "required": ["passes"], "properties": {"passes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object", "additionalProperties": false, "required": ["entry"], "properties": {"entry": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "description": "The compute entry point of derive.wgsl; never main."}, "workgroups": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "description": "The workgroup counts x, y and z; [1, 1, 1] when absent."}, "writes": {"type": "array", "maxItems": 8, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "description": "The resources that the pass changes; a published resource that no pass names is sent after the first run only."}}}, "description": "The compute passes, run in this order in one submit at a pass of the shared cadence."}, "time_ms": {"type": "number", "minimum": 0.01, "maximum": 50, "description": "The most GPU time of one run of all passes in milliseconds; 4 when absent."}, "memory_mb": {"type": "integer", "minimum": 1, "maximum": 512, "description": "The budget of the resources and the bound tensors in MiB; 64 when absent."}, "every": {"type": "integer", "minimum": 1, "maximum": 10000, "description": "The fewest steps between two runs; the shared cadence may run it less often, never more often."}}})json"},
+    {"piece_derive", R"json({"type": "object", "additionalProperties": false, "required": ["passes"], "properties": {"passes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "object", "additionalProperties": false, "required": ["entry"], "properties": {"entry": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "description": "The compute entry point of derive.wgsl; never main."}, "workgroups": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "description": "The workgroup counts x, y and z; [1, 1, 1] when absent."}, "writes": {"type": "array", "maxItems": 8, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "description": "The resources that the pass changes; a published resource that no pass names is sent after the first run only."}}}, "description": "The compute passes, run in this order in one submit at a pass of the shared cadence."}, "time_ms": {"type": "number", "minimum": 0.01, "maximum": 50, "description": "The wish for the GPU time of one run of all passes in milliseconds. Slower runs lower the rate (program.slow_pass), never a stop."}, "memory_mb": {"type": "integer", "minimum": 1, "maximum": 512, "description": "The budget of the resources and the bound tensors in MiB; 64 when absent."}, "every": {"type": "integer", "minimum": 1, "maximum": 10000, "description": "The fewest steps between two runs; the shared cadence may run it less often, never more often."}}})json"},
 
     {"piece_draw_pass", R"json({"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"type": "string", "enum": ["compute", "render"], "description": "compute: a dispatch that may write draw buffers; render: a draw into target \"host\" or an offscreen target."}, "entry": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "description": "compute: the compute entry point of draw.wgsl."}, "workgroups": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 1, "maximum": 65535}, "description": "compute: the workgroup counts; [1, 1, 1] when absent."}, "writes": {"type": "array", "maxItems": 4, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "description": "compute: the draw buffers that the pass changes."}, "vertex": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "description": "render: the vertex entry point; absent for a full-screen triangle drawn by the prelude's caliper_fullscreen."}, "fragment": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "description": "render: the fragment entry point."}, "target": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "render: host, the scene panel's color, ID and depth, or an offscreen target; host when absent."}, "reads": {"type": "array", "maxItems": 4, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "description": "Offscreen targets that the pass samples; an earlier pass of the frame wrote them, and the pass never reads its own target."}, "instances": {"type": ["integer", "string"], "description": "render: the instance count from 1 to 4194304, or the id of a buffer resource or buffer input whose valid count at the cursor is the count; 1 when absent."}, "vertices": {"type": "integer", "minimum": 1, "maximum": 65536, "description": "render: the vertices of one instance; 3 for a full-screen triangle, necessary with vertex."}, "indices": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "render with a vertex entry and a list topology: a published buffer resource or buffer input of u32 elements, whose valid elements the pass draws as an index buffer; each index is the vertex_index of the vertex entry, whose reads are bounds-checked. vertices then counts nothing."}, "topology": {"type": "string", "enum": ["triangle_list", "triangle_strip", "line_list", "line_strip", "point_list"], "description": "render: the topology; triangle_list when absent."}, "blend": {"type": "string", "enum": ["opaque", "alpha", "additive"], "description": "render: the color blend; opaque into host and additive into an offscreen target when absent. The ID never blends."}, "depth": {"type": "string", "enum": ["none", "test", "write"], "description": "render into host: none, a less-or-equal test, or the test with a write; write with a vertex entry and none for a full-screen triangle when absent. Offscreen targets have no depth."}, "pick": {"type": "boolean", "description": "render into host: the fragment returns CaliperPicked and writes pick::id(item) at location 1, which the pick readback reads; false when absent."}}})json"},
 
-    {"piece_draw", R"json({"type": "object", "additionalProperties": false, "required": ["passes"], "properties": {"camera": {"type": "string", "enum": ["orbit", "pan_zoom", "none"], "description": "The built-in camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent."}, "buffers": {"type": "array", "maxItems": 4, "items": {"type": "object", "additionalProperties": false, "required": ["id", "count"], "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The buffer's id, unique among the piece's inputs, resources and draw buffers."}, "element": {"type": "string", "enum": ["f32", "i32", "u32", "vec2<f32>", "vec4<f32>", "vec2<u32>", "vec4<u32>"], "description": "a plain element type; give either element, or struct with fields."}, "struct": {"type": "string", "pattern": "^[A-Z][A-Za-z0-9_]{0,31}$", "description": "the name of the struct that the composer generates from fields."}, "fields": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}: (f32|i32|u32|vec2<f32>|vec4<f32>|vec2<u32>|vec4<u32>)$"}, "description": "the struct's fields in order, each written name: type."}, "count": {"type": "integer", "minimum": 1, "maximum": 33554432, "description": "The elements."}, "reset": {"type": "string", "enum": ["install", "cursor", "resource"], "description": "When the buffer returns to zero besides an install and a new run: install only, also when the cursor moves by a command, a key or the transport, or also when a resource changes version; install when absent."}}}, "description": "Buffers that the draw half keeps between frames."}, "targets": {"type": "array", "maxItems": 4, "items": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The target's id, which the draw half samples as texture_2d<f32>."}, "scale": {"type": "number", "minimum": 0.25, "maximum": 1, "description": "The size against target \"host\": 1, 0.5 or 0.25; 1 when absent."}, "clear": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1}, "description": "The color at the start of each frame; transparent black when absent."}}}, "description": "Offscreen rgba8unorm targets, such as a glow for a bloom."}, "passes": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$use": "piece_draw_pass"}, "description": "The passes of one frame, in this order."}, "pick": {"type": "object", "additionalProperties": false, "required": ["resource", "fields"], "properties": {"position": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w."}, "resource": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "A buffer resource with a struct."}, "fields": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$"}, "description": "The struct's fields that the pick event carries, in this order; its first four integer fields are the tensor indices of the linked selection."}}, "description": "The item map: a picked item is an element index of the resource."}, "text": {"type": "object", "additionalProperties": false, "required": ["anchors"], "properties": {"anchors": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "A buffer resource with a struct; one label at each valid element."}, "position": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$", "description": "The vec4<f32> field whose xyz is the label's world position; position when absent."}, "string": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$", "description": "The u32 field that indexes strings; string when absent."}, "priority": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$", "description": "An f32 field; a label of a higher priority wins an overlap."}, "strings": {"type": "array", "maxItems": 4096, "items": {"type": "string", "maxLength": 64}, "description": "The texts of the labels."}, "strings_from": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "A published buffer with at most 8224 strings, each with at most 64 bytes of u32 fields. Its stride or first zero byte ends each UTF-8 string. Invalid UTF-8 hides the label."}, "align": {"type": "string", "enum": ["placed", "left", "right", "center"], "description": "placed: the placer chooses one of eight places around the anchor; left, right and center pin each label at its anchor with the start, the end or the middle of its text there. placed when absent."}, "hover": {"type": "object", "additionalProperties": false, "required": ["anchor"], "properties": {"anchor": {"type": "integer", "minimum": 0, "maximum": 511, "description": "The anchor index for the local hover label."}, "string_offset": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "The string index offset for a local item hit. Zero when absent."}}, "description": "A local item hit selects this label's text."}, "selected": {"type": "object", "additionalProperties": false, "required": ["anchor", "param"], "properties": {"anchor": {"type": "integer", "minimum": 0, "maximum": 511, "description": "The anchor index for the selected label."}, "param": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "An i32 or u32 draw parameter with the selected item index."}, "string_offset": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "The string index offset for a selected item. Zero when absent."}}, "description": "The current draw parameter selects this label from the shown item map."}}, "description": "Labels that the viewer draws and places."}, "frame_ms": {"type": "number", "minimum": 0.1, "maximum": 16, "description": "The most GPU time of the draw half in one frame in milliseconds; 4 when absent. Over it on 30 frames in a row, the program records a warning and keeps drawing."}, "memory_mb": {"type": "integer", "minimum": 1, "maximum": 512, "description": "The budget of the resources, buffer inputs, draw buffers and targets in the viewer, in MiB; 64 when absent."}}})json"},
+    {"piece_draw", R"json({"type": "object", "additionalProperties": false, "required": ["passes"], "properties": {"camera": {"type": "string", "enum": ["orbit", "pan_zoom", "none"], "description": "The built-in camera of the panel: orbit in 3-D, pan_zoom in 2-D, or none for clip space; orbit when absent."}, "buffers": {"type": "array", "maxItems": 4, "items": {"type": "object", "additionalProperties": false, "required": ["id", "count"], "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The buffer's id, unique among the piece's inputs, resources and draw buffers."}, "element": {"type": "string", "enum": ["f32", "i32", "u32", "vec2<f32>", "vec4<f32>", "vec2<u32>", "vec4<u32>"], "description": "a plain element type; give either element, or struct with fields."}, "struct": {"type": "string", "pattern": "^[A-Z][A-Za-z0-9_]{0,31}$", "description": "the name of the struct that the composer generates from fields."}, "fields": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}: (f32|i32|u32|vec2<f32>|vec4<f32>|vec2<u32>|vec4<u32>)$"}, "description": "the struct's fields in order, each written name: type."}, "count": {"type": "integer", "minimum": 1, "maximum": 33554432, "description": "The elements."}, "reset": {"type": "string", "enum": ["install", "cursor", "resource"], "description": "When the buffer returns to zero besides an install and a new run: install only, also when the cursor moves by a command, a key or the transport, or also when a resource changes version; install when absent."}}}, "description": "Buffers that the draw half keeps between frames."}, "targets": {"type": "array", "maxItems": 4, "items": {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The target's id, which the draw half samples as texture_2d<f32>."}, "scale": {"type": "number", "minimum": 0.25, "maximum": 1, "description": "The size against target \"host\": 1, 0.5 or 0.25; 1 when absent."}, "clear": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1}, "description": "The color at the start of each frame; transparent black when absent."}}}, "description": "Offscreen rgba8unorm targets, such as a glow for a bloom."}, "passes": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$use": "piece_draw_pass"}, "description": "The passes of one frame, in this order."}, "pick": {"type": "object", "additionalProperties": false, "required": ["resource", "fields"], "properties": {"position": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$", "description": "Optional function with signature fn(item: u32) -> vec4<f32> for GPU brush and lasso, with world xyz and a positive validity flag in w."}, "resource": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "A buffer resource with a struct."}, "fields": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$"}, "description": "The struct's fields that the pick event carries, in this order; its first four integer fields are the tensor indices of the linked selection."}}, "description": "The item map: a picked item is an element index of the resource."}, "text": {"type": "object", "additionalProperties": false, "required": ["anchors"], "properties": {"anchors": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "A buffer resource with a struct; one label at each valid element."}, "position": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$", "description": "The vec4<f32> field whose xyz is the label's world position; position when absent."}, "string": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$", "description": "The u32 field that indexes strings; string when absent."}, "priority": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,31}$", "description": "An f32 field; a label of a higher priority wins an overlap."}, "strings": {"type": "array", "maxItems": 4096, "items": {"type": "string", "maxLength": 64}, "description": "The texts of the labels."}, "strings_from": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "A published buffer with at most 8224 strings, each with at most 64 bytes of u32 fields. Its stride or first zero byte ends each UTF-8 string. Invalid UTF-8 hides the label."}, "align": {"type": "string", "enum": ["placed", "left", "right", "center"], "description": "placed: the placer chooses one of eight places around the anchor; left, right and center pin each label at its anchor with the start, the end or the middle of its text there. placed when absent."}, "hover": {"type": "object", "additionalProperties": false, "required": ["anchor"], "properties": {"anchor": {"type": "integer", "minimum": 0, "maximum": 511, "description": "The anchor index for the local hover label."}, "string_offset": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "The string index offset for a local item hit. Zero when absent."}}, "description": "A local item hit selects this label's text."}, "selected": {"type": "object", "additionalProperties": false, "required": ["anchor", "param"], "properties": {"anchor": {"type": "integer", "minimum": 0, "maximum": 511, "description": "The anchor index for the selected label."}, "param": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "An i32 or u32 draw parameter with the selected item index."}, "string_offset": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "The string index offset for a selected item. Zero when absent."}}, "description": "The current draw parameter selects this label from the shown item map."}}, "description": "Labels that the viewer draws and places."}, "frame_ms": {"type": "number", "minimum": 0.1, "maximum": 16, "description": "The most GPU time of the draw half in one frame in milliseconds. Over it on 30 frames in a row, the program records a warning and keeps drawing."}, "memory_mb": {"type": "integer", "minimum": 1, "maximum": 512, "description": "The budget of the resources, buffer inputs, draw buffers and targets in the viewer, in MiB; 64 when absent."}}})json"},
 
     {"piece_ui", R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"frame_ms": {"type": "number", "minimum": 0.01, "maximum": 16, "description": "The most CPU time of the UI script in one frame in milliseconds; 4 when absent."}}})json"},
 
@@ -488,7 +488,7 @@ const std::pair<const char*, const char*> kFragments[] = {
 
     {"program_status", R"json({
       "type": "object", "additionalProperties": false,
-      "required": ["id", "kind", "host", "state", "every", "every_min", "last_pass_ms", "last_cost_ms", "step_ms", "overhead_share", "passes_per_s", "last_step", "runs", "memory_bytes", "memory_limit_bytes", "error", "warning", "sha256"],
+      "required": ["id", "kind", "host", "state", "every", "every_min", "last_pass_ms", "median_pass_ms", "last_cost_ms", "step_ms", "overhead_share", "passes_per_s", "last_step", "runs", "memory_bytes", "memory_limit_bytes", "error", "warning", "sha256"],
       "properties": {
         "id": {"type": "string", "description": "The program's id."},
         "kind": {"type": "string", "enum": ["geometry", "pixels", "tensor", "operator", "piece"], "description": "The program's output kind, piece for an instance of a piece, or operator for the first surface or path step of a source over a live tensor, which runs in the script and has the id operator.<source>.<step index>."},
@@ -497,17 +497,26 @@ const std::pair<const char*, const char*> kFragments[] = {
         "every": {"type": ["integer", "null"], "description": "The steps between two passes of the program: the cadence N that all programs share, or a multiple of N for a larger limits.every; null before the first pass."},
         "every_min": {"type": ["integer", "null"], "description": "The declared limits.every; null when absent."},
         "last_pass_ms": {"type": ["number", "null"], "description": "The GPU time of the last pass or frame in milliseconds, or null."},
+        "median_pass_ms": {"type": ["number", "null"], "minimum": 0, "description": "The median GPU time of the last 3 passes in milliseconds, or null."},
         "last_cost_ms": {"type": ["number", "null"], "description": "The pass cost D in milliseconds: in a training run, the time that a pass adds to the wall clock; in an interpretability run, the program work time of the pass; null before it is measured."},
         "step_ms": {"type": ["number", "null"], "description": "The base training step time b in milliseconds far from a pass; null in interpretability runs or before it is measured."},
         "overhead_share": {"type": ["number", "null"], "minimum": 0, "description": "The measured share of the training time that the passes take, D / (N b), which training runs aim to keep at or below 0.04; null in interpretability runs or before it is measured."},
         "passes_per_s": {"type": ["number", "null"], "minimum": 0, "description": "The passes of the program a second on the run's wall clock, over its last passes; null before its second pass and while it does not run."},
         "last_step": {"type": ["integer", "null"], "description": "The script's step of the last pass, or null."},
-        "runs": {"type": "integer", "minimum": 0, "description": "The count of passes."},
+        "runs": {"type": "integer", "minimum": 0, "description": "The number of successful passes."},
+        "failed_passes": {"type": "integer", "minimum": 0, "description": "The number of passes that the GPU driver ended with an error."},
+        "last_failure": {"type": "object", "additionalProperties": false, "required": ["code", "message", "line", "column"], "description": "The latest GPU failure, when present.",
+                         "properties": {
+                           "code": {"type": "string", "description": "A stable code, such as program.pass_failed."},
+                           "message": {"type": "string", "description": "The diagnostic text for the failed pass."},
+                           "line": {"type": "integer", "minimum": 0, "description": "The line in the source, or 0."},
+                           "column": {"type": "integer", "minimum": 0, "description": "The column in the source, or 0."},
+                           "occurrence": {"type": "integer", "minimum": 0, "description": "The number of GPU failures that affected this program."}}},
         "memory_bytes": {"type": "integer", "minimum": 0, "description": "The bytes of its output buffers and bound tensors."},
         "memory_limit_bytes": {"type": "integer", "minimum": 0, "description": "The budget from limits.memory_mb."},
         "error": {"type": ["object", "null"], "additionalProperties": false, "required": ["code", "message", "line", "column"], "description": "The last error, or null.",
                   "properties": {
-                    "code": {"type": "string", "description": "A stable code, such as program.over_time."},
+                    "code": {"type": "string", "description": "A stable code, such as program.device_lost."},
                     "message": {"type": "string", "description": "One plain sentence that says what happened."},
                     "line": {"type": "integer", "minimum": 0, "description": "The line in the source, or 0."},
                     "column": {"type": "integer", "minimum": 0, "description": "The column in the source, or 0."}}},
@@ -639,6 +648,7 @@ struct Row {
     bool mutates;
     bool destructive;
     bool frame_thread;
+    const char* brief;
     const char* summary;
     const char* args;
     const char* result;
@@ -650,19 +660,22 @@ constexpr const char* kNoArgs = R"json({"type": "object", "additionalProperties"
 const Row kRows[] = {
     // app
     {"app.info", false, false, false,
+     "Returns the Caliper App version, ABI epoch, SDK version, and active services.",
      "Describes the running Caliper App: its version, the Instrument ABI epoch its instrument libraries must be built for, the services it "
      "offers, and the versions of Caliper SDK, libtorch and its interface libraries. It changes nothing.",
      kNoArgs,
-     R"json({"type": "object", "additionalProperties": false, "required": ["abi_epoch", "host", "libtorch", "sdk", "services", "ui_stack"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["abi_epoch", "host", "libtorch", "sdk", "services", "ui_stack", "version"],
       "properties": {
         "abi_epoch": {"type": "integer", "description": "The Instrument ABI epoch that instrument libraries must be built for."},
-        "host": {"type": "string", "description": "The app's version."},
+        "host": {"type": "string", "description": "The app's host compatibility version, which min_host checks."},
         "libtorch": {"type": ["string", "null"], "description": "The libtorch version, or null when the app has none."},
         "sdk": {"type": ["string", "null"], "description": "The Caliper SDK version, or null when it is not known."},
         "services": {"type": "array", "items": {"type": "string"}, "description": "The service ids the app offers to instruments, such as caliper.data.v1."},
-        "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."}}})json",
+        "ui_stack": {"type": ["string", "null"], "description": "A fingerprint of the interface libraries, or null."},
+        "version": {"type": "string", "description": "The Caliper version."}}})json",
      "{}"},
     {"app.instruments", false, false, true,
+     "Lists discovered instruments with their manifest IDs, versions, kinds, and statuses.",
      "Lists the instruments that the app found. Each entry includes its manifest id, version, kind, folder, and status. "
      "The reason describes a refusal or a fault. Use the id with app.launch.",
      kNoArgs,
@@ -678,6 +691,7 @@ const Row kRows[] = {
             "version": {"type": "string", "description": "The instrument's version."}}}}}})json",
      "{}"},
     {"app.launch", false, false, true,
+     "Opens or starts an instrument page by ID and waits for approval unless allowed.",
      "Opens an instrument by its manifest id. An attached live session stays attached. A separate process reports "
      "PENDING until its first frame. After a process fault, this command starts a new process and loads the library again. "
      "A workspace blueprint opens with instrument.open from the caller's origin. If the open requires approval to replace "
@@ -696,6 +710,7 @@ const Row kRows[] = {
      R"json({"id": "com.example.my-viewer"})json"},
 
     {"app.stop_instrument", false, false, true,
+     "Stops a named instrument process without undo and waits for approval unless allowed.",
      "Stops the named instrument process. If its page is open, the app shows its fault card. "
      "The command cannot be undone.",
      R"json({"type":"object","additionalProperties":false,"required":["id"],
@@ -706,6 +721,7 @@ const Row kRows[] = {
 
     // catalog
     {"catalog.list", false, false, false,
+     "Lists catalog tables, tensors, live feeds, metrics, and runs available to bind.",
      "Lists the sources in the catalog: every table, tensor, live view, feed channel and metric that a blueprint can "
      "bind, with its schema, shape and rate. A source id is <kind>:<name>, such as table:run42_metrics or "
      "live:attn.weights; a blueprint source names it in its catalog field. Filter by kind or by the start of the name. "
@@ -722,6 +738,7 @@ const Row kRows[] = {
         "warnings": {"type": "array", "items": {"type": "string"}, "description": "Notes about the catalog itself, such as an origin that failed to answer or an id offered twice."}}})json",
      R"json({"kind": "tensor", "limit": 50})json"},
     {"catalog.describe", false, false, false,
+     "Returns the schema, shape, dtype, row count, and origin of one catalog source.",
      "Gives one catalog source in full: its kind, where it comes from, its columns and row count for a table, feed "
      "or metric, its dtype and shape for a tensor or live view, its rate, its size, whether it can run in "
      "Caliper Web, and any warnings. The id comes from catalog.list.",
@@ -731,6 +748,7 @@ const Row kRows[] = {
       "properties": {"entry": {"$use": "catalog_entry", "description": "The source."}}})json",
      R"json({"id": "live:attn.weights"})json"},
     {"catalog.sample", false, false, false,
+     "Reads sample rows or tensor slice values and summary statistics from a catalog source.",
      "Shows a little of a source's data, to learn what it holds before binding it. A table, feed or metric gives up "
      "to limit rows (20 by default). A tensor or live view gives its statistics (min, max, mean, standard deviation "
      "and the count of non-finite values) and a box of its values, at most 64 per axis and 4096 in all, placed with "
@@ -746,6 +764,7 @@ const Row kRows[] = {
 
     // data
     {"data.query", false, false, false,
+     "Runs a read-only DuckDB SQL SELECT query with cursor pagination over workspace tables.",
      "Runs one read-only SQL SELECT, in DuckDB's dialect, over the workspace's tables, which are the table: sources "
      "of the catalog named without the table: prefix. It returns a page of up to limit rows (1000 by default) "
      "starting at cursor (0 by default), along with total_rows and next_cursor for paging through larger results, "
@@ -767,6 +786,7 @@ const Row kRows[] = {
         "elapsed_ms": {"type": "number", "description": "How long the query took, in milliseconds."}}})json",
      R"json({"sql": "SELECT step, loss FROM run42_metrics ORDER BY step", "limit": 100})json"},
     {"data.import", true, false, false,
+     "Imports workspace tabular, tensor, image, or audio files into the data catalog.",
      "Creates a loader for each file path given, choosing the reader from the file's extension (csv, tsv, parquet, "
      "json, jsonl, arrow, npy, npz, safetensors, hdf5, png, jpg, wav), and runs the new loaders unless run is false, "
      "so that the files' contents appear in the catalog as table: and tensor: sources. Paths are relative to the "
@@ -796,6 +816,7 @@ const Row kRows[] = {
 
     // loader
     {"loader.list", false, false, false,
+     "Lists saved workspace data loaders with their readers, input paths, and run statuses.",
      "Lists the workspace's saved loaders. A loader is a saved recipe that turns files into catalog sources: a file "
      "or glob, a reader, and optional SQL or tensor transforms. Each has an id, which the other loader commands "
      "take. It changes nothing.",
@@ -813,6 +834,7 @@ const Row kRows[] = {
             "updated_at": {"type": ["string", "null"], "description": "When its recipe last changed, in UTC ISO 8601."}}}}}})json",
      "{}"},
     {"loader.describe", false, false, false,
+     "Returns the TOML recipe, last run outcome, and catalog outputs of one saved loader.",
      "Gives one loader in full: its TOML recipe, its reader and input path, how its last run went and the catalog "
      "sources it made. The id comes from loader.list.",
      R"json({"type": "object", "additionalProperties": false, "required": ["id"],
@@ -835,6 +857,7 @@ const Row kRows[] = {
         "outputs": {"$use": "loader_outputs", "description": "The catalog ids of the sources it made."}}})json",
      R"json({"id": "run42-metrics"})json"},
     {"loader.create", true, false, false,
+     "Saves a TOML data loader that can run Python and waits for approval unless allowed.",
      "Saves a new loader from its TOML recipe, as loaders/<id>.loader.toml in the workspace, and runs it when run is "
      "true. The recipe holds caliper_loader = 0; a [loader] table with id and title; an [input] table with path "
      "(a file or glob relative to the workspace) and an optional reader; optional [reader] options; and one or more "
@@ -850,6 +873,7 @@ const Row kRows[] = {
         "outputs": {"$use": "loader_outputs", "description": "The catalog ids of the sources it made; empty when it did not run."}}})json",
      R"json({"text": "caliper_loader = 0\n[loader]\nid = \"run42-metrics\"\ntitle = \"Run 42 metrics\"\n[input]\npath = \"data/run42/*.parquet\"\n[[output]]\nname = \"run42_metrics\"\n", "run": true})json"},
     {"loader.update", true, true, false,
+     "Replaces a saved loader recipe that can run Python and waits for approval unless allowed.",
      "Replaces the recipe of an existing loader with new TOML text, whose [loader] id must stay the same, and runs "
      "it when run is true. It overwrites the saved recipe, so an agent's call needs the person's approval. Undo "
      "restores the previous recipe; the tables the new recipe made stay until the loader runs again. The id comes "
@@ -865,6 +889,7 @@ const Row kRows[] = {
         "outputs": {"$use": "loader_outputs", "description": "The catalog ids of the sources it made; empty when it did not run."}}})json",
      R"json({"id": "run42-metrics", "text": "caliper_loader = 0\n[loader]\nid = \"run42-metrics\"\ntitle = \"Run 42\"\n[input]\npath = \"data/run42/*.parquet\"\n[[output]]\nname = \"run42_metrics\"\nsql = \"SELECT step, loss FROM input WHERE step > 0\"\n"})json"},
     {"loader.run", true, true, false,
+     "Runs a saved or Python loader process without undo and waits for approval unless allowed.",
      "Runs a loader: reads its input files and rebuilds its outputs, which replaces the tables and tensors its "
      "previous run made. A Python loader runs as a separate process. This cannot be undone, and an agent's call "
      "needs the person's approval. The id comes from loader.list.",
@@ -882,6 +907,7 @@ const Row kRows[] = {
         "elapsed_ms": {"type": "number", "description": "How long the run took, in milliseconds."}}})json",
      R"json({"id": "run42-metrics"})json"},
     {"loader.delete", true, true, false,
+     "Deletes a saved data loader and optional outputs and waits for approval unless allowed.",
      "Deletes a saved loader and, unless keep_outputs is true, the catalog sources it made. An agent's call needs "
      "the person's approval. Undo restores the recipe; its outputs come back when it runs again. The id comes from "
      "loader.list.",
@@ -897,6 +923,7 @@ const Row kRows[] = {
 
     // blueprint
     {"blueprint.new", true, false, true,
+     "Creates a new empty or staged blueprint and waits for approval unless allowed.",
      "Starts a new, empty blueprint and makes it the open blueprint: the one the builder shows and that the source, panel and "
      "layout commands edit. Pass staged true to hold the blueprint offscreen while adding sources, pieces, and panels, then validate "
      "pieces with piece.check and run blueprint.check to inspect and reveal it on first display (docs/agents/instrument-design.md). "
@@ -912,6 +939,7 @@ const Row kRows[] = {
         "text": {"type": "string", "description": "The new blueprint's TOML text."}}})json",
      R"json({"title": "Attention entropy", "description": "Entropy of each attention head while the model trains."})json"},
     {"blueprint.open", true, false, true,
+     "Opens a workspace blueprint TOML file by path and waits for approval unless allowed.",
      "Opens a blueprint file of the workspace as the open blueprint. The path is relative to the workspace and ends in "
      ".blueprint.toml, such as instruments/attention-entropy/attention-entropy.blueprint.toml. To open a saved instrument by its id, "
      "use instrument.open. Undo returns to the blueprint that was open before, with its unsaved changes.",
@@ -923,6 +951,7 @@ const Row kRows[] = {
         "warnings": {"type": "array", "items": {"$use": "diagnostic"}, "description": "What the validator warns about, such as a source with no wire form."}}})json",
      R"json({"path": "instruments/attention-entropy/attention-entropy.blueprint.toml"})json"},
     {"blueprint.get", false, false, true,
+     "Returns the active or saved blueprint as TOML text and canonical JSON.",
      "Returns the open blueprint as its TOML text and as its canonical JSON form, with its saved instrument id (or null when "
      "unsaved), the file it was saved to or opened from, and whether it has unsaved changes. With instrument, it returns that saved instrument's "
      "blueprint instead, read from its files without opening it. When no blueprint is open and no instrument is named, it answers "
@@ -941,6 +970,7 @@ const Row kRows[] = {
         "json": {"type": "object", "additionalProperties": true, "description": "The blueprint's canonical JSON form: the TOML tables as JSON objects, as the blueprint format's JSON Schema describes them."}}})json",
      "{}"},
     {"blueprint.set_text", true, false, true,
+     "Replaces or stages the active blueprint TOML and waits for approval unless allowed.",
      "Replaces the whole open blueprint with new TOML text after checking it; text with an error is refused, and the "
      "open blueprint stays as it was. Pass staged true to hold the replacement offscreen until blueprint.check passes cleanly "
      "(docs/agents/instrument-design.md). Use blueprint.validate first to see every error. Undo restores the previous text. "
@@ -957,6 +987,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"text": "caliper_blueprint = )json" CALIPER_VERSION_BLUEPRINT_FORMAT_STR R"json(\n[instrument]\ntitle = \"Loss\"\n[[source]]\nid = \"loss\"\nsql = \"SELECT step, loss FROM run42_metrics ORDER BY step\"\n[[panel]]\nid = \"loss\"\nprimitive = \"series\"\nbind = { x = \"loss.step\", y = [\"loss.loss\"] }\n[layout]\nchildren = [\"loss\"]\n"})json"},
     {"blueprint.validate", false, false, true,
+     "Checks blueprint TOML text for schema errors, camera conflicts, and UI lint warnings.",
      "Checks a blueprint and lists its schema errors, camera conflicts, and UI design lint warnings, each with a code, a "
      "message and where it is (docs/agents/instrument-design.md). Follow static validation with blueprint.check to render "
      "every panel offscreen before first display. It checks the given text, or the open blueprint when no text is given. An "
@@ -970,11 +1001,12 @@ const Row kRows[] = {
         "warnings": {"type": "array", "items": {"$use": "diagnostic"}, "description": "The warnings, such as blueprint.not_portable for a source that cannot run in Caliper Web."}}})json",
      "{}"},
     {"blueprint.check", false, false, true,
+     "Renders a blueprint offscreen to check layout, gestures, sizes, bad data, and lints.",
      "Checks a staged blueprint offscreen before display. Follow the five-step method in docs/agents/instrument-"
      "design.md and the generated docs/reference/ui-call-card.md. Reports static token and drag lints, gesture "
      "replay with same-frame linked_changed, window-size checks, bad-data probes, post-GC heap growth, the 16 ms"
      " quality rule, and peak guard use. Pass check_sizes true or sizes, and check_bad_data true. Inspect every "
-     "returned image and resolve all findings before reveal.",
+     "returned image. Review design warnings and fix errors before reveal.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "text": {"type": "string", "minLength": 1, "maxLength": 262144, "description": "Standalone blueprint TOML text to check without opening it; checks the open blueprint or active preview when absent."},
@@ -1007,7 +1039,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false,
       "required": ["ok", "staged", "revealed", "total_frame_ms", "peak_heap_bytes", "heap_growth_bytes", "guard_usage", "panels", "replay", "runtime_errors", "missing_sources", "empty_sources", "nan_values", "clipped_text", "overlapping_text", "lint"],
       "properties": {
-        "ok": {"type": "boolean", "description": "True only when schema validation passes, panels is non-empty, no runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, frame-time overruns, broken same-frame links, or lint findings occur."},
+        "ok": {"type": "boolean", "description": "True when schema validation passes, at least one panel exists, all panels are ready, and the check reports no blocking findings. Runtime errors, non-finite values, clipped or overlapping text, non-eval missing or empty sources, broken same-frame links, and error-severity lints block reveal. Design and slow-frame warnings allow reveal when all other checks pass."},
         "staged": {"type": "boolean", "description": "Whether the open blueprint remains staged offscreen after this call."},
         "revealed": {"type": "boolean", "description": "True when this call promoted a staged blueprint onto the live display."},
         "total_frame_ms": {"type": "number", "description": "Sum of settle-frame render times across all panels, in milliseconds."},
@@ -1058,10 +1090,11 @@ const Row kRows[] = {
         "overlapping_text": {"type": "array", "items": {"type": "string"}, "description": "Overlapping text findings aggregated across all panels."},
         "lint": {"type": "array", "description": "Schema errors, UI design lint warnings, rendered layout lint findings, and broken same-frame link findings.",
           "items": {"type": "object", "additionalProperties": false,
-            "required": ["code", "message", "where", "line", "column"],
+            "required": ["severity", "code", "message", "where", "line", "column"],
             "properties": {
+              "severity": {"type": "string", "enum": ["error", "warning"], "description": "An error blocks reveal. A warning supplies guidance and allows reveal when all other checks pass."},
               "code": {"type": "string", "description": "A stable diagnostic or lint code."},
-              "message": {"type": "string", "description": "One plain sentence describing the finding."},
+              "message": {"type": "string", "description": "Description of the finding. Warnings include a remedy."},
               "where": {"type": "string", "description": "Where in the blueprint or panel the finding occurred."},
               "line": {"type": "integer", "minimum": 0, "description": "Line number, from 1; 0 when not located."},
               "column": {"type": "integer", "minimum": 0, "description": "Column number, from 1; 0 when not located."}}}},
@@ -1219,7 +1252,15 @@ const Row kRows[] = {
                       "type": "integer"
                     },
                     "message": {
-                      "description": "One plain sentence describing the finding.",
+                      "description": "Description of the finding. Warnings include a remedy.",
+                      "type": "string"
+                    },
+                    "severity": {
+                      "description": "An error blocks reveal. A warning supplies guidance and allows reveal when all other checks pass.",
+                      "enum": [
+                        "error",
+                        "warning"
+                      ],
                       "type": "string"
                     },
                     "where": {
@@ -1228,6 +1269,7 @@ const Row kRows[] = {
                     }
                   },
                   "required": [
+                    "severity",
                     "code",
                     "message",
                     "where",
@@ -1279,6 +1321,7 @@ const Row kRows[] = {
 
     // source
     {"source.add", true, false, true,
+     "Adds a catalog, SQL, or transform data source and waits for approval unless allowed.",
      "Adds a source to the open blueprint. A blueprint source gives data a name that panels bind. It has exactly one of "
      "catalog (a catalog source id from catalog.list, such as live:attn.weights), sql (one read-only SELECT over the "
      "workspace's tables) or from (the id of another source of this blueprint), and an optional list of tensor "
@@ -1300,6 +1343,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "entropy", "from": "attn", "transform": [{"op": "reduce", "axis": 3, "fn": "entropy"}, {"op": "reduce", "axis": 2, "fn": "mean"}]})json"},
     {"source.patch", true, false, true,
+     "Patches a source query, catalog, or transform and waits for approval unless allowed.",
      "Changes a source of the open blueprint with a JSON merge patch (RFC 7386): the keys given replace the source's "
      "own, and a key set to null is removed. The id cannot change. The id comes from blueprint.get. Undo restores the "
      "source. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1316,6 +1360,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "entropy", "patch": {"transform": [{"op": "reduce", "axis": 3, "fn": "entropy"}]}})json"},
     {"source.remove", true, false, true,
+     "Removes an unused data source from the blueprint and waits for approval unless allowed.",
      "Removes a source from the open blueprint. A source that a panel binds, or that another source derives from, cannot "
      "be removed until they change. The id comes from blueprint.get. Undo restores it. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
      R"json({"type": "object", "additionalProperties": false, "required": ["id"],
@@ -1332,6 +1377,7 @@ const Row kRows[] = {
 
     // panel
     {"panel.create", true, false, true,
+     "Adds a plot, table, image, text, scene, or UI panel and waits for approval unless allowed.",
      "Adds a panel to the open blueprint. A panel draws one primitive from the sources it binds: series (lines), heatmap "
      "(a colour-mapped grid), points (a 2-D or 3-D cloud), histogram, table, image, text, scene or ui. bind maps each slot of "
      "the primitive to a blueprint source id, or to <source>.<column> for one column of a tabular source. place puts it "
@@ -1362,6 +1408,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "heat", "primitive": "heatmap", "title": "Entropy per layer and head", "bind": {"values": "entropy"}, "options": {"colormap": "viridis", "x_label": "Head", "y_label": "Layer"}})json"},
     {"panel.patch", true, false, true,
+     "Patches a panel title, primitive, data, or legend and waits for approval unless allowed.",
      "Changes a panel of the open blueprint with a JSON merge patch (RFC 7386) of its title, primitive, bindings and "
      "options: the keys given replace the panel's own, a key set to null is removed, and bind and options merge key "
      "by key. The id cannot change. The id comes from blueprint.get. Undo restores the panel. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1387,6 +1434,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "heat", "patch": {"title": "Entropy", "options": {"colormap": "magma", "y_label": null}}})json"},
     {"panel.remove", true, false, true,
+     "Removes a closable panel from the blueprint and waits for approval unless allowed.",
      "Removes a panel from the open blueprint and from its layout. Refuses with panel.not_closable when the panel sets "
      "closable to false, and with layout.locked when the layout is locked. The id comes from blueprint.get. Undo restores "
      "it in its place. The result holds the change as a diff; with dry_run true the change is only checked and not "
@@ -1403,6 +1451,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "heat"})json"},
     {"panel.render", false, false, true,
+     "Renders one panel of the active blueprint offscreen and returns a PNG image.",
      "Draws one panel of the open blueprint off screen and returns it as a PNG image, so that you can check what it "
      "looks like. width and height are in pixels, 800 by 500 by default. The id comes from blueprint.get. It changes "
      "nothing.",
@@ -1414,6 +1463,7 @@ const Row kRows[] = {
      R"json({"$use": "png"})json",
      R"json({"id": "heat", "width": 640, "height": 400})json"},
     {"panel.data", false, false, true,
+     "Reads the resolved plot, table, scene, or UI data of one blueprint panel.",
      "Returns the data of one panel as Caliper Web draws it: the panel's data after its sources' transforms, "
      "within the bounds of what a panel can show (long lines as a min/max envelope, large grids and clouds sampled "
      "at a stride, a histogram's bin counts, the first 1,000 rows of a table), with a version. Pass the version you "
@@ -1461,6 +1511,7 @@ const Row kRows[] = {
 
     // layout
     {"layout.place", true, false, true,
+     "Places a panel or control beside or in tabs and waits for approval unless allowed.",
      "Places a panel of the open blueprint next to another one, the target: beside puts it to the right, above and "
      "below above or below, tabbed in tabs with the target. ratio is the share of the space the placed panel gets, "
      "from 0.05 to 0.95, half by default. A panel already in the layout is moved. Undo restores the previous layout."
@@ -1480,6 +1531,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "loss", "target": "heat", "where": "below", "ratio": 0.4})json"},
     {"layout.set", true, false, true,
+     "Replaces the blueprint split and tab layout tree and waits for approval unless allowed.",
      "Replaces the whole layout of the open blueprint. The layout is a flat list of nodes: each node splits its space "
      "horizontally or vertically between its children, with ratio the share of the first child or shares one share "
      "for each child, or shows them in tabs; mins gives a panel or control child its minimum in columns and lines. "
@@ -1498,6 +1550,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"layout": {"root": "main", "nodes": [{"id": "main", "split": "horizontal", "ratio": 0.6, "children": ["heat", "right"]}, {"id": "right", "split": "vertical", "ratio": null, "children": ["mean", "loss"]}]}})json"},
     {"layout.lock", true, false, true,
+     "Locks or unlocks the blueprint layout for edits and waits for approval unless allowed.",
      "Locks or unlocks the open blueprint's whole layout. While locked, every panel and control is non-closable and layout "
      "edits (adding, removing, moving or replacing components) are refused with layout.locked until unlocked. Undo "
      "restores the previous lock state. The result holds the change as a diff; with dry_run true the change is only "
@@ -1516,6 +1569,7 @@ const Row kRows[] = {
 
     // preview
     {"preview.begin", false, false, true,
+     "Starts an isolated preview copy of the active blueprint for stacked draft edits.",
      "Starts a preview of the open blueprint: a scratch copy on which edits of the open blueprint stack, each checked like a "
      "real edit, while the open blueprint, the undo history and the journal stay as they are. An edit reaches the preview "
      "when its call names the preview's id, which Caliper API takes in the X-Caliper-Preview header; blueprint.get, "
@@ -1535,6 +1589,7 @@ const Row kRows[] = {
         "source": {"type": ["string", "null"], "description": "The source the preview is scoped to, or null."}}})json",
      R"json({"id": "widget-1", "panel": "heat"})json"},
     {"preview.diff", false, false, true,
+     "Returns the unified TOML diff and validation warnings of a blueprint preview.",
      "Shows what a preview would change: the diff of the open blueprint's canonical TOML against the preview with every "
      "edit stacked on it, how many edits it holds and what the validator warns about. When the open blueprint changed "
      "since the edits were made, they are applied to it again first, and when one no longer applies the call fails "
@@ -1551,6 +1606,7 @@ const Row kRows[] = {
         "source": {"type": ["string", "null"], "description": "The source the preview is scoped to, or null."}}})json",
      R"json({"id": "widget-1"})json"},
     {"preview.commit", true, false, true,
+     "Applies all stacked edits of a blueprint preview as one undoable step.",
      "Applies every edit of a preview to the open blueprint, in order, as one step that one undo reverts, and ends the "
      "preview. Only the person commits a preview, with Accept in Caliper: a call from an agent, from caliper-mcp or "
      "from a program is refused with preview.not_allowed. When the open blueprint changed since the edits were made, they "
@@ -1566,6 +1622,7 @@ const Row kRows[] = {
         "warnings": {"$use": "warnings"}}})json",
      R"json({"id": "widget-1"})json"},
     {"preview.discard", false, false, true,
+     "Discards a blueprint preview and drops its stacked edits without workspace changes.",
      "Ends a preview and drops its edits. The open blueprint, the undo history and the journal stay as they were, as if "
      "the preview had never been made.",
      R"json({"type": "object", "additionalProperties": false, "required": ["id"],
@@ -1577,16 +1634,18 @@ const Row kRows[] = {
      R"json({"id": "widget-1"})json"},
 
     // instrument
-    {"instrument.save", true, true, true,
+    {"instrument.save", true, true, false,
+     "Writes or overwrites instrument files without undo and waits for approval unless allowed.",
      "Saves the open blueprint as an instrument of the workspace: the folder instruments/<id>/ with a manifest "
      "<id>.caliper.toml and the blueprint <id>.blueprint.toml. When id is absent, instrument.save uses the open instrument's "
-     "id if already saved or opened, or derives one from the blueprint's title (dashboard when untitled). The "
+     "id if already saved or opened, or derives one from the blueprint's title (the id dashboard when untitled). The "
      "manifest id, which app.launch takes, is manifest_id when given; otherwise an overwrite keeps the saved one and a "
      "new instrument gets local.<id>, with each _ replaced by -. Saving over an existing instrument needs overwrite set "
      "to true. Bundled originals are read-only. It writes files, so an agent's call needs the person's approval, and it cannot be undone.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
-        "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (dashboard when untitled)."},
+        "id": {"$use": "id", "description": "The instrument's id; when absent, uses the open instrument's id if saved or opened, or derives one from the blueprint's title (the id dashboard when untitled)."},
+        "document_id": {"type": "integer", "minimum": 1, "description": "The open document identity to save; refuses the save if another document is open."},
         "manifest_id": {"type": "string", "pattern": "^[a-z0-9-]+([.][a-z0-9-]+)*$", "minLength": 1, "maxLength": 128,
                         "description": "The manifest id to write, lowercase reverse-DNS such as ai.caliperapp.circuit-trace; when absent, the saved manifest's id for an overwrite and local.<id> otherwise."},
         "overwrite": {"type": "boolean", "default": false, "description": "Whether to replace a saved instrument of the same id; false when absent."}}})json",
@@ -1596,26 +1655,30 @@ const Row kRows[] = {
         "manifest": {"type": "string", "description": "The manifest's path, relative to the workspace."},
         "blueprint": {"type": "string", "description": "The blueprint's path, relative to the workspace."}}})json",
      R"json({"id": "attention-entropy"})json"},
-    {"instrument.copy", true, true, true,
+    {"instrument.copy", true, true, false,
+     "Copies a saved or bundled instrument to a new ID and waits for approval unless allowed.",
      "Copies a saved blueprint instrument to a new workspace id. An optional title names the copy in its blueprint and manifest. The copy shares the workspace pieces. "
      "The source can be a bundled original. An agent needs approval. Undo removes the copy.",
      R"json({"type":"object","additionalProperties":false,"required":["from","id"],
        "properties":{"from":{"$use":"id","description":"The saved source id."},"id":{"$use":"id","description":"The new workspace id."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The display name of the copy. When absent, the copy keeps the source title."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"from":"dashboard","id":"my_tour"})json"},
-    {"instrument.rename", true, true, true,
+    {"instrument.rename", true, true, false,
+     "Renames the workspace ID of a saved instrument and waits for approval unless allowed.",
      "Moves a saved blueprint instrument to an unused workspace id. Its manifest id stays the same. "
      "An agent needs approval. Undo restores the old folder and files.",
      R"json({"type":"object","additionalProperties":false,"required":["id","to"],
        "properties":{"id":{"$use":"id","description":"The saved source id."},"to":{"$use":"id","description":"The new workspace id."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"id":"my_tour","to":"digit_view"})json"},
-    {"instrument.remove", true, true, true,
+    {"instrument.remove", true, true, false,
+     "Deletes a saved workspace blueprint instrument and waits for approval unless allowed.",
      "Removes a saved blueprint instrument from the workspace. An agent needs approval. Undo restores both files.",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"$use":"id","description":"The instrument workspace id."}}})json",
      R"json({"id":"digit_view"})json"},
     {"instrument.open", true, false, true,
+     "Opens a saved workspace instrument by ID and waits for approval unless allowed.",
      "Opens a saved instrument of the workspace by its id, from instrument.list, as the open blueprint, so that it can be "
      "edited. Undo returns to the blueprint that was open before.",
      R"json({"type": "object", "additionalProperties": false, "required": ["id"],
@@ -1627,6 +1690,7 @@ const Row kRows[] = {
         "warnings": {"type": "array", "items": {"$use": "diagnostic"}, "description": "What the validator warns about."}}})json",
      R"json({"id": "attention-entropy"})json"},
     {"instrument.list", false, false, false,
+     "Lists saved blueprint instruments in the workspace with dirty and read-only flags.",
      "Lists the instruments written as blueprints and saved in the workspace, with each one's id, title, folder and the time it was last "
      "saved. Each row gives the origin, read-only status and whether the open document has unsaved edits.",
      R"json({"type":"object","additionalProperties":false,"required":[],"properties":{"include_occupied":{"type":"boolean","description":"Include all occupied workspace IDs, even when an entry has no saved blueprint."}}})json",
@@ -1645,6 +1709,7 @@ const Row kRows[] = {
 
     // review
     {"review.status", false, false, false,
+     "Reports whether blueprint edits and destructive commands wait for user approval.",
      "Says which of your commands wait for the person's approval in Caliper before they run: destructive commands, "
      "and edits of the open blueprint when the person reviews blueprint changes from your origin (for agents, on by default). "
      "A call that waits is held until the person decides, for up to 120 seconds, or answered with "
@@ -1660,12 +1725,14 @@ const Row kRows[] = {
 
     // capture
     {"capture.frame", false, false, true,
+     "Captures the current Caliper App window frame and returns it as a PNG image.",
      "Returns the frame the app draws, the whole window, as a PNG image, so that you can see the app as the person "
      "does. It changes nothing.",
      kNoArgs, R"json({"$use": "png"})json", "{}"},
 
     // control (design/instruments.md)
     {"control.create", true, false, true,
+     "Adds a slider, button, or transport control and waits for approval unless allowed.",
      "Adds a control to the open blueprint: a slider, a button or a transport that the person and you can use. bind names its "
      "one target: param:<name> for a parameter of the running script, action:<name> for an action of it, run:pause "
      "for pausing and resuming the run, value for a value the blueprint holds, state:<id> for a state variable, or cursor "
@@ -1696,6 +1763,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "lr", "kind": "slider", "title": "Learning rate", "bind": "param:lr", "options": {"log": true}, "place": {"target": "world", "where": "below", "ratio": 0.15}})json"},
     {"control.patch", true, false, true,
+     "Patches a control kind, title, target, or range and waits for approval unless allowed.",
      "Changes a control of the open blueprint with a JSON merge patch (RFC 7386) of its kind, title, bind and options: the "
      "keys given replace the control's own, a key set to null is removed, and options merge key by key. The id "
      "cannot change. The id comes from blueprint.get. Undo restores the control. The result holds the change as a diff; "
@@ -1720,6 +1788,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "lr", "patch": {"title": "Learning rate", "options": {"min": 0.0001, "max": 0.1}}})json"},
     {"control.remove", true, false, true,
+     "Removes a closable control from the blueprint and waits for approval unless allowed.",
      "Removes a control from the open blueprint and from its layout. Refuses with control.not_closable when the control "
      "sets closable to false, and with layout.locked when the layout is locked. The id comes from blueprint.get. Undo "
      "restores it in its place. The result holds the change as a diff; with dry_run true the change is only checked "
@@ -1738,6 +1807,7 @@ const Row kRows[] = {
 
     // state, selection, entity, annotation, cursor and camera (design/instrument-interface.md, Commands)
     {"state.create", true, false, true,
+     "Adds a typed shared blueprint state variable and waits for approval unless allowed.",
      "Adds a state variable to the open blueprint: a named value that controls and picks write and that panels read "
      "through references. type is number, integer, boolean, text, range or list. default, min, max and choices limit "
      "the value, and x holds extension keys. The id cursor is reserved. Undo removes it. The result holds the change "
@@ -1761,6 +1831,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "token", "type": "integer", "title": "Token", "default": 0, "min": 0, "max": 63})json"},
     {"state.patch", true, false, true,
+     "Patches a blueprint state variable or its bounds and waits for approval unless allowed.",
      "Changes a state variable of the open blueprint with the keys of set: the keys given replace the variable's own. "
      "The id cannot change. state.get lists the ids. Undo restores the variable. The result holds the change as a "
      "diff; with dry_run true the change is only checked and not applied.",
@@ -1777,6 +1848,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "token", "set": {"max": 127}})json"},
     {"state.remove", true, false, true,
+     "Removes an unused blueprint state variable and waits for approval unless allowed.",
      "Removes a state variable from the open blueprint. A reference, a control or a pick that reads or writes the "
      "variable keeps it in use, and the command then fails with state.in_use. state.get lists the ids. Undo restores "
      "the variable. The result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1792,6 +1864,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "token"})json"},
     {"state.set", false, false, true,
+     "Sets the current session value of a shared state variable in the active blueprint.",
      "Sets the current value of a state variable, as a person's edit of a control does, and returns the value and the "
      "one before it. The value must fit the type, the bounds and the choices, or the command fails with "
      "state.bad_value. It adds a state event with the origin of the caller. It changes the session and not the "
@@ -1806,6 +1879,7 @@ const Row kRows[] = {
         "previous": {"description": "The value that the variable held before."}}})json",
      R"json({"id": "token", "value": 5})json"},
     {"state.get", false, false, true,
+     "Reads the current values, defaults, writers, and readers of blueprint state variables.",
      "Returns the state variables of the open blueprint: each one's id, type, current value, default, the writers that "
      "set it and the readers that use it. ids limits the answer to some variables. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
@@ -1824,6 +1898,7 @@ const Row kRows[] = {
               "readers": {"type": "array", "items": {"type": "string"}, "description": "What reads the variable, such as a panel option or an annotation."}}}}}})json",
      R"json({"ids": ["token"]})json"},
     {"control.set", false, false, true,
+     "Sets the current session value of a slider control bound to a value or state.",
      "Sets the value of a control that binds value or a state, as a person's edit does, and returns the value. It "
      "adds a control event with the origin of the caller. A control that binds a parameter takes run.set_param, and "
      "this command refuses it with control.not_settable. It changes the session and not the workspace, so it has no "
@@ -1837,6 +1912,7 @@ const Row kRows[] = {
         "value": {"description": "The value that the control holds now."}}})json",
      R"json({"id": "gain", "value": 1.5})json"},
     {"selection.set", false, false, true,
+     "Selects or clears an entity item or piece item in a blueprint panel.",
      "Makes a pick in a panel: the entity and the item at index, a program that draws in the panel and the item "
      "of its item map, or clear to remove the selection. It makes the "
      "same pick event, field values and state writes as a person's pick, with the origin of the caller. It returns "
@@ -1854,6 +1930,7 @@ const Row kRows[] = {
         "fields": {"description": "The pick fields as an object, or null when the panel has no selection."}}})json",
      R"json({"panel": "world", "entity": "terrain", "index": 3})json"},
     {"selection.get", false, false, true,
+     "Returns the picked item fields of the current selection in a blueprint panel.",
      "Returns the pick fields of the last pick in a panel, or null when the panel has no selection. It changes "
      "nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": ["panel"],
@@ -1864,6 +1941,7 @@ const Row kRows[] = {
         "fields": {"description": "The pick fields as an object, or null when the panel has no selection."}}})json",
      R"json({"panel": "world"})json"},
     {"entity.set", true, false, true,
+     "Adds or replaces a 3D scene panel entity and waits for approval unless allowed.",
      "Adds an entity to the scene of a scene panel, or replaces the entity with the same path. The entity is a JSON "
      "object with the keys of an entity table. The panel must be a scene panel. Undo restores the scene. The result "
      "holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1880,6 +1958,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "world", "entity": {"path": "markers/origin", "draw": "points"}})json"},
     {"entity.remove", true, false, true,
+     "Removes a 3D scene entity by path from a panel and waits for approval unless allowed.",
      "Removes the entity with a path from the scene of a scene panel. The panel must be a scene panel, and it must "
      "have the entity. Undo restores it. The result holds the change as a diff; with dry_run true the change is "
      "only checked and not applied.",
@@ -1896,6 +1975,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "world", "path": "markers/origin"})json"},
     {"annotation.set", true, false, true,
+     "Adds or replaces a panel annotation or marker and waits for approval unless allowed.",
      "Adds an annotation to a panel, or replaces the annotation with the same id. The annotation is a JSON object "
      "with an id, a kind (label, threshold, band or marker) and the keys of its kind. Undo restores the panel. The "
      "result holds the change as a diff; with dry_run true the change is only checked and not applied.",
@@ -1912,6 +1992,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "loss", "annotation": {"id": "floor", "kind": "threshold", "axis": "y", "value": 0.1, "text": "Floor"}})json"},
     {"annotation.remove", true, false, true,
+     "Removes an annotation by ID from a panel and waits for approval unless allowed.",
      "Removes the annotation with an id from a panel. The panel must have the annotation, or the command fails "
      "with annotation.not_found. Undo restores it. The result holds the change as a diff; with dry_run true the "
      "change is only checked and not applied.",
@@ -1928,6 +2009,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"panel": "loss", "id": "floor"})json"},
     {"cursor.get", false, false, true,
+     "Returns the step history cursor position, playback state, and retained source ranges.",
      "Returns the cursor, which chooses the step that the panels show, and each source's first and last kept step, "
      "the number of kept steps, the number of requested steps and the bytes. It changes nothing.",
      kNoArgs,
@@ -1937,6 +2019,7 @@ const Row kRows[] = {
         "sources": {"type": "array", "maxItems": 256, "items": {"$use": "cursor_source"}, "description": "The sources that keep steps."}}})json",
      "{}"},
     {"cursor.set", false, false, true,
+     "Moves the step history cursor or updates live follow, playback, and speed.",
      "Moves the cursor, sets whether it follows the newest step (live), whether it plays and how fast. A step "
      "outside the kept steps goes to the nearest kept step, and the result gives the cursor as it is. When no source "
      "keeps steps, the command fails with cursor.no_history. It changes the session and not the workspace, so it has "
@@ -1952,6 +2035,7 @@ const Row kRows[] = {
         "cursor": {"$use": "cursor_state", "description": "The cursor after the move."}}})json",
      R"json({"step": 120, "live": false})json"},
     {"cursor.step", false, false, true,
+     "Advances or rewinds the step history cursor by a signed step count.",
      "Moves the cursor by count kept steps, forward when count is above 0 and back when it is below 0. A count of 0 "
      "is refused. The cursor stops at the nearest kept step, and the result gives the cursor as it is. It changes the "
      "session and not the workspace, so it has no undo step.",
@@ -1963,6 +2047,7 @@ const Row kRows[] = {
         "cursor": {"$use": "cursor_state", "description": "The cursor after the move."}}})json",
      R"json({"count": -1})json"},
     {"camera.get", false, false, true,
+     "Returns the current 3D orbit camera pose and saved presets of a scene panel.",
      "Returns the orbit camera of a scene panel and the views that the panel saved. The panel must be a scene panel. "
      "It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": ["panel"],
@@ -1974,6 +2059,7 @@ const Row kRows[] = {
         "views": {"type": "array", "maxItems": 16, "items": {"$use": "camera_view"}, "description": "The saved views, at most 16."}}})json",
      R"json({"panel": "world"})json"},
     {"camera.set", false, false, true,
+     "Moves the 3D orbit camera of a scene panel to a pose or named preset.",
      "Moves the orbit camera of a scene panel to a saved view by name, or to the orbit that you give, and returns "
      "the orbit. A name that the panel did not save fails with camera.unknown_view. It changes the session and not the "
      "workspace, so it has no undo step.",
@@ -1987,6 +2073,7 @@ const Row kRows[] = {
         "orbit": {"$use": "orbit", "description": "The camera after the move."}}})json",
      R"json({"panel": "world", "view": "overview"})json"},
     {"camera.save", true, false, true,
+     "Saves a 3D scene panel camera pose as a preset and waits for approval unless allowed.",
      "Saves the current camera of a scene panel as a view with a name, in the option views of the panel, and replaces "
      "the view with the same name. A panel holds at most 16 views. Undo restores the views. The result holds the "
      "change as a diff; with dry_run true the change is only checked and not applied.",
@@ -2005,6 +2092,7 @@ const Row kRows[] = {
 
     // run (design/instruments.md)
     {"run.state", false, false, true,
+     "Returns the attachment status, step, parameters, and actions of a script run.",
      "Returns the state of the script that the app is attached to: whether one is attached, whether the app may "
      "control it and why not, the run's state and step, its parameters with their values, ranges and pending "
      "values, and its actions. It changes nothing.",
@@ -2024,6 +2112,7 @@ const Row kRows[] = {
         "actions": {"type": "array", "maxItems": 64, "items": {"$use": "run_action"}, "description": "The actions the script registered, in its order."}}})json",
      "{}"},
     {"run.set_param", false, false, true,
+     "Queues a script parameter update for the next step and waits for approval unless allowed.",
      "Sets one parameter of the running script, such as its learning rate. The value applies at the script's next "
      "step (caliper.step(), or each optimizer step under caliper.watch(model, optimizer)), and the script clamps it "
      "to the parameter's range. The result says the value is pending; a run event of change param reports the value "
@@ -2040,6 +2129,7 @@ const Row kRows[] = {
         "pending": {"type": "boolean", "description": "True: the value waits for the script's next step."}}})json",
      R"json({"name": "lr", "value": 0.001})json"},
     {"run.action", false, false, true,
+     "Triggers a script action on the next run step and waits for approval unless allowed.",
      "Runs one action that the running script registered with caliper.action, such as saving a checkpoint. The "
      "script runs it at its next step; the result says it is queued, and a run event of change action brings the "
      "text it returned, or its error, through events.wait. run.state lists the actions.",
@@ -2053,6 +2143,7 @@ const Row kRows[] = {
         "queued": {"type": "boolean", "description": "True: the action waits for the script's next step."}}})json",
      R"json({"name": "save_checkpoint"})json"},
     {"run.pause", false, false, true,
+     "Pauses, resumes, or steps an attached script run and waits for approval unless allowed.",
      "Pauses the running script at its next step, resumes it, or lets it run a number of steps and pause again. "
      "A script pauses only at a step, so a pause before its first step is refused. The result gives the state the "
      "request was sent in; run.state and the run events of change state follow it.",
@@ -2069,6 +2160,7 @@ const Row kRows[] = {
 
     // model runner (design/hosted-runs.md)
     {"run.list", false, false, true,
+     "Lists managed workspace runs and any attached user script with their states and steps.",
      "Lists the runs: the managed runs that the model runner started, in the order of their start, and the person's "
      "own script when the app is attached to one, with the id user. Each run has its state, script, arguments, "
      "parameters, parent, step and exit code. It changes nothing.",
@@ -2078,6 +2170,7 @@ const Row kRows[] = {
         "runs": {"type": "array", "items": {"$use": "run_entry"}, "description": "The runs, managed runs first in the order of their start."}}})json",
      "{}"},
     {"run.start", false, false, true,
+     "Starts a managed Python script or model run and waits for approval unless allowed.",
      "Starts a managed workspace script or local inference through the fixed Caliper module. "
      "Script runs take script, args, and params, with optional kind:script. "
      "Inference runs require kind:inference, model, dictionary, and prompt. The two forms cannot mix fields. "
@@ -2089,16 +2182,15 @@ const Row kRows[] = {
         "run": {"$use": "run_entry", "description": "The run as run.list gives it."}}})json",
      R"json({"script": "train.py", "args": ["--epochs", "5"], "params": [{"name": "lr", "value": 0.01}]})json"},
     {"run.fork", false, false, true,
-     "Starts a new managed run from a checkpoint of a running, paused, or finished parent, with changed parameters, "
-     "beside its parent: the parent saves a checkpoint through its caliper.checkpoint action, and the fork runs the same script "
-     "and arguments from it. It always waits for the person's approval on a review card. The result comes at once, "
-     "in the state starting; a run event of change runner or run.list says when the fork runs.",
+     "Refuses until the Training Debugger arrives.",
+     "Refuses until the Training Debugger arrives.",
      R"json({"type": "object", "additionalProperties": false, "required": ["run"], "properties": {"run": {"$use": "run_id", "description": "The parent: a managed run in the running, paused, or finished state."}, "params": {"$use": "run_params", "description": "The parameters that change in the fork; the checkpoint holds the others."}, "id": {"$use": "run_id", "description": "The fork's id, unique in the workspace; the parent's script name and a number when absent."}, "step": {"type": "integer", "minimum": 0, "description": "Start from the parent's newest kept checkpoint at or before this step, in place of its next checkpoint."}, "interventions": {"type": "array", "maxItems": 16, "description": "Interventions that the fork applies before its first step, each as intervene.set takes it.", "items": {"$use": "intervention_spec"}}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["run"],
       "properties": {
         "run": {"$use": "run_entry", "description": "The run as run.list gives it."}}})json",
      R"json({"run": "train-1", "params": [{"name": "lr", "value": 0.001}]})json"},
     {"run.stop", false, false, true,
+     "Stops or terminates a managed workspace run and waits for approval unless allowed.",
      "Stops a managed run at its next checkpoint through its caliper.stop action, and ends its process by its id "
      "when it has not ended after kill_after_s seconds. The result comes at once, with stopping true; run.list or a "
      "run event of change runner says when the run exited.",
@@ -2111,6 +2203,7 @@ const Row kRows[] = {
         "run": {"$use": "run_entry", "description": "The run as run.list gives it."}}})json",
      R"json({"run": "train-1", "kill_after_s": 30})json"},
     {"run.logs", false, false, true,
+     "Reads the most recent stdout and stderr log lines of a managed workspace run.",
      "Returns the last lines that a managed run wrote to its standard output and standard error, which the runner "
      "keeps in the run's output.log. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": ["run"],
@@ -2123,18 +2216,21 @@ const Row kRows[] = {
         "lines": {"type": "array", "maxItems": 200, "items": {"type": "string"}, "description": "The last lines, oldest first."}}})json",
      R"json({"run": "train-1", "lines": 20})json"},
     {"run.eval", false, false, true,
+     "Evaluates a tensor in model input space or an occlusion or affine batch on the model.",
      "Evaluates a bounded input tensor on the attached watched model under torch.no_grad() without changing run "
      "state, requires no review card, coalesces rapid calls, and publishes eval.input, eval.output, eval.probs, and "
-     "eval.<module>.act live sources. With reply scores it publishes only eval.reply, one row for each evaluated "
+     "eval.<module>.act live sources. Values are in model input space: what the training script gives the model "
+     "after its own normalization. With reply scores it publishes only eval.reply, one row for each evaluated "
      "input row with the tag, the model step and the log-probabilities, and expand builds an occlusion or affine "
      "batch from one [1, C, H, W] input on the model device. A scores request with a key replies in "
      "eval.reply.<key>, and a newer request replaces only the waiting request of its own key.",
-     R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"values": {"type": ["array", "object"], "minItems": 1, "maxItems": 4194304, "items": {"type": "number"}, "additionalProperties": false, "required": ["source"], "properties": {"source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID supplying the evaluation tensor."}}, "description": "Flat row-major finite float32 input elements (1 to 4,194,304 numbers), a source slot reference {\"source\": \"<slot>\"}, or an out-of-band binary float32 buffer from cmd.run."}, "source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Blueprint source ID, bound UI slot name, or catalog tensor ID whose float32 tensor supplies the evaluation input without marshalling through JSON."}, "shape": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "integer", "minimum": 1, "maximum": 4194304}, "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches the input element count; defaults to the source tensor shape or [len(values)]."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model evaluation."}, "reply": {"type": "string", "enum": ["full", "scores"], "default": "full", "description": "full publishes the input, the output, the scores and each module activation; scores publishes only the view eval.reply of shape [rows, 2 + classes]: the tag, the model step (-1 before the first step) and the log-probabilities of each row, with no module hooks."}, "tag": {"type": "integer", "minimum": 0, "maximum": 16777215, "description": "With reply scores, a number copied into column 0 of each row of eval.reply and into the result, which names the request that a reply answers; 0 when absent."}, "key": {"type": "string", "maxLength": 52, "description": "With reply scores, the requester of the request, such as one panel, never one request: its reply is the view eval.reply.<key>, and a newer request replaces only the waiting request of the same key. A view name, [A-Za-z0-9_][A-Za-z0-9_.-]*, of 1 to 52 bytes, so that eval.reply.<key> fits the 63-byte view name limit; an empty key is refused. Without a key the reply is eval.reply."}, "expand": {"type": "object", "additionalProperties": false, "required": [], "properties": {"occlude": {"type": "object", "additionalProperties": false, "required": ["size", "stride", "fill"], "properties": {"size": {"type": "integer", "minimum": 1, "description": "The side of the square in pixels, at most the input height and width."}, "stride": {"type": "integer", "minimum": 1, "description": "The step between square origins in pixels."}, "fill": {"type": "number", "description": "The value of the covered square, in model input space."}}, "description": "Row 0 is the input, then one row for each square origin, oy outer and ox inner, from 0 to H - size and W - size in steps of stride, on every channel."}, "affine": {"type": "object", "additionalProperties": false, "required": ["dx", "dy", "angles", "fill"], "properties": {"dx": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Translations in pixels; positive moves right."}, "dy": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Translations in pixels; positive moves down."}, "angles": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Rotations about the center in degrees; positive turns counterclockwise as displayed."}, "fill": {"type": "number", "description": "The value of samples outside the input, in model input space."}}, "description": "Row 0 is the natural input, then one row for each grid point, dx outer, dy middle and angles inner: the image padded by half its size, a bilinear rotation about the center, a separate bilinear translation and a crop to the center, as in the reference code of Engstrom and others."}}, "description": "With reply scores and a [1, C, H, W] input, one of occlude or affine, which builds the evaluated batch on the model device; the batch holds at most 4,194,304 values, and a scores reply at most 4,096 rows."}}})json",
+     R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"values": {"type": ["array", "object"], "minItems": 1, "maxItems": 4194304, "items": {"type": "number"}, "additionalProperties": false, "required": ["source"], "properties": {"source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Values are in model input space: what the training script gives the model after its own normalization. Names the blueprint source ID, bound UI slot, or catalog tensor ID that supplies the evaluation tensor."}}, "description": "Values are in model input space: what the training script gives the model after its own normalization. Accepts 1 to 4,194,304 row-major finite float32 elements, a {\"source\": \"<slot>\"} reference, or a binary float32 buffer from cmd.run."}, "source": {"type": "string", "minLength": 1, "maxLength": 255, "description": "Values are in model input space: what the training script gives the model after its own normalization. Names the blueprint source ID, bound UI slot, or catalog tensor ID whose float32 tensor supplies the evaluation input."}, "shape": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "integer", "minimum": 1, "maximum": 4194304}, "description": "Optional tensor dimensions, from 1 to 8 positive integers whose product matches the input element count; defaults to the source tensor shape or [len(values)]."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model evaluation."}, "reply": {"type": "string", "enum": ["full", "scores"], "default": "full", "description": "full publishes the input, the output, the scores and each module activation; scores publishes only the view eval.reply of shape [rows, 2 + classes]: the tag, the model step (-1 before the first step) and the log-probabilities of each row, with no module hooks."}, "tag": {"type": "integer", "minimum": 0, "maximum": 16777215, "description": "With reply scores, a number copied into column 0 of each row of eval.reply and into the result, which names the request that a reply answers; 0 when absent."}, "key": {"type": "string", "maxLength": 52, "description": "With reply scores, the requester of the request, such as one panel, never one request: its reply is the view eval.reply.<key>, and a newer request replaces only the waiting request of the same key. A view name, [A-Za-z0-9_][A-Za-z0-9_.-]*, of 1 to 52 bytes, so that eval.reply.<key> fits the 63-byte view name limit; an empty key is refused. Without a key the reply is eval.reply."}, "expand": {"type": "object", "additionalProperties": false, "required": [], "properties": {"occlude": {"type": "object", "additionalProperties": false, "required": ["size", "stride", "fill"], "properties": {"size": {"type": "integer", "minimum": 1, "description": "The side of the square in pixels, at most the input height and width."}, "stride": {"type": "integer", "minimum": 1, "description": "The step between square origins in pixels."}, "fill": {"type": "number", "description": "Values are in model input space: what the training script gives the model after its own normalization. Gives the fill value of the covered square."}}, "description": "Row 0 is the input, then one row for each square origin, oy outer and ox inner, from 0 to H - size and W - size in steps of stride, on every channel."}, "affine": {"type": "object", "additionalProperties": false, "required": ["dx", "dy", "angles", "fill"], "properties": {"dx": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Translations in pixels; positive moves right."}, "dy": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Translations in pixels; positive moves down."}, "angles": {"type": "array", "minItems": 1, "maxItems": 512, "items": {"type": "number"}, "description": "Rotations about the center in degrees; positive turns counterclockwise as displayed."}, "fill": {"type": "number", "description": "Values are in model input space: what the training script gives the model after its own normalization. Gives the fill value of samples outside the input."}}, "description": "Row 0 is the natural input, then one row for each grid point, dx outer, dy middle and angles inner: the image padded by half its size, a bilinear rotation about the center, a separate bilinear translation and a crop to the center, as in the reference code of Engstrom and others."}}, "description": "With reply scores and a [1, C, H, W] input, one of occlude or affine, which builds the evaluated batch on the model device; the batch holds at most 4,194,304 values, and a scores reply at most 4,096 rows."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded evaluation summary, or null while pending."}}})json",
      R"json({"shape": [1, 1, 2, 2], "values": [0.0, 0.5, 0.5, 1.0]})json"},
 
     // events (design/instruments.md)
     {"events.wait", false, false, false,
+     "Waits for new pick, control, run, blueprint, program, state, or cursor events.",
      "Returns the events that came after a cursor: picks and selections in the app's views and scene panels, "
      "changes of controls, changes of the running script (state, parameters, actions, attachment), edits of the open "
      "blueprint, approvals, the compile, refusal and stop of GPU programs, writes of state variables and "
@@ -2159,6 +2255,7 @@ const Row kRows[] = {
 
     // programs (design/gpu-programs.md)
     {"program.create", true, false, true,
+     "Adds a WGSL compute program or piece instance and waits for approval unless allowed.",
      "Adds a GPU program to the open blueprint: a WGSL compute pass that reads live tensors of the running script in place "
      "and read-only, and writes one output. A geometry output becomes an entity of a scene panel. A pixels output "
      "becomes the live view program.<id>, which an image panel shows through a source of catalog live:program.<id>. "
@@ -2193,6 +2290,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "rows", "title": "Rows of the first layer", "wgsl": "@group(0) @binding(0) var<storage, read> w: array<f32>;\n@group(0) @binding(1) var<storage, read_write> positions: array<f32>;\n@group(0) @binding(2) var<storage, read_write> count: atomic<u32>;\n@compute @workgroup_size(64) fn run(@builtin(global_invocation_id) id: vec3<u32>) {\n  let i = id.x;\n  if (i >= 256u) { return; }\n  positions[3u * i] = w[3u * i];\n  positions[3u * i + 1u] = w[3u * i + 1u];\n  positions[3u * i + 2u] = w[3u * i + 2u];\n  atomicAdd(&count, 1u);\n}\n", "inputs": [{"var": "w", "source": "live:layers.0.weight"}], "output": {"kind": "geometry", "panel": "world", "part": "points", "max_count": 256, "arrays": ["positions"]}, "limits": {"every": 10}})json"},
     {"program.patch", true, false, true,
+     "Patches a GPU program source, bindings, or params and waits for approval unless allowed.",
      "Changes a GPU program of the open blueprint with a JSON merge patch (RFC 7386) of its title, wgsl, entry, inputs, "
      "output, limits and workgroups: the keys given replace the program's own, a key set to null is removed, and "
      "output and limits merge key by key. The id cannot change. The sandbox checks the program again, and the script "
@@ -2212,6 +2310,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "rows", "patch": {"limits": {"every": 20}, "output": {"max_count": 512}}})json"},
     {"program.remove", true, false, true,
+     "Stops and removes a GPU program or piece instance and waits for approval unless allowed.",
      "Removes a GPU program from the open blueprint; the script stops it and frees its buffers, and its output leaves the "
      "scene or the live view. The id comes from blueprint.get or program.status. Undo restores it. The result holds the "
      "change as a diff; with dry_run true the change is only checked and not applied.",
@@ -2227,6 +2326,7 @@ const Row kRows[] = {
         "applied": {"$use": "applied"}}})json",
      R"json({"id": "rows"})json"},
     {"program.status", false, false, true,
+     "Returns compile state, cadence, GPU pass time, memory use, and errors of GPU programs.",
      "Returns the state of each GPU program of the open blueprint: where it runs, whether it compiled, runs, "
      "was refused or stopped, its cadence N, the GPU time of its last pass, the overhead of a pass and the base step "
      "time on the run's wall clock, the measured share of the training time, its passes a second, its memory, and "
@@ -2241,6 +2341,7 @@ const Row kRows[] = {
 
     // pieces and programmable graphics (design/programmable-graphics.md, Commands)
     {"piece.check", false, false, false,
+     "Validates a WGSL or UI piece manifest, shaders, Luau script, and static design lints.",
      "Checks a piece without a save: manifest, imports, derive and draw passes, and Luau syntax and design lint."
      " Static UI lint includes raw colors, raw spacing, and manual handle or region drag state. Freehand "
      "painting stays legal. Follow docs/agents/instrument-design.md and docs/reference/ui-call-card.md. Check "
@@ -2250,6 +2351,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["ok", "hash", "messages", "passes", "headers"], "properties": {"ok": {"type": "boolean", "description": "Whether the manifest and every pass pass the checks."}, "hash": {"type": ["string", "null"], "description": "The piece's hash, or null when the manifest or an import is refused."}, "messages": {"type": "array", "items": {"$use": "compiler_message"}, "description": "The messages, errors first; each names the file in its message, and line and column are in that file."}, "passes": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["half", "index", "ok"], "properties": {"half": {"type": "string", "enum": ["derive", "draw"], "description": "The half of the pass."}, "index": {"type": "integer", "minimum": 0, "description": "The pass's index in its half."}, "ok": {"type": "boolean", "description": "Whether the pass compiled and passed its checks."}}}, "description": "One item for each pass, the derive passes first."}, "headers": {"type": "object", "additionalProperties": false, "required": ["derive", "draw"], "properties": {"derive": {"type": "string", "description": "The derive half's generated header."}, "draw": {"type": "string", "description": "The draw half's generated header for its first pass."}}, "description": "The generated headers, or empty texts when headers is false."}}})json",
      R"json({"piece": {"name": "uv_field", "draw": {"camera": "none", "passes": [{"kind": "render", "fragment": "fs"}]}, "files": {"draw": "@fragment fn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> { return vec4<f32>(in.uv, 0.0, 1.0); }"}}})json"},
     {"piece.list", false, false, false,
+     "Lists built-in library, workspace, and inline pieces with their inputs and hashes.",
      "Lists the pieces that an instrument can use: the built-in library, the workspace's pieces/ folder and the "
      "inline pieces of the open blueprint, each version with its inputs, parameters, outputs, hash and the programs of "
      "the open blueprint that pin it. Workspace rows list readable saved instruments. An incomplete scan returns usage_warning.",
@@ -2257,6 +2359,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["pieces", "modules"], "properties": {"usage_warning": {"type": "string", "description": "Why saved instrument usage is incomplete. Absent after a complete scan."}, "modules": {"type": "array", "items": {"type": "string"}, "description": "The lib modules that a piece imports, as <name>@<version>, such as colormap@1."}, "pieces": {"type": "array", "items": {"$use": "piece_summary"}, "description": "The pieces, library first, then workspace and inline, by name and version."}}})json",
      R"json({"from": "library"})json"},
     {"piece.show", false, false, true,
+     "Returns the manifest, shader and script files, hash, and pins of one piece.",
      "Returns one piece with its manifest and its WGSL files, its source, its folder and the programs of the open "
      "blueprint that pin it. The newest version of the first source that has the name when version and from are absent. "
      "It changes nothing.",
@@ -2264,6 +2367,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["piece", "from", "path", "pinned_by"], "properties": {"piece": {"$use": "piece", "description": "The piece, with its files and its hash."}, "from": {"type": "string", "enum": ["library", "workspace", "inline"], "description": "Its source."}, "path": {"type": ["string", "null"], "description": "The piece's folder relative to the workspace, pieces/<name>/<version>; null for a library or inline piece."}, "pinned_by": {"type": "array", "items": {"type": "string"}, "description": "The programs of the open blueprint that pin this version."}}})json",
      R"json({"name": "points"})json"},
     {"piece.save", true, false, true,
+     "Extracts an inline piece from the active blueprint into a versioned workspace piece.",
      "Extracts an inline piece of the open blueprint into the workspace as pieces/<name>/<version>/ and pins the "
      "programs that used it to the workspace piece, in one undo step of the blueprint. A version that exists is "
      "piece.exists. It checks the piece first.",
@@ -2271,23 +2375,27 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": ["name", "version", "hash", "path", "programs", "messages", "applied"], "properties": {"name": {"type": "string", "description": "The piece's name."}, "version": {"type": "integer", "description": "The version written."}, "hash": {"type": "string", "description": "Its hash."}, "path": {"type": ["string", "null"], "description": "The piece's folder relative to the workspace, pieces/<name>/<version>; null for a library or inline piece."}, "programs": {"type": "array", "items": {"type": "string"}, "description": "The programs that now pin the workspace piece."}, "messages": {"type": "array", "items": {"$use": "compiler_message"}, "description": "The messages, errors first; each names the file in its message, and line and column are in that file."}, "applied": {"$use": "applied"}}})json",
      R"json({"name": "digit_ring"})json"},
     {"piece.copy", true, false, false,
+     "Copies a library, workspace, or inline piece to version 1 under a workspace name.",
      "Copies a library, workspace or inline piece to version 1 under an unused workspace name.",
      R"json({"type": "object", "additionalProperties": false, "required": ["name"], "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The source piece's name."}, "version": {"type": "integer", "minimum": 1, "maximum": 1000000, "description": "The source version, or the newest when absent."}, "from": {"type": "string", "enum": ["library", "workspace", "inline"], "description": "The source of the copy. The default is library."}, "as": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The workspace name; the source name when absent."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["name", "version", "hash", "path"], "properties": {"name": {"type": "string", "description": "The workspace piece's name."}, "version": {"type": "integer", "description": "Its version, 1."}, "hash": {"type": "string", "description": "Its hash."}, "path": {"type": ["string", "null"], "description": "The piece's folder relative to the workspace, pieces/<name>/<version>; null for a library or inline piece."}}})json",
      R"json({"name": "points", "as": "glow_points"})json"},
     {"piece.update", true, false, false,
+     "Writes a new checked version of a workspace piece and optionally updates blueprint pins.",
      "Writes a new version of a workspace piece after it passes the checks: the version must be above every saved "
      "one, and the next one when absent. With base_version, matching workspace pins in the open blueprint move to the new version in one undo step.",
      R"json({"type": "object", "additionalProperties": false, "required": ["piece"], "properties": {"base_version": {"type": "integer", "minimum": 1, "maximum": 1000000, "description": "Move open blueprint pins from this workspace version and inherit its matching samples. Omit to write the piece alone."}, "piece": {"$use": "piece", "description": "The piece, with its manifest and files."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["name", "version", "hash", "path", "messages"], "properties": {"name": {"type": "string", "description": "The piece's name."}, "version": {"type": "integer", "description": "The version written."}, "hash": {"type": "string", "description": "Its hash."}, "path": {"type": ["string", "null"], "description": "The piece's folder relative to the workspace, pieces/<name>/<version>; null for a library or inline piece."}, "messages": {"type": "array", "items": {"$use": "compiler_message"}, "description": "The messages, errors first; each names the file in its message, and line and column are in that file."}}})json",
      R"json({"piece": {"name": "uv_field", "draw": {"camera": "none", "passes": [{"kind": "render", "fragment": "fs"}]}, "files": {"draw": "@fragment fn fs(in: CaliperFullscreen) -> @location(0) vec4<f32> { return vec4<f32>(in.uv, 0.0, 1.0); }"}}})json"},
     {"piece.remove", true, true, false,
+     "Deletes an unused workspace piece version and waits for approval unless allowed.",
      "Removes one version of a workspace piece and its folder. A version needed by the open blueprint, a saved instrument, or undo history is "
      "piece.in_use, and a library piece is piece.read_only.",
      R"json({"type": "object", "additionalProperties": false, "required": ["name", "version"], "properties": {"from": {"type": "string", "enum": ["library", "workspace", "inline"], "description": "Only workspace versions permit removal. The default is workspace."}, "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The piece's name."}, "version": {"type": "integer", "minimum": 1, "maximum": 1000000, "description": "The version to remove."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["name", "version", "removed"], "properties": {"name": {"type": "string", "description": "The piece's name."}, "version": {"type": "integer", "description": "The version."}, "removed": {"type": "boolean", "description": "Whether the folder is gone."}}})json",
      R"json({"name": "glow_points", "version": 1})json"},
     {"program.read", false, false, true,
+     "Reads elements of a published GPU program buffer or texture resource at a step.",
      "Reads elements of a published resource of a program at a step, as the app's step history keeps it: the step "
      "of the version, its valid count, and each element's fields as numbers. It lets an agent check what its derive "
      "half wrote. It changes nothing.",
@@ -2297,42 +2405,50 @@ const Row kRows[] = {
 
     // Interpretation commands use bounded CONTROL metadata.
     {"feature.dictionary", false, false, true,
+     "Reads sparse feature dictionary metadata from the attached model at a run boundary.",
      "Reads the registered dictionary metadata at a run boundary.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
      R"json({})json"},
     {"feature.show", false, false, true,
+     "Reads the label, activation count, maximum, and top tokens of one dictionary feature.",
      "Reads the real feature label, count, maximum, and promoted tokens.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"layer": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "The dictionary layer."}, "feature": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "The feature index."}, "node": {"type": "integer", "minimum": 0, "maximum": 8191, "description": "The selected graph row. Supply node or layer and feature."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
      R"json({"layer": 0, "feature": 0})json"},
     {"feature.examples", false, false, true,
+     "Reads top corpus token windows for a dictionary feature and publishes strip data.",
      "Reads up to sixteen 33-token windows and publishes real rows and UTF-8 labels for token_strip.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"layer": {"type": "integer", "minimum": 0, "maximum": 4095, "description": "The dictionary layer."}, "feature": {"type": "integer", "minimum": 0, "maximum": 2147483647, "description": "The feature index."}, "node": {"type": "integer", "minimum": 0, "maximum": 8191, "description": "The selected graph row. Supply node or layer and feature."}, "limit": {"type": "integer", "minimum": 0, "maximum": 16, "description": "The maximum example count. The default is 16."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
      R"json({"node": 1})json"},
     {"trace.run", false, false, true,
+     "Queues a circuit attribution trace on the model and waits for approval unless allowed.",
      "Queues a trace for the next run boundary. Poll its request_id or use trace.status to read progress.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"prompt": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "The prompt, at most 4096 UTF-8 bytes and 32 model tokens."}, "max_targets": {"type": "integer", "minimum": 0, "maximum": 5000, "description": "The feature target cap."}, "max_nodes": {"type": "integer", "minimum": 1, "maximum": 8192, "description": "The node cap."}, "max_edges": {"type": "integer", "minimum": 0, "maximum": 262144, "description": "The edge cap."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model operation."}, "max_n_logits": {"type": "integer", "minimum": 1, "maximum": 10, "default": 10, "description": "The maximum selected logit count."}, "desired_logit_prob": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.95, "description": "The cumulative probability target for selected logits."}, "node_threshold": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.8, "description": "The cumulative node influence threshold."}, "edge_threshold": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.98, "description": "The cumulative edge influence threshold."}, "batch_size": {"type": ["integer", "null"], "minimum": 1, "maximum": 512, "default": null, "description": "The attribution batch size, or null for the backend default."}, "update_interval": {"type": "integer", "minimum": 1, "maximum": 128, "default": 4, "description": "The node-selection update interval."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
      R"json({"prompt": "Fact: the capital of the state containing Dallas is"})json"},
     {"trace.status", false, false, true,
+     "Reads progress and state of the latest circuit attribution trace without a model wait.",
      "Reads the last trace state without a model forward or a wait on the model.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
      R"json({})json"},
     {"trace.read", false, false, true,
+     "Reads a page of nodes and edges from the completed circuit attribution graph.",
      "Reads a bounded page from the completed graph.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"node_offset": {"type": "integer", "minimum": 0, "maximum": 8192, "description": "The first node."}, "node_limit": {"type": "integer", "minimum": 0, "maximum": 256, "description": "The node page size. The default is 128."}, "edge_offset": {"type": "integer", "minimum": 0, "maximum": 262144, "description": "The first edge."}, "edge_limit": {"type": "integer", "minimum": 0, "maximum": 256, "description": "The edge page size. The default is 256."}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request of this command without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "The transport request ID."}, "pending": {"type": "boolean", "description": "True until the deferred reply arrives."}, "result": {"type": ["object", "null"], "additionalProperties": true, "description": "The bounded structured result, or null while pending."}}})json",
      R"json({"node_limit": 128})json"},
 
     {"patch.sweep", false, false, true,
+     "Queues an activation patch sweep on the model and waits for approval unless allowed.",
      "Queues a patch sweep at the next run boundary.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"clean_prompt": {"type": "string", "description": "The clean prompt, at most 4096 UTF-8 bytes and 32 model tokens.", "minLength": 1, "maxLength": 4096}, "corrupted_prompt": {"type": "string", "description": "The corrupted prompt with the same token count.", "minLength": 1, "maxLength": 4096}, "metric": {"type": "object", "description": "Distinct output token IDs for the logit difference.", "additionalProperties": false, "required": ["positive_token", "negative_token"], "properties": {"positive_token": {"type": "integer", "description": "The output token ID.", "minimum": 0, "maximum": 2147483647}, "negative_token": {"type": "integer", "description": "The output token ID.", "minimum": 0, "maximum": 2147483647}}}, "request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}, "pending": {"type": "boolean", "description": "True until the final reply arrives."}, "result": {"type": ["object", "null"], "description": "The bounded result, or null while pending.", "additionalProperties": true}}})json",
      R"json({"clean_prompt": "AB", "corrupted_prompt": "AC", "metric": {"positive_token": 65, "negative_token": 66}})json"},
     {"trace.validate", false, false, true,
+     "Queues faithfulness validation of the latest trace and waits for approval unless allowed.",
      "Queues validation of the latest trace and intervention snapshot.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}}})json",
      R"json({"type": "object", "additionalProperties": false, "required": ["request_id", "pending", "result"], "properties": {"request_id": {"type": "integer", "minimum": 1, "maximum": 4294967295, "description": "Poll a prior request without another model operation."}, "pending": {"type": "boolean", "description": "True until the final reply arrives."}, "result": {"type": ["object", "null"], "description": "The bounded result, or null while pending.", "additionalProperties": true}}})json",
@@ -2340,6 +2456,7 @@ const Row kRows[] = {
 
     // interventions (design/gpu-programs.md)
     {"intervene.points", false, false, true,
+     "Lists model modules, attention heads, and semantic probes available for interventions.",
      "Lists the intervention points of the model that the attached script watches: each module's output by its dotted "
      "name, and each head of an attention module as <module>#<h>, with the module's class and the shape of its last "
      "output. Semantic probes retain kind module and add probe, layer and pattern metadata. It changes nothing.",
@@ -2352,6 +2469,7 @@ const Row kRows[] = {
         "step": {"type": ["integer", "null"], "description": "The script's step, or null before the first."}}})json",
      R"json({"match": "blocks.0.*"})json"},
     {"intervene.set", false, false, true,
+     "Schedules an intervention on a model probe point and waits for approval unless allowed.",
      "Sets one intervention on a point of the attached model, applied at the script's next step through the module "
      "hooks. Kinds are ablate, add, scale, clamp, and patch. Steer stays reserved. "
      "It lasts until intervene.clear, or from from_step until until_step. The result says it is "
@@ -2365,6 +2483,7 @@ const Row kRows[] = {
         "pending": {"type": "boolean", "description": "True: the intervention waits for the script's next step."}}})json",
      R"json({"point": "blocks.0.attn#3", "op": "ablate"})json"},
     {"intervene.clear", false, false, true,
+     "Clears active interventions on one or all points and waits for approval unless allowed.",
      "Clears the interventions on one point of the attached model, or every intervention with all true, at the "
      "script's next step. The result names the points cleared and says the change is pending; a run event of change "
      "intervene reports the step the script applied it at.",
@@ -2378,6 +2497,7 @@ const Row kRows[] = {
         "pending": {"type": "boolean", "description": "True: the change waits for the script's next step."}}})json",
      R"json({"point": "blocks.0.attn#3"})json"},
     {"intervene.list", false, false, true,
+     "Lists queued, active, and finished interventions on the attached model.",
      "Lists the interventions on the attached model with their points, ops, step ranges and states: pending until the "
      "script's next step, active, or ended after their last step. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {}})json",
@@ -2580,6 +2700,7 @@ json parse_or_note(const char* text, const std::string& where, std::vector<std::
 CommandDescriptor approval_decide_descriptor() {
     CommandDescriptor d;
     d.name = "approval.decide";
+    d.brief = "Approves or denies a command held on a user review card in Caliper App.";
     d.summary =
         "Approves or denies one command that waits for the person's approval on a review card, as the card's Approve "
         "and Deny buttons do. It answers at once; the command the card holds runs or is refused at the app's next "
@@ -2608,6 +2729,7 @@ Table build() {
         for (const Row& row : kRows) {
             CommandDescriptor d;
             d.name = row.name;
+            d.brief = row.brief;
             d.summary = row.summary;
             d.mutates = row.mutates;
             d.destructive = row.destructive;

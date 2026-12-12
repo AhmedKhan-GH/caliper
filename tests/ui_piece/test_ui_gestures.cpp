@@ -12,8 +12,13 @@
 #include <implot.h>
 #include <implot_internal.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1452,4 +1457,916 @@ end }
     const auto result = run_imgui_panel_frame(gui, vm, states, 100, 20, true);
     CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
     CHECK(result.guard_usage.at("resource_elements").used == 4);
+}
+
+namespace {
+
+// A scene that counts what the piece stages, for the robust-behavior tests of the Class Separation pieces.
+class CountingScene final : public caliper_ui::UiSceneProvider {
+public:
+    int points = 0;
+    int lines = 0;
+    double points_sum = 0.0;
+    std::vector<std::string> parts;
+    std::vector<std::pair<float, float>> point_positions;
+    BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2, const caliper_ui::UiSceneOpts&,
+                               const caliper_ui::UiCanvasInput& canvas_input, const caliper_ui::UiLookColors&) override {
+        BeginResult res;
+        res.ok = true;
+        res.input.canvas = canvas_input;
+        return res;
+    }
+    void stage_points(std::string_view id, const caliper_ui::UiScenePoints& pts) override {
+        parts.emplace_back(id);
+        ++points;
+        points_sum = 0.0;
+        point_positions.clear();
+        for (std::size_t i = 0; i < pts.count; ++i) {
+            point_positions.emplace_back(pts.xs[i], pts.ys[i]);
+            points_sum += static_cast<double>(pts.xs[i]) + 3.0 * static_cast<double>(pts.ys[i]);
+        }
+    }
+    double lines_sum = 0.0;
+    void stage_lines(std::string_view id, const caliper_ui::UiSceneLines& l) override {
+        parts.emplace_back(id);
+        if (id != "trajectory") return;
+        ++lines;
+        lines_sum = 0.0;
+        for (std::size_t i = 0; i < l.count; ++i) lines_sum += static_cast<double>(l.xs[i]) + 3.0 * static_cast<double>(l.ys[i]);
+    }
+    std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+        return {static_cast<float>(300.0 + 200.0 * x), static_cast<float>(200.0 - 200.0 * y)};
+    }
+    std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
+        return {(static_cast<double>(px) - 300.0) / 200.0, (200.0 - static_cast<double>(py)) / 200.0, z};
+    }
+    caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+    void abort_viewport() override {}
+};
+
+constexpr char kClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/5/ui.luau";
+constexpr char kDigitInspectorPiece[] = "examples/mnist/pieces/mnist_digit_inspector/4/ui.luau";
+
+// One piece of the Class Separation instrument with its inputs, drawn frame by frame.
+struct ClassSeparationPiece {
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    CountingScene scene;
+    std::vector<caliper_ui::UiWidgetRect> widgets;
+    std::vector<ImU32> colors;
+    int cursor_step = 10;
+    int data_step = 10;
+    std::optional<std::int64_t> logits_stamp;
+    std::vector<std::int64_t> kept_steps{10, 12};
+    int selected = 3;
+    int shift = 0;
+    bool with_trajectory = true;
+    bool with_image = true;
+    bool tour = false;
+    float dt = 1.0f / 60.0f;
+    bool live = false;
+    int latest = 12;
+    bool has_step = true;
+    bool with_data = true;
+    int tensor_digit = 3;   // the digit that the served slices of the trajectory and the image show
+    int lag_left = 0;       // frames that the served slices still show the old digit after a selection
+    int override_digit = -1;   // the digit that the host serves whatever is selected, for a host that lags
+    float mouse_x = -50.0f;
+    float mouse_y = -50.0f;
+    bool mouse_down = false;
+    std::vector<caliper_ui::UiStateWrite> writes;
+
+    void select(int digit, int lag) {
+        selected = digit;
+        lag_left = lag;
+    }
+
+    explicit ClassSeparationPiece(const std::string& relative) {
+        namespace fs = std::filesystem;
+        std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / relative, std::ios::binary);
+        REQUIRE_MESSAGE(in.good(), relative);
+        std::ostringstream text;
+        text << in.rdbuf();
+        REQUIRE_MESSAGE(vm.load(text.str()), vm.diagnostic().code << ": " << vm.diagnostic().message);
+    }
+
+    static caliper_ui::UiTensorData tensor(std::vector<std::int64_t> shape, std::vector<double> values) {
+        caliper_ui::UiTensorData t;
+        t.shape = std::move(shape);
+        t.dtype = "f32";
+        t.values = std::move(values);
+        return t;
+    }
+
+    void frame() {
+        std::vector<double> labels(512), logits(5120, -2.0);
+        for (int i = 0; i < 512; ++i) {
+            labels[static_cast<std::size_t>(i)] = i % 10;
+            logits[static_cast<std::size_t>(i * 10 + (i + shift) % 10)] = 4.0;
+        }
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "class_separation_piece";
+        input.width = 900.0f;
+        input.height = 600.0f;
+        if (has_step) input.step = data_step;
+        if (tensor_digit != selected) {
+            if (lag_left <= 0) tensor_digit = selected;
+            else --lag_left;
+        }
+        const double mark = static_cast<double>(override_digit >= 0 ? override_digit : tensor_digit);
+        input.states["selected_digit"] = selected;
+        input.states["grand_tour_rotation"] = tour;
+        input.dt = dt;
+        input.states["projection_space"] = "probs";
+        if (with_data) {
+            input.tensors["labels"] = tensor({512}, labels);
+            input.tensors["logits"] = tensor({512, 10}, logits);
+            if (logits_stamp)
+                input.bound_sources.push_back({"probe_logits", "logits", caliper::SourceState::ready, logits_stamp});
+            if (with_trajectory)
+                input.tensors["trajectory"] = tensor({12, 10}, std::vector<double>(120, 0.1 + 0.05 * mark));
+            if (with_image) {
+                input.tensors["image_top"] = tensor({392}, std::vector<double>(392, 0.3 + 0.05 * mark));
+                input.tensors["image_bot"] = tensor({392}, std::vector<double>(392, 0.3 + 0.05 * mark));
+            }
+        }
+        input.cursor.step = cursor_step;
+        input.cursor.first = kept_steps.front();
+        input.cursor.latest = latest;
+        input.cursor.live = live;
+        input.cursor.has_history = true;
+        input.cursor.steps = kept_steps;
+        gui.step_input(mouse_x, mouse_y, mouse_down);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(900.0f, 600.0f), ImGuiCond_Always);
+        ImGui::Begin("##class_separation_piece", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        caliper_ui::UiLookColors look;
+        widgets.clear();
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(900.0f, 600.0f), widgets, "class_separation_piece", &scene);
+        scene.points = 0;
+        scene.lines = 0;
+        scene.parts.clear();
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        writes.insert(writes.end(), result.state_writes.begin(), result.state_writes.end());
+        colors.clear();
+        for (const auto& vertex : ImGui::GetWindowDrawList()->VtxBuffer)
+            colors.push_back(vertex.col);
+        ImGui::End();
+        gui.end_frame();
+    }
+
+    bool has_widget(const std::string& kind, const std::string& label_part) const {
+        for (const auto& w : widgets)
+            if (w.kind == kind && w.label.find(label_part) != std::string::npos) return true;
+        return false;
+    }
+
+    // Moves the pointer onto the widget, presses and releases it in three frames.
+    void click(const std::string& kind, const std::string& label_part) {
+        frame();
+        for (const auto& w : widgets) {
+            if (w.kind != kind || w.label.find(label_part) == std::string::npos) continue;
+            mouse_x = w.rect[0] + w.rect[2] * 0.5f;
+            mouse_y = w.rect[1] + w.rect[3] * 0.5f;
+            break;
+        }
+        frame();
+        mouse_down = true;
+        frame();
+        mouse_down = false;
+        frame();
+        mouse_x = -50.0f;
+        mouse_y = -50.0f;
+    }
+
+    bool wrote(const std::string& id, const nlohmann::json& value) const {
+        for (const auto& w : writes)
+            if (w.id == id && w.value == value) return true;
+        return false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("ui_gestures: the Class-Axis Projection draws the axes under the points and the dragged handle above the other handles") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.frame();
+    const auto rect = std::find_if(piece.widgets.begin(), piece.widgets.end(),
+        [](const auto& widget) { return widget.label == "class_axes_scene"; });
+    REQUIRE(rect != piece.widgets.end());
+    piece.mouse_x = rect->rect[0] + 300.0f;
+    piece.mouse_y = rect->rect[1] + 200.0f - 200.0f * 0.4472136f;
+    piece.frame();
+    piece.mouse_down = true;
+    piece.frame();
+    piece.mouse_y += 70.0f;
+    piece.frame();
+
+    const auto first = piece.scene.parts.begin();
+    const auto end = piece.scene.parts.end();
+    const auto points = std::find(first, end, "digits");
+    REQUIRE(points != end);
+    CHECK(std::find(first, points, "axes") != points);
+    CHECK(std::find(first, points, "centroids") != points);
+
+    const auto find_last_color = [&](ImU32 rgb, ImU32 alpha) {
+        return std::find(piece.colors.rbegin(), piece.colors.rend(),
+                         (rgb & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT));
+    };
+    const auto active = find_last_color(caliper_ui::evaluate_ui_series_color(1), 240);
+    const auto inactive = find_last_color(caliper_ui::evaluate_ui_series_color(10), 250);
+    const auto selected = find_last_color(caliper_ui::evaluate_ui_series_color(4), 255);
+    REQUIRE(active != piece.colors.rend());
+    REQUIRE(inactive != piece.colors.rend());
+    CHECK(active < inactive);
+    REQUIRE(selected != piece.colors.rend());
+    CHECK(selected < active);
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection takes a frame only when the step of its data equals the cursor step") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.frame();
+    REQUIRE(piece.scene.points > 0);
+    const double first = piece.scene.points_sum;
+    // The cursor is at step 12 and the bound data carries step 11, another frame: the cloud stays as it was.
+    piece.cursor_step = 12;
+    piece.data_step = 11;
+    piece.shift = 3;
+    piece.frame();
+    CHECK(piece.scene.points_sum == first);
+    // The frame of step 12 replaces it.
+    piece.data_step = 12;
+    piece.frame();
+    CHECK(piece.scene.points_sum != first);
+}
+
+TEST_CASE("ui_gestures: both Class Separation pieces use the latest kept probe at every scrub step") {
+    ClassSeparationPiece projection(kClassAxesPiece);
+    ClassSeparationPiece inspector(kDigitInspectorPiece);
+    for (auto* piece : {&projection, &inspector}) {
+        piece->latest = 6;
+        piece->kept_steps = {0, 1, 2, 3, 4, 5, 6};
+    }
+    std::array<std::vector<std::pair<float, float>>, 7> forward_cloud;
+    for (const bool backward : {false, true}) {
+        for (int i = 0; i <= 6; ++i) {
+            const int cursor = backward ? 6 - i : i;
+            const int stamp = cursor - cursor % 2;  // The probe publishes at even steps.
+            CAPTURE(cursor);
+            CAPTURE(stamp);
+            for (auto* piece : {&projection, &inspector}) {
+                piece->cursor_step = cursor;
+                piece->data_step = cursor;  // The series has a publication at every step.
+                piece->logits_stamp = stamp;
+                piece->shift = stamp;
+                piece->frame();
+            }
+            CHECK(projection.scene.points == 1);
+            CHECK(inspector.has_widget("plot", "Confusion  step " + std::to_string(stamp) + " "));
+            CHECK(inspector.has_widget("image", ""));
+            if (backward) {
+                CHECK(projection.scene.point_positions == forward_cloud[cursor]);
+            } else {
+                forward_cloud[cursor] = projection.scene.point_positions;
+            }
+        }
+    }
+    CHECK(forward_cloud[0] != forward_cloud[2]);
+    CHECK(forward_cloud[2] != forward_cloud[4]);
+    CHECK(forward_cloud[4] != forward_cloud[6]);
+    CHECK(forward_cloud[0] == forward_cloud[1]);
+    CHECK(forward_cloud[2] == forward_cloud[3]);
+    CHECK(forward_cloud[4] == forward_cloud[5]);
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection draws no trail by default") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+}
+
+TEST_CASE("ui_gestures: Grand Tour Rotation moves the class axes only while it is on") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.frame();
+    piece.frame();
+    const double still = piece.scene.points_sum;
+    piece.frame();
+    CHECK(piece.scene.points_sum == still);
+    piece.tour = true;
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.points_sum != still);
+}
+
+TEST_CASE("ui_gestures: a new frame of a live run moves the points to their new place in half a second") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.live = true;
+    piece.frame();
+    piece.frame();
+    const double first = piece.scene.points_sum;
+    piece.cursor_step = 12;
+    piece.data_step = 12;
+    piece.shift = 3;
+    piece.frame();
+    const double part = piece.scene.points_sum;
+    CHECK(part != first);
+    for (int k = 0; k < 40; ++k) piece.frame();
+    const double done = piece.scene.points_sum;
+    CHECK(done != first);
+    CHECK(done != part);
+    piece.frame();
+    CHECK(piece.scene.points_sum == done);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector drops the image of the old digit when another digit is selected") {
+    ClassSeparationPiece piece(kDigitInspectorPiece);
+    piece.frame();
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+    piece.selected = 4;
+    piece.with_image = false;
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector keeps its confusion matrix of the shown step while a late frame waits") {
+    ClassSeparationPiece piece(kDigitInspectorPiece);
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 10"));
+    piece.cursor_step = 12;
+    piece.data_step = 11;
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 10"));
+    CHECK_FALSE(piece.has_widget("plot", "step 12"));
+    piece.data_step = 12;
+    piece.frame();
+    CHECK(piece.has_widget("plot", "step 12"));
+}
+
+TEST_CASE("ui_gestures: the transport shows its speed menu only for a placed cursor") {
+    namespace fs = std::filesystem;
+    std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / "src/builder/programs/library/pieces/control_transport/1/ui.luau",
+                     std::ios::binary);
+    REQUIRE(in.good());
+    std::ostringstream text;
+    text << in.rdbuf();
+
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    REQUIRE(vm.load(text.str()));
+
+    auto widgets_of = [&](bool live, bool playing) {
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "transport";
+        input.width = 640.0f;
+        input.height = 28.0f;
+        input.control_chrome = true;
+        input.props = nlohmann::json{{"id", "t"}, {"title", "Time"}, {"show_title", false}, {"has_history_host", true},
+                                     {"has_kept", true}, {"live", live}, {"playing", playing}, {"step", 40},
+                                     {"latest", 80}, {"speed", 10.0}, {"run_paused", false}};
+        gui.step_input(-50.0f, -50.0f, false);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(640.0f, 28.0f), ImGuiCond_Always);
+        ImGui::Begin("##transport_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        caliper_ui::UiLookColors look;
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(look, ImVec2(0.0f, 0.0f), ImVec2(640.0f, 28.0f), widgets, "transport", nullptr);
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        ImGui::End();
+        gui.end_frame();
+        return widgets;
+    };
+    auto has_combo = [](const std::vector<caliper_ui::UiWidgetRect>& widgets) {
+        for (const auto& w : widgets)
+            if (w.kind == "combo") return true;
+        return false;
+    };
+    CHECK_FALSE(has_combo(widgets_of(true, false)));
+    CHECK(has_combo(widgets_of(false, false)));
+    CHECK(has_combo(widgets_of(false, true)));
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection holds no cloud of the old run when the step numbers restart") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.scene.points > 0);
+    // A new run starts in the same session: the latest step falls from 12 to 3, and its data is not there yet.
+    piece.latest = 3;
+    piece.cursor_step = 3;
+    piece.with_data = false;
+    piece.frame();
+    CHECK(piece.scene.points == 0);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector holds no image of the old run when the step numbers restart") {
+    ClassSeparationPiece piece(kDigitInspectorPiece);
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.latest = 3;
+    piece.cursor_step = 3;
+    piece.with_data = false;
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection draws with no step in its frame") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.has_step = false;
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.points > 0);
+}
+
+TEST_CASE("ui_gestures: the trail of a new digit waits for its own tensor and never shows the old trail") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);
+    // The served trajectory still shows digit 3 for two frames after digit 4 is selected.
+    piece.select(4, 2);
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+}
+
+TEST_CASE("ui_gestures: the Test Digit Inspector shows no image until the tensor of the new digit is served") {
+    ClassSeparationPiece piece(kDigitInspectorPiece);
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.select(4, 2);
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: Reset Axes turns Grand Tour Rotation off") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.tour = true;
+    piece.click("small_button", "Reset Axes");
+    CHECK(piece.wrote("grand_tour_rotation", false));
+}
+
+TEST_CASE("ui_gestures: Grand Tour Rotation slows on a hovered handle, pauses while it is held and goes on after the release") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.tour = true;
+    piece.frame();
+    piece.frame();
+    // The handle of class 0 sits at world (0, sqrt(0.2)), which this scene maps to (300, 200 - 200 sqrt(0.2)).
+    float ox = 0.0f, oy = 0.0f;
+    for (const auto& w : piece.widgets)
+        if (w.kind == "scene") {
+            ox = w.rect[0];
+            oy = w.rect[1];
+        }
+    REQUIRE(oy > 0.0f);
+    auto step_delta = [&]() {
+        const double before = piece.scene.points_sum;
+        piece.frame();
+        return std::abs(piece.scene.points_sum - before);
+    };
+    // Free rotation: the pointer is away.
+    step_delta();
+    const double free_delta = step_delta();
+    REQUIRE(free_delta > 0.0);
+    // The pointer is on the handle: the reference slows the step to 0.2 times. This proves that the pointer lands on it.
+    piece.mouse_x = ox + 300.0f;
+    piece.mouse_y = oy + 200.0f - 200.0f * 0.4472136f;
+    piece.frame();
+    step_delta();
+    const double hover_delta = step_delta();
+    // The reference scales the step size by 0.2. The 90 rotations of one frame compose, so the ratio of the measured
+    // steps deviates from 0.2 in the second order of the angles. The angle of each rotation is at most
+    // dt * 0.02 * 1.5 pi = 1.6e-3 rad. The measured ratio is 0.2008, a deviation of 0.0008. The test allows 0.005, six
+    // times that, which still tells 0.2 from 0.19 and 0.21 (a deviation of 0.01).
+    CHECK(std::abs(hover_delta / free_delta - 0.2) < 0.005);
+    // The handle is held: the rotation pauses.
+    piece.mouse_down = true;
+    piece.frame();
+    step_delta();
+    const double held_delta = step_delta();
+    CHECK(held_delta == 0.0);
+    // The release with the pointer away: the rotation goes on.
+    piece.mouse_down = false;
+    piece.mouse_x = -50.0f;
+    piece.mouse_y = -50.0f;
+    piece.frame();
+    step_delta();
+    CHECK(step_delta() > 0.0);
+}
+
+TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's trail") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);            // digit 3 shows its trail
+    piece.select(4, 100);                      // digit 4 is picked, and its tensor does not arrive
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.select(3, 0);                        // digit 3 is picked again before it arrives
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines > 0);              // at a held cursor, nothing else changes, and the trail must show
+}
+
+TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's image") {
+    ClassSeparationPiece piece(kDigitInspectorPiece);
+    piece.frame();
+    piece.frame();
+    REQUIRE(piece.has_widget("image", ""));
+    piece.select(4, 100);
+    piece.frame();
+    CHECK_FALSE(piece.has_widget("image", ""));
+    piece.select(3, 0);
+    piece.frame();
+    piece.frame();
+    CHECK(piece.has_widget("image", ""));
+}
+
+TEST_CASE("ui_gestures: a return to the first digit does not keep the trail of the digit that was selected in between") {
+    ClassSeparationPiece piece(kClassAxesPiece);
+    piece.click("checkbox", "Trail");
+    piece.frame();
+    REQUIRE(piece.scene.lines > 0);
+    const double first = piece.scene.lines_sum;     // the trail of digit 3
+    piece.select(4, 100);                           // digit 4 is picked, and the host lags
+    piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.override_digit = 4;                       // the host now serves the tensor of digit 4 ...
+    piece.select(3, 0);                             // ... while digit 3 is selected again
+    piece.frame();
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+    CHECK(piece.scene.lines_sum == first);          // digit 3 shows its own kept trail, not the tensor of digit 4
+}
+
+TEST_CASE("ui_gestures: the Class-Axis Projection ring radius comes from the view size alone across drags, spaces and window resizes") {
+    class PanZoomScene final : public caliper_ui::UiSceneProvider {
+    public:
+        ImVec2 rect_min{0.0f, 0.0f};
+        ImVec2 rect_max{0.0f, 0.0f};
+        ImVec2 size{1.0f, 1.0f};
+        double center_x = 0.0;
+        double center_y = 0.0;
+        double half_h = 1.5;
+        double half_w = 1.5;
+        int points = 0;
+        double points_sum = 0.0;
+        std::array<std::pair<double, double>, 10> axes_world{};
+        bool have_axes = false;
+
+        BeginResult begin_viewport(
+            std::string_view,
+            std::string_view,
+            ImVec2 rmin,
+            ImVec2 rmax,
+            const caliper_ui::UiSceneOpts& opts,
+            const caliper_ui::UiCanvasInput& canvas_input,
+            const caliper_ui::UiLookColors&) override {
+            rect_min = rmin;
+            rect_max = rmax;
+            size = ImVec2(std::max(1.0f, rmax.x - rmin.x), std::max(1.0f, rmax.y - rmin.y));
+            center_x = opts.center_x.value_or(0.0);
+            center_y = opts.center_y.value_or(0.0);
+            half_h = (opts.half_height.has_value() && *opts.half_height > 0.0) ? *opts.half_height : 1.5;
+            half_w = half_h * (static_cast<double>(size.x) / static_cast<double>(size.y));
+            BeginResult res;
+            res.ok = true;
+            res.input.canvas = canvas_input;
+            return res;
+        }
+
+        void stage_points(std::string_view id, const caliper_ui::UiScenePoints& pts) override {
+            if (id != "digits") return;
+            ++points;
+            points_sum = 0.0;
+            for (std::size_t i = 0; i < pts.count; ++i)
+                points_sum += static_cast<double>(pts.xs[i]) + 3.0 * static_cast<double>(pts.ys[i]);
+        }
+
+        void stage_lines(std::string_view id, const caliper_ui::UiSceneLines& lines) override {
+            if (id != "axes" || lines.count != 20) return;
+            for (std::size_t c = 0; c < 10; ++c)
+                axes_world[c] = {static_cast<double>(lines.xs[c * 2 + 1]), static_cast<double>(lines.ys[c * 2 + 1])};
+            have_axes = true;
+        }
+
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+            const double nx = (x - center_x) / half_w;
+            const double ny = (y - center_y) / half_h;
+            return {
+                static_cast<float>((nx + 1.0) * 0.5 * static_cast<double>(size.x)),
+                static_cast<float>((1.0 - ny) * 0.5 * static_cast<double>(size.y)),
+            };
+        }
+
+        std::tuple<double, double, double> pixels_to_world(float px, float py, double z) const override {
+            const double nx = (2.0 * static_cast<double>(px) / static_cast<double>(size.x)) - 1.0;
+            const double ny = 1.0 - (2.0 * static_cast<double>(py) / static_cast<double>(size.y));
+            return {center_x + nx * half_w, center_y + ny * half_h, z};
+        }
+
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    };
+
+    struct DrawVertex {
+        ImVec2 pos;
+        ImU32 col;
+    };
+
+    struct RingStats {
+        std::size_t count = 0;
+        double mean_r = 0.0;
+        double min_r = 0.0;
+        double max_r = 0.0;
+        unsigned quadrants = 0;
+    };
+
+    namespace fs = std::filesystem;
+    std::ifstream in(fs::path(CALIPER_TEST_SOURCE_ROOT) / kClassAxesPiece, std::ios::binary);
+    REQUIRE_MESSAGE(in.good(), kClassAxesPiece);
+    std::ostringstream text;
+    text << in.rdbuf();
+
+    HeadlessImGui gui;
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(text.str()), vm.diagnostic().code << ": " << vm.diagnostic().message);
+
+    PanZoomScene scene;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    // Luau resolves theme.* imports at load time before a frame backend is bound, so canvas overlays
+    // draw with the default UiThemeTokens colors.
+    const caliper_ui::UiThemeTokens theme_defaults;
+    const ImU32 unit_col = (theme_defaults.rule & ~IM_COL32_A_MASK) | (static_cast<ImU32>(155) << IM_COL32_A_SHIFT);
+    const ImU32 inner_col = (theme_defaults.rule_faint & ~IM_COL32_A_MASK) | (static_cast<ImU32>(115) << IM_COL32_A_SHIFT);
+    REQUIRE(unit_col != inner_col);
+
+    auto make_tensor = [](std::vector<std::int64_t> shape, std::vector<double> values) {
+        caliper_ui::UiTensorData t;
+        t.shape = std::move(shape);
+        t.dtype = "f32";
+        t.values = std::move(values);
+        return t;
+    };
+
+    std::vector<DrawVertex> vertices;
+    float win_w = 900.0f;
+    float win_h = 600.0f;
+    float mouse_x = -50.0f;
+    float mouse_y = -50.0f;
+    bool mouse_down = false;
+    std::string projection_space = "probs";
+    bool large_logits = false;
+    int step = 10;
+
+    auto frame = [&]() {
+        std::vector<double> labels(512), logits(5120, large_logits ? -8.0 : -2.0);
+        for (int i = 0; i < 512; ++i) {
+            labels[static_cast<std::size_t>(i)] = i % 10;
+            logits[static_cast<std::size_t>(i * 10 + i % 10)] = large_logits ? 24.0 : 4.0;
+        }
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "class_axes_ring_test";
+        input.width = win_w;
+        input.height = win_h;
+        input.step = step;
+        input.dt = 1.0f / 60.0f;
+        input.states["selected_digit"] = 3;
+        input.states["grand_tour_rotation"] = false;
+        input.states["projection_space"] = projection_space;
+        input.tensors["labels"] = make_tensor({512}, std::move(labels));
+        input.tensors["logits"] = make_tensor({512, 10}, std::move(logits));
+        input.bound_sources.push_back({"probe_logits", "logits", caliper::SourceState::ready, step});
+        input.cursor.step = step;
+        input.cursor.first = 10;
+        input.cursor.latest = 12;
+        input.cursor.live = false;
+        input.cursor.has_history = true;
+        input.cursor.steps = {10, 12};
+
+        ImGui::GetIO().DisplaySize = ImVec2(win_w, win_h);
+        gui.step_input(mouse_x, mouse_y, mouse_down);
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(win_w, win_h), ImGuiCond_Always);
+        ImGui::Begin("##class_axes_ring_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        std::vector<caliper_ui::UiWidgetRect> widgets;
+        caliper_ui::ImGuiUiBackend backend(
+            look, ImVec2(0.0f, 0.0f), ImVec2(win_w, win_h), widgets, "class_axes_ring_test", &scene);
+        scene.points = 0;
+        scene.have_axes = false;
+        const auto result = vm.frame(input, backend);
+        REQUIRE_MESSAGE(result.ok(), result.error.message);
+        vertices.clear();
+        const ImDrawList* dl = ImGui::GetWindowDrawList();
+        vertices.reserve(static_cast<std::size_t>(dl->VtxBuffer.Size));
+        for (const ImDrawVert& v : dl->VtxBuffer)
+            vertices.push_back(DrawVertex{v.pos, v.col});
+        ImGui::End();
+        gui.end_frame();
+    };
+
+    auto measure_ring = [&](ImU32 col, double min_radius_filter) -> RingStats {
+        const double ox = static_cast<double>(scene.rect_min.x) + static_cast<double>(scene.size.x) * 0.5;
+        const double oy = static_cast<double>(scene.rect_min.y) + static_cast<double>(scene.size.y) * 0.5;
+        RingStats stats;
+        double sum_r = 0.0;
+        for (const DrawVertex& v : vertices) {
+            if (v.col != col) continue;
+            if (v.pos.x < scene.rect_min.x - 1.0f || v.pos.x > scene.rect_max.x + 1.0f ||
+                v.pos.y < scene.rect_min.y - 1.0f || v.pos.y > scene.rect_max.y + 1.0f) {
+                continue;
+            }
+            const double dx = static_cast<double>(v.pos.x) - ox;
+            const double dy = static_cast<double>(v.pos.y) - oy;
+            const double r = std::hypot(dx, dy);
+            if (r <= min_radius_filter) continue;
+            if (stats.count == 0) {
+                stats.min_r = r;
+                stats.max_r = r;
+            } else {
+                stats.min_r = std::min(stats.min_r, r);
+                stats.max_r = std::max(stats.max_r, r);
+            }
+            sum_r += r;
+            ++stats.count;
+            if (dx > 0.0 && dy > 0.0) stats.quadrants |= 1u;
+            if (dx < 0.0 && dy > 0.0) stats.quadrants |= 2u;
+            if (dx < 0.0 && dy < 0.0) stats.quadrants |= 4u;
+            if (dx > 0.0 && dy < 0.0) stats.quadrants |= 8u;
+        }
+        if (stats.count > 0) stats.mean_r = sum_r / static_cast<double>(stats.count);
+        return stats;
+    };
+
+    auto check_rings = [&](std::string_view phase) -> std::pair<double, double> {
+        CAPTURE(phase);
+        CAPTURE(win_w);
+        CAPTURE(win_h);
+        CAPTURE(scene.size.x);
+        CAPTURE(scene.size.y);
+        const double expected_unit =
+            std::max(std::min(static_cast<double>(scene.size.x), static_cast<double>(scene.size.y)) * 0.5 - 16.0, 1.0);
+        const double expected_inner = std::sqrt(0.2) * expected_unit;
+        const RingStats unit = measure_ring(unit_col, 10.0);
+        const RingStats inner = measure_ring(inner_col, 1.0);
+        REQUIRE(unit.count >= 72u);
+        REQUIRE(inner.count >= 72u);
+        CHECK(unit.quadrants == 0xFu);
+        CHECK(inner.quadrants == 0xFu);
+        // Each circle segment is a 1 px stroke with butt caps (0.5 px inset), so core vertices lie within 1 px.
+        CHECK(std::abs(unit.mean_r - expected_unit) < 0.5);
+        CHECK(std::abs(unit.min_r - expected_unit) < 1.0);
+        CHECK(std::abs(unit.max_r - expected_unit) < 1.0);
+        CHECK(std::abs(inner.mean_r - expected_inner) < 0.5);
+        CHECK(std::abs(inner.min_r - expected_inner) < 1.0);
+        CHECK(std::abs(inner.max_r - expected_inner) < 1.0);
+        return {unit.mean_r, inner.mean_r};
+    };
+
+    auto handle_screen_pos = [&](std::size_t cls) -> std::pair<float, float> {
+        REQUIRE(scene.have_axes);
+        const auto [lx, ly] = scene.world_to_pixels(scene.axes_world[cls].first, scene.axes_world[cls].second, 0.0);
+        return {scene.rect_min.x + lx, scene.rect_min.y + ly};
+    };
+
+    // 1. Before drag at 900x600: ring radii match the view size alone.
+    frame();
+    frame();
+    REQUIRE(scene.points > 0);
+    const auto [unit_before, inner_before] = check_rings("before_drag_900x600");
+    const double sum_before = scene.points_sum;
+    const double ox0 = static_cast<double>(scene.rect_min.x) + static_cast<double>(scene.size.x) * 0.5;
+    const double oy0 = static_cast<double>(scene.rect_min.y) + static_cast<double>(scene.size.y) * 0.5;
+    const double ring0 =
+        std::min(static_cast<double>(scene.size.x), static_cast<double>(scene.size.y)) * 0.5 - 16.0;
+
+    // 2. Drag class 0 handle outward near r = 0.92 and release: cloud rotates, rings do not change.
+    mouse_x = static_cast<float>(ox0);
+    mouse_y = static_cast<float>(oy0 - std::sqrt(0.2) * ring0);
+    frame();
+    mouse_down = true;
+    frame();
+    check_rings("drag_outward_press");
+    mouse_y = static_cast<float>(oy0 - 0.92 * ring0);
+    frame();
+    frame();
+    CHECK(scene.points_sum != sum_before);
+    const auto [unit_held, inner_held] = check_rings("drag_outward_held");
+    CHECK(std::abs(unit_held - unit_before) < 0.25);
+    CHECK(std::abs(inner_held - inner_before) < 0.25);
+    mouse_down = false;
+    mouse_x = -50.0f;
+    mouse_y = -50.0f;
+    frame();
+    frame();
+    const double sum_after_outward = scene.points_sum;
+    CHECK(sum_after_outward != sum_before);
+    const auto [unit_after, inner_after] = check_rings("drag_outward_release");
+    CHECK(std::abs(unit_after - unit_before) < 0.25);
+    CHECK(std::abs(inner_after - inner_before) < 0.25);
+
+    // 3. Drag class 2 handle inward and switch to logits with large values ([-8, +24]): rings do not change.
+    const auto [h2x, h2y] = handle_screen_pos(2);
+    mouse_x = h2x;
+    mouse_y = h2y;
+    frame();
+    mouse_down = true;
+    frame();
+    mouse_x = static_cast<float>(ox0 + 0.12 * ring0);
+    mouse_y = static_cast<float>(oy0);
+    frame();
+    frame();
+    CHECK(scene.points_sum != sum_after_outward);
+    check_rings("drag_inward_held");
+    mouse_down = false;
+    mouse_x = -50.0f;
+    mouse_y = -50.0f;
+    frame();
+    frame();
+    const auto [unit_inward, inner_inward] = check_rings("drag_inward_release");
+    CHECK(std::abs(unit_inward - unit_before) < 0.25);
+    CHECK(std::abs(inner_inward - inner_before) < 0.25);
+
+    projection_space = "logits";
+    large_logits = true;
+    step = 12;
+    frame();
+    frame();
+    const auto [unit_logits, inner_logits] = check_rings("large_logits_900x600");
+    CHECK(std::abs(unit_logits - unit_before) < 0.25);
+    CHECK(std::abs(inner_logits - inner_before) < 0.25);
+
+    projection_space = "probs";
+    large_logits = false;
+    step = 10;
+    frame();
+    frame();
+
+    // 4. Resize across wide, compact, and narrow/tall windows, dragging again at each size.
+    ImVec2 prev_size = scene.size;
+    struct ResizeCase {
+        float w;
+        float h;
+        double target_wx;
+        double target_wy;
+    };
+    const std::array<ResizeCase, 3> sizes{{
+        {1440.0f, 900.0f, 0.55, 0.55},
+        {760.0f, 480.0f, -0.60, 0.45},
+        {420.0f, 760.0f, 0.35, -0.75},
+    }};
+    for (const ResizeCase& rc : sizes) {
+        win_w = rc.w;
+        win_h = rc.h;
+        mouse_x = -50.0f;
+        mouse_y = -50.0f;
+        mouse_down = false;
+        frame();
+        frame();
+        CHECK((scene.size.x != prev_size.x || scene.size.y != prev_size.y));
+        if (rc.w < rc.h) REQUIRE(scene.size.x < scene.size.y);
+        const auto [unit_resized, inner_resized] = check_rings("after_resize");
+
+        const double ox = static_cast<double>(scene.rect_min.x) + static_cast<double>(scene.size.x) * 0.5;
+        const double oy = static_cast<double>(scene.rect_min.y) + static_cast<double>(scene.size.y) * 0.5;
+        const double ring =
+            std::min(static_cast<double>(scene.size.x), static_cast<double>(scene.size.y)) * 0.5 - 16.0;
+        const double sum_before_resize_drag = scene.points_sum;
+        const auto [hx, hy] = handle_screen_pos(0);
+        mouse_x = hx;
+        mouse_y = hy;
+        frame();
+        mouse_down = true;
+        frame();
+        mouse_x = static_cast<float>(ox + rc.target_wx * ring);
+        mouse_y = static_cast<float>(oy - rc.target_wy * ring);
+        frame();
+        frame();
+        CHECK(scene.points_sum != sum_before_resize_drag);
+        const auto [unit_rheld, inner_rheld] = check_rings("after_resize_drag_held");
+        CHECK(std::abs(unit_rheld - unit_resized) < 0.25);
+        CHECK(std::abs(inner_rheld - inner_resized) < 0.25);
+        mouse_down = false;
+        mouse_x = -50.0f;
+        mouse_y = -50.0f;
+        frame();
+        frame();
+        const auto [unit_rrel, inner_rrel] = check_rings("after_resize_drag_release");
+        CHECK(std::abs(unit_rrel - unit_resized) < 0.25);
+        CHECK(std::abs(inner_rrel - inner_resized) < 0.25);
+
+        prev_size = scene.size;
+    }
 }

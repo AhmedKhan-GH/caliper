@@ -58,7 +58,7 @@ caliper_producer_status caliper_producer_rebind(caliper_producer*, uint32_t, uin
 }
 
 caliper_producer_status caliper_producer_run(caliper_producer*, const uint32_t*, size_t,
-                                             const caliper_producer_frame*, double, caliper_producer_pass*,
+                                             const caliper_producer_frame*, caliper_producer_pass*,
                                              caliper_producer_error* error) {
     return unsupported(error);
 }

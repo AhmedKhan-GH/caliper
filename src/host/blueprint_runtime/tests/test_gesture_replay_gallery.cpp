@@ -226,15 +226,15 @@ return {
     c->with_context([&] { rt.reset(); });
 }
 
-TEST_CASE("gesture_replay: Grand Tour replayed drag updates linked panels in same frame without mutating session") {
+TEST_CASE("gesture_replay: Class Separation replayed drag updates linked panels in same frame without mutating session") {
     BlueprintOffscreen* c = canvas();
     if (!c) return;
 
     const fs::path mnist_dir = fs::path(CALIPER_EXAMPLES_DIR) / "mnist";
-    const fs::path gt_path = mnist_dir / "instruments/grand_tour/grand_tour.blueprint.toml";
+    const fs::path gt_path = mnist_dir / "instruments/class_separation/class_separation.blueprint.toml";
     REQUIRE(fs::exists(gt_path));
 
-    const std::string ws = fresh_dir("grand_tour_replay");
+    const std::string ws = fresh_dir("class_separation_replay");
     copy_pieces_dir(mnist_dir, ws);
 
     auto sp = open_test_session(ws);
@@ -247,7 +247,7 @@ TEST_CASE("gesture_replay: Grand Tour replayed drag updates linked panels in sam
     REQUIRE(invoke_ok(s, "blueprint.set_text", {{"text", gt_toml}}).contains("diff"));
     const auto open_bp = s.open_blueprint();
     REQUIRE(open_bp.has_value());
-    seed_grand_tour_history(s.history(), open_bp->blueprint);
+    seed_class_separation_history(s.history(), open_bp->blueprint);
     s.values().set_cursor(s.history().cursor());
 
     auto host = std::make_shared<ReplaySessionHost>(c, &s, ws);
@@ -261,17 +261,17 @@ TEST_CASE("gesture_replay: Grand Tour replayed drag updates linked panels in sam
     REQUIRE(live_digit_before == 259.0);
 
     // Replay:
-    //  step 0: drag class 0 axis handle inside class_projection (direct vector/scene interaction)
+    //  step 0: drag class 2 axis handle inside class_projection (direct vector/scene interaction)
     //  step 1: step back via LeftArrow transport key -> updates cursor -> both class_projection and digit_inspector change on same frame
     //  step 2: drag step timeline / step back again -> updates both panels on same frame
     const json gestures = json::array({
-        {{"op", "drag"}, {"panel", "class_projection"}, {"fx", 0.50}, {"fy", 0.437}, {"fx2", 0.66}, {"fy2", 0.56}, {"frames", 4}},
+        {{"op", "drag"}, {"panel", "class_projection"}, {"fx", 0.627}, {"fy", 0.531}, {"fx2", 0.66}, {"fy2", 0.56}, {"frames", 4}},   // the handle of class 2 at 1440x900
         {{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}},
         {{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}},
     });
 
     const json res = invoke_ok(s, "blueprint.check", {{"width", 1440}, {"height", 900}, {"gestures", gestures}});
-    INFO("grand_tour_replay=" << res["lint"].dump());
+    INFO("class_separation_replay=" << res["lint"].dump());
     CHECK(res["ok"] == true);
     CHECK(res["lint"].empty());
     REQUIRE(res["replay"].is_array());

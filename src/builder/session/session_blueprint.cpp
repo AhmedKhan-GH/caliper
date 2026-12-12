@@ -4,6 +4,8 @@
 #include "caliper_codes.gen.h"
 #include "session_internal.h"
 #include "../workspace_files.h"
+#include "ui_piece/ui_frame_diagnostics.h"
+#include "ui_piece/ui_limits.h"
 
 #include <caliper_builder/blueprint/control.h>
 #include <caliper_builder/source_gate.h>
@@ -57,7 +59,7 @@ json pair_field_or_value(const json& v, const std::optional<std::string>& field)
 }
 
 json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::BoundText& bt, const ViewerInputs& in,
-                               RunControl* run) {
+                               RunControl* run, DataSources* sources) {
     json fields = json::object();
     std::optional<RunState> run_state;
     for (const auto& [field_name, field_spec] : bt.fields) {
@@ -108,7 +110,7 @@ json resolve_bound_text_fields(const blueprint::Blueprint& s, const blueprint::B
             json v = nullptr;
             if (in.history) {
                 const CursorState cursor = in.cursor();
-                if (auto kept = in.history->at(source, cursor.step)) {
+                if (auto kept = kept_value_at(*in.history, &s, source, cursor.step, sources)) {
                     const TensorData& t = kept->second;
                     if (t.valid()) {
                         if (t.numel() == 1) {
@@ -177,10 +179,7 @@ CommandOutput Session::Impl::open_loaded(LoadedBlueprint loaded, json result) {
     next.instrument_id = std::move(loaded.instrument_id);
     next.path = loaded.path;
     next.staged = false;
-    next.displayed_blueprint = next.blueprint;
-    next.displayed_instrument_id = next.instrument_id;
-    next.displayed_path = next.path;
-    next.displayed_saved_text = next.saved_text;
+    next.display_working();
     result["warnings"] = warnings_json(loaded.diagnostics);
     return CommandOutput::ok(std::move(result), replace_document(std::move(next)));
 }
@@ -195,6 +194,9 @@ CommandOutput Session::Impl::blueprint_open(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::instrument_open(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
+    const auto expected = ctx.invocation.expected_document;
+    if (expected && *expected != (doc ? doc->id : 0))
+        return fail(caliper_codes::kHistoryConflict, "The open instrument changed.");
     const std::string id = str_arg(ctx.invocation.args, "id");
     caliper_load::Span span{"instrument.open", id};
     LoadedBlueprint loaded = load_instrument(id, resolver());
@@ -211,7 +213,7 @@ Error Session::Impl::view_blueprint(const std::string& instrument, const std::st
     if (!instrument.empty()) {
         LoadedBlueprint loaded = load_instrument(instrument, {});
         if (loaded.error) return Error(loaded.error.code, loaded.error.message, "args.instrument");
-        *out = std::move(loaded.blueprint);
+        *out = evaluation_blueprint(std::move(loaded.blueprint), instrument, 0);
         return {};
     }
     std::lock_guard<std::mutex> lock(doc_mutex);
@@ -222,6 +224,7 @@ Error Session::Impl::view_blueprint(const std::string& instrument, const std::st
         if (Error e = use_preview(preview, "preview", &p)) return e;
         *out = p->shadow;
     }
+    *out = evaluation_blueprint(std::move(*out), doc->instrument_id, doc->id);
     return {};
 }
 
@@ -340,6 +343,7 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             checked_doc_id = doc->id;
             checked_toml = blueprint::to_toml(s);
         }
+        s = evaluation_blueprint(std::move(s), doc->instrument_id, doc->id);
         static_diags = blueprint::validate(s, resolver()).diagnostics;
         for (const auto& d : static_diags) {
             if (d.is_error()) schema_valid = false;
@@ -354,9 +358,14 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         ui_lint_diags = lint_blueprint_ui(PieceLibrary::builtin(), workspace, s);
     }
 
-    auto make_lint_item = [](const blueprint::Diagnostic& d) -> json {
+    auto is_correctness_ui_lint = [](std::string_view code) -> bool {
+        return code == caliper_codes::kPieceUiLintEmptyPanel || code == caliper_codes::kPieceUiLintBakedData ||
+               code == caliper_codes::kPieceUiLintUnreadableText;
+    };
+    auto make_lint_item = [](const blueprint::Diagnostic& d, const char* severity) -> json {
         const Error e = d.to_error();
-        return json{{"code", e.code},
+        return json{{"severity", severity},
+                    {"code", e.code},
                     {"message", e.message},
                     {"where", e.where},
                     {"line", d.line},
@@ -365,10 +374,10 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
 
     json lint = json::array();
     for (const auto& d : static_diags) {
-        if (d.is_error()) lint.push_back(make_lint_item(d));
+        if (d.is_error()) lint.push_back(make_lint_item(d, "error"));
     }
     for (const auto& d : ui_lint_diags) {
-        lint.push_back(make_lint_item(d));
+        lint.push_back(make_lint_item(d, is_correctness_ui_lint(d.code) ? "error" : "warning"));
     }
 
     auto current_staged = [&]() -> bool {
@@ -542,7 +551,9 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
     if (hr.contains("lint") && hr["lint"].is_array()) {
         for (const auto& item : hr["lint"]) {
             if (!item.is_object()) continue;
+            const std::string sev = item.value("severity", std::string("error"));
             lint.push_back({
+                {"severity", sev == "warning" ? "warning" : "error"},
                 {"code", item.value("code", std::string())},
                 {"message", item.value("message", std::string())},
                 {"where", item.value("where", std::string())},
@@ -552,26 +563,26 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         }
     }
 
-    // Check per-panel frame budget against 16.0 ms or the panel UI piece's frame_ms cap.
+    // Add a quality warning when the host reports timing without a slow-frame finding.
     std::map<std::string, double> panel_frame_caps;
     for (const blueprint::Program& prog : s.programs) {
         if (!prog.piece || !prog.panel) continue;
         const FoundPiece fp = resolve_pin(PieceLibrary::builtin(), workspace, s, *prog.piece);
         if (!fp.error && fp.piece.ui && fp.piece.ui->frame_ms) {
-            panel_frame_caps[*prog.panel] = std::min(16.0, *fp.piece.ui->frame_ms);
+            panel_frame_caps[*prog.panel] = std::min(caliper_ui::limits::kQualityFrameMs, *fp.piece.ui->frame_ms);
         }
     }
     bool panels_ready = true;
-    bool frame_budget_ok = true;
     for (const auto& p : panels) {
         if (!p.is_object()) continue;
-        if (p.value("loading", false) || p.value("partial_frame", false)) panels_ready = false;
+        const bool panel_incomplete = p.value("loading", false) || p.value("partial_frame", false);
+        if (panel_incomplete) panels_ready = false;
         const std::string pid = p.value("id", std::string());
         const double fms = p.value("frame_ms", 0.0);
+        const std::string panel_runtime_error = p.value("runtime_error", std::string());
         const auto cap_it = panel_frame_caps.find(pid);
-        const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : 16.0;
-        if (fms > cap) {
-            frame_budget_ok = false;
+        const double cap = cap_it != panel_frame_caps.end() ? cap_it->second : caliper_ui::limits::kQualityFrameMs;
+        if (!panel_incomplete && panel_runtime_error.empty() && fms > cap) {
             const std::string where = "panel." + pid;
             bool already_linted = false;
             for (const auto& item : lint) {
@@ -584,8 +595,9 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
             }
             if (!already_linted) {
                 lint.push_back({
+                    {"severity", "warning"},
                     {"code", caliper_codes::kPieceUiLintSlowFrame},
-                    {"message", "Panel '" + pid + "' frame time exceeded its quality frame budget."},
+                    {"message", caliper_ui::slow_frame_warning("Panel", pid, "host-reported", fms, cap)},
                     {"where", where},
                     {"line", 0},
                     {"column", 0},
@@ -609,9 +621,16 @@ CommandOutput Session::Impl::blueprint_check(const CommandContext& ctx) {
         return false;
     };
 
+    auto has_lint_error = [](const json& arr) -> bool {
+        for (const auto& item : arr) {
+            if (!item.is_object() || item.value("severity", std::string("error")) != "warning") return true;
+        }
+        return false;
+    };
+
     const bool ok = schema_valid && !panels.empty() && panels_ready && runtime_errors.empty() && nan_values.empty() &&
                     clipped_text.empty() && overlapping_text.empty() && !has_non_eval(missing_sources) &&
-                    !has_non_eval(empty_sources) && frame_budget_ok && replay_links_ok && lint.empty();
+                    !has_non_eval(empty_sources) && replay_links_ok && !has_lint_error(lint);
 
     bool revealed = false;
     bool now_staged = false;
@@ -807,20 +826,27 @@ std::future<CommandResult> Session::submit_approve_foreign_piece(const std::stri
 // ---- instruments and panel data --------------------------------------------
 
 CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
+    std::error_code lock_error;
+    caliper_workspace::WorkspaceLock workspace_lock(ws(), lock_error);
+    if (lock_error) return fail(caliper_codes::kSessionIo, "The workspace is unavailable: " + lock_error.message());
     std::lock_guard<std::mutex> lock(doc_mutex);
     if (!doc) return no_open_blueprint();
     const json& a = ctx.invocation.args;
+    const auto& title = ctx.invocation.instrument_save_title;
+    if (!title.empty() && (ctx.invocation.origin != CommandOrigin::ui || !a.contains("id") || doc->instrument_id))
+        return fail(caliper_codes::kCommandInvalidArgs, "The save dialog can name only a new instrument with an id.");
+    if (a.contains("document_id") && a.at("document_id").get<std::uint64_t>() != doc->id)
+        return fail(caliper_codes::kHistoryConflict, "The open instrument changed.");
     const std::string id = str_arg(a, "id", default_save_id(*doc));
     const bool overwrite = bool_arg(a, "overwrite", false);
     if (!valid_id(id))
         return fail(caliper_codes::kBlueprintInvalidId, "An instrument id matches [a-z][a-z0-9_-]{0,63}.", "args.id");
 
-    std::error_code lock_error;
-    caliper_workspace::WorkspaceLock workspace_lock(ws(), lock_error);
-    if (lock_error) return fail(caliper_codes::kSessionIo, "The workspace is unavailable: " + lock_error.message());
     if (Error e = check_instrument_folder(ws(), id)) return CommandOutput::fail(e);
     if (Error e = writable_instrument(ws(), id)) return CommandOutput::fail(e);
-    if (Error e = first_blueprint_error(blueprint::validate(doc->blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
+    auto saved_blueprint = doc->blueprint;
+    if (!title.empty()) saved_blueprint.instrument.title = title;
+    if (Error e = first_blueprint_error(blueprint::validate(saved_blueprint, resolver()).diagnostics)) return CommandOutput::fail(e);
     const fs::path folder = ws() / "instruments" / fs::u8path(id);
     const fs::path manifest = folder / fs::u8path(id + ".caliper.toml");
     const fs::path blueprint_file = folder / fs::u8path(id + ".blueprint.toml");
@@ -830,7 +856,7 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     if (exists && !overwrite)
         return fail(caliper_codes::kInstrumentExists,
                     "An instrument " + id + " is saved already; set overwrite to replace it.", "args.id");
-    const std::string text = blueprint::to_toml(doc->blueprint);
+    const std::string text = blueprint::to_toml(saved_blueprint);
     if (!user_origin(ctx.invocation.origin) && (exists || ctx.approved_digest) &&
         (!ctx.approved_digest || *ctx.approved_digest != target.digest(id, doc->id, text)))
         return fail(caliper_codes::kHistoryConflict, "The save target or draft differs from the approved files.");
@@ -849,11 +875,11 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     if (Error e = check_manifest_id(ws() / "instruments", manifest_id, id, named ? "args.manifest_id" : "args.id"))
         return CommandOutput::fail(e);
     std::optional<std::string> summary;
-    if (doc->blueprint.instrument.description &&
-        doc->blueprint.instrument.description->find_first_of("\r\n") == std::string::npos &&
-        command_code_points(*doc->blueprint.instrument.description) <= 200)
-        summary = *doc->blueprint.instrument.description;
-    const std::string name = doc->blueprint.instrument.title.value_or(id);
+    if (saved_blueprint.instrument.description &&
+        saved_blueprint.instrument.description->find_first_of("\r\n") == std::string::npos &&
+        command_code_points(*saved_blueprint.instrument.description) <= 200)
+        summary = *saved_blueprint.instrument.description;
+    const std::string name = saved_blueprint.instrument.title.value_or(id);
     if (touches_protected_file(blueprint_file.u8string()) || touches_protected_file(manifest.u8string()))
         return fail(caliper_codes::kInstrumentWriteFailed, "A saved instrument file is protected.", id);
     const auto manifest_data = manifest_text(manifest_id, name, version, summary, id + ".blueprint.toml");
@@ -869,12 +895,14 @@ CommandOutput Session::Impl::instrument_save(const CommandContext& ctx) {
     // instrument under another id writes a copy and leaves the open home intact.
     if (!doc->instrument_id || id == *doc->instrument_id) {
         edit_document();
+        doc->blueprint = saved_blueprint;
         doc->instrument_id = id;
         doc->path = rel(blueprint_file);
         doc->saved_text = text;
         doc->saved_file_changed = false;
         state_changed();
         if (!doc->staged) {
+            doc->displayed_blueprint = doc->blueprint;
             doc->displayed_instrument_id = doc->instrument_id;
             doc->displayed_path = doc->path;
             doc->displayed_saved_text = doc->saved_text;
@@ -982,8 +1010,12 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     // gives new data; for a scene panel, so do its programs and their
     // newest resources; for a ui panel, so do its UI piece, states and step.
     const ChainContext chain{in.values, in.history, cursor.step, cursor.live};
-    std::uint64_t generation = panel_generation(s, id, sources, &chain);
     const blueprint::Panel* panel = s.find_panel(id);
+    const bool is_bound_text = panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value();
+    std::optional<DataSources::Frame> frame;
+    // A UI response can read several roles of one held evaluation.
+    if (is_bound_text || panel->primitive == blueprint::Primitive::ui) frame.emplace(sources);
+    std::uint64_t generation = panel_generation(s, id, sources, &chain);
     json programs;
     json ui_piece;
     json ui_states;
@@ -991,7 +1023,6 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
     json cursor_info;
     json text_fields;
     bool is_ui = false;
-    bool is_bound_text = false;
     std::string digest;
     if (panel->primitive == blueprint::Primitive::scene) {
         programs = viewer_programs(s, id, in, &digest);
@@ -1035,14 +1066,18 @@ CommandOutput Session::Impl::panel_data(const CommandContext& ctx) {
         if (!programs_digest.empty()) ui_hash_input += "\n" + programs_digest;
         if (in.run_state) ui_hash_input += "\nrun_state=" + *in.run_state;
         generation ^= std::hash<std::string>{}(ui_hash_input);
-    } else if (panel->primitive == blueprint::Primitive::text && panel->options.bound_text.has_value()) {
-        is_bound_text = true;
-        text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load());
+    } else if (is_bound_text) {
+        text_fields = resolve_bound_text_fields(s, *panel->options.bound_text, in, run_control.load(), &sources);
         generation ^= std::hash<std::string>{}(text_fields.dump());
     }
     const std::string version = panel_data_version(s, id, revision, generation);
     if (str_arg(args, "known") == version) return CommandOutput::ok(panel_data_unchanged(s, id, version));
-    json r = panel_data_result(s, resolve_panel(s, id, *store, options.resolve, &sources, &chain), revision);
+    caliper::RunPhase phase = caliper::RunPhase::none;
+    if (RunControl* rc = run_control.load()) {
+        const RunState rs = rc->state();
+        phase = caliper::run_phase(rs.attached, rs.state);
+    }
+    json r = panel_data_result(s, resolve_panel(s, id, *store, options.resolve, &sources, &chain), revision, {}, phase);
     if (is_ui) {
         r["version"] = version;
         if (r["data"].is_object()) {

@@ -6,6 +6,7 @@
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/loaders/loader.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/evaluation_scope.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -84,8 +85,10 @@ Error saved_piece_usage(const std::string& workspace, PieceUsage& usage) {
     });
 }
 
-Error saved_history_depths(const std::string& workspace, std::map<std::string, std::int64_t>& depths) {
-    return each_saved_blueprint(workspace, [&](const std::string&, const blueprint::Blueprint& saved) {
+Error saved_history_depths(const std::string& workspace, std::map<std::string, std::int64_t>& depths,
+                           bool scope_evaluations) {
+    return each_saved_blueprint(workspace, [&](const std::string& id, blueprint::Blueprint saved) {
+        if (scope_evaluations) scope_evaluation_sources(saved, workspace, id, 0);
         for (const auto& [catalog, depth] : requested_depths(saved))
             depths[catalog] = std::max(depths[catalog], depth);
     });

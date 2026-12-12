@@ -122,6 +122,19 @@ TEST_CASE("every schema is closed, lists its required properties and describes e
     CHECK(cb::check_closed_command_schema(get->result, "result").where == "result.json");
 }
 
+TEST_CASE("every command has a unique one-sentence brief within the length limit") {
+    std::set<std::string> briefs;
+    for (const auto& d : cb::command_table()) {
+        CAPTURE(d.name);
+        REQUIRE_FALSE(d.brief.empty());
+        CHECK(cb::command_code_points(d.brief) <= cb::kMaxCommandBriefChars);
+        CHECK(d.brief.front() >= 'A');
+        CHECK(d.brief.front() <= 'Z');
+        CHECK(d.brief.back() == '.');
+        CHECK(briefs.insert(d.brief).second);
+    }
+}
+
 TEST_CASE("no command takes or returns a value named like a secret") {
     std::set<std::string> names;
     for (const auto& d : cb::command_table()) {
@@ -155,7 +168,7 @@ TEST_CASE("the flags follow the design page") {
                                 "blueprint.validate", "blueprint.check", "source.add", "source.patch", "source.remove", "panel.create",
                                 "panel.patch", "panel.remove", "panel.render", "panel.data", "layout.place", "layout.set", "layout.lock",
                                 "preview.begin", "preview.diff", "preview.commit", "preview.discard",
-                                "instrument.save", "instrument.copy", "instrument.rename", "instrument.remove", "instrument.open", "capture.frame", "control.create", "control.patch",
+                                "instrument.open", "capture.frame", "control.create", "control.patch",
                                 "control.remove", "state.create", "state.patch", "state.remove", "state.set",
                                 "state.get", "control.set", "selection.set", "selection.get", "entity.set",
                                 "entity.remove", "annotation.set", "annotation.remove", "cursor.get", "cursor.set",
@@ -265,9 +278,9 @@ TEST_CASE("command_table.json is exactly the table's JSON, so the sidecar sees t
     CHECK(body["commands"].size() == cb::command_table().size());
     CHECK(body["commands"][0]["name"] == "app.info");
     for (const auto& c : body["commands"]) {
-        CHECK(c.size() == 10);
-        for (const char* k : {"name", "summary", "args", "result", "examples", "mutates", "destructive", "frame_thread",
-                              "agents", "effect"})
+        CHECK(c.size() == 11);
+        for (const char* k : {"name", "brief", "summary", "args", "result", "examples", "mutates", "destructive",
+                              "frame_thread", "agents", "effect"})
             CHECK(c.contains(k));
         CHECK(c["agents"] == (c["name"] != "history.undo" && c["name"] != "history.redo" && c["name"] != "approval.decide"));
     }
@@ -376,4 +389,35 @@ TEST_CASE("panel.create and panel.patch accept custom ui bind slots and reject i
                     json{{"id", "ctrl"}, {"patch", {{"bind", {{"loss", ""}}}}}},
                     "args")
                     .ok());
+}
+
+TEST_CASE("run.eval schema states that input values and fill use the model input space") {
+    constexpr std::string_view kInputSpaceSentence =
+        "Values are in model input space: what the training script gives the model after its own normalization.";
+    const auto* eval = cb::find_command_descriptor("run.eval");
+    REQUIRE(eval != nullptr);
+    CHECK(cb::command_code_points(eval->brief) <= cb::kMaxCommandBriefChars);
+    CHECK(eval->brief.find("model input space") != std::string::npos);
+    CHECK(eval->brief.find("MNIST") == std::string::npos);
+    CHECK(eval->brief.find("mnist") == std::string::npos);
+    CHECK(eval->summary.find(kInputSpaceSentence) != std::string::npos);
+    CHECK(eval->summary.find("MNIST") == std::string::npos);
+
+    const json& props = eval->args.at("properties");
+    const std::string values_desc = props.at("values").at("description").get<std::string>();
+    const std::string values_source_desc =
+        props.at("values").at("properties").at("source").at("description").get<std::string>();
+    const std::string source_desc = props.at("source").at("description").get<std::string>();
+    const std::string occlude_fill_desc =
+        props.at("expand").at("properties").at("occlude").at("properties").at("fill").at("description").get<std::string>();
+    const std::string affine_fill_desc =
+        props.at("expand").at("properties").at("affine").at("properties").at("fill").at("description").get<std::string>();
+
+    for (const std::string* desc :
+         {&values_desc, &values_source_desc, &source_desc, &occlude_fill_desc, &affine_fill_desc}) {
+        CHECK(desc->rfind(kInputSpaceSentence, 0) == 0);
+        CHECK(desc->find("MNIST") == std::string::npos);
+        CHECK(desc->find("mnist") == std::string::npos);
+    }
+    CHECK(cb::command_table_json_text().find(kInputSpaceSentence) != std::string::npos);
 }

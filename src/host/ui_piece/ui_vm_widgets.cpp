@@ -485,6 +485,15 @@ int l_ui_disabled(lua_State* state) {
     return 0;
 }
 
+int l_ui_cursor_pos(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const auto [x, y] = self->active_backend->cursor_pos();
+    lua_pushnumber(state, x);
+    lua_pushnumber(state, y);
+    return 2;
+}
+
 int l_ui_set_cursor_pos(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -1361,6 +1370,7 @@ void register_ui_module(lua_State* L) {
         {"indent", &l_ui_indent},
         {"disabled", &l_ui_disabled},
         {"set_cursor_pos", &l_ui_set_cursor_pos},
+        {"cursor_pos", &l_ui_cursor_pos},
         {"set_next_width", &l_ui_set_next_width},
         {"text_width", &l_ui_text_width},
         {"frame_height", &l_ui_frame_height},

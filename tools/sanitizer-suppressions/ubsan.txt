@@ -1,0 +1,5 @@
+# UndefinedBehaviorSanitizer suppressions for the Caliper sanitizer gate (tools/sanitize.sh).
+#
+# Genuine undefined behavior is never suppressed or allowlisted. UBSan runs unsuppressed, and
+# scripts/sanitizer_expectations.py --reports-dir reviews every report file. Any UBSan report
+# fails the job while retaining its full stack trace and first Caliper frame in the summary.

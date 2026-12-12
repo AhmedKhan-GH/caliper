@@ -5,6 +5,7 @@
 
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
+#include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/format.h>
 
 #include "../../../host/env_gen.h"
@@ -161,7 +162,7 @@ TEST_CASE("saved instruments keep their own source shapes at the same step") {
     StepHistory h;
     h.configure(s, "digit_occlusion");
     h.append_view("live:eval.classification", 3, filled({2, 2}, 1));
-    h.configure(s, "spatial_invariance");
+    h.configure(s, "spatial_robustness");
     h.append_view("live:eval.classification", 3, filled({3, 2}, 2));
     h.append_view("live:eval.classification", 400, filled({3, 2}, 3));
 
@@ -173,7 +174,7 @@ TEST_CASE("saved instruments keep their own source shapes at the same step") {
     h.append_view("live:eval.classification", 400, filled({2, 2}, 4));
     CHECK(h.at("eval_result", 400)->second.element(0) == 4);
 
-    h.configure(s, "spatial_invariance");
+    h.configure(s, "spatial_robustness");
     kept = h.at("eval_result", 3);
     REQUIRE(kept);
     CHECK(kept->second.shape() == std::vector<std::int64_t>{3, 2});
@@ -205,12 +206,12 @@ TEST_CASE("saved instruments rebuild training sources from newer raw snapshots")
     const blueprint::Blueprint s = parse(std::string(kHead) +
                                          "[[source]]\nid = \"accuracy_history\"\ncatalog = \"live:accuracy\"\nhistory = 64\n");
     StepHistory h;
-    h.configure(s, "grand_tour");
+    h.configure(s, "class_separation");
     h.append_view("live:accuracy", 10, filled({1}, 10));
     h.configure(s, "draw");
     h.append_view("live:accuracy", 20, filled({1}, 20));
     h.append_view("live:accuracy", 30, filled({1}, 30));
-    h.configure(s, "grand_tour");
+    h.configure(s, "class_separation");
     const auto values = h.window("accuracy_history", 0, 30);
     REQUIRE(values.size() == 3);
     CHECK(values.back().first == 30);
@@ -563,6 +564,184 @@ TEST_CASE("shrink_for_pressure drops older steps while keeping the latest and he
     }
 }
 
+TEST_CASE("the instrument cursor starts when every kept panel source can serve it after pressure") {
+    const blueprint::Blueprint s = parse(std::string(kHead) + R"(
+[[source]]
+id = "probe"
+catalog = "live:probe"
+history = 8
+
+[[source]]
+id = "trajectory"
+from = "probe"
+transform = [{ op = "window", steps = 8 }]
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+history = 4096
+
+[[source]]
+id = "labels"
+catalog = "live:labels"
+history = 0
+
+[[source]]
+id = "reply"
+catalog = "live:eval.reply"
+history = 4
+
+[[panel]]
+id = "class_projection"
+primitive = "ui"
+bind = { logits = "probe", labels = "labels", trajectory = "trajectory" }
+
+[[panel]]
+id = "digit_inspector"
+primitive = "ui"
+bind = { logits = "probe", trajectory = "trajectory", accuracy = "accuracy", reply = "reply" }
+)");
+    StepHistory h;
+    h.configure(s, "class_separation");
+    h.append_view("live:labels", 0, filled({1}, 7));
+    h.append_view("live:probe", 0, filled({1}, 0));
+    h.append_series("live:accuracy", 0, 0);
+    h.append_series("live:accuracy", 295, 0.9);
+    h.append_view("live:probe", 296, filled({1}, 296));
+    CHECK(h.cursor().first == 0);
+
+    h.shrink_for_pressure();
+    for (int step = 296; step < 400; ++step) h.append_series("live:accuracy", step, 0.9);
+    h.append_view("live:probe", 400, filled({1}, 400));
+    h.append_view("live:labels", 400, filled({1}, 7));
+    h.append_view("live:eval.reply", 400, filled({1}, 1));
+
+    REQUIRE(h.at("accuracy", 295));
+    CHECK_FALSE(h.at("probe", 295));
+    CHECK(h.cursor().first == 296);
+    std::vector<std::int64_t> expected;
+    for (int step = 296; step <= 400; ++step) expected.push_back(step);
+    CHECK(h.kept_steps() == expected);
+    CursorState wanted = h.cursor();
+    wanted.live = false;
+    wanted.step = 0;
+    CHECK(h.set_cursor(wanted).step == 296);
+    CHECK(h.step_cursor(-1).step == 296);
+    const CursorState next = h.step_cursor(1);
+    CHECK(next.step == 297);
+    REQUIRE(h.at("probe", next.step));
+    CHECK(h.at("probe", next.step)->first == 296);
+    REQUIRE(h.window("probe", 0, next.step).size() == 1);
+    CHECK(h.window("probe", 0, next.step).front().first == 296);
+    CHECK(h.at("accuracy", next.step)->first == 297);
+
+    blueprint::Blueprint independent = s;
+    for (auto& panel : independent.panels) panel.bind.erase("trajectory");
+    h.configure(independent, "class_separation");
+    expected.insert(expected.begin(), 295);
+    CHECK(h.kept_steps() == expected);
+    CHECK(h.set_cursor(wanted).step == 295);
+}
+
+TEST_CASE("the UI history range follows the current window references and leaves independent plots alone") {
+    const blueprint::Blueprint s = parse(std::string(kHead) + R"(
+[[source]]
+id = "probe"
+catalog = "live:probe"
+
+[[source]]
+id = "other"
+catalog = "live:other"
+
+[[source]]
+id = "first_window"
+from = "probe"
+transform = [{ op = "window", start = { state = "start" }, stop = { state = "stop" } }]
+
+[[source]]
+id = "other_window"
+from = "other"
+transform = [{ op = "window", start = { state = "start" }, stop = { state = "stop" } }]
+
+[[source]]
+id = "relative_window"
+from = "probe"
+transform = [{ op = "window", start = { state = "cursor" } }]
+
+[[source]]
+id = "not_published"
+catalog = "live:not_published"
+history = 8
+
+[[source]]
+id = "accuracy"
+catalog = "live:accuracy"
+history = 32
+
+[[state]]
+id = "probe_choice"
+type = "text"
+default = "first_window"
+choices = ["first_window", "other_window"]
+
+[[state]]
+id = "start"
+type = "integer"
+default = 12
+
+[[state]]
+id = "stop"
+type = "integer"
+default = 100
+
+[[panel]]
+id = "projection"
+primitive = "ui"
+bind = { trajectory = { state = "probe_choice" } }
+
+[[panel]]
+id = "inspector"
+primitive = "ui"
+bind = { accuracy = "accuracy", relative = "relative_window" }
+
+[[panel]]
+id = "independent"
+primitive = "heatmap"
+bind = { values = "not_published" }
+
+[[panel]]
+id = "independent_ui"
+primitive = "ui"
+bind = { values = "not_published" }
+)");
+    ValueStore values;
+    values.reset(s);
+    StepHistory h;
+    h.configure(s, "class", &values);
+    h.append_series("live:accuracy", 0, 0.2);
+    for (int step : {10, 30, 90}) h.append_view("live:probe", step, filled({1}, float(step)));
+    for (int step : {50, 70, 80}) h.append_view("live:other", step, filled({1}, float(step)));
+    CHECK(h.kept_steps() == std::vector<std::int64_t>{30, 50, 70, 80, 90});
+
+    CursorState wanted = h.cursor();
+    wanted.live = false;
+    wanted.step = 30;
+    CHECK(h.set_cursor(wanted).step == 30);
+    REQUIRE(values.set_state("start", 55, "test", CommandOrigin::ui, nullptr).ok());
+    CHECK(h.cursor().step == 90);
+    CHECK(h.kept_steps() == std::vector<std::int64_t>{90});
+    const auto snapshot = h.clone();
+
+    REQUIRE(values.set_state("stop", 80, "test", CommandOrigin::ui, nullptr).ok());
+    CHECK(h.kept_steps().empty());
+    REQUIRE(values.set_state("probe_choice", "other_window", "test", CommandOrigin::ui, nullptr).ok());
+    CHECK(h.kept_steps() == std::vector<std::int64_t>{70, 80, 90});
+    CHECK(h.set_cursor(wanted).step == 70);
+    REQUIRE(h.window("other", 55, 70).size() == 1);
+    CHECK(h.window("other", 55, 70).front().first == 70);
+    CHECK(snapshot->kept_steps() == std::vector<std::int64_t>{90});
+}
+
 TEST_CASE("the transport speed of the blueprint holds when the run changes, and a speed the person set stays with its run") {
     const blueprint::Blueprint s = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n"
                                                     "[[control]]\nid = \"t\"\nkind = \"transport\"\nbind = \"cursor\"\n"
@@ -579,4 +758,58 @@ TEST_CASE("the transport speed of the blueprint holds when the run changes, and 
     CHECK(h.cursor().speed == doctest::Approx(2));
     h.select_run("first");
     CHECK(h.cursor().speed == doctest::Approx(5));
+}
+
+TEST_CASE("batched stamped series append keeps each value at its own step and skips absent stamps") {
+    const blueprint::Blueprint s = parse(std::string(kHead) +
+                               "[[source]]\nid = \"loss\"\ncatalog = \"live:loss\"\nhistory = 65536\n"
+                               "[[source]]\nid = \"plain\"\ncatalog = \"live:loss\"\n");
+    StepHistory h;
+    h.configure(s, "grand_tour");
+
+    auto vec1d = [](const std::vector<float>& vals) {
+        TensorResult r = TensorData::allocate(DType::f32, {(std::int64_t)vals.size()});
+        REQUIRE(r.error.ok());
+        std::memcpy(r.tensor.mutable_data(), vals.data(), vals.size() * sizeof(float));
+        return r.tensor;
+    };
+
+    const std::int64_t absent = std::numeric_limits<std::int64_t>::min();
+    h.append_view("live:loss", {0, 1, absent, 4, 4, 9}, vec1d({10, 20, 30, 40, 50, 60}), 0, 4);
+
+    std::map<std::string, KeptSource> kept;
+    for (const KeptSource& k : h.kept()) kept[k.id] = k;
+    CHECK(kept["loss"].steps == 4);
+    CHECK(kept["loss"].first == 0);
+    CHECK(kept["loss"].last == 9);
+    CHECK(kept["plain"].steps == 0);
+    REQUIRE(h.at("loss", 0));
+    CHECK(h.at("loss", 0)->second.element(0) == doctest::Approx(10));
+    REQUIRE(h.at("loss", 1));
+    CHECK(h.at("loss", 1)->second.element(0) == doctest::Approx(20));
+    REQUIRE(h.at("loss", 4));
+    CHECK(h.at("loss", 4)->second.element(0) == doctest::Approx(50));
+    REQUIRE(h.at("loss", 9));
+    CHECK(h.at("loss", 9)->second.element(0) == doctest::Approx(60));
+
+    // A full 400-point batch is retained in both the source ring and the raw view ring.
+    StepHistory h400;
+    h400.retain_depths(requested_depths(s));
+    h400.configure(s, "grand_tour");
+    std::vector<float> vals400(400);
+    std::vector<std::int64_t> steps400(400);
+    for (int i = 0; i < 400; ++i) {
+        vals400[i] = float(i) * 0.25f;
+        steps400[i] = i;
+    }
+    h400.append_view("live:loss", steps400, vec1d(vals400), 0, 4);
+    CHECK(h400.window("loss", 0, 400).size() == 400);
+    // Switching away and reopening rebuilds all 400 steps from the raw view ring.
+    h400.configure(parse(kHead), "other");
+    h400.configure(s, "grand_tour");
+    const auto rebuilt = h400.window("loss", 0, 400);
+    REQUIRE(rebuilt.size() == 400);
+    CHECK(rebuilt.front().first == 0);
+    CHECK(rebuilt.back().first == 399);
+    CHECK(rebuilt.back().second.element(0) == doctest::Approx(399.0f * 0.25f));
 }

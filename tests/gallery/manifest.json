@@ -4,25 +4,32 @@
   "tolerance_ratio": 0.005,
   "entries": [
     {
-      "id": "exemplars/grand_tour",
+      "id": "exemplars/class_separation",
       "kind": "exemplar",
       "workspace": "examples/mnist",
-      "blueprint": "examples/mnist/instruments/grand_tour/grand_tour.blueprint.toml",
-      "reference": "exemplars/grand_tour.png"
+      "blueprint": "examples/mnist/instruments/class_separation/class_separation.blueprint.toml",
+      "reference": "exemplars/class_separation.png"
     },
     {
-      "id": "exemplars/draw",
+      "id": "exemplars/stroke_evidence",
       "kind": "exemplar",
       "workspace": "examples/mnist",
-      "blueprint": "examples/mnist/instruments/draw/draw.blueprint.toml",
-      "reference": "exemplars/draw.png"
+      "blueprint": "examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml",
+      "reference": "exemplars/stroke_evidence.png"
     },
     {
-      "id": "exemplars/spatial_invariance",
+      "id": "exemplars/decision_boundary",
       "kind": "exemplar",
       "workspace": "examples/mnist",
-      "blueprint": "examples/mnist/instruments/spatial_invariance/spatial_invariance.blueprint.toml",
-      "reference": "exemplars/spatial_invariance.png"
+      "blueprint": "examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml",
+      "reference": "exemplars/decision_boundary.png"
+    },
+    {
+      "id": "exemplars/spatial_robustness",
+      "kind": "exemplar",
+      "workspace": "examples/mnist",
+      "blueprint": "examples/mnist/instruments/spatial_robustness/spatial_robustness.blueprint.toml",
+      "reference": "exemplars/spatial_robustness.png"
     },
     {
       "id": "exemplars/digit_occlusion",

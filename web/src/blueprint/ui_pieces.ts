@@ -197,6 +197,12 @@ export class UiPieceViews {
     }
   }
 
+  clampHeldCursor(first: number): void {
+    if (this.localCursor && !this.localCursor.live && this.localCursor.step < first) {
+      this.localCursor.step = first;
+    }
+  }
+
   clearCursor(): void {
     this.localCursor = null;
     this.externalCursor = null;
@@ -402,7 +408,7 @@ export class UiPieceViews {
       } else if (live) {
         step = typeof base?.step === 'number' && Number.isFinite(base.step) ? base.step : this.localCursor.step;
       } else {
-        step = this.localCursor.step;
+        step = hasHistory ? Math.max(first, this.localCursor.step) : this.localCursor.step;
       }
     }
     return { step, first, latest, live, playing, speed, has_history: hasHistory, steps };

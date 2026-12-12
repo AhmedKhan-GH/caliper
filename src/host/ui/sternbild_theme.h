@@ -40,8 +40,41 @@ namespace col {
 // faint        role text-faint: placeholders, disabled, booktabs top and bottom rules
 // bronze       role accent: selection, keys, the star
 // focus        role focus: the keyboard focus ring and underline
+// caliper_teal_light, caliper_teal, caliper_teal_dark, caliper_teal_rule (light at 20 percent),
+// caliper_teal_faint (teal at 12 percent): Caliper's own teal, from the rim of the Minerals icon
+// and site/site.css, for structure and state; the token package has no teal role yet.
 #include "sternbild_theme_colors.inc"
 }  // namespace col
+
+// ---- Accent roles -------------------------------------------------------------
+// The colours that the shared controls draw three accent roles in: `focus`, the
+// keyboard focus ring and a word button's focus underline; `key`, a key hint (the
+// key of a hovered key_button and the key of primary_button); `mark`, a state mark
+// (the sort chevron of a table header). The house roles are bronze, the focus
+// role and the accent of the tokens. Caliper's roles are teal: its start screen
+// sets them with AccentScope (teal for selection and focus, bronze only for the
+// screen's one primary action), and the other pages keep the house roles until
+// the app chrome moves to teal as a whole.
+struct AccentRoles {
+    ImU32 focus;
+    ImU32 key;
+    ImU32 mark;
+};
+inline constexpr AccentRoles kHouseAccent{col::focus, col::bronze, col::bronze};
+inline constexpr AccentRoles kCaliperAccent{col::caliper_teal, col::caliper_teal_light, col::caliper_teal_light};
+// The roles that the controls read now: kHouseAccent outside any AccentScope.
+const AccentRoles& accent();
+// Sets `roles` for the controls drawn until the scope ends. Scopes nest.
+class AccentScope {
+public:
+    explicit AccentScope(const AccentRoles& roles);
+    ~AccentScope();
+    AccentScope(const AccentScope&) = delete;
+    AccentScope& operator=(const AccentScope&) = delete;
+
+private:
+    const AccentRoles* previous_;
+};
 
 inline ImVec4 to_vec4(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
 // Same rgb, alpha 0..255.
@@ -117,8 +150,9 @@ void label(const char* text, ImU32 colour);
 // face; a null or empty `action` leaves the key alone (an ↑ ↓ pair). Square
 // corners, 1 px outline, metric::key_button tall, sitting on the line's text
 // baseline like word_button. States: rest = rule outline, secondary key,
-// parchment action, no fill; hover = plate_hover fill, bronze key; keyboard
-// focus = a square outline 3 px outside the plate in the focus colour, as on
+// parchment action, no fill; hover = plate_hover fill, the key in the key role
+// (accent()); keyboard focus = a square outline 3 px outside the plate in the
+// focus role, as on
 // primary_button; pressed = parchment fill with deep ink; disabled
 // (`enabled` false, or inside BeginDisabled) = rule_faint outline, faint ink,
 // and `disabled_reason` in a tooltip on hover. Returns true when clicked.
@@ -141,13 +175,33 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
 // Primary action: the square plate, the house's button for a pane's one
 // main action. size.x == 0 fits the label plus 2 × 12 px padding; height is
 // 24 px unless size.y is given. A `key` is drawn before the label as in
-// key_button, in bronze (the primary's key: "⏎ Launch"). States: rest =
+// key_button, in the key role (the primary's key: "⏎ Launch"). States: rest =
 // parchment outline, no fill; hover = plate_hover fill; pressed = parchment
 // fill with deep label; keyboard focus = a square outline 3 px outside the
-// plate in the focus colour; disabled (BeginDisabled) = rule outline, faint
+// plate in the focus role; disabled (BeginDisabled) = rule outline, faint
 // label and key. Returns true when clicked.
 bool primary_button(const char* label, ImVec2 size = ImVec2(0, 0),
                     const char* key = nullptr);
+
+// A screen's one primary action (the site's .btn-solid): a solid plate in
+// bronze, the accent, with the label in `deep`, as tall as a key button and on
+// the line's text baseline like one, so it sits level with the key buttons
+// beside it. Hover lifts it to the accent's hover role; pressed is parchment
+// with deep ink; keyboard focus is an outline 3 px out in the focus role
+// (accent()); disabled is rule_faint with faint ink. Returns true when clicked.
+bool solid_button(const char* label);
+// The plate's size for `label`.
+ImVec2 solid_button_size(const char* label);
+
+// After a menu's last item, before EndPopup: the space that puts the ink of
+// the last item as far from the menu's bottom edge as the first item's ink is
+// from its top edge. A line box holds more room above the capitals than below
+// the descenders, so equal padding alone leaves the last item on the edge.
+void menu_end();
+// The padding a menu takes: the theme's window padding. A popup reads the
+// padding when it begins, so a menu begun inside a child that pushed other
+// padding pushes this around its Begin call, and every menu matches.
+ImVec2 menu_padding();
 
 // Secondary action: a bare word in parchment, 1 px underline on hover.
 bool word_button(const char* label);
@@ -167,8 +221,10 @@ void end_table();
 // After the TableSetupColumn calls: emits the header row in label style
 // (uppercase, tracked, secondary; sort arrows in bronze when sortable). A
 // column whose name begins with '>' is a numeric column: its head is
-// right-aligned like its figures, and the marker is not drawn.
-void table_header_row();
+// right-aligned like its figures, and the marker is not drawn. `top_rule`
+// false leaves the toprule out, for a table that sits right under a heading
+// whose own rule stands in for it.
+void table_header_row(bool top_rule = true, ImFont* ui_font = nullptr);
 
 // Whole-row hit target for the current row (call first, in column 0, then
 // ImGui::SameLine() and draw the cell). Hover = plate_hover fill, selected =
@@ -208,5 +264,10 @@ void status_item(const char* text, ImU32 c = col::secondary);
 // Display font is absent). Advances the cursor past the block with a trailing
 // metric::gap.
 void masthead();
+
+// The CALIPER wordmark alone, set as masthead() sets it, with the top of its
+// line at `pos.y` and centred on `pos.x`, for a screen that shows the logo
+// itself (the start screen's rail). Returns the height of its line.
+float wordmark_centred(ImDrawList* dl, ImVec2 pos, ImU32 c = col::parchment);
 
 }  // namespace sternbild

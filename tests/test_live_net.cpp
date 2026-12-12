@@ -581,6 +581,21 @@ CaliperCore* net_core(int W, int H, std::string* why, LogLines* log = nullptr) {
     return core;
 }
 
+// Shuts the core of a case down when the case ends, also when a failed REQUIRE ends it early. A process
+// holds one core at a time (caliper_core_create), thus a core that a failed case left alive made every
+// later case fail at its create.
+struct CoreGuard {
+    CaliperCore* core;
+    explicit CoreGuard(CaliperCore* c) : core(c) {}
+    CoreGuard(const CoreGuard&) = delete;
+    CoreGuard& operator=(const CoreGuard&) = delete;
+    ~CoreGuard() { close(); }
+    void close() {
+        if (core) caliper_core_shutdown(core);
+        core = nullptr;
+    }
+};
+
 CaliperLiveStatus status(CaliperCore* core) {
     CaliperLiveStatus st{};
     st.struct_size = sizeof st;
@@ -721,6 +736,7 @@ TEST_CASE("live/net: a scene view (protocol 3.2 draft) takes the scene's message
     std::string no_gpu;
     CaliperCore* core = net_core(320, 240, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.add_scene();
     p.start();
@@ -883,7 +899,7 @@ TEST_CASE("live/net: a scene view (protocol 3.2 draft) takes the scene's message
     CHECK(resource_count == 7);
     CHECK(resource_bytes == (32 + 8 + 12) + 7 * 32 + (2 * 32 + 12));
     caliper_core_live_detach(core);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // A view's status says "" when its last update succeeded (CaliperLiveViewStatus.error): a scene
@@ -892,6 +908,7 @@ TEST_CASE("live/net: a scene view's error clears once an update applies again") 
     std::string no_gpu;
     CaliperCore* core = net_core(320, 240, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.add_scene();
     p.start();
@@ -922,7 +939,7 @@ TEST_CASE("live/net: a scene view's error clears once an update applies again") 
     REQUIRE(poll_until(core, [&] { return view_status(core, "world").updates > updates; }));
     CHECK(std::string(view_status(core, "world").error).empty());
     caliper_core_live_detach(core);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // A scene view the core refuses for good (its name is taken by an embed v1.2 view) stops its
@@ -932,6 +949,7 @@ TEST_CASE("live/net: a scene view refused for good unsubscribes instead of queue
     std::string no_gpu;
     CaliperCore* core = net_core(320, 240, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     // An embed v1.2 view named "world", from the host's CPU memory.
     std::vector<float> px(4 * 4, 0.5f);
     CaliperTensor t{};
@@ -979,7 +997,7 @@ TEST_CASE("live/net: a scene view refused for good unsubscribes instead of queue
         return std::find(un.begin(), un.end(), sub) != un.end();
     }));
     caliper_core_live_detach(core);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // ---- the scene queue (live/scene_queue.h) --------------------------------------------------------
@@ -1125,6 +1143,7 @@ TEST_CASE("live/net: a paused scene view whose queue passes its bound asks for t
     std::string no_gpu;
     CaliperCore* core = net_core(320, 240, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.add_scene();
     p.start();
@@ -1177,7 +1196,7 @@ TEST_CASE("live/net: a paused scene view whose queue passes its bound asks for t
     }));
     CHECK(sv->counts().batches == 1);   // the reset of the new state removed the frame
     caliper_core_live_detach(core);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // The scene view reads a batch's colormap and flags as the integers they are: a flag far above
@@ -1187,6 +1206,7 @@ TEST_CASE("live/net: a scene batch's colormap and flags are read as integers, wh
     std::string no_gpu;
     CaliperCore* core = net_core(320, 240, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.add_scene();
     p.start();
@@ -1232,7 +1252,7 @@ TEST_CASE("live/net: a scene batch's colormap and flags are read as integers, wh
     CHECK(big->colormap == 0u);
     CHECK(neg->colormap == 0u);
     caliper_core_live_detach(core);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series and a histogram to "
@@ -1240,6 +1260,7 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.start();
 
@@ -1414,13 +1435,14 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
 
     caliper_core_live_detach(core);
     CHECK(caliper_core_live_poll(core) == -1);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/net: a snapshot's step stamp reaches the view info when VIEWS listed timelines, step first") {
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     Json step = Json::object(), time = Json::object();
     step.set("name", "step");
@@ -1469,15 +1491,16 @@ TEST_CASE("live/net: a snapshot's step stamp reaches the view info when VIEWS li
     REQUIRE(poll_until(core, [&] { return view_status(core, "heat").updates == 5; }));
     CHECK(view_info(core, "heat").step == INT64_MIN);
     caliper_core_live_detach(core);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes them") {
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
-    auto retention = std::make_shared<caliper_live::Retention>();
     std::vector<std::pair<int64_t, float>> snapshots, resources;
+    auto retention = std::make_shared<caliper_live::Retention>();
+    CoreGuard guard(core);
     retention->snapshot = [&](const std::string& name, const caliper_live::Snapshot& snapshot) {
         if (name == "heat") snapshots.emplace_back(snapshot.step, *static_cast<float*>(snapshot.host_base));
     };
@@ -1499,7 +1522,6 @@ TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes th
     p.minor = CALIPER_NET_MINOR_3_2;
     p.welcome_caps = {CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_TIMELINES};
     p.start();
-    std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> cleanup(core, &caliper_core_shutdown);
     REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
     REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
     // Deliver several evaluations without a poll, a take, or a rendered frame.
@@ -1539,13 +1561,14 @@ TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes th
     CHECK(caliper_live_stream(core)->take_resources().empty());
     caliper_core_live_detach(core);
     retention->close();
-
+    guard.close();
 }
 
 TEST_CASE("live/net: a snapshot's cadence (protocol 3.2 draft) reaches the source's view cadences") {
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.minor = CALIPER_NET_MINOR_3_2;
     p.start();
@@ -1582,13 +1605,14 @@ TEST_CASE("live/net: a snapshot's cadence (protocol 3.2 draft) reaches the sourc
     REQUIRE(Json::parse(cadences.at("heat").data(), cadences.at("heat").size(), &c, nullptr));
     CHECK(c.find("limit")->as_string() == "budget");
     caliper_core_live_detach(core);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.start();
     const std::string port = std::to_string(p.port());
@@ -1647,13 +1671,14 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
                         core, (p.url() + "&session=" + p.id.id).c_str()) == 1, caliper_core_last_error(core));
     CHECK(status(core).pending == 0);
     CHECK(poll_until(core, [&] { return status(core).views == 5; }));
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/net: after a dropped connection the stream reconnects; views and the series continue") {
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.start();
     REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
@@ -1690,7 +1715,7 @@ TEST_CASE("live/net: after a dropped connection the stream reconnects; views and
     REQUIRE(poll_until(core, [&] { return view_status(core, "heat").updates == 2; }));
     CHECK(view_info(core, "heat").creates == 1);
     CHECK(readback(core, "heat", 8, 4) == map_ref(ramp(8, 4, 0.5f), 8, 4, 0, 0.0f, 1.0f));
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // Protocol 3.1: the native source announces `controls` and `selection`. A
@@ -1701,6 +1726,7 @@ TEST_CASE("live/net: the native source announces controls and selection, and a s
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.welcome_caps = {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SELECTION};
     p.welcome_control = true;
@@ -1770,7 +1796,7 @@ TEST_CASE("live/net: the native source announces controls and selection, and a s
     CHECK(status(core).client_alive == 1);
     CHECK(p.call([](FakeProducer& f) { return f.errors.empty() && f.closes.empty() && f.hellos == 1; }));
     CHECK(readback(core, "heat", 8, 4) == map_ref(ramp(8, 4, 1.0f), 8, 4, 0, 0.0f, 1.0f));
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // Who may control: a server that does not let this viewer control (WELCOME's
@@ -1780,6 +1806,7 @@ TEST_CASE("live/net: without WELCOME's control, or without the script's controls
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     {
         FakeProducer p;
         p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SELECTION};
@@ -1814,7 +1841,7 @@ TEST_CASE("live/net: without WELCOME's control, or without the script's controls
         poll_until(core, [] { return false; }, 100);
         CHECK(p.call([](FakeProducer& f) { return f.controls_in.size(); }) == 0);
     }
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // A data view request goes out on the view's own subscription from the frame
@@ -1824,6 +1851,7 @@ TEST_CASE("live/net: request_data_view sends VIEW_REQUEST on the view's subscrip
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.start();
     REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
@@ -1850,7 +1878,7 @@ TEST_CASE("live/net: request_data_view sends VIEW_REQUEST on the view's subscrip
     CHECK(resolved.find("source")->as_string() == "src");
     CHECK(offer.find("name")->as_string() == "heat");
     CHECK(offer.find("sources")->at(0).find("dims")->size() == 2);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 // Linked selection: a select event of a view whose axis indexes an item space
@@ -1861,6 +1889,7 @@ TEST_CASE("live/net: a select event names its item space and items, and the SELE
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SELECTION};
     p.welcome_control = false;   // a selection is not a control
@@ -1933,7 +1962,7 @@ TEST_CASE("live/net: a select event names its item space and items, and the SELE
         return false;
     }));
     CHECK(rc->details() == nullptr);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/net: a bad frame closes with the decoder's code, a bad message is answered with ERROR") {
@@ -1941,6 +1970,7 @@ TEST_CASE("live/net: a bad frame closes with the decoder's code, a bad message i
     LogLines log;
     CaliperCore* core = net_core(64, 64, &no_gpu, &log);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer p;
     p.start();
     REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
@@ -1994,7 +2024,7 @@ TEST_CASE("live/net: a bad frame closes with the decoder's code, a bad message i
         return p.call([](FakeProducer& f) { return f.closes.size() >= 2; });
     }));
     CHECK(p.call([](FakeProducer& f) { return f.closes.back(); }) == CALIPER_NET_CLOSE_UNSUPPORTED_DATA);
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/app: Attachment::attach_url through a hosted core, as the Caliper app attaches") {
@@ -2816,7 +2846,7 @@ TEST_CASE("live/controls: why a control is off, and what a checkpoint unlocks") 
     for (const char* op : {"pause", "resume", "step", "set", "run"}) CHECK(rc.why_not(op).empty());
     src.controls_now(CALIPER_NET_RUN_FINISHED, 0.001);
     rc.update(&src, 5);
-    const std::string finished = "The run finished. Start a new run or fork this run.";
+    const std::string finished = "The run finished. Start a new run.";
     for (const char* op : {"pause", "resume", "step", "set", "intervene", "interpret"}) {
         CHECK(rc.why_not(op) == finished);
     }
@@ -3168,6 +3198,104 @@ const std::string kShaA(64, 'a'), kShaB(64, 'b');
 
 }  // namespace
 
+TEST_CASE("live/programs: a failed pass and a lost device each give the change failed once") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);   // compiled
+
+    // A failed pass: the program keeps running with the error of that pass.
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    auto ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].id == "img");
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).state == "running");
+    CHECK(sync.records().at(0).error_code == "program.pass_failed");
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.pass_failed")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // the same error again: no new event
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());          // a good pass clears it without an event
+
+    link.answers.push_back(state(std::nullopt, {item("img", "running", kShaA, "program.params_mismatch")}));
+    sync.poll(link);
+    CHECK(sync.take_changes().empty());
+
+    // A lost device: the program waits to compile again on a new runtime, then compiles.
+    link.answers.push_back(state(std::nullopt, {item("img", "waiting", kShaA, "program.device_lost")}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "failed");
+    CHECK(sync.records().at(0).error_code == "program.device_lost");
+    link.answers.push_back(state(std::nullopt, {item("img", "compiled", kShaA)}));
+    sync.poll(link);
+    ch = sync.take_changes();
+    REQUIRE(ch.size() == 1);
+    CHECK(ch[0].change == "compiled");
+}
+
+TEST_CASE("live/programs: a recovered GPU pass still reports its failure and repeat failures stay distinct") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t count : {1, 2}) {
+        auto failed = item("img", "running", kShaA, "program.pass_failed");
+        const auto diagnostic = *failed.find("error");
+        failed.set("failed_passes", count);
+        failed.set("last_failure", diagnostic);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("failed_passes", count);
+        recovered.set("last_failure", diagnostic);
+        if (count == 1) link.answers.push_back(state(std::nullopt, {failed}));
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("message"));
+        CHECK(changes[0].failure.find("message")->as_string() == "why");
+        CHECK(sync.records().at(0).error_code.empty());
+    }
+}
+
+TEST_CASE("live/programs: a second device loss reports a peer failure after recovery") {
+    caliper_live::ProgramSync sync;
+    FakeProgramLink link;
+    sync.want({wanted("img", kShaA)});
+    sync.poll(link);
+    link.answers.push_back(state(1, {item("img", "running", kShaA)}));
+    sync.poll(link);
+    REQUIRE(sync.take_changes().size() == 1);
+
+    for (uint64_t occurrence : {1, 2}) {
+        auto lost = item("img", "waiting", kShaA, "program.device_lost");
+        auto failure = *lost.find("error");
+        failure.set("occurrence", occurrence);
+        auto recovered = item("img", "running", kShaA);
+        recovered.set("last_failure", failure);
+        recovered.set("failed_passes", uint64_t{0});
+        link.answers.push_back(state(std::nullopt, {recovered}));
+        sync.poll(link);
+        auto changes = sync.take_changes();
+        REQUIRE(changes.size() == 1);
+        CHECK(changes[0].change == "failed");
+        REQUIRE(changes[0].failure.find("code"));
+        CHECK(changes[0].failure.find("code")->as_string() == "program.device_lost");
+    }
+}
+
 TEST_CASE("live/programs: the script's programs follow the wanted ones by id and hash") {
     caliper_live::ProgramSync sync;
     FakeProgramLink link;
@@ -3217,7 +3345,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     sync.poll(link);
     CHECK(link.sent.size() == 2);
     link.ep = 2;                          // a new connection: the script told nothing yet
-    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.over_time"),
+    link.answers.push_back(state(std::nullopt, {item("a", "stopped", kShaA, "program.device_lost"),
                                                 item("zombie", "running", kShaA)}));
     sync.poll(link);
     // a still runs (stopped) with the same source: not sent again; b goes again; the
@@ -3227,7 +3355,7 @@ TEST_CASE("live/programs: an attachment sends each program again unless the scri
     CHECK((link.sent[3].id == "zombie" && link.sent[3].op == CALIPER_NET_PROGRAM_REMOVE));
     auto r = sync.records();
     CHECK(r.at(0).state == "stopped");
-    CHECK(r.at(0).error_code == "program.over_time");
+    CHECK(r.at(0).error_code == "program.device_lost");
     CHECK(r.at(0).line == 3);
     auto ch = sync.take_changes();
     REQUIRE(ch.size() == 1);
@@ -3473,6 +3601,7 @@ TEST_CASE("live/net: malformed replies without an operation resolve their known 
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer producer;
     producer.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERPRETATION};
     producer.welcome_control = true;
@@ -3508,7 +3637,7 @@ TEST_CASE("live/net: malformed replies without an operation resolve their known 
         const auto result = controls->interpret("trace.status", Json::object(), request);
         CHECK(result.find("error")->find("code")->as_string() == CALIPER_NET_ERR_BAD_REQUEST);
     }
-    caliper_core_shutdown(core);
+    guard.close();
 }
 
 TEST_CASE("live/controls: interpretation final replies survive late queued and duplicate replies") {
@@ -4177,6 +4306,39 @@ TEST_CASE("live/controls: run.eval keeps one request in flight and one waiting f
     CHECK(source.sent.size() == 5);
 }
 
+TEST_CASE("live/controls: an owned evaluation poll reports a refusal after acknowledgment") {
+    ScriptedSource source;
+    caliper_live::RunControls controls;
+    controls.update(&source, 0);
+
+    Json params = eval_of(1, "full", "canvas");
+    params.set("eval_id", std::string(32, 'a'));
+    const auto submitted = controls.interpret("run.eval", params, 0);
+    const auto request = request_of(submitted);
+    CHECK(submitted.find("pending")->as_bool());
+    REQUIRE(source.sent.size() == 1);
+
+    // A producer that accepts the transport request can still refuse its evaluation.
+    source.reply(request, CALIPER_NET_STATUS_ERROR);
+    source.replies.back().op = CALIPER_NET_OP_INTERPRET;
+    source.replies.back().error_code = caliper_codes::kInterpretBadRequest;
+    source.replies.back().error_message = "The producer does not support this evaluation format.";
+    controls.update(&source, 1);
+    const auto polled = controls.interpret("run.eval", Json::object(), request);
+    REQUIRE(polled.find("error"));
+    CHECK(polled.find("error")->find("code")->as_string() == caliper_codes::kInterpretBadRequest);
+    CHECK(source.sent.size() == 1);
+
+    Json evidence = eval_of(1, "scores", "evidence");
+    evidence.set("eval_id", std::string(32, 'b'));
+    evidence.set("parent_eval_id", std::string(32, 'a'));
+    const auto scored = controls.interpret("run.eval", evidence, 0);
+    REQUIRE_FALSE(scored.find("error"));
+    CHECK(scored.find("pending")->as_bool());
+    REQUIRE(source.sent.size() == 2);
+    CHECK(*source.sent.back().value.find("params") == evidence);
+}
+
 TEST_CASE("live/controls: an unkeyed run.eval and a keyed run.eval do not replace each other") {
     ScriptedSource source;
     caliper_live::RunControls controls;
@@ -4327,6 +4489,7 @@ TEST_CASE("live/net: read-only connection without WELCOME control still sends ru
     std::string no_gpu;
     CaliperCore* core = net_core(64, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
     FakeProducer producer;
     producer.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERPRETATION};
     producer.welcome_control = false;
@@ -4360,5 +4523,72 @@ TEST_CASE("live/net: read-only connection without WELCOME control still sends ru
         return f.controls_in.back().interpretation.find("method")->as_string();
     });
     CHECK(sent_method == "run.eval");
-    caliper_core_shutdown(core);
+    guard.close();
+}
+
+TEST_CASE("live/net: stamped series deltas fill per-value steps and view step while unstamped series do not") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    std::unique_ptr<CaliperCore, decltype(&caliper_core_shutdown)> cleanup(core, &caliper_core_shutdown);
+
+    {
+        FakeProducer plain;
+        plain.start();
+        REQUIRE(caliper_core_live_attach_url(core, plain.url().c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return plain.call([](FakeProducer& f) { return f.sub_of.count("loss"); }) == 1; }));
+        plain.call([](FakeProducer& f) {
+            f.append({1.0f, 2.0f, 3.0f});
+            return 0;
+        });
+        REQUIRE(poll_until(core, [&] { return values(core, "loss").size() == 3; }));
+        std::vector<int64_t> steps;
+        REQUIRE(caliper_live_stream(core) != nullptr);
+        CHECK_FALSE(caliper_live_stream(core)->series_steps("loss", 0, 3, &steps));
+        CHECK(view_info(core, "loss").step == INT64_MIN);
+        caliper_core_live_detach(core);
+    }
+
+    FakeProducer p;
+    Json step = Json::object(), time_tl = Json::object();
+    step.set("name", "step");
+    step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+    time_tl.set("name", "time");
+    time_tl.set("kind", CALIPER_NET_TIMELINE_TIME);
+    p.timelines = Json::array();
+    p.timelines.push(step);
+    p.timelines.push(time_tl);
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_TIMELINES};
+    p.start();
+    REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.count("loss"); }) == 1; }));
+
+    p.call([](FakeProducer& f) {
+        auto send_delta = [&](uint64_t start, uint64_t total, const std::vector<float>& vals,
+                              const std::vector<int64_t>& stamps) {
+            wire::Series s;
+            s.sub = f.sub_of.at("loss");
+            s.view = "loss";
+            s.start = start;
+            s.total = total;
+            s.stamp_ns = 1000;
+            s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {(int64_t)vals.size()},
+                                           vals.data(), vals.size() * sizeof(float));
+            s.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {(int64_t)vals.size(), 2},
+                                           stamps.data(), stamps.size() * sizeof(int64_t));
+            f.send(s);
+        };
+        send_delta(0, 3, {10.0f, 20.0f, 30.0f}, {0, 100, 1, 200, 4, 400});
+        send_delta(2, 4, {35.0f, 40.0f}, {5, 500, 8, 800});
+        send_delta(6, 8, {70.0f, 80.0f}, {CALIPER_NET_STAMP_ABSENT, 900, 12, 1200});
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return values(core, "loss").size() == 8; }));
+
+    std::vector<int64_t> steps;
+    REQUIRE(caliper_live_stream(core) != nullptr);
+    REQUIRE(caliper_live_stream(core)->series_steps("loss", 0, 8, &steps));
+    CHECK(steps == std::vector<int64_t>{0, 1, 5, 8, INT64_MIN, INT64_MIN, INT64_MIN, 12});
+    CHECK(view_info(core, "loss").step == 12);
 }

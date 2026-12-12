@@ -786,10 +786,11 @@ copies = [
 ]
 
 [entries."app.launch_refused"]
-summary = "Caliper App refuses to launch the instrument because the loader status is not `READY`."
+summary = "The instrument status prevents launch, or the previous host for this instrument still needs cleanup."
 source = "src/main.cpp"
 status = "active"
 copies = [
+    { file = "src/host/instrument_process/launch.cpp", pattern = '\bkAppLaunchRefused\b' },
     { file = "src/main.cpp", pattern = '\bcaliper_codes::kAppLaunchRefused\b' },
     { file = "src/builder/mcp/app_client.cpp", pattern = '\bcaliper_codes::kAppLaunchRefused\b' },
     { file = "python/caliper/agent/caliper_api.py", pattern = '\bAPP_LAUNCH_REFUSED\b' },
@@ -1995,12 +1996,14 @@ copies = [
 ]
 
 [entries."history.conflict"]
-summary = "The workspace or blueprint state changes after command preparation or approval."
+summary = "The workspace or blueprint state changes after command preparation or approval, or `run.start` cannot use the reviewed Python interpreter."
 source = "src/builder/commands/registry.cpp"
 status = "active"
 copies = [
     { file = "src/builder/commands/registry.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
+    { file = "src/builder/session/runner_commands.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
     { file = "src/host/builder/approval_cards.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
+    { file = "src/host/runner/model_runner.cpp", pattern = '\bcaliper_codes::kHistoryConflict\b' },
 ]
 
 [entries."history.inconsistent"]
@@ -2973,6 +2976,14 @@ copies = [
     { file = "src/builder/mcp/app_client.cpp", pattern = '\bcaliper_codes::kMcpBadResponse\b' },
 ]
 
+[entries."mcp.bad_schema_path"]
+summary = "The `path` argument passed to `tool_schema` does not resolve to an argument schema node."
+source = "src/builder/mcp/tools.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/tools.cpp", pattern = '\bcaliper_codes::kMcpBadSchemaPath\b' },
+]
+
 [entries."mcp.cancelled"]
 summary = "The caller cancels the MCP tool call before Caliper API answers."
 source = "src/builder/mcp/app_client.cpp"
@@ -3059,6 +3070,14 @@ source = "src/builder/mcp/app_client.cpp"
 status = "active"
 copies = [
     { file = "src/builder/mcp/app_client.cpp", pattern = '\bcaliper_codes::kMcpUnauthorized\b' },
+]
+
+[entries."mcp.unknown_tool"]
+summary = "The `name` argument passed to `tool_schema` does not match an available MCP tool."
+source = "src/builder/mcp/tools.cpp"
+status = "active"
+copies = [
+    { file = "src/builder/mcp/tools.cpp", pattern = '\bcaliper_codes::kMcpUnknownTool\b' },
 ]
 
 # --- panel.* ---
@@ -3293,13 +3312,11 @@ copies = [
 ]
 
 [entries."piece.ui_check_timeout"]
-summary = "Luau static type checking of a `ui.luau` piece exceeds the type-check time limit."
+summary = "Former refusal when the Luau static type check exceeded the removed 0.5 s module time limit."
 source = "src/host/ui_piece/ui_vm.cpp"
-status = "active"
-copies = [
-    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
-    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kPieceUiCheckTimeout\b' },
-]
+status = "retired"
+replaced_by = "piece.ui_type_error"
+copies = []
 
 [entries."piece.ui_lint_baked_data"]
 summary = "A ui.luau script embeds a table literal with more than 128 numeric constants instead of reading live tensors or calling run.eval."
@@ -3375,7 +3392,7 @@ copies = [
 ]
 
 [entries."piece.ui_lint_unreadable_text"]
-summary = "A ui.luau text call sets an explicit font size outside the readable [9.0, 72.0] logical-pixel range."
+summary = "A ui.luau text call sets an explicit font size below the 9.0 logical-pixel minimum."
 source = "src/host/ui_piece/ui_lint.cpp"
 status = "active"
 copies = [
@@ -3720,12 +3737,14 @@ copies = [
 ]
 
 [entries."program.device_lost"]
-summary = "The GPU device resets during a producer compute pass and halts all programs."
+summary = "The process lost the GPU device during a pass (Metal: access revoked or device removed); the runtime stops every program, and the library runs them again on a new runtime."
 source = "src/builder/include/caliper_builder/programs/sandbox.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
+    { file = "python/caliper/_programs.py", pattern = '\bPROGRAM_DEVICE_LOST\b' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '\bcaliper_codes::kProgramDeviceLost\b' },
 ]
 
 [entries."program.directive_not_allowed"]
@@ -3883,6 +3902,15 @@ copies = [
     { file = "python/caliper/_programs_cadence.py", pattern = '\bPROGRAM_OVER_BUDGET\b' },
 ]
 
+[entries."program.slow_pass"]
+summary = "A program's median pass takes longer than its stated `time_ms`, thus it runs at a lower rate and keeps running."
+source = "python/caliper/_programs_cadence.py"
+status = "active"
+copies = [
+    { file = "python/caliper/_programs_cadence.py", pattern = '\bPROGRAM_SLOW_PASS\b' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '\bcaliper_codes::kProgramSlowPass\b' },
+]
+
 [entries."program.over_limits"]
 summary = "A GPU program exceeds count, workgroup, parameter, time, or memory declaration limits."
 source = "src/builder/include/caliper_builder/programs/sandbox.h"
@@ -3903,16 +3931,6 @@ copies = [
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOverMemory\b' },
 ]
 
-[entries."program.over_time"]
-summary = "A producer compute pass exceeds the `time_ms` budget and stops."
-source = "src/builder/include/caliper_builder/programs/sandbox.h"
-status = "active"
-copies = [
-    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramOverTime\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramOverTime\b' },
-    { file = "python/caliper/_programs_step.py", pattern = '\bPROGRAM_OVER_TIME\b' },
-]
-
 [entries."program.over_web_limits"]
 summary = "A piece pass exceeds WebGPU default limits for slots, textures, stage variables, or workgroups."
 source = "src/builder/include/caliper_builder/programs/pieces.h"
@@ -3929,6 +3947,15 @@ status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramParamsMismatch\b' },
     { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramParamsMismatch\b' },
+]
+
+[entries."program.pass_failed"]
+summary = "The driver ended a pass's command buffer with a GPU error; the program keeps running and runs again at its next pass."
+source = "src/host/producer/producer.mm"
+status = "active"
+copies = [
+    { file = "python/caliper/_programs_step.py", pattern = '\bPROGRAM_PASS_FAILED\b' },
+    { file = "cpp/src/program_runtime.cpp", pattern = '\bcaliper_codes::kProgramPassFailed\b' },
 ]
 
 [entries."program.reserved_name"]
@@ -3964,15 +3991,6 @@ source = "src/builder/include/caliper_builder/programs/pieces.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramTargetCycle\b' },
-]
-
-[entries."program.timeout"]
-summary = "A producer GPU compute pass times out and halts all programs on the runtime."
-source = "src/builder/include/caliper_builder/programs/sandbox.h"
-status = "active"
-copies = [
-    { file = "src/builder/include/caliper_builder/programs/sandbox.h", pattern = '\bcaliper_codes::kProgramTimeout\b' },
-    { file = "src/host/producer/producer.mm", pattern = '\bcaliper_codes::kProgramTimeout\b' },
 ]
 
 [entries."program.too_large"]
@@ -4345,6 +4363,14 @@ source = "src/builder/include/caliper_builder/session/runner_commands.h"
 status = "active"
 copies = [
     { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '\bcaliper_codes::kRunExists\b' },
+]
+
+[entries."run.fork_unavailable"]
+summary = "The Training Debugger adds run forks. Until then, run.fork refuses."
+source = "src/builder/include/caliper_builder/session/runner_commands.h"
+status = "active"
+copies = [
+    { file = "src/builder/include/caliper_builder/session/runner_commands.h", pattern = '\bcaliper_codes::kRunForkUnavailable\b' },
 ]
 
 [entries."run.no_step"]

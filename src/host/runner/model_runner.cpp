@@ -194,6 +194,7 @@ struct Run {
     std::string script_path;   // absolute
     std::string kind = "script";
     std::string model, dictionary, prompt;
+    bool shipped = false;      // the app's shipped script: no workspace interpreter, no workspace import path
     std::string dir, link_file, output;
     std::unique_ptr<ChildProcess> proc;
     Clock::time_point started = Clock::now();
@@ -772,10 +773,25 @@ private:
 
 // ---- the runner ------------------------------------------------------------
 
-std::string runner_python(const ModelRunner::Options& options, std::string* error) {
+cb::RunInterpreter runner_interpreter(const ModelRunner::Options& options, std::string* error, bool shipped) {
+    // Resolve relative choices in the app's directory. Keep the symlink spelling for virtual environments.
+    const auto invocation_path = [error](const fs::path& path, const std::string& source) -> cb::RunInterpreter {
+        if (path.is_absolute()) return {path.u8string(), source};
+        std::error_code ec;
+        const fs::path absolute = fs::absolute(path, ec);
+        if (!ec && absolute.is_absolute()) return {absolute.u8string(), source};
+        if (error) *error = "Could not make the Python interpreter path absolute.";
+        return {};
+    };
     std::string configured = options.python;
-    if (configured.empty())
-        if (const char* e = std::getenv(caliper_env::kRunPython); e && *e) configured = e;
+    std::string source = options.python_source.empty() ? "option" : options.python_source;
+    if (configured.empty()) {
+        source = "path";
+        if (const char* env = std::getenv(caliper_env::kRunPython); env && *env) {
+            configured = env;
+            source = "environment";
+        }
+    }
     if (configured.empty()) {
 #ifdef _WIN32
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "Scripts" / "python.exe";
@@ -783,15 +799,14 @@ std::string runner_python(const ModelRunner::Options& options, std::string* erro
         const fs::path venv = fs::u8path(options.workspace) / ".venv" / "bin" / "python";
 #endif
         std::error_code ec;
-        if (fs::exists(venv, ec)) return venv.u8string();
-        const std::string managed = caliper::managed_python_executable();
-        if (!managed.empty()) return managed;
+        if (!shipped && fs::exists(venv, ec)) return invocation_path(venv, "workspace");
+        if (const std::string managed = caliper::managed_python_executable(); !managed.empty())
+            return invocation_path(fs::u8path(managed), "managed");
     }
-    // An absolute path is used as it is, so that a virtual environment's
-    // interpreter keeps its environment.
+    // Keep an absolute invocation path so a virtual environment keeps its environment.
     if (!configured.empty() && fs::u8path(configured).is_absolute()) {
         std::error_code ec;
-        if (fs::is_regular_file(fs::u8path(configured), ec)) return configured;
+        if (fs::is_regular_file(fs::u8path(configured), ec)) return {configured, source};
         if (error) *error = "The Python interpreter " + configured + " is not a file.";
         return {};
     }
@@ -800,7 +815,11 @@ std::string runner_python(const ModelRunner::Options& options, std::string* erro
         if (error) *error = py.error.message;
         return {};
     }
-    return py.path;
+    return invocation_path(fs::u8path(py.path), source);
+}
+
+std::string runner_python(const ModelRunner::Options& options, std::string* error, bool shipped) {
+    return runner_interpreter(options, error, shipped).path;
 }
 
 namespace {
@@ -823,10 +842,10 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
     } else {
         // Keep a watched model alive after a successful script return. Standalone
         // scripts and older producer packages retain their own exit behavior.
-        spec.args = {"-c", R"py(import os, runpy, sys
-sys.argv = sys.argv[1:]
-sys.path[0] = os.path.dirname(sys.argv[0])
-try:
+        // A shipped script runs with -P, so that neither the script folder nor the working folder is on the
+        // import path, and a file of the workspace cannot take the place of an installed module.
+        const char* path_line = r.shipped ? "" : "sys.path[0] = os.path.dirname(sys.argv[0])\n";
+        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(try:
     runpy.run_path(sys.argv[0], run_name="__main__")
 except SystemExit as exit:
     if exit.code not in (None, 0):
@@ -835,6 +854,7 @@ finish = getattr(sys.modules.get("caliper"), "finish", None)
 if finish is not None:
     finish()
 )py", r.script_path};
+        if (r.shipped) spec.args.insert(spec.args.begin(), "-P");
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
     for (auto& kv : current_environment())
@@ -950,6 +970,10 @@ std::string ModelRunner::frame(bool attached, const std::string& attached_link, 
     return next;
 }
 
+cb::RunInterpreter ModelRunner::interpreter() {
+    return runner_interpreter(state_->options, nullptr);
+}
+
 std::vector<cb::RunEntry> ModelRunner::list() {
     std::unique_lock<std::mutex> lock(state_->m);
     return list_locked(lock);
@@ -993,9 +1017,26 @@ std::vector<cb::RunEntry> ModelRunner::list_locked(std::unique_lock<std::mutex>&
 
 cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* out) {
     RunnerState& s = *state_;
+    const auto& reviewed = request.reviewed_interpreter;
     std::string py_error;
-    const std::string python = runner_python(s.options, &py_error);
-    if (python.empty()) return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
+    const std::string python = reviewed ? reviewed->path : runner_python(s.options, &py_error, request.shipped);
+    const auto interpreter_changed = [&] {
+        try {
+            return (!python.empty() && request.reviewed_interpreter_identity.empty()) ||
+                   runner_interpreter(s.options, &py_error, request.shipped) != *reviewed ||
+                   cb::run_interpreter_identity(python) != request.reviewed_interpreter_identity;
+        } catch (const fs::filesystem_error&) {
+            return true;
+        }
+    };
+    const auto conflict = [] {
+        return fail(caliper_codes::kHistoryConflict,
+                    "The Python interpreter changed before launch. Review the run again.");
+    };
+    if (python.empty()) {
+        if (reviewed && interpreter_changed()) return conflict();
+        return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
+    }
     std::vector<cb::Event> events;
     {
         std::lock_guard<std::mutex> lock(s.m);
@@ -1026,6 +1067,7 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
         run->entry.params = request.params.is_object() ? request.params : json::object();
         run->script_path = request.script_path;
         run->kind = request.kind;
+        run->shipped = request.shipped && request.kind == "script";
         run->model = request.model;
         run->dictionary = request.dictionary;
         run->prompt = request.prompt;
@@ -1034,9 +1076,18 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
         run->output = (dir / "output.log").u8string();
 
         std::string err;
-        run->proc = start_child(run_spec(s.options, python, *run, {}), &err);
+        ChildSpec spec = run_spec(s.options, python, *run, {});
+        bool changed = false;
+        if (reviewed) {
+            spec.check_program = [&] {
+                changed = interpreter_changed();
+                return !changed;
+            };
+        }
+        run->proc = start_child(spec, &err);
         if (!run->proc) {
             fs::remove_all(dir, ec);
+            if (changed) return conflict();
             return fail(cb::kRunStartFailed, err);
         }
         run->started = Clock::now();
@@ -1057,10 +1108,12 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
 cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out) {
     RunnerState& s = *state_;
     // A fork from a kept checkpoint starts at once, thus it needs the interpreter now.
-    std::string python;
+    // A parent that the app shipped has forks that keep the workspace out, as it did.
+    std::string python, shipped_python;
     if (request.step) {
         std::string py_error;
         python = runner_python(s.options, &py_error);
+        shipped_python = runner_python(s.options, &py_error, true);
         if (python.empty())
             return fail(cb::kRunStartFailed, py_error.empty() ? "No Python interpreter was found." : py_error);
     }
@@ -1165,6 +1218,7 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
         run->entry.parent = request.parent;
         run->script_path = parent->script_path;
         run->kind = parent->kind;
+        run->shipped = parent->shipped;
         run->model = parent->model;
         run->dictionary = parent->dictionary;
         run->prompt = parent->prompt;
@@ -1175,6 +1229,13 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
         if (request.step) {
             run->offset = std::min<std::uint64_t>(kept_step, s.options.max_series_values);
             std::string err;
+            if (run->shipped) {
+                if (shipped_python.empty()) {
+                    fs::remove_all(dir, ec);
+                    return fail(cb::kRunStartFailed, "No Python interpreter was found for the shipped script.");
+                }
+                python = shipped_python;
+            }
             run->proc = start_child(
                 run_spec(s.options, python, *run, {{caliper_env::kRunResume, resume.u8string()}, {caliper_env::kRunParent, request.parent}}),
                 &err);
@@ -1400,7 +1461,7 @@ void ModelRunner::loop() {
                     }
                     // The checkpoint is there: the fork starts from it.
                     std::string py_error;
-                    const std::string python = runner_python(s.options, &py_error);
+                    const std::string python = runner_python(s.options, &py_error, f.shipped);
                     const ChildSpec spec =
                         run_spec(s.options, python, f, {{caliper_env::kRunResume, rep.message}, {caliper_env::kRunParent, id}});
                     // checkpoint-<step>.<ext> (the process contract) gives the step of the checkpoint.

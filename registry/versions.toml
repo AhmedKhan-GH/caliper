@@ -6,6 +6,21 @@
 
 schema_version = 1
 
+[entries.product]
+title = "Caliper"
+value = "0.1.0"
+summary = "Semantic version of the Caliper release. The start screen, the app bundle, the docs and the site show it. The `[compat].min_host` key of an instrument checks a separate host compatibility version, not this version."
+source = "registry/versions.toml generates CALIPER_VERSION_PRODUCT in src/caliper_versions.gen.h for the start screen and the live connection hello, and in cmake/caliper_versions.gen.cmake for the CFBundleShortVersionString and CFBundleVersion of Caliper.app."
+status = "active"
+copies = [
+    { file = "docs/index.md", pattern = '^This repository builds Caliper `(?P<value>[0-9]+\.[0-9]+\.[0-9]+)`\.' },
+    { file = "docs/agents/http-api.md", pattern = '"version":"(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"\}' },
+    { file = "docs/reference/instrument-commands.md", pattern = '^version (?P<value>[0-9]+\.[0-9]+\.[0-9]+)$' },
+    { file = "site/index.html", pattern = '<p class="demo-index">Version (?P<value>[0-9]+\.[0-9]+\.[0-9]+)</p>' },
+    { file = "site/index.html", pattern = 'Caliper (?P<value>[0-9]+\.[0-9]+\.[0-9]+) runs on Apple Silicon' },
+    { file = "site/index.html", pattern = 'releases/download/v(?P<value>[0-9]+\.[0-9]+\.[0-9]+)/' },
+]
+
 [entries.abi_epoch]
 title = "Instrument ABI Epoch"
 value = 4
@@ -99,7 +114,9 @@ value = "0.1.0"
 summary = "Semantic version that tracks the caliper Python package and Caliper AI."
 source = "registry/versions.toml generates PYTHON_PACKAGE in python/caliper/_versions_gen.py for pyproject.toml, python/caliper, and python/caliper/agent."
 status = "active"
-copies = []
+copies = [
+    { file = "site/index.html", pattern = 'caliper-(?P<value>[0-9]+\.[0-9]+\.[0-9]+)-cp312-cp312-macosx_14_0_arm64\.whl' },
+]
 
 [entries.cpp_package]
 title = "Caliper C++"
@@ -138,6 +155,7 @@ status = "active"
 copies = [
     { file = "cmake/Dependencies.cmake", pattern = '^set\(PYTORCH_VERSION "(?P<value>[0-9]+\.[0-9]+\.[0-9]+)"\)$' },
     { file = ".github/workflows/build.yml", pattern = '^  LIBTORCH_VERSION: (?P<value>[0-9]+\.[0-9]+\.[0-9]+)$' },
+    { file = ".github/workflows/sanitizers.yml", pattern = '^  LIBTORCH_VERSION: (?P<value>[0-9]+\.[0-9]+\.[0-9]+)$' },
     { file = "README.md", pattern = 'alt="LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)"' },
     { file = "README.md", pattern = 'img\.shields\.io/badge/LibTorch-(?P<value>[0-9]+\.[0-9]+\.[0-9]+)-' },
     { file = "README.md", pattern = 'Caliper instruments use \*\*LibTorch (?P<value>[0-9]+\.[0-9]+\.[0-9]+)\*\*\.' },
@@ -167,4 +185,15 @@ source = "The apache-arrow-19.0.1 release source archive of the Apache archive s
 status = "active"
 copies = [
     { file = "src/host/instrument_process/arrow.cmake", pattern = '^set\(CALIPER_ARROW_VERSION (?P<value>[0-9.]+)\)$' },
+]
+
+[entries.producer_abi]
+title = "Producer Runtime ABI"
+value = 6
+summary = "Integer version of the C ABI of the producer runtime (caliper_producer.h), which the Python library and the C++ SDK check for equality before they use the runtime."
+source = "src/host/producer/caliper_producer.h defines CALIPER_PRODUCER_ABI_VERSION; its comment lists what each version changed."
+status = "active"
+copies = [
+    { file = "src/host/producer/caliper_producer.h", pattern = '^#define CALIPER_PRODUCER_ABI_VERSION (?P<value>\d+)u$' },
+    { file = "python/caliper/_programs.py", pattern = '^PRODUCER_ABI = (?P<value>\d+)\b' },
 ]

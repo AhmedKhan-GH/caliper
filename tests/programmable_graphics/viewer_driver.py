@@ -11,8 +11,8 @@ and reads the page's list of programs. Each program must be running, and each pa
 Then the app opens another blueprint, and the page of the saved dashboard must say that the app does not have it open: the
 banner, and the state of each panel.
 
-Waits on events and published state only. Exit 0 passes, 77 skips (no app, no torch or Metal, no Node with the web
-package, no WebAssembly views), 1 fails.
+Waits on events and published state only. Exit 0 passes, 77 skips a missing prerequisite, and 1 fails.
+Set CALIPER_REQUIRE_GPU=1 to fail when a prerequisite is missing.
 
 usage: viewer_driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--projects webgpu,swiftshader]
 """
@@ -42,9 +42,13 @@ NOT_OPEN = "The app does not have this instrument open. It shows data when the i
 def page(url, project, mode):
     p = subprocess.run(["node", str(HERE / "viewer_page.mjs"), "--web", str(ROOT / "web"), "--url", url,
                         "--project", project, "--mode", mode], capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        detail = (p.stderr.strip() or p.stdout.strip())[-800:]
+        raise Fail(f"viewer_page.mjs failed ({project}/{mode}, exit {p.returncode}): {detail}")
     lines = [ln for ln in p.stdout.splitlines() if ln.startswith("{")]
     if not lines:
-        raise Fail(f"viewer_page.mjs printed no result (exit {p.returncode}): {p.stderr[-800:]}")
+        detail = (p.stderr.strip() or p.stdout.strip())[-800:]
+        raise Fail(f"viewer_page.mjs printed no result (exit {p.returncode}): {detail}")
     return json.loads(lines[-1])
 
 
@@ -53,7 +57,7 @@ def build(r, c):
     r.call("blueprint_new", {"title": "Viewer Check"})
     r.call("run_start", {
         "script": d.SCRIPT,
-        "args": ["--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
+        "args": ["--device", "mps", "--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
     })
     c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
     c.until("the run is running and attached",
@@ -112,14 +116,32 @@ def run(a):
            if k not in ("CALIPER_API", "CALIPER_AUTOLAUNCH", "CALIPER_EXIT_AFTER", "CALIPER_INSTRUMENT_PATH")
            and not k.startswith("CALIPER_RUN_")}
     env["PYTHONPATH"] = str(ROOT / "python") + os.pathsep + env.get("PYTHONPATH", "")
-    pre = subprocess.run([a.python, "-c", "import numpy, torch, torchvision, caliper, caliper._netio, caliper._producer"],
-                         env=env, capture_output=True, text=True)
+    pre = subprocess.run([a.python, "-c", """
+import importlib
+import sys
+
+for name in sys.argv[1:]:
+    try:
+        importlib.import_module(name)
+    except ModuleNotFoundError as exc:
+        if exc.name != name:
+            raise
+        print(f"Missing viewer prerequisite: {name}", file=sys.stderr)
+        raise SystemExit(77)
+""", "numpy", "torch", "torchvision", "caliper", "caliper._netio", "caliper._producer"],
+        env=env, capture_output=True, text=True)
+    detail = pre.stderr.strip() or pre.stdout.strip()
+    if pre.returncode == SKIP and any(ln.startswith("Missing viewer prerequisite: ") for ln in detail.splitlines()):
+        raise Skip(detail)
     if pre.returncode != 0:
-        raise Skip("torch, torchvision, numpy, the native network sender or the producer module is missing")
+        raise Fail(f"Python dependency check failed (exit {pre.returncode}): {detail}")
     gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
                          env=env, capture_output=True, text=True)
+    if gpu.returncode == 3:
+        raise Skip("PyTorch MPS is unavailable on this machine")
     if gpu.returncode != 0:
-        raise Skip("this machine has no Metal device for torch")
+        detail = gpu.stderr.strip() or gpu.stdout.strip()
+        raise Fail(f"PyTorch MPS probe failed (exit {gpu.returncode}): {detail}")
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     (work / "data").mkdir(parents=True)
@@ -205,6 +227,9 @@ def main():
     try:
         res = run(a)
     except Skip as e:
+        if os.environ.get("CALIPER_REQUIRE_GPU") == "1":
+            print(f"caliper_dashboard_viewer_acceptance FAILED: {e}")
+            return 1
         print(f"caliper_dashboard_viewer_acceptance skipped: {e}")
         return SKIP
     except Fail as e:

@@ -152,6 +152,59 @@ def _approximate_size(num_bytes: int) -> str:
     return f"{round(num_bytes / 1_000_000)} MB"
 
 
+MNIST_SHOTS: tuple[dict[str, str], ...] = (
+    {
+        "instrument": "Class Separation",
+        "caption": "Class 2 axis drag.",
+        "alt": (
+            "Class Separation in Caliper App at step 400 of MNIST training, caught mid-rotation "
+            "of the Grand Tour while dragging the Class 2 axis handle with Digit 259\u2019s step "
+            "trail enabled beside the Test Digit Inspector, confusion matrix, and batch accuracy curve."
+        ),
+    },
+    {
+        "poster": "site/assets/examples/mnist-stroke-evidence.jpg",
+        "instrument": "Stroke Evidence",
+        "caption": "Digit 7 mid-draw.",
+        "alt": (
+            "Stroke Evidence in Caliper App at step 400 of MNIST training, caught mid-draw on a "
+            "partial stroke of digit 7 with the brush ring at the pen tip, live 95.2 percent "
+            "prediction, layer activation maps, and 23-by-23 occlusion evidence."
+        ),
+    },
+    {
+        "poster": "site/assets/examples/mnist-decision-boundary.jpg",
+        "instrument": "Decision Boundary",
+        "caption": "4 \u2192 9 at \u03b1* = 0.54.",
+        "alt": (
+            "Decision Boundary in Caliper App at step 400 of MNIST training, with the blend slider "
+            "held at 0.5487 near the 0.5385 flip point where the prediction crosses from digit 4 "
+            "to digit 9."
+        ),
+    },
+    {
+        "poster": "site/assets/examples/mnist-spatial-robustness.jpg",
+        "instrument": "Spatial Robustness",
+        "caption": "+22\u00b0, +1.5 px.",
+        "alt": (
+            "Spatial Robustness in Caliper App at step 400 of MNIST training, with the rotation "
+            "ring handle dragged to +22 degrees and a +1.5 pixel horizontal shift selected on "
+            "the cross-entropy loss landscape."
+        ),
+    },
+    {
+        "poster": "site/assets/examples/mnist-digit-occlusion.jpg",
+        "instrument": "Digit Occlusion",
+        "caption": "6 px cover on 7.",
+        "alt": (
+            "Digit Occlusion in Caliper App at step 400 of MNIST training, with a 6-pixel grey "
+            "cover dragged onto the upper corner of digit 7 beside the 529-position "
+            "correct-class probability map."
+        ),
+    },
+)
+
+
 def render_builtin_card(demo: dict[str, Any], *, index: int) -> str:
     """Render one card for a demo that ships with Caliper App, after the layout of render_card."""
     demo_id = str(demo["id"])
@@ -166,16 +219,48 @@ def render_builtin_card(demo: dict[str, Any], *, index: int) -> str:
         for dl in demo.get("downloads", [])
     ]
     req_items = "\n".join(f"                <li>{_esc(req)}</li>" for req in reqs)
+    if demo_id == "mnist":
+        card_class = "example-card example-card-wide"
+        shot_lines = [
+            f'            <a class="card-shots" href="{_esc(docs_href)}" '
+            f'aria-label="{_esc(title)} documentation">'
+        ]
+        for shot_idx, shot in enumerate(MNIST_SHOTS):
+            shot_src = poster_src if shot_idx == 0 else "../" + shot["poster"].removeprefix("site/")
+            shot_loading = loading if shot_idx == 0 else "lazy"
+            shot_lines.extend(
+                [
+                    '              <figure class="card-shot">',
+                    (
+                        f'                <img src="{_esc(shot_src)}" width="1600" height="1000" '
+                        f'alt="{_esc(shot["alt"])}" loading="{shot_loading}" decoding="async">'
+                    ),
+                    (
+                        f'                <figcaption class="card-cap"><b>{_esc(shot["instrument"])}</b>'
+                        f" \u00b7 {_esc(shot['caption'])}</figcaption>"
+                    ),
+                    "              </figure>",
+                ]
+            )
+        shot_lines.append("            </a>")
+        stage_inner = "\n".join(shot_lines)
+    else:
+        card_class = "example-card"
+        stage_inner = "\n".join(
+            [
+                f'            <a class="card-media" href="{_esc(docs_href)}">',
+                (
+                    f'              <img src="{_esc(poster_src)}" alt="{_esc(title)} window screenshot" '
+                    f'loading="{loading}" decoding="async">'
+                ),
+                "            </a>",
+            ]
+        )
     return "\n".join(
         [
-            f'        <article class="example-card" id="example-{_esc(demo_id)}">',
+            f'        <article class="{card_class}" id="example-{_esc(demo_id)}">',
             '          <div class="card-stage">',
-            f'            <a class="card-media" href="{_esc(docs_href)}">',
-            (
-                f'              <img src="{_esc(poster_src)}" alt="{_esc(title)} window screenshot" '
-                f'loading="{loading}" decoding="async">'
-            ),
-            "            </a>",
+            stage_inner,
             "          </div>",
             '          <div class="card-body">',
             '            <div class="card-main">',

@@ -43,7 +43,7 @@ Caliper AI (`caliper-agent`) is Caliper's built-in ACP agent and runs in a separ
 
 | Aspect | Side Chat | Caliper AI (Widget Role) |
 |---|---|---|
-| Purpose | Conversations and larger tasks: new dashboards, loader scripts, project code, and explanations | One panel, selection, dropped file, or property in a few seconds |
+| Purpose | Conversations and larger tasks: new instruments, loader scripts, project code, and explanations | One panel, selection, dropped file, or property in a few seconds |
 | Agent | Your own ACP agent: Claude Code, Codex, Antigravity, opencode, or any custom command | `caliper-agent`, Caliper's built-in ACP agent |
 | Model | Any hosted or local model that your agent supports | Claude Haiku 5.5 at low effort by default, another hosted model, or a local model server |
 | Login | Done once in your terminal with the agent itself. The app never sees a credential | A provider key stored in the system credential store. A local model server needs no key |
@@ -88,7 +88,7 @@ Caliper AI in its widget role can use only the commands that apply to its target
 Caliper AI hands a request to the side chat in three cases:
 
 - You choose **Ask in chat** in its prompt.
-- The request goes beyond one target, such as a new dashboard, a loader, project code, or a long explanation. The agent says so and offers **Ask in chat**.
+- The request goes beyond one target, such as a new instrument, a loader, project code, or a long explanation. The agent says so and offers **Ask in chat**.
 - No provider is set up, or the chosen model lacks tool support. In that case, ⌘K offers only **Ask in chat**.
 
 The side chat receives your request together with what Caliper AI knew. This context holds the blueprint fragment of the target, the schema and sample of its data, your selection, and a panel image when the chat agent accepts images. It also holds the conversation so far, with the proposed change marked as not applied. You see the whole message in the side chat, and the chat agent continues from there.

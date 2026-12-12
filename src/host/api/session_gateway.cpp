@@ -5,6 +5,7 @@
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/session/events.h>
+#include <caliper_builder/session/runner_commands.h>
 #include <caliper_builder/session/session.h>
 
 #include <nlohmann/json.hpp>
@@ -98,10 +99,10 @@ public:
         }
     }
 
-    std::string approval_json(const std::string& approval_id) override {
+    std::string approval_json(const std::string& approval_id, const std::string& browser_session) override {
         try {
             return approval_state_json(approval_id, session_.queue().approval_outcome(approval_id),
-                                       session_.registry().pending_approvals());
+                                       session_.registry().pending_approvals(), browser_session);
         } catch (...) {
             return "{\"approval\":null,\"result\":null,\"state\":\"unknown\"}";
         }
@@ -198,7 +199,8 @@ std::unique_ptr<PendingCommand> queued_command(std::future<CommandResult> result
 }
 
 std::string approval_state_json(const std::string& approval_id, const std::optional<CommandResult>& outcome,
-                                const std::vector<caliper_builder::PendingApproval>& pending) {
+                                const std::vector<caliper_builder::PendingApproval>& pending,
+                                const std::string& browser_session) {
     try {
         json j{{"approval", approval_id}, {"state", "unknown"}, {"result", nullptr}};
         if (outcome) {
@@ -212,7 +214,13 @@ std::string approval_state_json(const std::string& approval_id, const std::optio
                 j["state"] = "pending";
                 j["name"] = p.invocation.name;
                 j["origin"] = caliper_builder::command_origin_name(p.invocation.origin);
-                j["review"] = p.review;
+                const bool show_review = p.invocation.name != "run.start" ||
+                                         caliper_builder::browser_owns_run_approval(p, browser_session);
+                j["review"] = show_review ? p.review : json(nullptr);
+                if (show_review && p.invocation.name == "run.start") {
+                    if (const auto interpreter = caliper_builder::run_review_interpreter(p.review))
+                        j["review"]["interpreter"]["path"] = caliper_builder::run_review_path_text(interpreter->path);
+                }
                 break;
             }
         }
