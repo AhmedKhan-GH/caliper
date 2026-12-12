@@ -247,14 +247,12 @@ TEST_CASE("ui_vector: Affine2D stack, singular safety, depth overflow, and local
     REQUIRE(surface.pop_transform());
     CHECK(surface.transform_depth() == 0);
 
-    // Push up to kVectorTransformDepthMax (64) succeeds; 65th fails cleanly.
-    for (std::size_t i = 0; i < caliper_ui::vector_limits::kVectorTransformDepthMax; ++i) {
+    // No depth guard stops deep nesting.
+    for (std::size_t i = 0; i < 1024; ++i) {
         REQUIRE(surface.push_transform());
     }
-    CHECK(surface.transform_depth() == caliper_ui::vector_limits::kVectorTransformDepthMax);
-    CHECK_FALSE(surface.push_transform());
-    CHECK(surface.has_error());
-    CHECK_FALSE(surface.last_error().empty());
+    CHECK(surface.transform_depth() == 1024);
+    CHECK_FALSE(surface.has_error());
 
     surface.finish();
 }
@@ -756,7 +754,7 @@ TEST_CASE("ui_vector: stroke joins (Miter, acute fallback to Bevel, Round) and c
     }
 }
 
-TEST_CASE("ui_vector: high-primitive scaling (>250k vertices) with 16-bit ImDrawIdx VtxOffset splitting and 65537 cap") {
+TEST_CASE("ui_vector: high-primitive scaling (>250k vertices) with 16-bit ImDrawIdx VtxOffset splitting") {
     static_assert(sizeof(ImDrawIdx) == 2, "ImDrawIdx must remain 16-bit for ABI compatibility");
 
     HeadlessVectorImGui env(true);
@@ -808,26 +806,6 @@ TEST_CASE("ui_vector: high-primitive scaling (>250k vertices) with 16-bit ImDraw
     CHECK(distinct_vtx_offsets.size() >= 4);
     for (std::size_t i = 1; i < distinct_vtx_offsets.size(); ++i)
         CHECK(distinct_vtx_offsets[i] > distinct_vtx_offsets[i - 1]);
-
-    // Continue to exact cap kVectorPrimitivesMax (65,536).
-    opts.anti_aliased = false;
-    for (std::size_t i = 32768; i < caliper_ui::vector_limits::kVectorPrimitivesMax; ++i) {
-        surface.rect_filled(1.0f, 1.0f, 2.0f, 2.0f, IM_COL32(255, 255, 255, 255), opts);
-    }
-    CHECK_FALSE(surface.has_error());
-    CHECK(surface.primitives_emitted() == caliper_ui::vector_limits::kVectorPrimitivesMax);
-
-    // 65,537th primitive must fail cleanly without emitting vertices or incrementing counts.
-    const std::size_t verts_at_cap = surface.vertices_emitted();
-    const std::size_t tris_at_cap = surface.triangles_emitted();
-    const int dl_vtx_at_cap = dl->VtxBuffer.Size;
-    CHECK_FALSE(surface.rect_filled(1.0f, 1.0f, 2.0f, 2.0f, IM_COL32(255, 0, 0, 255), opts));
-    CHECK(surface.has_error());
-    CHECK_FALSE(surface.last_error().empty());
-    CHECK(surface.primitives_emitted() == caliper_ui::vector_limits::kVectorPrimitivesMax);
-    CHECK(surface.vertices_emitted() == verts_at_cap);
-    CHECK(surface.triangles_emitted() == tris_at_cap);
-    CHECK(dl->VtxBuffer.Size == dl_vtx_at_cap);
 
     surface.finish();
     env.end_window();
@@ -1023,21 +1001,6 @@ TEST_CASE("ui_vector: painter's-order overlapping hit-testing, clip exclusion, a
         surface.ellipse_filled(300.0f, 200.0f, 30.0f, 15.0f, IM_COL32(120, 255, 200, 255));
         surface.ellipse_stroked(300.0f, 200.0f, 30.0f, 15.0f, IM_COL32(255, 255, 255, 255), 2.0f);
         surface.rounded_rect_stroked(10.0f, 10.0f, 60.0f, 40.0f, 8.0f, IM_COL32(255, 255, 255, 255), 2.0f);
-
-        // Verify subpath cap (256) and path point cap (16384) fail cleanly.
-        surface.begin_path();
-        for (std::size_t i = 0; i < caliper_ui::vector_limits::kVectorSubpathsMax; ++i)
-            REQUIRE(surface.move_to(static_cast<float>(i), 0.0f));
-        CHECK_FALSE(surface.move_to(999.0f, 0.0f));
-        CHECK(surface.has_error());
-        surface.clear_error();
-
-        surface.begin_path();
-        REQUIRE(surface.move_to(0.0f, 0.0f));
-        for (std::size_t i = 1; i < caliper_ui::vector_limits::kVectorPathPointsMax; ++i)
-            REQUIRE(surface.line_to(static_cast<float>(i), 1.0f));
-        CHECK_FALSE(surface.line_to(99999.0f, 1.0f));
-        CHECK(surface.has_error());
 
         surface.finish();
         env.end_window();
@@ -2445,7 +2408,7 @@ TEST_CASE("ui_vector: custom font texture, long-text batching, huge font_size, p
         env.end_window();
     }
 
-    // 2. quad_to / cubic_to / arc_to on empty path, after close_path(), transform overflow, and mid-curve point cap.
+    // 2. quad_to / cubic_to / arc_to on empty path, after close_path(), and transform overflow.
     {
         caliper_ui::VectorSurface surface;
         caliper_ui::VectorPointerScreen ptr;
@@ -2499,25 +2462,10 @@ TEST_CASE("ui_vector: custom font texture, long-text batching, huge font_size, p
         surface.clear_error();
         REQUIRE(surface.pop_transform());
 
-        // Hitting kVectorPathPointsMax mid-curve fails cleanly without exceeding cap.
-        auto test_curve_cap = [&](auto&& fn) {
-            surface.clear_error();
-            surface.begin_path();
-            REQUIRE(surface.move_to(0.0f, 0.0f));
-            for (std::size_t i = 1; i < caliper_ui::vector_limits::kVectorPathPointsMax - 3; ++i)
-                REQUIRE(surface.line_to(static_cast<float>(i % 100), static_cast<float>(i / 100)));
-            CHECK_FALSE(fn());
-            CHECK(surface.has_error());
-            CHECK(surface.path_point_count() <= caliper_ui::vector_limits::kVectorPathPointsMax);
-        };
-        test_curve_cap([&]() { return surface.quad_to(200.0f, -200.0f, 400.0f, 200.0f); });
-        test_curve_cap([&]() { return surface.cubic_to(0.0f, -300.0f, 400.0f, 300.0f, 400.0f, 0.0f); });
-        test_curve_cap([&]() { return surface.arc_to(100.0f, 100.0f, 100.0f, 0.0f, 2.0f * kPi, false); });
-
         surface.finish();
     }
 
-    // 3. Triangulation of a self-intersecting polygon at the path point guard.
+    // 3. Triangulation of a large self-intersecting polygon.
     {
         HeadlessVectorImGui env(true);
         ImDrawList* dl = env.begin_window();
@@ -2525,7 +2473,7 @@ TEST_CASE("ui_vector: custom font texture, long-text batching, huge font_size, p
         caliper_ui::VectorPointerScreen ptr;
         surface.begin(dl, ImVec2(0, 0), ImVec2(800, 600), ImVec2(0, 0), ptr);
 
-        constexpr std::size_t kN = caliper_ui::vector_limits::kVectorPathPointsMax;
+        constexpr std::size_t kN = 524288;
         std::vector<ImVec2> adversarial;
         adversarial.reserve(kN);
         for (std::size_t i = 0; i < kN; ++i) {

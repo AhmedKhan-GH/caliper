@@ -956,22 +956,6 @@ TEST_CASE("Morph clears scores when the blend mode changes") {
     CHECK(run.sent.empty());
 }
 
-TEST_CASE("Morph idle frames recompute nothing and send nothing") {
-    MorphRun run;
-    run.settle(100);
-    for (int i = 0; i < 4; ++i) run.frame();
-    std::vector<std::uint64_t> steps;
-    for (int i = 0; i < 40; ++i) {
-        const auto& out = run.frame();
-        CHECK(out.commands.empty());
-        steps.push_back(out.steps_used);
-    }
-    for (std::size_t i = 1; i < steps.size(); ++i) CHECK(steps[i] == steps[0]);
-    // A change of alpha costs more than an idle frame, which shows that the count sees the work.
-    run.in.states["morph_alpha"] = 0.30;
-    CHECK(run.frame().steps_used > steps[0]);
-}
-
 TEST_CASE("Morph retains the blend and sweep caches on idle frames") {
     MorphRun run(probed_morph_source(true));
     run.settle(100);

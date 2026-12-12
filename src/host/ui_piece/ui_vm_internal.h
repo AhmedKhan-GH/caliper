@@ -43,13 +43,13 @@ struct UiVm::Impl {
     bool ready = false;
 
     // Active frame execution state.
-    std::uint64_t steps = 0;
     std::chrono::steady_clock::time_point frame_start{};
-    std::chrono::steady_clock::duration host_gpu_duration{};
-    bool steps_exceeded = false;
-    bool time_exceeded = false;
     bool limits_exceeded = false;
     std::string limits_error_msg;
+    // The frame host memory guard covers the native memory that one frame allocates.
+    bool host_check_pending = false;
+    bool host_memory_exceeded = false;
+    std::size_t state_bytes_used = 0;
 
     std::size_t widgets_drawn = 0;
     std::size_t plot_points_drawn = 0;
@@ -71,10 +71,6 @@ struct UiVm::Impl {
     std::uint64_t source_texture_side_max_used = 0;
     std::uint64_t source_texture_texels_max_used = 0;
     std::uint64_t source_scene_points_max_used = 0;
-    std::uint64_t gesture_path_points_max_used = 0;
-    std::uint64_t recorded_path_points_max_used = 0;
-    std::uint64_t decoded_path_points_used = 0;
-    std::uint64_t gesture_lasso_vertices_max_used = 0;
     bool plot_open = false;
     bool scene_open = false;
     bool canvas_reserved = false;
@@ -236,7 +232,7 @@ struct UiVm::Impl {
         }
     }
 
-    void require_frame(lua_State* state);
+    void require_frame(lua_State* state, bool reserve_text = true);
     void require_outside_explicit_canvas(lua_State* state);
     void before_ui_or_plot_call(lua_State* state);
     void consume_widget(lua_State* state);
@@ -258,7 +254,12 @@ struct UiVm::Impl {
 
     void reclaim_if_pressured(lua_State* state, std::size_t upcoming_bytes);
 
-    static void step_interrupt(lua_State* state, int gc);
+    static void guard_interrupt(lua_State* state, int gc);
+    std::size_t frame_native_bytes(bool exact) const;
+    void check_host_memory(lua_State* state);
+    void reserve_host_bytes(lua_State* state, std::size_t bytes);
+    void reserve_plot_markers(lua_State* state, UiPlotSpec& style, std::size_t count, bool scatter);
+    void reserve_heatmap_labels(lua_State* state, UiHeatmapOptions& opts, std::size_t cells);
     UiDiagnostic classify_runtime_error(int rc, lua_State* err_state);
 };
 

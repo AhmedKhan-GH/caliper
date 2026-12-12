@@ -18,6 +18,8 @@ namespace caliper_host { struct LoadSurface; }
 
 namespace caliper_ui {
 
+class UiPieceInput;
+
 struct UiLookColors {
     ImFont* ui_font = nullptr;
     ImFont* mono_font = nullptr;
@@ -143,7 +145,6 @@ struct UiPanelDrawOutput {
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
     std::uint64_t frames = 0;
-    std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;
     std::size_t widgets_drawn = 0;
@@ -296,8 +297,10 @@ public:
     std::size_t collect_garbage();
     std::size_t current_memory_bytes() const;
     std::size_t peak_memory_bytes() const;
+    const UiPieceInput& piece_input() const;
 
 private:
+    friend class UiPieceContextScope;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

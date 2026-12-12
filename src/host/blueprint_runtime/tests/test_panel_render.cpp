@@ -1621,11 +1621,8 @@ return {
         CHECK(p["heap_growth_bytes"] == r["heap_growth_bytes"]);
         const json& gu = p["guard_usage"];
         REQUIRE(gu.is_object());
-        for (const char* key : {"memory_bytes", "source_bytes", "steps", "widgets", "canvas_primitives",
-                                "vector_primitives", "vector_path_points", "vector_subpaths",
-                                "vector_transform_depth", "plot_points", "heatmap_cells", "image_pixels",
-                                "scene_points", "scene_views", "tensor_values", "table_rows",
-                                "resource_elements", "commands", "cmd_array_values", "cmd_buffer_bytes"}) {
+        for (const char* key : {"memory_bytes", "frame_host_bytes", "source_bytes", "scene_views", "tensor_values",
+                                "table_rows", "resource_elements", "commands", "cmd_array_values", "cmd_buffer_bytes"}) {
             CAPTURE(key);
             REQUIRE(gu.contains(key));
             CHECK(gu[key]["limit"].get<std::uint64_t>() > 0);
@@ -1633,12 +1630,30 @@ return {
             CHECK(gu[key]["ratio"].get<double>() <= 1.0);
         }
         CHECK(gu["source_bytes"]["used"].get<std::uint64_t>() > 0);
-        CHECK(gu["steps"]["used"].get<std::uint64_t>() > 0);
-        CHECK(gu["canvas_primitives"]["used"].get<std::uint64_t>() >= 2);
-        CHECK(gu["vector_primitives"]["used"].get<std::uint64_t>() >= 1);
-        CHECK(gu["plot_points"]["used"].get<std::uint64_t>() == 4);
         CHECK(gu["memory_bytes"]["used"].get<std::uint64_t>() == r["peak_heap_bytes"].get<std::uint64_t>());
-        CHECK(r["guard_usage"]["plot_points"]["used"].get<std::uint64_t>() == 4);
+    }
+
+    // 1b. A piece whose draw data clearly exceeds its Luau heap reports it under frame_host_bytes.
+    {
+        const std::string bp = make_ui_bp("draw_heavy_telemetry", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        canvas.begin("c", 600, 400)
+        for i = 0, 19999 do
+            canvas.rect_filled((i % 200) * 3, (i // 200) * 3, 2, 2, theme.accent)
+        end
+        canvas.finish()
+    end,
+}
+)luau");
+        const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("draw_heavy_telemetry=", r.dump());
+        REQUIRE(r["panels"].size() == 1);
+        const json& gu = r["panels"][0]["guard_usage"];
+        REQUIRE(gu.contains("frame_host_bytes"));
+        CHECK(gu["frame_host_bytes"]["used"].get<std::uint64_t>() > r["peak_heap_bytes"].get<std::uint64_t>());
+        CHECK(gu["frame_host_bytes"]["used"].get<std::uint64_t>() <= gu["frame_host_bytes"]["limit"].get<std::uint64_t>());
     }
 
     // 2. Intentionally leaking piece reports positive post-GC heap_growth_bytes.
@@ -1763,16 +1778,21 @@ return {
         CHECK(slow_msg.find("draw less in a frame or move the work into a program") != std::string::npos);
     }
 
-    // 4. Host draw time above the runaway guard changes blueprint.check to a refusal.
+    // 4. Host draw time far above the quality budget is a lint finding, never a refusal.
     {
         ScopedUiClock clock(60);
-        const std::string bp = make_ui_bp("host_runaway", R"luau(
+        const std::string bp = make_ui_bp("host_slow", R"luau(
 return {draw = function(_ctx: UiContext) ui.text("Frame") end}
 )luau");
         const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
+        INFO("host_slow=", r.dump());
         CHECK(r["ok"] == false);
-        CHECK_FALSE(r["runtime_errors"].empty());
-        CHECK(r["runtime_errors"].dump().find("program.ui_over_time") != std::string::npos);
+        CHECK(r["runtime_errors"].empty());
+        bool found_slow_lint = false;
+        for (const auto& l : r["lint"]) {
+            if (l.value("code", "") == "piece.ui_lint_slow_frame") found_slow_lint = true;
+        }
+        CHECK(found_slow_lint);
     }
 
     struct PhasedUiClock {
@@ -2006,8 +2026,6 @@ return {
     CHECK(r["runtime_errors"].empty());
     CHECK(r["ok"] == true);
     CHECK(r["guard_usage"]["tensor_values"]["used"].get<std::uint64_t>() == 65536u);
-    CHECK(r["guard_usage"]["heatmap_cells"]["used"].get<std::uint64_t>() == 65536u);
-    CHECK(r["guard_usage"]["image_pixels"]["used"].get<std::uint64_t>() == 65536u);
 
     s.set_host(nullptr);
     s.close();

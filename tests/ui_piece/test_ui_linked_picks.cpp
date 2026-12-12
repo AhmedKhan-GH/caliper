@@ -78,8 +78,7 @@ caliper_ui::UiPanelDrawOutput draw_host_frame(
     caliper_ui::UiPanelHost& host,
     const caliper_ui::UiFrameInput& input,
     ImVec2 pmin,
-    ImVec2 pmax,
-    int* out_vtx_count = nullptr) {
+    ImVec2 pmax) {
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(960.0f, 640.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -94,17 +93,6 @@ caliper_ui::UiPanelDrawOutput draw_host_frame(
     (void)dl;
     caliper_ui::UiPanelDrawOutput out = host.draw(pmin, pmax, input, caliper_ui::sternbild_ui_look());
     ImGui::End();
-    if (out_vtx_count) {
-        int total_vtx = 0;
-        const ImGuiContext* g = ImGui::GetCurrentContext();
-        if (g) {
-            for (const ImGuiWindow* w : g->Windows) {
-                if (w && w->Active && w->DrawList)
-                    total_vtx += w->DrawList->VtxBuffer.Size;
-            }
-        }
-        *out_vtx_count = total_vtx;
-    }
     return out;
 }
 
@@ -125,36 +113,6 @@ end }
     CHECK(out.error.code == caliper_codes::kProgramUiOverLimits);
     CHECK(out.guard_usage.at("resource_elements").used == 4);
     CHECK(out.pick_writes.empty());
-}
-
-TEST_CASE("linked picks: highlight strokes consume vector guards through pcall") {
-    HeadlessImGui ui;
-    for (std::size_t limit : {2u, 4u}) {
-        caliper_ui::UiFrameLimits limits;
-        limits.max_vector_primitives = limit;
-        caliper_ui::UiPanelHost host;
-        host.set_piece("highlight_guard", "highlight_guard", R"luau(
-return { draw = function(_ctx: UiContext): ()
-    picks.select({ key = 1, space = "rows" })
-    canvas.begin("marks", 100, 100)
-    pcall(function()
-        canvas.rect_filled(10, 10, 40, 40, theme.line, {key = 1, key_space = "rows"})
-    end)
-    canvas.finish()
-end }
-)luau", limits);
-        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
-        ui.new_frame();
-        const auto out = draw_host_frame(host, {}, ImVec2(0, 0), ImVec2(200, 200));
-        ui.end_frame();
-        if (limit == 2) {
-            CHECK(out.error.code == caliper_codes::kProgramUiOverLimits);
-            CHECK(out.guard_usage.at("vector_primitives").ratio > 1.0);
-        } else {
-            CHECK_MESSAGE(out.error.ok(), out.error.message);
-            CHECK(out.guard_usage.at("vector_primitives").used == 4);
-        }
-    }
 }
 
 TEST_CASE("linked picks: furniture modules preserve scoped picks and source aliases") {
@@ -431,8 +389,9 @@ return {
     in1.frame = 1;
     int vtx_auto = 0;
     const caliper_ui::UiPanelDrawOutput out1 =
-        draw_host_frame(host_auto, in1, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_auto);
+        draw_host_frame(host_auto, in1, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f));
     gui.end_frame();
+    vtx_auto = ImGui::GetDrawData()->TotalVtxCount;
 
     REQUIRE_MESSAGE(out1.error.ok(), out1.error.code << ": " << out1.error.message);
     REQUIRE(out1.hover_writes.size() == 1);
@@ -475,8 +434,9 @@ return {
     in3.frame = 4;
     int mark_vtx_auto = 0;
     const caliper_ui::UiPanelDrawOutput out3 =
-        draw_host_frame(host_auto, in3, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &mark_vtx_auto);
+        draw_host_frame(host_auto, in3, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f));
     gui.end_frame();
+    mark_vtx_auto = ImGui::GetDrawData()->TotalVtxCount;
 
     REQUIRE(out3.error.ok());
     REQUIRE(out3.hover_writes.size() == 1);
@@ -496,8 +456,9 @@ return {
     gui.new_frame();
     int vtx_no_hl = 0;
     const caliper_ui::UiPanelDrawOutput out_no =
-        draw_host_frame(host_no_hl, in1, ImVec2(300.0f, 0.0f), ImVec2(540.0f, 160.0f), &vtx_no_hl);
+        draw_host_frame(host_no_hl, in1, ImVec2(300.0f, 0.0f), ImVec2(540.0f, 160.0f));
     gui.end_frame();
+    vtx_no_hl = ImGui::GetDrawData()->TotalVtxCount;
     REQUIRE(out_no.error.ok());
     REQUIRE(out_no.hover_writes.size() == 1);
     CHECK(vtx_auto > vtx_no_hl);
@@ -506,8 +467,9 @@ return {
     gui.new_frame();
     int mark_vtx_no_hl = 0;
     const caliper_ui::UiPanelDrawOutput out_mark_no =
-        draw_host_frame(host_no_hl, in3, ImVec2(300.0f, 0.0f), ImVec2(540.0f, 160.0f), &mark_vtx_no_hl);
+        draw_host_frame(host_no_hl, in3, ImVec2(300.0f, 0.0f), ImVec2(540.0f, 160.0f));
     gui.end_frame();
+    mark_vtx_no_hl = ImGui::GetDrawData()->TotalVtxCount;
     REQUIRE(out_mark_no.error.ok());
     REQUIRE(out_mark_no.hover_writes.size() == 1);
     CHECK(mark_vtx_auto > mark_vtx_no_hl);
@@ -861,8 +823,9 @@ return {
     gui.new_frame();
     int vtx_idle = 0;
     base.frame = 0;
-    const auto out0 = draw_host_frame(host, base, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_idle);
+    const auto out0 = draw_host_frame(host, base, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f));
     gui.end_frame();
+    vtx_idle = ImGui::GetDrawData()->TotalVtxCount;
     REQUIRE(out0.error.ok());
 
     // Frame 1: hover Mark A (x=35, y=35).
@@ -871,8 +834,9 @@ return {
     int vtx_a = 0;
     caliper_ui::UiFrameInput in1 = base;
     in1.frame = 1;
-    const auto out1 = draw_host_frame(host, in1, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_a);
+    const auto out1 = draw_host_frame(host, in1, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f));
     gui.end_frame();
+    vtx_a = ImGui::GetDrawData()->TotalVtxCount;
     REQUIRE(out1.error.ok());
     CHECK(vtx_a > vtx_idle);
     REQUIRE(out1.hover_writes.size() == 1);
@@ -893,8 +857,9 @@ return {
     io.AddMousePosEvent(85.0f, 35.0f);
     gui.new_frame();
     int vtx_empty = 0;
-    const auto out2 = draw_host_frame(host, in2, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_empty);
+    const auto out2 = draw_host_frame(host, in2, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f));
     gui.end_frame();
+    vtx_empty = ImGui::GetDrawData()->TotalVtxCount;
     REQUIRE(out2.error.ok());
     CHECK(out2.hover_writes.empty());
     CHECK(vtx_empty == vtx_idle);
@@ -911,8 +876,9 @@ return {
     int vtx_b_from_a = 0;
     caliper_ui::UiFrameInput in3 = in2;
     in3.frame = 3;
-    const auto out3 = draw_host_frame(host, in3, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f), &vtx_b_from_a);
+    const auto out3 = draw_host_frame(host, in3, ImVec2(0.0f, 0.0f), ImVec2(240.0f, 160.0f));
     gui.end_frame();
+    vtx_b_from_a = ImGui::GetDrawData()->TotalVtxCount;
     REQUIRE(out3.error.ok());
     CHECK(vtx_b_from_a == vtx_a);
     {

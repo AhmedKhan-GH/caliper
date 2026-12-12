@@ -4013,7 +4013,7 @@ copies = [
 ]
 
 [entries."program.ui_over_limits"]
-summary = "A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap."
+summary = "A sandboxed UI piece frame exceeds a per-frame resource guard: source reads, outbound commands, command arrays and buffers, scene views, source textures and scenes, area depth, or pick masks."
 source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
@@ -4022,30 +4022,12 @@ copies = [
 ]
 
 [entries."program.ui_over_memory"]
-summary = "A sandboxed UI piece VM exceeds its heap allocation cap and triggers `LUA_ERRMEM`."
+summary = "A sandboxed UI piece passes a memory limit: its Luau VM heap, or the native memory of one frame (draw lists, textures, staged scene data, state values)."
 source = "src/host/ui_piece/ui_vm.cpp"
 status = "active"
 copies = [
     { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverMemory\b' },
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverMemory\b' },
-]
-
-[entries."program.ui_over_steps"]
-summary = "A sandboxed UI piece frame exceeds the per-frame Luau safepoint interrupt step budget."
-source = "src/host/ui_piece/ui_vm.cpp"
-status = "active"
-copies = [
-    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
-    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverSteps\b' },
-]
-
-[entries."program.ui_over_time"]
-summary = "A sandboxed UI piece frame exceeds the 100 ms wall-clock runaway watchdog."
-source = "src/host/ui_piece/ui_vm.cpp"
-status = "active"
-copies = [
-    { file = "src/host/ui_piece/ui_vm.cpp", pattern = '\bcaliper_codes::kProgramUiOverTime\b' },
-    { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiOverTime\b' },
 ]
 
 [entries."program.unavailable"]

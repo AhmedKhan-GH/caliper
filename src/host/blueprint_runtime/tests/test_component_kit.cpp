@@ -1,6 +1,7 @@
 #include "blueprint_runtime/blueprint_live_host.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/component_kit.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include "blueprint_test_canvas.h"
 
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cb = caliper_builder;
@@ -331,6 +333,9 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     const ImRect row(0, 0, 400, 30);
 
     const auto tooltip_active = [] {
+        auto* host = caliper_host::last_drawn_component_host();
+        REQUIRE(host != nullptr);
+        caliper_ui::UiPieceContextScope piece(*host);
         ImGuiWindow* w = ImGui::FindWindowByName("##Tooltip_00");
         return w != nullptr && w->Active;
     };
@@ -349,6 +354,12 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
             caliper_host::draw_blueprint_control(detached, row, look, host);
             shown = tooltip_active();
         });
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        const bool replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
+            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
+                !list->IdxBuffer.empty();
+        });
+        CHECK(replayed == shown);
         return shown;
     };
 
@@ -371,6 +382,12 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
             caliper_host::draw_blueprint_control(short_ctrl, row, look, host);
             shown = tooltip_active();
         });
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        const bool replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
+            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
+                !list->IdxBuffer.empty();
+        });
+        CHECK(replayed == shown);
         return shown;
     };
     CHECK_FALSE(hover_short(12));
@@ -489,7 +506,6 @@ TEST_CASE("component kit: stock series preserves sixty-four full-length lines") 
         REQUIRE(output.has_value());
         REQUIRE_MESSAGE(output->error.ok(), output->error.message);
         CHECK(output->memory_bytes < caliper_ui::limits::kMemoryBytesMax);
-        CHECK(output->steps_used < caliper_ui::limits::kStepsMax);
     });
 }
 
@@ -572,9 +588,19 @@ TEST_CASE("component kit: heatmap and image child windows keep cell tooltips") {
         ImGui::GetIO().AddMousePosEvent(320, 80);
         ui.frame(draw);
         ui.frame(draw);
-        auto* tooltip = ImGui::FindWindowByName("##Tooltip_00");
-        REQUIRE(tooltip != nullptr);
-        CHECK(tooltip->Active);
+        {
+            auto* host = caliper_host::last_drawn_component_host();
+            REQUIRE(host != nullptr);
+            caliper_ui::UiPieceContextScope piece(*host);
+            auto* tooltip = ImGui::FindWindowByName("##Tooltip_00");
+            REQUIRE(tooltip != nullptr);
+            CHECK(tooltip->Active);
+        }
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        CHECK(std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
+            return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
+                !list->IdxBuffer.empty();
+        }));
     }
 }
 
@@ -602,8 +628,8 @@ TEST_CASE("component kit: blueprint.check validates slider_showcase and saved in
                       (res.overlapping_text.empty() ? std::string() : res.overlapping_text[0]));
         REQUIRE(res.controls.size() == parsed.blueprint.controls.size());
         CHECK(res.peak_heap_bytes > 0);
-        REQUIRE(res.guard_usage.count("widgets") == 1);
-        CHECK(res.guard_usage.at("widgets").used > 0);
+        REQUIRE(res.guard_usage.count("memory_bytes") == 1);
+        CHECK(res.guard_usage.at("memory_bytes").used > 0);
         REQUIRE(res.panels.size() == 2);
         for (const auto& panel : res.panels) {
             CHECK_MESSAGE(panel.peak_heap_bytes > 0, panel.id);

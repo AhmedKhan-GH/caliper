@@ -110,8 +110,8 @@ struct Harness {
     std::vector<caliper_ui::UiCommandCall> sent;
     std::uint64_t generation = 0;
 
-    Harness() {
-        REQUIRE_MESSAGE(vm.load(read_piece()), vm.diagnostic().message);
+    explicit Harness(std::string source = read_piece()) {
+        REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);
         input.panel_id = "spatial_robustness";
         input.run_state = "running";  // every test starts in a running run, so that a change of the state is a real change
         input.width = 900.0f;
@@ -321,18 +321,25 @@ TEST_CASE("landscape: a new model step keeps the shown frame whole while the nex
     CHECK_FALSE(h.backend.shows("View Loading"));
 }
 
-TEST_CASE("landscape: the frames after a complete job cost a fraction of the frame that took it") {
-    Harness h;
+TEST_CASE("landscape: a complete job is processed once and later frames draw the cached result") {
+    auto source = read_piece();
+    const auto entry = source.find("local function finish_job(current: Job): Frame\n");
+    REQUIRE(entry != std::string::npos);
+    source.insert(source.find('\n', entry) + 1, "\tstate.set(\"test_job_finished\", true)\n");
+    Harness h(std::move(source));
+    const auto finished = [&] {
+        return std::any_of(h.last.state_writes.begin(), h.last.state_writes.end(),
+            [](const auto& write) { return write.id == "test_job_finished"; });
+    };
     h.frame();
     h.answer_last(7);
     h.answer_last(8);
-    const std::uint64_t accept_frame = h.last.steps_used;
-    std::uint64_t most = 0;
+    REQUIRE(finished());
     for (int k = 0; k < 40; ++k) {
         h.frame();
-        most = std::max(most, h.last.steps_used);
+        CHECK_FALSE(finished());
+        CHECK(h.backend.shows("wrong 55 of 775 grid points"));
     }
-    CHECK(most * 3 < accept_frame);
 }
 
 TEST_CASE("landscape: another digit removes the old frame in the same frame and sends at once") {

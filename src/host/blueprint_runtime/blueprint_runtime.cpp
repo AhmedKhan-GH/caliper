@@ -26,6 +26,7 @@
 
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
+#include "ui_piece/ui_piece_input.h"
 
 #include <caliper_builder/session/program_host.h>   // DrawStatusHost, ProgramStatus
 #include <caliper_builder/session/values.h>
@@ -508,7 +509,8 @@ caliper_ui::UiForeignReviewInfo build_foreign_review_info(const blueprint::Bluep
         info.frame_ms = piece.ui ? piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault)
                                  : blueprint::piece_limits::kFrameMsDefault;
         char buf[160];
-        std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= 8 MiB, steps <= 100,000", info.frame_ms);
+        std::snprintf(buf, sizeof buf, "frame_ms <= %.1f ms, memory <= %zu MiB", info.frame_ms,
+                      caliper_ui::limits::kMemoryBytesMax >> 20);
         info.limits_summary = buf;
     } else {
         info.frame_ms = piece.draw ? piece.draw->frame_ms.value_or(0.0) : 0.0;   // 0: the piece states none
@@ -677,7 +679,6 @@ struct ResolvedUiProgram {
     std::string piece_hash;
     std::string piece_hash_hex;
     std::string source;
-    double frame_ms = blueprint::piece_limits::kFrameMsDefault;
     std::optional<double> declared_frame_ms;
     std::vector<blueprint::PieceParam> piece_params;
     caliper_ui::UiDiagnostic refusal;
@@ -758,7 +759,6 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
     out.piece_hash_hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
     out.source = ui_it->second;
     out.declared_frame_ms = f.piece.ui->frame_ms;
-    out.frame_ms = f.piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault);
     out.piece_params = f.piece.params;
     return out;
 }
@@ -1178,6 +1178,23 @@ void draw_panel_component(
     caliper_ui::UiPanelHost* host = acquire_component_host(host_id, *comp, p.id, view.scene_provider);
     if (!host) return;
 
+    auto set_selection_input = [&](nlohmann::json& props) {
+        ImGuiContext& context = *ImGui::GetCurrentContext();
+        const auto* owner = caliper_ui::UiPieceInput::pointer_owner(context);
+        const bool hit = ImGui::IsMouseHoveringRect(content.Min, content.Max, false);
+        const bool popup_press = caliper_ui::UiPieceInput::popup_owns_pointer(context);
+        const auto& router = host->piece_input();
+        const bool first_body = !router.has_body(context) && !owner &&
+            !caliper_ui::UiPieceInput::host_owns_pointer(context) &&
+            context.OpenPopupStack.empty() && !caliper_ui::UiPieceInput::popup_owner(context);
+        const bool hovered = hit && (first_body || router.body_hovered(context));
+        const bool pressed = first_body ? hovered : router.owns_body_button(context, ImGuiMouseButton_Left);
+        props["shift_down"] = context.IO.KeyShift;
+        props["hover_content"] = hovered && !popup_press;
+        props["mouse_left_clicked"] = pressed && !popup_press && context.IO.MouseClicked[ImGuiMouseButton_Left];
+        props["mouse_left_down"] = pressed && !popup_press && context.IO.MouseDown[ImGuiMouseButton_Left];
+    };
+
     caliper_ui::UiFrameInput input;
     input.panel_id = p.id;
     input.width = content.GetWidth();
@@ -1208,11 +1225,7 @@ void draw_panel_component(
             const bool allow_sel = view.selection != nullptr;
             props["allow_select"] = allow_sel;
             if (allow_sel) {
-                const ImGuiIO& io = ImGui::GetIO();
-                props["shift_down"] = io.KeyShift;
-                props["hover_content"] = ImGui::IsMouseHoveringRect(content.Min, content.Max, false);
-                props["mouse_left_clicked"] = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-                props["mouse_left_down"] = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+                set_selection_input(props);
                 const bool sel_active = !view.selection->empty() && view.selection->panel == p.id;
                 props["sel_active"] = sel_active;
                 if (sel_active) {
@@ -1400,11 +1413,7 @@ void draw_panel_component(
                 const bool allow_sel = view.selection != nullptr;
                 props["allow_select"] = allow_sel;
                 if (allow_sel) {
-                    const ImGuiIO& io = ImGui::GetIO();
-                    props["shift_down"] = io.KeyShift;
-                    props["hover_content"] = ImGui::IsMouseHoveringRect(content.Min, content.Max, false);
-                    props["mouse_left_clicked"] = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-                    props["mouse_left_down"] = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+                    set_selection_input(props);
                     const bool sel_active = !view.selection->empty() && view.selection->panel == p.id &&
                                             view.selection->kind == BlueprintSelection::Kind::points;
                     props["sel_active"] = sel_active;
@@ -1673,7 +1682,6 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                             host.set_refused(resolved.program_id, resolved.refusal);
                         } else {
                             caliper_ui::UiFrameLimits lim;
-                            lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
                             lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                             host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
                         }
@@ -3946,7 +3954,6 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         host->set_refused(ce.resolved.program_id, ce.resolved.refusal);
                     } else {
                         caliper_ui::UiFrameLimits lim;
-                        lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, ce.resolved.frame_ms);
                         lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
                     }
@@ -4228,11 +4235,25 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                io.MousePos.y >= br.y && io.MousePos.y <= br.bottom();
     };
 
+    ImGuiContext& context = *ImGui::GetCurrentContext();
+    const auto* popup = caliper_ui::UiPieceInput::popup_owner(context);
+    const auto* owner = caliper_ui::UiPieceInput::pointer_owner(context);
+    std::string popup_panel;
+    if (popup && owner == popup) {
+        for (const auto& panel : layout_.panels) {
+            const auto it = ui_states_->hosts.find(panel.id);
+            if (it != ui_states_->hosts.end() && &it->second->piece_input() == owner) {
+                popup_panel = panel.id;
+                break;
+            }
+        }
+    }
+
     // If the pointer is inside a control leaf (or dragging/releasing one), run controls in Pass 0 so
     // control edits update every UI and non-UI panel on the same frame.
     const bool holding_ui_panel = drag_hold && !ui_states_->last_interacted_ui_panel.empty();
     bool pointer_in_control = drag_hold && ui_states_->last_interacted_control;
-    if (!pointer_in_control && !holding_ui_panel) {
+    if (!pointer_in_control && !holding_ui_panel && !popup) {
         for (const auto& lp : layout_.panels) {
             if (lp.control && rect_contains_mouse(lp.rect)) {
                 pointer_in_control = true;
@@ -4268,7 +4289,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     std::string priority_ui_panel;
     if (holding_ui_panel) {
         priority_ui_panel = ui_states_->last_interacted_ui_panel;
-    } else if (!pointer_in_control) {
+    } else if (!popup_panel.empty()) {
+        priority_ui_panel = popup_panel;
+        ui_states_->last_interacted_ui_panel = popup_panel;
+    } else if (!pointer_in_control && !popup) {
         for (std::size_t idx : ui_indices) {
             if (rect_contains_mouse(layout_.panels[idx].rect)) {
                 priority_ui_panel = layout_.panels[idx].id;
@@ -4296,6 +4320,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         [&](const std::string& owner_id) -> bool {
             if (holding_ui_panel && ui_states_->last_interacted_ui_panel == owner_id)
                 return true;
+            if (popup)
+                return !popup_panel.empty() && popup_panel == owner_id;
             for (std::size_t idx : ui_indices) {
                 if (layout_.panels[idx].id == owner_id)
                     return rect_contains_mouse(layout_.panels[idx].rect);
@@ -4460,7 +4486,6 @@ struct OffscreenUiSession::Impl {
             ui_host.set_refused(resolved.program_id, resolved.refusal);
         } else {
             caliper_ui::UiFrameLimits lim;
-            lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
             lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
             ui_host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
         }

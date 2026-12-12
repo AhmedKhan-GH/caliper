@@ -98,6 +98,43 @@ ImPlotMarker marker_from_name(std::string_view name) {
     return ImPlotMarker_None;
 }
 
+// Vertices and indices that ImPlot emits for one marker (RenderMarkers in third_party/implot/implot_items.cpp):
+// a fill of n points costs n vertices and (n - 2) * 3 indices, and an outline of m points costs m / 2 * 4
+// vertices and m / 2 * 6 indices.
+std::size_t implot_marker_bytes(ImPlotMarker marker, bool fill, bool line) {
+    int fill_points = 10;  // ImPlotMarker_Auto cycles markers; the circle is the largest.
+    int line_points = 20;
+    switch (marker) {
+        case ImPlotMarker_Square:
+        case ImPlotMarker_Diamond: fill_points = 4; line_points = 8; break;
+        case ImPlotMarker_Up:
+        case ImPlotMarker_Down:
+        case ImPlotMarker_Left:
+        case ImPlotMarker_Right: fill_points = 3; line_points = 6; break;
+        case ImPlotMarker_Asterisk: fill_points = 0; line_points = 6; break;
+        case ImPlotMarker_Plus:
+        case ImPlotMarker_Cross: fill_points = 0; line_points = 4; break;
+        default: break;
+    }
+    std::size_t vtx = 0;
+    std::size_t idx = 0;
+    if (fill && fill_points >= 3) {
+        vtx += static_cast<std::size_t>(fill_points);
+        idx += static_cast<std::size_t>(fill_points - 2) * 3;
+    }
+    if (line) {
+        vtx += static_cast<std::size_t>(line_points / 2) * 4;
+        idx += static_cast<std::size_t>(line_points / 2) * 6;
+    }
+    return vtx * sizeof(ImDrawVert) + idx * sizeof(ImDrawIdx);
+}
+
+// The cheapest marker: one filled square with no outline, which ImPlot draws as one quad.
+void apply_compact_markers(ImPlotSpec& im) {
+    im.Marker = ImPlotMarker_Square;
+    im.MarkerLineColor = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
 ImPlotSpec make_implot_style(const UiPlotSpec& s) {
     ImPlotSpec im;
     if (s.color.has_value())
@@ -112,6 +149,8 @@ ImPlotSpec make_implot_style(const UiPlotSpec& s) {
         im.Marker = marker_from_name(s.marker);
     if (s.marker_size.has_value())
         im.MarkerSize = *s.marker_size;
+    if (s.compact_markers && im.Marker != ImPlotMarker_None)
+        apply_compact_markers(im);
     return im;
 }
 
@@ -393,6 +432,17 @@ void ImGuiUiBackend::plot_line(
     ImPlot::PlotLine(label_str.c_str(), xs, ys, static_cast<int>(count));
 }
 
+std::size_t ImGuiUiBackend::marker_bytes(const UiPlotSpec& style, bool scatter) const {
+    ImPlotMarker marker = style.marker.empty() ? (scatter ? ImPlotMarker_Circle : ImPlotMarker_None)
+                                               : marker_from_name(style.marker);
+    if (marker == ImPlotMarker_None)
+        return 0;
+    if (style.compact_markers)
+        return implot_marker_bytes(ImPlotMarker_Square, /*fill=*/true, /*line=*/false);
+    // An upper bound: ImPlot draws the fill and the outline unless a color or weight hides one.
+    return implot_marker_bytes(marker, /*fill=*/true, /*line=*/true);
+}
+
 void ImGuiUiBackend::plot_line_ex(
     std::string_view label,
     const double* xs,
@@ -440,6 +490,8 @@ void ImGuiUiBackend::plot_scatter(
         im.Marker = ImPlotMarker_Circle;
     if (style.fill_color.has_value())
         im.MarkerFillColor = ImGui::ColorConvertU32ToFloat4(static_cast<ImU32>(*style.fill_color));
+    if (style.compact_markers)
+        apply_compact_markers(im);
     ImPlot::PlotScatter(label_str.c_str(), xs, ys, static_cast<int>(count), im);
 
     if (style.key_space.empty())
@@ -1457,7 +1509,6 @@ void ImGuiUiBackend::plot_finish() {
     if (!plot_style_active_)
         return;
     if (active_surface_kind_ == ActiveSurfaceKind::Plot && vector_surface_.active()) {
-        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
         restore_window_clip_rect();
@@ -1528,13 +1579,6 @@ StrokeOptions to_vector_stroke_opts(const UiCanvasStrokeOptions& opts) {
 }
 
 }  // namespace
-
-void ImGuiUiBackend::record_vector_high_water() {
-    peak_vector_primitives_ = std::max(peak_vector_primitives_, vector_surface_.primitives_emitted());
-    peak_vector_path_points_ = std::max(peak_vector_path_points_, vector_surface_.peak_path_points());
-    peak_vector_subpaths_ = std::max(peak_vector_subpaths_, vector_surface_.peak_subpaths());
-    peak_vector_transform_depth_ = std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
-}
 
 UiCanvasInput ImGuiUiBackend::capture_plot_canvas_input(ImVec2 rmin, ImVec2 rmax) const {
     const ImPlotContext* gp = ImPlot::GetCurrentContext();
@@ -1614,7 +1658,6 @@ int ImGuiUiBackend::active_surface_region_id() const {
 
 void ImGuiUiBackend::finish_open_canvas_for_imgui() {
     if (active_surface_kind_ == ActiveSurfaceKind::Canvas && vector_surface_.active()) {
-        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         restore_window_clip_rect();
         canvas_vector_finished_ = true;
@@ -1787,7 +1830,6 @@ UiCanvasInput ImGuiUiBackend::canvas_begin(std::string_view id, float w, float h
 std::string ImGuiUiBackend::canvas_finish() {
     std::string hit;
     if (vector_surface_.active()) {
-        record_vector_high_water();
         hit = vector_surface_.finish();
         restore_window_clip_rect();
     } else if (canvas_vector_finished_) {
@@ -3193,12 +3235,18 @@ bool ImGuiUiBackend::scene_begin(
 void ImGuiUiBackend::scene_points(std::string_view id, const UiScenePoints& pts) {
     if (!scene_open_ || !scene_provider_)
         return;
+    // The scene host copies these arrays into its batch for the frame.
+    scene_staged_bytes_ += pts.count * (3 * sizeof(float) + (pts.colors ? sizeof(std::uint32_t) : 0) +
+                                        (pts.radii ? sizeof(float) : 0)) +
+                           pts.keys.size() * sizeof(UiPickKey);
     scene_provider_->stage_points(id, pts);
 }
 
 void ImGuiUiBackend::scene_lines(std::string_view id, const UiSceneLines& lines) {
     if (!scene_open_ || !scene_provider_)
         return;
+    scene_staged_bytes_ += lines.count * (3 * sizeof(float) + (lines.colors ? sizeof(std::uint32_t) : 0)) +
+                           lines.keys.size() * sizeof(UiPickKey);
     scene_provider_->stage_lines(id, lines);
 }
 
@@ -3406,7 +3454,6 @@ UiSceneInput ImGuiUiBackend::scene_finish() {
     if (!scene_open_)
         return last_scene_input_;
     if (active_surface_kind_ == ActiveSurfaceKind::Scene && vector_surface_.active()) {
-        record_vector_high_water();
         canvas_saved_hit_ = vector_surface_.finish();
         active_surface_kind_ = ActiveSurfaceKind::None;
         restore_window_clip_rect();

@@ -1,0 +1,44 @@
+#pragma once
+
+#include <imgui_internal.h>
+
+#include <memory>
+#include <vector>
+
+namespace caliper_ui {
+
+struct UiPieceOverlay {
+    ImRect rect;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_None;
+};
+
+struct UiPieceReplayData;
+
+class UiPieceReplay {
+public:
+    // Track a private list whose vertex colors can change until the parent Render().
+    // The token expires at the next private frame or context shutdown.
+    static std::weak_ptr<const void> track_color_updates(ImDrawList* list);
+
+    // Capture after Render() with the private context current.
+    bool capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiContext* destination);
+    bool valid() const { return bool(data_); }
+    bool belongs_to(const ImGuiContext* destination) const;
+    bool cacheable() const;
+    // Include popups that are open but hidden while ImGui measures them.
+    bool popup_open() const;
+    // Check whether this frame's destination atlas textures are ready.
+    bool uploads_ready() const;
+    void clear() { data_.reset(); }
+
+    // Submit at the body anchor while the destination frame is open.
+    bool replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImRect& body_clip, const ImRect& surface_clip) const;
+
+    // Append visible overlay bounds in paint order.
+    void collect_overlays(ImVec2 content_origin, const ImRect& surface_clip, std::vector<UiPieceOverlay>& out) const;
+
+private:
+    std::shared_ptr<const UiPieceReplayData> data_;
+};
+
+}  // namespace caliper_ui

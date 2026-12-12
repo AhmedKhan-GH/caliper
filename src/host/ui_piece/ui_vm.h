@@ -296,27 +296,16 @@ struct UiCommandCall {
 struct UiFrameLimits {
     std::size_t max_source_bytes = limits::kSourceBytesMax;
     std::size_t max_memory_bytes = limits::kMemoryBytesMax;
-    std::uint64_t max_steps = limits::kStepsMax;
-    double max_frame_ms = limits::kRunawayFrameMs;
+    std::size_t max_frame_host_bytes = limits::kFrameHostBytesMax;
     double quality_frame_ms = limits::kQualityFrameMs;
-    std::size_t max_widgets = limits::kWidgetsMax;
-    std::size_t max_plot_points = limits::kPlotPointsMax;
     std::size_t max_commands = limits::kCommandsPerFrameMax;
     std::size_t max_cmd_array_values = limits::kCmdArrayValuesMax;
     std::size_t max_cmd_buffer_bytes = limits::kCmdBufferBytesMax;
-    std::size_t max_canvas_primitives = limits::kCanvasPrimitivesMax;
-    std::size_t max_vector_primitives = limits::kCanvasPrimitivesMax;
-    std::size_t max_vector_path_points = limits::kCanvasPathPointsMax;
-    std::size_t max_vector_subpaths = limits::kCanvasSubpathsMax;
-    std::size_t max_vector_transform_depth = limits::kCanvasTransformDepthMax;
-    std::size_t max_heatmap_cells = limits::kHeatmapCellsMax;
-    std::size_t max_image_pixels = limits::kImagePixelsMax;
     std::size_t max_tensor_values = limits::kTensorValuesMax;
     std::size_t max_table_rows = limits::kTableRowsMax;
     std::size_t max_resource_elements = limits::kResourceElementsMax;
     std::size_t max_pick_mask_bytes = limits::kPickMaskBytesMax;
     std::size_t max_scene_views = limits::kSceneViewsMax;
-    std::size_t max_scene_points = limits::kScenePointsMax;
     std::size_t max_anim_channels = limits::kAnimChannelsMax;
     std::size_t max_area_depth = limits::kAreaDepthMax;
     std::size_t max_source_texture_side = limits::kSourceTextureSideMax;
@@ -454,6 +443,9 @@ struct UiPlotSpec {
     std::optional<float> fill_alpha;
     std::string marker;             // "", "none", "circle", "square", "diamond", "up", "down", "left", "right", "cross", "plus", "asterisk"
     std::optional<float> marker_size;
+    // Set by UiVm when the markers of this call would pass the frame host budget: each point then
+    // draws as one filled square with no outline, the cheapest marker.
+    bool compact_markers = false;
     double bar_size = 0.67;
     bool horizontal = false;
     std::optional<UiPickKey> key;
@@ -812,7 +804,6 @@ struct UiThemeTokens {
 
 class UiBackend {
 public:
-    virtual bool vector_guard_exceeded() const { return false; }
     virtual ~UiBackend() = default;
 
     // Core Phase 1 methods (kept pure virtual for existing RecordingBackend subclasses).
@@ -823,6 +814,23 @@ public:
     virtual bool plot_begin(std::string_view title, const UiPlotOptions& opts) = 0;
     virtual void plot_line(std::string_view label, const double* xs, const double* ys, std::size_t count) = 0;
     virtual void plot_finish() = 0;
+
+    // Native memory that this frame allocated for the piece outside the Luau heap: draw lists,
+    // textures, staged scene data, widget records, open paths and transforms. The frame host memory
+    // guard counts it. `exact` walks all windows of the panel; otherwise a cache that each call keeps.
+    virtual std::size_t frame_host_bytes(bool /*exact*/) const { return 0; }
+    // Native bytes that drawing one glyph or one plot segment adds: one quad of vertices and indices.
+    virtual std::size_t quad_bytes() const { return 0; }
+    // Native bytes that the draw calls of one ui.text reserve at most: one quad for each byte that
+    // they draw. Without a better count, every byte of the text.
+    virtual std::size_t text_bytes(std::string_view content, bool /*mono*/) {
+        const std::size_t quad = quad_bytes();
+        return quad != 0 && content.size() > static_cast<std::size_t>(-1) / quad ? static_cast<std::size_t>(-1)
+                                                                                  : content.size() * quad;
+    }
+    // Native bytes of the marker that one point of a plot with this style draws, at most (0 without
+    // markers). `scatter` is true for plot.scatter, whose default marker is a circle.
+    virtual std::size_t marker_bytes(const UiPlotSpec& /*style*/, bool /*scatter*/) const { return 0; }
 
     // Phase 2 layout helpers.
     virtual void row_begin() {}
@@ -1594,7 +1602,6 @@ struct UiFrameResult {
     std::size_t commands_queued = 0;
     std::size_t cmd_array_values_max_used = 0;
     std::size_t cmd_buffer_bytes_used = 0;
-    std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;
     std::size_t widgets_drawn = 0;
@@ -1608,6 +1615,7 @@ struct UiFrameResult {
     std::size_t table_rows_max_used = 0;
     std::size_t resource_elements_max_used = 0;
     double frame_ms = 0.0;
+    std::size_t frame_host_bytes = 0;
     bool anim_settled = true;
     bool slow_frame = false;
     std::map<std::string, UiGuardEntry> guard_usage;
@@ -1617,7 +1625,7 @@ struct UiFrameResult {
     bool ok() const { return error.ok(); }
 };
 
-// Returns true when `code` is a runaway guard refusal (memory, steps, time, or per-frame count limit).
+// Returns true when `code` is a runaway guard refusal (memory or per-frame count limit).
 bool is_ui_runaway_guard_code(std::string_view code);
 
 class UiVm {

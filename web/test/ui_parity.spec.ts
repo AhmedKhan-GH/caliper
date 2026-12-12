@@ -29,10 +29,8 @@ import {
   PIECE_UI_TYPE_ERROR,
   PROGRAM_UI_ERROR,
   PROGRAM_UI_OVER_MEMORY,
-  PROGRAM_UI_OVER_STEPS,
-  PROGRAM_UI_OVER_TIME,
 } from '../src/codes.gen.js';
-import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
+import { f64, mockApp, openBlueprint, ORIGIN, ready, settled, TOKEN, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 
@@ -93,12 +91,13 @@ interface UiStats {
   message: string;
   line: number;
   frames: number;
-  stepsUsed: number;
   memoryBytes: number;
   widgetsDrawn: number;
   plotPointsDrawn: number;
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
+  frameMs?: number;
+  slowFrame?: boolean;
   errorCard: boolean;
   partialFrame?: boolean;
   heldMark?: boolean;
@@ -959,6 +958,69 @@ end }`;
     expect(pageErrors).toEqual([]);
   });
 
+  test.describe('piece text input on a scaled canvas', () => {
+    test.use({ deviceScaleFactor: 2 });
+
+    test('focus and local clipboard survive a canvas resize', async ({ page }, info) => {
+      test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+      if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+        appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+      }
+
+      const script = `
+return { draw = function(_ctx: UiContext)
+    local saved = state.get("filter")
+    local filter = if type(saved) == "string" then saved else ""
+    local edited, changed = ui.input_text("Filter", filter)
+    if changed then state.set("filter", edited) end
+end }
+`;
+      const consoleLines: string[] = [];
+      const pageErrors: string[] = [];
+      page.on('console', (message) => consoleLines.push(message.text()));
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+
+      const panel = 'editor';
+      const mock = standaloneUiMock('ui_text_resize', panel, 'Text Editor', script);
+      await mockApp(page, mock, WASM);
+      await page.setViewportSize({ width: 800, height: 600 });
+      await openBlueprint(page, 'ui_text_resize');
+      const before = await waitUiStats(page, panel, { minFrames: 3, expectErrorCard: false }, consoleLines);
+      const input = before.widgets.find((widget) => widget.kind === 'input_text' && widget.label === 'Filter');
+      expect(input).toBeDefined();
+
+      const canvasSize = () => page.evaluate((id) => {
+        const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf(id) as HTMLCanvasElement;
+        const rect = canvas.getBoundingClientRect();
+        return { left: rect.left, top: rect.top, width: rect.width, pixels: canvas.width };
+      }, panel);
+      const size = await canvasSize();
+      expect(size.pixels).toBeGreaterThan(size.width);
+      await page.mouse.click(size.left + input!.rect[0] + input!.rect[2] / 4,
+        size.top + input!.rect[1] + input!.rect[3] / 2);
+      await page.keyboard.type('ab');
+      const typed = await waitUiStats(page, panel, {
+        minFrames: before.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'ab' },
+      }, consoleLines);
+
+      await page.keyboard.press('Control+A');
+      await page.keyboard.press('Control+C');
+      await page.setViewportSize({ width: 1024, height: 720 });
+      await expect.poll(async () => (await canvasSize()).width).toBeGreaterThan(size.width);
+      await page.keyboard.press('End');
+      await page.keyboard.press('Control+V');
+      const pasted = await waitUiStats(page, panel, {
+        minFrames: typed.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'abab' },
+      }, consoleLines);
+      expect(pasted.stateValues.filter).toBe('abab');
+      expect(pageErrors).toEqual([]);
+    });
+  });
+
   test('sandbox and static check refusals render Sternbild statusError cards cleanly', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
@@ -972,19 +1034,26 @@ end }`;
     page.on('pageerror', (e) => pageErrors.push(e.message));
     page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
 
-    const cases: { id: string; codes: string[]; source: string }[] = [
+    const cases: { id: string; codes: string[]; source: string; message?: string }[] = [
       {
         id: 'err_type',
         codes: [PIECE_UI_TYPE_ERROR],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local bad: number = "oops"\n    ui.text(tostring(bad))\nend\nreturn { draw = draw }\n',
       },
       {
-        id: 'err_steps',
-        // On a contended hosted runner, OS thread preemption during the busy loop can trip
-        // the 100 ms runaway frame watchdog before reaching 16,000,000 steps; both codes prove
-        // the execution-budget sandbox interrupted the infinite loop and recovered cleanly.
-        codes: [PROGRAM_UI_OVER_STEPS, PROGRAM_UI_OVER_TIME],
-        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    while true do end\nend\nreturn { draw = draw }\n',
+        id: 'err_image_size',
+        // 32,768 x 32,768 pixels reserve 4 GiB of texture before they allocate, which also wraps the 32-bit
+        // size_t of wasm32; the reservation refuses the call before any allocation.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        message: 'native memory limit',
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _i = ui.image("huge", { shape = { 32768, 32768, 4 }, dtype = "f32", values = { 0.5 } })\nend\nreturn { draw = draw }\n',
+      },
+      {
+        id: 'err_draw_memory',
+        // Up to 1,500,000 rectangles grow the draw list past the 128 MiB frame host budget, which stops the
+        // frame long before the wasm32 heap could see an unchecked allocation failure.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    canvas.begin("flood", 400, 300)\n    for i = 1, 1500000 do\n        canvas.rect_filled(i % 380, (i // 380) % 280, 6, 6, theme.accent)\n    end\n    canvas.finish()\nend\nreturn { draw = draw }\n',
       },
       {
         id: 'err_memory',
@@ -1009,6 +1078,7 @@ end }`;
       const stats = await waitUiStats(page, 'panel', { minFrames: 1, expectErrorCard: true, expectCodes: c.codes }, consoleLines);
       expect(stats.errorCard, `${c.id}: errorCard`).toBe(true);
       expect(c.codes, `${c.id}: error code`).toContain(stats.code);
+      if (c.message) expect(stats.message, `${c.id}: error message`).toContain(c.message);
 
       const shot = await captureComposite(page, { minFrames: stats.frames + 1, expectErrorCard: true, expectClicks: null }, consoleLines);
       const px = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
@@ -1021,6 +1091,41 @@ end }`;
       }
       expect(errorPixels, `${c.id}: expected Sternbild statusError (#ff664d) pixels on error card`).toBeGreaterThan(200);
     }
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('a Luau draw longer than 100 ms keeps drawing with the slow-frame mark and no error card', async ({ page }, info) => {
+    // Founder decision of 6 December 2026: no time or step limit interrupts a UI piece.
+    // 200,000,000 Luau safepoints per frame, far past the removed 16,000,000-step guard.
+    // The measured frame must take at least three times the removed 100 ms limit, or the test
+    // proves nothing and fails.
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(180_000);
+
+    const pageErrors: string[] = [];
+    const consoleLines: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+
+    const source = '--!strict\nlocal frames = 0\nlocal function draw(_ctx: UiContext): ()\n' +
+      '    local acc = 0\n    for _i = 1, 200000000 do\n        acc += 1\n    end\n' +
+      '    frames += 1\n    state.set("frames", frames)\n    ui.text("Slow " .. tostring(acc))\nend\n' +
+      'return { draw = draw }\n';
+    const mock = standaloneUiMock('slow_luau', 'panel', 'Slow Luau', source, { frames: 0 }, false);
+    await mockApp(page, mock, WASM);
+    await page.setViewportSize({ width: 800, height: 600 });
+    // openBlueprint fixes the UI clock for stable captures; this test measures real frame time.
+    await page.goto(`${ORIGIN}/v0/blueprint?token=${TOKEN}&instrument=slow_luau`);
+
+    const stats = await waitUiStats(page, 'panel', { minFrames: 2, expectErrorCard: false }, consoleLines);
+    expect(stats.errorCard).toBe(false);
+    expect(stats.state).toBe('ready');
+    expect(Number(stats.frameMs), 'frame too short to prove the removal').toBeGreaterThanOrEqual(3 * 100);
+    expect(stats.slowFrame).toBe(true);
+    expect(Number(stats.stateValues?.frames)).toBeGreaterThanOrEqual(2);
     expect(pageErrors).toEqual([]);
   });
 

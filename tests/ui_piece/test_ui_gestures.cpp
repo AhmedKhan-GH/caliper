@@ -773,7 +773,7 @@ return {
     CHECK(scene_provider.staged_gestures.back().kind == caliper_ui::UiRegionGestureKind::Clear);
 }
 
-TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, vertex cap, and clear_on_click=false") {
+TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, a vertex bound without a frame failure, and clear_on_click=false") {
     caliper_ui::UiGestureStore store;
     caliper_ui::UiRegionOptions opts;
     opts.clear_on_click = false;
@@ -809,8 +809,9 @@ TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, vertex cap, and clear
     store.end_frame();
     CHECK(res.state.points.size() == 1);
 
-    // Move beyond the configured vertex cap to verify truncation and attempted size.
-    for (std::size_t i = 0; i < caliper_ui::limits::kGestureLassoVerticesMax + 2; ++i) {
+    // Each move past the decimation distance appends one vertex, up to the cap that the next check tests.
+    constexpr std::size_t kMoves = 100;
+    for (std::size_t i = 0; i < kMoves; ++i) {
         store.begin_frame();
         store.begin_scope("canvas:test");
         ptr.local_x = 10.0f + static_cast<float>((i % 200) * 3 + 3);
@@ -819,8 +820,21 @@ TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, vertex cap, and clear
         store.end_scope("canvas:test");
         store.end_frame();
     }
-    CHECK(res.state.points.size() == caliper_ui::limits::kGestureLassoVerticesMax);
-    CHECK(res.lasso_vertices_attempted == caliper_ui::limits::kGestureLassoVerticesMax + 1);
+    CHECK(res.state.points.size() == kMoves + 1);
+
+    // The lasso keeps at most kGestureLassoVerticesMax vertices; further moves are dropped and the
+    // frame does not fail.
+    constexpr std::size_t kLassoVerticesMax = caliper_ui::limits::kGestureLassoVerticesMax;
+    for (std::size_t i = res.state.points.size(); i < kLassoVerticesMax + 2; ++i) {
+        store.begin_frame();
+        store.begin_scope("canvas:test");
+        ptr.local_x = 10.0f + static_cast<float>(i % 2) * 50.0f;
+        ptr.local_y = 20.0f;
+        res = store.step_lasso("canvas:test", "l", opts, ptr, false);
+        store.end_scope("canvas:test");
+        store.end_frame();
+    }
+    CHECK(res.state.points.size() == kLassoVerticesMax);
 
     // Release to keep selection.
     store.begin_frame();
@@ -854,7 +868,7 @@ TEST_CASE("ui_gestures: lasso enforces >= 2 px decimation, vertex cap, and clear
     store.end_frame();
     CHECK_FALSE(res.state.cleared);
     CHECK(res.state.has_selection);
-    CHECK(res.state.points.size() == caliper_ui::limits::kGestureLassoVerticesMax);
+    CHECK(res.state.points.size() == kLassoVerticesMax);
 }
 
 TEST_CASE("ui_gestures: script-drawn marks register across FillOpts, StrokeOpts, TextOpts, ImageOpts, and explicit marks") {

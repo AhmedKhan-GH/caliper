@@ -134,7 +134,7 @@ features:
     title: UI Pieces
     status: shipped
     scope: core
-    summary: Sandboxed Luau scripts draw a panel each frame via an immediate-mode ImGui/ImPlot interface in Caliper App and Caliper Web, read state, sources, picks and linked selection, act via the command table with review and undo, with load-time type checks, instruction and memory caps and panel error cards.
+    summary: Sandboxed Luau scripts draw a panel each frame via an immediate-mode ImGui/ImPlot interface in Caliper App and Caliper Web, read state, sources, picks and linked selection, act via the command table with review and undo, with load-time type checks, memory caps and panel error cards.
     depends_on: [SPC-44, SPC-50]
     docs: docs/development/ui-pieces.md
     issue: null
