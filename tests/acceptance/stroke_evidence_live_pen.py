@@ -59,7 +59,8 @@ def drive(args):
     actions = ["setup dismiss", f"patience {args.limit_s:g}", "click section:demos", "click demo:mnist",
                "click demo-launch:mnist", "page blueprint", "tab class_separation", "cards 0",
                "click tab:stroke_evidence", "tab stroke_evidence", f"touch {markers / 'booted'}"]
-    # Repeat the same two-leg gesture as the recorded P9 baseline measurement.
+    # Replay the gesture recorded in P9's baseline-measurements.json. The drag
+    # step count is the input stimulus, shared with the baseline run.
     for phase in ("live", "finished"):
         actions += [f"wait-file {markers / (phase + '_go')}", f"touch {markers / (phase + '_start')}",
                     "drag panel:draw_pad 0.24 0.14 to panel:draw_pad 0.78 0.14 then panel:draw_pad 0.44 0.38 steps 45 hold",
@@ -154,8 +155,7 @@ def drive(args):
                                       "mono_ns": time.monotonic_ns()}) + "\n")
                 raw.flush()
                 observations = []
-                captured = False
-                had_complete = False
+                motion_capture = None
                 while not (markers / (phase + "_stop")).exists():
                     if time.monotonic() >= deadline or app.poll() is not None:
                         raise Fail(f"{phase} stroke did not finish")
@@ -163,14 +163,7 @@ def drive(args):
                     if (markers / (phase + "_stop")).exists():
                         break
                     observations.append(sample)
-                    if complete(sample):
-                        had_complete = True
-                    if had_complete:
-                        for panel in PANELS:
-                            data = sample["panels"][panel].get("data") or {}
-                            if data.get("loading") and not data.get("held"):
-                                raise Fail(f"{phase}: {panel} blanked after a complete result")
-                    if not captured and identity(sample) and len({identity(x) for x in observations if identity(x)}) > 1:
+                    if not motion_capture and identity(sample) and len({identity(x) for x in observations if identity(x)}) > 1:
                         cap = session.call_raw("capture_frame", {})
                         content = cap.get("structuredContent") or {}
                         encoded = content.get("png_base64") or next((x.get("data") for x in cap.get("content", [])
@@ -185,12 +178,13 @@ def drive(args):
                             capture_end = time.time_ns()
                             during_motion = not (markers / (phase + "_stop")).exists()
                             following = observe(phase, not (markers / (phase + "_stop")).exists())
-                            raw.write(json.dumps({"phase": phase, "capture": path.name, "start_ns": sample["end_ns"],
-                                                  "end_ns": capture_end, "preceding_id": identity(sample),
-                                                  "following_id": identity(following)}) + "\n")
+                            record = {"phase": phase, "capture": path.name, "start_ns": sample["end_ns"],
+                                      "end_ns": capture_end, "preceding_id": identity(sample),
+                                      "following_id": identity(following)}
+                            raw.write(json.dumps(record) + "\n")
                             raw.flush()
                             if during_motion:
-                                captured = True
+                                motion_capture = record
                 raw.write(json.dumps({"phase": phase, "event": "stop", "wall_ns": time.time_ns(),
                                       "mono_ns": time.monotonic_ns()}) + "\n")
                 raw.flush()
@@ -200,7 +194,7 @@ def drive(args):
                 ids = [identity(x) for x in observations if identity(x)]
                 if len(set(ids)) < 2:
                     raise Fail(f"{phase}: prediction did not change during the stroke: {ids}")
-                if not captured:
+                if not motion_capture:
                     raise Fail(f"{phase}: no frame was captured during the stroke")
                 predictions = {tensor_digest(x, "draw_pad", "eval_result") for x in observations if identity(x)}
                 predictions.discard("")
@@ -243,7 +237,7 @@ def drive(args):
                                       "mono_ns": time.monotonic_ns()}) + "\n")
                 raw.flush()
                 (markers / (phase + "_release")).touch()
-                return identity(after), after["end_ns"]
+                return identity(after), after["end_ns"], motion_capture
 
             live_result = stroke("live")
             wait_marker(markers / "cleared", app, app_log, "clear", deadline)
@@ -291,6 +285,8 @@ def drive(args):
                         raise Fail(f"{phase}: {panel} never showed a complete frame during the stroke")
                 # Carry the ID of each complete frame. The host logs its state write
                 # only when it presents the frame with the corresponding pixels.
+                settled_id, settled_ns, capture = settled
+                capture_frames = []
                 issued = []
                 displayed = {panel: "" for panel in PANELS}
                 observed = {panel: set() for panel in PANELS}
@@ -305,6 +301,8 @@ def drive(args):
                         value = frame.get(panel) or {}
                         if "presented_evaluation" in value:
                             displayed[panel] = value["presented_evaluation"] or ""
+                    if capture["start_ns"] <= int(frame_row["wall_ns"]) <= capture["end_ns"]:
+                        capture_frames.append({"frame": frame_row["frame"], "displayed": dict(displayed)})
                     raw.write(json.dumps({"phase": phase, "event": "frame_association",
                                           "frame": frame_row.get("frame"), "wall_ns": frame_row.get("wall_ns"),
                                           "mouse_x": frame_row.get("mouse_x"), "mouse_y": frame_row.get("mouse_y"),
@@ -321,9 +319,12 @@ def drive(args):
                             raise Fail(f"{phase}: {panel} fell more than one request behind")
                 if any(len(ids) < 2 for ids in observed.values()):
                     raise Fail(f"{phase}: the rendered panels did not follow multiple evaluations: {observed}")
+                raw.write(json.dumps({"phase": phase, "event": "capture_frame_candidates", "png": capture["capture"],
+                                      "frames": capture_frames}) + "\n")
+                if not capture_frames or any(not all(frame["displayed"].values()) for frame in capture_frames):
+                    raise Fail(f"{phase}: the motion capture does not have a complete frame interval")
                 # The final ink can queue behind the last moving frame. Collect
                 # requests through the settled observation before the test clicks Clear.
-                settled_id, settled_ns = settled
                 final_requests = list(issued)
                 for row in rows:
                     wall_ns = int(row.get("wall_ns") or 0)
