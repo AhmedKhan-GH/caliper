@@ -67,6 +67,10 @@ STEP0_RUN_STEPS = 40
 MIDRUN_TARGET_STEP = 80   # > kDefaultLiveDepth (64) so default raw ring depth would drop step 0
 MIDRUN_TOTAL_STEPS = 240
 POSTRUN_TOTAL_STEPS = 140  # > 2 * kDefaultLiveDepth (64)
+PROBE_EVERY = 2
+# Match the real-model probe pace in mnist_exemplars.py. Snapshot views use
+# latest-wins delivery, while SERIES records every sample even without a viewer.
+PROBE_PACE = 0.05
 
 STOCK_INSTRUMENTS = (
     "class_separation",
@@ -106,14 +110,14 @@ def decode_series(panel_data: dict, slot: str) -> tuple[np.ndarray, np.ndarray]:
 
 def assert_starts_at_zero(label: str, x: np.ndarray, y: np.ndarray, *, min_points: int = 1,
                           min_last_step: int = 0, exact_last_step: int | None = None) -> dict:
-    if x.size < min_points:
+    if not x.size or x.size < min_points:
         raise Fail(f"{label}: expected at least {min_points} points, got {x.size} ({x.tolist()})")
     if not np.isfinite(x).all() or not np.isfinite(y).all():
         raise Fail(f"{label}: non-finite values in series (x={x[:5]}, y={y[:5]})")
-    if int(x[0]) != 0:
+    if x[0] != 0:
         raise Fail(f"{label}: chart did not start at step 0 (first={x[0]}, head={x[:8].tolist()})")
-    if x.size > 1 and np.any(np.diff(x) < 0):
-        raise Fail(f"{label}: step x-coordinates are not monotonic: {x.tolist()}")
+    if np.any(x != np.floor(x)) or np.any(np.diff(x) <= 0):
+        raise Fail(f"{label}: expected strictly increasing integer steps: {x.tolist()}")
     if int(x[-1]) < min_last_step:
         raise Fail(f"{label}: last step {int(x[-1])} < expected {min_last_step}")
     if exact_last_step is not None and int(x[-1]) != exact_last_step:
@@ -123,16 +127,18 @@ def assert_starts_at_zero(label: str, x: np.ndarray, y: np.ndarray, *, min_point
 
 def check_spatial_charts(s: Session, phase: str, *, min_points: int, min_last_step: int,
                          exact_last_step: int | None = None) -> dict[str, dict]:
+    slots = ("natural", "random", "worst")
+
     def ready():
         reply = s.call("panel_data", {"panel": "robustness_chart"})
         data = reply.get("data") or {}
         if reply.get("error") or data.get("loading"):
             return None
         series = data.get("series") or {}
-        if not all(k in series for k in ("natural", "random", "worst")):
+        if not all(k in series for k in slots):
             return None
-        xs = {k: decode_values(series[k]["x"]) for k in ("natural", "random", "worst")}
-        if any(x.size < min_points or int(x[-1]) < min_last_step for x in xs.values()):
+        xs = {k: decode_values(series[k]["x"]) for k in slots}
+        if any(not x.size or x.size < min_points or int(x[-1]) < min_last_step for x in xs.values()):
             return None
         if exact_last_step is not None and any(int(x[-1]) != exact_last_step for x in xs.values()):
             return None
@@ -140,7 +146,7 @@ def check_spatial_charts(s: Session, phase: str, *, min_points: int, min_last_st
 
     data = s.until(f"{phase}: Spatial Robustness chart ready (min_last={min_last_step})", ready, 45)
     out: dict[str, dict] = {}
-    for slot in ("natural", "random", "worst"):
+    for slot in slots:
         x, y = decode_series(data, slot)
         out[slot] = assert_starts_at_zero(
             f"{phase}/spatial_robustness/{slot}",
@@ -150,7 +156,21 @@ def check_spatial_charts(s: Session, phase: str, *, min_points: int, min_last_st
             min_last_step=min_last_step,
             exact_last_step=exact_last_step,
         )
+        # MNIST publishes the untrained probe, a probe after the first batch,
+        # then at each configured checkpoint and after the final batch.
+        last = out[slot]["last"]
+        expected = [0]
+        if last:
+            expected += [1, *range(PROBE_EVERY, last + 1, PROBE_EVERY)]
+            if last != expected[-1]:
+                expected.append(last)
+        if not np.array_equal(x, expected):
+            raise Fail(f"{phase}/{slot}: expected all robustness steps {expected}, got {x.tolist()}")
     return out
+
+
+def series_extent(x: np.ndarray) -> list[int]:
+    return [int(x.size), int(x[0]), int(x[-1])] if x.size else [0]
 
 
 def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: int, min_batch_last: int,
@@ -159,18 +179,28 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
                                   exact_probe_last: int | None = None,
                                   require_trajectory: bool = True) -> dict[str, dict]:
     needed = ("accuracy", "loss") + (("trajectory",) if require_trajectory else ())
+    last_diag: dict[str, object] = {}
 
     def ready():
         reply = s.call("panel_data", {"panel": "digit_inspector"})
         data = reply.get("data") or {}
+        series = data.get("series") or {}
+        last_diag.clear()
+        last_diag.update({
+            "error": reply.get("error"),
+            "loading": data.get("loading"),
+            "series_keys": sorted(series.keys()),
+            "bound_sources": data.get("bound_sources"),
+        })
         if reply.get("error") or data.get("loading"):
             return None
-        series = data.get("series") or {}
         if not all(k in series for k in needed):
             return None
         ax = decode_values(series["accuracy"]["x"])
         lx = decode_values(series["loss"]["x"])
-        if ax.size < min_batch_points or lx.size < min_batch_points:
+        last_diag["accuracy_steps"] = series_extent(ax)
+        last_diag["loss_steps"] = series_extent(lx)
+        if not ax.size or not lx.size or min(ax.size, lx.size) < min_batch_points:
             return None
         if int(ax[-1]) < min_batch_last or int(lx[-1]) < min_batch_last:
             return None
@@ -178,13 +208,17 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
             return None
         if require_trajectory:
             tx = decode_values(series["trajectory"]["x"])
-            if tx.size < min_probe_points or int(tx[-1]) < min_probe_last:
+            last_diag["trajectory_steps"] = series_extent(tx)
+            if not tx.size or tx.size < min_probe_points or int(tx[-1]) < min_probe_last:
                 return None
             if exact_probe_last is not None and int(tx[-1]) != exact_probe_last:
                 return None
         return data
 
-    data = s.until(f"{phase}: Class Separation charts ready (min_batch={min_batch_last})", ready, 45)
+    try:
+        data = s.until(f"{phase}: Class Separation charts ready (min_batch={min_batch_last})", ready, 45)
+    except Fail as err:
+        raise Fail(f"{err}; diag={json.dumps(last_diag)[:1600]}") from err
     out: dict[str, dict] = {}
     for slot in ("accuracy", "loss"):
         x, y = decode_series(data, slot)
@@ -196,6 +230,8 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
             min_last_step=min_batch_last,
             exact_last_step=exact_batch_last,
         )
+        if not np.array_equal(x, np.arange(out[slot]["last"] + 1)):
+            raise Fail(f"{phase}/class_separation/{slot}: missing batch steps in {x.tolist()}")
     if require_trajectory:
         tx, ty = decode_series(data, "trajectory")
         out["trajectory"] = assert_starts_at_zero(
@@ -296,7 +332,7 @@ class AppHarness:
 def start_mnist_run(s: Session, data_dir: Path, *, steps: int, pace: float | None = None) -> str:
     args = [
         "--steps", str(steps),
-        "--probe-every", "2",
+        "--probe-every", str(PROBE_EVERY),
         "--probe-size", "512",
         "--seed", "1",
         "--data-dir", str(data_dir),
@@ -331,6 +367,58 @@ def stop_run_cleanly(s: Session, rid: str) -> None:
     if state not in (None, "exited", "failed"):
         s.call("run_stop", {"run": rid})
         s.until(f"{rid} exited", lambda: (s.runs().get(rid) or {}).get("state") in ("exited", "failed"), 45)
+
+
+def wait_class_separation_page_ready(s: Session, phase: str) -> None:
+    def ready() -> bool:
+        proj = (s.call("panel_data", {"panel": "class_projection"}).get("data") or {}).get("tensors") or {}
+        if not all(k in proj for k in ("labels", "logits", "trajectory")):
+            return False
+        insp = (s.call("panel_data", {"panel": "digit_inspector"}).get("data") or {}).get("tensors") or {}
+        return all(k in insp for k in ("image_top", "image_bot"))
+
+    s.until(f"Class Separation panels uncovered ({phase})", ready, 90)
+
+
+def wait_spatial_page_ready(s: Session, phase: str) -> None:
+    required_landscape = ("labels", "draws", *(f"images_{i}" for i in range(8)))
+    last_diag: dict[str, object] = {}
+
+    def ready() -> bool:
+        land_data = s.call("panel_data", {"panel": "landscape"}).get("data") or {}
+        land = land_data.get("tensors") or {}
+        scores_data = s.call("panel_data", {"panel": "probe_scores"}).get("data") or {}
+        scores = scores_data.get("tensors") or {}
+        got = {
+            x["id"]: x["value"]
+            for x in s.call("state_get", {"ids": ["sr_land_done", "sr_land_total", "sr_wrong"]})["states"]
+        }
+        last_diag.clear()
+        last_diag.update({
+            "land_loading": land_data.get("loading"),
+            "land_tensors": sorted(land.keys()),
+            "scores_loading": scores_data.get("loading"),
+            "scores_tensors": sorted(scores.keys()),
+            "states": got,
+        })
+        if not all(k in land for k in required_landscape):
+            return False
+        return (
+            int(got.get("sr_land_total") or 0) > 0
+            and got.get("sr_land_done") == got.get("sr_land_total")
+            and int(got["sr_wrong"] if got.get("sr_wrong") is not None else -1) >= 0
+        )
+
+    try:
+        s.until(f"Spatial Robustness panels uncovered ({phase})", ready, 90)
+    except Fail as err:
+        raise Fail(f"{err}; diag={json.dumps(last_diag)}") from err
+
+
+def hold_step(s: Session, step: int) -> None:
+    cursor = s.call("cursor_set", {"step": step})["cursor"]
+    if cursor["step"] != step or cursor["live"]:
+        raise Fail(f"expected held cursor at step {step}, got {cursor}")
 
 
 def drive(args: argparse.Namespace) -> dict:
@@ -391,53 +479,71 @@ def drive(args: argparse.Namespace) -> dict:
         # ------------------------------------------------------------------
         # Phase 1: Open each instrument at step 0, then continue live
         # ------------------------------------------------------------------
+        step0_summary: dict[str, object] = {}
+
+        # Open Class Separation before training and keep it open through the live check.
         s.call("instrument_open", {"id": "class_separation"})
-        rid1 = start_mnist_run(s, data_dir, steps=STEP0_RUN_STEPS, pace=0.04)
+        rid1a = start_mnist_run(s, data_dir, steps=STEP0_RUN_STEPS, pace=PROBE_PACE)
         pids.update(pids_of(ws_main / "mnist.py"))
         s.until(
-            "run1 initial probe and batch step",
+            "run1a initial probe and batch step",
             lambda: (
-                (s.runs().get(rid1, {}).get("step") or 0) >= 1
+                (s.runs().get(rid1a, {}).get("step") or 0) >= 1
                 and "logits" in ((s.call("panel_data", {"panel": "class_projection"}).get("data") or {}).get("tensors") or {})
             ),
             90,
         )
-        s.call("run_pause", {"op": "pause", "run": rid1})
-        s.until("run1 paused", lambda: s.runs().get(rid1, {}).get("state") == "paused", 45)
-
-        step0_summary: dict[str, object] = {}
-        for inst in STOCK_INSTRUMENTS:
-            s.call("instrument_open", {"id": inst})
-            s.call("cursor_set", {"step": 0})
-            if inst == "spatial_robustness":
-                step0_summary[inst] = check_spatial_charts(
-                    s, "step0", min_points=1, min_last_step=0, exact_last_step=0
-                )
-                s.capture("step0-spatial_robustness")
-            elif inst == "class_separation":
-                step0_summary[inst] = check_class_separation_charts(
-                    s, "step0", min_batch_points=1, min_batch_last=0,
-                    min_probe_points=1, min_probe_last=0,
-                    exact_batch_last=0, exact_probe_last=0,
-                )
-                s.capture("step0-class_separation")
-            else:
-                step0_summary[inst] = check_non_chart_instrument_clean(s, inst, "step0")
-
-        # Verify live continuation from step 0 when opened at step 0.
-        s.call("instrument_open", {"id": "spatial_robustness"})
+        s.call("run_pause", {"op": "pause", "run": rid1a})
+        s.until("run1a paused", lambda: s.runs().get(rid1a, {}).get("state") == "paused", 45)
+        hold_step(s, 0)
+        step0_summary["class_separation"] = check_class_separation_charts(
+            s, "step0", min_batch_points=1, min_batch_last=0,
+            min_probe_points=1, min_probe_last=0,
+            exact_batch_last=0, exact_probe_last=0,
+        )
+        wait_class_separation_page_ready(s, "step0")
+        s.capture("step0-class_separation")
         s.call("cursor_set", {"live": True})
-        s.call("run_pause", {"op": "resume", "run": rid1})
+        s.call("run_pause", {"op": "resume", "run": rid1a})
+        step0_summary["class_separation_live_continuation"] = check_class_separation_charts(
+            s, "step0_class_live_continuation",
+            min_batch_points=10, min_batch_last=10,
+            min_probe_points=4, min_probe_last=10,
+        )
+        stop_run_cleanly(s, rid1a)
+
+        # Repeat with Spatial Robustness open before a fresh run.
+        s.call("instrument_open", {"id": "spatial_robustness"})
+        rid1b = start_mnist_run(s, data_dir, steps=STEP0_RUN_STEPS, pace=PROBE_PACE)
+        pids.update(pids_of(ws_main / "mnist.py"))
+        s.until("run1b reaches step 1 pre-step hold", lambda: (s.runs().get(rid1b, {}).get("step") or 0) >= 1, 90)
+        s.call("run_pause", {"op": "pause", "run": rid1b})
+        s.until("run1b paused", lambda: s.runs().get(rid1b, {}).get("state") == "paused", 45)
+        # Let the initial GPU program output resolve before holding its cursor.
+        wait_spatial_page_ready(s, "step0")
+        hold_step(s, 0)
+        step0_summary["spatial_robustness"] = check_spatial_charts(
+            s, "step0", min_points=1, min_last_step=0, exact_last_step=0
+        )
+        s.capture("step0-spatial_robustness")
+        s.call("cursor_set", {"live": True})
+        s.call("run_pause", {"op": "resume", "run": rid1b})
         step0_live = check_spatial_charts(s, "step0_live_continuation", min_points=4, min_last_step=10)
         step0_summary["live_continuation"] = step0_live
+        hold_step(s, 0)
+        for inst in STOCK_INSTRUMENTS:
+            if inst in ("class_separation", "spatial_robustness"):
+                continue
+            s.call("instrument_open", {"id": inst})
+            step0_summary[inst] = check_non_chart_instrument_clean(s, inst, "step0")
         report["step0"] = step0_summary
-        stop_run_cleanly(s, rid1)
+        stop_run_cleanly(s, rid1b)
 
         # ------------------------------------------------------------------
         # Phase 2: Open each instrument mid-run (past 64 steps) & late subscriber
         # ------------------------------------------------------------------
         s.call("instrument_open", {"id": "decision_boundary"})
-        rid2 = start_mnist_run(s, data_dir, steps=MIDRUN_TOTAL_STEPS, pace=0.025)
+        rid2 = start_mnist_run(s, data_dir, steps=MIDRUN_TOTAL_STEPS, pace=PROBE_PACE)
         pids.update(pids_of(ws_main / "mnist.py"))
         stream_link2 = wait_stream_link(ws_main, rid2, deadline)
         s.until(
@@ -451,7 +557,7 @@ def drive(args: argparse.Namespace) -> dict:
         if paused_step < MIDRUN_TARGET_STEP:
             raise Fail(f"expected paused_step >= {MIDRUN_TARGET_STEP}, got {paused_step}")
         paused_batch_last = paused_step - 1
-        paused_probe_last = ((paused_step - 1) // 2) * 2
+        paused_probe_last = (paused_batch_last // PROBE_EVERY) * PROBE_EVERY
 
         # Late subscriber attaching mid-run reads retained history from step 0 first, then continues live.
         ws_late_mid = work / "ws-late-mid"
@@ -465,6 +571,7 @@ def drive(args: argparse.Namespace) -> dict:
         late_initial = check_spatial_charts(
             s_late, "late_midrun_initial", min_points=10, min_last_step=paused_probe_last
         )
+        wait_spatial_page_ready(s_late, "late_midrun")
         s_late.capture("late-midrun-spatial_robustness")
         s_late.call("instrument_open", {"id": "class_separation"})
         late_class = check_class_separation_charts(
@@ -478,11 +585,20 @@ def drive(args: argparse.Namespace) -> dict:
         )
         s_late.call("instrument_open", {"id": "spatial_robustness"})
 
-        # Open chart instruments mid-run in the main app while paused to verify retained backfill from step 0.
+        # Open the other instruments while the run is still paused at its midpoint.
+        midrun_summary: dict[str, object] = {}
+        for inst in STOCK_INSTRUMENTS:
+            if inst in ("class_separation", "spatial_robustness"):
+                continue
+            s.call("instrument_open", {"id": inst})
+            midrun_summary[inst] = check_non_chart_instrument_clean(s, inst, "midrun")
+
+        # Open chart instruments at the same checkpoint to verify retained backfill from step 0.
         s.call("instrument_open", {"id": "spatial_robustness"})
         spatial_opened = check_spatial_charts(
             s, "midrun_open", min_points=10, min_last_step=paused_probe_last
         )
+        wait_spatial_page_ready(s, "midrun")
         s.capture("midrun-spatial_robustness")
         s.call("instrument_open", {"id": "class_separation"})
         class_opened = check_class_separation_charts(
@@ -493,6 +609,7 @@ def drive(args: argparse.Namespace) -> dict:
             min_probe_points=10,
             min_probe_last=paused_probe_last,
         )
+        wait_class_separation_page_ready(s, "midrun")
         s.capture("midrun-class_separation")
 
         # Resume run2 and verify live continuation from step 0 in both the late subscriber and the main app.
@@ -526,13 +643,8 @@ def drive(args: argparse.Namespace) -> dict:
             min_points=spatial_opened["natural"]["points"] + 1,
             min_last_step=spatial_opened["natural"]["last"] + 2,
         )
-        midrun_summary: dict[str, object] = {
-            "spatial_robustness": {"opened": spatial_opened, "continued": spatial_continued},
-            "class_separation": {"opened": class_opened, "continued": class_continued},
-        }
-        for inst in ("digit_occlusion", "stroke_evidence", "decision_boundary"):
-            s.call("instrument_open", {"id": inst})
-            midrun_summary[inst] = check_non_chart_instrument_clean(s, inst, "midrun")
+        midrun_summary["spatial_robustness"] = {"opened": spatial_opened, "continued": spatial_continued}
+        midrun_summary["class_separation"] = {"opened": class_opened, "continued": class_continued}
 
         report["midrun"] = midrun_summary
         stop_run_cleanly(s, rid2)
@@ -541,7 +653,7 @@ def drive(args: argparse.Namespace) -> dict:
         # Phase 3: Open each instrument after the run finishes (never opened during run)
         # ------------------------------------------------------------------
         s.call("instrument_open", {"id": "digit_occlusion"})
-        rid3 = start_mnist_run(s, data_dir, steps=POSTRUN_TOTAL_STEPS, pace=None)
+        rid3 = start_mnist_run(s, data_dir, steps=POSTRUN_TOTAL_STEPS, pace=PROBE_PACE)
         pids.update(pids_of(ws_main / "mnist.py"))
         stream_link3 = wait_stream_link(ws_main, rid3, deadline)
         s.until(
@@ -585,10 +697,10 @@ def drive(args: argparse.Namespace) -> dict:
         # Open each instrument after the run in the main app.
         postrun_summary: dict[str, object] = {}
         held_target = POSTRUN_TOTAL_STEPS // 2
-        for inst in ("spatial_robustness", "class_separation", "decision_boundary", "digit_occlusion", "stroke_evidence"):
+        for inst in STOCK_INSTRUMENTS:
             s.call("instrument_open", {"id": inst})
-            s.call("cursor_set", {"live": True})
             if inst == "spatial_robustness":
+                s.call("cursor_set", {"live": True})
                 live_res = check_spatial_charts(
                     s,
                     "postrun_live",
@@ -596,8 +708,9 @@ def drive(args: argparse.Namespace) -> dict:
                     min_last_step=POSTRUN_TOTAL_STEPS,
                     exact_last_step=POSTRUN_TOTAL_STEPS,
                 )
+                wait_spatial_page_ready(s, "postrun")
                 s.capture("postrun-spatial_robustness")
-                s.call("cursor_set", {"step": held_target})
+                hold_step(s, held_target)
                 held_res = check_spatial_charts(
                     s,
                     "postrun_held",
@@ -605,9 +718,11 @@ def drive(args: argparse.Namespace) -> dict:
                     min_last_step=held_target,
                     exact_last_step=held_target,
                 )
+                s.capture("postrun-spatial_robustness-held")
                 s.call("cursor_set", {"live": True})
                 postrun_summary[inst] = {"live": live_res, "held": held_res}
             elif inst == "class_separation":
+                s.call("cursor_set", {"live": True})
                 live_res = check_class_separation_charts(
                     s,
                     "postrun_live",
@@ -618,8 +733,9 @@ def drive(args: argparse.Namespace) -> dict:
                     exact_batch_last=POSTRUN_TOTAL_STEPS - 1,
                     exact_probe_last=POSTRUN_TOTAL_STEPS,
                 )
+                wait_class_separation_page_ready(s, "postrun_live")
                 s.capture("postrun-class_separation")
-                s.call("cursor_set", {"step": held_target})
+                hold_step(s, held_target)
                 held_res = check_class_separation_charts(
                     s,
                     "postrun_held",
@@ -630,6 +746,7 @@ def drive(args: argparse.Namespace) -> dict:
                     exact_batch_last=held_target,
                     exact_probe_last=held_target,
                 )
+                wait_class_separation_page_ready(s, "postrun_held")
                 s.capture("postrun-class_separation-held")
                 s.call("cursor_set", {"live": True})
                 postrun_summary[inst] = {"live": live_res, "held": held_res}
@@ -647,6 +764,7 @@ def drive(args: argparse.Namespace) -> dict:
             "midrun-spatial_robustness",
             "midrun-class_separation",
             "postrun-spatial_robustness",
+            "postrun-spatial_robustness-held",
             "postrun-class_separation",
             "postrun-class_separation-held",
         ):
