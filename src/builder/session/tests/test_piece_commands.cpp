@@ -1033,6 +1033,19 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
     }
 
     // 3. All five exemplar blueprints pass lint and validation with zero UI lint warnings.
+    const GoodPiece kStrokeEvidenceLivePieces[] = {
+        {"digit_draw_pad", 5},
+        {"stroke_evidence", 2},
+    };
+    for (const GoodPiece& piece : kStrokeEvidenceLivePieces) {
+        CAPTURE(piece.name);
+        CAPTURE(piece.version);
+        const json r = check_piece_json(
+            load_piece_json(mnist_ws / "pieces" / piece.name / std::to_string(piece.version)), false, nullptr);
+        CHECK_MESSAGE(r["ok"] == true, r["messages"].dump());
+        CHECK_MESSAGE(r["messages"].empty(), r["messages"].dump());
+    }
+
     const fs::path good_ws = fs::path(fresh_dir("ui_lint_good")) / "workspace";
     copy_pieces_into(mnist_ws / "pieces", good_ws);
     auto good_session = open_session(good_ws.string());

@@ -58,6 +58,7 @@ local inflight: Flight? = nil
 local sent_id, sent_size, sent_latest = "", 0, -1
 local flight_age, retry_delay = 0.0, RETRY_START
 local replay: Shown? = nil
+local run: string? = nil
 
 local function input_pixels(result: TensorData): { number }
     local ink = table.create(784, 0.0)
@@ -303,6 +304,13 @@ end
 
 return {
     draw = function(ctx: UiContext): ()
+        if ctx.run ~= run then
+            shown, inflight, replay = nil, nil, nil
+            map_key = ""
+            sent_id, sent_size, sent_latest = "", 0, -1
+            flight_age, retry_delay = 0.0, RETRY_START
+            run = ctx.run
+        end
         local size_now = state_typed.int("square_size", DEFAULT_SIZE, 1, 6)
         if not table.find(SIZES, size_now) then size_now = DEFAULT_SIZE end
         local target_state = state_typed.int("target_class", -1, -1, 9)

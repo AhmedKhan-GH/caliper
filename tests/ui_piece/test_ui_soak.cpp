@@ -1510,3 +1510,102 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
 
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
 }
+
+TEST_CASE("ui_piece soak: 2,000 frames on digit_draw_pad@5 and stroke_evidence@2 shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
+    const std::filesystem::path root(CALIPER_TEST_SOURCE_ROOT);
+    struct VersionedPiece {
+        const char* name;
+        const char* version;
+    };
+    const VersionedPiece kPieces[] = {
+        {"digit_draw_pad", "5"},
+        {"stroke_evidence", "2"},
+    };
+
+    HeadlessImGui ui;
+    ImGuiErrorCounter errors;
+    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+
+    constexpr int kWarmupFrames = 20;
+    constexpr int kSoakFrames = 2000;
+    constexpr std::size_t kLiveHeapDriftBytes = 2u * 1024u;
+
+    for (const VersionedPiece& piece : kPieces) {
+        const std::string name = std::string(piece.name) + "@" + piece.version;
+        CAPTURE(name);
+        const std::filesystem::path path =
+            root / "examples" / "mnist" / "pieces" / piece.name / piece.version / "ui.luau";
+        const std::string src = read_file_text(path);
+
+        caliper_ui::UiPanelHost host;
+        host.set_piece("soak_" + name, "sha256:soak_" + name, src);
+        REQUIRE_MESSAGE(host.diagnostic().ok(),
+                        name << ": " << host.diagnostic().code << ": " << host.diagnostic().message);
+
+        caliper_ui::UiFrameInput in = make_exemplar_input(piece.name);
+        for (int f = 1; f <= kWarmupFrames; ++f) {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(800.0f, 640.0f));
+            ImGui::Begin(("Soak " + name).c_str());
+            in.frame = static_cast<std::uint64_t>(f);
+            const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(768.0f, 608.0f), in, look);
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_MESSAGE(out.error.ok(),
+                            name << " warmup frame " << f << ": " << out.error.code << ": " << out.error.message);
+            REQUIRE_FALSE(out.error_card);
+            REQUIRE_MESSAGE(!out.empty_state, out.source_gate.missing);
+            service_synthetic_eval(out, in);
+        }
+
+        const std::size_t warmup_heap = host.collect_garbage();
+        std::size_t heap_500 = 0;
+        std::size_t heap_1000 = 0;
+        std::size_t heap_1500 = 0;
+
+        for (int f = 1; f <= kSoakFrames; ++f) {
+            ui.new_frame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(800.0f, 640.0f));
+            ImGui::Begin(("Soak " + name).c_str());
+            in.frame = static_cast<std::uint64_t>(kWarmupFrames + f);
+            const auto out = host.draw(ImVec2(8.0f, 8.0f), ImVec2(768.0f, 608.0f), in, look);
+            ImGui::End();
+            ui.end_frame();
+            if (!out.error.ok() || out.error_card) {
+                FAIL_CHECK(name << " soak frame " << f << ": " << out.error.code << ": " << out.error.message);
+                break;
+            }
+            service_synthetic_eval(out, in);
+            if (f == 500) heap_500 = host.collect_garbage();
+            if (f == 1000) heap_1000 = host.collect_garbage();
+            if (f == 1500) heap_1500 = host.collect_garbage();
+        }
+
+        const std::size_t final_heap = host.collect_garbage();
+        const std::size_t peak_heap = host.peak_memory_bytes();
+        const std::size_t samples[4] = {heap_500, heap_1000, heap_1500, final_heap};
+        std::size_t min_heap = samples[0];
+        std::size_t max_heap = samples[0];
+        for (std::size_t s : samples) {
+            if (s < min_heap) min_heap = s;
+            if (s > max_heap) max_heap = s;
+        }
+        const std::size_t heap_range = max_heap - min_heap;
+        const std::int64_t growth =
+            static_cast<std::int64_t>(final_heap) - static_cast<std::int64_t>(warmup_heap);
+        const std::int64_t steady_growth =
+            static_cast<std::int64_t>(final_heap) - static_cast<std::int64_t>(heap_500);
+
+        CHECK_MESSAGE(heap_range <= kLiveHeapDriftBytes,
+                      name << " post-GC heap span " << heap_range << " B exceeded the 2 KiB live-heap allowance");
+        CHECK_MESSAGE(steady_growth <= static_cast<std::int64_t>(kLiveHeapDriftBytes),
+                      name << " steady post-GC heap (500->2000) grew by " << steady_growth << " bytes");
+        CHECK_MESSAGE(growth <= static_cast<std::int64_t>(kLiveHeapDriftBytes),
+                      name << " post-GC heap grew by " << growth << " bytes over " << kSoakFrames << " frames");
+        CHECK(peak_heap < caliper_ui::limits::kMemoryBytesMax);
+    }
+
+    CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
