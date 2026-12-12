@@ -563,6 +563,56 @@ end }
     }
 }
 
+TEST_CASE("ui_piece: keyboard activation follows a piece button click") {
+    PanelSurface surface;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("focus", "focus", R"luau(
+return { draw = function(_ctx: UiContext)
+    if ui.button("Piece action", 120, 30) then state.set("piece", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    ImGuiID host_button = 0, body = 0;
+    int host_clicks = 0;
+    const auto draw = [&](ImVec2 pointer, bool down, bool focus_host = false) {
+        surface.begin(pointer, down);
+        if (focus_host)
+            ImGui::SetKeyboardFocusHere();
+        host_clicks += ImGui::Button("Host action");
+        host_button = ImGui::GetItemID();
+        ++input.frame;
+        const auto out = host.draw({12, 50}, {350, 230}, input, {});
+        body = ImGui::GetItemID();
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto initial = draw({-FLT_MAX, -FLT_MAX}, false, true);
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& button = initial.widgets.front().rect;
+    const ImVec2 at_button(button[0] + button[2] / 2, button[1] + button[3] / 2);
+    draw(at_button, false);
+    REQUIRE(ImGui::GetCurrentContext()->NavId == host_button);
+    host_clicks = 0;
+    draw(at_button, true);
+    CHECK(wrote(draw(at_button, false), "piece"));
+    REQUIRE(ImGui::GetCurrentContext()->NavWindow != nullptr);
+    CHECK(ImGui::GetCurrentContext()->NavWindow->ChildId == body);
+    {
+        caliper_ui::UiPieceContextScope piece(host);
+        ImGui::SetNavCursorVisible(true);
+    }
+    ImGui::SetNavCursorVisible(true);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+    const auto activated = draw(at_button, false);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+    const auto released = draw(at_button, false);
+    CHECK((wrote(activated, "piece") || wrote(released, "piece")));
+    CHECK(host_clicks == 0);
+}
+
 
 TEST_CASE("ui_piece: renderer-free replay resolves atlas references") {
     PanelSurface surface(false);

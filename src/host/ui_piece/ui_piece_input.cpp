@@ -1329,7 +1329,7 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
     piece.PlatformIO.Platform_ClipboardUserData = nullptr;
     auto& state = *state_;
     auto* router = state.host && &state.host->context == &host ? state.host : nullptr;
-    const auto* body = state.private_body;
+    auto* body = state.private_body;
     // NavUpdateCancelRequest first clears an active item, leaves the menu
     // layer, or closes a popup. It selects the body item only when it exits.
     if (router && body && piece.NavWindow == body->ParentWindow && piece.NavId == body->ChildId)
@@ -1347,8 +1347,17 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
         state.nav_layers = body->DC.NavLayersActiveMaskNext;
         state.nav_scroll_y = body->DC.NavWindowHasScrollY;
     }
-    if (router && host.CurrentWindow && host.CurrentWindow->ID == state.child_id)
+    if (router && host.CurrentWindow && host.CurrentWindow->ID == state.child_id) {
         state.apply_nav(*host.CurrentWindow);
+        const auto& press = router->buttons[ImGuiMouseButton_Left].hit;
+        if (router->keyboard == &state && host.IO.MouseClicked[ImGuiMouseButton_Left] &&
+            press.state == &state && press.region == Host::Region::body && body && piece.NavWindow &&
+            ImGui::IsWindowChildOf(piece.NavWindow, body, false, false)) {
+            // A click in a native child also moves the host navigation focus.
+            ImGui::FocusWindow(host.CurrentWindow);
+            router->navigation = &state;
+        }
+    }
     state.cursor = piece.MouseCursor;
     state.ime = piece.PlatformImeData;
     state.capture_keyboard = piece.IO.WantCaptureKeyboard;
