@@ -257,11 +257,15 @@ def drive(args):
                     points = {(r.get("mouse_x"), r.get("mouse_y")) for r in group}
                     panel_sets = [json.loads(r.get("sources") or "{}") for r in group]
                     if len(points) > 1 and any("draw_pad" in panels for panels in panel_sets):
-                        drags.append(panel_sets)
+                        changes = [i for i in range(1, len(group))
+                                   if (group[i].get("mouse_x"), group[i].get("mouse_y")) !=
+                                      (group[i - 1].get("mouse_x"), group[i - 1].get("mouse_y"))]
+                        drags.append(group[:changes[-1] + 1])
                     group = []
             if len(drags) != 2:
                 raise Fail(f"expected the two recorded drags in the frame log, got {len(drags)}")
-            for phase, frames in zip(("live", "finished"), drags):
+            for phase, frame_rows in zip(("live", "finished"), drags):
+                frames = [json.loads(row.get("sources") or "{}") for row in frame_rows]
                 for panel in PANELS:
                     shown = False
                     for frame in frames:
@@ -282,7 +286,7 @@ def drive(args):
                             "dense_layers": ("eval_conv1", "eval_conv2", "eval_pool1", "eval_fc1",
                                              "eval_fc1_pre", "eval_fc2", "eval_probs"),
                             "evidence": ("eval_result", "eval_reply")}
-                for frame in frames:
+                for frame_row, frame in zip(frame_rows, frames):
                     pad = frame.get("draw_pad") or {}
                     for request in pad.get("evaluation_requests", []):
                         if request and request not in issued:
@@ -296,6 +300,10 @@ def drive(args):
                         sources = value.get("evaluation_sources") or {}
                         if state and all(sources.get(slot) == state for slot in slots):
                             displayed[panel] = state
+                    raw.write(json.dumps({"phase": phase, "event": "frame_association",
+                                          "frame": frame_row.get("frame"), "wall_ns": frame_row.get("wall_ns"),
+                                          "mouse_x": frame_row.get("mouse_x"), "mouse_y": frame_row.get("mouse_y"),
+                                          "requests": list(issued), "displayed": dict(displayed)}) + "\n")
                     for panel, evaluation in displayed.items():
                         if not evaluation:
                             continue
