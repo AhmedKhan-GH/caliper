@@ -596,7 +596,12 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
 }
 
 bool UiPieceReplay::cacheable() const {
-    return data_ && data_->vertices <= kCachedDrawListMaxVertices;
+    return data_ && !data_->lists.empty() && data_->vertices <= kCachedDrawListMaxVertices;
+}
+
+bool UiPieceReplay::belongs_to(const ImGuiContext* context) const {
+    const auto destination = data_ ? data_->destination.lock() : nullptr;
+    return destination && destination->context == context;
 }
 
 bool UiPieceReplay::popup_open() const {

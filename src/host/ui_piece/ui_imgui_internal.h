@@ -52,6 +52,7 @@ public:
     UiImageTexturePool(const UiImageTexturePool&) = delete;
     UiImageTexturePool& operator=(const UiImageTexturePool&) = delete;
 
+    void prepare(ImGuiContext* destination);
     void begin_frame();
     ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
     ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);

@@ -23,6 +23,7 @@ public:
     // Capture after Render() with the private context current.
     bool capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiContext* destination);
     bool valid() const { return bool(data_); }
+    bool belongs_to(const ImGuiContext* destination) const;
     bool cacheable() const;
     // Include popups that are open but hidden while ImGui measures them.
     bool popup_open() const;

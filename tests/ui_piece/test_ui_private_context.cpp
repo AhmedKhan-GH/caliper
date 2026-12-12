@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
+#include "caliper_codes.gen.h"
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include <imgui_internal.h>
 #include <implot.h>
@@ -57,10 +59,11 @@ struct PanelSurface {
             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
     }
 
-    void end() {
+    void end(bool upload = true) {
         ImGui::End();
         ImGui::PopStyleVar();
         ImGui::Render();
+        if (!upload) return;
         for (auto* texture : ImGui::GetPlatformIO().Textures) {
             if (texture->Status == ImTextureStatus_WantCreate ||
                 texture->Status == ImTextureStatus_WantUpdates) {
@@ -112,7 +115,8 @@ TEST_CASE("ui_piece: popup replay takes input above a neighboring piece") {
     caliper_ui::UiPanelHost opener, sibling;
     opener.set_piece("popup", "popup", R"luau(
 return { draw = function(_ctx: UiContext)
-    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six"})
+    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
+        "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
     if changed then state.set("mode", mode) end
 end }
 )luau");
@@ -127,11 +131,25 @@ end }
 
     constexpr float boundary = 66;
     caliper_ui::UiFrameInput input;
-    auto draw = [&](ImVec2 pointer, bool down) {
+    float host_scroll = 0.0f;
+    float popup_scroll = 0.0f;
+    auto draw = [&](ImVec2 pointer, bool down, bool with_scroll = false) {
         surface.begin(pointer, down);
         ++input.frame;
         auto first = opener.draw({12, 12}, {260, boundary}, input, {});
         auto second = sibling.draw({12, boundary}, {300, 280}, input, {});
+        if (with_scroll) {
+            ImGui::SetCursorScreenPos({12, boundary});
+            ImGui::SetNextWindowContentSize({0, 500});
+            ImGui::BeginChild("Scrollable host", {288, 214});
+            host_scroll = ImGui::GetScrollY();
+            ImGui::EndChild();
+            caliper_ui::UiPieceContextScope current;
+            current.select(opener);
+            for (const auto* window : ImGui::GetCurrentContext()->Windows)
+                if (window->Active && (window->Flags & ImGuiWindowFlags_Popup))
+                    popup_scroll = window->Scroll.y;
+        }
         surface.end();
         REQUIRE_MESSAGE(first.error.ok(), first.error.message);
         REQUIRE_MESSAGE(second.error.ok(), second.error.message);
@@ -153,11 +171,23 @@ end }
     const ImVec2 at_option(clip.GetCenter().x, clip.GetCenter().y);
     REQUIRE(at_option.y > boundary);
     draw(at_option, false);
-    const auto pressed = draw(at_option, true);
-    const auto released = draw(at_option, false);
-    CHECK((wrote(pressed[0], "mode") || wrote(released[0], "mode")));
-    CHECK_FALSE(wrote(pressed[1], "clicked"));
-    CHECK_FALSE(wrote(released[1], "clicked"));
+    SUBCASE("click selects above the neighboring piece") {
+        const auto pressed = draw(at_option, true);
+        const auto released = draw(at_option, false);
+        CHECK((wrote(pressed[0], "mode") || wrote(released[0], "mode")));
+        CHECK_FALSE(wrote(pressed[1], "clicked"));
+        CHECK_FALSE(wrote(released[1], "clicked"));
+    }
+    SUBCASE("wheel scrolls the popup above a scrollable host") {
+        draw(at_option, false, true);
+        draw(at_option, false, true);
+        CHECK(host_scroll == 0.0f);
+        CHECK(popup_scroll == 0.0f);
+        ImGui::GetIO().AddMouseWheelEvent(0, -1);
+        draw(at_option, false, true);
+        CHECK(host_scroll == 0.0f);
+        CHECK(popup_scroll > 0.0f);
+    }
 }
 
 TEST_CASE("ui_piece: empty and failed private frames preserve neighboring output") {
@@ -201,6 +231,68 @@ end }
         CHECK(drew_color(0xFF228844u) == (input.frame == 1 || input.frame == 4));
         CHECK(drew_color(0xFF4455AAu));
     }
+}
+
+TEST_CASE("ui_piece: an empty private frame permits the same-frame guard retry") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    caliper_ui::UiFrameLimits limits;
+    limits.max_steps = 5000;
+    host.set_piece("guard", "guard", R"luau(
+return { draw = function(ctx: UiContext)
+    if ctx.frame == 1 then return end
+    while true do end
+end }
+)luau", limits);
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        const auto out = host.draw({12, 12}, {240, 220}, input, {});
+        surface.end();
+        return out;
+    };
+    const auto empty = draw();
+    REQUIRE_MESSAGE(empty.error.ok(), empty.error.message);
+    const auto failed = draw();
+    CHECK(failed.error.code == caliper_codes::kProgramUiOverSteps);
+    CHECK(failed.retried_after_gc);
+    CHECK_FALSE(failed.kept_last_good_frame);
+    CHECK(failed.error_card);
+}
+
+TEST_CASE("ui_piece: a pending image frame rebuilds when its destination closes") {
+    caliper_ui::UiPanelHost host;
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"input", "image", caliper::SourceState::ready, 1}};
+    input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+    const auto draw = [&](PanelSurface& surface, bool upload) {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        const auto out = host.draw({12, 12}, {310, 300}, input, {});
+        surface.end(upload);
+        return out;
+    };
+    {
+        PanelSurface previous;
+        host.set_piece("pending", "pending", R"luau(
+return { draw = function(ctx: UiContext)
+    local image = sources.tensor("image")
+    if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    state.set("frame", ctx.frame)
+end }
+)luau");
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        CHECK(draw(previous, false).loading);
+    }
+    PanelSurface current;
+    CHECK(draw(current, true).loading);
+    const auto rebuilt = draw(current, true);
+    REQUIRE_MESSAGE(rebuilt.error.ok(), rebuilt.error.message);
+    CHECK_FALSE(rebuilt.loading);
+    REQUIRE(rebuilt.state_writes.size() == 1);
+    CHECK(rebuilt.state_writes.front().value == 2);
 }
 
 

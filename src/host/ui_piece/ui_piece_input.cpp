@@ -163,6 +163,8 @@ struct UiPieceInput::Host {
     bool focused = true;
     bool host_popup_at_start = false;
     bool piece_text_input = false;
+    bool claims_wheel = false;
+    ImVec2 claimed_wheel;
 
     static Host* find(ImGuiContext& context) {
         for (const auto& hook : context.Hooks)
@@ -210,7 +212,9 @@ struct UiPieceInput::Host {
     }
 
     static void before_new_frame(ImGuiContext* context, ImGuiContextHook* hook) {
-        static_cast<Host*>(hook->UserData)->host_popup_at_start = !context->OpenPopupStack.empty();
+        auto& host = *static_cast<Host*>(hook->UserData);
+        host.host_popup_at_start = !context->OpenPopupStack.empty();
+        host.claim_popup_wheel();
     }
 
     static void new_frame(ImGuiContext* context, ImGuiContextHook* hook) {
@@ -219,6 +223,12 @@ struct UiPieceInput::Host {
         host.sampled_modifiers = context->IO.KeyMods;
         if (host.piece_text_input && !host.keyboard_target())
             context->IO.WantTextInput = false;
+        host.claimed_wheel = {};
+        if (host.claims_wheel) {
+            auto& io = context->IO;
+            host.claimed_wheel = {io.MouseWheelH, io.MouseWheel};
+            io.MouseWheelH = io.MouseWheel = 0.0f;
+        }
         host.lock_host_input();
     }
 
@@ -563,11 +573,45 @@ struct UiPieceInput::Host {
 
     void sample_events();
     void collect(bool final = false);
+    void claim_popup_wheel();
     void publish();
     void publish_text_input();
     void lock_host_input() const;
     void forget(State& state);
 };
+
+void UiPieceInput::Host::claim_popup_wheel() {
+    const ImGuiID owner = ImHashStr("##ui_piece_popup_wheel");
+    constexpr ImGuiKey axes[]{ImGuiKey_MouseWheelX, ImGuiKey_MouseWheelY};
+    for (const auto axis : axes) {
+        if (context.KeysOwnerData[key_index(axis)].OwnerNext == owner)
+            ImGui::SetKeyOwner(axis, ImGuiKeyOwner_NoOwner);
+    }
+    claims_wheel = false;
+    if (!open_popup())
+        return;
+
+    const auto& io = context.IO;
+    auto position = io.MousePos;
+    bool has_wheel = io.MouseWheelH != 0.0f || io.MouseWheel != 0.0f;
+    for (const auto& event : context.InputEventsQueue) {
+        has_wheel |= event.Type == ImGuiInputEventType_MouseWheel;
+        // With trickle enabled, ImGui defers a wheel event that follows motion.
+        if (!io.ConfigInputTrickleEventQueue && !io.WantSetMousePos &&
+            event.Type == ImGuiInputEventType_MousePos) {
+            position = {event.MousePos.PosX, event.MousePos.PosY};
+        }
+    }
+    if (!has_wheel)
+        return;
+    const auto* press = first_press();
+    const auto target = press ? press->hit : hit_at(position);
+    claims_wheel = target.region == Region::popup;
+    if (claims_wheel) {
+        for (const auto axis : axes)
+            ImGui::SetKeyOwner(axis, owner, ImGuiInputFlags_LockUntilRelease);
+    }
+}
 
 void UiPieceInput::Host::sample_events() {
     const ImGuiIO& io = context.IO;
@@ -688,8 +732,8 @@ void UiPieceInput::Host::sample_events() {
             pending_events.push_back(text_event(value));
     }
 
-    const float wheel_x = io.MouseWheelH - traced_wheel.x;
-    const float wheel_y = io.MouseWheel - traced_wheel.y;
+    const float wheel_x = io.MouseWheelH + claimed_wheel.x - traced_wheel.x;
+    const float wheel_y = io.MouseWheel + claimed_wheel.y - traced_wheel.y;
     if (wheel_x != 0.0f || wheel_y != 0.0f) {
         ImGuiInputEvent event;
         event.Type = ImGuiInputEventType_MouseWheel;

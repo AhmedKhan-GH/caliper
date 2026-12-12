@@ -290,6 +290,12 @@ void UiImageTexturePool::clear() {
     for (ImTextureData* texture : dying_) retire(texture);
     live_.clear();
     dying_.clear();
+    retirement_.reset();
+}
+
+void UiImageTexturePool::prepare(ImGuiContext* destination) {
+    if (retirement_ && retirement_->context != destination)
+        clear();
 }
 
 void UiImageTexturePool::unpin_all() {
@@ -2383,6 +2389,15 @@ UiPanelDrawOutput UiPanelHost::draw(
 
     UiPieceContextScope parent;
     UiPieceRenderOwner render_owner(parent.imgui);
+    impl_->image_pool.prepare(parent.imgui);
+    if (impl_->last_good_frame.valid() && !impl_->last_good_frame.belongs_to(parent.imgui)) {
+        impl_->last_good_frame.clear();
+        impl_->image_pool.unpin_all();
+        impl_->shown_input.reset();
+        impl_->shown_scene_sources.reset();
+        impl_->shown_step.reset();
+        impl_->holding_last_good_frame = false;
+    }
     const ImGuiViewport& viewport = *ImGui::GetWindowViewport();
     const ImRect surface_clip(viewport.Pos, ImVec2(viewport.Pos.x + viewport.Size.x,
                                                   viewport.Pos.y + viewport.Size.y));
@@ -2495,9 +2510,10 @@ UiPanelDrawOutput UiPanelHost::draw(
             caliper_host::ViewLoading::observe(out.source_gate, true);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
-    if (impl_->pending_frame.valid() && (out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
+    if (impl_->pending_frame.valid() && (!impl_->pending_frame.belongs_to(parent.imgui) ||
+        out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
         (out.source_gate.complete() && out.source_gate.step != impl_->pending_output.source_gate.step))) {
-        // A cursor move to a retained step must not wait for another step's upload.
+        // A destination change or a cursor move can invalidate an outstanding upload.
         impl_->pending_frame.clear();
         impl_->image_pool.discard_pending();
         impl_->pending_input.reset();
@@ -2939,7 +2955,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     backend.reset();
     finish_piece_frame(&candidate);
 
-    if (!candidate.valid()) {
+    if (!candidate.valid() || (new_source && !candidate.cacheable())) {
         impl_->image_pool.end_frame(true, false);
         out.partial_frame = true;
         out.source_gate.unavailable = true;
