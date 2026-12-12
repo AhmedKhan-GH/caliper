@@ -6477,6 +6477,7 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"digit_draw_pad", "6"},
         {"stroke_evidence", "3"},
         {"pool_and_channel_detail", "4"},
+        {"digit_draw_pad", "7"},
     };
     for (const LintPiece& piece : kGoodPieces) {
         const char* name = piece.name;
@@ -8464,6 +8465,40 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     set_evaluation_id(in, "eval_reply", second);
     CHECK(frame().commands.empty());
     CHECK(in.states.value("draw_evaluation", "") == second.commands.front().evaluation_id);
+}
+
+TEST_CASE("ui_piece: paired pad waits for its reply or terminal refusal") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
+        / "examples/mnist/pieces/digit_draw_pad/7/ui.luau";
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
+    RecordingBackend backend;
+    caliper_ui::UiFrameInput in;
+    in.width = 480;
+    in.height = 620;
+    in.cursor.live = true;
+    in.states["stamp_digit"] = 3;
+    auto frame = [&]() {
+        ++in.frame;
+        auto out = vm.frame(in, backend);
+        REQUIRE_MESSAGE(out.ok(), out.error.message);
+        for (const auto& write : out.state_writes) in.states[write.id] = write.value;
+        return out;
+    };
+    auto first = frame();
+    REQUIRE(first.commands.size() == 1);
+    in.states["stamp_digit"] = 5;
+    in.dt = 2.0; // Exceeds version 6's one-second local retry.
+    CHECK(frame().commands.empty());
+    in.failed_evaluation = std::string(32, 'f');
+    CHECK(frame().commands.empty());
+    in.failed_evaluation = first.commands.front().evaluation_id;
+    auto second = frame();
+    REQUIRE(second.commands.size() == 1);
+    CHECK(second.commands.front().evaluation_id != first.commands.front().evaluation_id);
+    in.failed_evaluation = second.commands.front().evaluation_id;
+    CHECK(frame().commands.empty());
+    CHECK(frame().commands.empty());
 }
 
 TEST_CASE("ui_piece: paired stroke evidence only displays matching evaluation tensors") {
