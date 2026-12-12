@@ -32,7 +32,6 @@ from agent_instrument import Fail, Mcp, ROOT, Session, Skip
 from class_separation_instrument import (
     DEFAULT_DATA_DIR,
     EXAMPLE_DIR,
-    alive,
     find_built,
     inspect_png_rgba,
     stop_proc,
@@ -293,7 +292,7 @@ def check_non_chart_instrument_clean(s: Session, instrument: str, phase: str) ->
 
 
 class AppHarness:
-    def __init__(self, app_exe: str, mcp_exe: str, base_env: dict[str, str], root: Path,
+    def __init__(self, app_exe: str, base_env: dict[str, str], root: Path,
                  workspace: Path, captures: Path, *, stream_url: str | None = None,
                  capture_chart_tabs: bool = False):
         self.root = root
@@ -334,6 +333,7 @@ class AppHarness:
         self.app = subprocess.Popen(cmd, env=self.env, stdout=self.app_fh, stderr=subprocess.STDOUT)
         self.mcp: Mcp | None = None
         self.session: Session | None = None
+        self.closed = False
 
     def connect(self, mcp_exe: str, deadline: float) -> Session:
         api_file = self.root / "data" / "api.json"
@@ -349,12 +349,38 @@ class AppHarness:
         return self.session
 
     def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
         self.transcript.close()
-        if self.mcp is not None:
-            stop_proc(self.mcp.p)
-            self.mcp = None
-        stop_proc(self.app)
-        self.app_fh.close()
+        owned: dict[int, str] = {}
+        try:
+            if self.app.poll() is None:
+                owned = app_descendants(self.app.pid)
+        finally:
+            try:
+                if self.mcp is not None:
+                    stop_proc(self.mcp.p)
+            finally:
+                try:
+                    stop_proc(self.app)
+                finally:
+                    self.app_fh.close()
+
+        if not owned:
+            return
+        deadline = time.monotonic() + CHILD_EXIT_WAIT_S
+        left = running_children(owned)
+        while left and time.monotonic() < deadline:
+            time.sleep(0.1)
+            left = running_children(owned)
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if left:
+            raise Fail(f"app {self.root.name} left child processes after shutdown: {left}")
 
 
 def start_mnist_run(s: Session, data_dir: Path, *, steps: int, pace: float | None = None) -> str:
@@ -449,23 +475,35 @@ def hold_step(s: Session, step: int) -> None:
         raise Fail(f"expected held cursor at step {step}, got {cursor}")
 
 
-def app_descendants(app_pids: set[int]) -> set[int]:
+def process_table() -> dict[int, tuple[int, str]]:
     processes = subprocess.run(
-        ["ps", "-axo", "pid=,ppid="], check=False, capture_output=True, text=True
+        ["ps", "-axo", "pid=,ppid=,lstart="], check=True, capture_output=True, text=True
     )
-    if processes.returncode:
-        return set()
-    children: dict[int, list[int]] = {}
+    table: dict[int, tuple[int, str]] = {}
     for line in processes.stdout.splitlines():
-        pid, parent = map(int, line.split())
+        pid, parent, started = line.split(None, 2)
+        table[int(pid)] = (int(parent), started)
+    return table
+
+
+def app_descendants(app_pid: int) -> dict[int, str]:
+    children: dict[int, list[int]] = {}
+    table = process_table()
+    for pid, (parent, _) in table.items():
         children.setdefault(parent, []).append(pid)
-    found: set[int] = set()
-    pending = list(app_pids)
+    found: dict[int, str] = {}
+    pending = [app_pid]
     while pending:
         for pid in children.get(pending.pop(), ()):
-            found.add(pid)
+            found[pid] = table[pid][1]
             pending.append(pid)
     return found
+
+
+def running_children(owned: dict[int, str]) -> list[int]:
+    table = process_table()
+    # The start time prevents a reused process ID from becoming a cleanup target.
+    return [pid for pid, started in owned.items() if pid in table and table[pid][1] == started]
 
 
 def drive(args: argparse.Namespace) -> dict:
@@ -515,7 +553,7 @@ def drive(args: argparse.Namespace) -> dict:
     deadline = time.monotonic() + args.limit_s
     report: dict[str, object] = {"step0": {}, "midrun": {}, "late_subscriber": {}, "postrun": {}}
 
-    main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-main", ws_main, captures)
+    main_app = AppHarness(str(app_exe), base_env, work / "app-main", ws_main, captures)
     late_mid_app: AppHarness | None = None
     late_post_app: AppHarness | None = None
     try:
@@ -562,7 +600,7 @@ def drive(args: argparse.Namespace) -> dict:
 
         # Repeat with Spatial Robustness open before a fresh run.
         main_app.close()
-        main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-initial-spatial", ws_main, captures)
+        main_app = AppHarness(str(app_exe), base_env, work / "app-initial-spatial", ws_main, captures)
         s = main_app.connect(str(mcp_exe), deadline)
         s.call("instrument_open", {"id": "spatial_robustness"})
         rid1b = start_mnist_run(s, data_dir, steps=STEP0_RUN_STEPS, pace=PROBE_PACE)
@@ -594,7 +632,7 @@ def drive(args: argparse.Namespace) -> dict:
         # Phase 2: Open each instrument mid-run (past 64 steps) & late subscriber
         # ------------------------------------------------------------------
         main_app.close()
-        main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-midrun", ws_main, captures)
+        main_app = AppHarness(str(app_exe), base_env, work / "app-midrun", ws_main, captures)
         s = main_app.connect(str(mcp_exe), deadline)
         s.call("instrument_open", {"id": "decision_boundary"})
         rid2 = start_mnist_run(s, data_dir, steps=MIDRUN_TOTAL_STEPS, pace=PROBE_PACE)
@@ -616,7 +654,7 @@ def drive(args: argparse.Namespace) -> dict:
         ws_late_mid = work / "ws-late-mid"
         copy_mnist_workspace(ws_late_mid)
         late_mid_app = AppHarness(
-            str(app_exe), str(mcp_exe), base_env, work / "app-late-mid", ws_late_mid, captures,
+            str(app_exe), base_env, work / "app-late-mid", ws_late_mid, captures,
             stream_url=stream_link2,
         )
         s_late = late_mid_app.connect(str(mcp_exe), deadline)
@@ -723,7 +761,7 @@ def drive(args: argparse.Namespace) -> dict:
         # Phase 3: Open each instrument after the run finishes (never opened during run)
         # ------------------------------------------------------------------
         main_app.close()
-        main_app = AppHarness(str(app_exe), str(mcp_exe), base_env, work / "app-postrun", ws_main, captures)
+        main_app = AppHarness(str(app_exe), base_env, work / "app-postrun", ws_main, captures)
         s = main_app.connect(str(mcp_exe), deadline)
         s.call("instrument_open", {"id": "digit_occlusion"})
         rid3 = start_mnist_run(s, data_dir, steps=POSTRUN_TOTAL_STEPS)
@@ -740,7 +778,7 @@ def drive(args: argparse.Namespace) -> dict:
         ws_late_post = work / "ws-late-post"
         copy_mnist_workspace(ws_late_post)
         late_post_app = AppHarness(
-            str(app_exe), str(mcp_exe), base_env, work / "app-late-post", ws_late_post, captures,
+            str(app_exe), base_env, work / "app-late-post", ws_late_post, captures,
             stream_url=stream_link3, capture_chart_tabs=True,
         )
         s_post_late = late_post_app.connect(str(mcp_exe), deadline)
@@ -871,25 +909,18 @@ def drive(args: argparse.Namespace) -> dict:
         )
         return report
     finally:
-        primary_exc = sys.exc_info()[0]
-        apps = (main_app, late_mid_app, late_post_app)
-        pids = app_descendants({app.app.pid for app in apps if app is not None and app.app.poll() is None})
-        if late_mid_app is not None:
-            late_mid_app.close()
-        if late_post_app is not None:
-            late_post_app.close()
-        main_app.close()
-        wait_end = time.monotonic() + CHILD_EXIT_WAIT_S
-        while any(alive(pid) for pid in pids) and time.monotonic() < wait_end:
-            time.sleep(0.1)
-        left = [pid for pid in pids if alive(pid)]
-        for pid in left:
+        failed = sys.exc_info()[0] is not None
+        cleanup_error: Exception | None = None
+        for app in (late_mid_app, late_post_app, main_app):
+            if app is None:
+                continue
             try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        if left and primary_exc is None:
-            raise Fail(f"MNIST child process survived shutdown: {left}")
+                app.close()
+            except (Fail, OSError, subprocess.SubprocessError) as err:
+                print(f"[chart-history] {err}", file=sys.stderr)
+                cleanup_error = err
+        if not failed and cleanup_error is not None:
+            raise cleanup_error
 
 
 def main() -> int:
