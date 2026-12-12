@@ -297,6 +297,7 @@ def test_named_points_label_devices(named_points_server, point_device, label_dev
 
 @pytest.mark.gpu
 @pytest.mark.parametrize(("point_device", "label_device"), [
+    pytest.param("cpu", "mps", marks=pytest.mark.skipif(not MPS, reason="no MPS device")),
     pytest.param("cpu", "cuda:0", marks=pytest.mark.skipif(
         not torch.cuda.is_available(), reason="requires CUDA")),
     pytest.param("cuda:0", "cuda:1", marks=pytest.mark.skipif(
@@ -306,21 +307,21 @@ def test_named_points_reject_foreign_labels(named_points_server, point_device, l
     z = torch.arange(9, dtype=torch.float32, device=point_device).reshape(3, 3)
     y = torch.tensor([2, 0, 1], device=label_device)
 
-    def points(labels):
-        return caliper.points(z, labels, "emb", classes=3, rate=0, dims=("point",))
+    def points():
+        return caliper.points(z, y, "emb", classes=3, rate=0, dims=("point",))
 
-    assert points(y) is False
-    cpu_labels = y.cpu()
+    assert points() is False
 
     async def go():
         async with Client(named_points_server) as c:
-            points(cpu_labels)
+            assert points() is False
+            await views_entry(c, "emb")
             reply = await c.subscribe(1, "emb")
             assert reply.error is None, reply.error
             assert (reply.sub, reply.view) == (1, "emb")
             # The first eligible write must reject the labels before it can send a snapshot.
-            with pytest.raises(ValueError, match=f"labels on {label_device} but points on {point_device}"):
-                await c.expect(w.Snapshot, pump=lambda: points(y))
+            with pytest.raises(ValueError, match=f"labels on {y.device} but points on {z.device}"):
+                await c.expect(w.Snapshot, pump=points)
     run(go())
 
 

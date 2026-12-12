@@ -964,25 +964,20 @@ def _dv_points_plan(z, labels, classes, cm, extra):
 
     vmin, vmax, name, dims, dv = extra
     lab = labels
+    source_device = None
     if labels is not None:
         if not isinstance(z, torch.Tensor):
             z = torch.as_tensor(z)
         source_device = z.device
 
-        def check_labels(value):
-            if value is None:
-                return None
-            if not isinstance(value, torch.Tensor):
-                value = torch.as_tensor(value)
-            if value.device.type != "cpu" and value.device != source_device:
-                raise ValueError(f"points: labels on {value.device} but points on {source_device}")
-            return value
+        def label_tensor(value):
+            return value if value is None or isinstance(value, torch.Tensor) else torch.as_tensor(value)
 
-        # for_call and take_rows can copy their inputs to the CPU. Check the original devices.
-        lab = (lambda: check_labels(labels())) if callable(labels) else check_labels(labels)
+        lab = (lambda: label_tensor(labels())) if callable(labels) else label_tensor(labels)
     e, x = _dataview.REGISTRY.for_call(name, "points", dims, dv, z)
     return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": lab, "classes": classes,
-                                                          "cmap": cm, "vmin": vmin, "vmax": vmax}))
+                                                          "cmap": cm, "vmin": vmin, "vmax": vmax,
+                                                          "source_device": source_device}))
 
 
 def _dv_hist_plan(t, bins, name, dims, dv):
