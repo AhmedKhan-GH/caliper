@@ -3,6 +3,7 @@
 #include "caliper_codes.gen.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
+#include "ui_piece/ui_piece_input.h"
 
 #include <imgui_internal.h>
 #include <implot.h>
@@ -472,6 +473,78 @@ end }
     CHECK_FALSE(ImGui::GetIO().WantTextInput);
     CHECK_FALSE(surface.ime_requests.back().WantTextInput);
     CHECK_FALSE(surface.ime_requests.back().WantVisible);
+}
+
+TEST_CASE("ui_piece: clipped replay releases private input and preserves script output") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("hidden", "hidden", R"luau(
+return { draw = function(ctx: UiContext)
+    ui.input_text("Name", "")
+    canvas.begin("mark", 60, 40)
+    canvas.rect_filled(0, 0, 50, 30, 0xFF228844)
+    canvas.finish()
+    local image = sources.tensor("image")
+    if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    state.set("frame", ctx.frame)
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    ImGuiWindow* body = nullptr;
+    const auto draw = [&](ImVec2 pointer, bool down, bool clipped = false) {
+        surface.begin(pointer, down);
+        if (clipped)
+            ImGui::PushClipRect({0, 290}, ImGui::GetIO().DisplaySize, true);
+        ++input.frame;
+        const auto out = host.draw({12, 12}, {410, 275}, input, {});
+        if (!body) {
+            const auto& children = ImGui::GetCurrentWindow()->DC.ChildWindows;
+            REQUIRE(children.Size == 1);
+            body = children.front();
+        }
+        if (clipped)
+            ImGui::PopClipRect();
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto initial = draw({3, 3}, false);
+    REQUIRE_FALSE(initial.widgets.empty());
+    const auto& field = initial.widgets.front().rect;
+    const ImVec2 at_field(field[0] + field[2] / 4, field[1] + field[3] / 2);
+    draw(at_field, false);
+    draw(at_field, true);
+    REQUIRE(drew_color(0xFF228844u));
+    REQUIRE(ImGui::GetIO().WantTextInput);
+    REQUIRE(body->DC.NavLayersActiveMask != 0);
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*ImGui::GetCurrentContext()));
+    REQUIRE_FALSE(surface.ime_requests.empty());
+    REQUIRE(surface.ime_requests.back().WantTextInput);
+
+    const auto check_clipped = [&](std::uint64_t source_frame) {
+        const auto hidden = draw(at_field, false, true);
+        CHECK_FALSE(hidden.loading);
+        REQUIRE(hidden.state_writes.size() == 1);
+        CHECK(hidden.state_writes.front().id == "frame");
+        CHECK(hidden.state_writes.front().value == source_frame);
+        CHECK_FALSE(drew_color(0xFF228844u));
+        CHECK(body->DC.NavLayersActiveMask == 0);
+        CHECK_FALSE(ImGui::GetIO().WantTextInput);
+        CHECK_FALSE(caliper_ui::UiPieceInput::keyboard_captured(*ImGui::GetCurrentContext()));
+        CHECK_FALSE(surface.ime_requests.back().WantTextInput);
+        CHECK_FALSE(surface.ime_requests.back().WantVisible);
+    };
+    SUBCASE("immediate frame") { check_clipped(input.frame + 1); }
+    SUBCASE("ready pending frame") {
+        input.bound_sources = {{"input", "image", caliper::SourceState::ready, 1}};
+        input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+        const auto waiting = draw(at_field, false);
+        REQUIRE(waiting.loading);
+        CHECK(waiting.state_writes.empty());
+        check_clipped(input.frame);
+    }
 }
 
 TEST_CASE("ui_piece: keyboard navigation enters and leaves the piece body") {

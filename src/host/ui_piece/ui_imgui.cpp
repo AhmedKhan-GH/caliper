@@ -2456,6 +2456,14 @@ UiPanelDrawOutput UiPanelHost::draw(
                 popup_rects.push_back({overlay.rect.Min, overlay.rect.Max});
         impl_->input.accept_hits(popup_rects, frame.popup_open());
     };
+    auto present = [&](const UiPieceReplay& frame) {
+        if (replay(frame)) {
+            accept_hits(frame);
+            impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+        } else {
+            impl_->input.release();
+        }
+    };
 
     const std::optional<std::int64_t> held_step = input.cursor.live ? std::nullopt : std::optional(input.cursor.step);
     const auto after_cursor = [&](std::optional<std::int64_t> step) {
@@ -2565,11 +2573,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;
-            if (replay(impl_->last_good_frame))
-                accept_hits(impl_->last_good_frame);
-            else
-                impl_->input.discard_hits();
-            impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+            present(impl_->last_good_frame);
             if (!impl_->last_good_frame.cacheable()) impl_->last_good_frame.clear();
             finish_child_scope();
             out.frames = ++impl_->frames;
@@ -3063,11 +3067,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->shown_scene_sources = scene_snapshot;
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
-    if (replay(candidate))
-        accept_hits(candidate);
-    else
-        impl_->input.discard_hits();
-    impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+    present(candidate);
     const bool cacheable = candidate.cacheable();
     if (cacheable)
         impl_->last_good_frame = std::move(candidate);
