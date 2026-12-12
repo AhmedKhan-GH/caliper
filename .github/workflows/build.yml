@@ -85,6 +85,7 @@ jobs:
     # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
     # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
     # step ends as a failure and the later groups still run.
+    name: ${{ github.event_name == 'pull_request' && 'macos-build' || 'macos' }}
     needs: scope
     if: >-
       ${{ !cancelled() && (github.event_name != 'pull_request' ||
@@ -1166,7 +1167,7 @@ jobs:
   windows:
     needs: scope
     if: >-
-      ${{ always() && github.event.pull_request.draft != true &&
+      ${{ !cancelled() && github.event.pull_request.draft != true &&
           (github.event_name == 'pull_request' || github.event_name == 'push' ||
            github.event_name == 'workflow_dispatch' || inputs.nightly) }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
@@ -1294,8 +1295,9 @@ jobs:
 
   macos:
     # Report the native result or the reason the build is unnecessary.
+    name: ${{ github.event_name == 'pull_request' && 'macos' || 'macos-report' }}
     needs: [scope, macos-build]
-    if: ${{ always() && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     env:
       SCOPE_RESULT: ${{ needs.scope.result }}

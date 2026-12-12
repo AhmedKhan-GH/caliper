@@ -78,7 +78,7 @@ jobs:
   # Fixed job names remain visible when a draft defers both suites.
   asan:
     needs: scope
-    if: ${{ always() && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true }}
     # The native suites need Apple Silicon because the libtorch archive is arm64.
     runs-on: ${{ needs.scope.result == 'success' && needs.scope.outputs.native == 'true' && 'macos-15' || 'ubuntu-latest' }}
     # Same job limit as macos-build in build.yml.
@@ -269,7 +269,7 @@ jobs:
 
   tsan:
     needs: scope
-    if: ${{ always() && github.event.pull_request.draft != true }}
+    if: ${{ !cancelled() && github.event.pull_request.draft != true }}
     runs-on: ${{ needs.scope.result == 'success' && needs.scope.outputs.native == 'true' && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 120
     env:
