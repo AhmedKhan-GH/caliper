@@ -332,12 +332,13 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     const caliper_host::BlueprintLook look;
     const ImRect row(0, 0, 400, 30);
 
-    const auto tooltip_active = [] {
+    const auto tooltip_state = [] {
         auto* host = caliper_host::last_drawn_component_host();
         REQUIRE(host != nullptr);
         caliper_ui::UiPieceContextScope piece(*host);
         ImGuiWindow* w = ImGui::FindWindowByName("##Tooltip_00");
-        return w != nullptr && w->Active;
+        const bool active = w != nullptr && w->Active;
+        return std::pair{active, active && !w->Hidden && !w->DrawList->IdxBuffer.empty()};
     };
 
     blueprint::Control detached;
@@ -347,20 +348,21 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     detached.title = "An Extremely Long Slider Title That Exceeds Thirty Five Percent Of The Row Width";
 
     auto hover = [&](float x) {
-        bool shown = false;
+        std::pair<bool, bool> tooltip;
         ImGui::GetIO().AddMousePosEvent(x, 15);
         ui.frame([&] { caliper_host::draw_blueprint_control(detached, row, look, host); });
         ui.frame([&] {
             caliper_host::draw_blueprint_control(detached, row, look, host);
-            shown = tooltip_active();
+            tooltip = tooltip_state();
         });
         const auto& lists = ImGui::GetDrawData()->CmdLists;
         const bool replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
             return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
                 !list->IdxBuffer.empty();
         });
-        CHECK(replayed == shown);
-        return shown;
+        CHECK(replayed == tooltip.second);
+        CHECK(replayed);
+        return tooltip.first;
     };
 
     // Hover over truncated title on left -> full-title tooltip.
@@ -375,20 +377,21 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     short_ctrl.bind = "value";
     short_ctrl.title = "Gain";
     auto hover_short = [&](float x) {
-        bool shown = false;
+        std::pair<bool, bool> tooltip;
         ImGui::GetIO().AddMousePosEvent(x, 15);
         ui.frame([&] { caliper_host::draw_blueprint_control(short_ctrl, row, look, host); });
         ui.frame([&] {
             caliper_host::draw_blueprint_control(short_ctrl, row, look, host);
-            shown = tooltip_active();
+            tooltip = tooltip_state();
         });
         const auto& lists = ImGui::GetDrawData()->CmdLists;
         const bool replayed = std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
             return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
                 !list->IdxBuffer.empty();
         });
-        CHECK(replayed == shown);
-        return shown;
+        CHECK(replayed == tooltip.second);
+        CHECK_FALSE(replayed);
+        return tooltip.first;
     };
     CHECK_FALSE(hover_short(12));
 }
