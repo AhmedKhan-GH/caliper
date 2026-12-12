@@ -360,7 +360,8 @@ TEST_CASE("blueprint controls: drawn button text excludes binding identifiers") 
     const auto shown = [&] {
         std::string text;
         ImRect button_rect;
-        std::array<ImVec2, 4> glyph_corners{};
+        using GlyphUvRect = std::array<float, 4>;
+        std::vector<GlyphUvRect> expected_glyphs;
         ui.frame([&] {
             caliper_host::clear_last_drawn_component_output();
             caliper_host::draw_blueprint_control(clamp, kRow, look, host);
@@ -382,26 +383,48 @@ TEST_CASE("blueprint controls: drawn button text excludes binding identifiers") 
                 return window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos;
             });
             REQUIRE(body != windows.end());
-            const ImFontGlyph* glyph = ImGui::GetDefaultFont()->GetFontBaked((*body)->FontRefSize)->FindGlyphNoFallback('A');
-            REQUIRE(glyph != nullptr);
-            glyph_corners = {{{glyph->U0, glyph->V0}, {glyph->U1, glyph->V0},
-                              {glyph->U0, glyph->V1}, {glyph->U1, glyph->V1}}};
+            ImFontBaked* const font = ImGui::GetDefaultFont()->GetFontBaked((*body)->FontRefSize);
+            const char* end = text.data() + text.size();
+            for (const char* cursor = text.data(); cursor != end;) {
+                unsigned int codepoint = 0;
+                cursor += ImTextCharFromUtf8(&codepoint, cursor, end);
+                const ImFontGlyph* glyph = font->FindGlyphNoFallback(static_cast<ImWchar>(codepoint));
+                REQUIRE(glyph != nullptr);
+                if (glyph->Visible)
+                    expected_glyphs.push_back({glyph->U0, glyph->V0, glyph->U1, glyph->V1});
+            }
         });
+        std::vector<GlyphUvRect> rendered_glyphs;
         const auto& lists = ImGui::GetDrawData()->CmdLists;
-        CHECK(std::any_of(lists.begin(), lists.end(), [&](const ImDrawList* list) {
+        for (const ImDrawList* list : lists) {
             if (!list->_OwnerName || std::string_view(list->_OwnerName).find("##ui_piece_body") == std::string_view::npos)
-                return false;
-            return std::all_of(glyph_corners.begin(), glyph_corners.end(), [&](ImVec2 uv) {
-                for (const ImDrawCmd& command : list->CmdBuffer) {
-                    for (unsigned int i = command.IdxOffset; i < command.IdxOffset + command.ElemCount; ++i) {
-                        const ImDrawVert& vertex = list->VtxBuffer[command.VtxOffset + list->IdxBuffer[i]];
-                        if (vertex.uv.x == uv.x && vertex.uv.y == uv.y && button_rect.Contains(vertex.pos))
-                            return true;
-                    }
+                continue;
+            for (const ImDrawCmd& command : list->CmdBuffer) {
+                const ImDrawVert* vertices = list->VtxBuffer.Data + command.VtxOffset;
+                const unsigned int end = command.IdxOffset + command.ElemCount;
+                // RenderText submits each glyph as two triangles with an atlas UV rectangle.
+                for (unsigned int i = command.IdxOffset; i + 5 < end; i += 3) {
+                    const ImDrawIdx* indices = list->IdxBuffer.Data + i;
+                    if (indices[0] != indices[3] || indices[2] != indices[4])
+                        continue;
+                    const auto& top_left = vertices[indices[0]];
+                    const auto& top_right = vertices[indices[1]];
+                    const auto& bottom_right = vertices[indices[2]];
+                    const auto& bottom_left = vertices[indices[5]];
+                    if (top_left.uv.x != bottom_left.uv.x || top_right.uv.x != bottom_right.uv.x ||
+                        top_left.uv.y != top_right.uv.y || bottom_left.uv.y != bottom_right.uv.y ||
+                        top_left.uv.x >= bottom_right.uv.x || top_left.uv.y >= bottom_right.uv.y)
+                        continue;
+                    if (!button_rect.Contains(top_left.pos) || !button_rect.Contains(top_right.pos) ||
+                        !button_rect.Contains(bottom_right.pos) || !button_rect.Contains(bottom_left.pos))
+                        continue;
+                    rendered_glyphs.push_back({top_left.uv.x, top_left.uv.y, bottom_right.uv.x, bottom_right.uv.y});
+                    i += 3;
                 }
-                return false;
-            });
-        }));
+            }
+        }
+        REQUIRE_FALSE(expected_glyphs.empty());
+        CHECK(rendered_glyphs == expected_glyphs);
         CHECK(text.find("Apply Clamp") != std::string::npos);
         CHECK(text.find("action:") == std::string::npos);
         CHECK(text.find("apply_clamp") == std::string::npos);
