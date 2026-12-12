@@ -373,5 +373,11 @@ return {
         end
         canvas.rect(0, 0, w, fc2_h, theme.rule, 1.0)
         canvas.finish()
+        if state_typed.bool("draw_barrier_enabled", false) then
+            local presented = if replay then "" else cached_id
+            if state_typed.str("draw_presented_dense_layers", "") ~= presented then
+                state.set("draw_presented_dense_layers", presented)
+            end
+        end
     end,
 }

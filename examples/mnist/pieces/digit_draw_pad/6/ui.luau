@@ -2,6 +2,7 @@
 
 local MNIST_MEAN = 0.1307
 local MNIST_STD = 0.3081
+local SQUARE_SIZES = { 1, 3, 5, 6 }
 
 local pixels: { number } = table.create(784, 0.0)
 local normalized = buffer.create(784 * 4)
@@ -25,8 +26,8 @@ local input_epoch = 0
 local pending_epoch = 0
 local pending_size = 6
 local requested_size = 6
+local size_dirty = false
 local queued = false
-local age, retry = 0.0, 1.0
 local READ_ONLY = "Read-only view: model evaluation is unavailable."
 
 local function invalidate(): ()
@@ -66,33 +67,40 @@ end
 
 local centered = table.create(784, 0.0)
 
-local function queue_eval(center_pad: boolean?): ()
-    if canvas_is_empty() then
-        invalidate()
-        queued = false
-        return
-    end
+local function normalize_ink(center_pad: boolean): ()
     local dx, dy = center_offset()
     for y = 0, 27 do
         for x = 0, 27 do
             local sx, sy = x - dx, y - dy
             local index = y * 28 + x + 1
             local v = if sx >= 0 and sx < 28 and sy >= 0 and sy < 28 then pixels[sy * 28 + sx + 1] else 0
-            centered[index] = v
-            buffer.writef32(normalized, (index - 1) * 4, (v - MNIST_MEAN) / MNIST_STD)
+            if center_pad then
+                centered[index] = v
+            else
+                buffer.writef32(normalized, (index - 1) * 4, (v - MNIST_MEAN) / MNIST_STD)
+            end
         end
     end
     if center_pad then table.move(centered, 1, 784, 1, pixels) end
+end
+
+local function queue_eval(center_pad: boolean?): ()
+    if canvas_is_empty() then
+        invalidate()
+        queued = false
+        return
+    end
+    if center_pad then normalize_ink(true) end
     queued = true
 end
 
 local function dispatch(): ()
+    normalize_ink(false)
     pending_id = cmd.run("run.eval", {
-        shape = { 1, 1, 28, 28 }, values = normalized, tag = 0,
+        shape = { 1, 1, 28, 28 }, values = normalized,
         expand = { occlude = { size = requested_size, stride = 1, fill = 0 } },
     })
     queued = false
-    age = 0.0
     if pending_id then
         pending_epoch = input_epoch
         pending_size = requested_size
@@ -242,6 +250,8 @@ local function begin_live_edit(): ()
         cursor.follow()
         table.move(live_pixels, 1, 784, 1, pixels)
         was_held = false
+        if size_dirty and not canvas_is_empty() then queue_eval() end
+        size_dirty = false
     end
 end
 
@@ -251,7 +261,7 @@ return {
         if ctx.run ~= run then
             invalidate()
             eval_count = 0
-            pending_id, queued = nil, false
+            pending_id, queued, size_dirty = nil, false, false
             clear_pixels()
             table.move(pixels, 1, 784, 1, live_pixels)
             was_held = false
@@ -261,9 +271,15 @@ return {
         local reply_id = sources.evaluation_id("eval_result")
         local scored = result_scores(result)
         local size = state_typed.int("square_size", 6, 1, 6)
+        if not table.find(SQUARE_SIZES, size) then size = 6 end
+        local held = not cursor.get().live
         if size ~= requested_size then
             requested_size = size
-            if can_eval and not canvas_is_empty() then queue_eval() end
+            if held or was_held then
+                size_dirty = true
+            elseif can_eval and not canvas_is_empty() then
+                queue_eval()
+            end
         end
         local occlusion = sources.tensor("eval_reply")
         local occlusion_id = sources.evaluation_id("eval_reply")
@@ -271,12 +287,13 @@ return {
         local complete = occlusion and not occlusion.truncated and #occlusion.shape == 2
             and occlusion.shape[1] == 1 + side * side and occlusion.shape[2] == 12
             and #occlusion.values == (1 + side * side) * 12
-        local held = not cursor.get().live
         if held ~= was_held then
             if held then
                 table.move(pixels, 1, 784, 1, live_pixels)
             else
                 table.move(live_pixels, 1, 784, 1, pixels)
+                if size_dirty and can_eval and not canvas_is_empty() then queue_eval() end
+                size_dirty = false
             end
             was_held = held
         end
@@ -410,16 +427,16 @@ return {
                     accepted_id, accepted_scores = pending_id, scored
                 end
                 pending_id = nil
-                retry = 1.0
-            elseif pending_id then
-                age += ctx.dt
-                if age >= retry then
-                    pending_id = nil
-                    queued = not canvas_is_empty()
-                    retry = math.min(30.0, retry * 2.0)
-                end
+            elseif pending_id and ctx.failed_evaluation == pending_id then
+                pending_id = nil
             end
-            if not pending_id and queued then dispatch() end
+            -- The other panels acknowledge their complete frame after its uploads finish.
+            local ready = not state_typed.bool("draw_barrier_enabled", false) or not accepted_id
+                or (state_typed.str("draw_presented_conv_layers", "") == accepted_id
+                    and state_typed.str("draw_presented_pool_inspector", "") == accepted_id
+                    and state_typed.str("draw_presented_dense_layers", "") == accepted_id
+                    and state_typed.str("draw_presented_evidence", "") == accepted_id)
+            if not pending_id and queued and ready then dispatch() end
         end
         local replay = was_held or not can_eval
         local probs = if replay then scored else accepted_scores

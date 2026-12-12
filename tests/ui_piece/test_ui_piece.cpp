@@ -6476,8 +6476,6 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"dense_layer_response", "3"},
         {"digit_draw_pad", "6"},
         {"stroke_evidence", "3"},
-        {"pool_and_channel_detail", "4"},
-        {"digit_draw_pad", "7"},
     };
     for (const LintPiece& piece : kGoodPieces) {
         const char* name = piece.name;
@@ -7549,7 +7547,7 @@ caliper_ui::UiTensorData scores_reply_for(
     std::vector<double> values(static_cast<std::size_t>(rows) * 12, 0.0);
     for (int row = 0; row < rows; ++row) {
         const std::size_t base = static_cast<std::size_t>(row) * 12;
-        values[base] = command.args.at("tag").get<double>();
+        values[base] = command.args.value("tag", 0.0);
         values[base + 1] = static_cast<double>(step);
         const double keep = row == 0 ? 0.9 : 0.9 - 0.5 * row / rows;
         for (int c = 0; c < 10; ++c)
@@ -7966,7 +7964,7 @@ TEST_CASE("ui_piece: activation panels keep complete maps while the next evaluat
 
 TEST_CASE("ui_piece: pool mosaic rebuilds for each complete evaluation") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/pool_and_channel_detail/4/ui.luau";
+        / "examples/mnist/pieces/pool_and_channel_detail/3/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
     struct Backend final : RecordingBackend {
@@ -8435,6 +8433,7 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     in.cursor.live = true;
     in.states["square_size"] = 6;
     in.states["stamp_digit"] = 3;
+    in.states["draw_barrier_enabled"] = true;
     auto frame = [&]() {
         ++in.frame;
         auto out = pad.frame(in, backend);
@@ -8445,6 +8444,7 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     auto first = frame();
     REQUIRE(first.commands.size() == 1);
     CHECK(first.commands.front().args.at("expand").at("occlude").at("size") == 6);
+    CHECK_FALSE(first.commands.front().args.contains("tag"));
     in.tensors["eval_result"] = mnist_classification_reply(first, 12, 3, 0.9, 1);
     set_evaluation_id(in, "eval_result", first);
     CHECK(frame().commands.empty());
@@ -8453,11 +8453,25 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     set_evaluation_id(in, "eval_reply", std::string(32, 'f'));
     CHECK(frame().commands.empty());
     CHECK(in.states.value("draw_evaluation", "") == "");
+    const auto current_ink = in.tensors.at("eval_result");
+    in.cursor.live = false;
     in.states["square_size"] = 3;
+    std::fill_n(in.tensors.at("eval_result").values.begin() + 1, 784, 0.5);
+    CHECK(frame().commands.empty());
+    in.cursor.live = true;
+    in.tensors["eval_result"] = current_ink;
     set_evaluation_id(in, "eval_reply", first);
+    CHECK(frame().commands.empty());
+    const auto& first_id = first.commands.front().evaluation_id;
+    in.states["draw_presented_conv_layers"] = first_id;
+    in.states["draw_presented_pool_inspector"] = first_id;
+    in.states["draw_presented_dense_layers"] = first_id;
+    CHECK(frame().commands.empty());
+    in.states["draw_presented_evidence"] = first_id;
     auto second = frame();
     REQUIRE(second.commands.size() == 1);
     CHECK(second.commands.front().args.at("expand").at("occlude").at("size") == 3);
+    CHECK(*first.commands.front().buffers.at("values") == *second.commands.front().buffers.at("values"));
     CHECK(in.states.value("draw_evaluation", "") == first.commands.front().evaluation_id);
     in.tensors["eval_result"] = mnist_classification_reply(second, 13, 3, 0.8, 2);
     set_evaluation_id(in, "eval_result", second);
@@ -8469,7 +8483,7 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
 
 TEST_CASE("ui_piece: paired pad waits for its reply or terminal refusal") {
     const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT)
-        / "examples/mnist/pieces/digit_draw_pad/7/ui.luau";
+        / "examples/mnist/pieces/digit_draw_pad/6/ui.luau";
     caliper_ui::UiVm vm;
     REQUIRE_MESSAGE(vm.load(read_text_file(path)), vm.diagnostic().message);
     RecordingBackend backend;
@@ -8488,7 +8502,7 @@ TEST_CASE("ui_piece: paired pad waits for its reply or terminal refusal") {
     auto first = frame();
     REQUIRE(first.commands.size() == 1);
     in.states["stamp_digit"] = 5;
-    in.dt = 2.0; // Exceeds version 6's one-second local retry.
+    in.dt = 2.0; // Exceeds the former one-second local retry.
     CHECK(frame().commands.empty());
     in.failed_evaluation = std::string(32, 'f');
     CHECK(frame().commands.empty());
@@ -8547,6 +8561,18 @@ TEST_CASE("ui_piece: paired stroke evidence only displays matching evaluation te
     in.states["draw_evaluation"] = "";
     frame();
     CHECK(shows("Draw a digit"));
+
+    // The old scores lane only supplies a retained view whose parent matches the ink.
+    in.cursor.live = false;
+    in.tensors.erase("eval_reply");
+    set_evaluation_id(in, "eval_reply", "");
+    in.tensors["eval_reply_legacy"] = scores_reply_for(req, 14, 4, 3);
+    set_evaluation_id(in, "eval_reply_legacy", std::string(32, 'c'), first);
+    frame();
+    CHECK_FALSE(shows("Step 14"));
+    set_evaluation_id(in, "eval_reply_legacy", std::string(32, 'c'), second);
+    frame();
+    CHECK(shows("Step 14"));
 }
 
 TEST_CASE("ui_piece: stroke_evidence@2 accepts replies during moving strokes and keeps map across square changes") {

@@ -417,5 +417,11 @@ return {
             sel_ch,
             ctx.can_evaluate
         )
+        if state_typed.bool("draw_barrier_enabled", false) then
+            local presented = if replay then "" else cached_id
+            if state_typed.str("draw_presented_conv_layers", "") ~= presented then
+                state.set("draw_presented_conv_layers", presented)
+            end
+        end
     end,
 }

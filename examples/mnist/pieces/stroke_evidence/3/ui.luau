@@ -288,9 +288,23 @@ return {
         local held = not cursor.get().live
         local result = sources.tensor("eval_result")
         local result_id = sources.evaluation_id("eval_result")
-        local reply = sources.tensor("eval_reply")
         local reply_id = sources.evaluation_id("eval_reply")
-        local reply_step = sources.tensor_step("eval_reply")
+        local reply: TensorData? = nil
+        local reply_step: number? = nil
+        if reply_id then
+            reply = sources.tensor("eval_reply")
+            reply_step = sources.tensor_step("eval_reply")
+        end
+        if (frozen or held) and result_id and (not reply or reply_id ~= result_id) then
+            local legacy_id, legacy_parent = sources.evaluation_id("eval_reply_legacy")
+            if legacy_id and legacy_parent == result_id then
+                local legacy = sources.tensor("eval_reply_legacy")
+                if legacy then
+                    reply, reply_id = legacy, result_id
+                    reply_step = sources.tensor_step("eval_reply_legacy")
+                end
+            end
+        end
         local accepted = state_typed.str("draw_evaluation", "")
         local pending = state_typed.bool("draw_updating", false)
         local latest = cursor.get().latest
@@ -363,5 +377,11 @@ return {
         draw_map(size, record, target, note)
         ui.same_line(0, gap)
         draw_scale(scale_w, size, record)
+        if state_typed.bool("draw_barrier_enabled", false) then
+            local presented = if record and not frozen and not held then record.id else ""
+            if state_typed.str("draw_presented_evidence", "") ~= presented then
+                state.set("draw_presented_evidence", presented)
+            end
+        end
     end,
 }

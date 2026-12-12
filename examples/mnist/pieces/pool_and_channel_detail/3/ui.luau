@@ -142,7 +142,7 @@ return {
         local has_p1 = p1 ~= nil and p1.values ~= nil and #p1.values >= 9216
         local p_sig = (if replay then accepted else cached_id) .. "|" .. sort_mode
         if probs and probs.values and #probs.values >= 10 then
-            p_sig = string.format("%s|%.6f|%.6f|%.6f", sort_mode, probs.values[1], probs.values[5], probs.values[9])
+            p_sig = string.format("%s|%.6f|%.6f|%.6f", p_sig, probs.values[1], probs.values[5], probs.values[9])
         end
         if has_p1 and p1 then
             local pv = p1.values
@@ -349,6 +349,12 @@ return {
             canvas.finish()
 
             ui.end_table()
+        end
+        if state_typed.bool("draw_barrier_enabled", false) then
+            local presented = if replay then "" else cached_id
+            if state_typed.str("draw_presented_pool_inspector", "") ~= presented then
+                state.set("draw_presented_pool_inspector", presented)
+            end
         end
     end,
 }
