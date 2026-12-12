@@ -1,6 +1,6 @@
 # Caliper Py Reference
 
-Caliper Py gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. The Apple Silicon wheel uses the `macosx_14_0_arm64` tag. The Linux aarch64 source build supplies a wheel for headless CUDA training and network streaming. Both wheels require Python 3.12 or later. See [Installation](../introduction/installation.md) and [Linux aarch64 Training Build](../development/setup-and-build.md#linux-aarch64-training-build).
+Caliper Py gives a PyTorch script live views of its tensors, run control, and model interpretability. The package version is `0.1.0`, and `caliper.__version__` is `"0.1.0"`. The Apple Silicon wheel uses the `macosx_14_0_arm64` tag. The Linux aarch64 source build supplies a wheel for headless CUDA training and network streaming. Both wheels require Python 3.12 or later. See [Installation](../introduction/installation.md) and [Linux Training Build](../development/setup-and-build.md#linux-training-build).
 
 The calls of Caliper Py and `caliper.live` live on these pages:
 

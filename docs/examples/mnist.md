@@ -179,7 +179,7 @@ The stage accepts a reply when every echoed input row equals the row that it sen
 
 ## Execution Modes
 
-Install Caliper Py with `caliper[examples]`. For a desktop viewer, install Caliper App. See [Installation](../introduction/installation.md) for both steps. On DGX Spark, follow [Linux aarch64 Training Build](../development/setup-and-build.md#linux-aarch64-training-build) and use `--mode none` or `--mode app` for a headless run. The Python example downloads MNIST into `~/.cache/caliper/mnist` or `$CALIPER_MNIST_DATA_DIR` on its first run. It can select MPS, CUDA, or CPU automatically.
+Install Caliper Py with `caliper[examples]`. For a desktop viewer, install Caliper App. See [Installation](../introduction/installation.md) for both steps. On DGX Spark, follow [Linux Training Build](../development/setup-and-build.md#linux-training-build) and use `--mode none` or `--mode app` for a headless run. The Python example downloads MNIST into `~/.cache/caliper/mnist` or `$CALIPER_MNIST_DATA_DIR` on its first run. It can select MPS, CUDA, or CPU automatically.
 
 ### Caliper App and Caliper Viewer
 
@@ -211,7 +211,7 @@ Scripts connect to the hub through `caliper.connect()` or serve one run directly
 
 The C++ training program in `examples/mnist/train.cpp` (target `mnist_train`) runs the same MNIST demo from C++ through `Caliper::Caliper` and optional `Caliper::Embed`. It shares the LibTorch CNN, dataset cache lookup, orthonormal projection, and training helpers with `examples/mnist/mnist.cpp` through `examples/mnist/mnist_common.hpp`. One `caliper::watch(*model, optimizer, watch_opts)` call publishes `loss`, `lr`, the `model` 3-D scene, module weights, and run control. The loop also publishes `accuracy`, `conv1.filters`, `conv1.act`, `embedding`, `fc1.weight.hist`, and the `probe.*` tensors for GPU programs.
 
-Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH=ON`, then select an execution mode. On DGX Spark, use the Torch prefix and headless commands in [Linux aarch64 Training Build](../development/setup-and-build.md#linux-aarch64-training-build).
+Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH=ON`, then select an execution mode. On DGX Spark, use the Torch prefix and headless commands in [Linux Training Build](../development/setup-and-build.md#linux-training-build).
 
 ```sh
 cmake --preset release

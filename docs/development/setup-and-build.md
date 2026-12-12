@@ -32,7 +32,7 @@ On macOS, build on macOS 14 (Sonoma) or later on Apple Silicon with Xcode, Comma
 
 On Windows, build from an x64 Visual Studio 2022 (MSVC v143) developer command prompt. Install a CUDA Toolkit to compile CUDA paths and download a CUDA LibTorch archive. Without a CUDA Toolkit, CMake turns `USE_CUDA` off and uses CPU LibTorch. No preinstalled `Vulkan-Headers` package is necessary because CMake fetches `Vulkan-Headers`, `volk`, and `glslang`. At run time, the app loads the Vulkan loader (`vulkan-1.dll`) through `volk`.
 
-On Linux aarch64, use the [Linux aarch64 Training Build](#linux-aarch64-training-build) for Caliper Py and the C++ sending library. This build supports headless training with CUDA.
+On Linux aarch64, use the [Linux Training Build](#linux-training-build) for Caliper Py and the C++ sending library. This build supports headless training with CUDA.
 
 ### Language and Browser Toolchains
 
@@ -171,7 +171,7 @@ PYTHONPATH=cmake-build-notorch/py .venv/bin/python -c "import caliper"
 
 When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory leaves `cmake-build-release` untouched, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper Py Reference](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
 
-## Linux aarch64 Training Build
+## Linux Training Build
 
 On the NVIDIA DGX Spark, use the CUDA toolkit and driver that ship with DGX OS. The training build uses CMake 3.25 or later and Ninja. The host link uses CMake's archive rescan feature on Linux when the linker supports it. On Ubuntu 24.04, install the build packages, including the X11, Wayland, and OpenGL headers that the GLFW configuration uses.
 

@@ -4,7 +4,7 @@ kind: concept
 
 # Native Modules
 
-On macOS, Caliper Py contains four native extensions for rendering, shared memory, network I/O, and GPU compute. On Linux, the [training wheel](../development/setup-and-build.md#linux-aarch64-training-build) contains the network extension `caliper._netio`. Each extension loads when a script uses its feature.
+On macOS, Caliper Py contains four native extensions for rendering, shared memory, network I/O, and GPU compute. On Linux, the [training wheel](../development/setup-and-build.md#linux-training-build) contains the network extension `caliper._netio`. Each extension loads when a script uses its feature.
 
 ```mermaid
 flowchart TB
