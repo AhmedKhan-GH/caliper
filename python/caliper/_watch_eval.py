@@ -543,30 +543,30 @@ class WatchEvalService:
 
         remaining: list[str] = []
         republish_cpu = getattr(ring, "republish_cpu_groups", None)
-        if republish_cpu is not None:
+        for view_name, groups in added_groups.items():
+            if republish_cpu is None or not view_name.startswith(_OWNED_REPLY_PREFIXES):
+                remaining.append(view_name)
+                continue
             with self._pkg.LOCK:
-                for view_name, groups in added_groups.items():
-                    with self._lock:
-                        if self._closed:
-                            return
-                        cached = self._cached_view_entry(view_name)
-                    if cached is None:
-                        continue
-                    (_name, tensor, kwargs), cached_step = cached
-                    if getattr(getattr(tensor, "device", None), "type", None) != "cpu":
-                        remaining.append(view_name)
-                        continue
-                    try:
-                        plan, args = self._build_show_plan(view_name, tensor, kwargs)
-                        staged = plan is not None and republish_cpu(
-                            view_name, plan, args, groups, step=cached_step
-                        )
-                    except Exception:
-                        staged = False
-                    if not staged:
-                        remaining.append(view_name)
-        else:
-            remaining = list(added_groups)
+                with self._lock:
+                    if self._closed:
+                        return
+                    cached = self._cached_view_entry(view_name)
+                if cached is None:
+                    continue
+                (_name, tensor, kwargs), cached_step = cached
+                if getattr(getattr(tensor, "device", None), "type", None) != "cpu":
+                    remaining.append(view_name)
+                    continue
+                try:
+                    plan, args = self._build_show_plan(view_name, tensor, kwargs)
+                    staged = plan is not None and republish_cpu(
+                        view_name, plan, args, groups, step=cached_step
+                    )
+                except Exception:
+                    staged = False
+                if not staged:
+                    remaining.append(view_name)
 
         if not remaining:
             return
@@ -787,10 +787,8 @@ class WatchEvalService:
             return self._evaluate_scores(x, options, step_num)
         return self._evaluate_full(x, options, step_num)
 
-    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
-        """The scores reply: one ``[rows, 2 + classes]`` view of the tag, the model step and the
-        log-probabilities, with no hooks and no other publication. The view is ``eval.reply``, or
-        ``eval.reply.<key>`` for a request with a key."""
+    def _score_batch(self, x, options: dict, step_val):
+        """Return the input and output shapes and rows of tag, step and log-probabilities."""
         import torch
         from . import _eval_expand
 
@@ -806,18 +804,26 @@ class WatchEvalService:
                 )
             scores = _log_probabilities(out.detach().float())
 
-        step_val = self._step_value(step_num)
         reply = torch.cat((
             scores.new_full((rows, 1), float(options["tag"])),
             scores.new_full((rows, 1), float(-1 if step_val is None else step_val)),
             scores,
         ), dim=1).contiguous()
-        prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
+        return batch.shape, out.shape, reply
+
+    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
+        """Publish a scores-only reply with no activation views."""
+        import torch
+
+        step_val = self._step_value(step_num)
+        input_shape, output_shape, reply = self._score_batch(x, options, step_val)
+        first = reply[0, 2:]
+        prediction = int(first.argmax().item()) if bool(torch.isfinite(first).all()) else None
         view = protocol.reply_view(options["key"])
         result = {
             "step": step_val,
-            "input_shape": list(batch.shape),
-            "output_shape": list(out.shape),
+            "input_shape": list(input_shape),
+            "output_shape": list(output_shape),
             "prediction": prediction,
             "sources": [view],
             "tag": options["tag"],
@@ -926,6 +932,9 @@ class WatchEvalService:
         }
         if "eval_id" in options:
             roles = [(name[5:], tensor) for name, tensor, _ in show_items]
+            if options["expand"] is not None:
+                _, _, occlusion = self._score_batch(x, options, step_val)
+                roles.append(("occlusion", occlusion))
             return self._owned_result(result, options, roles, single=x_f32.ndim >= 2 and x_f32.shape[0] == 1)
 
         if x_f32.ndim >= 2 and x_f32.shape[0] == 1:

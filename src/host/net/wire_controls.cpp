@@ -208,8 +208,8 @@ bool evaluation_id_ok(const Json& value) {
     });
 }
 
-// The optional reply, tag, expand and key keys of run.eval: the scores reply of one batch, which an expansion
-// may build from a [1, C, H, W] input, and the key of its requester. `dims` is the validated input shape.
+// A scores reply can expand a batch from one image. An owned full reply can add an occlusion
+// table for the same image. `dims` is the validated input shape.
 bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
     const Json* reply = params.find("reply");
     const bool scores = reply && reply->is_string() && reply->as_string() == "scores";
@@ -221,7 +221,7 @@ bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
     if (eval_id && (!key || !evaluation_id_ok(*eval_id))) return false;
     const Json* parent_eval_id = params.find("parent_eval_id");
     if (parent_eval_id && (!eval_id || !scores || !evaluation_id_ok(*parent_eval_id))) return false;
-    if (!scores && (tag || expand || (key && !eval_id))) return false;
+    if (!scores && (tag || (!eval_id && (expand || key)))) return false;
     if (tag && !int_in(*tag, 0, kEvalReplyTagMax)) return false;
     if (key && !eval_key_ok(*key)) return false;
     if (scores && !expand && uint64_t(dims.front()) > kEvalReplyRowsMax) return false;
@@ -240,7 +240,7 @@ bool eval_reply_options(const Json& params, const std::vector<int64_t>& dims) {
         const uint64_t side = u64(*size), step = u64(*stride);
         rows = 1 + ((height - side) / step + 1) * ((width - side) / step + 1);
     } else if (const Json* affine = expand->find("affine")) {
-        if (!affine->is_object() || affine->size() != 4) return false;
+        if (!scores || !affine->is_object() || affine->size() != 4) return false;
         const Json* fill = affine->find("fill");
         if (!fill || !is_finite(*fill)) return false;
         uint64_t grid = 1;

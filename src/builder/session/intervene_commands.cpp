@@ -593,7 +593,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             return fail_with_recorded(
                 fail(caliper_codes::kCommandInvalidArgs, "reply must be \"full\" or \"scores\".", "args.reply"));
         // The key names the requester of a scores request.
-        for (const char* key : {"tag", "expand", "key"}) {
+        for (const char* key : {"tag", "key"}) {
             if (params.contains(key) && !scores)
                 return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
                                                std::string(key) + " needs reply \"scores\".", std::string("args.") + key));
@@ -609,12 +609,20 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
                                            "key must be a view name of 1 to " + std::to_string(kEvalKeyMax) +
                                                " bytes: letters, digits and _, then also . and -.",
                                            "args.key"));
-        if (const auto expand_it = params.find("expand"); expand_it != params.end() &&
-            (!expand_it->is_object() || expand_it->size() != 1 ||
-             (!expand_it->contains("occlude") && !expand_it->contains("affine"))))
-            return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
-                                           "expand must be {\"occlude\": {...}} or {\"affine\": {...}}.",
-                                           "args.expand"));
+        if (const auto expand = params.find("expand"); expand != params.end()) {
+            if (!expand->is_object() || expand->size() != 1 ||
+                (!expand->contains("occlude") && !expand->contains("affine"))) {
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "expand must be {\"occlude\": {...}} or {\"affine\": {...}}.",
+                                               "args.expand"));
+            }
+            if (!scores && (!expand->contains("occlude") || context.invocation.evaluation_owner.empty() ||
+                            context.invocation.evaluation_id.empty())) {
+                return fail_with_recorded(fail(caliper_codes::kCommandInvalidArgs,
+                                               "The full reply can add occlusion only for an instrument request.",
+                                               "args.expand"));
+            }
+        }
         for (const char* key : {"reply", "tag", "expand", "key"}) {
             if (const auto it = params.find(key); it != params.end()) reply_options[key] = *it;
         }
@@ -821,7 +829,7 @@ CommandOutput interpretation_command(const CommandContext& context, RunControl* 
             recorded_args["shape"] = resolved_shape;
             recorded_args.update(reply_options);
         }
-        if (reply_options.value("reply", "") == "scores") {
+        if (reply_options.value("reply", "") == "scores" || reply_options.contains("expand")) {
             if (const auto rows = scores_rows(reply_options, resolved_dims); rows && *rows > kEvalReplyRowsMax) {
                 return fail_with_recorded(
                     fail(caliper_codes::kCommandInvalidArgs,

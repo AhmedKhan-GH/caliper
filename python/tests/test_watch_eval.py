@@ -1803,6 +1803,46 @@ def test_owned_full_evaluations_keep_identity_across_replacement_and_lanes(eval_
         handle.remove()
 
 
+def test_owned_full_reply_pairs_ink_activations_and_occlusion(eval_env):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        with eval_env.lock:
+            eval_env.state = C.RUN_RUNNING
+        ink = torch.tensor([[[[0.25, -0.5], [0.75, 1.0]]]])
+        identity = "a" * 32
+        expand = {"occlude": {"size": 1, "stride": 1, "fill": 0.0}}
+        request = _scores_request(ink, key="stroke", eval_id=identity, expand=expand)
+        result = _serve(eval_env.eval_service, request, 20)
+        assert result["eval_id"] == identity
+        assert result["sources"] == ["eval.owned.stroke", "eval.own1.stroke"]
+        frame = _publish._TENSORS["eval.own1.stroke"].flatten()
+        length = int(frame[0])
+        header = json.loads(bytes(frame[1:1 + length].to(torch.uint8).tolist()))
+        assert (header["id"], header["step"]) == (identity, 20)
+        assert "parent" not in header
+        views = {}
+        offset = length + 1
+        for name, shape in header["views"]:
+            end = offset + math.prod(shape)
+            views[name] = frame[offset:end].reshape(shape)
+            offset = end
+        assert torch.equal(views["classification"][0, 1:5], ink.flatten())
+        assert torch.equal(views["head.act"], views["output"])
+        occluded = ink.expand(ink.numel(), -1, -1, -1).clone()
+        occluded.flatten(1).diagonal().zero_()
+        images = torch.cat((ink, occluded))
+        assert len(model.batches) == 2
+        assert torch.equal(model.batches[0], ink)
+        assert torch.equal(model.batches[1], images)
+        assert torch.all(views["occlusion"][:, :2] == torch.tensor([0.0, 20.0]))
+        with torch.no_grad():
+            expected = torch.log_softmax(model.head(images.flatten(1)), dim=1)
+        torch.testing.assert_close(views["occlusion"][:, 2:], expected)
+    finally:
+        handle.remove()
+
+
 def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
     from caliper import _programs
 
