@@ -4,6 +4,9 @@ on:
     - cron: '23 9 * * *'
   workflow_dispatch:
 permissions: {}
+concurrency:
+  group: nightly-tests-${{ github.ref }}
+  queue: max
 jobs:
   guard:
     if: github.event_name == 'schedule'
@@ -59,9 +62,6 @@ jobs:
       ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     runs-on: ubuntu-latest
-    concurrency:
-      group: nightly-failure-issue
-      queue: max
     permissions:
       actions: read
       issues: write
@@ -70,7 +70,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          # Actions expressions ignore case, but branch names are case-sensitive.
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || exit 0
+
           repo="repos/$GITHUB_REPOSITORY"
           run="$repo/actions/runs/$GITHUB_RUN_ID"
           night=$(gh api "$run" --jq '.created_at[0:10]')
