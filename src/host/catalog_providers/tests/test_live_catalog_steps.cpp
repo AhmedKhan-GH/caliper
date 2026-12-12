@@ -1027,7 +1027,7 @@ TEST_CASE("a frame from the previous session cannot supply a retained prefix for
     CHECK(kept.back().second.element(0) == doctest::Approx(0.8f));
 }
 
-TEST_CASE("Class Separation replays complete probe matrices before publishing the live view") {
+TEST_CASE("a late Class Separation viewer receives the complete probe replay before the live view") {
     const std::string name = "probe.class_separation.logits";
     const std::string key = "live:" + name;
     const auto bp = blueprint::parse_toml(
@@ -1042,24 +1042,54 @@ TEST_CASE("Class Separation replays complete probe matrices before publishing th
     options.history = &history;
     LiveCatalog catalog(options);
 
-    LiveCatalog::ViewFrame announced;
-    announced.name = name;
-    announced.kind = CALIPER_LIVE_KIND_HEATMAP;
+    const auto receive_snapshot = [&](std::vector<float>& values, std::int64_t step, std::uint64_t updates) {
+        caliper_live::Snapshot snapshot;
+        snapshot.host_base = values.data();
+        snapshot.kind = CALIPER_LIVE_KIND_HEATMAP;
+        snapshot.dtype = CALIPER_DT_F32;
+        snapshot.ndim = 2;
+        snapshot.shape[0] = 2;
+        snapshot.shape[1] = 10;
+        snapshot.step = step;
+        snapshot.copied_bytes = values.size() * sizeof(float);
+        catalog.retain_snapshot(name, snapshot);
+        auto live = frame(name, updates, values, step);
+        live.shape = {2, 10};
+        live.dims = {"digit", "class"};
+        live.retained = true;
+        return live;
+    };
     const auto send_column = [&](int column, std::uint64_t start, std::uint64_t total,
                                  const std::vector<float>& values, const std::vector<std::int64_t>& steps) {
         catalog.retain_series("stream", "probe.class_separation.logits_history.2." + std::to_string(column),
                               start, values, steps, total);
     };
+
+    catalog.set_retained_session("stream", 2);
+    std::vector<float> before_replay(20, -1.0f);
+    const auto ordinary = receive_snapshot(before_replay, 2, 1);
+    CHECK(history.window("probe", 0, 2).empty());
+    catalog.apply(true, "stream", {ordinary});
+    CHECK(history.window("probe", 0, 2).empty());
+    CHECK(catalog.read(key, {}).error);
+    CHECK(catalog.generation(key) == 0);
+
+    // One matrix is complete. The first column announced a second matrix.
     for (int c = 0; c < 10; ++c) {
         const float value = static_cast<float>(c);
-        send_column(c, 0, 4, {value, value + 10, value + 20}, {0, 0, 2});
+        if (c == 0)
+            send_column(c, 0, 4, {value, value + 10, value + 20}, {0, 0, 2});
+        else
+            send_column(c, 0, 2, {value, value + 10}, {0, 0});
     }
-    catalog.apply(true, "stream", {announced});
+    catalog.apply(true, "stream", {ordinary});
     CHECK(history.window("probe", 0, 2).empty());
+    CHECK(catalog.read(key, {}).error);
 
-    for (int c = 0; c < 10; ++c)
-        send_column(c, 3, 4, {static_cast<float>(c + 30)}, {2});
-    catalog.apply(true, "stream", {announced});
+    send_column(0, 3, 4, {30.0f}, {2});
+    for (int c = 1; c < 10; ++c)
+        send_column(c, 2, 4, {static_cast<float>(c + 20), static_cast<float>(c + 30)}, {2, 2});
+    catalog.apply(true, "stream", {ordinary});
     const auto kept = history.window("probe", 0, 2);
     REQUIRE(kept.size() == 2);
     REQUIRE(kept.front().first == 0);
@@ -1076,25 +1106,25 @@ TEST_CASE("Class Separation replays complete probe matrices before publishing th
 
     for (int c = 0; c < 10; ++c)
         send_column(c, 4, 6, {static_cast<float>(c + 40), static_cast<float>(c + 50)}, {4, 4});
-    catalog.apply(true, "stream", {announced});
+    catalog.apply(true, "stream", {ordinary});
     REQUIRE(history.window("probe", 0, 4).size() == 3);
     CHECK(catalog.read(key, {}).step == 4);
 
     history.shrink_for_pressure();
     CHECK(history.window("probe", 0, 4).empty());
     std::vector<float> latest(20, 60.0f);
-    auto live = frame(name, 2, latest, 6);
-    live.shape = {2, 10};
-    live.dims = {"digit", "class"};
-    live.retained = true;
+    auto live = receive_snapshot(latest, 6, 2);
+    live.retained = false;
     catalog.apply(true, "stream", {live});
     CHECK(catalog.read(key, {}).step == 6);
     CHECK(catalog.read(key, {}).tensor.element(0) == 60.0f);
     for (int c = 0; c < 10; ++c)
         send_column(c, 6, 8, {static_cast<float>(c + 60), static_cast<float>(c + 70)}, {6, 6});
     catalog.update(nullptr, {}, {false, true, {}});
-    CHECK(history.window("probe", 0, 4).empty());
-    CHECK(history.at("probe", 4));
+    CHECK(history.window("probe", 0, 6).empty());
+    const auto held = history.at("probe", 6);
+    REQUIRE(held);
+    CHECK(held->first == 4);
     history.resume_after_pressure();
     catalog.update(nullptr, {}, {false, true, {}});
     const auto refilled = history.window("probe", 0, 6);
@@ -1103,6 +1133,15 @@ TEST_CASE("Class Separation replays complete probe matrices before publishing th
     CHECK(refilled[2].second.element(19) == 59.0);
     CHECK(refilled.back().first == 6);
     CHECK(refilled.back().second.element(19) == 79.0);
+    CHECK(catalog.read(key, {}).tensor.element(19) == 79.0);
+
+    catalog.set_retained_session("older-producer");
+    catalog.apply(true, "older-producer", {receive_snapshot(latest, 6, 1)});
+    const auto ordinary_history = history.window("probe", 0, 6);
+    REQUIRE(ordinary_history.size() == 1);
+    CHECK(ordinary_history.front().first == 6);
+    CHECK(ordinary_history.front().second.element(19) == 60.0);
+    CHECK(catalog.read(key, {}).tensor.element(19) == 60.0);
 }
 
 TEST_CASE("subscription replay refills the same run without rewinding and isolates a new wire session") {

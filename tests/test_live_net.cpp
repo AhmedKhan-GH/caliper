@@ -27,6 +27,7 @@
 #include "live/live_scene.h"           // the scene view (protocol 3.2 draft)
 #include "live/live_views_scene.h"
 #include "live/live_views_state.h"     // kPalette (the exact categorical colours)
+#include "live/probe_history_series.h"
 #include "live/scene_piece_form.h"     // the piece form of scene batches (protocol 3.2 draft)
 #include "live/scene_queue.h"          // what a source keeps of a scene while the display is paused
 #include "net/sha1.h"
@@ -1499,10 +1500,17 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
     CaliperCore* core = net_core(96, 64, &no_gpu);
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
     auto retention = std::make_shared<caliper_live::Retention>();
-    CoreGuard guard(core);
-    const std::string probe = "probe.class_separation.logits_history.128.0";
+    const std::string prefix = "probe.class_separation.logits_history.";
+    const std::string probe = prefix + "128.0";
     std::vector<float> retained;
     std::vector<int64_t> retained_steps;
+    std::string announced_session;
+    std::optional<std::size_t> announced_rows;
+    CoreGuard guard(core);
+    retention->session = [&](const std::string& session, std::optional<std::size_t> rows) {
+        announced_session = session;
+        announced_rows = rows;
+    };
     retention->series = [&](const std::string&, const std::string& name, uint64_t, uint64_t,
                             const std::vector<float>& values, const std::vector<int64_t>& steps) {
         if (name == probe) { retained = values; retained_steps = steps; }
@@ -1516,6 +1524,15 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
     entry.set("id", 7);
     entry.set("name", "probe.class_separation.logits_history.summary");
     p.views.push(entry);
+    bool complete = false;
+    SUBCASE("all columns have the same row count") { complete = true; }
+    SUBCASE("the last column has a different row count") {}
+    for (std::size_t col = 1; col < caliper_live::kProbeClasses; ++col) {
+        const bool other_rows = !complete && col + 1 == caliper_live::kProbeClasses;
+        entry.set("id", 7 + col);
+        entry.set("name", prefix + (other_rows ? "64." : "128.") + std::to_string(col));
+        p.views.push(entry);
+    }
     Json step = Json::object();
     step.set("name", "step");
     step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
@@ -1526,6 +1543,12 @@ TEST_CASE("live/net: probe history reaches retention without a Live view") {
     p.start();
     REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
     REQUIRE(poll_until(core, [&] { return p.call([&](FakeProducer& f) { return f.sub_of.count(probe); }) == 1; }));
+    {
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        CHECK(announced_session == p.id.id);
+        if (complete) CHECK(announced_rows == 128);
+        else CHECK_FALSE(announced_rows);
+    }
     CHECK(caliper_core_live_view_count(core) == 6);
     CHECK(std::string(view_status(core, probe).name).empty());
     CHECK(std::string(view_status(core, "loss").name) == "loss");

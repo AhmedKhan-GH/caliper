@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
@@ -1531,9 +1532,20 @@ private:
         }
         if (!views_session_.empty() && views_session_ != *v.session) forget_session_state();
         session_id_ = *v.session;
+        // Retention needs the probe offer before subscriptions can deliver snapshots.
         if (retention_) {
+            std::optional<std::size_t> probe_rows;
+            if (timelines_listed_) {
+                std::map<std::size_t, std::bitset<kProbeClasses>> columns;
+                for (const auto& view : v.list) {
+                    if (view.kind != CALIPER_NET_KIND_SERIES) continue;
+                    const auto column = probe_history_column(view.name);
+                    if (column && columns[column->rows].set(column->column).all())
+                        probe_rows = column->rows;
+                }
+            }
             std::lock_guard<std::mutex> lock(retention_->mutex);
-            if (retention_->session) retention_->session(session_id_);
+            if (retention_->session) retention_->session(session_id_, probe_rows);
         }
         note_session_caps();
         session_seen_on_connection_ = true;

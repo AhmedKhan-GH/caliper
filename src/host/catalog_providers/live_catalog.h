@@ -116,8 +116,8 @@ public:
                 std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
-    // Receive thread: record the active wire session and clear retained series when it switches.
-    void set_retained_session(const std::string& wire_session);
+    // Receive thread: select the wire session and announce the row count of the probe archive.
+    void set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows = std::nullopt);
     // Receive thread: retain stamped series chunks before the display ring drops older samples.
     void retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
                        const std::vector<float>& values, const std::vector<std::int64_t>& steps,
@@ -261,12 +261,16 @@ private:
     };
     struct ProbeHistory {
         std::size_t rows = 0;
-        std::array<std::uint64_t, kProbeClasses> first_totals{};
+        std::array<std::uint64_t, kProbeClasses> column_ends{};
+        // The common retained range that must be complete before the first publication.
+        std::uint64_t replay_begin = 0;
+        std::uint64_t replay_end = 0;
         std::map<std::uint64_t, ProbeFrame> frames;
         std::map<std::int64_t, caliper_builder::TensorData> ready;
         std::optional<std::uint64_t> applied_sequence;
         std::optional<std::int64_t> applied_step;
         bool dirty = false;
+        bool announced = false;
         bool active = false;
     };
     void receive_probe_series(std::size_t rows, std::size_t column, std::uint64_t start, std::uint64_t total,

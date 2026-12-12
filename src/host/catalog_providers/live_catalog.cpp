@@ -314,7 +314,7 @@ void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::S
     std::unique_lock<std::mutex> probe_lock(history_append_mutex_, std::defer_lock);
     if (name == kProbeLogitsView) {
         probe_lock.lock();
-        if (probe_history_.active) return;
+        if (probe_history_.announced || probe_history_.active) return;
     }
     ViewFrame f;
     f.name = name;
@@ -459,11 +459,19 @@ bool LiveCatalog::account_replay_archive() const {
     return options_.history->set_replay_archive_bytes(bytes);
 }
 
-void LiveCatalog::set_retained_session(const std::string& wire_session) {
+void LiveCatalog::set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows) {
     if (wire_session.empty()) return;
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     select_retained_session(wire_session);
+    if (options_.history && probe_rows && !probe_history_.announced && !probe_history_.active) {
+        if (probe_history_.rows != *probe_rows) {
+            probe_history_ = {};
+            probe_history_.rows = *probe_rows;
+            account_replay_archive();
+        }
+        probe_history_.announced = true;
+    }
 }
 
 void LiveCatalog::select_retained_session(const std::string& wire_session) {
@@ -502,7 +510,12 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
         if (const auto column = caliper_live::probe_history_column(name)) {
             receive_probe_series(column->rows, column->column, start, total, values, steps);
             if (!account_replay_archive()) {
-                probe_history_ = {};
+                auto& probe = probe_history_;
+                if (!probe.frames.empty())
+                    probe.replay_begin = std::max(probe.replay_begin, probe.frames.rbegin()->first + 1);
+                probe.frames.clear();
+                probe.ready.clear();
+                probe.dirty = false;
                 account_replay_archive();
             }
             return;
@@ -567,7 +580,15 @@ void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std
     history.rows = rows;
     const std::size_t count = std::min(values.size(), steps.size());
     if (count > std::numeric_limits<std::uint64_t>::max() - start) return;
-    if (history.first_totals[column] == 0) history.first_totals[column] = std::max(total, start + count);
+    auto& column_end = history.column_ends[column];
+    if (!history.active) {
+        if (column_end == 0)
+            history.replay_end = std::max(history.replay_end, std::max(total, start + count) / rows);
+        // A column can start inside a matrix or skip values the producer evicted.
+        if (start > column_end)
+            history.replay_begin = std::max(history.replay_begin, start / rows + (start % rows != 0));
+    }
+    column_end = std::max(column_end, start + count);
     // A frame occupies one vector per column in the stamped wire series.
     // Keep as many complete frames as fit the wire, source, and blueprint limits.
     const std::size_t depth = std::min({static_cast<std::size_t>(caliper_builder::blueprint::limits::kHistorySteps),
@@ -605,6 +626,7 @@ void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std
             history.dirty = true;
         const auto newest = history.frames.rbegin()->first;
         while (!history.frames.empty() && newest - history.frames.begin()->first >= depth) {
+            history.replay_begin = std::max(history.replay_begin, history.frames.begin()->first + 1);
             history.ready.clear();
             history.frames.erase(history.frames.begin());
             history.dirty = true;
@@ -617,16 +639,19 @@ bool LiveCatalog::refill_probe_history(bool will_clear_history) {
     if (!options_.history || history.rows == 0 || options_.history->refills_suspended()) return false;
     const std::string id = make_catalog_id(CatalogKind::live, kProbeLogitsView);
     if (history.dirty) {
-        const auto first_total = *std::min_element(history.first_totals.begin(), history.first_totals.end());
-        if (first_total < history.rows) return false;
         std::map<std::int64_t, TensorData> ready;
         std::optional<std::uint64_t> newest;
         std::optional<std::int64_t> newest_step;
         std::optional<std::pair<std::int64_t, TensorData>> rewind;
+        auto next = history.replay_begin;
         for (const auto& [sequence, frame] : history.frames) {
-            if (std::any_of(frame.rows_kept.begin(), frame.rows_kept.end(),
-                            [&](std::size_t n) { return n != history.rows; }))
-                continue;
+            const bool complete = std::all_of(frame.rows_kept.begin(), frame.rows_kept.end(),
+                                              [&](std::size_t n) { return n == history.rows; });
+            if (!history.active && sequence >= next) {
+                if (sequence != next || !complete) break;
+                ++next;
+            }
+            if (!complete) continue;
             if (newest_step && frame.step < *newest_step) ready.erase(ready.upper_bound(frame.step), ready.end());
             if (history.applied_sequence && sequence > *history.applied_sequence && history.applied_step &&
                 frame.step < newest_step.value_or(*history.applied_step))
@@ -635,13 +660,12 @@ bool LiveCatalog::refill_probe_history(bool will_clear_history) {
             newest = sequence;
             newest_step = frame.step;
         }
-        if (!newest || *newest + 1 < first_total / history.rows) return false;
+        if (!newest || (!history.active && next < history.replay_end)) return false;
         if (rewind)
             options_.history->append_view(id, rewind->first, rewind->second, false, CALIPER_LIVE_KIND_HEATMAP, kProbeAxes);
         history.ready = std::move(ready);
         history.applied_sequence = newest;
         history.applied_step = newest_step;
-        history.active = true;
         history.dirty = false;
     } else if (history.ready.empty() || (!will_clear_history &&
         options_.history->series_refill_steps(id, history.ready.size(), history.ready.rbegin()->first, true) == 0)) {
@@ -649,7 +673,11 @@ bool LiveCatalog::refill_probe_history(bool will_clear_history) {
     }
     const CursorState before = options_.history->cursor();
     const bool changed = options_.history->refill_view(id, history.ready, CALIPER_LIVE_KIND_HEATMAP, kProbeAxes);
-    if (!changed && options_.history->refills_suspended()) history.dirty = true;
+    if (!changed && options_.history->refills_suspended()) {
+        history.dirty = true;
+    } else {
+        history.active = true;
+    }
     push_clamped_cursor_event(before, options_.history->cursor());
     return changed;
 }
@@ -903,10 +931,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         std::set<std::string> checked_retained;
         for (const ViewFrame& f : views) {
             if (f.kind == CALIPER_LIVE_KIND_SERIES && caliper_live::probe_history_column(f.name)) continue;
-            if (f.name == kProbeLogitsView && probe_history_.active && views_.count(f.name)) {
-                // Keep the live projection current while the history window waits.
-                if (!under_pressure || !f.step || f.step < probe_history_.applied_step) continue;
-            }
+            const bool probe_replay = f.name == kProbeLogitsView && (probe_history_.announced || probe_history_.active);
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
             const auto served_fields = [](const View& x) { return std::make_tuple(x.has_payload, x.bytes, x.readable); };
@@ -914,6 +939,18 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (fresh) {
                 v.name = f.name;
                 ++revision_;
+            }
+            // Once replay is established, a pressure warning can use the ordinary live payload.
+            if (probe_replay && (!under_pressure || !probe_history_.active || !f.step ||
+                                 f.step < probe_history_.applied_step)) {
+                if (fresh || (!probe_history_.active && v.has_payload)) {
+                    if (!fresh) ++revision_;
+                    v = View{};
+                    v.name = f.name;
+                    v.kind = f.kind;
+                    ++served_version_;
+                }
+                continue;
             }
             // A series grows with its data, so only its rank is schema.
             const bool same_shape = f.kind == CALIPER_LIVE_KIND_SERIES ? v.shape.size() == f.shape.size()
@@ -1048,7 +1085,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                     options_.history->window(make_catalog_id(CatalogKind::live, f.name), *history_step, *history_step).empty();
                 if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
                 keeps = options_.history && history_step.has_value();
-                if (keeps && !f.retained) steps[f.name] = *history_step;
+                if (keeps && !f.retained && !probe_replay) steps[f.name] = *history_step;
             }
             const bool wanted = keeps || t < v.wanted_until;
             if (!wanted && v.generation != 0 && t - v.copied_at < options_.idle_copy_ns) continue;
