@@ -42,7 +42,7 @@ env:
 jobs:
   scope:
     name: build-scope
-    if: ${{ github.event_name == 'pull_request' }}
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     # Same scope check and hang guard as in sanitizers.yml.
     timeout-minutes: 5
@@ -50,7 +50,6 @@ jobs:
       native: ${{ steps.decide.outputs.native }}
     steps:
       - name: Checkout pull request for path check
-        if: ${{ github.event.pull_request.draft != true }}
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -59,14 +58,8 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if [ "$DRAFT" = true ]; then
-            result=native=false
-            echo "Draft pull request. Native jobs run when the pull request is ready for review." >> "$GITHUB_STEP_SUMMARY"
-          else
-            result="$(git show "$BASE_SHA:scripts/sanitizer_expectations.py" | python3 - --check-pr-paths "$BASE_SHA" HEAD)"
-          fi
+          result="$(git show "$BASE_SHA:scripts/sanitizer_expectations.py" | python3 - --check-pr-paths "$BASE_SHA" HEAD)"
           case "$result" in
             native=true|native=false) echo "$result" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::Invalid result from the pull request path check."; exit 1 ;;
@@ -87,7 +80,7 @@ jobs:
   # skips its later steps when that step fails.
   #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
-  #   - windows-build:      pushes to main, manual Build dispatches, and nightly runs.
+  #   - windows:            ready code pull requests, pushes to main, manual dispatches, and nightly runs.
   macos-build:
     # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
     # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
@@ -1170,35 +1163,62 @@ jobs:
         with:
           mode: save
 
-  windows-build:
-    # Pushes to main, manual runs, and nightly runs. The beta is Mac-only, so a pull request does not run it.
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.nightly }}
+  windows:
+    needs: scope
+    if: >-
+      ${{ always() && github.event.pull_request.draft != true &&
+          (github.event_name == 'pull_request' || github.event_name == 'push' ||
+           github.event_name == 'workflow_dispatch' || inputs.nightly) }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
     # "USE_CUDA is ON but no CUDA toolkit found"), libtorch comes as the CPU
     # zip, and Vulkan through volk (no SDK) with glslang fetched and built
     # in-tree. DuckDB from source under MSVC is slow, hence the longer timeout.
     # A Windows failure fails the run, as a macOS one does.
-    runs-on: windows-latest
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' ||
+          (needs.scope.result == 'success' && needs.scope.outputs.native == 'true'))
+          && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 150
     defaults:
       run:
         shell: bash
     steps:
+      - name: Report Windows scope
+        if: ${{ runner.os != 'Windows' }}
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          NATIVE: ${{ needs.scope.outputs.native }}
+        run: |
+          if [ "$SCOPE_RESULT" != success ] || [ "$NATIVE" != false ]; then
+            echo "::error::The pull request path check did not provide a valid scope."
+            exit 1
+          fi
+          echo "The Windows build is outside the scope of this pull request."
       - uses: actions/checkout@v7
+        if: ${{ runner.os == 'Windows' }}
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
       - uses: ./.github/actions/source-cache
+        if: ${{ runner.os == 'Windows' }}
         with:
           mode: restore
       - uses: ilammy/msvc-dev-cmd@v1
+        if: ${{ runner.os == 'Windows' }}
       - run: choco install ninja -y --no-progress
+        if: ${{ runner.os == 'Windows' }}
       - uses: ./.github/actions/submodule-cache
+        if: ${{ runner.os == 'Windows' }}
         with:
           mode: restore
       - run: ./init-submodules.sh
+        if: ${{ runner.os == 'Windows' }}
       - uses: actions/cache@v6
+        if: ${{ runner.os == 'Windows' }}
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-win-x64-cpu-release-${{ env.LIBTORCH_VERSION }}
       - uses: mozilla-actions/sccache-action@v0.0.11
+        if: ${{ runner.os == 'Windows' }}
         with:
           version: v0.19.0
       # sccache cannot cache MSVC compiles that write a PDB (/Zi). Release builds have no /Zi
@@ -1206,7 +1226,8 @@ jobs:
       # It cannot cache precompiled-header compiles (/Yc, /Yu /Fp) either; glslang's
       # MachineIndependent target is the only one using them, so PCH is switched off here.
       # The SDK and embed install tests work outside the checkout, as on macOS.
-      - run: >-
+      - if: ${{ runner.os == 'Windows' }}
+        run: >-
           cmake --preset release
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
@@ -1214,21 +1235,23 @@ jobs:
           -DCALIPER_EMBED_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/embed-probe"
           -DCALIPER_CPP_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/cpp-probe"
       - run: cmake --build cmake-build-release --parallel
+        if: ${{ runner.os == 'Windows' }}
       - name: Run CTest Lane
+        if: ${{ runner.os == 'Windows' }}
         run: |
           if [ "${{ inputs.nightly }}" = true ]; then
             ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
           else
             ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -LE '^(nightly|manual)$'
           fi
-      - if: failure()
+      - if: ${{ failure() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v7
         with:
           name: windows-ctest-log
           path: cmake-build-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
       # Build hello_world and the MNIST instrument against the installed SDK, as on macOS.
-      - if: ${{ !inputs.nightly }}
+      - if: ${{ !inputs.nightly && runner.os == 'Windows' }}
         run: >-
           scripts/build_instruments_against_sdk.sh cmake-build-release
           "$(cygpath -m "$RUNNER_TEMP")/instruments"
@@ -1239,7 +1262,7 @@ jobs:
       # Generate a starter instrument with `caliper new`, configure and build it
       # against the installed SDK, and run its fixture test.
       - name: Starter project build against installed SDK
-        if: ${{ !inputs.nightly }}
+        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
         env:
           CMAKE_GENERATOR: Ninja
           CMAKE_C_COMPILER_LAUNCHER: sccache
@@ -1255,16 +1278,16 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$sdk_prefix"
           cmake --build "$starter_build" --parallel
           ctest --test-dir "$starter_build" --output-on-failure
-      - if: always()
+      - if: ${{ always() && runner.os == 'Windows' }}
         name: CTest summary
         run: python scripts/ctest_summary.py "$(cygpath -m "$RUNNER_TEMP")/ctest-junit"
-      - if: always()
+      - if: ${{ always() && runner.os == 'Windows' }}
         run: sccache --show-stats
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
@@ -1272,13 +1295,13 @@ jobs:
   macos:
     # Report the native result or the reason the build is unnecessary.
     needs: [scope, macos-build]
-    if: ${{ always() }}
+    if: ${{ always() && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     env:
       SCOPE_RESULT: ${{ needs.scope.result }}
       NATIVE: ${{ needs.scope.outputs.native }}
       BUILD_RESULT: ${{ needs.macos-build.result }}
-    steps: &build-result
+    steps:
       - name: Check native build result
         run: |
           if [ "$SCOPE_RESULT" = success ] && [ "$NATIVE" = false ]; then
@@ -1287,16 +1310,3 @@ jobs:
             echo "::error::Native build did not pass (scope: $SCOPE_RESULT, build: $BUILD_RESULT)."
             exit 1
           fi
-
-  windows:
-    needs: [scope, windows-build]
-    # Code pull requests retain the manual Build dispatch on their head.
-    if: >-
-      ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.nightly ||
-          (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.native != 'true'))) }}
-    runs-on: ubuntu-latest
-    env:
-      SCOPE_RESULT: ${{ needs.scope.result }}
-      NATIVE: ${{ needs.scope.outputs.native }}
-      BUILD_RESULT: ${{ needs.windows-build.result }}
-    steps: *build-result
