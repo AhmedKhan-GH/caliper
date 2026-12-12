@@ -7,7 +7,7 @@ kind: procedure
 This page covers packaged installation on Apple Silicon macOS, optional Python features, demo setup, removal, and source builds for contributors and Windows users. Caliper includes two main parts:
 
 1. **Caliper App** provides the native desktop application and **Caliper CLI**, which also serves **Caliper Web** through `caliper serve`.
-2. **Caliper Py** (`caliper`) provides the package that user scripts import to publish live tensors without a training stall.
+2. User scripts import **Caliper Py** (`caliper`) to publish live tensors. When Caliper Py prepares a CUDA snapshot, the training thread can wait for copies to the CPU.
 
 Every `caliper` subcommand runs through the app executable. The Caliper Py wheel installs the `caliper` Python package and **Caliper AI** (`caliper-agent`). The macOS wheel also includes **Caliper Viewer** (`caliper-viewer`). The Linux aarch64 training wheel includes the native network module `caliper._netio`.
 

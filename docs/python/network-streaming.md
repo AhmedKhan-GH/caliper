@@ -57,7 +57,7 @@ Series views form the one exception because loss curves require every point. A s
 
 The producer retains the newest 1,048,576 values per series whether or not a viewer subscribes, exceeding the protocol minimum of 4,096. A viewer that joins late receives that retained history first and then continues with live deltas. Because every delta carries an absolute index, a late viewer draws the exact same curve.
 
-Outside retained series values, the producer performs no snapshot work for views that have no active subscription. A notebook displaying one view pays only for that view.
+The producer sends snapshots only for views with active subscriptions. For a named CUDA view, offer registration or refresh can copy tensors to the CPU before the producer checks for a subscription.
 
 ## Non-Blocking Training
 
