@@ -14,6 +14,8 @@ struct UiPieceOverlay {
 
 struct UiPieceReplayData;
 
+enum class UiPiecePopup { None, Measuring, Visible, Clipped };
+
 class UiPieceReplay {
 public:
     // Track a private list whose vertex colors can change until the parent Render().
@@ -25,8 +27,6 @@ public:
     bool valid() const { return bool(data_); }
     bool belongs_to(const ImGuiContext* destination) const;
     bool cacheable() const;
-    // Include popups that are open but hidden while ImGui measures them.
-    bool popup_open() const;
     void dismiss_popups() { popups_dismissed_ = true; }
     // Check whether this frame's destination atlas textures are ready.
     bool uploads_ready() const;
@@ -40,6 +40,9 @@ public:
 
     // Append visible overlay bounds in paint order.
     void collect_overlays(ImVec2 content_origin, const ImRect& surface_clip, std::vector<UiPieceOverlay>& out) const;
+    // Resolve the recorded popup against the private stack and the replay surface.
+    UiPiecePopup project_popup(const ImGuiContext& piece, ImVec2 content_origin,
+                               const ImRect& surface_clip, std::vector<UiPieceOverlay>& out);
 
 private:
     std::shared_ptr<const UiPieceReplayData> data_;

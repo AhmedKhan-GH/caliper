@@ -797,6 +797,65 @@ end }
     CHECK(empty.source_gate.missing == "View Frame Cache Unavailable");
 }
 
+TEST_CASE("ui_piece: overlay-only output cannot retain a new bound source") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("overlay source", "overlay source", R"luau(
+return { draw = function(_ctx: UiContext)
+    if state.get("bound") and not sources.tensor("image") then return end
+    canvas.reserve("hover", 100, 60)
+    canvas.finish()
+    ui.tooltip("Hover surface")
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.flush_padding = true;
+    const auto draw = [&](ImVec2 pointer) {
+        surface.begin(pointer, false);
+        ++input.frame;
+        const auto output = host.draw({12, 12}, {280, 162}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(output.error.ok(), output.error.message);
+        return output;
+    };
+    const auto check_overlay_only = [&] {
+        const caliper_ui::UiPieceContextScope scope(host);
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        REQUIRE(std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints));
+        const auto& windows = ImGui::GetCurrentContext()->Windows;
+        const auto body = std::find_if(windows.begin(), windows.end(), [](const ImGuiWindow* window) {
+            return window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos;
+        });
+        REQUIRE(body != windows.end());
+        const auto& commands = (*body)->DrawList->CmdBuffer;
+        REQUIRE(std::none_of(commands.begin(), commands.end(), [](const ImDrawCmd& command) {
+            return command.ElemCount != 0 || command.UserCallback != nullptr;
+        }));
+    };
+
+    draw({3, 3});
+    const ImVec2 at_hover{50, 50};
+    // ImGui measures the tooltip before it paints it.
+    draw(at_hover);
+    const auto immediate = draw(at_hover);
+    REQUIRE_FALSE(immediate.loading);
+    REQUIRE_FALSE(immediate.partial_frame);
+    check_overlay_only();
+    const auto& visible = ImGui::GetDrawData()->CmdLists;
+    REQUIRE(std::any_of(visible.begin(), visible.end(), caliper_test::tooltip_paints));
+
+    input.states["bound"] = true;
+    input.source_revision = 1;
+    input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
+    input.tensors["image"] = {{1, 1}, "f64", {0.5}};
+    const auto bound = draw(at_hover);
+    check_overlay_only();
+    CHECK(bound.partial_frame);
+    CHECK(bound.source_gate.unavailable);
+    CHECK(bound.source_gate.missing == "View Frame Cache Unavailable");
+}
+
 TEST_CASE("ui_piece: a same-frame guard retry drops the failed tooltip") {
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
@@ -1511,14 +1570,23 @@ TEST_CASE("ui_piece: a held upload dismisses a popup without clicking its siblin
     PanelSurface surface;
     caliper_ui::UiPanelHost opener, sibling;
     opener.set_piece("held_popup", "held_popup", R"luau(
-return { draw = function(ctx: UiContext)
-    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
-        "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
-    if changed then state.set("mode", mode) end
-    local upload = state.get("upload")
+local function draw_mark(upload)
     canvas.begin("mark", 60, 40)
     canvas.rect_filled(0, 0, 50, 30, if upload then 0xFF884422 else 0xFF228844)
     canvas.finish()
+end
+
+return { draw = function(ctx: UiContext)
+    local upload = state.get("upload")
+    local mark_before_combo = state.get("mark_before_combo")
+    if mark_before_combo then
+        draw_mark(upload)
+        ui.same_line()
+    end
+    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
+        "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
+    if changed then state.set("mode", mode) end
+    if not mark_before_combo then draw_mark(upload) end
     if upload then
         local image = sources.tensor("image")
         if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
@@ -1567,7 +1635,7 @@ end }
     draw(at_combo, false);
     draw(at_combo, true);
     draw(at_combo, false);
-    const auto visible = draw(at_combo, false);
+    auto visible = draw(at_combo, false);
     REQUIRE_FALSE(visible[0].loading);
     REQUIRE(visible[0].frames == input.frame);
     REQUIRE(drew_color(old_body));
@@ -1594,25 +1662,30 @@ end }
         piece = ImGui::GetCurrentContext();
     }
 
-    const auto upload_frame = input.frame + 1;
+    std::uint64_t upload_frame = 0;
     const ImTextureData* image = nullptr;
     int private_frame = 0;
-    const auto start_upload = [&] {
+    const auto request_upload = [&] {
+        upload_frame = input.frame + 1;
         input.states["upload"] = true;
         input.source_revision = 1;
         input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
         input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
         const auto pending = draw(at_popup, false, false);
         private_frame = piece->FrameCount;
+        for (const auto* texture : ImGui::GetPlatformIO().Textures)
+            if (texture->Width == 256 && texture->Height == 256 && texture->Status == ImTextureStatus_WantCreate)
+                image = texture;
+        REQUIRE(image != nullptr);
+        return pending;
+    };
+    const auto start_upload = [&] {
+        const auto pending = request_upload();
         REQUIRE(piece->OpenPopupStack.Size == 1);
         const ImGuiWindow* popup = piece->OpenPopupStack.back().Window;
         REQUIRE(popup != nullptr);
         REQUIRE(popup->Active);
         REQUIRE_FALSE(popup->Hidden);
-        for (const auto* texture : ImGui::GetPlatformIO().Textures)
-            if (texture->Width == 256 && texture->Height == 256 && texture->Status == ImTextureStatus_WantCreate)
-                image = texture;
-        REQUIRE(image != nullptr);
         return pending;
     };
     const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
@@ -1771,6 +1844,139 @@ end }
         REQUIRE(promoted[0].state_writes.front().id == "frame");
         REQUIRE(promoted[0].state_writes.front().value == upload_frame);
         CHECK(popup_clip().GetHeight() <= 0.0f);
+    }
+
+    const auto popup_left = [] {
+        float left = std::numeric_limits<float>::infinity();
+        for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+            if (!list->_OwnerName || std::string_view(list->_OwnerName).compare(0, 8, "##Combo_") != 0)
+                continue;
+            for (const auto& vertex : list->VtxBuffer)
+                left = std::min(left, vertex.pos.x);
+        }
+        return left;
+    };
+    const auto check_promotion = [&](const caliper_ui::UiPanelDrawOutput& frame) {
+        REQUIRE_FALSE(frame.loading);
+        CHECK(frame.frames == visible[0].frames + 1);
+        CHECK(frame.shown_step == 1);
+        CHECK(piece->FrameCount == private_frame);
+        REQUIRE(frame.state_writes.size() == 1);
+        CHECK(frame.state_writes.front().id == "frame");
+        CHECK(frame.state_writes.front().value == upload_frame);
+        CHECK(drew_color(new_body));
+        CHECK_FALSE(drew_color(old_body));
+    };
+
+    SUBCASE("the surface clips the held popup while the body stays visible") {
+        // Keep the body mark to the left of the ordinary combo for this resize.
+        input.states["mark_before_combo"] = true;
+        visible = draw(at_popup, false);
+        REQUIRE_FALSE(visible[0].loading);
+        REQUIRE(visible[0].widgets.size() == 2);
+        REQUIRE(visible[0].widgets.front().kind == "canvas");
+        REQUIRE(drew_color(old_body));
+        REQUIRE(piece->OpenPopupStack.Size == 1);
+        const ImGuiWindow* popup = piece->OpenPopupStack.back().Window;
+        REQUIRE(popup != nullptr);
+        const ImRect recorded_popup = popup->OuterRectClipped;
+
+        check_held(start_upload()[0]);
+        REQUIRE(popup->OuterRectClipped.GetWidth() > 0.0f);
+        REQUIRE(recorded_popup.GetWidth() > 0.0f);
+        REQUIRE(popup_clip().GetWidth() > 0.0f);
+        const float vertex_left = popup_left();
+        REQUIRE(std::isfinite(vertex_left));
+        REQUIRE(Input::popup_owner(destination) == popup_owner);
+
+        const ImVec2 full_size = destination.IO.DisplaySize;
+        const ImVec2 origin = ImGui::GetMainViewport()->Pos;
+        const float right = std::floor(std::min({recorded_popup.Min.x, popup->OuterRectClipped.Min.x, vertex_left}));
+        const ImRect resized(origin, {right, origin.y + full_size.y});
+        const auto& mark = visible[0].widgets.front().rect;
+        REQUIRE(resized.Contains(ImRect({mark[0], mark[1]}, {mark[0] + mark[2], mark[1] + mark[3]})));
+        ImRect visible_button = button;
+        visible_button.ClipWith(resized);
+        REQUIRE(visible_button.GetWidth() > 0.0f);
+        REQUIRE(visible_button.GetHeight() > 0.0f);
+        const ImVec2 at_sibling = visible_button.GetCenter();
+        CAPTURE(right);
+        destination.IO.DisplaySize.x = resized.GetWidth();
+        const auto clipped = draw(at_sibling, false, false);
+        REQUIRE(ImGui::GetMainViewport()->Pos.x + ImGui::GetMainViewport()->Size.x == right);
+        check_held(clipped[0]);
+        CHECK(popup_left() >= right);
+        CHECK(Input::popup_owner(destination) == nullptr);
+        CHECK_FALSE(Input::popup_owns_pointer(destination));
+
+        const auto press = draw(at_sibling, true, false);
+        check_held(press[0]);
+        const auto* press_owner = Input::pointer_owner(destination);
+        CHECK(press_owner != nullptr);
+        CHECK(press_owner != popup_owner);
+        CHECK_FALSE(Input::popup_owns_pointer(destination));
+        CHECK_FALSE(wrote(press[1], "clicked"));
+        const auto release = draw(at_sibling, false, false);
+        check_held(release[0]);
+        CHECK(Input::pointer_owner(destination) == press_owner);
+        CHECK(wrote(release[1], "clicked"));
+        REQUIRE(image->Status == ImTextureStatus_WantCreate);
+
+        const auto ack = draw(at_sibling, false);
+        check_held(ack[0]);
+        REQUIRE(image->Status == ImTextureStatus_OK);
+        destination.IO.DisplaySize = full_size;
+        const auto promoted = draw(at_popup, false);
+        check_promotion(promoted[0]);
+        check_dismissed();
+        CHECK_FALSE(std::isfinite(popup_left()));
+        CHECK_FALSE(Input::popup_owns_pointer(destination));
+    }
+
+    SUBCASE("Escape closes the combo on the draw that requests the upload") {
+        destination.IO.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        REQUIRE(piece->OpenPopupStack.Size == 1);
+        const auto& opened = piece->OpenPopupStack.back();
+        const auto* restore_window = opened.RestoreNavWindow;
+        REQUIRE(opened.Window != nullptr);
+        REQUIRE(restore_window != nullptr);
+        REQUIRE(restore_window == opened.Window->ParentWindow);
+        REQUIRE(restore_window->Active);
+        REQUIRE(piece->NavWindow == opened.Window);
+        REQUIRE(piece->NavLayer == ImGuiNavLayer_Main);
+        REQUIRE(piece->ActiveId == 0);
+        REQUIRE((opened.Window->Flags & ImGuiWindowFlags_Modal) == 0);
+        const int before_upload = piece->FrameCount;
+
+        const auto check_closed = [&] {
+            check_dismissed();
+            CHECK_FALSE(std::isfinite(popup_left()));
+            CHECK_FALSE(Input::popup_owns_pointer(destination));
+            CHECK(piece->OpenPopupStack.empty());
+            CHECK(piece->NavWindow == restore_window);
+        };
+
+        destination.IO.AddKeyEvent(ImGuiKey_Escape, true);
+        const auto pending = request_upload();
+        REQUIRE(private_frame == before_upload + 1);
+        REQUIRE(std::any_of(piece->InputEventsTrail.begin(), piece->InputEventsTrail.end(),
+            [](const ImGuiInputEvent& event) {
+                return event.Type == ImGuiInputEventType_Key && event.Key.Key == ImGuiKey_Escape && event.Key.Down;
+            }));
+        REQUIRE(piece->OpenPopupStack.empty());
+        REQUIRE(image->Status == ImTextureStatus_WantCreate);
+        check_held(pending[0]);
+        check_closed();
+
+        destination.IO.AddKeyEvent(ImGuiKey_Escape, false);
+        const auto ack = draw(at_popup, false);
+        check_held(ack[0]);
+        check_closed();
+        REQUIRE(image->Status == ImTextureStatus_OK);
+
+        const auto promoted = draw(at_popup, false);
+        check_promotion(promoted[0]);
+        check_closed();
     }
 }
 
