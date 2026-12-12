@@ -1,5 +1,6 @@
 #include "test_clock.h"
 #include <doctest/doctest.h>
+#include "test_tooltip_output.h"
 
 #include "caliper_codes.gen.h"
 #include "ui/ui_recovery.h"
@@ -9757,7 +9758,7 @@ DisabledDraw draw_disabled_button(const std::string& src, bool control_chrome, b
         out.tooltip_replayed = false;
         for (const auto* list : ImGui::GetDrawData()->CmdLists) {
             if (list->_OwnerName && std::string_view(list->_OwnerName).rfind("##Tooltip", 0) == 0 &&
-                !list->IdxBuffer.empty()) {
+                caliper_test::has_visible_indices(list)) {
                 out.tooltip_replayed = true;
             }
             for (const ImDrawVert& vertex : list->VtxBuffer)

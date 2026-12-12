@@ -6,9 +6,7 @@
 
 namespace caliper_test {
 
-inline bool tooltip_paints(const ImDrawList* list) {
-    if (!list->_OwnerName || std::string_view(list->_OwnerName) != "##Tooltip_00")
-        return false;
+inline bool has_visible_indices(const ImDrawList* list) {
     const auto index_count = static_cast<unsigned int>(list->IdxBuffer.Size);
     const auto vertex_count = static_cast<unsigned int>(list->VtxBuffer.Size);
     for (const auto& command : list->CmdBuffer) {
@@ -33,6 +31,11 @@ inline bool tooltip_paints(const ImDrawList* list) {
         }
     }
     return false;
+}
+
+inline bool tooltip_paints(const ImDrawList* list) {
+    return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
+        has_visible_indices(list);
 }
 
 }  // namespace caliper_test
