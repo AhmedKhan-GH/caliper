@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -1877,6 +1878,40 @@ def test_subscribed_owned_reply_reports_a_missed_stage(eval_env, monkeypatch):
         assert svc.step(20) == 1
         (status, result, error), = replies
         assert (status, result, error["code"]) == ("error", None, WE.INTERPRET_BUSY)
+    finally:
+        handle.remove()
+
+
+@pytest.mark.parametrize("stage_result", [False, True])
+def test_paired_wire_reply_waits_for_late_stage(eval_env, monkeypatch, stage_result):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        view = "eval.own1.stroke"
+        ready = False
+        group, subscriber = object(), object()
+        ring = types.SimpleNamespace(views={}, lock=threading.Lock(), immediate_publish=nullcontext)
+        ring.snapshot_subscriptions = lambda names: {(id(ring), view, group, subscriber)} if ready and view in names else set()
+        ring.republish_cpu_groups = lambda *_args, **_kwargs: False
+        monkeypatch.setattr(caliper, "_routes", [types.SimpleNamespace(ring=ring)])
+        monkeypatch.setattr(caliper, "show", lambda _tensor, name, **_kwargs: ready and name == view and stage_result)
+        request = _scores_request(torch.zeros(1, 1, 2, 2), key="stroke", eval_id="a" * 32,
+                                  expand={"occlude": {"size": 1, "stride": 1, "fill": 0.0}})
+        replies = []
+        svc = eval_env.eval_service
+        svc.submit(request, lambda *args: replies.append(args), acknowledge=lambda: None)
+        assert svc.step(20) == 1
+        assert replies == []
+        ready = True
+        svc.on_subscriptions_changed(ring)
+        assert svc.pending
+        assert replies == []
+        assert svc.step(21) == 0
+        (status, result, error), = replies
+        if stage_result:
+            assert (status, result["eval_id"], error) == ("ok", "a" * 32, None)
+        else:
+            assert (status, result, error["code"]) == ("error", None, WE.INTERPRET_BUSY)
     finally:
         handle.remove()
 
