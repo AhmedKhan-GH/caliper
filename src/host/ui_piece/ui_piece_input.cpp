@@ -651,6 +651,9 @@ struct UiPieceInput::Host {
                 return {state, Region::body};
             }
         }
+        // Classify blank host space after all children have had a chance to submit.
+        if (visibility == Visibility::current)
+            return {nullptr, Region::host};
         return {};
     }
 

@@ -119,7 +119,7 @@ struct UiPieceReplayData {
     std::vector<CapturedList> lists;
     std::vector<Texture> atlas_textures;
     FrameTextures textures;
-    std::size_t vertices = 0;
+    std::size_t body_vertices = 0;
     bool retainable_body = true;
     bool popup_open = false;
 };
@@ -518,7 +518,6 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
     std::vector<std::pair<std::size_t, const ImDrawList*>> colors;
     const auto owners = draw_list_owners(*context);
     const ImVec2 relative(-content_origin.x, -content_origin.y);
-    std::size_t body_vertices = 0;
     for (const ImDrawList* draw_list : draw_data->CmdLists) {
         const auto owner = owners.find(draw_list);
         if (owner == owners.end())
@@ -567,13 +566,12 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
             vertex.pos.y += relative.y;
         }
         list.indices = draw_list->IdxBuffer;
-        captured->vertices += static_cast<std::size_t>(list.vertices.Size);
         if (layer == Layer::Body)
-            body_vertices += static_cast<std::size_t>(list.vertices.Size);
+            captured->body_vertices += static_cast<std::size_t>(list.vertices.Size);
     }
     // The original retained body flattened its child lists into one index range.
     if (sizeof(ImDrawIdx) == 2 && !(io.BackendFlags & ImGuiBackendFlags_RendererHasVtxOffset))
-        captured->retainable_body = body_vertices <= std::numeric_limits<ImDrawIdx>::max();
+        captured->retainable_body = captured->body_vertices <= std::numeric_limits<ImDrawIdx>::max();
 
     const auto owner = destination_state(destination);
     captured->destination = owner;
@@ -615,7 +613,8 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
 }
 
 bool UiPieceReplay::cacheable() const {
-    return data_ && data_->retainable_body && !data_->lists.empty() && data_->vertices <= kCachedDrawListMaxVertices;
+    return data_ && data_->retainable_body && !data_->lists.empty() &&
+        data_->body_vertices <= kCachedDrawListMaxVertices;
 }
 
 bool UiPieceReplay::belongs_to(const ImGuiContext* context) const {

@@ -405,13 +405,19 @@ TEST_CASE("ui_piece: a body wheel event selects one scrolling window") {
     caliper_ui::UiPanelHost host;
     host.set_piece("scroll", "scroll", R"luau(
 return { draw = function(_ctx: UiContext)
+    if state.get("hover_probe") then
+        ui.slider("Gain", 0.5, 0.0, 1.0)
+        ui.tooltip("Adjust gain")
+    end
     local count = if state.get("scrollable") then 24 else 1
     for i = 1, count do ui.text("Line " .. tostring(i)) end
 end }
 )luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
-    const auto verify = [&](bool private_scrollable, bool hold_neighbor = false) {
+    enum class PassivePress { none, inside_host, outside };
+    const auto verify = [&](bool private_scrollable, bool hold_neighbor = false,
+                            PassivePress passive = PassivePress::none) {
         caliper_ui::UiPanelHost neighbor;
         if (hold_neighbor) {
             neighbor.set_piece("wheel neighbor", "wheel neighbor", R"luau(
@@ -422,13 +428,19 @@ end }
             REQUIRE_MESSAGE(neighbor.diagnostic().ok(), neighbor.diagnostic().message);
         }
         input.states["scrollable"] = private_scrollable;
+        input.states["hover_probe"] = passive != PassivePress::none;
         ImVec2 pointer{140, 100};
+        ImVec2 slider;
         bool down = false;
         bool neighbor_clicked = false;
         bool host_claimed_wheel = false;
+        bool over_host_window = false;
+        bool outside_all_windows = false;
         const auto draw = [&] {
             surface.begin(pointer, down);
             const auto& destination = *ImGui::GetCurrentContext();
+            over_host_window = destination.HoveredWindow == ImGui::GetCurrentWindow();
+            outside_all_windows = destination.HoveredWindow == nullptr;
             host_claimed_wheel = destination.IO.MouseWheel == 0.0f &&
                 std::any_of(destination.InputEventsTrail.begin(), destination.InputEventsTrail.end(),
                     [](const ImGuiInputEvent& event) { return event.Type == ImGuiInputEventType_MouseWheel; });
@@ -438,6 +450,12 @@ end }
             const float host_scroll = ImGui::GetScrollY();
             ++input.frame;
             const auto out = host.draw({12, 12}, {310, 190}, input, {});
+            if (passive != PassivePress::none) {
+                REQUIRE_FALSE(out.widgets.empty());
+                REQUIRE(out.widgets.front().kind == "slider");
+                const auto& rect = out.widgets.front().rect;
+                slider = {rect[0] + rect[2] / 2.0f, rect[1] + rect[3] / 2.0f};
+            }
             float piece_scroll = 0.0f;
             float piece_scroll_max = 0.0f;
             {
@@ -466,6 +484,42 @@ end }
         CHECK(initial[0] == 0.0f);
         CHECK(initial[1] == 0.0f);
         CHECK((initial[2] > 0.0f) == private_scrollable);
+        if (passive != PassivePress::none) {
+            const auto tooltip_paints = [] {
+                const auto& lists = ImGui::GetDrawData()->CmdLists;
+                return std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+            };
+            auto& io = ImGui::GetIO();
+            const bool inside = passive == PassivePress::inside_host;
+            const ImVec2 at_slider = slider;
+            pointer = at_slider;
+            draw();
+            draw();
+            REQUIRE(tooltip_paints());
+
+            pointer = {inside ? 405.0f : io.DisplaySize.x + 1.0f, 100.0f};
+            draw();
+            REQUIRE(over_host_window == inside);
+            REQUIRE(outside_all_windows == !inside);
+            REQUIRE_FALSE(tooltip_paints());
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+            draw();
+            REQUIRE(io.MouseClicked[ImGuiMouseButton_Middle]);
+            pointer = at_slider;
+            draw();
+            draw();
+            REQUIRE(io.MouseDown[ImGuiMouseButton_Middle]);
+            CHECK(tooltip_paints() == inside);
+
+            io.AddMouseWheelEvent(0, -1);
+            const auto scrolled = draw();
+            CHECK(host_claimed_wheel == inside);
+            CHECK(scrolled[0] == 0.0f);
+            CHECK((scrolled[1] > 0.0f) == inside);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+            draw();
+            return;
+        }
         using Input = caliper_ui::UiPieceInput;
         auto& destination = *ImGui::GetCurrentContext();
         const Input* owner = nullptr;
@@ -513,6 +567,12 @@ end }
     SUBCASE("scrollable private body") { verify(true); }
     SUBCASE("host fallback") { verify(false); }
     SUBCASE("a neighboring ordinary button keeps its release while the hovered body scrolls") { verify(true, true); }
+    SUBCASE("a passive press in blank host space keeps piece hover and wheel") {
+        verify(true, false, PassivePress::inside_host);
+    }
+    SUBCASE("a press outside all windows blocks piece hover and wheel") {
+        verify(true, false, PassivePress::outside);
+    }
 }
 
 TEST_CASE("ui_piece: the wheel lock follows motion across the panel boundary") {
@@ -886,6 +946,65 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     destination.end(false);
     CHECK(drew_color(color));
     CHECK(drew_color(second_color));
+
+    destination_context->IO.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    constexpr int retained_body_cap = 524288;
+    constexpr int vertices_per_rect = 4;
+    constexpr int indices_per_rect = 6;
+    const auto capture_at_budget = [&](int body_vertices, bool show_tooltip) {
+        ImGui::SetCurrentContext(source.get());
+        ImGui::NewFrame();
+        ImGui::Begin("Source", nullptr, ImGuiWindowFlags_NoDecoration);
+        ImGui::BeginChild("Body", {410, 260}, ImGuiChildFlags_None,
+            ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        ImDrawList* list = ImGui::GetWindowDrawList();
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const int rects = body_vertices / vertices_per_rect;
+        for (int i = 0; i < rects; ++i)
+            list->AddRectFilled(pos, {pos.x + 24, pos.y + 24}, color);
+        if (show_tooltip) {
+            ImGui::SetNextWindowPos({432, 24});
+            ImGui::SetNextWindowSize({72, 44});
+            if (ImGui::BeginTooltip()) {
+                ImGui::TextUnformatted("Overlay");
+                ImGui::EndTooltip();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::End();
+        ImGui::Render();
+
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        REQUIRE(std::find(lists.begin(), lists.end(), list) != lists.end());
+        REQUIRE(list->VtxBuffer.Size == body_vertices);
+        REQUIRE(list->IdxBuffer.Size == rects * indices_per_rect);
+        REQUIRE(caliper_test::has_visible_indices(list));
+        REQUIRE(std::any_of(list->CmdBuffer.begin(), list->CmdBuffer.end(), [](const ImDrawCmd& command) {
+            return command.ElemCount != 0 && command.VtxOffset != 0;
+        }));
+        const auto tooltip = std::find_if(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+        const int tooltip_vertices = tooltip == lists.end() ? 0 : (*tooltip)->VtxBuffer.Size;
+        const bool captured = frame.capture(body, body->Pos, destination_context);
+        ImGui::SetCurrentContext(destination_context);
+        REQUIRE(captured);
+        return tooltip_vertices;
+    };
+
+    constexpr int inside_cap = retained_body_cap - vertices_per_rect;
+    // ImGui measures a new tooltip for one frame before it paints it.
+    REQUIRE(capture_at_budget(inside_cap, true) == 0);
+    CHECK(frame.cacheable());
+    const int tooltip_vertices = capture_at_budget(inside_cap, true);
+    REQUIRE(inside_cap + tooltip_vertices > retained_body_cap);
+    std::vector<caliper_ui::UiPieceOverlay> overlays;
+    frame.collect_overlays(body->Pos, ImRect({0, 0}, io.DisplaySize), overlays);
+    REQUIRE(overlays.size() == 1);
+    CHECK((overlays.front().flags & ImGuiWindowFlags_Tooltip) != 0);
+    CHECK(frame.cacheable());
+
+    REQUIRE(capture_at_budget(retained_body_cap + vertices_per_rect, false) == 0);
+    CHECK_FALSE(frame.cacheable());
 }
 
 TEST_CASE("ui_piece: a first image upload preserves the host press") {
