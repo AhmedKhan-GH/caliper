@@ -51,15 +51,17 @@ def serve(monkeypatch, sender: str):
 class Viewer:
     """A viewer: HELLO, then each message in order. ``views`` keeps every VIEWS it received."""
 
-    def __init__(self, server):
+    def __init__(self, server, *, capabilities=()):
         self.url = server.stream_url
+        self.capabilities = list(capabilities)
         self.views: list = []
 
     async def __aenter__(self):
         self._conn = connect(self.url, max_size=None, compression=None, ping_interval=None,
                              close_timeout=1)
         self.ws = await self._conn.__aenter__()
-        await self.send(w.Hello("viewer", software={"name": "test", "version": "0"}))
+        await self.send(w.Hello("viewer", capabilities=self.capabilities,
+                                software={"name": "test", "version": "0"}))
         return self
 
     async def __aexit__(self, *exc):
@@ -375,3 +377,60 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     finally:
         s.close()
     assert values == [float(i) * 0.25 for i in range(11)]
+
+
+@pytest.mark.parametrize("sender", SENDERS)
+def test_default_probe_column_replays_the_wire_window_after_rollover(sender, monkeypatch):
+    """The existing wire budget keeps whole default-width probe rows and their stamps."""
+    import numpy as np
+
+    s = serve(monkeypatch, sender)
+    rows = 512  # Default --probe-size in caliper.examples.mnist.
+    frames = _net.SERIES_RETAIN // rows
+    name = f"probe.class_separation.logits_history.{rows}.0"
+    digit = torch.arange(rows, dtype=torch.float32)
+
+    def publish(step):
+        with s.ring.immediate_publish(step=step):
+            s.ring.tap(name, digit + step * rows)
+
+    async def receive(viewer, first, end):
+        while first < end:
+            packet = await viewer.next(w.Series, lambda m: m.sub == 1)
+            assert packet.start == first
+            values = np.frombuffer(packet.values.data, dtype="<f4")
+            assert values.size > 0
+            indices = np.arange(first, first + values.size)
+            np.testing.assert_array_equal(values, indices)
+            assert packet.stamps is not None
+            stamps = np.frombuffer(packet.stamps.data, dtype="<i8").reshape(packet.stamps.shape)[:, 0]
+            np.testing.assert_array_equal(stamps, indices // rows)
+            first += values.size
+        assert first == end
+
+    async def subscribe(viewer):
+        await viewer.next(w.Views, lists(name))
+        await viewer.send(w.Subscribe(1, name, request_id=1,
+                                      data_view={"budget": {"max_backfill": _net.SERIES_RETAIN}}))
+
+    async def go():
+        for step in range(frames):
+            publish(step)
+        assert s.ring.flush(name) == 0
+        async with Viewer(s, capabilities=[w.CAP_TIMELINES]) as viewer:
+            await subscribe(viewer)
+            await receive(viewer, 0, frames * rows)
+
+        publish(frames)
+        assert s.ring.flush(name) == 0
+        async with Viewer(s, capabilities=[w.CAP_TIMELINES]) as late:
+            await subscribe(late)
+            await receive(late, rows, (frames + 1) * rows)
+            publish(frames + 1)
+            assert s.ring.flush(name) == 0
+            await receive(late, (frames + 1) * rows, (frames + 2) * rows)
+
+    try:
+        asyncio.run(go())
+    finally:
+        s.close()
