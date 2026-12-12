@@ -623,6 +623,13 @@ bool UiPieceReplay::replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImR
     const auto destination = data_->destination.lock();
     if (!destination || destination->context != ImGui::GetCurrentContext())
         return false;
+    // Render omits hidden windows and their child draw lists.
+    for (const ImGuiWindow* window = anchor; window; window = window->ParentWindow) {
+        if (!window->Active || window->Hidden)
+            return false;
+        if (!(window->Flags & ImGuiWindowFlags_ChildWindow))
+            break;
+    }
     if (data_->lists.empty())
         return true;
 

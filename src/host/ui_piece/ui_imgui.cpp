@@ -2534,8 +2534,10 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;
-            replay(impl_->last_good_frame);
-            accept_hits(impl_->last_good_frame);
+            if (replay(impl_->last_good_frame))
+                accept_hits(impl_->last_good_frame);
+            else
+                impl_->input.discard_hits();
             impl_->input.finish(*parent.imgui, *impl_->context.imgui);
             if (!impl_->last_good_frame.cacheable()) impl_->last_good_frame.clear();
             finish_child_scope();
@@ -3027,8 +3029,10 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->shown_scene_sources = scene_snapshot;
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
-    replay(candidate);
-    accept_hits(candidate);
+    if (replay(candidate))
+        accept_hits(candidate);
+    else
+        impl_->input.discard_hits();
     impl_->input.finish(*parent.imgui, *impl_->context.imgui);
     const bool cacheable = candidate.cacheable();
     if (cacheable)

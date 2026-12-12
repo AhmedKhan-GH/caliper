@@ -134,10 +134,17 @@ end }
     caliper_ui::UiFrameInput input;
     float host_scroll = 0.0f;
     float popup_scroll = 0.0f;
-    auto draw = [&](ImVec2 pointer, bool down, bool with_scroll = false) {
+    auto draw = [&](ImVec2 pointer, bool down, bool with_scroll = false, bool hold_clipped = false) {
         surface.begin(pointer, down);
         ++input.frame;
-        auto first = opener.draw({12, 12}, {260, boundary}, input, {});
+        auto opener_input = input;
+        if (hold_clipped) {
+            opener_input.bound_sources = {{"slot", "input", caliper::SourceState::pending, {}}};
+            ImGui::PushClipRect({0, boundary}, ImGui::GetIO().DisplaySize, true);
+        }
+        auto first = opener.draw({12, 12}, {260, boundary}, opener_input, {});
+        if (hold_clipped)
+            ImGui::PopClipRect();
         auto second = sibling.draw({12, boundary}, {300, 280}, input, {});
         if (with_scroll) {
             ImGui::SetCursorScreenPos({12, boundary});
@@ -188,6 +195,18 @@ end }
         draw(at_option, false, true);
         CHECK(host_scroll == 0.0f);
         CHECK(popup_scroll > 0.0f);
+    }
+    SUBCASE("a held popup gives up input when its replay anchor is clipped") {
+        const auto held = draw(at_option, false, false, true);
+        CHECK(held[0].loading);
+        CHECK_FALSE(held[0].kept_last_good_frame);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+
+        const auto pressed = draw(at_option, true, false, true);
+        const auto released = draw(at_option, false, false, true);
+        CHECK_FALSE(wrote(pressed[0], "mode"));
+        CHECK_FALSE(wrote(released[0], "mode"));
+        CHECK(wrote(released[1], "clicked"));
     }
 }
 
