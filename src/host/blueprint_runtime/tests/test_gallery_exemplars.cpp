@@ -124,39 +124,29 @@ void evaluate_gallery_batch(SyntheticMnistLiveSource& live, const caliper_ui::Ui
 }
 
 void set_synthetic_stroke_replies(SyntheticMnistLiveSource& live, const blueprint::Blueprint& bp) {
-    const std::string full_id(32, 'a');
-    const auto publish = [&](const std::string& key, const std::string& id, bool scores,
-                             const std::vector<std::pair<std::string, caliper_builder::TensorData>>& tensors) {
-        json header{{"format", "instrument_eval/1"}, {"id", id}, {"step", 40},
-                    {"views", json::array()}, {"single", !scores}};
-        if (scores) header["parent"] = full_id;
-        for (const auto& [role, tensor] : tensors) header["views"].push_back({role, tensor.shape()});
-        const std::string bytes = header.dump();
-        std::vector<float> packed{static_cast<float>(bytes.size())};
-        for (unsigned char byte : bytes) packed.push_back(float(byte));
-        for (const auto& [role, tensor] : tensors) {
-            for (std::uint64_t i = 0; i < tensor.numel(); ++i) packed.push_back(tensor.element(i));
-        }
-        const std::string catalog = std::string(scores ? caliper_builder::kOwnedEvalPrefix
-                                                      : caliper_builder::kOwnedSingleEvalPrefix) +
-                                    caliper_builder::evaluation_lane(bp.evaluation_owner, key, scores);
-        live.set_tensor(catalog, make_f32_tensor({1, static_cast<std::int64_t>(packed.size())}, packed));
-    };
     std::vector<std::pair<std::string, caliper_builder::TensorData>> full;
     for (const char* role : {"input", "classification", "conv1.act", "conv2.act", "dropout1.act",
                              "fc1.act", "dropout2.act", "fc2.act", "probs"})
         full.emplace_back(role, live.read(std::string("live:eval.single.") + role, {}).tensor);
-    publish("", full_id, false, full);
-
-    // The keyed scores reply of the Evidence panel: tag 1, step 40, 6 px square.
+    // The paired occlusion table has the same model step as the activation views.
     std::vector<float> reply(static_cast<std::size_t>(1 + 23 * 23) * 12, 0.0f);
     for (std::size_t r = 0; r < static_cast<std::size_t>(1 + 23 * 23); ++r) {
-        reply[r * 12] = 1;
         reply[r * 12 + 1] = 40;
         for (int c = 0; c < 10; ++c)
             reply[r * 12 + 2 + c] = std::log(c == 3 ? 0.9f - 0.2f * static_cast<float>(r % 23) / 23.0f : 0.011f);
     }
-    publish("evidence", std::string(32, 'b'), true, {{"reply", make_f32_tensor({1 + 23 * 23, 12}, reply)}});
+    full.emplace_back("occlusion", make_f32_tensor({1 + 23 * 23, 12}, reply));
+    json header{{"format", "instrument_eval/1"}, {"id", std::string(32, 'a')}, {"step", 40},
+                {"views", json::array()}, {"single", true}};
+    for (const auto& [role, tensor] : full) header["views"].push_back({role, tensor.shape()});
+    const std::string bytes = header.dump();
+    std::vector<float> packed{static_cast<float>(bytes.size())};
+    for (unsigned char byte : bytes) packed.push_back(float(byte));
+    for (const auto& [role, tensor] : full)
+        for (std::uint64_t i = 0; i < tensor.numel(); ++i) packed.push_back(tensor.element(i));
+    const std::string catalog = std::string(caliper_builder::kOwnedSingleEvalPrefix) +
+                                caliper_builder::evaluation_lane(bp.evaluation_owner, "", false);
+    live.set_tensor(catalog, make_f32_tensor({1, static_cast<std::int64_t>(packed.size())}, packed));
 }
 } // namespace
 
