@@ -56,73 +56,95 @@ jobs:
           fetch-depth: 0
       - id: decide
         name: Decide native sanitizer scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            if [ "${{ github.event.pull_request.draft }}" = "true" ]; then
-              echo "native=false" >> "$GITHUB_OUTPUT"
-              echo "Draft pull request. Native sanitizer jobs run when the pull request is ready for review." >> "$GITHUB_STEP_SUMMARY"
-            else
-              result="$(python3 scripts/sanitizer_expectations.py --check-pr-paths "${{ github.event.pull_request.base.sha }}" HEAD)"
-              echo "$result" >> "$GITHUB_OUTPUT"
-              if [ "$result" = "native=false" ]; then
-                echo "Documentation or site change only. Native sanitizer jobs are skipped." >> "$GITHUB_STEP_SUMMARY"
-              else
-                echo "Native sanitizer jobs are required for this pull request." >> "$GITHUB_STEP_SUMMARY"
-              fi
-            fi
+          if [ "$EVENT" != pull_request ]; then
+            result=native=true
+          elif [ "$DRAFT" = true ]; then
+            result=native=false
+            echo "Draft pull request. Native jobs run when the pull request is ready for review." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "native=true" >> "$GITHUB_OUTPUT"
-            echo "Native sanitizer jobs are required for ${{ github.event_name }}." >> "$GITHUB_STEP_SUMMARY"
+            result="$(git show "$BASE_SHA:scripts/sanitizer_expectations.py" | python3 - --check-pr-paths "$BASE_SHA" HEAD)"
           fi
+          case "$result" in
+            native=true|native=false) echo "$result" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Invalid result from the pull request path check."; exit 1 ;;
+          esac
 
   sanitizer:
     needs: scope
-    if: ${{ needs.scope.outputs.native == 'true' }}
+    # Apply scope after GitHub expands the matrix so both required names report.
+    if: ${{ always() }}
     name: ${{ matrix.sanitizer }}
     strategy:
       fail-fast: false
       matrix:
         sanitizer: [asan, tsan]
-    # Apple Silicon, as the macos job of build.yml: the libtorch archive CMake downloads is arm64.
-    runs-on: macos-15
-    # The job limit of the macos job of build.yml.
+    # The native suites need Apple Silicon because the libtorch archive is arm64.
+    runs-on: ${{ needs.scope.result == 'success' && needs.scope.outputs.native == 'true' && 'macos-15' || 'ubuntu-latest' }}
+    # Same job limit as macos-build in build.yml.
     timeout-minutes: 120
     env:
       SANITIZER: ${{ matrix.sanitizer }}
+      RUN_NATIVE: ${{ needs.scope.result == 'success' && needs.scope.outputs.native == 'true' }}
     steps:
+      - name: Report sanitizer scope
+        if: ${{ env.RUN_NATIVE != 'true' }}
+        env:
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          NATIVE: ${{ needs.scope.outputs.native }}
+        run: |
+          if [ "$SCOPE_RESULT" != success ] || [ "$NATIVE" != false ]; then
+            echo "::error::The pull request path check did not provide a valid scope."
+            exit 1
+          fi
+          echo "Native sanitizer suites are outside the scope of this pull request."
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         uses: actions/checkout@v7
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         id: source_cache
         uses: ./.github/actions/source-cache
         with:
           mode: restore
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         run: brew install ninja uv
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         id: submodule_cache
         uses: ./.github/actions/submodule-cache
         with:
           mode: restore
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         id: submodules
         run: ./init-submodules.sh
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         uses: actions/cache@v6
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         id: sccache
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       # The C++ tests that invoke Python need the full test Python, as in the macos job of build.yml.
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         uses: ./.github/actions/test-python
         with:
           torch-version: ${{ env.ACCEPTANCE_TORCH_VERSION }}
@@ -130,6 +152,7 @@ jobs:
       # Rust toolchain of the runner image. Cargo's registry and the crate's target folder are cached as in build.yml,
       # under the sanitizer's build folder.
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         name: Check the Rust toolchain
         run: |
           if ! command -v rustc >/dev/null || ! command -v cargo >/dev/null; then
@@ -139,6 +162,7 @@ jobs:
           rustc --version
           cargo --version
       - timeout-minutes: 45
+        if: ${{ env.RUN_NATIVE == 'true' }}
         uses: actions/cache@v6
         with:
           path: |
@@ -150,6 +174,7 @@ jobs:
       # gate does. The Build step uses the 120-minute job timeout from build.yml with no separate step
       # cap, and every other step keeps the 45-minute timeout of build.yml.
       - id: build
+        if: ${{ env.RUN_NATIVE == 'true' }}
         name: Build
         run: >-
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" build
@@ -159,13 +184,13 @@ jobs:
       # The sccache counters of this build. The server stops after ten idle minutes, thus the stats step at the end
       # of the job shows only the later compiles.
       - timeout-minutes: 45
-        if: ${{ always() && steps.sccache.outcome == 'success' }}
+        if: ${{ always() && steps.sccache.outcome == 'success' && env.RUN_NATIVE == 'true' }}
         run: sccache --show-stats
       # sanitize.sh exits with the status of ctest, which counts the listed failures too. The check after it
       # verifies the exit status, JUnit results, and sanitizer report directory.
       - timeout-minutes: 45
         name: CPU suites
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.RUN_NATIVE == 'true' }}
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-cpu
@@ -180,7 +205,7 @@ jobs:
       # --require-gpu fails the step if any core GPU suite skips or lacks native Metal evidence.
       - timeout-minutes: 45
         name: GPU suites
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.RUN_NATIVE == 'true' }}
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-gpu
@@ -195,7 +220,7 @@ jobs:
       # Each distinct sanitizer report with its first Caliper frame (tools/sanitize-summary.py), for both suites.
       - timeout-minutes: 45
         name: Sanitizer reports
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.RUN_NATIVE == 'true' }}
         run: |
           for suite in test-cpu test-gpu; do
             dir="cmake-build-$SANITIZER/sanitizer-reports-$suite"
@@ -215,14 +240,14 @@ jobs:
           done
       # A test that skipped did not run, and it is listed as not run, never as passed. The job's result does not change.
       - timeout-minutes: 45
-        if: always()
+        if: ${{ always() && env.RUN_NATIVE == 'true' }}
         name: CTest summary
         run: |
           mkdir -p "$RUNNER_TEMP/ctest-junit"
           cp cmake-build-"$SANITIZER"/sanitize-junit-*.xml "$RUNNER_TEMP/ctest-junit/" 2>/dev/null || true
           python3 scripts/ctest_summary.py "$RUNNER_TEMP/ctest-junit"
       - timeout-minutes: 45
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.RUN_NATIVE == 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: sanitizer-${{ matrix.sanitizer }}
@@ -233,17 +258,17 @@ jobs:
           if-no-files-found: ignore
       # The free disk after the sanitizer build, which is several times larger than the release build.
       - timeout-minutes: 45
-        if: ${{ always() && steps.sccache.outcome == 'success' }}
+        if: ${{ always() && steps.sccache.outcome == 'success' && env.RUN_NATIVE == 'true' }}
         run: |
           sccache --show-stats
           df -h "$GITHUB_WORKSPACE"
       - timeout-minutes: 45
-        if: ${{ !cancelled() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' && env.RUN_NATIVE == 'true' }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
       - timeout-minutes: 45
-        if: ${{ success() && steps.submodule_cache.outcome == 'success' && steps.submodules.outcome == 'success' }}
+        if: ${{ success() && steps.submodule_cache.outcome == 'success' && steps.submodules.outcome == 'success' && env.RUN_NATIVE == 'true' }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save

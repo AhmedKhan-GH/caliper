@@ -6,10 +6,7 @@ on:
     paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
                    '.github/workflows/pages.yml']
   pull_request:
-    # A draft pull request starts no job (each job checks the draft flag), and marking it ready starts them.
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
-                   '.github/workflows/pages.yml']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -43,7 +40,39 @@ env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
-  # One macOS job (macos) compiles the C++ once and runs all the checks on that build. Before, three jobs
+  scope:
+    name: build-scope
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    # Same scope check and hang guard as in sanitizers.yml.
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.decide.outputs.native }}
+    steps:
+      - name: Checkout pull request for path check
+        if: ${{ github.event.pull_request.draft != true }}
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: decide
+        name: Decide native build scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$DRAFT" = true ]; then
+            result=native=false
+            echo "Draft pull request. Native jobs run when the pull request is ready for review." >> "$GITHUB_STEP_SUMMARY"
+          else
+            result="$(git show "$BASE_SHA:scripts/sanitizer_expectations.py" | python3 - --check-pr-paths "$BASE_SHA" HEAD)"
+          fi
+          case "$result" in
+            native=true|native=false) echo "$result" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Invalid result from the pull request path check."; exit 1 ;;
+          esac
+
+  # One macOS job compiles the C++ once and runs all the checks on that build. Before, three jobs
   # configured and compiled the same tree. The merge lane keeps behavior checks, and the nightly lane runs
   # pixel comparisons and packaged install checks. The checks run in this order:
   #   - C++ group:          parallel CTest, SDK/embed/starter install checks, macOS deployment target
@@ -58,14 +87,15 @@ jobs:
   # skips its later steps when that step fails.
   #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
-  #   - windows:            pushes to main and a manual nightly run only.
-  macos:
+  #   - windows-build:      pushes to main, manual Build dispatches, and nightly runs.
+  macos-build:
     # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
     # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
     # step ends as a failure and the later groups still run.
-    # A draft pull request starts no job. Apple Silicon: the libtorch archive CMake downloads is arm64
-    # and the Metal backend + MPS cases only mean anything there.
-    if: ${{ github.event.pull_request.draft != true }}
+    needs: scope
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'pull_request' ||
+          (needs.scope.result == 'success' && needs.scope.outputs.native == 'true')) }}
     runs-on: macos-15
     # The steps carry their own limit of 45 minutes, the limit of each old job. This is the cap of the whole job.
     timeout-minutes: 120
@@ -1140,7 +1170,7 @@ jobs:
         with:
           mode: save
 
-  windows:
+  windows-build:
     # Pushes to main, manual runs, and nightly runs. The beta is Mac-only, so a pull request does not run it.
     if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.nightly }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
@@ -1238,3 +1268,35 @@ jobs:
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+
+  macos:
+    # Report the native result or the reason the build is unnecessary.
+    needs: [scope, macos-build]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    env:
+      SCOPE_RESULT: ${{ needs.scope.result }}
+      NATIVE: ${{ needs.scope.outputs.native }}
+      BUILD_RESULT: ${{ needs.macos-build.result }}
+    steps: &build-result
+      - name: Check native build result
+        run: |
+          if [ "$SCOPE_RESULT" = success ] && [ "$NATIVE" = false ]; then
+            echo "Native build is outside the scope of this pull request."
+          elif [ "$BUILD_RESULT" != success ]; then
+            echo "::error::Native build did not pass (scope: $SCOPE_RESULT, build: $BUILD_RESULT)."
+            exit 1
+          fi
+
+  windows:
+    needs: [scope, windows-build]
+    # Code pull requests retain the manual Build dispatch on their head.
+    if: >-
+      ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || inputs.nightly ||
+          (github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.native != 'true'))) }}
+    runs-on: ubuntu-latest
+    env:
+      SCOPE_RESULT: ${{ needs.scope.result }}
+      NATIVE: ${{ needs.scope.outputs.native }}
+      BUILD_RESULT: ${{ needs.windows-build.result }}
+    steps: *build-result
