@@ -2232,8 +2232,13 @@ bind = { loss = "loss_history", trajectory = "digit_trajectory" }
         const auto prepared_ui = caliper_host::prepare_panel(parsed.blueprint, *parsed.blueprint.find_panel("inspector"), ui_data);
         REQUIRE(prepared_ui.ui.series.count("loss"));
         CHECK(prepared_ui.ui.series.at("loss").x == expected_loss_x);
-        REQUIRE(prepared_ui.ui.series.count("trajectory"));
-        CHECK(prepared_ui.ui.series.at("trajectory").x == expected_traj_x);
+        CHECK(prepared_ui.ui.series.count("trajectory") == 0);
+        REQUIRE(prepared_ui.ui.tensors.count("trajectory"));
+        const auto& trajectory = prepared_ui.ui.tensors.at("trajectory");
+        CHECK(trajectory.steps == expected_traj_x);
+        REQUIRE(trajectory.values.size() == expected_traj_x.size() * 10);
+        for (std::size_t i = 0; i < expected_traj_x.size(); ++i)
+            for (std::size_t cls = 0; cls < 10; ++cls) CHECK(trajectory.values[i * 10 + cls] == expected_traj_x[i]);
     };
 
     check_at(true, 4, {0, 1, 2, 3, 4}, {0, 2, 4});

@@ -64,6 +64,7 @@ from caliper._env_gen import (  # noqa: E402
 SKIP_CODE = 77
 SUITE_LIMIT_S = 300.0
 CHILD_EXIT_WAIT_S = 10.0  # The same child shutdown guard as demo_run_again.py.
+ACTION_WAIT_S = 45  # The same paused checkpoint and panel guards as finished_stock.py.
 STEP0_RUN_STEPS = 40
 MIDRUN_TOTAL_STEPS = 240
 POSTRUN_TOTAL_STEPS = 140  # > 2 * kDefaultLiveDepth (64)
@@ -157,7 +158,7 @@ def check_spatial_charts(s: Session, phase: str, *, min_points: int, min_last_st
             return None
         return data
 
-    data = s.until(f"{phase}: Spatial Robustness chart ready (min_last={min_last_step})", ready, 45)
+    data = s.until(f"{phase}: Spatial Robustness chart ready (min_last={min_last_step})", ready, ACTION_WAIT_S)
     out: dict[str, dict] = {}
     for slot in slots:
         x, y = decode_series(data, slot)
@@ -190,7 +191,7 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
                                   min_probe_points: int, min_probe_last: int,
                                   exact_batch_last: int | None = None,
                                   exact_probe_last: int | None = None) -> dict[str, dict]:
-    needed = ("accuracy", "loss", "trajectory")
+    needed = ("accuracy", "loss")
     last_diag: dict[str, object] = {}
 
     def ready():
@@ -218,7 +219,10 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
             return None
         if exact_batch_last is not None and (int(ax[-1]) != exact_batch_last or int(lx[-1]) != exact_batch_last):
             return None
-        tx = decode_values(series["trajectory"]["x"])
+        trajectory = (data.get("tensors") or {}).get("trajectory") or {}
+        if "steps" not in trajectory:
+            return None
+        tx = decode_values(trajectory["steps"])
         last_diag["trajectory_steps"] = series_extent(tx)
         if not tx.size or tx.size < min_probe_points or int(tx[-1]) < min_probe_last:
             return None
@@ -227,7 +231,7 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
         return data
 
     try:
-        data = s.until(f"{phase}: Class Separation charts ready (min_batch={min_batch_last})", ready, 45)
+        data = s.until(f"{phase}: Class Separation charts ready (min_batch={min_batch_last})", ready, ACTION_WAIT_S)
     except Fail as err:
         raise Fail(f"{err}; diag={json.dumps(last_diag)[:1600]}") from err
     out: dict[str, dict] = {}
@@ -243,11 +247,18 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
         )
         if not np.array_equal(x, np.arange(out[slot]["last"] + 1)):
             raise Fail(f"{phase}/class_separation/{slot}: missing batch steps in {x.tolist()}")
-    tx, ty = decode_series(data, "trajectory")
+    trajectory = data["tensors"]["trajectory"]
+    tx = decode_values(trajectory["steps"])
+    shape = trajectory["shape"]
+    if shape != [tx.size, 10] or trajectory["truncated"]:
+        raise Fail(f"{phase}/trajectory: expected ten complete logits for each retained step, got {shape}")
+    logits = decode_values(trajectory["values"]).reshape(shape)
+    if not np.isfinite(logits).all():
+        raise Fail(f"{phase}/trajectory: non-finite probe logits")
     out["trajectory"] = assert_starts_at_zero(
         f"{phase}/class_separation/trajectory",
         tx,
-        ty,
+        logits[:, 0],
         min_points=min_probe_points,
         min_last_step=min_probe_last,
         exact_last_step=exact_probe_last,
@@ -258,6 +269,7 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
         expected += [1, *range(PROBE_EVERY, last + 1, PROBE_EVERY)]
     if not np.array_equal(tx, expected):
         raise Fail(f"{phase}/trajectory: expected all probe steps {expected}, got {tx.tolist()}")
+    out["trajectory"]["values"] = logits.tolist()
     return out
 
 
@@ -274,7 +286,7 @@ def check_non_chart_instrument_clean(s: Session, instrument: str, phase: str) ->
                 return None
         return True
 
-    s.until(f"{phase}: {instrument} UI panels clean", ready, 45)
+    s.until(f"{phase}: {instrument} UI panels clean", ready, ACTION_WAIT_S)
     if instrument == "decision_boundary":
         data = s.call("panel_data", {"panel": "digit_selector"}).get("data") or {}
         for slot in ("acc", "loss"):
@@ -420,7 +432,7 @@ def stop_run_cleanly(s: Session, rid: str) -> None:
     state = (s.runs().get(rid) or {}).get("state")
     if state not in (None, "exited", "failed"):
         s.call("run_stop", {"run": rid})
-        s.until(f"{rid} exited", lambda: (s.runs().get(rid) or {}).get("state") in ("exited", "failed"), 45)
+        s.until(f"{rid} exited", lambda: (s.runs().get(rid) or {}).get("state") in ("exited", "failed"), ACTION_WAIT_S)
 
 
 def wait_class_separation_page_ready(s: Session, phase: str) -> None:
@@ -576,7 +588,7 @@ def drive(args: argparse.Namespace) -> dict:
             90,
         )
         s.call("run_pause", {"op": "pause", "run": rid1a})
-        s.until("run1a paused", lambda: s.runs().get(rid1a, {}).get("state") == "paused", 45)
+        s.until("run1a paused", lambda: s.runs().get(rid1a, {}).get("state") == "paused", ACTION_WAIT_S)
         hold_step(s, 0)
         step0_summary["class_separation"] = check_class_separation_charts(
             s, "step0", min_batch_points=1, min_batch_last=0,
@@ -606,7 +618,7 @@ def drive(args: argparse.Namespace) -> dict:
         rid1b = start_mnist_run(s, data_dir, steps=STEP0_RUN_STEPS, pace=PROBE_PACE)
         s.until("run1b reaches step 1 pre-step hold", lambda: (s.runs().get(rid1b, {}).get("step") or 0) >= 1, 90)
         s.call("run_pause", {"op": "pause", "run": rid1b})
-        s.until("run1b paused", lambda: s.runs().get(rid1b, {}).get("state") == "paused", 45)
+        s.until("run1b paused", lambda: s.runs().get(rid1b, {}).get("state") == "paused", ACTION_WAIT_S)
         # Let the initial GPU program output resolve before holding its cursor.
         wait_spatial_page_ready(s, "step0")
         hold_step(s, 0)
@@ -643,7 +655,7 @@ def drive(args: argparse.Namespace) -> dict:
             90,
         )
         s.call("run_pause", {"op": "pause", "run": rid2})
-        s.until("run2 paused at midrun checkpoint", lambda: s.runs().get(rid2, {}).get("state") == "paused", 30)
+        s.until("run2 paused at midrun checkpoint", lambda: s.runs().get(rid2, {}).get("state") == "paused", ACTION_WAIT_S)
         paused_step = int(s.runs().get(rid2, {}).get("step") or 0)
         if paused_step < MIDRUN_TARGET_STEP:
             raise Fail(f"expected paused_step >= {MIDRUN_TARGET_STEP}, got {paused_step}")
@@ -771,7 +783,6 @@ def drive(args: argparse.Namespace) -> dict:
             lambda: (lambda r: r if r and r.get("state") == "finished" and r.get("step") == POSTRUN_TOTAL_STEPS else None)(
                 s.runs().get(rid3)
             ),
-            120,
         )
 
         # Post-run late subscriber attaching after completion reads retained series from step 0.
@@ -805,7 +816,7 @@ def drive(args: argparse.Namespace) -> dict:
         s_post_late.capture("late-postrun-class_separation")
         for tab in ("loss", "trace"):
             (late_post_app.root / f"capture-{tab}").touch()
-            s_post_late.until(f"late post-run {tab} plot", (late_post_app.root / f"{tab}-ready").exists, 45)
+            s_post_late.until(f"late post-run {tab} plot", (late_post_app.root / f"{tab}-ready").exists, ACTION_WAIT_S)
             s_post_late.capture(f"late-postrun-class_separation-{tab}")
         late_post_app.close()
         late_post_app = None

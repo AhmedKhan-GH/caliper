@@ -37,6 +37,7 @@ local has_stitched_img = false
 
 -- Cached selected digit trajectory
 local last_traj_sel = -1
+local last_traj_generation: number? = nil
 local cached_traj_vals: { number } = {}
 local cached_traj_xs: { number } = {}
 local cached_traj_steps = 0
@@ -221,17 +222,16 @@ return {
 
 		-- The trajectory of the selected digit follows each new frame and each new selection.
 		local sel_changed = sel_idx ~= last_traj_sel
-		local traj_s_now = sources.series("trajectory")
 		-- A refill can add earlier rows while the latest probe step stays the same.
-		local traj_xs_mismatch = traj_s_now ~= nil
-			and (#traj_s_now.x ~= cached_traj_steps
-				or #cached_traj_xs ~= cached_traj_steps
-				or cached_traj_xs[1] ~= traj_s_now.x[1]
-				or cached_traj_xs[cached_traj_steps] ~= traj_s_now.x[cached_traj_steps])
-		if not returned_to_kept and (frame_loaded or sel_changed or awaiting_traj or traj_xs_mismatch) then
+		local read_generation = sources.tensor_generation
+		local generation = if read_generation ~= nil then read_generation("trajectory") else nil
+		local history_changed = generation ~= last_traj_generation
+		if not returned_to_kept and (frame_loaded or sel_changed or awaiting_traj or history_changed) then
 			last_traj_sel = sel_idx
+			last_traj_generation = generation
 			local traj_t = sources.tensor("trajectory")
 			if traj_t ~= nil and #traj_t.values >= 10 then
+				local traj_steps = traj_t.steps
 				local signature = tensor_signature(traj_t.values)
 				if not awaiting_traj or signature ~= old_traj_signature then
 					awaiting_traj = false
@@ -240,12 +240,12 @@ return {
 					kept_traj_vals = traj_t.values
 					traj_digit = sel_idx
 					cached_traj_steps = math.floor(#traj_t.values / 10)
-					local step_xs = if traj_s_now ~= nil and #traj_s_now.x == cached_traj_steps then traj_s_now.x else {}
+					local step_xs = if traj_steps ~= nil and #traj_steps == cached_traj_steps then traj_steps else {}
 					cached_traj_xs = step_xs
 					kept_traj_xs = step_xs
 					traj_ver += 1
 				end
-			elseif sel_changed then
+			elseif sel_changed or history_changed then
 				cached_traj_vals = {}
 				cached_traj_xs = {}
 				cached_traj_steps = 0

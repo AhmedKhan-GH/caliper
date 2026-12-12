@@ -763,6 +763,11 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
                 for (std::size_t i = 0; i < take; ++i) {
                     td.values.push_back(s.tensor.element(static_cast<std::uint64_t>(i)));
                 }
+                if (s.steps.valid() && s.tensor.rank() > 0 &&
+                    td.shape.front() == static_cast<std::int64_t>(s.steps.numel())) {
+                    td.steps.reserve(s.steps.numel());
+                    for (std::uint64_t i = 0; i < s.steps.numel(); ++i) td.steps.push_back(s.steps.element(i));
+                }
                 p.ui.tensors[s.slot] = std::move(td);
             }
         } else if (s.kind == SlotData::Kind::table && s.values.is_array()) {
@@ -815,25 +820,11 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
             raw_x.push_back(static_cast<double>(s.snapshot_step.value_or(s.step.value_or(0))));
             has_x = true;
         } else if (s.kind == SlotData::Kind::column || s.kind == SlotData::Kind::tensor) {
-            if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() >= 2 &&
-                s.tensor.shape()[0] == static_cast<int64_t>(s.steps.numel())) {
-                const uint64_t rows = s.steps.numel();
-                const uint64_t stride = rows > 0 ? s.tensor.numel() / rows : 0;
-                raw_x.reserve(static_cast<size_t>(rows));
-                raw_y.reserve(static_cast<size_t>(rows));
-                for (uint64_t i = 0; i < rows; ++i) {
-                    raw_x.push_back(s.steps.element(i));
-                    const double y0 = stride > 0 ? s.tensor.element(i * stride) : 0.0;
-                    raw_y.push_back(std::isfinite(y0) ? y0 : 0.0);
-                }
+            if (!vector_of(s, &raw_y)) continue;
+            if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() == 1) {
+                raw_x.reserve((size_t)s.steps.numel());
+                for (uint64_t i = 0; i < s.steps.numel(); ++i) raw_x.push_back(s.steps.element(i));
                 has_x = true;
-            } else {
-                if (!vector_of(s, &raw_y)) continue;
-                if (s.kind == SlotData::Kind::tensor && s.steps.valid() && s.tensor.valid() && s.tensor.rank() == 1) {
-                    raw_x.reserve((size_t)s.steps.numel());
-                    for (uint64_t i = 0; i < s.steps.numel(); ++i) raw_x.push_back(s.steps.element(i));
-                    has_x = true;
-                }
             }
         } else if (s.kind == SlotData::Kind::table && s.values.is_array() && !s.columns.empty()) {
             const size_t x_col = 0;
