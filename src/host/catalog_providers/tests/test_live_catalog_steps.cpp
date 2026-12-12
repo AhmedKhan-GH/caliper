@@ -1104,3 +1104,24 @@ TEST_CASE("subscription replay refills the same run without rewinding and isolat
     CHECK(switched.front().first == 4);
     CHECK(f.history.window("probe", 0, 4).empty());
 }
+
+TEST_CASE("subscription and pressure refill keep the shared prefix of a fork") {
+    Fixture f("history = 64\n");
+    const std::vector<float> values{10, 11, 12, 21, 22, 23};
+    const std::vector<std::int64_t> steps{0, 1, 2, 1, 2, 3};
+    f.catalog->retain_series("stream", "act", 0, values, steps, values.size());
+    const auto display = stamped_series("act", 1, values, steps);
+    f.catalog->apply(true, "stream", {display});
+    const auto check = [&] {
+        const auto kept = f.history.window("act", 0, 3);
+        REQUIRE(kept.size() == 4);
+        CHECK(kept.front().first == 0);
+        CHECK(kept.front().second.element(0) == 10);
+        CHECK(kept[1].second.element(0) == 21);
+        CHECK(kept.back().second.element(0) == 23);
+    };
+    check();
+    f.history.shrink_for_pressure();
+    f.catalog->apply(true, "stream", {display});
+    check();
+}

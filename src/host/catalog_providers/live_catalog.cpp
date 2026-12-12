@@ -289,6 +289,19 @@ std::size_t backfill_start_of(const std::vector<std::int64_t>& steps, std::size_
     return start;
 }
 
+// A fork keeps its prefix through the rewind step. The later sample wins
+// where two samples have the same stamp.
+std::vector<std::size_t> current_series_indices(const std::vector<std::int64_t>& steps, std::size_t count) {
+    std::vector<std::size_t> indices;
+    indices.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (steps[i] == INT64_MIN) continue;
+        while (!indices.empty() && steps[indices.back()] >= steps[i]) indices.pop_back();
+        indices.push_back(i);
+    }
+    return indices;
+}
+
 TensorResult make_f32_slice(const float* data, std::size_t count) {
     TensorResult out = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(count)});
     if (!out.error && count > 0) std::memcpy(out.tensor.mutable_data(), data, count * sizeof(float));
@@ -495,12 +508,25 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
             if (r.total < r.replay_total) return;
             const auto end = static_cast<std::size_t>(r.replay_total > r.first ? r.replay_total - r.first : 0);
             r.replay_total = 0;
-            const EpochTail prefix = epoch_tail_of(r.steps, end);
-            slice_start = prefix.epoch_offset;
-            tail_offset = end - slice_start;
+            if (options_.history) {
+                const auto indices = current_series_indices(r.steps, end);
+                std::vector<float> samples;
+                samples.reserve(indices.size() + r.values.size() - end);
+                tail_steps.reserve(samples.capacity());
+                for (const auto i : indices) {
+                    samples.push_back(r.values[i]);
+                    tail_steps.push_back(r.steps[i]);
+                }
+                tail_offset = samples.size();
+                samples.insert(samples.end(), r.values.begin() + static_cast<std::ptrdiff_t>(end), r.values.end());
+                tail_steps.insert(tail_steps.end(), r.steps.begin() + static_cast<std::ptrdiff_t>(end), r.steps.end());
+                TensorResult packed = make_f32_slice(samples.data(), samples.size());
+                if (packed.error) return;
+                tail_tensor = std::move(packed.tensor);
+            }
             replay = true;
         }
-        if (options_.history) {
+        if (options_.history && !replay) {
             const std::size_t tail_count = r.values.size() - std::min(slice_start, r.values.size());
             if (tail_count > 0 || !corrections.values.empty()) {
                 TensorResult sliced = make_f32_slice(r.values.data() + slice_start, tail_count);
@@ -683,23 +709,26 @@ bool LiveCatalog::schedule_retained_refill(const std::string& sname, std::uint32
                                            bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const {
     if (!options_.history || !series_work || r.replay_total != 0 || r.values.empty() || r.steps.empty()) return false;
     const std::size_t n = std::min(r.values.size(), r.steps.size());
-    const EpochTail tail = epoch_tail_of(r.steps, n);
-    if (!tail.last_step || tail.distinct_steps == 0) return false;
+    const auto indices = current_series_indices(r.steps, n);
+    if (indices.empty()) return false;
     const std::string id = make_catalog_id(CatalogKind::live, sname);
     const std::size_t need =
-        will_clear_history ? tail.distinct_steps
-                           : options_.history->series_refill_steps(id, tail.distinct_steps, *tail.last_step, true);
+        will_clear_history ? indices.size()
+                           : options_.history->series_refill_steps(id, indices.size(), r.steps[indices.back()], true);
     if (need == 0) return false;
-    const std::size_t bstart = backfill_start_of(r.steps, n, tail.epoch_offset, need);
-    if (bstart >= n) return false;
-    TensorResult sliced = make_f32_slice(r.values.data() + bstart, n - bstart);
-    if (sliced.error) return false;
+    std::vector<float> samples;
+    samples.reserve(need);
     SeriesKeepWork work;
     work.name = sname;
     work.kind = skind;
-    work.values = std::move(sliced.tensor);
-    work.steps.assign(r.steps.begin() + static_cast<std::ptrdiff_t>(bstart),
-                      r.steps.begin() + static_cast<std::ptrdiff_t>(n));
+    work.steps.reserve(need);
+    for (auto it = indices.end() - static_cast<std::ptrdiff_t>(need); it != indices.end(); ++it) {
+        samples.push_back(r.values[*it]);
+        work.steps.push_back(r.steps[*it]);
+    }
+    TensorResult packed = make_f32_slice(samples.data(), samples.size());
+    if (packed.error) return false;
+    work.values = std::move(packed.tensor);
     work.offset = work.steps.size();
     work.backfill_from = 0;
     series_work->push_back(std::move(work));
