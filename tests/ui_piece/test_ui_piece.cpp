@@ -8439,6 +8439,10 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     in.states["square_size"] = 6;
     in.states["stamp_digit"] = 3;
     in.states["draw_barrier_enabled"] = true;
+    in.props["visible_ui_pieces"] = {{"conv_layers", "conv_layer_maps@3"},
+                                     {"pool_inspector", "pool_and_channel_detail@3"},
+                                     {"dense_layers", "dense_layer_response@3"},
+                                     {"evidence", "stroke_evidence@3"}};
     auto frame = [&]() {
         ++in.frame;
         auto out = pad.frame(in, backend);
@@ -8483,7 +8487,18 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     in.tensors["eval_reply"] = occlusion_reply(3, 0, 13, 3, 2);
     set_evaluation_id(in, "eval_reply", second);
     CHECK(frame().commands.empty());
-    CHECK(in.states.value("draw_evaluation", "") == second.commands.front().evaluation_id);
+    const auto& second_id = second.commands.front().evaluation_id;
+    CHECK(in.states.value("draw_evaluation", "") == second_id);
+
+    // A hidden or removed panel cannot hold the visible panels' next request.
+    in.props["visible_ui_pieces"].erase("evidence");
+    in.states["draw_presented_conv_layers"] = second_id;
+    in.states["draw_presented_pool_inspector"] = second_id;
+    in.states["draw_presented_dense_layers"] = second_id;
+    in.states["square_size"] = 2;
+    auto third = frame();
+    REQUIRE(third.commands.size() == 1);
+    CHECK(third.commands.front().args.at("expand").at("occlude").at("size") == 6);
 }
 
 TEST_CASE("ui_piece: paired pad waits for its reply or terminal refusal") {

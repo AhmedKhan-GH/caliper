@@ -3,6 +3,12 @@
 local MNIST_MEAN = 0.1307
 local MNIST_STD = 0.3081
 local SQUARE_SIZES = { 1, 3, 5, 6 }
+local PRESENTERS: { [string]: string } = {
+    conv_layers = "conv_layer_maps@3",
+    pool_inspector = "pool_and_channel_detail@3",
+    dense_layers = "dense_layer_response@3",
+    evidence = "stroke_evidence@3",
+}
 
 local pixels: { number } = table.create(784, 0.0)
 local normalized = buffer.create(784 * 4)
@@ -113,6 +119,17 @@ local function dispatch(): ()
         eval_count += 1
     end
     retry_queued = false
+end
+
+local function reply_presented(ctx: UiContext): boolean
+    local visible = ctx.props and ctx.props.visible_ui_pieces
+    if not accepted_id or not visible or not state_typed.bool("draw_barrier_enabled", false) then return true end
+    for panel, piece in PRESENTERS do
+        if visible[panel] == piece and state_typed.str("draw_presented_" .. panel, "") ~= accepted_id then
+            return false
+        end
+    end
+    return true
 end
 
 local function clear_pixels(): ()
@@ -445,13 +462,7 @@ return {
                     end
                 end
             end
-            -- The other panels acknowledge their complete frame after its uploads finish.
-            local ready = not state_typed.bool("draw_barrier_enabled", false) or not accepted_id
-                or (state_typed.str("draw_presented_conv_layers", "") == accepted_id
-                    and state_typed.str("draw_presented_pool_inspector", "") == accepted_id
-                    and state_typed.str("draw_presented_dense_layers", "") == accepted_id
-                    and state_typed.str("draw_presented_evidence", "") == accepted_id)
-            if not pending_id and queued and ready then dispatch() end
+            if not pending_id and queued and reply_presented(ctx) then dispatch() end
         end
         local replay = was_held or not can_eval
         local probs = if replay then scored else accepted_scores

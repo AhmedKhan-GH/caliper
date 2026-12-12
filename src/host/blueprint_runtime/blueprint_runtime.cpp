@@ -3740,6 +3740,21 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return false;
     };
 
+    // A piece that waits for presentation needs only the other pieces in the active layout.
+    std::shared_ptr<nlohmann::json> visible_ui_pieces;
+    if (shown.find_state("draw_barrier_enabled")) {
+        visible_ui_pieces = std::make_shared<nlohmann::json>(nlohmann::json::object());
+        const auto& pieces = ui_states_->workspace_pieces_for(ui_states_->active_workspace());
+        for (const auto& panel : layout_.panels) {
+            if (!is_ui_panel(panel) || previews_.count(panel.id)) continue;
+            const auto* program = find_ui_program(shown, panel.id, pieces);
+            if (program && program->piece) {
+                const auto& piece = *program->piece;
+                (*visible_ui_pieces)[panel.id] = piece.name + "@" + std::to_string(piece.version);
+            }
+        }
+    }
+
     auto panel_uses_live_source = [&](const blueprint::Panel& p) -> bool {
         auto is_live = [&](const std::string& binding) -> bool {
             const std::string src_id = binding.substr(0, binding.find('.'));
@@ -3921,7 +3936,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.blueprint_panel = shown.find_panel(lp.id);
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
-                e.view.ui = [this, &shown, displayed_run, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
+                    e.view.ui = [this, &shown, displayed_run, visible_ui_pieces, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
                              title_strip = e.view.show_title, out_changed, out_cursor_changed](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
@@ -3985,6 +4000,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         &read_key_spaces, ui_states_->key_spaces.global_version,
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
+                    if (visible_ui_pieces) input.props["visible_ui_pieces"] = *visible_ui_pieces;
                     input.can_evaluate = ui_states_->can_evaluate;
                     if (const auto failed = ui_states_->failed_evaluations.find(panel_id);
                         failed != ui_states_->failed_evaluations.end())
