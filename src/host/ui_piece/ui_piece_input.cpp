@@ -791,11 +791,18 @@ void UiPieceInput::Host::claim_navigation() {
             shortcut = true;
     }
     const bool capture = UiPieceInput::keyboard_captured(context);
+    const bool keyboard_navigation = (context.IO.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) != 0;
+    const bool gamepad_navigation = (context.IO.ConfigFlags & ImGuiConfigFlags_NavEnableGamepad) != 0 &&
+        (context.IO.BackendFlags & ImGuiBackendFlags_HasGamepad) != 0;
     for (const auto key : navigation_keys) {
-        if (shortcut && !capture && key != ImGuiKey_Escape && ImGui::IsKeyboardKey(key))
+        const bool keyboard_key = ImGui::IsKeyboardKey(key);
+        const bool enabled = keyboard_key ? keyboard_navigation || key == ImGuiKey_Tab : gamepad_navigation;
+        if (!enabled || (shortcut && !capture && key != ImGuiKey_Escape && keyboard_key))
             continue;
+        // Host navigation asks for unowned keys. Ordinary transport shortcuts
+        // still see these keys unless the piece has an active input capture.
         if (context.KeysOwnerData[key_index(key)].OwnerNext == ImGuiKeyOwner_NoOwner)
-            ImGui::SetKeyOwner(key, owner, ImGuiInputFlags_LockUntilRelease);
+            ImGui::SetKeyOwner(key, owner);
     }
 }
 
