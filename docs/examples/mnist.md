@@ -175,7 +175,7 @@ python -m caliper.examples.mnist --mode app
 caliper --workspace examples/mnist
 ```
 
-One additional part in `examples/mnist/instruments/`, **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`), evaluates custom inputs through `run.eval` with five versioned pieces in `examples/mnist/pieces/`. It lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@4`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@2`, `pool_and_channel_detail@2`, and `dense_layer_response@2`) update `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations at frame rate. A fifth panel (`stroke_evidence@1`) maps how a movable grey square changes class probabilities across the drawn digit.
+One additional part in `examples/mnist/instruments/`, **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`), evaluates custom inputs through `run.eval` with five versioned pieces in `examples/mnist/pieces/`. It lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@4`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@2`, `pool_and_channel_detail@2`, and `dense_layer_response@2`) show the `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations from the latest accepted reply. A fifth panel (`stroke_evidence@1`) maps how a movable grey square changes class probabilities across the drawn digit.
 
 ## Decision Boundary
 
