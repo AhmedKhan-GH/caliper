@@ -219,7 +219,13 @@ def test_mosaic_and_rgb_payloads(fake, device):
     assert p.shape == (6, 7, 4) and torch.equal(p[..., :3], rgb.cpu()) and (p[..., 3] == 255).all()
 
 
-@pytest.mark.parametrize("device", DEVICES + (["cuda"] if torch.cuda.is_available() else []))
+@pytest.mark.parametrize("device", [
+    *DEVICES,
+    pytest.param("cuda", marks=(
+        pytest.mark.gpu,
+        pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+    )),
+])
 @pytest.mark.parametrize("dims", [2, 3])
 def test_points_payload_labels_and_bbox(fake, device, dims):
     g = torch.Generator().manual_seed(dims)
@@ -251,6 +257,7 @@ def test_points_payload_labels_and_bbox(fake, device, dims):
     assert stats[0].item() == w.min().item() and stats[1].item() == w.max().item()
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_cuda_points_with_cpu_labels_and_device_mismatch(fake):
     z = torch.zeros(3, 2, device="cuda:0")
@@ -262,7 +269,11 @@ def test_cuda_points_with_cpu_labels_and_device_mismatch(fake):
         caliper.points(z.cpu().numpy(), labels=y.cuda(0), name="bad")
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.device_count() < 2,
+    reason="requires two CUDA devices",
+)
 def test_cuda_points_reject_labels_from_another_gpu(fake):
     z = torch.zeros(3, 2, device="cuda:0")
     y = torch.zeros(3, device="cuda:1")
