@@ -139,7 +139,7 @@ panel = "class_projection"
 [[program]]
 id = "digit_inspector_ui"
 title = "Test Digit Inspector UI"
-piece = { from = "workspace", hash = "sha256:fbd624a5df34a349df2edbd49ae96f7e95bf340fefbe32835f03fddd03b848c5", name = "mnist_digit_inspector", version = 5 }
+piece = { from = "workspace", hash = "sha256:929cdd697d8e5f5a0e21b1a904f48fb8a889ff7fe987515f2506f70b52a10790", name = "mnist_digit_inspector", version = 5 }
 panel = "digit_inspector"
 
 [layout]

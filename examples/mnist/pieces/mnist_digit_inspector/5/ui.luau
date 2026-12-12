@@ -72,6 +72,33 @@ local cached_trace_ys_pred: { number } = {}
 local curve_tab = 1
 local CURVE_TABS: { string } = { "Accuracy", "Loss", "Digit Trace" }
 local cell_cursor_idx = 0
+local batch_slot = ""
+local batch_step = -1
+local batch_generation: number? = nil
+local batch_curve: SeriesData? = nil
+
+local function recorded_batch_curve(slot: string, step: number): SeriesData?
+	local read_generation = sources.tensor_generation
+	local generation = if read_generation ~= nil then read_generation(slot) else nil
+	if generation == nil then
+		batch_curve = nil
+		batch_generation = nil
+		return sources.series(slot)
+	end
+	if batch_slot ~= slot or batch_step ~= step or batch_generation ~= generation then
+		batch_slot = slot
+		batch_step = step
+		batch_generation = generation
+		local tensor = sources.tensor(slot)
+		local steps = if tensor ~= nil then tensor.steps else nil
+		if tensor ~= nil and steps ~= nil and #steps == #tensor.values then
+			batch_curve = { x = steps, y = tensor.values }
+		else
+			batch_curve = nil
+		end
+	end
+	return batch_curve
+end
 
 local function recompute_confusion(logits: { number }, n: number): ()
 	cached_n = n
@@ -230,8 +257,8 @@ return {
 			last_traj_sel = sel_idx
 			last_traj_generation = generation
 			local traj_t = sources.tensor("trajectory")
-			if traj_t ~= nil and #traj_t.values >= 10 then
-				local traj_steps = traj_t.steps
+			local traj_steps = if traj_t ~= nil then traj_t.steps else nil
+			if traj_t ~= nil and traj_steps ~= nil and #traj_steps > 0 and #traj_t.values == #traj_steps * 10 then
 				local signature = tensor_signature(traj_t.values)
 				if not awaiting_traj or signature ~= old_traj_signature then
 					awaiting_traj = false
@@ -239,10 +266,9 @@ return {
 					cached_traj_vals = traj_t.values
 					kept_traj_vals = traj_t.values
 					traj_digit = sel_idx
-					cached_traj_steps = math.floor(#traj_t.values / 10)
-					local step_xs = if traj_steps ~= nil and #traj_steps == cached_traj_steps then traj_steps else {}
-					cached_traj_xs = step_xs
-					kept_traj_xs = step_xs
+					cached_traj_steps = #traj_steps
+					cached_traj_xs = traj_steps
+					kept_traj_xs = traj_steps
 					traj_ver += 1
 				end
 			elseif sel_changed or history_changed then
@@ -472,7 +498,7 @@ return {
 		local plot_h = math.max(64, rem_h - 6)
 
 		if curve_tab == 1 then
-			local acc_s = sources.series("accuracy")
+			local acc_s = recorded_batch_curve("accuracy", cur_info.step)
 			if acc_s ~= nil and #acc_s.x > 0 then
 				if plot.begin("Batch Accuracy###acc_plot", {
 					height = plot_h,
@@ -500,7 +526,7 @@ return {
 				ui.text_muted("Waiting for accuracy series")
 			end
 		elseif curve_tab == 2 then
-			local loss_s = sources.series("loss")
+			local loss_s = recorded_batch_curve("loss", cur_info.step)
 			if loss_s ~= nil and #loss_s.x > 0 then
 				if plot.begin("Training Loss###loss_plot", {
 					height = plot_h,
@@ -548,19 +574,6 @@ return {
 					local ys_true: { number } = table.create(w_steps, 0.0)
 					local ys_pred: { number } = table.create(w_steps, 0.0)
 					local vals = cached_traj_vals
-					local has_row_steps = #cached_traj_xs == w_steps
-					local kept_steps = cur_info.steps
-					local step_offset = 0
-					if not has_row_steps and #kept_steps >= w_steps then
-						local cur_idx = #kept_steps
-						for k = 1, #kept_steps do
-							if kept_steps[k] <= last_logits_step then
-								cur_idx = k
-							end
-						end
-						step_offset = math.max(0, cur_idx - w_steps)
-					end
-
 					for s = 0, w_steps - 1 do
 						local base = s * 10
 						local mz = -math.huge
@@ -575,11 +588,7 @@ return {
 							sum_e += math.exp((vals[base + c] or 0.0) - mz)
 						end
 						local inv = if sum_e > 0.0 then 1.0 / sum_e else 0.1
-						local step_x = if has_row_steps
-							then cached_traj_xs[s + 1]
-							elseif step_offset + s + 1 <= #kept_steps then kept_steps[step_offset + s + 1]
-							else s
-						xs[s + 1] = step_x
+						xs[s + 1] = cached_traj_xs[s + 1]
 						ys_true[s + 1] = math.exp((vals[base + true_lbl + 1] or 0.0) - mz) * inv
 						ys_pred[s + 1] = math.exp((vals[base + pred_lbl + 1] or 0.0) - mz) * inv
 					end

@@ -6205,6 +6205,65 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Decision 
         const caliper_ui::UiFrameResult pop_res = vm.frame(pop_input, backend);
         CHECK_MESSAGE(pop_res.ok(), pop_res.error.code << ": " << pop_res.error.message);
 
+        if (piece_name == "mnist_digit_inspector") {
+            struct InspectorPlots final : RecordingBackend {
+                int tab = 1;
+                std::pair<int, bool> tabs(std::string_view id, const std::vector<std::string>& items,
+                                         std::optional<int> current) override {
+                    if (id == "train_tabs") return {tab, true};
+                    return RecordingBackend::tabs(id, items, current);
+                }
+            } recorder;
+            // The default MNIST run uses 14 epochs and batches of 64 over 60,000 examples.
+            constexpr std::int64_t batch_count = 14 * ((60000 + 63) / 64);
+            auto input = pop_input;
+            input.frame = 3;
+            input.cursor.step = input.cursor.latest = batch_count;
+            input.cursor.live = true;
+            for (const auto* slot : {"accuracy", "loss"}) {
+                auto curve = make_tensor({batch_count}, std::vector<double>(batch_count, 0.5));
+                curve.generation = 1;
+                curve.steps.resize(batch_count);
+                for (std::int64_t step = 0; step < batch_count; ++step) curve.steps[step] = static_cast<double>(step);
+                input.tensors[slot] = std::move(curve);
+            }
+            for (const auto* slot : {"accuracy", "loss"}) {
+                recorder.calls.clear();
+                const auto frame = vm.frame(input, recorder);
+                REQUIRE_MESSAGE(frame.ok(), frame.error.message);
+                const auto line = std::find_if(recorder.calls.begin(), recorder.calls.end(), [&](const auto& call) {
+                    return call.kind == "plot_line" && call.label == slot;
+                });
+                REQUIRE(line != recorder.calls.end());
+                CHECK(line->xs == input.tensors[slot].steps);
+                CHECK(line->ys == input.tensors[slot].values);
+                ++recorder.tab;
+                ++input.frame;
+            }
+            // The first stored probe can be nonzero after the producer drops step zero.
+            auto& trajectory = input.tensors.at("trajectory");
+            trajectory.generation = 1;
+            trajectory.steps = {1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110};
+            recorder.calls.clear();
+            const auto rolled = vm.frame(input, recorder);
+            REQUIRE_MESSAGE(rolled.ok(), rolled.error.message);
+            CHECK(std::any_of(recorder.calls.begin(), recorder.calls.end(), [](const auto& call) {
+                return call.kind == "plot_begin" && call.label.find("Retained From Step 1)") != std::string::npos;
+            }));
+            const auto trace = std::find_if(recorder.calls.begin(), recorder.calls.end(), [](const auto& call) {
+                return call.kind == "plot_line" && call.label == "True 5";
+            });
+            REQUIRE(trace != recorder.calls.end());
+            CHECK(trace->xs == trajectory.steps);
+            REQUIRE(trace->ys.size() == trajectory.steps.size());
+            for (std::size_t row = 0; row < trajectory.steps.size(); ++row) {
+                const auto start = trajectory.values.begin() + row * 10;
+                double total = 0.0;
+                for (auto value = start; value != start + 10; ++value) total += std::exp(*value);
+                CHECK(trace->ys[row] == doctest::Approx(std::exp(start[5]) / total));
+            }
+        }
+
         HeadlessImGui ui;
         ImGuiErrorCounter errors;
         caliper_ui::UiPanelHost host;

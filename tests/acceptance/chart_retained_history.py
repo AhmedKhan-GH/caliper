@@ -190,27 +190,32 @@ def series_extent(x: np.ndarray) -> list[int]:
 def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: int, min_batch_last: int,
                                   min_probe_points: int, min_probe_last: int,
                                   exact_batch_last: int | None = None,
-                                  exact_probe_last: int | None = None) -> dict[str, dict]:
+                                  exact_probe_last: int | None = None,
+                                  require_initial_trace: bool = False) -> dict[str, dict]:
     needed = ("accuracy", "loss")
     last_diag: dict[str, object] = {}
 
     def ready():
         reply = s.call("panel_data", {"panel": "digit_inspector"})
         data = reply.get("data") or {}
-        series = data.get("series") or {}
+        tensors = data.get("tensors") or {}
         last_diag.clear()
         last_diag.update({
             "error": reply.get("error"),
             "loading": data.get("loading"),
-            "series_keys": sorted(series.keys()),
+            "tensor_keys": sorted(tensors.keys()),
             "bound_sources": data.get("bound_sources"),
         })
+        trajectory = tensors.get("trajectory") or {}
+        tx = decode_values(trajectory["steps"]) if "steps" in trajectory else np.empty(0)
+        if require_initial_trace and tx.size and (tx[0] != 0 or int(tx[-1]) < min_probe_last):
+            raise Fail(f"{phase}: the first digit trace is incomplete: {series_extent(tx)}")
         if reply.get("error") or data.get("loading"):
             return None
-        if not all(k in series for k in needed):
+        if not all("steps" in tensors.get(k, {}) for k in needed):
             return None
-        ax = decode_values(series["accuracy"]["x"])
-        lx = decode_values(series["loss"]["x"])
+        ax = decode_values(tensors["accuracy"]["steps"])
+        lx = decode_values(tensors["loss"]["steps"])
         last_diag["accuracy_steps"] = series_extent(ax)
         last_diag["loss_steps"] = series_extent(lx)
         if not ax.size or not lx.size or min(ax.size, lx.size) < min_batch_points:
@@ -219,10 +224,6 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
             return None
         if exact_batch_last is not None and (int(ax[-1]) != exact_batch_last or int(lx[-1]) != exact_batch_last):
             return None
-        trajectory = (data.get("tensors") or {}).get("trajectory") or {}
-        if "steps" not in trajectory:
-            return None
-        tx = decode_values(trajectory["steps"])
         last_diag["trajectory_steps"] = series_extent(tx)
         if not tx.size or tx.size < min_probe_points or int(tx[-1]) < min_probe_last:
             return None
@@ -236,7 +237,10 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
         raise Fail(f"{err}; diag={json.dumps(last_diag)[:1600]}") from err
     out: dict[str, dict] = {}
     for slot in ("accuracy", "loss"):
-        x, y = decode_series(data, slot)
+        curve = data["tensors"][slot]
+        x, y = decode_values(curve["steps"]), decode_values(curve["values"])
+        if curve["truncated"] or curve["shape"] != [x.size] or x.size != y.size:
+            raise Fail(f"{phase}/{slot}: incomplete tensor for the training curve")
         out[slot] = assert_starts_at_zero(
             f"{phase}/class_separation/{slot}",
             x,
@@ -670,12 +674,6 @@ def drive(args: argparse.Namespace) -> dict:
             stream_url=stream_link2,
         )
         s_late = late_mid_app.connect(str(mcp_exe), deadline)
-        s_late.call("instrument_open", {"id": "spatial_robustness"})
-        late_initial = check_spatial_charts(
-            s_late, "late_midrun_initial", min_points=10, min_last_step=paused_probe_last
-        )
-        wait_spatial_page_ready(s_late, "late_midrun")
-        s_late.capture("late-midrun-spatial_robustness")
         s_late.call("instrument_open", {"id": "class_separation"})
         late_class = check_class_separation_charts(
             s_late,
@@ -684,10 +682,16 @@ def drive(args: argparse.Namespace) -> dict:
             min_batch_last=paused_batch_last,
             min_probe_points=10,
             min_probe_last=paused_probe_last,
+            require_initial_trace=True,
         )
         wait_class_separation_page_ready(s_late, "late_midrun")
         s_late.capture("late-midrun-class_separation")
         s_late.call("instrument_open", {"id": "spatial_robustness"})
+        late_initial = check_spatial_charts(
+            s_late, "late_midrun_initial", min_points=10, min_last_step=paused_probe_last
+        )
+        wait_spatial_page_ready(s_late, "late_midrun")
+        s_late.capture("late-midrun-spatial_robustness")
 
         # Open the other instruments while the run is still paused at its midpoint.
         midrun_summary: dict[str, object] = {}
@@ -793,14 +797,6 @@ def drive(args: argparse.Namespace) -> dict:
             stream_url=stream_link3, capture_chart_tabs=True,
         )
         s_post_late = late_post_app.connect(str(mcp_exe), deadline)
-        s_post_late.call("instrument_open", {"id": "spatial_robustness"})
-        report["late_subscriber"]["postrun_spatial"] = check_spatial_charts(
-            s_post_late,
-            "late_postrun_spatial",
-            min_points=20,
-            min_last_step=POSTRUN_TOTAL_STEPS,
-            exact_last_step=POSTRUN_TOTAL_STEPS,
-        )
         s_post_late.call("instrument_open", {"id": "class_separation"})
         report["late_subscriber"]["postrun_class_separation"] = check_class_separation_charts(
             s_post_late,
@@ -811,6 +807,7 @@ def drive(args: argparse.Namespace) -> dict:
             min_probe_last=POSTRUN_TOTAL_STEPS,
             exact_batch_last=POSTRUN_TOTAL_STEPS - 1,
             exact_probe_last=POSTRUN_TOTAL_STEPS,
+            require_initial_trace=True,
         )
         wait_class_separation_page_ready(s_post_late, "late_postrun")
         s_post_late.capture("late-postrun-class_separation")
@@ -818,6 +815,14 @@ def drive(args: argparse.Namespace) -> dict:
             (late_post_app.root / f"capture-{tab}").touch()
             s_post_late.until(f"late post-run {tab} plot", (late_post_app.root / f"{tab}-ready").exists, ACTION_WAIT_S)
             s_post_late.capture(f"late-postrun-class_separation-{tab}")
+        s_post_late.call("instrument_open", {"id": "spatial_robustness"})
+        report["late_subscriber"]["postrun_spatial"] = check_spatial_charts(
+            s_post_late,
+            "late_postrun_spatial",
+            min_points=20,
+            min_last_step=POSTRUN_TOTAL_STEPS,
+            exact_last_step=POSTRUN_TOTAL_STEPS,
+        )
         late_post_app.close()
         late_post_app = None
 

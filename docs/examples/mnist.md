@@ -64,7 +64,7 @@ The `digit_trajectory` source reads the retained `probe_logits` window. It selec
 
 The `cursor.*` controls read `StepHistory`. When you move the cursor between two probe steps, both panels show the newest retained probe at or before the cursor. The `class_axes_ui` piece indexes the metrics by the probe step.
 
-A late viewer receives up to 2,048 complete probe frames at the default 512-digit probe size. The 400-step stock demo records 202 probe frames. The default 14-epoch command records 1,315 probe frames. If the producer evicts earlier frames, the Digit Trace title shows the first retained step.
+A late viewer receives up to 2,048 complete probe frames at the default 512-digit probe size. The 400-step stock demo records 202 probe frames. A streamed run with the default 14-epoch training settings records 1,315 probe frames. If the producer evicts earlier frames, the Digit Trace title shows the first retained step.
 
 ### Interactive Views
 
@@ -73,7 +73,7 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 | Panel or Control | Implementation | Role |
 |---|---|---|
 | `class_projection` | `mnist_class_axes@5` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
-| `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
+| `digit_inspector` | `mnist_digit_inspector@5` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
 | `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
 
@@ -272,7 +272,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
 | `class_projection` | `mnist_class_axes@5` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
-| `digit_inspector` | `mnist_digit_inspector@4` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
+| `digit_inspector` | `mnist_digit_inspector@5` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Stroke Evidence | `digit_draw_pad@4`, `conv_layer_maps@2`, `pool_and_channel_detail@2`, `dense_layer_response@2`, `stroke_evidence@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, `fc2`, class probabilities, and occlusion evidence live. |
 | Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@5` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 

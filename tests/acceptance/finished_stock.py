@@ -175,12 +175,12 @@ def values_snapshot(s: Session, name: str) -> dict:
     if name == "class_separation":
         projection = class_projection_values(s)
         inspector = s.call("panel_data", {"panel": "digit_inspector"})["data"]
-        series = inspector["series"]["accuracy"]
-        x = decode_values(series["x"]).copy()
-        y = decode_values(series["y"]).copy()
-        loss_series = inspector["series"]["loss"]
-        lx = decode_values(loss_series["x"]).copy()
-        ly = decode_values(loss_series["y"]).copy()
+        accuracy = inspector["tensors"]["accuracy"]
+        x = decode_values(accuracy["steps"]).copy()
+        y = decode_values(accuracy["values"]).copy()
+        loss = inspector["tensors"]["loss"]
+        lx = decode_values(loss["steps"]).copy()
+        ly = decode_values(loss["values"]).copy()
         trajectory = inspector["tensors"]["trajectory"]
         tx = decode_values(trajectory["steps"]).copy()
         return {
