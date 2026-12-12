@@ -23,8 +23,10 @@ constexpr int kDigits = 512;
 struct Backend final : caliper_ui::UiBackend {
     std::vector<std::string> texts;
     int progress_bars = 0;
+    int rect_fills = 0;
     std::vector<float> bars;  // the fractions of the progress bars of this frame
     bool click_rescan = false;
+    float panel_width = 320.0f;
     float panel_height = 240.0f;
     float probabilities_height = 0.0f;
 
@@ -35,7 +37,7 @@ struct Backend final : caliper_ui::UiBackend {
     bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
     void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
     void plot_finish() override {}
-    std::pair<float, float> avail_size() override { return {320.0f, panel_height}; }
+    std::pair<float, float> avail_size() override { return {panel_width, panel_height}; }
     bool area_begin(std::string_view id, float, float, float, float height, const caliper_ui::UiAreaOptions&) override {
         if (id == "probabilities") probabilities_height = height * panel_height;
         return true;
@@ -44,6 +46,7 @@ struct Backend final : caliper_ui::UiBackend {
         ++progress_bars;
         bars.push_back(fraction);
     }
+    void canvas_rect_filled(float, float, float, float, std::uint32_t) override { ++rect_fills; }
     bool shows(const std::string& part) const {
         return std::any_of(texts.begin(), texts.end(), [&](const std::string& s) { return s.find(part) != std::string::npos; });
     }
@@ -111,6 +114,7 @@ struct Probe {
     void frame() {
         backend.texts.clear();
         backend.progress_bars = 0;
+        backend.rect_fills = 0;
         backend.bars.clear();
         ++input.frame;
         const auto out = vm.frame(input, backend);
@@ -674,4 +678,80 @@ TEST_CASE("grid pass: replies from different model steps discard the pass") {
     for (int k = 0; k < 6 && grid_count(p) < 3; ++k) p.frame();
     CHECK(grid_count(p) == 3);
     CHECK_FALSE(p.input.states.contains("sr_grid_value"));
+}
+
+TEST_CASE("probe scores v4: changing probe_digit and running a second grid pass keep complete scores and grid accuracy without progress bars") {
+    Probe p;
+    REQUIRE_MESSAGE(p.vm.load(read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_probe_scores/4/ui.luau")),
+                    p.vm.diagnostic().message);
+    p.complete_first_scan(7, 8);
+    auto labels = p.input.tensors["labels"];
+    labels.values[9] = 7.0;
+    p.input.tensors["labels"] = labels;
+
+    p.input.states["sr_digit"] = 0;
+    p.input.states["sr_true"] = 3;
+    p.input.states["sr_wrong"] = 55;
+    p.input.states["sr_pred"] = 4;
+    p.input.states["sr_loss"] = 0.3;
+    for (int c = 0; c < 10; ++c) p.input.states["sr_score_" + std::to_string(c)] = (c == 4) ? 0.82 : 0.02;
+    p.input.states["sr_land_done"] = 13;
+    p.input.states["sr_land_total"] = 13;
+    p.input.states["sr_acc_grid"] = 0.75;
+    p.input.states["sr_grid_step"] = 8;
+    p.frame();
+    REQUIRE(p.backend.progress_bars == 0);
+    REQUIRE(p.backend.shows("Wrong grid points: 55 of 775"));
+    REQUIRE(p.backend.shows("Predicted 4"));
+    REQUIRE(p.backend.shows("Grid: 75.0% at step 8"));
+
+    // Change probe_digit to 9 while landscape scan is in flight (sr_digit still 0, sr_land_done = 7):
+    // keeps prior class bars and wrong-point readout with zero ui.progress_bar calls.
+    p.input.states["probe_digit"] = 9;
+    p.input.states["sr_land_done"] = 7;
+    p.frame();
+    CHECK(p.backend.progress_bars == 0);
+    CHECK(p.backend.shows("Probe 9  /  True Class 7"));
+    CHECK(p.backend.shows("Wrong grid points: 55 of 775"));
+    CHECK(p.backend.shows("Predicted 4"));
+
+    // Narrow panels narrower than theme.space_3 (8 px and 0 px) during an active second chunk (eff_done = 7)
+    // clamp the thin recompute bar safely without throwing a Luau math.clamp error.
+    p.input.states["sr_digit"] = 9;
+    p.backend.panel_width = 8.0f;
+    p.frame();
+    CHECK(p.backend.progress_bars == 0);
+    p.backend.panel_width = 0.0f;
+    p.frame();
+    CHECK(p.backend.progress_bars == 0);
+    p.backend.panel_width = 320.0f;
+    p.input.states["sr_digit"] = 0;
+
+    // Pause at a newer model step (16): starts both a shift rescan and a second grid pass while keeping prior Grid and Shift Measures visible.
+    p.input.run_state = "paused";
+    p.model_step(16);
+    p.frame();
+    const int busy_rects = p.backend.rect_fills;
+    CHECK(p.backend.progress_bars == 0);
+    CHECK(p.backend.shows("Grid: 75.0% at step 8"));
+    CHECK(p.backend.shows("Updating: 0 of 512 digits"));
+    CHECK(p.backend.shows("Top-1 Change:"));
+    CHECK(p.backend.shows("Consistency:"));
+
+    // Detaching mid-scan hides the thin recompute bar above the retained class bars even if can_evaluate stays true.
+    p.input.run_state.reset();
+    p.frame();
+    CHECK(p.backend.rect_fills + 2 == busy_rects);
+
+    // Reattaching in "paused" at step 16 and completing the second 512-digit grid pass updates both the Grid
+    // percentage and step 16 on the same completion frame without a 1-frame stale-percentage skew.
+    p.sent.clear();
+    p.input.run_state = "paused";
+    p.frame();
+    REQUIRE(grid_count(p) == 1);
+    for (int digit = 0; digit < 511; ++digit) answer_grid(p, 16.0);
+    p.input.tensors["grid_reply"] = grid_reply(p, last_grid(p), 511, 16.0);
+    p.frame();
+    CHECK_MESSAGE(p.backend.shows("Grid: 99.2% at step 16"), p.backend.all_texts());
+    CHECK_FALSE(p.backend.shows("Grid: 75.0% at step 16"));
 }

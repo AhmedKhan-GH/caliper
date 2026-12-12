@@ -1396,12 +1396,13 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
         const bool probe = name == "digit_occlusion";
         const std::string piece = probe ? "mnist_transform_probe" : name;
         std::string version = "1";
-        if (probe) version = "7";
+        if (probe) version = "8";
         else if (piece == "digit_draw_pad") version = "4";
-        else if (name == "morph_boundary_stage") version = "4";
+        else if (name == "morph_boundary_stage") version = "5";
         else if (name == "morph_digit_selector") version = "3";
-        else if (piece == "conv_layer_maps" || piece == "pool_and_channel_detail" || piece == "dense_layer_response"
-                 || name == "mnist_probe_scores") version = "2";
+        else if (name == "mnist_probe_scores") version = "4";
+        else if (name == "spatial_robustness") version = "2";
+        else if (piece == "conv_layer_maps" || piece == "pool_and_channel_detail" || piece == "dense_layer_response") version = "2";
         else if (piece == "mnist_class_axes") version = "5";
         const std::filesystem::path path = root / "examples" / "mnist" / "pieces" / piece / version / "ui.luau";
         const std::string src = read_file_text(path);
@@ -1509,6 +1510,185 @@ TEST_CASE("ui_piece soak: 2,000 frames on every MNIST exemplar shows zero refusa
     }
 
     CHECK_MESSAGE(errors.count == 0, errors.first_message);
+}
+
+TEST_CASE("Decision Boundary v5 keeps the previous complete curve, filmstrip, and bars across pair and mode recomputes and swaps in one frame") {
+    const auto path = std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) /
+        "examples/mnist/pieces/morph_boundary_stage/5/ui.luau";
+    std::string source = read_file_text(path);
+    auto replace_once = [&](const std::string& from, const std::string& to) {
+        const auto at = source.find(from);
+        REQUIRE_MESSAGE(at != std::string::npos, from);
+        source.replace(at, from.size(), to);
+    };
+    replace_once("class_bars.draw(0, 0, cw, bars_h,", "observe_bars(0, 0, cw, bars_h,");
+    replace_once("ui.progress_bar(rows / SCAN_ROWS_MAX,", "observe_progress(rows / SCAN_ROWS_MAX,");
+    replace_once("\tscored_step = result.values[1]\n",
+                 "\tscored_step = result.values[1]\n\tstate.set(\"test_scored_alpha\", alpha)\n");
+    replace_once("\tcurve_step = work_curve_step\n\tcurve_version += 1\n",
+                 "\tcurve_step = work_curve_step\n\tcurve_version += 1\n"
+                 "\tstate.set(\"test_samples\", #samples)\n\tstate.set(\"test_curve_step\", curve_step)\n");
+    const std::string draw_hdr = "draw = function(ctx: UiContext): ()\n";
+    const auto draw_at = source.find(draw_hdr);
+    REQUIRE(draw_at != std::string::npos);
+    source.insert(draw_at + draw_hdr.size(),
+                  "        state.set(\"film_images_frame\", 0)\n"
+                  "        state.set(\"bars_this_frame\", 0)\n"
+                  "        state.set(\"progress_this_frame\", 0)\n");
+    const std::string film_img = "canvas.image(tx + 1, ty + 1, tile_s - 2, tile_s - 2, shown_film_tds[i], {";
+    const auto film_at = source.find(film_img);
+    REQUIRE(film_at != std::string::npos);
+    source.insert(film_at,
+                  "state.set(\"film_images_frame\", i)\n"
+                  "                if i == 5 then state.set(\"film_mid_sum\", shown_film_tds[5].values[1] + shown_film_tds[5].values[200] + shown_film_tds[5].values[400]) end\n"
+                  "                ");
+    source.insert(source.find("\n") + 1, R"(
+local bars_count = 0
+local function observe_bars(x: number, y: number, w: number, h: number, values: any, opts: any): ()
+    bars_count += 1
+    state.set("bars_drawn", bars_count)
+    state.set("bars_this_frame", 1)
+    state.set("bars_pred", opts.pred_class or -1)
+    class_bars.draw(x, y, w, h, values, opts)
+end
+local progress_count = 0
+local function observe_progress(fraction: number, label: string): ()
+    progress_count += 1
+    state.set("progress_drawn", progress_count)
+    state.set("progress_this_frame", 1)
+    ui.progress_bar(fraction, label)
+end
+)");
+
+    MorphRun run(source);
+    run.settle(100);
+    REQUIRE(run.in.states.value("test_samples", 0) == 38);
+    REQUIRE(run.in.states.value("film_images_frame", 0) == 9);
+    REQUIRE(run.in.states.value("bars_this_frame", 0) == 1);
+    const double initial_flip = run.in.states.at("flip_alpha").get<double>();
+    const double initial_film_sum = run.in.states.at("film_mid_sum").get<double>();
+    REQUIRE(initial_flip > 0.0);
+
+    // Switch target digit to slot 64 (class 8) and answer the 3-stage scan with a flip at an earlier row (row 3)
+    // so the new exact crossing differs from initial_flip. Across every intermediate frame (pair setup, 3-frame
+    // filmstrip rebuild, stage 1 coarse reply, stage 2 refinement reply), the previous complete curve, all 9
+    // filmstrip tile pixels, and the bottom class bars stay on screen with zero ui.progress_bar calls.
+    run.in.states["digit_b"] = 64;
+    std::vector<std::size_t> stages;
+    bool swapped = false;
+    for (int f = 0; f < 30; ++f) {
+        const auto& out = run.frame();
+        CHECK(out.plot_points_drawn > 0u);
+        CHECK(run.in.states.value("film_images_frame", 0) == 9);
+        CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+        CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+
+        const double cur_flip = run.in.states.at("flip_alpha").get<double>();
+        if (stages.size() < 3) {
+            CHECK(cur_flip == doctest::Approx(initial_flip));
+            CHECK(run.in.states.at("film_mid_sum").get<double>() == doctest::Approx(initial_film_sum));
+        }
+        if (!run.sent.empty()) {
+            const std::size_t rows = run.sent_rows();
+            if (rows > 1) {
+                stages.push_back(rows);
+                run.reply(MorphRun::sent_values(run.sent[0]), 105, 3);
+                if (stages.size() == 3) {
+                    const auto& swap_out = run.frame();
+                    CHECK(swap_out.plot_points_drawn > 0u);
+                    CHECK(run.in.states.value("film_images_frame", 0) == 9);
+                    CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+                    CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+                    CHECK(run.in.states.value("test_curve_step", -1) == 105);
+                    CHECK(run.in.states.at("flip_alpha").get<double>() != doctest::Approx(initial_flip));
+                    CHECK(run.in.states.at("film_mid_sum").get<double>() != doctest::Approx(initial_film_sum));
+                    swapped = true;
+                    break;
+                }
+            }
+        }
+    }
+    REQUIRE(stages.size() == 3);
+    CHECK(stages[0] == 16);
+    CHECK(stages[1] == 28);
+    CHECK(stages[2] == 39);
+    CHECK(swapped);
+
+    // Also switch blend mode to "sharp" while the post-scan 1-row live refresh is in flight,
+    // verify the old live request retires cleanly without blanking, and verify the retained curve,
+    // filmstrip pixels, and bars stay intact until stage 3 of the "sharp" scan swaps in one frame.
+    std::vector<double> trailing_live;
+    if (!run.sent.empty() && run.sent_rows() == 1) {
+        trailing_live = MorphRun::sent_values(run.sent[0]);
+    }
+    const double pair_flip = run.in.states.at("flip_alpha").get<double>();
+    const double pair_film_sum = run.in.states.at("film_mid_sum").get<double>();
+    run.in.states["morph_mode"] = "sharp";
+    if (!trailing_live.empty()) {
+        const auto& hold_out = run.frame();
+        CHECK(hold_out.plot_points_drawn > 0u);
+        CHECK(run.in.states.value("film_images_frame", 0) == 9);
+        CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+        CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+        CHECK(run.sent.empty());
+        run.reply(trailing_live, 105, -1);
+    }
+    std::vector<std::size_t> mode_stages;
+    bool mode_swapped = false;
+    for (int f = 0; f < 30; ++f) {
+        const auto& out = run.frame();
+        CHECK(out.plot_points_drawn > 0u);
+        CHECK(run.in.states.value("film_images_frame", 0) == 9);
+        CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+        CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+        if (mode_stages.size() < 3) {
+            CHECK(run.in.states.at("flip_alpha").get<double>() == doctest::Approx(pair_flip));
+            CHECK(run.in.states.at("film_mid_sum").get<double>() == doctest::Approx(pair_film_sum));
+        }
+        if (!run.sent.empty()) {
+            const std::size_t rows = run.sent_rows();
+            if (rows > 1) {
+                mode_stages.push_back(rows);
+                run.reply(MorphRun::sent_values(run.sent[0]), 110, 11);
+                if (mode_stages.size() == 3) {
+                    const auto& swap_out = run.frame();
+                    CHECK(swap_out.plot_points_drawn > 0u);
+                    CHECK(run.in.states.value("film_images_frame", 0) == 9);
+                    CHECK(run.in.states.value("bars_this_frame", 0) == 1);
+                    CHECK(run.in.states.value("progress_this_frame", 0) == 0);
+                    CHECK(run.in.states.value("test_curve_step", -1) == 110);
+                    CHECK(run.in.states.at("flip_alpha").get<double>() != doctest::Approx(pair_flip));
+                    CHECK(run.in.states.at("film_mid_sum").get<double>() != doctest::Approx(pair_film_sum));
+                    mode_swapped = true;
+                    break;
+                }
+            }
+        }
+    }
+    REQUIRE(mode_stages.size() == 3);
+    CHECK(mode_swapped);
+
+    // Run restart through run_state == "none" for two frames while cursor.latest still holds step 110:
+    // must dispatch zero requests and draw zero progress bars during "none", then accept step 0 immediately on "running".
+    run.in.cursor.live = true;
+    run.in.cursor.latest = 110;
+    run.in.run_state = "none";
+    for (int f = 0; f < 2; ++f) {
+        const auto& none_out = run.frame();
+        CHECK(none_out.commands.empty());
+        CHECK(run.in.states.value("progress_this_frame", -1) == 0);
+        CHECK(run.in.states.value("bars_this_frame", -1) == 0);
+    }
+    run.in.run_state = "running";
+    run.in.step = 0;
+    run.in.cursor.step = 0;
+    run.in.cursor.latest = 0;
+    run.frame();
+    REQUIRE(run.sent_rows() == 16);
+    run.reply(MorphRun::sent_values(run.sent[0]), 0, 8);
+    run.frame();
+    CHECK(run.in.states.value("test_curve_step", -1) == 0);
+    CHECK(run.in.states.value("test_samples", 0) == 15);
 }
 
 TEST_CASE("ui_piece soak: 2,000 frames on digit_draw_pad@5 and stroke_evidence@2 shows zero refusals and flat post-GC heap" * doctest::test_suite("nightly")) {
