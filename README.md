@@ -190,7 +190,7 @@ Decision Boundary shows how the model prediction changes when you blend two digi
 
 #### Digit Occlusion
 
-Digit Occlusion scans a gray square across a test digit to show which regions affect the prediction. The square uses the MNIST training mean (`0.1307`) and measures 3, 5, 6, or 28 pixels per side. Pause the run or wait for it to finish to see a complete map at one model step. For each square position, **True-Class P** shows the probability of the true class and **Top Class** shows the predicted class ID.
+Digit Occlusion scans a gray cover across a test digit to show which regions affect the prediction. The cover uses the MNIST training mean (`0.1307`). Select the 3-, 5-, or 6-pixel preset, or set the width and height from 1 to 27 pixels. Drag the cover to move it, or drag its corner to change its size. Pause the run or wait for it to finish to see a complete map at one model step. **True-Class P** shows the probability of the true class at each position. **Top Class** uses a separate color for each predicted class.
 
 ### Stable Diffusion
 
