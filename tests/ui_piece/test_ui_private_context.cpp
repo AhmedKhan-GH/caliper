@@ -290,8 +290,13 @@ end }
         ImVec2 pointer{140, 100};
         bool down = false;
         bool neighbor_clicked = false;
+        bool host_claimed_wheel = false;
         const auto draw = [&] {
             surface.begin(pointer, down);
+            const auto& destination = *ImGui::GetCurrentContext();
+            host_claimed_wheel = destination.IO.MouseWheel == 0.0f &&
+                std::any_of(destination.InputEventsTrail.begin(), destination.InputEventsTrail.end(),
+                    [](const ImGuiInputEvent& event) { return event.Type == ImGuiInputEventType_MouseWheel; });
             ImGui::SetCursorScreenPos({8, 8});
             ImGui::SetNextWindowContentSize({0, 500});
             ImGui::BeginChild("Scrollable host", {330, 235});
@@ -351,11 +356,19 @@ end }
         }
         ImGui::GetIO().AddMouseWheelEvent(0, -1);
         const auto scrolled = draw();
+        CAPTURE(scrolled[0]);
+        CAPTURE(scrolled[1]);
         CHECK((scrolled[0] > 0.0f) == !private_scrollable);
         CHECK((scrolled[1] > 0.0f) == private_scrollable);
         if (hold_neighbor) {
+            CHECK(host_claimed_wheel);
             CHECK(Input::pointer_owner(destination) == owner);
             CHECK_FALSE(neighbor_clicked);
+            {
+                const caliper_ui::UiPieceContextScope scope(host);
+                CHECK_FALSE(ImGui::IsMousePosValid());
+                CHECK(ImGui::GetCurrentContext()->InputEventsQueue.empty());
+            }
             down = false;
             draw();
             CHECK(Input::pointer_owner(destination) == owner);

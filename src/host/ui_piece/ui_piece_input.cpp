@@ -51,6 +51,7 @@ struct InputBatch {
     std::vector<ImGuiInputEvent> events;
     bool blur = false;
     bool dismiss_popup = false;
+    ImVec2 wheel_position = no_pointer;
 };
 
 ImGuiInputEvent pointer_event(ImVec2 pos, ImGuiMouseSource source) {
@@ -162,6 +163,7 @@ struct UiPieceInput::State {
     unsigned int motion_host_first_id = 0;
     int motion_count = 0;
     int motion_trail_start = 0;
+    ImVec2 wheel_previous_valid_position = no_pointer;
 
     void accept_scroll(const ImGuiContext& piece);
     bool moves_past_scroll_lock(ImVec2 position, const ImGuiIO& io) const;
@@ -421,6 +423,18 @@ struct UiPieceInput::Host {
             }
         }
         host.lock_host_input();
+    }
+
+    static void restore_wheel_pointer(ImGuiContext* piece, ImGuiContextHook* hook) {
+        const auto& state = *static_cast<const State*>(hook->UserData);
+        ImGui::RemoveContextHook(piece, hook->HookId);
+        auto& io = piece->IO;
+        io.MousePos = state.pointer;
+        const bool position_valid = ImGui::IsMousePosValid(&io.MousePos);
+        piece->MouseLastValidPos = position_valid ? io.MousePos : state.wheel_previous_valid_position;
+        io.MouseDelta = position_valid && ImGui::IsMousePosValid(&io.MousePosPrev) ?
+            ImVec2(io.MousePos.x - io.MousePosPrev.x, io.MousePos.y - io.MousePosPrev.y) : ImVec2();
+        ImGui::UpdateHoveredWindowAndCaptureFlags(io.MousePos);
     }
 
     static void offer_camera_motion(ImGuiContext* piece, ImGuiContextHook* hook) {
@@ -757,7 +771,11 @@ struct UiPieceInput::Host {
             if (!(claimed_axes & axis_bit(ImGuiAxis_Y)))
                 owned.MouseWheel.WheelY = 0.0f;
             if (target.state && (owned.MouseWheel.WheelX != 0.0f || owned.MouseWheel.WheelY != 0.0f)) {
-                move_pointer(target);
+                const auto* press = first_press(true);
+                if (press && press->hit.state != target.state)
+                    batch(*target.state).wheel_position = pointer;
+                else
+                    move_pointer(target);
                 send(*target.state, owned);
             }
             break;
@@ -1417,6 +1435,16 @@ bool UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
         blur |= batch.blur;
         dismiss_popup |= batch.dismiss_popup;
         input_time = batch.time;
+        if (ImGui::IsMousePosValid(&batch.wheel_position)) {
+            // The host already advanced this position. Queued motion would defer the wheel.
+            state.wheel_previous_valid_position = piece.MouseLastValidPos;
+            io.MousePos = batch.wheel_position;
+            ImGuiContextHook hook;
+            hook.Type = ImGuiContextHookType_NewFramePost;
+            hook.UserData = &state;
+            hook.Callback = Host::restore_wheel_pointer;
+            ImGui::AddContextHook(&piece, &hook);
+        }
         for (auto event : batch.events) {
             event.EventId = piece.InputEventsNextEventId++;
             piece.InputEventsQueue.push_back(event);
