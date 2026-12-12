@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cstdint>
 #include <deque>
+#include <utility>
 #include <vector>
 
 namespace caliper_ui {
@@ -125,7 +126,7 @@ struct UiPieceInput::State {
     Host* host = nullptr;
     int observed_frame = -1;
     int presented_frame = -1;
-    int upload_hold_frame = -1;
+    ImGuiContext* upload_hold_piece = nullptr;
     ImGuiID child_id = 0;
     ImGuiID viewport_id = 0;
     ImVec2 body_origin;
@@ -300,12 +301,14 @@ struct UiPieceInput::Host {
         Hit hit;
         std::uint64_t order = 0;
         int released_frame = -1;
+        bool cancelled = false;
     };
 
     struct Key {
         State* owner = nullptr;
         bool down = false;
         float analog = 0.0f;
+        bool cancelled = false;
     };
 
     ImGuiContext& context;
@@ -379,6 +382,9 @@ struct UiPieceInput::Host {
                 state->input.release();
         }
         host.collect(true);
+        for (auto* state : host.pieces)
+            if (state->upload_hold_piece)
+                host.finish_upload_hold(*state);
         host.publish();
     }
 
@@ -662,8 +668,7 @@ struct UiPieceInput::Host {
     }
 
     void send(State& state, const ImGuiInputEvent& event) const {
-        if (state.upload_hold_frame != context.FrameCount || event.Type != ImGuiInputEventType_Text)
-            batch(state).events.push_back(event);
+        batch(state).events.push_back(event);
     }
 
     void send_pointer(State& state, ImVec2 pos) const {
@@ -737,9 +742,9 @@ struct UiPieceInput::Host {
             }
             if (auto* owner = button.hit.state) {
                 move_pointer(button.hit);
-                if (button.hit.region != Region::outside_popup)
+                if (button.hit.region != Region::outside_popup && !button.cancelled)
                     send(*owner, event);
-                else if (event.MouseButton.Down)
+                else if (button.hit.region == Region::outside_popup && event.MouseButton.Down)
                     batch(*owner).dismiss_popup = true;
             }
             break;
@@ -764,9 +769,11 @@ struct UiPieceInput::Host {
                     if (visible(*state))
                         send(*state, event);
             } else {
-                if (event.Key.Down && !key.down)
+                if (event.Key.Down && !key.down) {
                     key.owner = keyboard_target();
-                if (key.owner)
+                    key.cancelled = false;
+                }
+                if (key.owner && !key.cancelled)
                     send(*key.owner, event);
                 if (!event.Key.Down)
                     key.owner = nullptr;
@@ -792,6 +799,7 @@ struct UiPieceInput::Host {
 
     void sample_events();
     void collect(bool final = false);
+    void finish_upload_hold(State& state);
     static ImGuiID wheel_claim_id() { return ImHashStr("##ui_piece_wheel"); }
     void claim_wheel();
     void claim_navigation();
@@ -1274,23 +1282,13 @@ void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
 
 bool UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
-    state.upload_hold_frame = host.FrameCount;
+    state.upload_hold_piece = &piece;
     if (state.popup_order)
-        state.host->collect();
-    if (state.batches.empty() || state.batches.back().frame != host.FrameCount)
-        return false;
+        Host::get(host).collect();
 
-    auto& batch = state.batches.back();
-    const bool dismiss_popup = batch.dismiss_popup;
-    batch.dismiss_popup = false;
-    // Another piece may have collected the display input before this hold was known.
-    auto& events = batch.events;
-    events.erase(std::remove_if(events.begin(), events.end(), [](const ImGuiInputEvent& event) {
-        return event.Type == ImGuiInputEventType_Text;
-    }), events.end());
-    if (events.empty() && !batch.blur)
-        state.batches.pop_back();
-
+    bool dismiss_popup = false;
+    for (auto& batch : state.batches)
+        dismiss_popup |= std::exchange(batch.dismiss_popup, false);
     if (dismiss_popup && !piece.OpenPopupStack.empty()) {
         const CurrentContext current(piece);
         ImGui::ClosePopupToLevel(0, true);
@@ -1298,10 +1296,63 @@ bool UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) 
     return dismiss_popup;
 }
 
+void UiPieceInput::Host::finish_upload_hold(State& state) {
+    auto& piece = *std::exchange(state.upload_hold_piece, nullptr);
+    const bool blur = !focused || std::any_of(state.batches.begin(), state.batches.end(),
+        [](const InputBatch& batch) { return batch.blur; });
+    // No private frame runs on this display frame, including cached promotion.
+    // Expire input after the final collection, whether another piece collected it early or late.
+    state.batches.clear();
+    state.activate_body = false;
+    for (auto& button : buttons)
+        if (button.hit.state == &state)
+            button.cancelled = true;
+    for (auto& key : keys)
+        if (key.owner == &state)
+            key.cancelled = true;
+
+    const CurrentContext current(piece);
+    auto& io = piece.IO;
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+    io.MousePos = io.MousePosPrev = state.pointer;
+    io.MouseSource = mouse_source;
+    io.AppFocusLost = !focused;
+    if (focused && !(io.ConfigFlags & ImGuiConfigFlags_NoKeyboard)) {
+        for (const auto mod : modifiers) {
+            const auto& host_key = keys[key_index(mod)];
+            if (!host_key.down)
+                continue;
+            auto& key = io.KeysData[key_index(mod)];
+            key.Down = true;
+            key.AnalogValue = host_key.analog;
+            key.DownDuration = key.DownDurationPrev = 0.0f;
+            io.KeyMods |= mod;
+        }
+        io.KeyCtrl = (io.KeyMods & ImGuiMod_Ctrl) != 0;
+        io.KeyShift = (io.KeyMods & ImGuiMod_Shift) != 0;
+        io.KeyAlt = (io.KeyMods & ImGuiMod_Alt) != 0;
+        io.KeySuper = (io.KeyMods & ImGuiMod_Super) != 0;
+    }
+    for (int key = 0; key < ImGuiKey_NamedKey_COUNT; ++key)
+        if (!io.KeysData[key].Down)
+            piece.KeysOwnerData[key] = ImGuiKeyOwnerData{};
+
+    // A released or cancelled private capture does not change the host press owner.
+    if (piece.ActiveId && (blur || piece.ActiveId != piece.InputTextState.ID))
+        ImGui::ClearActiveID();
+    if (blur) {
+        ImGui::FocusWindow(nullptr);
+        state.ime = {};
+        state.active_text = state.capture_keyboard = false;
+    }
+}
+
 void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
     auto& router = Host::get(host);
-    state.upload_hold_frame = -1;
+    state.upload_hold_piece = nullptr;
     state.private_frame_time = host.Time;
     if (router.sampled_frame != host.FrameCount || !router.pending_events.empty() ||
         state.body.Contains(router.pointer)) {
@@ -1516,7 +1567,7 @@ void UiPieceInput::release() {
     if (state.host)
         state.host->forget(state);
     state.observed_frame = -1;
-    state.upload_hold_frame = -1;
+    state.upload_hold_piece = nullptr;
     state.private_body = nullptr;
     state.activate_body = false;
     state.batches.clear();

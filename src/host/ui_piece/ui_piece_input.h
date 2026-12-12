@@ -25,7 +25,7 @@ public:
     // Register the host placeholder even when the script does not draw.
     void observe(ImGuiContext& host, ImGuiWindow& child);
 
-    // Report an outside popup dismissal on a display frame without a script draw.
+    // Mark a no-script upload frame and report an outside popup dismissal.
     bool collect_upload_hold(ImGuiContext& host, ImGuiContext& piece);
 
     // Call before private NewFrame, then after private Render with the host current.
