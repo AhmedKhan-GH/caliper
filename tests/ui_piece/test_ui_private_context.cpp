@@ -276,10 +276,22 @@ end }
 )luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
-    const auto verify = [&](bool private_scrollable) {
+    const auto verify = [&](bool private_scrollable, bool hold_neighbor = false) {
+        caliper_ui::UiPanelHost neighbor;
+        if (hold_neighbor) {
+            neighbor.set_piece("wheel neighbor", "wheel neighbor", R"luau(
+return { draw = function(_ctx: UiContext)
+    if ui.button("Hold", 120, 36) then state.set("clicked", true) end
+end }
+)luau");
+            REQUIRE_MESSAGE(neighbor.diagnostic().ok(), neighbor.diagnostic().message);
+        }
         input.states["scrollable"] = private_scrollable;
+        ImVec2 pointer{140, 100};
+        bool down = false;
+        bool neighbor_clicked = false;
         const auto draw = [&] {
-            surface.begin({140, 100}, false);
+            surface.begin(pointer, down);
             ImGui::SetCursorScreenPos({8, 8});
             ImGui::SetNextWindowContentSize({0, 500});
             ImGui::BeginChild("Scrollable host", {330, 235});
@@ -298,6 +310,13 @@ end }
                 }
             }
             ImGui::EndChild();
+            if (hold_neighbor) {
+                caliper_ui::UiFrameInput neighbor_input;
+                neighbor_input.frame = input.frame;
+                const auto right = neighbor.draw({350, 12}, {505, 190}, neighbor_input, {});
+                REQUIRE_MESSAGE(right.error.ok(), right.error.message);
+                neighbor_clicked = wrote(right, "clicked");
+            }
             surface.end();
             REQUIRE_MESSAGE(out.error.ok(), out.error.message);
             return std::array{host_scroll, piece_scroll, piece_scroll_max};
@@ -307,13 +326,45 @@ end }
         CHECK(initial[0] == 0.0f);
         CHECK(initial[1] == 0.0f);
         CHECK((initial[2] > 0.0f) == private_scrollable);
+        using Input = caliper_ui::UiPieceInput;
+        auto& destination = *ImGui::GetCurrentContext();
+        const Input* owner = nullptr;
+        if (hold_neighbor) {
+            pointer = {405, 38};
+            draw();
+            down = true;
+            draw();
+            owner = Input::pointer_owner(destination);
+            REQUIRE(owner != nullptr);
+            {
+                const caliper_ui::UiPieceContextScope scope(neighbor);
+                REQUIRE_NE(ImGui::GetCurrentContext()->ActiveId, 0);
+            }
+            pointer = {140, 100};
+            draw();
+            REQUIRE(Input::pointer_owner(destination) == owner);
+            REQUIRE(destination.WheelingWindow == nullptr);
+            {
+                const caliper_ui::UiPieceContextScope scope(host);
+                REQUIRE(ImGui::GetCurrentContext()->WheelingWindow == nullptr);
+            }
+        }
         ImGui::GetIO().AddMouseWheelEvent(0, -1);
         const auto scrolled = draw();
         CHECK((scrolled[0] > 0.0f) == !private_scrollable);
         CHECK((scrolled[1] > 0.0f) == private_scrollable);
+        if (hold_neighbor) {
+            CHECK(Input::pointer_owner(destination) == owner);
+            CHECK_FALSE(neighbor_clicked);
+            down = false;
+            draw();
+            CHECK(Input::pointer_owner(destination) == owner);
+            CHECK_FALSE(neighbor_clicked);
+        }
     };
     SUBCASE("scrollable private body") { verify(true); }
     SUBCASE("host fallback") { verify(false); }
+    SUBCASE("a neighboring ordinary button keeps its release while the hovered body scrolls") { verify(true, true); }
 }
 
 TEST_CASE("ui_piece: the wheel lock follows motion across the panel boundary") {
@@ -656,18 +707,19 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     constexpr auto index_max = std::numeric_limits<ImDrawIdx>::max();
     constexpr int rects_per_list = index_max / 8 + 1;
     constexpr ImU32 color = 0xFF228844u;
-    const auto draw_list = [=](const char* name) {
+    constexpr ImU32 second_color = 0xFF884422u;
+    const auto draw_list = [=](const char* name, ImU32 fill) {
         ImGui::BeginChild(name, {180, 160});
         ImDrawList* list = ImGui::GetWindowDrawList();
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         for (int i = 0; i < rects_per_list; ++i)
-            list->AddRectFilled(pos, {pos.x + 24, pos.y + 24}, color);
+            list->AddRectFilled(pos, {pos.x + 24, pos.y + 24}, fill);
         CHECK(list->VtxBuffer.Size <= index_max);
         ImGui::EndChild();
     };
-    draw_list("Left");
+    draw_list("Left", color);
     ImGui::SameLine();
-    draw_list("Right");
+    draw_list("Right", second_color);
     ImGui::EndChild();
     ImGui::End();
     ImGui::Render();
@@ -685,6 +737,7 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     ImGui::EndChild();
     destination.end(false);
     CHECK(drew_color(color));
+    CHECK(drew_color(second_color));
 }
 
 TEST_CASE("ui_piece: a first image upload preserves the host press") {

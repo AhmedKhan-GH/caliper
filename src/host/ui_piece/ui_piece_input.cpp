@@ -932,8 +932,14 @@ void UiPieceInput::Host::claim_wheel() {
     position = ImFloor(position);
     const double display_time = context.Time + io.DeltaTime;
     const auto* press = first_press();
-    auto target = press ? press->hit : hit_at(position, false, Visibility::current, viewport);
-    if (!press && !ctrl) {
+    const Axes incoming_axes = (wheel.x != 0.0f ? axis_bit(ImGuiAxis_X) : 0) |
+        (wheel.y != 0.0f ? axis_bit(ImGuiAxis_Y) : 0);
+    // A button keeps its release. Only explicit item wheel ownership redirects scrolling.
+    const bool press_targets_wheel = press &&
+        (press->hit.region == Region::none || press->hit.popup_press() ||
+         (press->hit.state && (press->hit.state->active_wheel_axes & incoming_axes)));
+    auto target = press_targets_wheel ? press->hit : hit_at(position, false, Visibility::current, viewport);
+    if (!press_targets_wheel && !ctrl) {
         if (auto* locked = active_scroll_lock(viewport);
             locked && locked->keeps_scroll_lock(position, io, display_time))
             target = {locked, Region::body};
