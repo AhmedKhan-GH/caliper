@@ -9,6 +9,7 @@
 #include <implot3d.h>
 
 #include <array>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -196,7 +197,7 @@ TEST_CASE("ui_piece: empty and failed private frames preserve neighboring output
     auto* const host_plot = ImPlot::GetCurrentContext();
     auto* const host_plot3d = ImPlot3D::GetCurrentContext();
     caliper_ui::UiPanelHost first, second;
-    first.set_piece("first", "first", R"luau(
+    const std::string first_source = R"luau(
 return { draw = function(ctx: UiContext)
     if ctx.frame == 2 then return end
     ui.area("part", 0, 0, 1, 1, function()
@@ -206,7 +207,8 @@ return { draw = function(ctx: UiContext)
         canvas.finish()
     end)
 end }
-)luau");
+)luau";
+    first.set_piece("first", "first", first_source);
     second.set_piece("second", "second", R"luau(
 return { draw = function(_ctx: UiContext)
     canvas.begin("ink", 90, 90)
@@ -218,7 +220,10 @@ end }
     REQUIRE_MESSAGE(second.diagnostic().ok(), second.diagnostic().message);
 
     caliper_ui::UiFrameInput input;
-    for (input.frame = 1; input.frame <= 4; ++input.frame) {
+    for (input.frame = 1; input.frame <= 5; ++input.frame) {
+        // Script errors latch. A replacement source can publish a new frame.
+        if (input.frame == 5)
+            first.set_piece("first", "first-replacement", first_source);
         surface.begin({3, 3}, false);
         const auto left = first.draw({12, 12}, {220, 220}, input, {});
         CHECK(ImGui::GetCurrentContext() == host_imgui);
@@ -227,8 +232,8 @@ end }
         const auto right = second.draw({240, 12}, {480, 220}, input, {});
         surface.end();
         CHECK(right.error.ok());
-        CHECK(left.error_card == (input.frame == 3));
-        CHECK(drew_color(0xFF228844u) == (input.frame == 1 || input.frame == 4));
+        CHECK(left.error_card == (input.frame == 3 || input.frame == 4));
+        CHECK(drew_color(0xFF228844u) == (input.frame == 1 || input.frame == 5));
         CHECK(drew_color(0xFF4455AAu));
     }
 }
@@ -255,6 +260,8 @@ end }
     };
     const auto empty = draw();
     REQUIRE_MESSAGE(empty.error.ok(), empty.error.message);
+    CHECK_FALSE(empty.loading);
+    CHECK_FALSE(empty.partial_frame);
     const auto failed = draw();
     CHECK(failed.error.code == caliper_codes::kProgramUiOverSteps);
     CHECK(failed.retried_after_gc);
