@@ -792,7 +792,7 @@ TEST_CASE("retain_series preserves stamped history across wire chunks and restor
         catalog.retain_series("accuracy", chunk_start, vals, stps);
     }
 
-    // Now open Class Separation (history = 65536) after all 5,000 samples arrived; the display ring holds only 4,096.
+    // Now open Class Separation after all 5,000 samples arrived. Use a shorter synthetic display window.
     const auto bp = blueprint::parse_toml(
         "caliper_blueprint = 4\n"
         "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 65536\n"
@@ -1138,6 +1138,61 @@ TEST_CASE("retained vector samples preserve the first step past 65536 samples") 
     CHECK(kept.front().second.element(0) == static_cast<float>(width - 1));
     CHECK(kept.back().first == 16);
     CHECK(kept.back().second.element(0) == static_cast<float>(count - 1));
+}
+
+TEST_CASE("probe replay retains complete frames past the old 1024-step depth") {
+    Fixture f("history = 65536\n[[source]]\nid = 'probe'\n"
+              "catalog = 'live:probe.class_separation.logits'\nhistory = 65536\n");
+    constexpr std::size_t frames = 1026;   // Initial probe, first batch, and 1,024 even steps.
+    std::vector<std::int64_t> steps(frames * 2);
+    for (std::size_t i = 0; i < frames; ++i) {
+        const std::int64_t step = i < 2 ? i : 2 * (i - 1);
+        steps[2 * i] = steps[2 * i + 1] = step;
+    }
+    for (int col = 0; col < 10; ++col) {
+        std::vector<float> samples(steps.size());
+        for (std::size_t i = 0; i < samples.size(); ++i)
+            samples[i] = static_cast<float>(col + steps[i]);
+        f.catalog->retain_series("stream", "probe.class_separation.logits_history.2." + std::to_string(col),
+                                 0, samples, steps, steps.size());
+    }
+    LiveCatalog::ViewFrame announced;
+    announced.name = "probe.class_separation.logits";
+    announced.kind = CALIPER_LIVE_KIND_HEATMAP;
+    f.catalog->apply(true, "stream", {announced});
+    const auto kept = f.history.window("probe", 0, 2048);
+    REQUIRE(kept.size() == frames);
+    for (std::size_t i = 0; i < frames; ++i) CHECK(kept[i].first == steps[2 * i]);
+    CHECK(kept.front().second.element(19) == 9);
+    CHECK(kept.back().second.element(19) == 2057);
+}
+
+TEST_CASE("same-session replay replaces a fork without discarding matching history") {
+    Fixture f("history = 64\n[[source]]\nid = 'probe'\ncatalog = 'live:probe'\nhistory = 64\n");
+    f.history.select_run("managed");
+    const std::vector<float> old{10, 11, 12, 13};
+    const std::vector<float> snapshot{42};
+    const std::vector<float> branch{10, 11, 12, 13, 21, 22};
+    const std::vector<std::int64_t> branch_steps{0, 1, 2, 3, 1, 2};
+    f.catalog->apply(true, "stream", {stamped_series("act", 1, old, {0, 1, 2, 3}),
+                                     frame("probe", 1, snapshot, 3)});
+    REQUIRE(f.history.at("probe", 3));
+    const auto replay = [&] {
+        f.catalog->reset_retained_series();
+        f.catalog->retain_series("stream", "act", 0, branch, branch_steps, branch.size());
+    };
+    replay();
+    const auto kept = f.history.window("act", 0, 3);
+    REQUIRE(kept.size() == 3);
+    CHECK(kept.front().first == 0);
+    CHECK(kept[1].second.element(0) == 21);
+    CHECK(kept.back().first == 2);
+    CHECK(kept.back().second.element(0) == 22);
+    CHECK_FALSE(f.history.at("probe", 3));
+
+    f.history.append_view("live:probe", 2, kept.back().second, false, CALIPER_LIVE_KIND_HEATMAP);
+    replay();
+    CHECK(f.history.at("probe", 2));
 }
 
 TEST_CASE("series replay allocations share the step history budget") {

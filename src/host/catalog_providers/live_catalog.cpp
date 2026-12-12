@@ -291,11 +291,14 @@ std::size_t backfill_start_of(const std::vector<std::int64_t>& steps, std::size_
 
 // A fork keeps its prefix through the rewind step. The later sample wins
 // where two samples have the same stamp.
-std::vector<std::size_t> current_series_indices(const std::vector<std::int64_t>& steps, std::size_t count) {
+std::vector<std::size_t> current_series_indices(const std::vector<std::int64_t>& steps, std::size_t count,
+                                                std::optional<std::int64_t>* rewind = nullptr) {
     std::vector<std::size_t> indices;
     indices.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
         if (steps[i] == INT64_MIN) continue;
+        if (rewind && !indices.empty() && steps[indices.back()] > steps[i])
+            *rewind = steps[i];
         while (!indices.empty() && steps[indices.back()] >= steps[i]) indices.pop_back();
         indices.push_back(i);
     }
@@ -506,6 +509,7 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
     std::vector<std::int64_t> tail_steps;
     std::size_t tail_offset = 0;
     bool replay = false;
+    std::optional<std::int64_t> replay_fork;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         select_retained_session(wire_session);
@@ -533,7 +537,7 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
             const auto end = static_cast<std::size_t>(r.replay_total > r.first ? r.replay_total - r.first : 0);
             r.replay_total = 0;
             if (options_.history) {
-                const auto indices = current_series_indices(r.steps, end);
+                const auto indices = current_series_indices(r.steps, end, &replay_fork);
                 std::vector<float> samples;
                 samples.reserve(indices.size() + r.values.size() - end);
                 tail_steps.reserve(samples.capacity());
@@ -565,7 +569,7 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
     const CursorState before = options_.history->cursor();
     options_.history->append_view(make_catalog_id(CatalogKind::live, name), tail_steps, tail_tensor, tail_offset,
                                   CALIPER_LIVE_KIND_SERIES, corrections,
-                                  replay ? std::optional<std::size_t>(0) : std::nullopt, replay);
+                                  replay ? std::optional<std::size_t>(0) : std::nullopt, replay, replay_fork);
     push_clamped_cursor_event(before, options_.history->cursor());
 }
 
@@ -579,8 +583,11 @@ void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std
     const std::size_t count = std::min(values.size(), steps.size());
     if (count > std::numeric_limits<std::uint64_t>::max() - start) return;
     if (history.first_totals[column] == 0) history.first_totals[column] = std::max(total, start + count);
-    // Match the Class Separation probe source depth and the existing source byte budget.
-    const std::size_t depth = std::min<std::size_t>(1024, kHistorySourceBytes / (rows * kProbeClasses * sizeof(float)));
+    // A frame occupies one vector per column in the stamped wire series.
+    // Keep as many complete frames as fit the wire, source, and blueprint limits.
+    const std::size_t depth = std::min({static_cast<std::size_t>(caliper_builder::blueprint::limits::kHistorySteps),
+                                        kMaxRetainedSeries / rows,
+                                        static_cast<std::size_t>(kHistorySourceBytes / (rows * kProbeClasses * sizeof(float)))});
     for (std::size_t at = 0; at < count;) {
         const auto sequence = (start + at) / rows;
         const auto row = static_cast<std::size_t>((start + at) % rows);
@@ -657,6 +664,7 @@ bool LiveCatalog::refill_probe_history(bool will_clear_history) {
     }
     const CursorState before = options_.history->cursor();
     const bool changed = options_.history->refill_view(id, history.ready, CALIPER_LIVE_KIND_HEATMAP, kProbeAxes);
+    if (!changed && options_.history->refills_suspended()) history.dirty = true;
     push_clamped_cursor_event(before, options_.history->cursor());
     return changed;
 }

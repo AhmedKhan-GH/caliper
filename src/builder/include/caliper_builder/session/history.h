@@ -261,12 +261,13 @@ public:
     // epoch without starting a new epoch. Corrections to earlier samples
     // replace or erase a kept step without rewinding the run. With replay,
     // the initial subscription prefix can also extend the previous attachment.
+    // A replay with a fork stamp replaces any stale branch it overlaps.
     // INT64_MIN tail entries are skipped.
     void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
                      const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0,
                      const SeriesCorrections& corrections = {},
                      std::optional<std::size_t> backfill_from = std::nullopt,
-                     bool replay = false);
+                     bool replay = false, std::optional<std::int64_t> replay_fork = std::nullopt);
 
     // Refill complete tensor frames from the current wire epoch in one update.
     // Older stamps do not start a new epoch. Returns true when history changes.

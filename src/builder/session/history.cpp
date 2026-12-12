@@ -1185,7 +1185,8 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
 void StepHistory::append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
                               const TensorData& value, std::size_t offset, std::uint32_t kind,
                               const SeriesCorrections& corrections,
-                              std::optional<std::size_t> backfill_from, bool replay) {
+                              std::optional<std::size_t> backfill_from, bool replay,
+                              std::optional<std::int64_t> replay_fork) {
     if (!value.valid()) return;
     const std::size_t count = std::min<std::size_t>(steps.size(), static_cast<std::size_t>(value.numel()));
     offset = std::min(offset, count);
@@ -1244,6 +1245,26 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         if (r.plan.catalog == catalog_id && r.plan.declared) targets.push_back(&r);
     if (targets.empty()) return;
 
+    if (replay && replay_fork && first_backfill < first_new) {
+        const auto seen = impl_->newest.find(catalog_id);
+        bool stale_branch = seen != impl_->newest.end() && seen->second > entries[first_new - 1].first;
+        const auto raw = impl_->rings.find(catalog_id);
+        if (!stale_branch && raw != impl_->rings.end()) {
+            for (std::size_t i = first_backfill; i < first_new; ++i) {
+                const auto& [step, sample] = entries[i];
+                if (step < *replay_fork) continue;
+                const auto prev = raw->second.values.find(step);
+                if (prev == raw->second.values.end()) continue;
+                if (prev->second.nbytes() != sample.nbytes() || prev->second.dtype() != sample.dtype() ||
+                    std::memcmp(prev->second.data(), sample.data(), sizeof(float)) != 0) {
+                    stale_branch = true;
+                    break;
+                }
+            }
+        }
+        if (stale_branch) impl_->new_epoch(*replay_fork);
+    }
+
     // Moving the last existing stamp can change the boundary for a new tail.
     // A different marker means another source already moved the run to a new epoch.
     if (const auto old = impl_->newest.find(catalog_id);
@@ -1263,10 +1284,10 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const auto& [step, scalar] = entries[i];
         if (i >= first_backfill && i < first_new) {
-            if (impl_->under_pressure) continue;
             const auto seen = impl_->newest.find(catalog_id);
             if (!replay && had_newest_before_backfill && seen != impl_->newest.end() && step > seen->second) continue;
             max_backfilled = max_backfilled ? std::max(*max_backfilled, step) : step;
+            if (impl_->under_pressure) continue;
         } else if (i >= first_new) {
             if (i == first_new) seed_newest();
             const auto seen = impl_->newest.find(catalog_id);

@@ -6,7 +6,8 @@ title = "Class Separation"
 [[source]]
 id = "probe_logits"
 catalog = "live:probe.class_separation.logits"
-history = 1024
+# The wire sample and StepHistory source byte limits bound the available frames.
+history = 65536
 
 [[source]]
 id = "probe_labels"
