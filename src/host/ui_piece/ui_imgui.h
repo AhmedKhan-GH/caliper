@@ -18,6 +18,8 @@ namespace caliper_host { struct LoadSurface; }
 
 namespace caliper_ui {
 
+class UiPieceInput;
+
 struct UiLookColors {
     ImFont* ui_font = nullptr;
     ImFont* mono_font = nullptr;
@@ -291,6 +293,7 @@ public:
     // another run. The next frame starts from the loading surface.
     void reset_frames();
 
+    const UiPieceInput& piece_input() const;
     const UiDiagnostic& diagnostic() const;
     std::uint64_t frames_drawn() const;
     std::size_t collect_garbage();

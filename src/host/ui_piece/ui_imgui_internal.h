@@ -131,6 +131,7 @@ public:
     // In the control chrome, a disabled block draws with the chrome's own disabled tokens (label faint, border
     // rule_faint, no fill), as sternbild::key_button does, and not with the style alpha. Other pieces keep the alpha.
     void set_control_chrome(bool on) { control_chrome_ = on; }
+    void set_table_font(ImFont* font) { table_font_ = font; }
     void disabled_begin(bool disabled) override;
     void disabled_end() override;
     void set_cursor_pos(float x, float y) override;
@@ -858,6 +859,7 @@ public:
     void draw_field_value_column(ImVec2 origin, float value_w, float row_h, std::string_view value_text);
 
     const UiLookColors& look_;
+    ImFont* table_font_ = nullptr;
     bool control_chrome_ = false;
     // One entry for each open disabled block: whether it pushed the chrome's tokens, and so must pop them.
     std::vector<bool> disabled_tokens_;
