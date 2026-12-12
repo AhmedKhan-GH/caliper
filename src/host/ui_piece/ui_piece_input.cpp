@@ -498,6 +498,9 @@ struct UiPieceInput::Host {
         const ImVec2 resize_padding(std::max(padding.x, border), std::max(padding.y, border));
         ImGuiWindow* top = nullptr;
         for (auto* window : context.Windows) {
+            // EndFrame hides the unused implicit window after the router's hook.
+            if (window->IsFallbackWindow && !window->WriteAccessed && (current_only || !window->WasActive))
+                continue;
             if ((!window->Active && (current_only || !window->WasActive)) || window->Hidden ||
                 (window->Flags & ImGuiWindowFlags_NoMouseInputs) || window->Viewport != viewport) {
                 continue;
@@ -534,10 +537,12 @@ struct UiPieceInput::Host {
             a = a->ParentWindow;
         while (b->ParentWindow != a->ParentWindow)
             b = b->ParentWindow;
-        if (a->Active != b->Active)
+        if (!a->Active || !b->Active) {
+            // A later sibling can still cover this piece in the last visible frame.
+            if (a->WasActive && b->WasActive)
+                return ImGui::IsWindowAbove(a, b);
             return a->Active;
-        if (!a->Active)
-            return ImGui::IsWindowAbove(a, b);
+        }
         constexpr ImGuiWindowFlags overlay_flags = ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip;
         const auto a_overlay = a->Flags & overlay_flags;
         const auto b_overlay = b->Flags & overlay_flags;
