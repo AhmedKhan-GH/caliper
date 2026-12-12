@@ -1086,6 +1086,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         "${CMAKE_CURRENT_BINARY_DIR}/chart-retained-history-captures"
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/chart-retained-history-work" --ctest)
+    # Use the same CTest hang guard as caliper_mnist_ui_piece_acceptance.
     set_tests_properties(caliper_chart_retained_history_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 360
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
