@@ -256,6 +256,62 @@ def test_budgets_and_zoom(server, device):
     run(go())
 
 
+@pytest.mark.parametrize(("point_device", "label_device"), [
+    ("cpu", "cpu"),
+    pytest.param("mps", "cpu", marks=pytest.mark.skipif(not MPS, reason="no MPS device")),
+    pytest.param("cuda:0", "cpu", marks=(
+        pytest.mark.gpu,
+        pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+    )),
+    pytest.param("cuda:0", "cuda:0", marks=(
+        pytest.mark.gpu,
+        pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+    )),
+])
+def test_named_points_label_devices(server, point_device, label_device):
+    coords = torch.arange(12, dtype=torch.float32).reshape(4, 3)
+    labels = torch.tensor([2, 0, 1, 2])
+    z, y = coords.to(point_device), labels.to(label_device)
+
+    def step():
+        caliper.points(z, y, "emb", classes=3, rate=0, dims=("point",))
+
+    async def go():
+        async with Client(server) as c:
+            await c.subscribe(1, "emb", {"index": {"point": [1, 4]}}, pump=step)
+            s = await c.expect(w.Snapshot, pump=step, pred=lambda m: m.sub == 1)
+            assert s.points_dims == 3 and s.label_count == 3
+            np.testing.assert_array_equal(arr(s), coords[1:].numpy())
+            np.testing.assert_array_equal(s.aux.array(), labels[1:].float().numpy())
+    run(go())
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(("point_device", "label_device"), [
+    pytest.param("cpu", "cuda:0", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires CUDA")),
+    pytest.param("cuda:0", "cuda:1", marks=pytest.mark.skipif(
+        torch.cuda.device_count() < 2, reason="requires two CUDA devices")),
+])
+def test_named_points_reject_foreign_labels(server, point_device, label_device):
+    z = torch.arange(9, dtype=torch.float32, device=point_device).reshape(3, 3)
+    y = torch.tensor([2, 0, 1], device=label_device)
+
+    def points(labels):
+        return caliper.points(z, labels, "emb", classes=3, rate=0, dims=("point",))
+
+    assert points(y) is False
+    cpu_labels = y.cpu()
+
+    async def go():
+        async with Client(server) as c:
+            await c.subscribe(1, "emb", pump=lambda: points(cpu_labels))
+            await c.expect(w.Snapshot, pump=lambda: points(cpu_labels))
+            with pytest.raises(ValueError, match=f"labels on {label_device} but points on {point_device}"):
+                points(y)
+    run(go())
+
+
 def test_offer_and_update_fetch_only_what_is_subscribed(server):
     calls = {"a": 0, "b": 0}
     ta, tb = torch.randn(4, 6), torch.randn(5, 7)

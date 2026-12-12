@@ -443,8 +443,9 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
         z (torch.Tensor): The points, `(N, 2)` or `(N, 3)`. With `dims`, one more leading
             dimension per name.
         labels (torch.Tensor | None): Per-point labels or values, shape `(N,)`, on the device of `z`
-            or on the CPU. CPU labels for MPS points are copied to the device without waiting for
-            its queue, from a private copy. The caller may reuse its CPU tensor at once.
+            or on the CPU, also with `dims` or `data_view`. CPU labels for MPS points are copied
+            to the device without waiting for its queue, from a private copy. The caller may reuse
+            its CPU tensor at once.
             The snapshot plan copies labels on the same CUDA device to the CPU with the points.
             `None` draws one flat color.
         name (str): View id. The same name updates the view in place.
@@ -958,9 +959,28 @@ def _dv_show_plan(t, cm, vmin, vmax, extra):
 
 
 def _dv_points_plan(z, labels, classes, cm, extra):
+    import torch
+
     vmin, vmax, name, dims, dv = extra
+    lab = labels
+    if labels is not None:
+        if not isinstance(z, torch.Tensor):
+            z = torch.as_tensor(z)
+        source_device = z.device
+
+        def check_labels(value):
+            if value is None:
+                return None
+            if not isinstance(value, torch.Tensor):
+                value = torch.as_tensor(value)
+            if value.device.type != "cpu" and value.device != source_device:
+                raise ValueError(f"points: labels on {value.device} but points on {source_device}")
+            return value
+
+        # for_call and take_rows can copy their inputs to the CPU. Check the original devices.
+        lab = (lambda: check_labels(labels())) if callable(labels) else check_labels(labels)
     e, x = _dataview.REGISTRY.for_call(name, "points", dims, dv, z)
-    return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": labels, "classes": classes,
+    return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": lab, "classes": classes,
                                                           "cmap": cm, "vmin": vmin, "vmax": vmax}))
 
 
