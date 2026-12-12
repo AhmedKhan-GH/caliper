@@ -601,7 +601,9 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
         f.kind = st.kind;
         frames.push_back(std::move(f));
     }
-    if (caliper_live::Source* src = caliper_live_stream(core)) {   // 3.2 draft: the views' cadence
+    std::string wire_session;
+    if (caliper_live::Source* src = caliper_live_stream(core)) {
+        wire_session = src->frame_session();
         if (src->retains_history())
             for (auto& f : frames)
                 f.retained = f.step.has_value() && f.kind != CALIPER_LIVE_KIND_SERIES &&
@@ -617,7 +619,7 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
             for (ViewFrame& f : frames)
                 if (const auto it = cadences.find(f.name); it != cadences.end()) f.note = cadence_note(it->second);
     }
-    apply(true, session, frames, std::move(state));
+    apply(true, wire_session.empty() ? session : wire_session, frames, std::move(state));
 }
 
 void LiveCatalog::set_publication(LivePublicationState state) {
@@ -639,6 +641,9 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
     bool new_attachment = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // The receive thread can start the next session while the frame still
+        // holds the old view list. Keep that frame out of the new history.
+        if (attached && !retained_session_.empty() && retained_session_ != session) return;
         set_publication(std::move(state));
         if (!attached) {
             if (attached_ || !views_.empty()) {
@@ -657,10 +662,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
         if (new_attachment) {
-            const bool keep_retained =
-                (!retained_session_.empty() && (retained_session_ == session || session_ != retained_session_)) ||
-                (retained_session_.empty() && fresh_retention_);
-            if (!keep_retained && attached_ && !session_.empty() && session_ != session) {
+            if (retained_session_.empty() && !fresh_retention_ && attached_ && !session_.empty() &&
+                session_ != session) {
                 retained_series_.clear();
                 retained_session_.clear();
             }

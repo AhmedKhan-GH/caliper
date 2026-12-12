@@ -335,6 +335,8 @@ public:
     virtual std::vector<ReceivedResource> take_resources() { return {}; }
 
     // ---- wire protocol 3.2 draft: series step stamps (frame thread) --------------
+    // The wire session that supplied the view list from the last sync.
+    virtual std::string frame_session() const { return {}; }
     // The step stamp of each value in [first, first + count) of series view `name`
     // (INT64_MIN where a value has no stamp or sits in a gap); false when the
     // view is not a series or received no stamps.

@@ -979,3 +979,40 @@ TEST_CASE("pending stream attach, hub session switch, and detached ended-run ref
     CHECK(kept_b.back().first == 79);
     CHECK(kept_b.front().second.element(0) == doctest::Approx(0.8f));
 }
+
+TEST_CASE("a frame from the previous session cannot supply a retained prefix for the next session") {
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 64\n");
+    REQUIRE(bp.ok());
+
+    StepHistory history;
+    history.configure(bp.blueprint, "class_separation");
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+
+    const std::vector<float> old_values{0.1f, 0.2f, 0.3f};
+    const std::vector<std::int64_t> old_steps{0, 1, 2};
+    catalog.retain_series("old", "accuracy", 0, old_values, old_steps);
+    const auto old_frame = stamped_series("accuracy", 1, old_values, old_steps);
+    catalog.apply(true, "old", {old_frame});
+    REQUIRE(history.window("accuracy", 0, 2).size() == 3);
+
+    // The new session can retain a tail before the frame thread has applied
+    // its VIEWS. A stale frame must never fill its missing prefix.
+    const std::vector<float> new_values{0.7f, 0.8f};
+    const std::vector<std::int64_t> new_steps{1, 2};
+    catalog.retain_series("new", "accuracy", 1, new_values, new_steps);
+    catalog.apply(true, "old", {old_frame});
+
+    auto new_frame = stamped_series("accuracy", 1, new_values, new_steps);
+    new_frame.series_total = 3;
+    catalog.apply(true, "new", {new_frame});
+    const auto kept = history.window("accuracy", 0, 2);
+    REQUIRE(kept.size() == 2);
+    CHECK(kept.front().first == 1);
+    CHECK(kept.front().second.element(0) == doctest::Approx(0.7f));
+    CHECK(kept.back().first == 2);
+    CHECK(kept.back().second.element(0) == doctest::Approx(0.8f));
+}

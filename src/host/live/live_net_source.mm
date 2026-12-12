@@ -275,6 +275,7 @@ public:
         if (views_gen_ == seen_gen_) return false;
         seen_gen_ = views_gen_;
         frame_views_ = views_;
+        frame_session_ = views_session_;
         views->clear();
         for (const auto& v : frame_views_) views->push_back({v->key, v->name, v->kind});
         return true;
@@ -590,6 +591,8 @@ public:
         std::lock_guard<std::mutex> g(mu_);
         return cadences_;
     }
+
+    std::string frame_session() const override { return frame_session_; }
 
     bool series_steps(const std::string& name, uint64_t first, size_t count, std::vector<int64_t>* out) override {
         if (!out) return false;
@@ -1536,7 +1539,6 @@ private:
             }
         std::vector<std::shared_ptr<NetView>> old = views_snapshot();
         const bool same_session = views_session_ == session_id_;
-        views_session_ = session_id_;
         std::vector<std::shared_ptr<NetView>> next;
         for (const wire::ViewInfo& vi : v.list) {
             if ((vi.kind < CALIPER_LIVE_KIND_HEATMAP || vi.kind > CALIPER_LIVE_KIND_HISTOGRAM) &&
@@ -1578,6 +1580,7 @@ private:
                     if (v.list[i].name == view->name) view->offer = v.views.at(i);
             item_axes_ = std::move(axes);
             views_ = next;
+            views_session_ = session_id_;
             ++views_gen_;
             if (program_fresh_ || program_session_ != session_id_) {
                 program_epoch_ = ++g_program_epochs;   // the script may hold none of the programs sent before
@@ -1823,6 +1826,7 @@ private:
     std::condition_variable cv_;
     // Guarded by mu_.
     std::vector<std::shared_ptr<NetView>> views_;
+    std::string views_session_;     // the session the views belong to (kept across reconnects)
     uint64_t views_gen_ = 0;
     std::string label_, script_, problem_;
     uint64_t start_ms_ = 0;
@@ -1859,13 +1863,13 @@ private:
     // Frame thread only.
     uint64_t seen_gen_ = UINT64_MAX;
     std::vector<std::shared_ptr<NetView>> frame_views_;
+    std::string frame_session_;
 
     // Network thread only.
     std::map<uint32_t, std::shared_ptr<NetView>> by_sub_;
     std::vector<wire::SessionInfo> sessions_;
     Json sessions_json_ = Json::array();   // the same list as sent, for the capabilities
     std::string session_id_;        // attached on this connection ("" = not attached)
-    std::string views_session_;     // the session the views belong to (kept across reconnects)
     std::string bye_reason_;
     bool welcomed_ = false, attach_sent_ = false, session_seen_on_connection_ = false;
     uint32_t next_sub_ = 1, next_request_ = 1, ping_nonce_ = 0;
