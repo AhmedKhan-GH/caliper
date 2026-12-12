@@ -1,14 +1,175 @@
 name: Nightly Tests
 on:
+  schedule:
+    - cron: '23 9 * * *'
   workflow_dispatch:
-permissions:
-  contents: read
+    inputs:
+      windows_only:
+        description: Run the scheduled Windows lane
+        type: boolean
+        default: false
+permissions: {}
 jobs:
+  guard:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      unchanged: ${{ steps.compare.outputs.unchanged }}
+    steps:
+      - name: Compare the default branch with the latest successful scheduled run
+        id: compare
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          # GitHub schedules this workflow only on the default branch.
+          if ! previous=$(gh api --method GET "$repo/actions/workflows/nightly.yml/runs" \
+              -f "branch=$GITHUB_REF_NAME" -f event=schedule -f status=success -F per_page=1 \
+              --jq '.workflow_runs[0].head_sha // empty') ||
+             ! head=$(gh api "$repo/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha'); then
+            echo '::warning::Could not check the nightly history or branch head. Run the tests.'
+            exit 0
+          fi
+
+          # A queued run uses its original commit. A guard-only success must also refer to a tested commit.
+          if [[ "$head" == "$previous" && "$head" == "$GITHUB_SHA" ]]; then
+            echo 'unchanged=true' >> "$GITHUB_OUTPUT"
+          fi
+
   native:
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_only
+    permissions:
+      contents: read
     uses: ./.github/workflows/build.yml
     with:
       nightly: true
   browser:
+    if: github.event_name == 'workflow_dispatch' && !inputs.windows_only
+    permissions:
+      contents: read
     uses: ./.github/workflows/web.yml
     with:
       nightly: true
+
+  # The Build workflow runs macOS jobs as well. Use its Windows nightly steps on their own here.
+  windows:
+    needs: guard
+    if: >-
+      ${{ !cancelled() && (inputs.windows_only ||
+          (github.event_name == 'schedule' && needs.guard.outputs.unchanged != 'true')) }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBTORCH_VERSION: 2.5.1
+      SCCACHE_GHA_ENABLED: 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: choco install ninja -y --no-progress
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
+      - run: ./init-submodules.sh
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-win-x64-cpu-release-${{ env.LIBTORCH_VERSION }}
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+      - run: >-
+          cmake --preset release
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          -DCALIPER_SDK_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/sdk-probe"
+          -DCALIPER_EMBED_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/embed-probe"
+          -DCALIPER_CPP_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/cpp-probe"
+      - run: cmake --build cmake-build-release --parallel
+      - name: Run CTest Lane
+        run: >-
+          ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0
+          --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure
+          --timeout 600 -L '^nightly$' --no-tests=error
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-ctest-log
+          path: cmake-build-release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+      - if: always()
+        name: CTest summary
+        run: python scripts/ctest_summary.py "$(cygpath -m "$RUNNER_TEMP")/ctest-junit"
+      - if: always()
+        run: sccache --show-stats
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save
+
+  report:
+    name: Report nightly failure
+    needs: [guard, native, browser, windows]
+    if: >-
+      ${{ !cancelled() && contains(needs.*.result, 'failure') &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: nightly-failure-issue
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Publish the nightly issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          run="$repo/actions/runs/$GITHUB_RUN_ID"
+          night=$(gh api "$run" --jq '.created_at[0:10]')
+          title="Nightly Tests Failure for $night"
+          marker="<!-- nightly-tests:$night -->"
+          link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+
+          # Keep the latest result for each job, including jobs retained from a partial rerun.
+          jobs=$(gh api --paginate --slurp "$run/jobs?filter=all&per_page=100" | jq -r '
+            [.[].jobs[] | select(.name != "Report nightly failure")]
+            | group_by(.name)[] | max_by(.run_attempt)
+            | select(.conclusion == "failure" or .conclusion == "timed_out")
+            | "- <code>\(.name | @html)</code> (\(.conclusion))"')
+          body=$(printf '%s\n\n[Workflow run](%s)\n\n%s\n' "$marker" "$link" \
+            "${jobs:-GitHub did not list any failed jobs. See the workflow run for details.}")
+
+          # Use the original run date and include closed issues so a rerun updates the same report.
+          issue=$(gh api --paginate --slurp --method GET "$repo/issues" -f state=all \
+            -f 'creator=github-actions[bot]' -f "since=${night}T00:00:00Z" -F per_page=100 | \
+            jq -r --arg marker "$marker" '
+              first(.[][] | select(.pull_request == null and ((.body // "") | startswith($marker))) | .number) // empty')
+          label=$(gh api --paginate "$repo/labels?per_page=100" --jq '.[] | select(.name == "nightly") | .name')
+          if [[ -z "$label" ]]; then
+            gh api --method POST "$repo/labels" -f name=nightly --silent
+          fi
+
+          if [[ -n "$issue" ]]; then
+            gh api --method PATCH "$repo/issues/$issue" -f "body=$body" --jq '.html_url'
+            gh api --method POST "$repo/issues/$issue/labels" -f 'labels[]=nightly' --silent
+          else
+            gh api --method POST "$repo/issues" -f "title=$title" -f "body=$body" \
+              -f 'labels[]=nightly' --jq '.html_url'
+          fi
