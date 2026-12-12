@@ -204,7 +204,9 @@ python -m caliper.examples.mnist --mode app --device cuda \
   --steps 80 --probe-every 5 --pace 0.05
 ```
 
-Open the private stream link from the trainer's terminal in a browser on the same machine. Confirm that the `embedding` and `accuracy` views receive data and that the trainer prints `done`. Keep the link out of shell arguments and shared logs. Use `--mode none` to train without a viewer.
+Open the private stream link from the trainer's terminal in a browser on the same machine. Check that `embedding` shows a scatter plot colored by digit class and that the trainer prints `done`. Keep the link out of shell arguments and shared logs. Use `--mode none` to train without a viewer.
+
+For a payload check, subscribe to `embedding` and decode its point and label arrays. The probe uses the first `--probe-size` images from the MNIST test split, up to the size of that split. Confirm that the snapshot has one finite three-coordinate point per probe image and ten classes. Compare the label array in order with the test labels for those images. Use `accuracy` frame counts only to check transport activity.
 
 From the checkout, build and install the C++ sending library into a local prefix. Pass the Torch wheel's CMake prefix to the release preset and to the standalone MNIST build.
 
@@ -229,7 +231,7 @@ The C++ example can use the MNIST data cache from the Python example. From the c
   --steps 80 --probe-every 5 --pace 0.05 --assets "$PWD/python/caliper/_web"
 ```
 
-Open the private stream link in the local browser and check the same two views and the final `done` line. Both senders copy CUDA snapshot data to host memory for the network transport.
+Open the private stream link in the local browser. Apply the same `embedding` payload check and confirm that the trainer prints `done`. Both senders complete the copies of the CUDA embedding points and labels to host memory before they send the snapshot.
 
 ## Caliper JS, WebAssembly, and Shader Builds
 
