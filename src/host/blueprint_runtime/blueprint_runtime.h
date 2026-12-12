@@ -492,6 +492,7 @@ public:
     void collect_loading_sources() const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.
     std::optional<caliper_ui::UiPanelDrawOutput> ui_panel_output(const std::string& panel_id) const;
+    const caliper_ui::UiFrameInput* ui_panel_presented_input(const std::string& panel_id) const;
     // The stored state of a data panel in the present scope; Loading before its first draw.
     BlueprintPanelPhase panel_phase(const std::string& panel_id) const;
     // The page cover of the instrument scope (the run identity and the instrument): covered from the
@@ -532,7 +533,8 @@ public:
     // as the panel's notice until a later command of that panel succeeds, the blueprint closes or
     // the run changes; command.needs_approval changes nothing.
     void note_command_result(const std::string& panel_id, const std::string& command,
-                             const caliper_builder::CommandResult& result, std::uint64_t generation);
+                             const caliper_builder::CommandResult& result, std::uint64_t generation,
+                             std::string_view evaluation_id = {});
     // Drains "Approve piece" clicks on foreign piece review cards during the last draw().
     std::vector<ForeignPieceApproval> take_foreign_piece_approvals();
     // Bounding rectangles of "Approve piece" buttons drawn on foreign review cards, by panel id.

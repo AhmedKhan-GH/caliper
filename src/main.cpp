@@ -983,10 +983,12 @@ public:
     static constexpr const char* kFrameLogHeader =
         "frame\tt_ms\tframe_ms\twork_ms\twait_ms\twait\tpoll_ms\tdrawable_ms\tdrawable\tpage\tfocused\toccluded\t"
         "moves\tbuttons\twheel\tother\tmouse_x\tmouse_y\tmouse_down\tpopup\tpanel\tpanel_down\tpick_pending\t"
-        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera\tsources";
+        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera\twall_ns\tsources";
 
     void log_frame() {
         if (!frame_log_.on()) return;
+        const auto wall_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
         const double end = frame_log_.now_ms();
         const caliper_host::HostRenderer::FrameWaits w = renderer_->frame_waits();
         int moves = 0, buttons = 0, wheel = 0, other = 0;
@@ -1030,7 +1032,8 @@ public:
             line += "\t-\t-\t-\t-\t-\t-\t-\t-\t-";
             log_panel_.clear();
         }
-        line += "\t" + (page_ == AppPage::Blueprint ? blueprint_page_->source_frame_json() : "{}");
+        line += "\t" + std::to_string(wall_ns) + "\t" +
+                (page_ == AppPage::Blueprint ? blueprint_page_->source_frame_json() : "{}");
         frame_log_.line(line);
     }
 

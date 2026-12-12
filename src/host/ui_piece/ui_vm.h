@@ -335,6 +335,7 @@ struct UiFrameInput {
     std::optional<std::int64_t> step;
     bool viewer_only = false;
     bool can_evaluate = true;
+    std::string failed_evaluation;
     // The run state words of run.state, or none when no run is attached.
     std::optional<std::string> run_state;
     std::string run;

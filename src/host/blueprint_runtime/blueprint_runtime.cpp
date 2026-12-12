@@ -2569,6 +2569,7 @@ struct BlueprintRuntime::UiPanelStates {
     std::vector<UiPanelCommand> pending_commands;
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
     std::map<std::string, PanelState> command_notices;   // by panel id (note_command_result)
+    std::map<std::string, std::string> failed_evaluations; // Terminal evaluation refusal by panel.
     std::map<std::string, std::string> drawn_notices;    // by panel id, as the last draw showed them
     std::string command_notice_run;                      // the run they were refused in
     std::string last_interacted_ui_panel;
@@ -3127,6 +3128,7 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
     ui_states_->command_notices.clear();
+    ui_states_->failed_evaluations.clear();
     ui_states_->drawn_notices.clear();
     ++ui_states_->blueprint_gen;
     blueprint_.reset();
@@ -3423,6 +3425,11 @@ std::optional<caliper_ui::UiPanelDrawOutput> BlueprintRuntime::ui_panel_output(c
     return it->second;
 }
 
+const caliper_ui::UiFrameInput* BlueprintRuntime::ui_panel_presented_input(const std::string& panel_id) const {
+    const auto it = ui_states_->hosts.find(panel_id);
+    return it == ui_states_->hosts.end() || !it->second ? nullptr : it->second->presented_input();
+}
+
 std::size_t BlueprintRuntime::collect_ui_panel_garbage(const std::string& panel_id) {
     const auto it = ui_states_->hosts.find(panel_id);
     return it == ui_states_->hosts.end() || !it->second ? 0 : it->second->collect_garbage();
@@ -3449,13 +3456,16 @@ std::vector<BlueprintRuntime::UiPanelCommand> BlueprintRuntime::take_ui_commands
 std::uint64_t BlueprintRuntime::blueprint_generation() const { return ui_states_->blueprint_gen; }
 
 void BlueprintRuntime::note_command_result(const std::string& panel_id, const std::string& command,
-                                           const caliper_builder::CommandResult& result, std::uint64_t generation) {
+                                           const caliper_builder::CommandResult& result, std::uint64_t generation,
+                                           std::string_view evaluation_id) {
     if (generation != ui_states_->blueprint_gen) return;
     if (result.ok) {
         ui_states_->command_notices.erase(panel_id);
+        if (!evaluation_id.empty()) ui_states_->failed_evaluations.erase(panel_id);
         return;
     }
     if (result.error.code == caliper_codes::kCommandNeedsApproval) return;
+    if (!evaluation_id.empty()) ui_states_->failed_evaluations[panel_id] = evaluation_id;
     ui_states_->command_notices[panel_id] = PanelState{
         PanelStateKind::error, command + " was refused",
         result.error.message.empty() ? result.error.code : result.error.message};
@@ -3649,8 +3659,11 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     if (script_statuses_ && blueprint_) slow_panels_ = slow_program_panels(*blueprint_, script_statuses_());
     textures_.collect();
     // A refusal belongs to the run it happened in.
-    if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run)
+    if ((!ui_states_->command_notices.empty() || !ui_states_->failed_evaluations.empty()) &&
+        history_ && history_->run() != ui_states_->command_notice_run) {
         ui_states_->command_notices.clear();
+        ui_states_->failed_evaluations.clear();
+    }
     ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();
@@ -3973,6 +3986,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
                         &prior_implicit_hovers);
                     input.can_evaluate = ui_states_->can_evaluate;
+                    if (const auto failed = ui_states_->failed_evaluations.find(panel_id);
+                        failed != ui_states_->failed_evaluations.end())
+                        input.failed_evaluation = failed->second;
                     input.run_state = ui_states_->run_state;
                     input.run = displayed_run;
                     input.held_mark_in_chrome = title_strip;

@@ -2118,6 +2118,10 @@ int call_draw_protected(lua_State* state) {
     lua_setfield(state, -2, "viewer_only");
     lua_pushboolean(state, in.can_evaluate && !in.viewer_only);
     lua_setfield(state, -2, "can_evaluate");
+    if (!in.failed_evaluation.empty()) {
+        lua_pushlstring(state, in.failed_evaluation.data(), in.failed_evaluation.size());
+        lua_setfield(state, -2, "failed_evaluation");
+    }
     if (in.run_state.has_value()) {
         lua_pushlstring(state, in.run_state->data(), in.run_state->size());
     } else {
