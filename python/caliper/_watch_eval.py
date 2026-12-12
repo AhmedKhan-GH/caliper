@@ -939,7 +939,12 @@ class WatchEvalService:
         if "eval_id" in options:
             roles = [(name[5:], tensor) for name, tensor, _ in show_items]
             if options["expand"] is not None:
+                if classification is None or prediction is None:
+                    raise Refused(INTERPRET_BAD_REQUEST, "Stroke evidence needs finite classification scores.")
                 _, _, occlusion = self._score_batch(x, options, step_val)
+                occlusion = occlusion.cpu()
+                if not bool(occlusion.isfinite().all()):
+                    raise Refused(INTERPRET_BAD_REQUEST, "Stroke evidence needs finite occlusion scores.")
                 roles.append(("occlusion", occlusion))
             return self._owned_result(result, options, roles, single=x_f32.ndim >= 2 and x_f32.shape[0] == 1)
 

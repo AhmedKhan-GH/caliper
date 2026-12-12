@@ -1843,6 +1843,24 @@ def test_owned_full_reply_pairs_ink_activations_and_occlusion(eval_env):
         handle.remove()
 
 
+def test_owned_full_reply_refuses_invalid_occlusion(eval_env, monkeypatch):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        svc = eval_env.eval_service
+        monkeypatch.setattr(svc, "_score_batch", lambda *_: (None, None, torch.full((5, 5), float("nan"))))
+        request = _scores_request(torch.zeros(1, 1, 2, 2), key="stroke", eval_id="a" * 32,
+                                  expand={"occlude": {"size": 1, "stride": 1, "fill": 0.0}})
+        replies = []
+        svc.submit(request, lambda *args: replies.append(args))
+        assert svc.step(20) == 1
+        (status, result, error), = replies
+        assert (status, result, error["code"]) == ("error", None, WE.INTERPRET_BAD_REQUEST)
+        assert "eval.own1.stroke" not in _publish._TENSORS
+    finally:
+        handle.remove()
+
+
 def test_subscribed_owned_reply_reports_a_missed_stage(eval_env, monkeypatch):
     model = _RecordingClassifier(4, 3)
     handle = caliper.watch(model, activations=False, groups=False)
