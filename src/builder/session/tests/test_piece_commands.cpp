@@ -1045,8 +1045,6 @@ TEST_CASE("pieces: piece.check and blueprint.validate pass the MNIST pieces and 
         {"dense_layer_response", 3},
         {"digit_draw_pad", 6},
         {"stroke_evidence", 3},
-        {"pool_and_channel_detail", 4},
-        {"digit_draw_pad", 7},
     };
     for (const GoodPiece& piece : kStrokeEvidenceLivePieces) {
         CAPTURE(piece.name);

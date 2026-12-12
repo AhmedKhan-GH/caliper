@@ -7538,22 +7538,27 @@ TEST_CASE("ui_piece: Draw layer panels show only the result of the ink that the 
 
 namespace {
 
-// A scores reply for a request: the clean row and one row for each square origin, with the tag of the request.
-caliper_ui::UiTensorData scores_reply_for(
-    const caliper_ui::UiCommandCall& command, std::int64_t step, int predicted, std::uint64_t generation) {
-    const int size = command.args.at("expand").at("occlude").at("size").get<int>();
+// The clean row and one row for each square origin.
+caliper_ui::UiTensorData occlusion_reply(int size, double tag, std::int64_t step,
+                                         int predicted, std::uint64_t generation) {
     const int side = 29 - size;
     const int rows = 1 + side * side;
     std::vector<double> values(static_cast<std::size_t>(rows) * 12, 0.0);
     for (int row = 0; row < rows; ++row) {
         const std::size_t base = static_cast<std::size_t>(row) * 12;
-        values[base] = command.args.value("tag", 0.0);
+        values[base] = tag;
         values[base + 1] = static_cast<double>(step);
         const double keep = row == 0 ? 0.9 : 0.9 - 0.5 * row / rows;
         for (int c = 0; c < 10; ++c)
             values[base + 2 + c] = std::log(c == predicted ? keep : (1.0 - keep) / 9.0);
     }
     return {{static_cast<std::int64_t>(rows), 12}, "f32", std::move(values), false, generation};
+}
+
+caliper_ui::UiTensorData scores_reply_for(
+    const caliper_ui::UiCommandCall& command, std::int64_t step, int predicted, std::uint64_t generation) {
+    const int size = command.args.at("expand").at("occlude").at("size").get<int>();
+    return occlusion_reply(size, command.args.at("tag").get<double>(), step, predicted, generation);
 }
 
 }  // namespace
@@ -8449,7 +8454,7 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     set_evaluation_id(in, "eval_result", first);
     CHECK(frame().commands.empty());
     CHECK(in.states.value("draw_evaluation", "") == "");
-    in.tensors["eval_reply"] = scores_reply_for(first.commands.front(), 12, 3, 1);
+    in.tensors["eval_reply"] = occlusion_reply(6, 0, 12, 3, 1);
     set_evaluation_id(in, "eval_reply", std::string(32, 'f'));
     CHECK(frame().commands.empty());
     CHECK(in.states.value("draw_evaluation", "") == "");
@@ -8475,7 +8480,7 @@ TEST_CASE("ui_piece: paired stroke evaluation waits for matching occlusion and q
     CHECK(in.states.value("draw_evaluation", "") == first.commands.front().evaluation_id);
     in.tensors["eval_result"] = mnist_classification_reply(second, 13, 3, 0.8, 2);
     set_evaluation_id(in, "eval_result", second);
-    in.tensors["eval_reply"] = scores_reply_for(second.commands.front(), 13, 3, 2);
+    in.tensors["eval_reply"] = occlusion_reply(3, 0, 13, 3, 2);
     set_evaluation_id(in, "eval_reply", second);
     CHECK(frame().commands.empty());
     CHECK(in.states.value("draw_evaluation", "") == second.commands.front().evaluation_id);
