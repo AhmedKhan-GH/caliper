@@ -52,6 +52,8 @@
 // Thread-safe (update() from one thread at a time).
 #pragma once
 
+#include <array>
+
 #include <caliper_builder/catalog/catalog.h>
 #include <caliper_builder/loaders/tensor.h>
 #include <caliper_builder/session/history.h>
@@ -116,7 +118,8 @@ public:
     void set_retained_session(const std::string& wire_session);
     // Receive thread: retain stamped series chunks before the display ring drops older samples.
     void retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
-                       const std::vector<float>& values, const std::vector<std::int64_t>& steps);
+                       const std::vector<float>& values, const std::vector<std::int64_t>& steps,
+                       std::uint64_t total = 0);
     void retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
                        const std::vector<std::int64_t>& steps);
     // Clears retained series state before attaching a new stream.
@@ -248,6 +251,27 @@ private:
     class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
+    // The ten model classes each carry a column of a probe via stamped SERIES.
+    static constexpr std::size_t kProbeClasses = 10;
+    struct ProbeFrame {
+        std::int64_t step;
+        caliper_builder::TensorData logits;
+        std::array<std::size_t, kProbeClasses> rows_kept{};
+    };
+    struct ProbeHistory {
+        std::size_t rows = 0;
+        std::array<std::uint64_t, kProbeClasses> first_totals{};
+        std::map<std::uint64_t, ProbeFrame> frames;
+        std::map<std::int64_t, caliper_builder::TensorData> ready;
+        std::optional<std::uint64_t> applied_sequence;
+        std::optional<std::int64_t> applied_step;
+        bool dirty = false;
+        bool active = false;
+    };
+    void receive_probe_series(std::size_t rows, std::size_t column, std::uint64_t start, std::uint64_t total,
+                              const std::vector<float>& values, const std::vector<std::int64_t>& steps);
+    bool refill_probe_history(bool will_clear_history);
+    void publish_probe_view(bool history_changed);
     struct RetainedSeries {
         std::uint64_t first = 0;
         std::uint64_t total = 0;
@@ -284,6 +308,7 @@ private:
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
     std::map<std::string, RetainedSeries> retained_series_;   // by name
+    ProbeHistory probe_history_;
     std::string retained_session_;
     bool fresh_retention_ = false;
     bool attached_ = false;

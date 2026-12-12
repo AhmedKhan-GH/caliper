@@ -95,6 +95,38 @@ TEST_CASE("a live tensor source keeps 64 steps by default and its history when g
     CHECK(ids == std::vector<std::string>{"live:act"});
 }
 
+TEST_CASE("tensor refill adds an older prefix without rewinding other history") {
+    const auto blueprint = parse(std::string(kHead) +
+        "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 8\n"
+        "transform = [{ op = \"reduce\", fn = \"sum\", axis = 0 }]\n"
+        "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 8\n");
+    StepHistory h;
+    h.configure(blueprint);
+    h.append_view("live:act", 10, filled({2}, 10));
+    h.append_view("live:other", 12, filled({1}, 12));
+    const std::map<std::int64_t, TensorData> prefix = {
+        {7, filled({2}, 7)}, {8, filled({2}, 8)}, {10, filled({2}, 10)}};
+    CHECK(h.refill_view("live:act", prefix, 0, {}));
+    const auto values = h.window("act", 0, 20);
+    REQUIRE(values.size() == 3);
+    CHECK(values[0].first == 7);
+    CHECK(values[0].second.element(0) == doctest::Approx(14));
+    CHECK(values[1].second.element(0) == doctest::Approx(16));
+    CHECK(values[2].first == 10);
+    CHECK(values[2].second.element(0) == doctest::Approx(20));
+    REQUIRE(h.at("other", 12));
+    CHECK(h.at("other", 12)->second.element(0) == doctest::Approx(12));
+    CHECK_FALSE(h.refill_view("live:act", prefix, 0, {}));
+    CHECK(h.refill_view("live:act", {{7, prefix.at(7)}, {8, prefix.at(8)},
+                                      {9, filled({2}, 9)}, {10, prefix.at(10)},
+                                      {11, filled({2}, 11)}}, 0, {}));
+    CHECK(h.window("act", 0, 20).size() == 5);
+    CHECK(h.at("act", 9)->second.element(0) == doctest::Approx(18));
+    CHECK(h.at("act", 11)->second.element(0) == doctest::Approx(22));
+    h.append_view("live:act", 12, filled({2}, 12));
+    CHECK(h.at("other", 12)->second.element(0) == doctest::Approx(12));
+}
+
 TEST_CASE("the kept value is the value after the longest reference-free run of shipped steps") {
     const blueprint::Blueprint s = parse(std::string(kHead) +
                                "[[state]]\nid = \"token\"\ntype = \"integer\"\n"

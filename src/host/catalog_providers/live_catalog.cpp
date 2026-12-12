@@ -19,6 +19,7 @@
 #include "live/live_views_state.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -224,6 +225,22 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
 constexpr std::size_t kMaxRetainedSeries =
     static_cast<std::size_t>(caliper_builder::blueprint::limits::kHistorySteps);
 
+constexpr std::string_view kProbeHistoryPrefix = "probe.class_separation.logits_history.";
+constexpr const char* kProbeLogitsView = "probe.class_separation.logits";
+const std::vector<std::string> kProbeAxes{"digit", "class"};
+
+bool probe_history_column(std::string_view name, std::size_t* rows, std::size_t* column) {
+    if (name.substr(0, kProbeHistoryPrefix.size()) != kProbeHistoryPrefix) return false;
+    name.remove_prefix(kProbeHistoryPrefix.size());
+    const auto dot = name.find('.');
+    if (dot == std::string_view::npos) return false;
+    const char* split = name.data() + dot;
+    const char* end = name.data() + name.size();
+    const auto r = std::from_chars(name.data(), split, *rows);
+    const auto c = std::from_chars(split + 1, end, *column);
+    return r.ec == std::errc{} && r.ptr == split && c.ec == std::errc{} && c.ptr == end;
+}
+
 struct EpochTail {
     std::size_t epoch_offset = 0;
     std::size_t distinct_steps = 0;
@@ -292,6 +309,11 @@ std::uint64_t LiveCatalog::now() const {
 
 void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
     if (!options_.history || snapshot.step == INT64_MIN || !snapshot.host_base) return;
+    std::unique_lock<std::mutex> probe_lock(history_append_mutex_, std::defer_lock);
+    if (name == kProbeLogitsView) {
+        probe_lock.lock();
+        if (probe_history_.active) return;
+    }
     ViewFrame f;
     f.name = name;
     f.kind = snapshot.kind;
@@ -416,6 +438,7 @@ void LiveCatalog::reset_retained_series() {
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     retained_series_.clear();
+    probe_history_ = {};
     retained_session_.clear();
     fresh_retention_ = true;
 }
@@ -427,6 +450,7 @@ void LiveCatalog::set_retained_session(const std::string& wire_session) {
     if ((!retained_session_.empty() && retained_session_ != wire_session) ||
         (retained_session_.empty() && !fresh_retention_)) {
         retained_series_.clear();
+        probe_history_ = {};
     }
     retained_session_ = wire_session;
     fresh_retention_ = false;
@@ -438,7 +462,8 @@ void LiveCatalog::retain_series(const std::string& name, std::uint64_t start, co
 }
 
 void LiveCatalog::retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
-                                const std::vector<float>& values, const std::vector<std::int64_t>& steps) {
+                                const std::vector<float>& values, const std::vector<std::int64_t>& steps,
+                                std::uint64_t total) {
     const std::size_t count = std::min(values.size(), steps.size());
     if (count == 0) return;
     std::lock_guard<std::mutex> hlock(history_append_mutex_);
@@ -451,9 +476,15 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
             if ((!retained_session_.empty() && retained_session_ != wire_session) ||
                 (retained_session_.empty() && !fresh_retention_)) {
                 retained_series_.clear();
+                probe_history_ = {};
             }
             retained_session_ = wire_session;
             fresh_retention_ = false;
+        }
+        std::size_t rows = 0, column = 0;
+        if (probe_history_column(name, &rows, &column)) {
+            receive_probe_series(rows, column, start, total, values, steps);
+            return;
         }
         RetainedSeries& r = retained_series_[name];
         r.from_retention = true;
@@ -475,6 +506,118 @@ void LiveCatalog::retain_series(const std::string& wire_session, const std::stri
     options_.history->append_view(make_catalog_id(CatalogKind::live, name), tail_steps, tail_tensor, 0,
                                   CALIPER_LIVE_KIND_SERIES, corrections);
     push_clamped_cursor_event(before, options_.history->cursor());
+}
+
+void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std::uint64_t start,
+                                      std::uint64_t total, const std::vector<float>& values,
+                                      const std::vector<std::int64_t>& steps) {
+    if (!options_.history || rows == 0 || rows > CALIPER_NET_LIMIT_MAX_EXTENT || column >= kProbeClasses) return;
+    auto& history = probe_history_;
+    if (history.rows != 0 && history.rows != rows) return;
+    history.rows = rows;
+    const std::size_t count = std::min(values.size(), steps.size());
+    if (count > std::numeric_limits<std::uint64_t>::max() - start) return;
+    if (history.first_totals[column] == 0) history.first_totals[column] = std::max(total, start + count);
+    // Match the Class Separation probe source depth and the existing source byte budget.
+    const std::size_t depth = std::min<std::size_t>(1024, kHistorySourceBytes / (rows * kProbeClasses * sizeof(float)));
+    for (std::size_t at = 0; at < count;) {
+        const auto sequence = (start + at) / rows;
+        const auto row = static_cast<std::size_t>((start + at) % rows);
+        const auto length = std::min(rows - row, count - at);
+        const auto step = steps[at];
+        const float* data = values.data() + at;
+        at += length;
+
+        if (step == INT64_MIN || !std::all_of(steps.begin() + at - length, steps.begin() + at,
+                                              [step](std::int64_t x) { return x == step; }))
+            continue;
+        if (!history.frames.empty() && history.frames.rbegin()->first > sequence &&
+            history.frames.rbegin()->first - sequence >= depth)
+            continue;
+        auto found = history.frames.find(sequence);
+        if (found == history.frames.end()) {
+            if (row != 0) continue;
+            auto tensor = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(rows), kProbeClasses});
+            if (tensor.error) continue;
+            found = history.frames.emplace(sequence, ProbeFrame{step, std::move(tensor.tensor)}).first;
+        }
+        ProbeFrame& frame = found->second;
+        auto& filled = frame.rows_kept[column];
+        if (frame.step != step || row > filled || row + length <= filled) continue;
+        float* out = reinterpret_cast<float*>(frame.logits.mutable_data());
+        for (std::size_t i = filled - row; i < length; ++i)
+            out[(row + i) * kProbeClasses + column] = data[i];
+        filled = row + length;
+        if (std::all_of(frame.rows_kept.begin(), frame.rows_kept.end(), [rows](std::size_t n) { return n == rows; }))
+            history.dirty = true;
+        const auto newest = history.frames.rbegin()->first;
+        while (!history.frames.empty() && newest - history.frames.begin()->first >= depth) {
+            history.frames.erase(history.frames.begin());
+            history.dirty = true;
+        }
+    }
+}
+
+bool LiveCatalog::refill_probe_history(bool will_clear_history) {
+    auto& history = probe_history_;
+    if (!options_.history || history.rows == 0) return false;
+    const std::string id = make_catalog_id(CatalogKind::live, kProbeLogitsView);
+    if (history.dirty) {
+        const auto first_total = *std::min_element(history.first_totals.begin(), history.first_totals.end());
+        if (first_total < history.rows) return false;
+        std::map<std::int64_t, TensorData> ready;
+        std::optional<std::uint64_t> newest;
+        std::optional<std::int64_t> newest_step;
+        std::optional<std::pair<std::int64_t, TensorData>> rewind;
+        for (const auto& [sequence, frame] : history.frames) {
+            if (std::any_of(frame.rows_kept.begin(), frame.rows_kept.end(),
+                            [&](std::size_t n) { return n != history.rows; }))
+                continue;
+            if (newest_step && frame.step < *newest_step) ready.erase(ready.upper_bound(frame.step), ready.end());
+            if (history.applied_sequence && sequence > *history.applied_sequence && history.applied_step &&
+                frame.step < newest_step.value_or(*history.applied_step))
+                rewind.emplace(frame.step, frame.logits);
+            ready.insert_or_assign(frame.step, frame.logits);
+            newest = sequence;
+            newest_step = frame.step;
+        }
+        if (!newest || *newest + 1 < first_total / history.rows) return false;
+        if (rewind)
+            options_.history->append_view(id, rewind->first, rewind->second, false, CALIPER_LIVE_KIND_HEATMAP, kProbeAxes);
+        history.ready = std::move(ready);
+        history.applied_sequence = newest;
+        history.applied_step = newest_step;
+        history.active = true;
+        history.dirty = false;
+    } else if (history.ready.empty() || (!will_clear_history &&
+        options_.history->series_refill_steps(id, history.ready.size(), history.ready.rbegin()->first) == 0)) {
+        return false;
+    }
+    const CursorState before = options_.history->cursor();
+    const bool changed = options_.history->refill_view(id, history.ready, CALIPER_LIVE_KIND_HEATMAP, kProbeAxes);
+    push_clamped_cursor_event(before, options_.history->cursor());
+    return changed;
+}
+
+void LiveCatalog::publish_probe_view(bool history_changed) {
+    const auto it = views_.find(kProbeLogitsView);
+    if (it == views_.end() || probe_history_.ready.empty()) return;
+    View& view = it->second;
+    const auto& [step, logits] = *probe_history_.ready.rbegin();
+    if (view.copy.data() == logits.data() && view.copy_step == step && !history_changed) return;
+    if (!view.has_payload || view.shape != logits.shape()) ++revision_;
+    view.kind = CALIPER_LIVE_KIND_HEATMAP;
+    view.has_payload = true;
+    view.readable = true;
+    view.copy_too_large = false;
+    view.dtype = logits.dtype();
+    view.shape = logits.shape();
+    view.dims = kProbeAxes;
+    view.bytes = logits.nbytes();
+    view.step = view.copy_step = step;
+    view.copy = logits;
+    view.generation = next_generation_++;
+    ++served_version_;
 }
 
 void LiveCatalog::restore() {
@@ -565,10 +708,11 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
                     schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r, false, &series_work);
                 }
             }
-            if (!series_work.empty()) {
-                keep_steps({}, {}, series_work);
-                hlock.unlock();
+            if (!series_work.empty()) keep_steps({}, {}, series_work);
+            const bool probe_changed = refill_probe_history(false);
+            if (!series_work.empty() || probe_changed) {
                 std::lock_guard<std::mutex> lock(mutex_);
+                if (probe_changed) publish_probe_view(true);
                 for (const SeriesKeepWork& work : series_work) {
                     const auto it = views_.find(work.name);
                     if (it == views_.end()) continue;
@@ -653,6 +797,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (attached_ && options_.history && options_.history->run().empty()) options_.history->clear();
             views_.clear();
             retained_series_.clear();
+            probe_history_ = {};
             retained_session_.clear();
             fresh_retention_ = false;
             attached_ = false;
@@ -665,6 +810,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (retained_session_.empty() && !fresh_retention_ && attached_ && !session_.empty() &&
                 session_ != session) {
                 retained_series_.clear();
+                probe_history_ = {};
                 retained_session_.clear();
             }
             views_.clear();
@@ -689,6 +835,9 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         }
         std::set<std::string> checked_retained;
         for (const ViewFrame& f : views) {
+            std::size_t probe_rows = 0, probe_column = 0;
+            if (probe_history_column(f.name, &probe_rows, &probe_column)) continue;
+            if (f.name == kProbeLogitsView && probe_history_.active && views_.count(f.name)) continue;
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
             const auto served_fields = [](const View& x) { return std::make_tuple(x.has_payload, x.bytes, x.readable); };
@@ -844,9 +993,9 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         if (r.error) continue;
         made.emplace_back(f, std::move(r.tensor));
     }
-    if (made.empty() && series_work.empty()) return;
-    keep_steps(made, steps, series_work);
-    hlock.unlock();
+    if (!made.empty() || !series_work.empty()) keep_steps(made, steps, series_work);
+    const bool probe_changed = refill_probe_history(new_attachment);
+    if (made.empty() && series_work.empty() && !probe_changed && !probe_history_.active) return;
     std::lock_guard<std::mutex> lock(mutex_);
     std::set<std::string> bumped;
     for (auto& [f, tensor] : made) {
@@ -862,6 +1011,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         ++copies_;
         bumped.insert(f->name);
     }
+    if (probe_changed || probe_history_.active) publish_probe_view(probe_changed);
     for (const SeriesKeepWork& work : series_work) {
         if (!bumped.insert(work.name).second) continue;
         const auto it = views_.find(work.name);

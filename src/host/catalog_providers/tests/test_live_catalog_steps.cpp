@@ -1016,3 +1016,65 @@ TEST_CASE("a frame from the previous session cannot supply a retained prefix for
     CHECK(kept.back().first == 2);
     CHECK(kept.back().second.element(0) == doctest::Approx(0.8f));
 }
+
+TEST_CASE("Class Separation replays complete probe matrices before publishing the live view") {
+    const std::string name = "probe.class_separation.logits";
+    const std::string key = "live:" + name;
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'probe'\ncatalog = 'live:probe.class_separation.logits'\nhistory = 64\n");
+    REQUIRE(bp.ok());
+
+    StepHistory history;
+    history.select_run("run");
+    history.configure(bp.blueprint, "class_separation");
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+
+    LiveCatalog::ViewFrame announced;
+    announced.name = name;
+    announced.kind = CALIPER_LIVE_KIND_HEATMAP;
+    const auto send_column = [&](int column, std::uint64_t start, std::uint64_t total,
+                                 const std::vector<float>& values, const std::vector<std::int64_t>& steps) {
+        catalog.retain_series("stream", "probe.class_separation.logits_history.2." + std::to_string(column),
+                              start, values, steps, total);
+    };
+    for (int c = 0; c < 10; ++c) {
+        const float value = static_cast<float>(c);
+        send_column(c, 0, 4, {value, value + 10, value + 20}, {0, 0, 2});
+    }
+    catalog.apply(true, "stream", {announced});
+    CHECK(history.window("probe", 0, 2).empty());
+
+    for (int c = 0; c < 10; ++c)
+        send_column(c, 3, 4, {static_cast<float>(c + 30)}, {2});
+    catalog.apply(true, "stream", {announced});
+    const auto kept = history.window("probe", 0, 2);
+    REQUIRE(kept.size() == 2);
+    REQUIRE(kept.front().first == 0);
+    REQUIRE(kept.back().first == 2);
+    REQUIRE(kept.front().second.shape() == std::vector<std::int64_t>{2, 10});
+    for (int i = 0; i < 20; ++i) {
+        CHECK(kept.front().second.element(i) == static_cast<float>(i));
+        CHECK(kept.back().second.element(i) == static_cast<float>(i + 20));
+    }
+    const auto current = catalog.read(key, {});
+    REQUIRE_FALSE(current.error);
+    CHECK(current.step == 2);
+    CHECK(current.tensor.element(19) == 39.0);
+
+    for (int c = 0; c < 10; ++c)
+        send_column(c, 4, 6, {static_cast<float>(c + 40), static_cast<float>(c + 50)}, {4, 4});
+    catalog.apply(true, "stream", {announced});
+    REQUIRE(history.window("probe", 0, 4).size() == 3);
+    CHECK(catalog.read(key, {}).step == 4);
+
+    history.shrink_for_pressure();
+    CHECK(history.window("probe", 0, 4).size() == 1);
+    catalog.update(nullptr, {}, {false, true, {}});
+    const auto refilled = history.window("probe", 0, 4);
+    REQUIRE(refilled.size() == 3);
+    CHECK(refilled.front().first == 0);
+    CHECK(refilled.back().second.element(19) == 59.0);
+}

@@ -1798,7 +1798,7 @@ private:
         }
         if (retention_ && !delta.steps.empty()) {
             std::lock_guard<std::mutex> lock(retention_->mutex);
-            if (retention_->series) retention_->series(session_id_, v.name, delta.start, delta.values, delta.steps);
+            if (retention_->series) retention_->series(session_id_, v.name, delta.start, s.total, delta.values, delta.steps);
         }
         const uint64_t end = s.start + count;
         std::lock_guard<std::mutex> g(mu_);

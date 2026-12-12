@@ -64,10 +64,11 @@ SKIP_CODE = 77
 SUITE_LIMIT_S = 300.0
 CHILD_EXIT_WAIT_S = 10.0
 STEP0_RUN_STEPS = 40
-MIDRUN_TARGET_STEP = 80   # > kDefaultLiveDepth (64) so default raw ring depth would drop step 0
 MIDRUN_TOTAL_STEPS = 240
 POSTRUN_TOTAL_STEPS = 140  # > 2 * kDefaultLiveDepth (64)
 PROBE_EVERY = 2
+# Two training steps per probe. Exceed the 64-point default live depth.
+MIDRUN_TARGET_STEP = POSTRUN_TOTAL_STEPS
 # Match the real-model probe pace in mnist_exemplars.py. Snapshot views use
 # latest-wins delivery, while SERIES records every sample even without a viewer.
 PROBE_PACE = 0.05
@@ -187,9 +188,8 @@ def series_extent(x: np.ndarray) -> list[int]:
 def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: int, min_batch_last: int,
                                   min_probe_points: int, min_probe_last: int,
                                   exact_batch_last: int | None = None,
-                                  exact_probe_last: int | None = None,
-                                  require_trajectory: bool = True) -> dict[str, dict]:
-    needed = ("accuracy", "loss") + (("trajectory",) if require_trajectory else ())
+                                  exact_probe_last: int | None = None) -> dict[str, dict]:
+    needed = ("accuracy", "loss", "trajectory")
     last_diag: dict[str, object] = {}
 
     def ready():
@@ -217,13 +217,12 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
             return None
         if exact_batch_last is not None and (int(ax[-1]) != exact_batch_last or int(lx[-1]) != exact_batch_last):
             return None
-        if require_trajectory:
-            tx = decode_values(series["trajectory"]["x"])
-            last_diag["trajectory_steps"] = series_extent(tx)
-            if not tx.size or tx.size < min_probe_points or int(tx[-1]) < min_probe_last:
-                return None
-            if exact_probe_last is not None and int(tx[-1]) != exact_probe_last:
-                return None
+        tx = decode_values(series["trajectory"]["x"])
+        last_diag["trajectory_steps"] = series_extent(tx)
+        if not tx.size or tx.size < min_probe_points or int(tx[-1]) < min_probe_last:
+            return None
+        if exact_probe_last is not None and int(tx[-1]) != exact_probe_last:
+            return None
         return data
 
     try:
@@ -243,16 +242,21 @@ def check_class_separation_charts(s: Session, phase: str, *, min_batch_points: i
         )
         if not np.array_equal(x, np.arange(out[slot]["last"] + 1)):
             raise Fail(f"{phase}/class_separation/{slot}: missing batch steps in {x.tolist()}")
-    if require_trajectory:
-        tx, ty = decode_series(data, "trajectory")
-        out["trajectory"] = assert_starts_at_zero(
-            f"{phase}/class_separation/trajectory",
-            tx,
-            ty,
-            min_points=min_probe_points,
-            min_last_step=min_probe_last,
-            exact_last_step=exact_probe_last,
-        )
+    tx, ty = decode_series(data, "trajectory")
+    out["trajectory"] = assert_starts_at_zero(
+        f"{phase}/class_separation/trajectory",
+        tx,
+        ty,
+        min_points=min_probe_points,
+        min_last_step=min_probe_last,
+        exact_last_step=exact_probe_last,
+    )
+    last = out["trajectory"]["last"]
+    expected = [0]
+    if last:
+        expected += [1, *range(PROBE_EVERY, last + 1, PROBE_EVERY)]
+    if not np.array_equal(tx, expected):
+        raise Fail(f"{phase}/trajectory: expected all probe steps {expected}, got {tx.tolist()}")
     return out
 
 
@@ -595,10 +599,11 @@ def drive(args: argparse.Namespace) -> dict:
             "late_midrun_class_separation",
             min_batch_points=paused_step,
             min_batch_last=paused_batch_last,
-            min_probe_points=1,
-            min_probe_last=0,
-            require_trajectory=False,
+            min_probe_points=10,
+            min_probe_last=paused_probe_last,
         )
+        wait_class_separation_page_ready(s_late, "late_midrun")
+        s_late.capture("late-midrun-class_separation")
         s_late.call("instrument_open", {"id": "spatial_robustness"})
 
         # Open the other instruments while the run is still paused at its midpoint.
@@ -645,9 +650,8 @@ def drive(args: argparse.Namespace) -> dict:
             "late_midrun_class_continued",
             min_batch_points=late_class["accuracy"]["points"] + 2,
             min_batch_last=late_class["accuracy"]["last"] + 2,
-            min_probe_points=1,
-            min_probe_last=0,
-            require_trajectory=False,
+            min_probe_points=late_class["trajectory"]["points"] + 1,
+            min_probe_last=late_class["trajectory"]["last"] + PROBE_EVERY,
         )
         assert_preserved_prefix("late class continuation", late_class, late_class_continued)
         report["late_subscriber"]["midrun"] = {
@@ -686,7 +690,7 @@ def drive(args: argparse.Namespace) -> dict:
         # Phase 3: Open each instrument after the run finishes (never opened during run)
         # ------------------------------------------------------------------
         s.call("instrument_open", {"id": "digit_occlusion"})
-        rid3 = start_mnist_run(s, data_dir, steps=POSTRUN_TOTAL_STEPS, pace=PROBE_PACE)
+        rid3 = start_mnist_run(s, data_dir, steps=POSTRUN_TOTAL_STEPS)
         pids.update(pids_of(ws_main / "mnist.py"))
         stream_link3 = wait_stream_link(ws_main, rid3, deadline)
         s.until(
@@ -719,11 +723,13 @@ def drive(args: argparse.Namespace) -> dict:
             "late_postrun_class_separation",
             min_batch_points=POSTRUN_TOTAL_STEPS,
             min_batch_last=POSTRUN_TOTAL_STEPS - 1,
-            min_probe_points=1,
-            min_probe_last=0,
+            min_probe_points=20,
+            min_probe_last=POSTRUN_TOTAL_STEPS,
             exact_batch_last=POSTRUN_TOTAL_STEPS - 1,
-            require_trajectory=False,
+            exact_probe_last=POSTRUN_TOTAL_STEPS,
         )
+        wait_class_separation_page_ready(s_post_late, "late_postrun")
+        s_post_late.capture("late-postrun-class_separation")
         late_post_app.close()
         late_post_app = None
 
@@ -800,6 +806,8 @@ def drive(args: argparse.Namespace) -> dict:
             "step0-spatial_robustness",
             "step0-class_separation",
             "late-midrun-spatial_robustness",
+            "late-midrun-class_separation",
+            "late-postrun-class_separation",
             "midrun-spatial_robustness",
             "midrun-class_separation",
             "postrun-spatial_robustness",

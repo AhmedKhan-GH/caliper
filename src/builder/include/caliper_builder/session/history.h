@@ -258,6 +258,11 @@ public:
                      const SeriesCorrections& corrections = {},
                      std::optional<std::size_t> backfill_from = std::nullopt);
 
+    // Refill complete tensor frames from the current wire epoch in one update.
+    // Older stamps do not start a new epoch. Returns true when history changes.
+    bool refill_view(const std::string& catalog_id, const std::map<std::int64_t, TensorData>& frames,
+                     std::uint32_t kind, const std::vector<std::string>& dims);
+
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up
     // to kResourceRingsPerProgram resources of a program and kResourceRingsMax

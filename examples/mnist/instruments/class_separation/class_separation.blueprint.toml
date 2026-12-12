@@ -47,7 +47,6 @@ id = "digit_trajectory"
 from = "probe_logits"
   [[source.transform]]
   op = "window"
-  steps = 512
   [[source.transform]]
   op = "slice"
   axis = 1

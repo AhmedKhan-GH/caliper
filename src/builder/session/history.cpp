@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <map>
@@ -1268,6 +1269,99 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         impl_->newest[catalog_id] = *max_backfilled;
     impl_->fit_inactive();
     impl_->bounds();
+}
+
+bool StepHistory::refill_view(const std::string& catalog_id, const std::map<std::int64_t, TensorData>& frames,
+                              std::uint32_t kind, const std::vector<std::string>& dims) {
+    if (frames.empty()) return false;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (std::none_of(frames.begin(), frames.end(), [](const auto& entry) { return entry.second.valid(); }))
+        return false;
+
+    bool changed = false;
+    bool resized = false;
+    if (catalog_id.rfind("live:", 0) == 0) {
+        auto raw = impl_->rings.find(catalog_id);
+        const auto count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
+                                         [](const auto& entry) { return entry.second.raw_view; });
+        if (raw == impl_->rings.end() && count < 256) {
+            Impl::Ring ring;
+            ring.raw_view = true;
+            ring.plan.catalog = catalog_id;
+            ring.plan.declared = true;
+            ring.plan.requested = impl_->raw_request(catalog_id);
+            ring.depth = ring.plan.requested;
+            raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
+        }
+        if (raw != impl_->rings.end() && raw->second.raw_view) {
+            auto& ring = raw->second;
+            changed = !ring.values.empty() && (ring.series || ring.kind != kind || ring.dims != dims);
+            ring.series = false;
+            ring.kind = kind;
+            ring.dims = dims;
+            const auto want = impl_->raw_request(catalog_id);
+            if (want > ring.plan.requested) {
+                ring.plan.requested = want;
+                resized = true;
+            }
+        }
+    }
+    bool wanted = false;
+    for (const auto& [id, ring] : impl_->rings)
+        wanted = wanted || ring.plan.catalog == catalog_id;
+    if (!wanted) return changed;
+
+    if (resized) {
+        impl_->apply_budget();
+        resized = false;
+    }
+    // Visit newest first, so full rings can skip frames outside their depth.
+    // Trim as we go to bound memory.
+    for (auto frame = frames.rbegin(); frame != frames.rend(); ++frame) {
+        const auto& [step, value] = *frame;
+        if (!value.valid()) continue;
+        auto seen = impl_->newest.find(catalog_id);
+        if (seen == impl_->newest.end() || step > seen->second) impl_->newest[catalog_id] = step;
+        for (auto& [id, ring] : impl_->rings) {
+            if (ring.plan.catalog != catalog_id) continue;
+            const auto old = ring.values.find(step);
+            if (old == ring.values.end() && (ring.depth <= 0 ||
+                (static_cast<std::int64_t>(ring.values.size()) >= ring.depth &&
+                 !ring.values.empty() && step < ring.values.begin()->first))) continue;
+            TensorData kept = value;
+            if (!ring.steps.empty()) {
+                TensorResult transformed = apply_transforms(value, ring.steps);
+                if (transformed.error) continue;
+                kept = std::move(transformed.tensor);
+            }
+            if (old != ring.values.end() && old->second.dtype() == kept.dtype() &&
+                old->second.shape() == kept.shape() && old->second.nbytes() == kept.nbytes() &&
+                (kept.nbytes() == 0 || old->second.data() == kept.data() ||
+                 std::memcmp(old->second.data(), kept.data(), kept.nbytes()) == 0)) continue;
+            if (kept.nbytes() > ring.step_bytes) {
+                ring.step_bytes = kept.nbytes();
+                resized = true;
+            }
+            if (old != ring.values.end()) ring.bytes -= old->second.nbytes();
+            ring.bytes += kept.nbytes();
+            ring.values[step] = std::move(kept);
+            impl_->trim(ring);
+            changed = true;
+        }
+        if (resized) {
+            impl_->apply_budget();
+            resized = false;
+        }
+        impl_->cursor.latest = std::max(impl_->cursor.latest, step);
+    }
+    for (auto& [id, ring] : impl_->rings) {
+        if (ring.plan.catalog != catalog_id || ring.values.empty()) continue;
+        ring.shape = ring.values.rbegin()->second.shape();
+        ring.dtype = ring.values.rbegin()->second.dtype();
+    }
+    impl_->fit_inactive();
+    impl_->bounds();
+    return changed;
 }
 
 void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
