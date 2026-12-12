@@ -162,6 +162,7 @@ struct UiPieceInput::State {
     int motion_trail_start = 0;
 
     void accept_scroll(const ImGuiContext& piece);
+    bool moves_past_scroll_lock(ImVec2 position, const ImGuiIO& io) const;
     bool keeps_scroll_lock(ImVec2 position, const ImGuiIO& io, double display_time) const;
     Axes wheel_axes(ImVec2 position, const ImGuiIO& io, double display_time, bool ctrl, bool shift) const;
     void apply_nav(ImGuiWindow& child) const;
@@ -241,10 +242,14 @@ void UiPieceInput::State::accept_scroll(const ImGuiContext& piece) {
     }
 }
 
-bool UiPieceInput::State::keeps_scroll_lock(ImVec2 position, const ImGuiIO& io, double display_time) const {
+bool UiPieceInput::State::moves_past_scroll_lock(ImVec2 position, const ImGuiIO& io) const {
     const ImVec2 distance(position.x - scroll_lock_pointer.x, position.y - scroll_lock_pointer.y);
+    return ImLengthSqr(distance) > io.MouseDragThreshold * io.MouseDragThreshold;
+}
+
+bool UiPieceInput::State::keeps_scroll_lock(ImVec2 position, const ImGuiIO& io, double display_time) const {
     return locked_scroll_axes && display_time < scroll_lock_deadline &&
-        ImLengthSqr(distance) <= io.MouseDragThreshold * io.MouseDragThreshold;
+        !moves_past_scroll_lock(position, io);
 }
 
 Axes UiPieceInput::State::wheel_axes(ImVec2 position, const ImGuiIO& io, double display_time,
@@ -1128,6 +1133,12 @@ void UiPieceInput::Host::collect(bool final) {
         move_pointer(held->hit);
     else
         move_pointer(hit_at(pointer, false, final ? Visibility::current : Visibility::recent));
+
+    const auto& io = context.IO;
+    if (scroll_lock && ImGui::IsMousePosValid(&io.MousePos) && scroll_lock->moves_past_scroll_lock(io.MousePos, io)) {
+        scroll_lock->scroll_lock_deadline = 0.0;
+        scroll_lock = nullptr;
+    }
 }
 
 bool UiPieceInput::Host::can_lock_body_press(const Hit& hit, bool first_edge) const {

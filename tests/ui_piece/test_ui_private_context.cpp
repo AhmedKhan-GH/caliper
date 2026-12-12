@@ -271,11 +271,15 @@ TEST_CASE("ui_piece: the wheel lock follows motion across the panel boundary") {
     caliper_ui::UiPanelHost piece;
     piece.set_piece("scroll edge", "scroll edge", R"luau(
 return { draw = function(_ctx: UiContext)
-    for i = 1, 36 do ui.text("Line " .. tostring(i)) end
+    local w, h = ui.avail_size()
+    ui.scroll("WheelScroll", w, h, function()
+        for i = 1, 36 do ui.text("Line " .. tostring(i)) end
+    end)
 end }
 )luau");
     REQUIRE_MESSAGE(piece.diagnostic().ok(), piece.diagnostic().message);
     caliper_ui::UiFrameInput input;
+    input.flush_padding = true;
     const ImVec2 inside{210, 100};
     const ImVec2 near_chrome{206, 100};
     const ImVec2 far_chrome{100, 100};
@@ -297,7 +301,7 @@ end }
         {
             const caliper_ui::UiPieceContextScope scope(piece);
             for (const auto* window : ImGui::GetCurrentContext()->Windows)
-                if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
+                if (window->Active && std::string_view(window->Name).find("WheelScroll") != std::string_view::npos)
                     piece_scroll = window->Scroll.y;
         }
         surface.end();
@@ -327,13 +331,7 @@ end }
     CHECK(crossed[0] == 0);
     CHECK(crossed[1] > locked[1]);
 
-    SUBCASE("motion beyond the original drag threshold") {
-        draw(far_chrome);
-        const auto unlocked = wheel(far_chrome);
-        CHECK(unlocked[0] > 0);
-        CHECK(unlocked[1] == crossed[1]);
-    }
-    SUBCASE("original wheel duration elapses while the frame is held") {
+    const auto begin_hold = [&] {
         float remaining = 0.0f;
         {
             const caliper_ui::UiPieceContextScope scope(piece);
@@ -342,9 +340,28 @@ end }
         REQUIRE(remaining > 0.0f);
         check_hold = true;
         input.bound_sources = {{"slot", "input", caliper::SourceState::pending, 1}};
+        return remaining;
+    };
+    SUBCASE("motion beyond the original drag threshold") {
+        draw(far_chrome);
+        const auto unlocked = wheel(far_chrome);
+        CHECK(unlocked[0] > 0);
+        CHECK(unlocked[1] == crossed[1]);
+    }
+    SUBCASE("original wheel duration elapses while the frame is held") {
+        const float remaining = begin_hold();
         const int frames = static_cast<int>(std::ceil(remaining / ImGui::GetIO().DeltaTime));
         for (int i = 0; i < frames; ++i)
             draw(near_chrome);
+        const auto unlocked = wheel(near_chrome);
+        CHECK(unlocked[0] > 0);
+        CHECK(unlocked[1] == crossed[1]);
+    }
+    SUBCASE("motion ends the held wheel lock before its original duration") {
+        const double expires = ImGui::GetTime() + begin_hold();
+        draw(far_chrome);
+        draw(near_chrome);
+        REQUIRE(ImGui::GetTime() + ImGui::GetIO().DeltaTime < expires);
         const auto unlocked = wheel(near_chrome);
         CHECK(unlocked[0] > 0);
         CHECK(unlocked[1] == crossed[1]);
@@ -427,6 +444,47 @@ end }
     CHECK(failed.retried_after_gc);
     CHECK_FALSE(failed.kept_last_good_frame);
     CHECK(failed.error_card);
+}
+
+TEST_CASE("ui_piece: a scrollbar cannot retain an empty frame for a new bound source") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("scroll source", "scroll source", R"luau(
+return { draw = function(_ctx: UiContext)
+    if state.get("empty") then return end
+    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        const auto result = host.draw({12, 12}, {280, 162}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(result.error.ok(), result.error.message);
+        return result;
+    };
+    const auto scrollbar_draws = [&] {
+        const caliper_ui::UiPieceContextScope scope(host);
+        for (const auto* window : ImGui::GetCurrentContext()->Windows) {
+            if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
+                return window->ScrollbarY && !window->DrawList->IdxBuffer.empty();
+        }
+        return false;
+    };
+
+    draw();
+    const auto shown = draw();
+    REQUIRE_FALSE(shown.widgets.empty());
+    REQUIRE(scrollbar_draws());
+    input.states["empty"] = true;
+    input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
+    const auto empty = draw();
+    REQUIRE(scrollbar_draws());
+    CHECK(empty.partial_frame);
+    CHECK(empty.source_gate.unavailable);
+    CHECK(empty.source_gate.missing == "View Frame Cache Unavailable");
 }
 
 TEST_CASE("ui_piece: a same-frame guard retry drops the failed tooltip") {

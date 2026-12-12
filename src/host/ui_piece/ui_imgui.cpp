@@ -3027,8 +3027,9 @@ UiPanelDrawOutput UiPanelHost::draw(
     UiPieceReplay candidate;
     backend.reset();
     finish_piece_frame(&candidate);
+    const bool cacheable = child_dl_mark.vtx_size == 0 && child_dl_mark.idx_size == 0 && candidate.cacheable();
 
-    if (!candidate.valid() || (new_source && !candidate.cacheable())) {
+    if (!candidate.valid() || (new_source && !cacheable)) {
         impl_->image_pool.end_frame(true, false);
         out.partial_frame = true;
         out.source_gate.unavailable = true;
@@ -3067,7 +3068,6 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
     present(candidate);
-    const bool cacheable = candidate.cacheable();
     if (cacheable)
         impl_->last_good_frame = std::move(candidate);
     else
