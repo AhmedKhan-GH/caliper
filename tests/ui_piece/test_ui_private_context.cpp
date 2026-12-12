@@ -1485,7 +1485,7 @@ end }
     }
     REQUIRE(scroll != nullptr);
     REQUIRE(scroll->ScrollMax.y > 0.0f);
-    const ImVec2 scroll_center = scroll->InnerRect.GetCenter();
+    const ImVec2 scroll_center = ImFloor(scroll->InnerRect.GetCenter());
     const auto check_held = [](const caliper_ui::UiPanelDrawOutput& out) {
         REQUIRE(out.loading);
         REQUIRE(out.kept_last_good_frame);
@@ -1522,6 +1522,7 @@ end }
         CHECK_FALSE(piece->IO.KeysData[ImGuiKey_A - ImGuiKey_NamedKey_BEGIN].Down);
         io.AddKeyEvent(ImGuiKey_A, false);
         io.AddKeyEvent(ImGuiMod_Shift, false);
+        check_held(draw());
         pointer = scroll_center;
         check_held(draw());
         CHECK(piece->IO.MousePos.x == scroll_center.x);
