@@ -82,7 +82,7 @@ def _as_tensor(t):
         t = torch.as_tensor(t)
     t = t.detach()
     if t.device.type not in ("cpu", "mps"):
-        # CUDA and other devices have no zero-copy path on macOS: one host copy.
+        # The snapshot plan uses a host copy for CUDA and other devices.
         t = t.to("cpu")
     if t.is_complex():
         t = t.abs()
@@ -255,6 +255,9 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
     are colormapped over their range (stats[0:2], autoscaled unless vmin/vmax).
     stats[2:8] = per-axis (min, max), one aminmax on the device."""
     import torch
+    if not isinstance(z, torch.Tensor):
+        z = torch.as_tensor(z)
+    source_device = z.device
     z = _as_tensor(z)
     if z.ndim != 2 or z.shape[1] not in (2, 3):
         raise ValueError(f"points: expected an (N, 2) or (N, 3) tensor, got shape {tuple(z.shape)}")
@@ -270,9 +273,12 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
         if lab.numel() != n:
             raise ValueError(f"points: {lab.numel()} labels for {n} points")
         if lab.device != z.device:
-            if lab.device.type != "cpu":
-                raise ValueError(f"points: labels on {lab.device} but points on {z.device}")
-            lab = _upload(lab, z.device)     # host -> device, never device -> host
+            if source_device.type == "cuda" and lab.device == source_device:
+                lab = lab.to(z.device)
+            elif lab.device.type == "cpu":
+                lab = _upload(lab, z.device)
+            else:
+                raise ValueError(f"points: labels on {lab.device} but points on {source_device}")
     if classes is not None:
         classes = int(classes)
         if classes < 1:
