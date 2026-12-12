@@ -206,6 +206,32 @@ end }
         CHECK(host_scroll == 0.0f);
         CHECK(popup_scroll > 0.0f);
     }
+    SUBCASE("a passive middle press keeps the popup open") {
+        auto& destination = *ImGui::GetCurrentContext();
+        using Input = caliper_ui::UiPieceInput;
+        const auto* owner = Input::popup_owner(destination);
+        REQUIRE(owner != nullptr);
+        const ImVec2 outside(430, 180);
+        REQUIRE_FALSE(clip.Contains(outside));
+        draw(outside, false);
+        destination.IO.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+        draw(outside, false);
+        CHECK(destination.IO.MouseClicked[ImGuiMouseButton_Middle]);
+        CHECK(popup_clip().Contains(at_option));
+        CHECK(Input::popup_owner(destination) == owner);
+
+        destination.IO.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+        draw(outside, false);
+        CHECK(destination.IO.MouseReleased[ImGuiMouseButton_Middle]);
+        CHECK(popup_clip().Contains(at_option));
+        CHECK(Input::popup_owner(destination) == owner);
+
+        destination.IO.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+        draw(outside, false);
+        CHECK(destination.IO.MouseClicked[ImGuiMouseButton_Right]);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+    }
     SUBCASE("a held popup gives up input when its replay anchor is clipped") {
         const auto held = draw(at_option, false, false, true);
         CHECK(held[0].loading);
@@ -262,6 +288,84 @@ end }
         check_scan(next_release[0]);
         CHECK(wrote(next_release[1], "clicked"));
         CHECK(popup_clip().GetHeight() <= 0.0f);
+    }
+}
+
+TEST_CASE("ui_piece: a passive middle press preserves text and the next left click") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost editor, passive;
+    editor.set_piece("middle editor", "middle editor", R"luau(
+return { draw = function(_ctx: UiContext)
+    local name, changed = ui.input_text("Name", "")
+    if changed then state.set("name", name) end
+    if ui.button("Action", 120, 36) then state.set("clicked", true) end
+end }
+)luau");
+    passive.set_piece("middle passive", "middle passive", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Passive content") end }
+)luau");
+    REQUIRE_MESSAGE(editor.diagnostic().ok(), editor.diagnostic().message);
+    REQUIRE_MESSAGE(passive.diagnostic().ok(), passive.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    const auto draw = [&](ImVec2 pointer, bool down = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        const auto shown = editor.draw({12, 12}, {260, 190}, input, {});
+        const auto other = passive.draw({280, 12}, {510, 190}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(shown.error.ok(), shown.error.message);
+        REQUIRE_MESSAGE(other.error.ok(), other.error.message);
+        return shown;
+    };
+    const auto initial = draw({3, 3});
+    REQUIRE(initial.widgets.size() == 2);
+    const auto center = [](const auto& widget) {
+        const auto& r = widget.rect;
+        return ImVec2(r[0] + r[2] / 2.0f, r[1] + r[3] / 2.0f);
+    };
+    const auto field = center(initial.widgets[0]);
+    const auto button = center(initial.widgets[1]);
+    const ImVec2 passive_point(350, 120);
+    draw(field);
+    draw(field, true);
+    draw(field);
+
+    auto& io = ImGui::GetIO();
+    io.AddInputCharacter(0x00e9);
+    const auto before = draw(field);
+    REQUIRE(before.state_writes.size() == 1);
+    CHECK(before.state_writes.front().value == u8"\u00e9");
+    draw(passive_point);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Middle, true);
+    draw(passive_point);
+    CHECK(io.MouseClicked[ImGuiMouseButton_Middle]);
+    CHECK(io.WantTextInput);
+    {
+        const caliper_ui::UiPieceContextScope scope(passive);
+        CHECK(ImGui::GetIO().MouseDown[ImGuiMouseButton_Middle]);
+        CHECK(ImGui::GetCurrentContext()->ActiveId == 0);
+    }
+    io.AddInputCharacter(0x00f6);
+    const auto after = draw(passive_point);
+    REQUIRE(after.state_writes.size() == 1);
+    CHECK(after.state_writes.front().id == "name");
+    CHECK(after.state_writes.front().value == u8"\u00e9\u00f6");
+
+    draw(button);
+    const auto press = draw(button, true);
+    CHECK_FALSE(wrote(press, "clicked"));
+    {
+        const caliper_ui::UiPieceContextScope scope(editor);
+        CHECK(ImGui::GetIO().MouseDown[ImGuiMouseButton_Left]);
+        CHECK_FALSE(ImGui::GetIO().MouseDown[ImGuiMouseButton_Middle]);
+    }
+    CHECK(wrote(draw(button), "clicked"));
+    io.AddMouseButtonEvent(ImGuiMouseButton_Middle, false);
+    CHECK_FALSE(wrote(draw(button), "clicked"));
+    {
+        const caliper_ui::UiPieceContextScope scope(passive);
+        CHECK(ImGui::GetIO().MouseReleased[ImGuiMouseButton_Middle]);
     }
 }
 

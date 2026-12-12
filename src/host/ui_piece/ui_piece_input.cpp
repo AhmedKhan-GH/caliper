@@ -303,6 +303,7 @@ struct UiPieceInput::Host {
         Hit hit;
         std::uint64_t order = 0;
         int released_frame = -1;
+        int pressed_frame = -1;
         bool cancelled = false;
     };
 
@@ -651,13 +652,38 @@ struct UiPieceInput::Host {
         return {};
     }
 
-    const Button* first_press(bool include_release = false) const {
+    bool captures_pointer(const Button& button) const {
+        if (button.hit.popup_press() || button.hit.region == Region::none)
+            return true;
+        if (button.cancelled)
+            return false;
+        const auto* state = button.hit.state;
+        const auto* piece = state && state->private_body ? state->private_body->Ctx :
+            button.hit.region == Region::host ? &context : nullptr;
+        if (!piece || !piece->ActiveId || piece->ActiveIdSource != ImGuiInputSource_Mouse)
+            return false;
+        const int active_button = piece->ActiveIdMouseButton >= 0 ?
+            piece->ActiveIdMouseButton : ImGuiMouseButton_Left;
+        return &button == &buttons[active_button];
+    }
+
+    const Button* first_press(bool include_release = false, bool capture_only = false) const {
         const Button* first = nullptr;
+        bool first_preferred = false;
         for (const auto& button : buttons) {
-            if (button.order && (button.released_frame < 0 ||
-                (include_release && button.released_frame == context.FrameCount)) &&
-                (!first || button.order < first->order)) {
+            if (!button.order || (button.released_frame >= 0 &&
+                (!include_release || button.released_frame != context.FrameCount))) {
+                continue;
+            }
+            const bool captured = captures_pointer(button);
+            if (capture_only && !captured)
+                continue;
+            const bool preferred = captured ||
+                (&button == &buttons[ImGuiMouseButton_Left] && button.pressed_frame == context.FrameCount);
+            if (!first || (preferred && !first_preferred) ||
+                (preferred == first_preferred && button.order < first->order)) {
                 first = &button;
+                first_preferred = preferred;
             }
         }
         return first;
@@ -745,12 +771,15 @@ struct UiPieceInput::Host {
             break;
         case ImGuiInputEventType_MouseButton: {
             mouse_source = event.MouseButton.MouseSource;
-            auto& button = buttons[event.MouseButton.Button];
+            const auto index = event.MouseButton.Button;
+            auto& button = buttons[index];
             if (event.MouseButton.Down) {
-                button = {target, ++sequence, -1};
-                if (navigation && navigation != target.state)
-                    leave_navigation(*navigation);
-                set_keyboard(target.state);
+                button = {target, ++sequence, -1, context.FrameCount};
+                if (index == ImGuiMouseButton_Left) {
+                    if (navigation && navigation != target.state)
+                        leave_navigation(*navigation);
+                    set_keyboard(target.state);
+                }
             } else {
                 button.released_frame = context.FrameCount;
             }
@@ -758,7 +787,8 @@ struct UiPieceInput::Host {
                 move_pointer(button.hit);
                 if (button.hit.region != Region::outside_popup && !button.cancelled)
                     send(*owner, event);
-                else if (button.hit.region == Region::outside_popup && event.MouseButton.Down)
+                else if (button.hit.region == Region::outside_popup && event.MouseButton.Down &&
+                    (index == ImGuiMouseButton_Left || index == ImGuiMouseButton_Right))
                     batch(*owner).dismiss_popup = true;
             }
             break;
@@ -1131,7 +1161,8 @@ void UiPieceInput::Host::collect(bool final) {
         if (event.Type == ImGuiInputEventType_MouseWheel) {
             target = wheel_target;
         } else if (press) {
-            if (const auto* held = first_press())
+            const auto* held = first_press(false, true);
+            if (held && !open_popup())
                 target = held->hit;
             else {
                 const auto visibility = final ? Visibility::current : Visibility::observed;
@@ -1539,8 +1570,15 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
     }
     if (router && host.CurrentWindow && host.CurrentWindow->ID == state.child_id) {
         state.apply_nav(*host.CurrentWindow);
-        const auto& press = router->buttons[ImGuiMouseButton_Left].hit;
-        if (router->keyboard == &state && host.IO.MouseClicked[ImGuiMouseButton_Left] &&
+        const int active_button = piece.ActiveIdMouseButton;
+        const bool nonleft_activation = active_button > ImGuiMouseButton_Left &&
+            piece.ActiveIdIsJustActivated && host.IO.MouseClicked[active_button] &&
+            router->buttons[active_button].hit.state == &state;
+        if (nonleft_activation)
+            router->set_keyboard(&state);
+        const int focus_button = nonleft_activation ? active_button : ImGuiMouseButton_Left;
+        const auto& press = router->buttons[focus_button].hit;
+        if (router->keyboard == &state && host.IO.MouseClicked[focus_button] &&
             press.state == &state && press.region == Host::Region::body && body && piece.NavWindow &&
             ImGui::IsWindowChildOf(piece.NavWindow, body, false, false)) {
             // A click in a native child also moves the host navigation focus.
