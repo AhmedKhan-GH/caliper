@@ -12,6 +12,7 @@
 #include <imgui_internal.h>
 #include <implot.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -447,10 +448,20 @@ return {
         ImGui::Begin("##field_test", nullptr, ImGuiWindowFlags_NoDecoration);
         input.frame = static_cast<std::uint64_t>(f);
         host.draw(ImVec2(0, 0), ImVec2(480, 320), input, look);
-        ImGuiWindow* tip = ImGui::FindWindowByName("##Tooltip_00");
-        tooltip_shown = (tip != nullptr && tip->Active);
+        {
+            caliper_ui::UiPieceContextScope piece(host);
+            ImGuiWindow* tip = ImGui::FindWindowByName("##Tooltip_00");
+            tooltip_shown = (tip != nullptr && tip->Active);
+        }
         ImGui::End();
         ImGui::Render();
+        if (tooltip_shown) {
+            const auto& lists = ImGui::GetDrawData()->CmdLists;
+            CHECK(std::any_of(lists.begin(), lists.end(), [](const ImDrawList* list) {
+                return list->_OwnerName && std::string_view(list->_OwnerName) == "##Tooltip_00" &&
+                    !list->IdxBuffer.empty();
+            }));
+        }
     }
     CHECK(tooltip_shown);
 }
@@ -952,11 +963,14 @@ return {
     cur_s = 1.5;
     run_frame(sx0, sy, false, true);
     run_frame(sx0, sy, true, true);
-    ImGuiContext* g = ImGui::GetCurrentContext();
-    REQUIRE(g != nullptr);
-    const ImGuiInputTextState* its = ImGui::GetInputTextState(g->ActiveId);
-    REQUIRE(its != nullptr);
-    CHECK(std::string(its->TextA.Data) == "1.50");
+    {
+        caliper_ui::UiPieceContextScope piece(host);
+        ImGuiContext* g = ImGui::GetCurrentContext();
+        REQUIRE(g != nullptr);
+        const ImGuiInputTextState* its = ImGui::GetInputTextState(g->ActiveId);
+        REQUIRE(its != nullptr);
+        CHECK(std::string(its->TextA.Data) == "1.50");
+    }
     run_frame(sx0, sy, false, false);
 }
 

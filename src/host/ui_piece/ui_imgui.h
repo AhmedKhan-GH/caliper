@@ -301,6 +301,7 @@ public:
     const UiPieceInput& piece_input() const;
 
 private:
+    friend class UiPieceContextScope;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

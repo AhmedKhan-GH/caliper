@@ -21,6 +21,24 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
+// Select the piece's three contexts together and restore the caller on exit.
+class UiPieceContextScope {
+public:
+    UiPieceContextScope() = default;
+    explicit UiPieceContextScope(const UiPanelHost& host) { select(host); }
+    ~UiPieceContextScope() { restore(); }
+
+    UiPieceContextScope(const UiPieceContextScope&) = delete;
+    UiPieceContextScope& operator=(const UiPieceContextScope&) = delete;
+
+    void select(const UiPanelHost& host) const;
+    void restore() const;
+
+    ImGuiContext* const imgui = ImGui::GetCurrentContext();
+    ImPlotContext* const implot = ImPlot::GetCurrentContext();
+    ImPlot3DContext* const implot3d = ImPlot3D::GetCurrentContext();
+};
+
 // Images up to 16,384 px (e.g. 128x128 feature maps and 28x28 digits) draw via
 // crisp pixel-exact merged rects; larger images (such as 256x256 maps) upload
 // through ImTextureData so draw lists stay compact.

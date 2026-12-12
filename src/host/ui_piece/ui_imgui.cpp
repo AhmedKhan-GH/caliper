@@ -2092,22 +2092,6 @@ void restore_window_layout(ImGuiWindow* win, const SavedWindowLayout& s) {
     win->DC.IsSetPos = s.is_set_pos;
 }
 
-// Save all three bindings together. ImPlot and ImPlot3D keep separate
-// current contexts even when their widgets use the same ImGui bindings.
-struct PieceContextSelection {
-    ImGuiContext* imgui = ImGui::GetCurrentContext();
-    ImPlotContext* implot = ImPlot::GetCurrentContext();
-    ImPlot3DContext* implot3d = ImPlot3D::GetCurrentContext();
-
-    ~PieceContextSelection() { restore(); }
-
-    void restore() const {
-        ImGui::SetCurrentContext(imgui);
-        ImPlot::SetCurrentContext(implot);
-        ImPlot3D::SetCurrentContext(implot3d);
-    }
-};
-
 struct PieceContext {
     ImGuiContext* imgui = nullptr;
     ImPlotContext* implot = nullptr;
@@ -2116,7 +2100,7 @@ struct PieceContext {
 
     ~PieceContext() {
         if (!imgui) return;
-        PieceContextSelection parent;
+        UiPieceContextScope parent;
         select();
         ImPlot3D::DestroyContext(plots3d.context);
         plots3d.context = nullptr;
@@ -2126,7 +2110,7 @@ struct PieceContext {
 
     void create() {
         if (imgui) return;
-        PieceContextSelection parent;
+        UiPieceContextScope parent;
         imgui = ImGui::CreateContext();
         ImGui::SetCurrentContext(imgui);
         implot = ImPlot::CreateContext();
@@ -2141,7 +2125,7 @@ struct PieceContext {
         ImPlot3D::SetCurrentContext(plots3d.context);
     }
 
-    void prepare(const PieceContextSelection& parent) {
+    void prepare(const UiPieceContextScope& parent) {
         ImGuiIO& io = imgui->IO;
         const ImGuiIO& parent_io = parent.imgui->IO;
         io.BackendFlags = ImGuiBackendFlags_RendererHasTextures |
@@ -2240,6 +2224,16 @@ struct UiPanelHost::Impl {
     std::optional<UiForeignReviewInfo> foreign_review;
     std::uint64_t frames = 0;
 };
+
+void UiPieceContextScope::select(const UiPanelHost& host) const {
+    host.impl_->context.select();
+}
+
+void UiPieceContextScope::restore() const {
+    ImGui::SetCurrentContext(imgui);
+    ImPlot::SetCurrentContext(implot);
+    ImPlot3D::SetCurrentContext(implot3d);
+}
 
 UiPanelHost::UiPanelHost() : impl_(std::make_unique<Impl>()) {}
 UiPanelHost::~UiPanelHost() = default;
@@ -2387,7 +2381,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     const auto draw_t0 = caliper_ui::UiClock::now();
     ImGui::SetCursorScreenPos(content_min);
 
-    PieceContextSelection parent;
+    UiPieceContextScope parent;
     UiPieceRenderOwner render_owner(parent.imgui);
     const ImGuiViewport& viewport = *ImGui::GetWindowViewport();
     const ImRect surface_clip(viewport.Pos, ImVec2(viewport.Pos.x + viewport.Size.x,
@@ -2605,7 +2599,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->context.imgui->IO.DisplaySize = viewport.Size;
     if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
         impl_->context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;
-    impl_->context.select();
+    parent.select(*this);
     caliper_host::UiCheckpoint::SceneScope scene_scope;
     ImGui::NewFrame();
 
