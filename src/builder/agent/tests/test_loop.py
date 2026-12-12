@@ -16,10 +16,13 @@ from __future__ import annotations
 import base64
 import json
 import threading
+from importlib.metadata import version
 
+from packaging.version import Version
 from pydantic_ai.models._anthropic_schema_limits import exceeded_limit
 
 from caliper.agent.loop import REFUSAL_TEXT
+from caliper.agent.prompt import SYSTEM_PROMPT
 from conftest import (general_tool_count, FAKE_KEY, allow, deny, message, message_text, prompts, read_requests, statuses, text,
                       thinking, tool_results, tool_use)
 
@@ -192,12 +195,16 @@ def test_compaction_is_shown_and_sent_back(run_agent):
     assert response["result"]["stopReason"] == "end_turn"
     assert "compaction" in [s["status"] for s in statuses(updates)]
     agent.prompt(sid, "Again")
-    # The compaction block goes back, and Pydantic AI sends nothing before it,
-    # since the summary replaces the earlier conversation.
-    sent = read_requests(record)[1]["body"]["messages"]
-    assert sent[0]["role"] == "assistant"
-    assert sent[0]["content"][0] == {"type": "compaction", "content": "Summary of the earlier conversation."}
-    assert sent[-1] == {"role": "user", "content": [{"type": "text", "text": "Again"}]}
+    # The summary replaces the earlier conversation.
+    expected = [
+        {"role": "assistant", "content": [compaction, text("Continuing.")]},
+        {"role": "user", "content": [text("Again")]},
+    ]
+    # Pydantic AI 2.81.0 restates the current instructions after the user prompt (#15449).
+    if Version(version("pydantic-ai-slim")) >= Version("2.81.0"):
+        expected.append({"role": "system", "content": [text(SYSTEM_PROMPT.strip())]})
+    _, second = read_requests(record)
+    assert second["body"]["messages"] == expected
 
 
 def test_refusal_and_cut_offs_on_the_wire(run_agent, caliper):
