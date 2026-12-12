@@ -1140,8 +1140,10 @@ void UiPieceInput::Host::publish() {
     if (hit.state || hit.popup_press()) {
         io.WantCaptureMouse = true;
         io.WantCaptureMouseUnlessPopupClose |= hit.region != Region::outside_popup;
+        const auto* press = first_press(true);
+        const bool owns_press = press && press->hit.state == hit.state;
         if (hit.state && hit.region != Region::outside_popup &&
-            context.MouseCursor == ImGuiMouseCursor_Arrow) {
+            (owns_press || context.MouseCursor == ImGuiMouseCursor_Arrow)) {
             context.MouseCursor = hit.state->cursor;
         }
     }

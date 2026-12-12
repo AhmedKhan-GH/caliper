@@ -699,6 +699,51 @@ end }
     CHECK(wrote(draw(false), "clicked"));
 }
 
+TEST_CASE("ui_piece: the cursor follows an owned drag across host chrome") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost piece;
+    piece.set_piece("cursor", "cursor", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    ui.button("Drag", w, h)
+end }
+)luau");
+    REQUIRE_MESSAGE(piece.diagnostic().ok(), piece.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    const ImVec2 chrome_point{55, 70};
+    const ImVec2 piece_point{330, 70};
+    const auto draw = [&](ImVec2 pointer, bool down) {
+        surface.begin(pointer, down);
+        ImGui::SetCursorScreenPos({12, 12});
+        ImGui::InvisibleButton("Host resize", {160, 140});
+        if (pointer.x < 172)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        ++input.frame;
+        const auto out = piece.draw({250, 12}, {500, 220}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+    };
+    const auto check_owned_cursor = [&] {
+        const auto* owner = caliper_ui::UiPieceInput::pointer_owner(*ImGui::GetCurrentContext());
+        CHECK(owner == &piece.piece_input());
+        const auto destination_cursor = ImGui::GetMouseCursor();
+        const caliper_ui::UiPieceContextScope scope(piece);
+        REQUIRE(ImGui::GetMouseCursor() != ImGuiMouseCursor_ResizeEW);
+        CHECK(destination_cursor == ImGui::GetMouseCursor());
+    };
+    draw(chrome_point, false);
+    CHECK(ImGui::GetMouseCursor() == ImGuiMouseCursor_ResizeEW);
+    draw(piece_point, false);
+    draw(piece_point, true);
+    draw(chrome_point, true);
+    check_owned_cursor();
+    draw(chrome_point, false);
+    check_owned_cursor();
+    draw(chrome_point, false);
+    CHECK(ImGui::GetMouseCursor() == ImGuiMouseCursor_ResizeEW);
+}
+
 TEST_CASE("ui_piece: keyboard activation follows a piece button click") {
     PanelSurface surface;
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
