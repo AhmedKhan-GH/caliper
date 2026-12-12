@@ -179,7 +179,7 @@ The stage accepts a reply when every echoed input row equals the row that it sen
 
 ## Execution Modes
 
-Install Caliper Py with `caliper[examples]`. For a desktop viewer, install Caliper App. See [Installation](../introduction/installation.md) for both steps. On DGX Spark, follow [Linux Training Build](../development/setup-and-build.md#linux-training-build) and use `--mode none` or `--mode app` for a headless run. The Python example downloads MNIST into `~/.cache/caliper/mnist` or `$CALIPER_MNIST_DATA_DIR` on its first run. It can select MPS, CUDA, or CPU automatically.
+Install Caliper Py with `caliper[examples]`. For a desktop viewer, install Caliper App. See [Installation](../introduction/installation.md) for both steps. On DGX Spark, see [Linux Training Build](../development/setup-and-build.md#linux-training-build) for the subscribed CUDA examples. The Python example downloads MNIST into `~/.cache/caliper/mnist` or `$CALIPER_MNIST_DATA_DIR` on its first run. It can select MPS, CUDA, or CPU automatically.
 
 ### Caliper App and Caliper Viewer
 
@@ -205,7 +205,7 @@ Start the local hub with the web assets bundled inside the repository to view ru
 caliper serve --assets python/caliper/_web
 ```
 
-Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. Both routes print a local stream link (`http://127.0.0.1:<port>/?token=<token>`) that opens in Caliper Web. `--mode app` also prints the stream link from `caliper.watch` when you prefer a browser tab over the desktop window.
+Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. For a direct run, `--mode app` prints a private stream link. Open it in a browser on the same machine.
 
 ### Caliper C++ Training Program
 
@@ -217,16 +217,15 @@ Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH
 cmake --preset release
 cmake --build cmake-build-release --target mnist_train
 
-# Stream to Caliper App or Caliper Web (prints the local stream link)
-./cmake-build-release/examples/mnist/mnist_train --mode app
-
-# Connect to an active caliper serve hub for Caliper Web
-./cmake-build-release/examples/mnist/mnist_train --mode connect --url ws://127.0.0.1:8765/v3/stream?token=<token>
+# Serve the bundled browser viewer and wait for a subscriber
+./cmake-build-release/examples/mnist/mnist_train --mode app --assets python/caliper/_web
 
 # Render live views in a native macOS window or an offscreen PNG with Caliper::Embed
 ./cmake-build-release/examples/mnist/mnist_train --mode window
 ./cmake-build-release/examples/mnist/mnist_train --mode offscreen --steps 20 --png out/mnist-offscreen.png
 ```
+
+`--mode connect` sends the run to an active Caliper hub. See [Hub Connection Calls](../cpp/transport-calls.md#hub-connection-calls).
 
 `--mode window` opens a native macOS window through AppKit, while `--mode offscreen` renders without a window on macOS and Windows. Pass `--hidden` or set `CALIPER_TEST_NO_WINDOW=1` (or `CALIPER_HIDDEN=1`) to run `--mode window` with no visible window. When `CALIPER_RUN_DIR` and `CALIPER_RUN_LINK_FILE` are set, `mnist_train` defaults to `--mode none`, and `Session::serve()` writes the stream link file atomically.
 

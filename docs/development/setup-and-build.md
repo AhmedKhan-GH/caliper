@@ -100,7 +100,7 @@ The core build compiles no instruments by default. External C++ instruments buil
 | `CALIPER_WITH_BUILDER` | `ON` (`OFF` on Windows) | Builds `src/builder/`, Caliper MCP (`caliper-mcp`), builder UI, and DuckDB `json` extension |
 | `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Caliper Py extensions under `python/` |
 | `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist` in the core tree |
-| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch for instruments, Caliper SDK metadata, and Torch tests |
+| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper SDK metadata, and Torch tests by default |
 | `CALIPER_TORCH_DIR` | Empty (or env var) | Uses a local LibTorch root or CMake prefix and skips the shared-cache download |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` (or env var) | Sets the shared LibTorch cache folder across checkouts and worktrees |
 | `CALIPER_BUILD_VIEWER` | `ON` | Builds Caliper Viewer (`caliper-viewer`) on macOS |
@@ -123,7 +123,9 @@ cmake --build --preset release
 
 ### LibTorch Cache and FetchContent Pins
 
-The `caliper` executable, `libcaliper`, and `embed_host` never link LibTorch. Targets such as `mnist_train`, Torch tests, and C++ instruments that use Torch link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` resolves LibTorch. The default archive pin is `2.5.1`.
+The `caliper` executable, `libcaliper`, and `embed_host` never link LibTorch. Targets such as `mnist_train`, Torch tests, and C++ instruments that use Torch link it.
+
+LibTorch 2.5.1 is the default archive version. An explicit prefix can supply a different version. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` resolves LibTorch `2.5.1` in a fixed order:
 
 1. **`CALIPER_TORCH_DIR`:** Set this CMake cache variable or environment variable to use a local LibTorch prefix and skip all downloads. It accepts a LibTorch root, `torch.utils.cmake_prefix_path` from pip, a conda prefix, or a source build.
 2. **Shared cache:** Otherwise, CMake downloads the archive once into `~/.cache/caliper/libtorch/<version>-<platform>-<flavor>`. Set `CALIPER_LIBTORCH_CACHE_DIR` as a CMake cache variable or environment variable to move the cache root.
@@ -182,22 +184,27 @@ sudo apt-get install build-essential cmake ninja-build git pkg-config \
   libwayland-dev wayland-protocols libxkbcommon-dev
 ```
 
-Install Rust and `uv` and make both tools available on your path. Create a Python 3.12 environment after you initialize the submodules on a fresh checkout. Install the CUDA wheels from the PyTorch `cu132` index. The same Torch install supplies the CMake package for the C++ trainer.
+Install Rust and `uv` and make both tools available on your path. Create a Python 3.12 environment after you initialize the submodules on a fresh checkout.
+
+The installed wheel metadata confirms the tested versions and platform. The CPython 3.12 wheels for aarch64 use Torch `2.15.0+cu132` and TorchVision `0.29.1+cu132`. The same Torch install supplies the CMake package for the C++ trainer. See the [Torch](https://download.pytorch.org/whl/cu132/torch/) and [TorchVision](https://download.pytorch.org/whl/cu132/torchvision/) wheel indexes.
 
 ```sh
 uv venv --python 3.12 .venv
 . .venv/bin/activate
 uv pip install --index-url https://download.pytorch.org/whl/cu132 \
-  torch==2.15.0 torchvision==0.29.1
+  torch==2.15.0+cu132 torchvision==0.29.1+cu132
 uv build --wheel
 uv pip install dist/caliper-*.whl
 ```
 
-Run the installed example from a directory outside the checkout. It downloads the MNIST data if necessary. Use `--mode none` for headless training or `--mode app` to wait for a network subscriber before training.
+Run the installed example from a directory outside the checkout. It downloads the MNIST data if necessary. In `--mode app`, the trainer waits for a viewer.
 
 ```sh
-python -m caliper.examples.mnist --mode none --device cuda --steps 50
+python -m caliper.examples.mnist --mode app --device cuda \
+  --steps 80 --probe-every 5 --pace 0.05
 ```
+
+Open the private stream link from the trainer's terminal in a browser on the same machine. Confirm that the `embedding` and `accuracy` views receive data and that the trainer prints `done`. Keep the link out of shell arguments and shared logs. Use `--mode none` to train without a viewer.
 
 From the checkout, build and install the C++ sending library into a local prefix. Pass the Torch wheel's CMake prefix to the release preset and to the standalone MNIST build.
 
@@ -213,10 +220,16 @@ cmake -S examples/mnist -B cmake-build-mnist -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCALIPER_MNIST_CPP_ONLY=ON \
   -DCMAKE_PREFIX_PATH="$caliper_prefix;$torch_prefix"
 cmake --build cmake-build-mnist --target mnist_train
-./cmake-build-mnist/mnist_train --mode none --device cuda --steps 50
 ```
 
-The C++ example can use the MNIST data cache from the Python example. Both senders copy CUDA snapshot data to host memory for the network transport.
+The C++ example can use the MNIST data cache from the Python example. From the checkout, pass the bundled viewer files to the C++ sender with `--assets`.
+
+```sh
+./cmake-build-mnist/mnist_train --mode app --device cuda \
+  --steps 80 --probe-every 5 --pace 0.05 --assets "$PWD/python/caliper/_web"
+```
+
+Open the private stream link in the local browser and check the same two views and the final `done` line. Both senders copy CUDA snapshot data to host memory for the network transport.
 
 ## Caliper JS, WebAssembly, and Shader Builds
 
