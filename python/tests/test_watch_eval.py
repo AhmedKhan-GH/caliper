@@ -1843,6 +1843,26 @@ def test_owned_full_reply_pairs_ink_activations_and_occlusion(eval_env):
         handle.remove()
 
 
+def test_subscribed_owned_reply_reports_a_missed_stage(eval_env, monkeypatch):
+    model = _RecordingClassifier(4, 3)
+    handle = caliper.watch(model, activations=False, groups=False)
+    try:
+        ink = torch.zeros(1, 4)
+        request = _scores_request(ink, key="stroke", eval_id="a" * 32)
+        pinned = "eval.own1.stroke"
+        ring = types.SimpleNamespace(snapshot_subscriptions=lambda names: {pinned} if pinned in names else set())
+        monkeypatch.setattr(caliper, "_routes", [types.SimpleNamespace(ring=ring)])
+        monkeypatch.setattr(caliper, "show", lambda *_args, **_kwargs: False)
+        replies = []
+        svc = eval_env.eval_service
+        svc.submit(request, lambda *args: replies.append(args))
+        assert svc.step(20) == 1
+        (status, result, error), = replies
+        assert (status, result, error["code"]) == ("error", None, WE.INTERPRET_BUSY)
+    finally:
+        handle.remove()
+
+
 def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
     from caliper import _programs
 

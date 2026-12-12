@@ -598,13 +598,19 @@ class WatchEvalService:
                     stack.enter_context(imm())
             for name, tensor, kwargs in items:
                 try:
+                    subscribed = name.startswith(_OWNED_REPLY_PREFIXES) and any(
+                        route.ring.snapshot_subscriptions((name,)) for route in routes
+                        if hasattr(route.ring, "snapshot_subscriptions")
+                    )
                     if kwargs:
                         try:
-                            pkg.show(tensor, name, rate=0, **kwargs)
+                            taken = pkg.show(tensor, name, rate=0, **kwargs)
                         except Exception:
-                            pkg.show(tensor, name, rate=0)
+                            taken = pkg.show(tensor, name, rate=0)
                     else:
-                        pkg.show(tensor, name, rate=0)
+                        taken = pkg.show(tensor, name, rate=0)
+                    if subscribed and not taken:
+                        failed[name] = Refused(INTERPRET_BUSY, "The subscribed evaluation reply could not be staged.")
                 except Exception as exc:
                     failed.setdefault(name, exc)
         return failed
