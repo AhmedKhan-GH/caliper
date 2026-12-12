@@ -358,7 +358,8 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
          dims=None, data_view=None, items=None, _raw: bool = False):
     """Show or update view `name` with tensor `t` as a heatmap or an RGBA image.
 
-    The call returns at once. With `dims` or `data_view`, the view shows a data view of `t`
+    When a snapshot is due, the Python snapshot plan copies a CUDA tensor to the CPU.
+    This copy can delay the call. With `dims` or `data_view`, the view shows a data view of `t`
     instead of the layouts below ([Data Views](data-view-calls.md#data-views)).
 
     | Input | Shown as |
@@ -1652,8 +1653,10 @@ def serve(port: int = 0, *, control: bool = True):
 
     The server is one more route. Every view call is offered to it. A view takes a snapshot for
     it only while a viewer subscribes to that view, once for each data view that its
-    subscriptions ask for. The snapshots are computed on the device and copied into pinned host
-    memory without waiting, so the call still returns at once.
+    subscriptions ask for. For MPS tensors, the route computes the snapshot on the device and
+    queues a non-blocking copy into pinned host memory. For CUDA tensors, the Python snapshot
+    plan copies the tensor to the CPU before it prepares the snapshot. This copy can delay the
+    view call.
 
     Args:
         port (int): TCP port on 127.0.0.1. 0 lets the system choose a free port.

@@ -9,7 +9,7 @@ This page covers packaged installation on Apple Silicon macOS, optional Python f
 1. **Caliper App** provides the native desktop application and **Caliper CLI**, which also serves **Caliper Web** through `caliper serve`.
 2. **Caliper Py** (`caliper`) provides the package that user scripts import to publish live tensors without a training stall.
 
-Every `caliper` subcommand runs through the app executable. The Caliper Py wheel installs `caliper`, **Caliper Viewer** (`caliper-viewer`), and **Caliper AI** (`caliper-agent`).
+Every `caliper` subcommand runs through the app executable. The Caliper Py wheel installs the `caliper` Python package and **Caliper AI** (`caliper-agent`). The macOS wheel also includes **Caliper Viewer** (`caliper-viewer`). The Linux aarch64 training wheel includes the native network module `caliper._netio`.
 
 ## Packaged Install
 
@@ -281,7 +281,7 @@ caliper info
 "$(caliper setup --python)" -c "import caliper; print(caliper.__version__)"
 ```
 
-Verify a source build from the repository root before you run an example:
+From the repository root, run these commands to verify a source build of Caliper App.
 
 ```sh
 ./cmake-build-release/caliper info
@@ -289,6 +289,14 @@ python -c "import caliper; print(caliper.__version__)"
 ```
 
 `caliper info` prints the Caliper App version, Instrument ABI epoch, Caliper SDK version, UI-stack hash, and available host services. The Python check prints the installed package version (`0.1.0`) and opens neither a window nor a GPU context.
+
+For the Linux training build, activate the environment with the installed wheel. From outside the checkout, check that the package and native network module import successfully.
+
+```sh
+python -c "import caliper, caliper._netio; print(caliper.__version__)"
+```
+
+Use [Linux Training Build](../development/setup-and-build.md#linux-training-build) to check the installed C++ library and run the CUDA trainers with a subscriber.
 
 For the complete generated catalog of shipped deliverables and pinned dependency versions, see [Packages and Dependencies](../reference/packages-and-dependencies.md).
 
