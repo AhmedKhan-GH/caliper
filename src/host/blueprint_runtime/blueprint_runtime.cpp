@@ -3433,6 +3433,11 @@ std::optional<caliper_ui::UiPanelDrawOutput> BlueprintRuntime::ui_panel_output(c
     return it->second;
 }
 
+const caliper_ui::UiPanelHost* BlueprintRuntime::ui_panel_host(const std::string& panel_id) const {
+    const auto it = ui_states_->hosts.find(panel_id);
+    return it == ui_states_->hosts.end() ? nullptr : it->second.get();
+}
+
 std::size_t BlueprintRuntime::collect_ui_panel_garbage(const std::string& panel_id) {
     const auto it = ui_states_->hosts.find(panel_id);
     return it == ui_states_->hosts.end() || !it->second ? 0 : it->second->collect_garbage();
