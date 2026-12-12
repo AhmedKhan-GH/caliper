@@ -11,6 +11,7 @@
 #include <caliper_builder/session/blueprint_edit.h>
 
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_piece_input.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -575,8 +576,12 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         !locked && over_canvas && !grip && !claimed ? hit_header(lay, mouse.x, mouse.y, strip) : std::string();
     if (grip) ImGui::SetMouseCursor(grip->horizontal ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
     else if (!header.empty() && drag_.kind == DragPayload::Kind::none) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
-    if (over_canvas && !claimed && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        if (grip) {
+    const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    const bool clicked_body = !clicked && io.MouseClicked[ImGuiMouseButton_Left] &&
+        caliper_ui::UiPieceInput::owns_body_button_in(
+            *ImGui::GetCurrentContext(), ImGuiMouseButton_Left, *ImGui::GetCurrentWindowRead());
+    if (over_canvas && !claimed && (clicked || clicked_body)) {
+        if (clicked && grip) {
             d.dividing = true;
             d.divider = grip->path;
             d.divider_ratio = grip->ratio;
@@ -584,7 +589,7 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         } else {
             const std::string p = hit_panel(lay, mouse.x, mouse.y);
             focus_panel(p);
-            if (!header.empty()) {
+            if (clicked && !header.empty()) {
                 d.pressed = {};
                 d.pressed.kind = DragPayload::Kind::panel;
                 d.pressed.panel = header;

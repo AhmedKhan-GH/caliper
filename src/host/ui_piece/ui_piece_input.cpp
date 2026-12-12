@@ -1466,6 +1466,20 @@ bool UiPieceInput::owns_body_button(ImGuiContext& host, ImGuiMouseButton button)
     return hit.region == Host::Region::body && hit.state == state_.get();
 }
 
+bool UiPieceInput::owns_body_button_in(ImGuiContext& host, ImGuiMouseButton button, ImGuiWindow& ancestor) {
+    const auto* router = Host::find(host);
+    if (!router || router->sampled_frame != host.FrameCount || host.IO.AppFocusLost || router->host_popup())
+        return false;
+    const auto& press = router->buttons[button];
+    const auto* state = press.hit.state;
+    if (!press.order || press.hit.region != Host::Region::body || !state || state->observed_frame != host.FrameCount ||
+        (press.released_frame >= 0 && press.released_frame != host.FrameCount)) {
+        return false;
+    }
+    auto* child = static_cast<ImGuiWindow*>(host.WindowsById.GetVoidPtr(state->child_id));
+    return child && ImGui::IsWindowChildOf(child, &ancestor, false, false);
+}
+
 const UiPieceInput* UiPieceInput::pointer_owner(ImGuiContext& host) {
     if (const auto* router = Host::find(host)) {
         if (const auto hit = router->pointer_hit(true); hit.state)
