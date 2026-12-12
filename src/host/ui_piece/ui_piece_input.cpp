@@ -124,6 +124,7 @@ struct UiPieceInput::State {
     UiPieceInput& input;
     Host* host = nullptr;
     int observed_frame = -1;
+    int presented_frame = -1;
     ImGuiID child_id = 0;
     ImGuiID viewport_id = 0;
     ImVec2 body_origin;
@@ -142,7 +143,8 @@ struct UiPieceInput::State {
     Axes hovered_wheel_axes = 0;
     Axes active_wheel_axes = 0;
     Axes locked_scroll_axes = 0;
-    float scroll_lock_time = 0.0f;
+    double private_frame_time = 0.0;
+    double scroll_lock_deadline = 0.0;
     ImVec2 scroll_lock_pointer;
     bool dismiss_popup = false;
     bool cancel_input = false;
@@ -160,8 +162,8 @@ struct UiPieceInput::State {
     int motion_trail_start = 0;
 
     void accept_scroll(const ImGuiContext& piece);
-    bool keeps_scroll_lock(ImVec2 position, const ImGuiIO& io) const;
-    Axes wheel_axes(ImVec2 position, const ImGuiIO& io, bool ctrl, bool shift) const;
+    bool keeps_scroll_lock(ImVec2 position, const ImGuiIO& io, double display_time) const;
+    Axes wheel_axes(ImVec2 position, const ImGuiIO& io, double display_time, bool ctrl, bool shift) const;
     void apply_nav(ImGuiWindow& child) const;
 };
 
@@ -169,7 +171,7 @@ void UiPieceInput::State::accept_scroll(const ImGuiContext& piece) {
     scroll_viewport_id = viewport_id;
     scroll_hits.clear();
     hovered_wheel_axes = active_wheel_axes = locked_scroll_axes = 0;
-    scroll_lock_time = 0.0f;
+    scroll_lock_deadline = 0.0;
     if (!private_body)
         return;
 
@@ -197,7 +199,7 @@ void UiPieceInput::State::accept_scroll(const ImGuiContext& piece) {
 
     if (within_body(piece.WheelingWindow)) {
         locked_scroll_axes = scroll_axes(*piece.WheelingWindow);
-        scroll_lock_time = piece.WheelingWindowReleaseTimer;
+        scroll_lock_deadline = private_frame_time + piece.WheelingWindowReleaseTimer;
         scroll_lock_pointer = piece.WheelingWindowRefMousePos;
     }
 
@@ -239,13 +241,14 @@ void UiPieceInput::State::accept_scroll(const ImGuiContext& piece) {
     }
 }
 
-bool UiPieceInput::State::keeps_scroll_lock(ImVec2 position, const ImGuiIO& io) const {
+bool UiPieceInput::State::keeps_scroll_lock(ImVec2 position, const ImGuiIO& io, double display_time) const {
     const ImVec2 distance(position.x - scroll_lock_pointer.x, position.y - scroll_lock_pointer.y);
-    return locked_scroll_axes && scroll_lock_time > io.DeltaTime &&
+    return locked_scroll_axes && display_time < scroll_lock_deadline &&
         ImLengthSqr(distance) <= io.MouseDragThreshold * io.MouseDragThreshold;
 }
 
-Axes UiPieceInput::State::wheel_axes(ImVec2 position, const ImGuiIO& io, bool ctrl, bool shift) const {
+Axes UiPieceInput::State::wheel_axes(ImVec2 position, const ImGuiIO& io, double display_time,
+                                   bool ctrl, bool shift) const {
     const ImVec2 local(position.x - body_origin.x, position.y - body_origin.y);
     Axes owned = active_wheel_axes;
     if (body.Contains(position) && local.x == wheel_item_pointer.x && local.y == wheel_item_pointer.y)
@@ -254,7 +257,7 @@ Axes UiPieceInput::State::wheel_axes(ImVec2 position, const ImGuiIO& io, bool ct
         return owned;
 
     Axes scroll = 0;
-    if (keeps_scroll_lock(position, io)) {
+    if (keeps_scroll_lock(position, io, display_time)) {
         scroll = locked_scroll_axes;
     } else if (body.Contains(position)) {
         for (const auto& hit : scroll_hits) {
@@ -665,6 +668,7 @@ struct UiPieceInput::Host {
 
     State* active_scroll_lock(const ImGuiViewport* viewport) const {
         if (!scroll_lock || !viewport || scroll_lock->scroll_viewport_id != viewport->ID ||
+            context.Time >= scroll_lock->scroll_lock_deadline ||
             !focused || context.IO.AppFocusLost || (context.IO.ConfigFlags & ImGuiConfigFlags_NoMouse) ||
             !visible(*scroll_lock) || host_popup() || open_popup()) {
             return nullptr;
@@ -786,9 +790,11 @@ struct UiPieceInput::Host {
     void claim_navigation();
     void enter_navigation(State& state, ImGuiWindow& child);
     void leave_navigation(State& state);
+    bool can_lock_body_press(const Hit& hit, bool first_edge) const;
     void publish();
     void publish_text_input();
     void lock_host_input() const;
+    void lock_host_mouse_buttons() const;
     void forget(State& state);
 };
 
@@ -909,10 +915,12 @@ void UiPieceInput::Host::claim_wheel() {
     if (io.ConfigFlags & ImGuiConfigFlags_NoKeyboard)
         ctrl = shift = false;
     position = ImFloor(position);
+    const double display_time = context.Time + io.DeltaTime;
     const auto* press = first_press();
     auto target = press ? press->hit : hit_at(position, false, Visibility::current, viewport);
     if (!press && !ctrl) {
-        if (auto* locked = active_scroll_lock(viewport); locked && locked->keeps_scroll_lock(position, io))
+        if (auto* locked = active_scroll_lock(viewport);
+            locked && locked->keeps_scroll_lock(position, io, display_time))
             target = {locked, Region::body};
     }
     if (!target.state || target.state->viewport_id != viewport->ID)
@@ -922,7 +930,7 @@ void UiPieceInput::Host::claim_wheel() {
     if (target.region == Region::popup && target.state->popup_viewport_id == viewport->ID)
         eligible = axis_bit(ImGuiAxis_X) | axis_bit(ImGuiAxis_Y);
     else if (target.region == Region::body && target.state->scroll_viewport_id == viewport->ID && !open_popup())
-        eligible = target.state->wheel_axes(position, io, ctrl, shift);
+        eligible = target.state->wheel_axes(position, io, display_time, ctrl, shift);
 
     for (int axis = 0; axis < IM_COUNTOF(wheel_keys); ++axis) {
         if (!(eligible & axis_bit(axis)) || wheel[axis] == 0.0f)
@@ -1099,10 +1107,6 @@ void UiPieceInput::Host::collect(bool final) {
             }
         }
         route(event, target);
-        if (press && target.region == Region::body) {
-            ImGui::SetKeyOwner(ImGui::MouseButtonToKey(event.MouseButton.Button), ImGuiKeyOwner_Any,
-                               ImGuiInputFlags_LockThisFrame);
-        }
     }
     pending_events.clear();
     next_event = 0;
@@ -1126,6 +1130,15 @@ void UiPieceInput::Host::collect(bool final) {
         move_pointer(hit_at(pointer, false, final ? Visibility::current : Visibility::recent));
 }
 
+bool UiPieceInput::Host::can_lock_body_press(const Hit& hit, bool first_edge) const {
+    if (hit.region != Region::body)
+        return true;
+    if (!hit.state)
+        return false;
+    const int presented = hit.state->presented_frame;
+    return presented == context.FrameCount || (!first_edge && presented == context.FrameCount - 1);
+}
+
 void UiPieceInput::Host::lock_host_input() const {
     if (UiPieceInput::keyboard_captured(context)) {
         context.IO.WantCaptureKeyboard = true;
@@ -1136,13 +1149,18 @@ void UiPieceInput::Host::lock_host_input() const {
                 ImGui::SetKeyOwner(key, ImGuiKeyOwner_Any, ImGuiInputFlags_LockThisFrame);
         }
     }
+    lock_host_mouse_buttons();
+}
+
+void UiPieceInput::Host::lock_host_mouse_buttons() const {
     for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
         const auto& press = buttons[button];
         const bool edge_or_hold = context.IO.MouseDown[button] || context.IO.MouseReleased[button];
         if (!edge_or_hold)
             continue;
         if ((press.order && (press.released_frame < 0 || press.released_frame == context.FrameCount))
-            ? (press.hit.state || press.hit.popup_press())
+            ? ((press.hit.state || press.hit.popup_press()) &&
+               can_lock_body_press(press.hit, context.IO.MouseClicked[button]))
             : (open_popup() && context.IO.MouseDown[button])) {
             ImGui::SetKeyOwner(ImGui::MouseButtonToKey(button), ImGuiKeyOwner_Any,
                                ImGuiInputFlags_LockThisFrame);
@@ -1155,7 +1173,8 @@ void UiPieceInput::Host::publish() {
     // The placeholder has no active item to prevent ImGui from starting a
     // window move on an owned body press. Keep the edge locked through EndFrame.
     for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
-        if (buttons[button].hit.state && io.MouseClicked[button]) {
+        const auto& hit = buttons[button].hit;
+        if (hit.state && io.MouseClicked[button] && can_lock_body_press(hit, true)) {
             ImGui::SetKeyOwner(ImGui::MouseButtonToKey(button), ImGuiKeyOwner_Any,
                                ImGuiInputFlags_LockThisFrame);
         }
@@ -1243,6 +1262,7 @@ void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
 void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
     auto& router = Host::get(host);
+    state.private_frame_time = host.Time;
     if (router.sampled_frame != host.FrameCount || !router.pending_events.empty() ||
         state.body.Contains(router.pointer)) {
         router.collect();
@@ -1368,6 +1388,8 @@ void UiPieceInput::prepare_body(ImGuiContext& piece, ImGuiWindow& child) {
 
 void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish) {
     piece.PlatformIO.Platform_ClipboardUserData = nullptr;
+    if (!publish)
+        return;
     auto& state = *state_;
     auto* router = state.host && &state.host->context == &host ? state.host : nullptr;
     auto* body = state.private_body;
@@ -1375,9 +1397,6 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
     // layer, or closes a popup. It selects the body item only when it exits.
     if (router && body && piece.NavWindow == body->ParentWindow && piece.NavId == body->ChildId)
         router->leave_navigation(state);
-    if (!publish)
-        return;
-
     state.accept_scroll(piece);
     if (router && router->wheel_target.state == &state && state.locked_scroll_axes)
         router->scroll_lock = &state;
@@ -1418,10 +1437,15 @@ void UiPieceInput::accept_hits(const std::vector<HitRect>& popups, bool popup_op
     state.popups = popups;
     state.popup_order = popup_open && state.host ? ++state.host->sequence : 0;
     state.popup_viewport_id = state.viewport_id;
+    if (state.host) {
+        state.presented_frame = state.host->context.FrameCount;
+        state.host->lock_host_mouse_buttons();
+    }
 }
 
 void UiPieceInput::discard_hits() {
     auto& state = *state_;
+    state.presented_frame = -1;
     state.popups.clear();
     state.popup_order = 0;
     state.popup_viewport_id = 0;
