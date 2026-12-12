@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import hashlib
 import json
 import os
@@ -175,13 +176,13 @@ def drive(args):
                             path = captures / f"{phase}-{len(observations)}.png"
                             path.write_bytes(image)
                             capture_end = time.time_ns()
+                            during_motion = not (markers / (phase + "_stop")).exists()
                             following = observe(phase, not (markers / (phase + "_stop")).exists())
                             raw.write(json.dumps({"phase": phase, "capture": path.name, "start_ns": sample["end_ns"],
                                                   "end_ns": capture_end, "preceding_id": identity(sample),
                                                   "following_id": identity(following)}) + "\n")
                             raw.flush()
-                            if (not (markers / (phase + "_stop")).exists()
-                                    and identity(sample) == identity(following)):
+                            if during_motion:
                                 captured = True
                 raw.write(json.dumps({"phase": phase, "event": "stop", "wall_ns": time.time_ns(),
                                       "mono_ns": time.monotonic_ns()}) + "\n")
@@ -214,6 +215,20 @@ def drive(args):
                     if time.monotonic() >= deadline or app.poll() is not None:
                         raise Fail(f"{phase}: the last evaluation did not reach every panel")
                     after = observe(phase, False)
+                cap = session.call_raw("capture_frame", {})
+                encoded = (cap.get("structuredContent") or {}).get("png_base64") or next(
+                    (x.get("data") for x in cap.get("content", []) if x.get("type") == "image"), None)
+                if not encoded:
+                    raise Fail(f"{phase}: no settled frame")
+                image = base64.b64decode(encoded)
+                width, height, _, distinct = inspect_png_rgba(image)
+                if width <= 0 or height <= 0 or distinct <= 1:
+                    raise Fail(f"{phase}: settled capture is blank or malformed")
+                (captures / f"{phase}-settled.png").write_bytes(image)
+                raw.write(json.dumps({"phase": phase, "capture": f"{phase}-settled.png",
+                                      "preceding_id": identity(after), "wall_ns": time.time_ns(),
+                                      "mono_ns": time.monotonic_ns()}) + "\n")
+                raw.flush()
                 (markers / (phase + "_release")).touch()
                 return observations
 
@@ -226,6 +241,36 @@ def drive(args):
             (markers / "quit").touch()
             if app.wait(timeout=CHILD_EXIT_WAIT_S) != 0:
                 raise Fail("the app did not exit cleanly")
+
+            # The app logs the panels for each rendered frame after it draws.
+            frame_log = Path(env["CALIPER_FRAME_LOG"])
+            with frame_log.open(newline="") as frames:
+                rows = list(csv.DictReader(frames, delimiter="\t"))
+            drags = []
+            group = []
+            for row in rows + [{}]:
+                if row.get("page") == "blueprint" and row.get("mouse_down") == "1":
+                    group.append(row)
+                    continue
+                if group:
+                    points = {(r.get("mouse_x"), r.get("mouse_y")) for r in group}
+                    panel_sets = [json.loads(r.get("sources") or "{}") for r in group]
+                    if len(points) > 1 and any("draw_pad" in panels for panels in panel_sets):
+                        drags.append(panel_sets)
+                    group = []
+            if len(drags) != 2:
+                raise Fail(f"expected the two recorded drags in the frame log, got {len(drags)}")
+            for phase, frames in zip(("live", "finished"), drags):
+                for panel in PANELS:
+                    shown = False
+                    for frame in frames:
+                        state = frame.get(panel) or {}
+                        if state.get("shown_step") is not None:
+                            shown = True
+                        if shown and any(state.get(key) for key in ("loading", "empty", "partial", "error_card")):
+                            raise Fail(f"{phase}: {panel} lost its complete frame: {state}")
+                    if not shown:
+                        raise Fail(f"{phase}: {panel} never showed a complete frame during the stroke")
         finally:
             pids.update(pids_of(demo / "mnist.py"))
             if mcp is not None:
