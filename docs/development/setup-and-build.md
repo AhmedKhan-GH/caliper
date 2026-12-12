@@ -175,7 +175,7 @@ When you need `_producer` beside a full `release` build, configure a second pers
 
 ## Linux Training Build
 
-On the NVIDIA DGX Spark, use the CUDA toolkit and driver that ship with DGX OS. The training build uses CMake 3.25 or later and Ninja. The host link uses CMake's archive rescan feature on Linux when the linker supports it. On Ubuntu 24.04, install the build packages, including the X11, Wayland, and OpenGL headers that the GLFW configuration uses.
+On the NVIDIA DGX Spark, use the CUDA toolkit and driver that ship with DGX OS. The training build uses CMake 3.25 or later and Ninja. On Linux, CMake uses an archive rescan group for DuckDB when the linker supports it. On Ubuntu 24.04, install the build packages, including the X11, Wayland, and OpenGL headers that the GLFW configuration uses.
 
 ```sh
 sudo apt-get install build-essential cmake ninja-build git pkg-config \
