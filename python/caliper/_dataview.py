@@ -816,11 +816,14 @@ def payload_plan(p: Program, y, call: DataCall):
     if p.kind == "image":
         return _image_plan(y, o.get("raw", False))
     if p.kind == "points":
+        import torch
+
         lab = call.labels()
         if lab is not None:
-            # Layout can inspect label presence. Check devices only for a payload, before take_rows copies to CPU.
+            # Check the original tensor device before take_rows converts or copies labels.
             source_device = o.get("source_device")
-            if source_device is not None and lab.device.type != "cpu" and lab.device != source_device:
+            if (source_device is not None and isinstance(lab, torch.Tensor)
+                    and lab.device.type != "cpu" and lab.device != source_device):
                 raise ValueError(f"points: labels on {lab.device} but points on {source_device}")
             lab = take_rows(lab, p)
         return plan_points(y, lab, o.get("classes"), o.get("cmap", 0), o.get("vmin"), o.get("vmax"))

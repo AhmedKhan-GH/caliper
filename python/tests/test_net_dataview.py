@@ -296,6 +296,28 @@ def test_named_points_label_devices(named_points_server, point_device, label_dev
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_named_points_list_labels_with_cuda_default():
+    from caliper._net_dataview import Call, DataViewEngine
+
+    name = "cuda_default_points"
+    coords = torch.arange(9, dtype=torch.float32, device="cpu").reshape(3, 3)
+    labels = [2, 0, 1]
+    engine = DataViewEngine()
+    try:
+        with torch.device("cuda:0"):
+            plan = caliper._dv_points_plan(coords, labels, 3, 0, (None, None, name, ("point",), None))
+            call = Call(plan.kind, name, plan)
+            payload = engine.apply(call, engine.offer(call)["default"])
+    finally:
+        dv.REGISTRY.remove(name)
+
+    assert payload.points_dims == 3 and payload.label_count == 3
+    torch.testing.assert_close(payload.data, coords)
+    torch.testing.assert_close(payload.aux, torch.tensor(labels, dtype=torch.float32, device="cpu"))
+
+
+@pytest.mark.gpu
 @pytest.mark.parametrize(("point_device", "label_device"), [
     pytest.param("cpu", "mps", marks=pytest.mark.skipif(not MPS, reason="no MPS device")),
     pytest.param("cpu", "cuda:0", marks=pytest.mark.skipif(
