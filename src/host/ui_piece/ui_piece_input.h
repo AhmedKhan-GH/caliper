@@ -27,8 +27,8 @@ public:
     // Register the host placeholder even when the script does not draw.
     void observe(ImGuiContext& host, ImGuiWindow& child, ImVec2 content_origin);
 
-    // Mark a no-script upload frame and process popup input.
-    void collect_upload_hold(ImGuiContext& host, ImGuiContext& piece);
+    // Mark a frame without a script and process popup dismissal before replay.
+    void collect_hold(ImGuiContext& host, ImGuiContext& piece);
 
     // Route input before private NewFrame.
     void begin(ImGuiContext& host, ImGuiContext& piece);

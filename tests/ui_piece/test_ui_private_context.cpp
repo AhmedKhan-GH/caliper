@@ -292,6 +292,125 @@ end }
     }
 }
 
+TEST_CASE("ui_piece: a held source dismisses a popup and retires input") {
+    PanelSurface surface;
+    auto& destination = *ImGui::GetCurrentContext();
+    destination.IO.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("source_hold", "source_hold", R"luau(
+return { draw = function(_ctx: UiContext)
+    ui.combo("Mode", 1, {"One", "Two", "Three"})
+    if ui.button("Action", 120, 36) then state.set("clicked", true) end
+    canvas.begin("mark", 60, 40)
+    canvas.rect_filled(0, 0, 50, 30, 0xFF228844)
+    canvas.finish()
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    ImVec2 pointer{3, 3};
+    const auto draw = [&](bool down = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        const auto frame = host.draw({12, 12}, {300, 230}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(frame.error.ok(), frame.error.message);
+        return frame;
+    };
+
+    const auto initial = draw();
+    const auto widget_point = [&](std::string_view label, float width_fraction) {
+        const auto widget = std::find_if(initial.widgets.begin(), initial.widgets.end(),
+            [&](const auto& item) { return item.label == label; });
+        REQUIRE(widget != initial.widgets.end());
+        const auto& rect = widget->rect;
+        return ImVec2{rect[0] + rect[2] * width_fraction, rect[1] + rect[3] / 2};
+    };
+    const ImVec2 at_action = widget_point("Action", 0.5f);
+    pointer = widget_point("Mode", 0.25f);
+    draw();
+    draw(true);
+    draw();
+    const auto visible = draw();
+    REQUIRE(visible.source_gate.total == 0);
+    const ImRect popup = popup_clip();
+    REQUIRE(popup.GetWidth() > 0.0f);
+    REQUIRE(popup.GetHeight() > 0.0f);
+
+    ImGuiContext* piece = nullptr;
+    {
+        const caliper_ui::UiPieceContextScope current(host);
+        piece = ImGui::GetCurrentContext();
+    }
+    REQUIRE(piece->OpenPopupStack.Size == 1);
+    auto* const restore_window = piece->OpenPopupStack.back().RestoreNavWindow;
+    const int private_frame = piece->FrameCount;
+    using Input = caliper_ui::UiPieceInput;
+    const auto* popup_owner = Input::popup_owner(destination);
+    REQUIRE(popup_owner != nullptr);
+
+    input.bound_sources = {{"source", "slot", caliper::SourceState::pending, 1}};
+    const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
+        REQUIRE(frame.loading);
+        REQUIRE(frame.kept_last_good_frame);
+        CHECK_FALSE(frame.source_gate.complete());
+        CHECK(frame.frames == visible.frames);
+        CHECK(piece->FrameCount == private_frame);
+        CHECK(frame.state_writes.empty());
+        CHECK(drew_color(0xFF228844u));
+    };
+    pointer = popup.GetCenter();
+    check_held(draw());
+    REQUIRE(popup_clip().Contains(pointer));
+    REQUIRE(Input::popup_owner(destination) == popup_owner);
+    REQUIRE(Input::popup_owns_pointer(destination));
+
+    SUBCASE("an outside press closes the source popup") {
+        pointer = {430, 180};
+        REQUIRE_FALSE(popup.Contains(pointer));
+        check_held(draw(true));
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+        check_held(draw());
+        CHECK(Input::pointer_owner(destination) == popup_owner);
+    }
+    SUBCASE("Escape closes the source popup") {
+        REQUIRE(restore_window != nullptr);
+        REQUIRE(piece->NavWindow == piece->OpenPopupStack.back().Window);
+        destination.IO.AddKeyEvent(ImGuiKey_Escape, true);
+        check_held(draw());
+        CHECK(piece->NavWindow == restore_window);
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+        destination.IO.AddKeyEvent(ImGuiKey_Escape, false);
+        check_held(draw());
+    }
+    CHECK(piece->OpenPopupStack.empty());
+
+    pointer = at_action;
+    check_held(draw());
+    CHECK_FALSE(Input::popup_owns_pointer(destination));
+    check_held(draw(true));
+    destination.IO.AddKeyEvent(ImGuiKey_A, true);
+    check_held(draw());
+    destination.IO.AddKeyEvent(ImGuiKey_A, false);
+    check_held(draw());
+    input.bound_sources.front().state = caliper::SourceState::ready;
+    const auto resumed = draw();
+    REQUIRE_FALSE(resumed.loading);
+    CHECK(resumed.frames == visible.frames + 1);
+    CHECK(resumed.state_writes.empty());
+    CHECK(piece->InputEventsQueue.empty());
+    CHECK(std::none_of(piece->InputEventsTrail.begin(), piece->InputEventsTrail.end(),
+        [](const ImGuiInputEvent& event) {
+            return event.Type == ImGuiInputEventType_MouseButton || event.Type == ImGuiInputEventType_Key;
+        }));
+    CHECK_FALSE(wrote(draw(true), "clicked"));
+    CHECK(wrote(draw(), "clicked"));
+}
+
 TEST_CASE("ui_piece: a passive middle press preserves text and the next left click") {
     PanelSurface surface;
     caliper_ui::UiPanelHost editor, passive;

@@ -128,7 +128,7 @@ struct UiPieceInput::State {
     Host* host = nullptr;
     int observed_frame = -1;
     int presented_frame = -1;
-    ImGuiContext* upload_hold_piece = nullptr;
+    ImGuiContext* held_piece = nullptr;
     ImGuiID child_id = 0;
     ImGuiID viewport_id = 0;
     ImVec2 body_origin;
@@ -392,8 +392,8 @@ struct UiPieceInput::Host {
         }
         host.collect(true);
         for (auto* state : host.pieces)
-            if (state->upload_hold_piece)
-                host.finish_upload_hold(*state);
+            if (state->held_piece)
+                host.finish_hold(*state);
         host.publish();
     }
 
@@ -882,7 +882,7 @@ struct UiPieceInput::Host {
 
     void sample_events();
     void collect(bool final = false);
-    void finish_upload_hold(State& state);
+    void finish_hold(State& state);
     static ImGuiID wheel_claim_id() { return ImHashStr("##ui_piece_wheel"); }
     void claim_wheel();
     void claim_navigation();
@@ -1381,9 +1381,9 @@ void UiPieceInput::close_popups(ImGuiContext& piece) {
     }
 }
 
-void UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) {
+void UiPieceInput::collect_hold(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
-    state.upload_hold_piece = &piece;
+    state.held_piece = &piece;
     if (state.popup_order)
         Host::get(host).collect();
 
@@ -1409,8 +1409,8 @@ void UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) 
         close_popups(piece);
 }
 
-void UiPieceInput::Host::finish_upload_hold(State& state) {
-    auto& piece = *std::exchange(state.upload_hold_piece, nullptr);
+void UiPieceInput::Host::finish_hold(State& state) {
+    auto& piece = *std::exchange(state.held_piece, nullptr);
     const bool blur = !focused || std::any_of(state.batches.begin(), state.batches.end(),
         [](const InputBatch& batch) { return batch.blur; });
     // No private frame runs on this display frame, including cached promotion.
@@ -1465,7 +1465,7 @@ void UiPieceInput::Host::finish_upload_hold(State& state) {
 void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
     auto& router = Host::get(host);
-    state.upload_hold_piece = nullptr;
+    state.held_piece = nullptr;
     state.private_frame_time = host.Time;
     state.private_frame_origin = state.display_origin;
     if (router.sampled_frame != host.FrameCount || !router.pending_events.empty() ||
@@ -1710,7 +1710,7 @@ void UiPieceInput::release() {
     if (state.host)
         state.host->forget(state);
     state.observed_frame = -1;
-    state.upload_hold_piece = nullptr;
+    state.held_piece = nullptr;
     state.private_body = nullptr;
     state.activate_body = false;
     state.batches.clear();

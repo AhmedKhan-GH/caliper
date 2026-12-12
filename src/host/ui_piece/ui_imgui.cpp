@@ -2563,12 +2563,21 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->pending_output = {};
         impl_->uploads_done = {};
     }
-    if (impl_->pending_frame.valid()) {
-        std::vector<UiPieceInput::HitRect> popup_rects;
-        const auto popup = project_popup(impl_->last_good_frame, popup_rects);
-        impl_->input.update_popup_hits(popup_rects, popup);
-        impl_->input.collect_upload_hold(*parent.imgui, *impl_->context.imgui);
-        if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready() &&
+    const bool upload_pending = impl_->pending_frame.valid();
+    const bool source_wait = !out.source_gate.complete() &&
+        (out.source_gate.unavailable || !impl_->last_good_frame.valid() || !impl_->shown_input ||
+         (has_external_sources && !impl_->shown_scene_sources));
+    if (upload_pending || source_wait) {
+        // Route dismissal against the visible frame before replay or promotion.
+        if (impl_->context.imgui) {
+            std::vector<UiPieceInput::HitRect> popup_rects;
+            const auto popup = out.source_gate.unavailable || host_child->Hidden
+                ? UiPiecePopup::None : project_popup(impl_->last_good_frame, popup_rects);
+            impl_->input.update_popup_hits(popup_rects, popup);
+            impl_->input.collect_hold(*parent.imgui, *impl_->context.imgui);
+        }
+        if (upload_pending && (!impl_->uploads_done || impl_->uploads_done()) &&
+            impl_->image_pool.uploads_ready() &&
             impl_->pending_frame.uploads_ready()) {
             if (caliper_load::file) caliper_load::record("gpu.upload_wait", impl_->program_id, impl_->upload_start, caliper_load::now());
             impl_->image_pool.promote_pending();
@@ -2593,11 +2602,6 @@ UiPanelDrawOutput UiPanelHost::draw(
     std::optional<caliper::SourceGate> waiting_gate;
     const UiFrameInput* source_input = &input;
     if (!out.source_gate.complete()) {
-        if (out.source_gate.unavailable || !impl_->last_good_frame.valid() || !impl_->shown_input ||
-            (has_external_sources && !impl_->shown_scene_sources)) {
-            hold_frame();
-            return out;
-        }
         // Controls use the complete displayed snapshot while newer sources wait.
         waiting_gate = out.source_gate;
         source_input = impl_->shown_input.get();
