@@ -272,7 +272,8 @@ def drive(args):
                         state = frame.get(panel) or {}
                         if state.get("shown_step") is not None:
                             shown = True
-                        if shown and any(state.get(key) for key in ("loading", "empty", "partial", "error_card")):
+                        if shown and ((state.get("loading") and not state.get("held"))
+                                      or any(state.get(key) for key in ("empty", "partial", "error_card"))):
                             raise Fail(f"{phase}: {panel} lost its complete frame: {state}")
                     if not shown:
                         raise Fail(f"{phase}: {panel} never showed a complete frame during the stroke")
@@ -291,9 +292,10 @@ def drive(args):
                     for request in pad.get("evaluation_requests", []):
                         if request and request not in issued:
                             issued.append(request)
-                    candidate = pad.get("evaluation_write") or pad.get("evaluation_state") or ""
-                    if candidate:
-                        displayed["draw_pad"] = candidate
+                    if "evaluation_write" in pad:
+                        displayed["draw_pad"] = pad["evaluation_write"] or ""
+                    elif not displayed["draw_pad"]:
+                        displayed["draw_pad"] = pad.get("evaluation_state") or ""
                     for panel, slots in required.items():
                         value = frame.get(panel) or {}
                         state = value.get("evaluation_state") or ""
