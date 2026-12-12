@@ -22,6 +22,7 @@ from demo_run_again import CHILD_EXIT_WAIT_S, DEMO_STEPS, SKIP_CODE, SUITE_LIMIT
 from mnist_exemplars import decode_values
 
 PANELS = ("draw_pad", "conv_layers", "pool_inspector", "dense_layers", "evidence")
+PRESENTATION_STATES = tuple(f"draw_presented_{panel}" for panel in PANELS[1:])
 
 
 def drive(args):
@@ -100,7 +101,8 @@ def drive(args):
                 record = {"phase": phase, "motion": motion, "start_ns": time.time_ns(),
                           "start_mono_ns": time.monotonic_ns(),
                           "run": session.runs().get(rid),
-                          "states": session.call("state_get", {"ids": ["draw_evaluation", "draw_updating", "square_size"]}),
+                          "states": session.call("state_get", {"ids": ["draw_evaluation", "draw_updating",
+                                                                    "square_size", *PRESENTATION_STATES]}),
                           "panels": {p: session.call("panel_data", {"panel": p}) for p in PANELS}}
                 record["end_ns"] = time.time_ns()
                 record["end_mono_ns"] = time.monotonic_ns()
@@ -108,9 +110,11 @@ def drive(args):
                 raw.flush()
                 return record
 
+            def state_values(record):
+                return {state["id"]: state.get("value") for state in record["states"].get("states", [])}
+
             def identity(record):
-                return next((x.get("value") for x in record["states"].get("states", [])
-                             if x.get("id") == "draw_evaluation"), "")
+                return state_values(record).get("draw_evaluation", "")
 
             def source(record, panel, slot):
                 data = record["panels"][panel].get("data") or {}
@@ -129,9 +133,11 @@ def drive(args):
 
             def complete(record, *, settled=False):
                 accepted = identity(record)
-                updating = next((x.get("value") for x in record["states"].get("states", [])
-                                 if x.get("id") == "draw_updating"), True)
-                if not accepted or (settled and updating):
+                values = state_values(record)
+                if not accepted:
+                    return False
+                if settled and (values.get("draw_updating", True) or
+                                any(values.get(name) != accepted for name in PRESENTATION_STATES)):
                     return False
                 required = {"conv_layers": ("eval_conv1", "eval_conv2", "eval_probs"),
                             "pool_inspector": ("eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"),
@@ -162,7 +168,7 @@ def drive(args):
                     if had_complete:
                         for panel in PANELS:
                             data = sample["panels"][panel].get("data") or {}
-                            if data.get("loading"):
+                            if data.get("loading") and not data.get("held"):
                                 raise Fail(f"{phase}: {panel} blanked after a complete result")
                     if not captured and identity(sample) and len({identity(x) for x in observations if identity(x)}) > 1:
                         cap = session.call_raw("capture_frame", {})
@@ -212,6 +218,12 @@ def drive(args):
                 evidence.discard("")
                 if len(evidence) < 2:
                     raise Fail(f"{phase}: evidence did not change during the stroke: {evidence}")
+                for panel, slot in (("conv_layers", "eval_conv1"), ("pool_inspector", "eval_pool1"),
+                                    ("dense_layers", "eval_fc2"), ("evidence", "eval_reply")):
+                    samples = {tensor_digest(x, panel, slot) for x in observations
+                               if identity(x) and source(x, panel, slot).get("evaluation_id") == identity(x)}
+                    if len(samples - {""}) < 2:
+                        raise Fail(f"{phase}: {panel} did not receive changing values during the stroke")
                 while not complete(after, settled=True):
                     if time.monotonic() >= deadline or app.poll() is not None:
                         raise Fail(f"{phase}: the last evaluation did not reach every panel")
@@ -231,14 +243,14 @@ def drive(args):
                                       "mono_ns": time.monotonic_ns()}) + "\n")
                 raw.flush()
                 (markers / (phase + "_release")).touch()
-                return observations
+                return identity(after), after["end_ns"]
 
-            stroke("live")
+            live_result = stroke("live")
             wait_marker(markers / "cleared", app, app_log, "clear", deadline)
             session.until("finished model", lambda: (lambda x: x if x.get("state") == "finished"
                           and x.get("step") == DEMO_STEPS else None)(session.runs().get(rid, {})),
                           limit=max(0, deadline - time.monotonic()))
-            stroke("finished")
+            finished_result = stroke("finished")
             (markers / "quit").touch()
             if app.wait(timeout=CHILD_EXIT_WAIT_S) != 0:
                 raise Fail("the app did not exit cleanly")
@@ -264,7 +276,7 @@ def drive(args):
                     group = []
             if len(drags) != 2:
                 raise Fail(f"expected the two recorded drags in the frame log, got {len(drags)}")
-            for phase, frame_rows in zip(("live", "finished"), drags):
+            for phase, frame_rows, settled in zip(("live", "finished"), drags, (live_result, finished_result)):
                 frames = [json.loads(row.get("sources") or "{}") for row in frame_rows]
                 for panel in PANELS:
                     shown = False
@@ -277,16 +289,11 @@ def drive(args):
                             raise Fail(f"{phase}: {panel} lost its complete frame: {state}")
                     if not shown:
                         raise Fail(f"{phase}: {panel} never showed a complete frame during the stroke")
-                # The pad emits one ID for each request. The panel pieces retain their
-                # last complete set until every required source matches the state ID.
+                # Carry the ID of each complete frame. The host logs its state write
+                # only when it presents the frame with the corresponding pixels.
                 issued = []
                 displayed = {panel: "" for panel in PANELS}
                 observed = {panel: set() for panel in PANELS}
-                required = {"conv_layers": ("eval_conv1", "eval_conv2", "eval_probs"),
-                            "pool_inspector": ("eval_conv1", "eval_conv2", "eval_pool1", "eval_probs"),
-                            "dense_layers": ("eval_conv1", "eval_conv2", "eval_pool1", "eval_fc1",
-                                             "eval_fc1_pre", "eval_fc2", "eval_probs"),
-                            "evidence": ("eval_result", "eval_reply")}
                 for frame_row, frame in zip(frame_rows, frames):
                     pad = frame.get("draw_pad") or {}
                     for request in pad.get("evaluation_requests", []):
@@ -294,20 +301,18 @@ def drive(args):
                             issued.append(request)
                     if "evaluation_write" in pad:
                         displayed["draw_pad"] = pad["evaluation_write"] or ""
-                    elif not displayed["draw_pad"]:
-                        displayed["draw_pad"] = pad.get("evaluation_state") or ""
-                    for panel, slots in required.items():
+                    for panel in PANELS[1:]:
                         value = frame.get(panel) or {}
-                        state = value.get("evaluation_state") or ""
-                        sources = value.get("evaluation_sources") or {}
-                        if state and all(sources.get(slot) == state for slot in slots):
-                            displayed[panel] = state
+                        if "presented_evaluation" in value:
+                            displayed[panel] = value["presented_evaluation"] or ""
                     raw.write(json.dumps({"phase": phase, "event": "frame_association",
                                           "frame": frame_row.get("frame"), "wall_ns": frame_row.get("wall_ns"),
                                           "mouse_x": frame_row.get("mouse_x"), "mouse_y": frame_row.get("mouse_y"),
                                           "requests": list(issued), "displayed": dict(displayed)}) + "\n")
                     for panel, evaluation in displayed.items():
                         if not evaluation:
+                            if observed[panel] or len(issued) > 1:
+                                raise Fail(f"{phase}: {panel} lost its complete evaluation during the stroke")
                             continue
                         if evaluation not in issued:
                             raise Fail(f"{phase}: {panel} showed an unknown evaluation {evaluation}")
@@ -316,6 +321,17 @@ def drive(args):
                             raise Fail(f"{phase}: {panel} fell more than one request behind")
                 if any(len(ids) < 2 for ids in observed.values()):
                     raise Fail(f"{phase}: the rendered panels did not follow multiple evaluations: {observed}")
+                # The final ink can queue behind the last moving frame. Collect
+                # requests through the settled observation before the test clicks Clear.
+                settled_id, settled_ns = settled
+                final_requests = list(issued)
+                for row in rows:
+                    wall_ns = int(row.get("wall_ns") or 0)
+                    if int(frame_rows[-1]["wall_ns"]) < wall_ns <= settled_ns:
+                        pad = json.loads(row.get("sources") or "{}").get("draw_pad", {})
+                        final_requests.extend(pad.get("evaluation_requests", []))
+                if not final_requests or final_requests[-1] != settled_id:
+                    raise Fail(f"{phase}: the newest evaluation did not settle: {final_requests} vs {settled_id}")
         finally:
             pids.update(pids_of(demo / "mnist.py"))
             if mcp is not None:
