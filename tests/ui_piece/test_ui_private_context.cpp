@@ -1136,3 +1136,286 @@ return { draw = function(_ctx: UiContext) ui.text("Private atlas") end }
     CHECK(atlas->GetTexID() != ImTextureID_Invalid);
     CHECK(atlas->Pixels != nullptr);
 }
+
+TEST_CASE("ui_piece: a held upload dismisses a popup without clicking its sibling") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost opener, sibling;
+    opener.set_piece("held_popup", "held_popup", R"luau(
+return { draw = function(ctx: UiContext)
+    local mode, changed = ui.combo("Mode", 1, {"One", "Two", "Three", "Four", "Five", "Six",
+        "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen"})
+    if changed then state.set("mode", mode) end
+    local upload = state.get("upload")
+    canvas.begin("mark", 60, 40)
+    canvas.rect_filled(0, 0, 50, 30, if upload then 0xFF884422 else 0xFF228844)
+    canvas.finish()
+    if upload then
+        local image = sources.tensor("image")
+        if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    end
+    state.set("frame", ctx.frame)
+end }
+)luau");
+    sibling.set_piece("held_sibling", "held_sibling", R"luau(
+return { draw = function(_ctx: UiContext)
+    local w, h = ui.avail_size()
+    if ui.button("Mode", w, h) then state.set("clicked", true) end
+end }
+)luau");
+    REQUIRE_MESSAGE(opener.diagnostic().ok(), opener.diagnostic().message);
+    REQUIRE_MESSAGE(sibling.diagnostic().ok(), sibling.diagnostic().message);
+
+    constexpr ImU32 old_body = 0xFF228844u;
+    constexpr ImU32 new_body = 0xFF884422u;
+    constexpr float boundary = 110;
+    caliper_ui::UiFrameInput input, sibling_input;
+    const auto draw = [&](ImVec2 pointer, bool down, bool upload = true) {
+        surface.begin(pointer, down);
+        sibling_input.frame = ++input.frame;
+        CAPTURE(input.frame);
+        const auto first = opener.draw({12, 12}, {260, boundary}, input, {});
+        const auto second = sibling.draw({12, boundary}, {500, 280}, sibling_input, {});
+        surface.end(upload);
+        REQUIRE_MESSAGE(first.error.ok(), first.error.message);
+        REQUIRE_MESSAGE(second.error.ok(), second.error.message);
+        CHECK_FALSE(first.retried_after_gc);
+        CHECK_FALSE(second.retried_after_gc);
+        CHECK_FALSE(second.loading);
+        CHECK(second.frames == input.frame);
+        return std::array{first, second};
+    };
+    const auto initial = draw({3, 3}, false);
+    REQUIRE_FALSE(initial[0].loading);
+    REQUIRE(initial[0].widgets.size() == 2);
+    REQUIRE(initial[1].widgets.size() == 1);
+    const auto& combo = initial[0].widgets.front().rect;
+    const ImVec2 at_combo(combo[0] + combo[2] / 4, combo[1] + combo[3] / 2);
+    draw(at_combo, false);
+    draw(at_combo, true);
+    draw(at_combo, false);
+    const auto visible = draw(at_combo, false);
+    REQUIRE_FALSE(visible[0].loading);
+    REQUIRE(visible[0].frames == input.frame);
+    REQUIRE(drew_color(old_body));
+
+    const ImRect clip = popup_clip();
+    const auto& rect = initial[1].widgets.front().rect;
+    const ImRect button({rect[0], rect[1]}, {rect[0] + rect[2], rect[1] + rect[3]});
+    ImRect overlap = clip;
+    overlap.ClipWith(button);
+    REQUIRE(overlap.GetWidth() > 0.0f);
+    REQUIRE(overlap.GetHeight() > 0.0f);
+    const ImVec2 at_popup = overlap.GetCenter();
+    const ImVec2 outside{(clip.Max.x + button.Max.x) / 2, at_popup.y};
+    REQUIRE(button.Contains(outside));
+    REQUIRE_FALSE(clip.Contains(outside));
+
+    using Input = caliper_ui::UiPieceInput;
+    ImGuiContext& destination = *ImGui::GetCurrentContext();
+    const auto* popup_owner = Input::popup_owner(destination);
+    REQUIRE(popup_owner != nullptr);
+    ImGuiContext* piece = nullptr;
+    {
+        caliper_ui::UiPieceContextScope current(opener);
+        piece = ImGui::GetCurrentContext();
+    }
+
+    input.states["upload"] = true;
+    input.source_revision = 1;
+    input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
+    input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+    const auto upload_frame = input.frame + 1;
+    const auto pending = draw(at_popup, false, false);
+    const int private_frame = piece->FrameCount;
+    REQUIRE(piece->OpenPopupStack.Size == 1);
+    const ImGuiWindow* popup = piece->OpenPopupStack.back().Window;
+    REQUIRE(popup != nullptr);
+    REQUIRE(popup->Active);
+    REQUIRE_FALSE(popup->Hidden);
+    const ImTextureData* image = nullptr;
+    for (const auto* texture : ImGui::GetPlatformIO().Textures)
+        if (texture->Width == 256 && texture->Height == 256 && texture->Status == ImTextureStatus_WantCreate)
+            image = texture;
+    REQUIRE(image != nullptr);
+
+    const auto check_held = [&](const caliper_ui::UiPanelDrawOutput& frame) {
+        REQUIRE(frame.loading);
+        REQUIRE(frame.kept_last_good_frame);
+        CHECK(frame.source_gate.step == 1);
+        CHECK(frame.shown_step == visible[0].shown_step);
+        CHECK(frame.frames == visible[0].frames);
+        CHECK(frame.state_writes.empty());
+        CHECK(piece->FrameCount == private_frame);
+        CHECK(drew_color(old_body));
+    };
+    const auto check_dismissed = [&] {
+        CHECK(popup_clip().GetHeight() <= 0.0f);
+        CHECK(Input::popup_owner(destination) == nullptr);
+    };
+    check_held(pending[0]);
+    REQUIRE(Input::popup_owns_pointer(destination));
+    const auto before_dismissal = draw(outside, false, false);
+    check_held(before_dismissal[0]);
+    REQUIRE(popup_clip().Contains(at_popup));
+    REQUIRE(Input::popup_owner(destination) == popup_owner);
+
+    const auto dismissed = draw(outside, true, false);
+    check_held(dismissed[0]);
+    check_dismissed();
+    CHECK(Input::pointer_owner(destination) == popup_owner);
+    CHECK_FALSE(wrote(dismissed[1], "clicked"));
+
+    const auto released = draw(outside, false, false);
+    check_held(released[0]);
+    check_dismissed();
+    CHECK(Input::pointer_owner(destination) == popup_owner);
+    CHECK_FALSE(wrote(released[1], "clicked"));
+
+    // The next click lands where the popup previously covered the sibling.
+    const auto hovered = draw(at_popup, false, false);
+    check_held(hovered[0]);
+    const auto* sibling_owner = Input::pointer_owner(destination);
+    REQUIRE(sibling_owner != nullptr);
+    REQUIRE(sibling_owner != popup_owner);
+    CHECK_FALSE(Input::popup_owns_pointer(destination));
+    CHECK_FALSE(wrote(hovered[1], "clicked"));
+
+    const auto fresh_press = draw(at_popup, true, false);
+    check_held(fresh_press[0]);
+    CHECK(Input::pointer_owner(destination) == sibling_owner);
+    CHECK_FALSE(wrote(fresh_press[1], "clicked"));
+    const auto fresh_release = draw(at_popup, false, false);
+    check_held(fresh_release[0]);
+    CHECK(wrote(fresh_release[1], "clicked"));
+    REQUIRE(image->Status == ImTextureStatus_WantCreate);
+
+    const auto ack = draw(at_popup, false);
+    check_held(ack[0]);
+    CHECK_FALSE(wrote(ack[1], "clicked"));
+    REQUIRE(image->Status == ImTextureStatus_OK);
+    const auto promoted = draw(at_popup, false);
+    REQUIRE_FALSE(promoted[0].loading);
+    CHECK(promoted[0].frames == visible[0].frames + 1);
+    CHECK(promoted[0].shown_step == 1);
+    CHECK(piece->FrameCount == private_frame);
+    REQUIRE(promoted[0].state_writes.size() == 1);
+    CHECK(promoted[0].state_writes.front().id == "frame");
+    CHECK(promoted[0].state_writes.front().value == upload_frame);
+    CHECK(drew_color(new_body));
+    CHECK_FALSE(drew_color(old_body));
+    check_dismissed();
+    CHECK(Input::pointer_owner(destination) == sibling_owner);
+    CHECK_FALSE(wrote(promoted[1], "clicked"));
+}
+
+TEST_CASE("ui_piece: a held upload drops committed text before the next script frame") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host;
+    host.set_piece("held_editor", "held_editor", R"luau(
+return { draw = function(_ctx: UiContext)
+    local value = state.get("name")
+    local text, changed = ui.input_text("Name", if type(value) == "string" then value else "")
+    if changed then state.set("name", text) end
+    if state.get("upload") then
+        local image = sources.tensor("image")
+        if image then ui.image("Image", image, { width = 256, height = 256, min = 0, max = 1 }) end
+    end
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+    caliper_ui::UiFrameInput input;
+    ImVec2 pointer{3, 3};
+    const auto draw = [&](bool down = false, bool upload = true, unsigned int character = 0) {
+        if (character)
+            ImGui::GetIO().AddInputCharacter(character);
+        surface.begin(pointer, down);
+        if (character) {
+            const auto& characters = ImGui::GetIO().InputQueueCharacters;
+            CHECK((characters.Size == 1 && characters.front() == character));
+        }
+        ++input.frame;
+        CAPTURE(input.frame);
+        const auto out = host.draw({12, 12}, {480, 300}, input, {});
+        surface.end(upload);
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK_FALSE(out.retried_after_gc);
+        return out;
+    };
+
+    const auto initial = draw();
+    REQUIRE_FALSE(initial.loading);
+    REQUIRE(initial.widgets.size() == 1);
+    const auto& field = initial.widgets.front().rect;
+    pointer = {field[0] + field[2] / 4, field[1] + field[3] / 2};
+    draw();
+    draw(true);
+    const auto typed = draw(false, true, 0x00e9);
+    REQUIRE_FALSE(typed.loading);
+    REQUIRE(typed.frames == input.frame);
+    REQUIRE(typed.state_writes.size() == 1);
+    CHECK(typed.state_writes.front().id == "name");
+    REQUIRE(typed.state_writes.front().value == u8"\u00e9");
+    input.states["name"] = typed.state_writes.front().value;
+
+    ImGuiContext* piece = nullptr;
+    {
+        caliper_ui::UiPieceContextScope current(host);
+        piece = ImGui::GetCurrentContext();
+    }
+    const ImGuiID editor = piece->InputTextState.ID;
+    REQUIRE(editor != 0);
+    const auto check_focus = [&] {
+        CHECK(piece->ActiveId == editor);
+        CHECK(ImGui::GetIO().WantTextInput);
+        CHECK(caliper_ui::UiPieceInput::keyboard_captured(*ImGui::GetCurrentContext()));
+    };
+    check_focus();
+    REQUIRE_FALSE(surface.ime_requests.empty());
+    CHECK(surface.ime_requests.back().WantTextInput);
+
+    input.states["upload"] = true;
+    input.source_revision = 1;
+    input.bound_sources = {{"slot", "image", caliper::SourceState::ready, 1}};
+    input.tensors["image"] = {{256, 256}, "f64", std::vector<double>(256 * 256, 0.5)};
+    const auto pending = draw(false, false);
+    REQUIRE(pending.loading);
+    REQUIRE(pending.kept_last_good_frame);
+    CHECK(pending.frames == typed.frames);
+    CHECK(pending.state_writes.empty());
+    check_focus();
+    const int private_frame = piece->FrameCount;
+
+    // The destination acknowledges the image only after this held frame ends.
+    const auto held = draw(false, true, 0x00f1);
+    REQUIRE(held.loading);
+    REQUIRE(held.kept_last_good_frame);
+    CHECK(held.source_gate.complete());
+    CHECK(held.source_gate.step == 1);
+    CHECK(held.frames == typed.frames);
+    CHECK(held.state_writes.empty());
+    CHECK(piece->FrameCount == private_frame);
+    check_focus();
+
+    const auto promoted = draw();
+    REQUIRE_FALSE(promoted.loading);
+    CHECK(promoted.shown_step == 1);
+    CHECK(promoted.frames == typed.frames + 1);
+    CHECK(promoted.state_writes.empty());
+    CHECK(piece->FrameCount == private_frame);
+    check_focus();
+
+    const auto next = draw();
+    REQUIRE_FALSE(next.loading);
+    CHECK(next.frames == promoted.frames + 1);
+    CHECK(next.state_writes.empty());
+    CHECK(piece->FrameCount == private_frame + 1);
+    check_focus();
+
+    const auto fresh = draw(false, true, 0x00f6);
+    REQUIRE_FALSE(fresh.loading);
+    CHECK(fresh.frames == next.frames + 1);
+    REQUIRE(fresh.state_writes.size() == 1);
+    CHECK(fresh.state_writes.front().id == "name");
+    CHECK(fresh.state_writes.front().value == u8"\u00e9\u00f6");
+}
