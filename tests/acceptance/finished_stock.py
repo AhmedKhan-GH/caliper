@@ -181,8 +181,8 @@ def values_snapshot(s: Session, name: str) -> dict:
         loss_series = inspector["series"]["loss"]
         lx = decode_values(loss_series["x"]).copy()
         ly = decode_values(loss_series["y"]).copy()
-        traj_series = inspector["series"]["trajectory"]
-        tx = decode_values(traj_series["x"]).copy()
+        trajectory = inspector["tensors"]["trajectory"]
+        tx = decode_values(trajectory["steps"]).copy()
         return {
             "accuracy_x": ((x.size,), x),
             "accuracy_y": ((y.size,), y),
