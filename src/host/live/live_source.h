@@ -80,6 +80,11 @@ struct SourceView {
     uint32_t    kind = 0;
 };
 
+struct SnapshotLoss {
+    uint32_t sub;   // Wire subscription ID.
+    uint64_t seq;   // Wire snapshot sequence.
+};
+
 // ---- wire protocol 3.2 draft: scenes ------------------------------------------------
 // A scene view (kind 6) has no snapshots: its source hands over decoded messages,
 // in their order, to the scene view (live_views_scene.h). A message's sections
@@ -217,6 +222,11 @@ public:
     // previous current claim became the "previous" claim and *out is valid
     // (mtl_buffer borrowed for as long as the view exists in the source).
     virtual bool take(uint64_t key, uint64_t after_seq, Snapshot* out) = 0;
+    // The most recent snapshot that the receiver could not allocate for this view.
+    virtual std::optional<SnapshotLoss> last_snapshot_loss(uint64_t key) {
+        (void)key;
+        return std::nullopt;
+    }
     // The previous claim's GPU read retired: free it for the producer.
     virtual void release_prev(uint64_t key) = 0;
     // The snapshot of the last take() was not applied: return to the claims
