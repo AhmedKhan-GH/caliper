@@ -28,10 +28,14 @@ local pending_size = 6
 local requested_size = 6
 local size_dirty = false
 local queued = false
+local retry_queued = false
+local pending_retry = false
+local refused = false
 local READ_ONLY = "Read-only view: model evaluation is unavailable."
 
 local function invalidate(): ()
     accepted_id, accepted_scores = nil, nil
+    retry_queued, refused = false, false
     input_epoch += 1
 end
 
@@ -92,6 +96,7 @@ local function queue_eval(center_pad: boolean?): ()
     end
     if center_pad then normalize_ink(true) end
     queued = true
+    retry_queued, refused = false, false
 end
 
 local function dispatch(): ()
@@ -104,8 +109,10 @@ local function dispatch(): ()
     if pending_id then
         pending_epoch = input_epoch
         pending_size = requested_size
+        pending_retry = retry_queued
         eval_count += 1
     end
+    retry_queued = false
 end
 
 local function clear_pixels(): ()
@@ -429,6 +436,14 @@ return {
                 pending_id = nil
             elseif pending_id and ctx.failed_evaluation == pending_id then
                 pending_id = nil
+                if not queued and pending_epoch == input_epoch and not canvas_is_empty() then
+                    -- Keep the final ink for a retry after a terminal failure. A second refusal needs new ink.
+                    if pending_retry then
+                        refused = true
+                    else
+                        queued, retry_queued = true, true
+                    end
+                end
             end
             -- The other panels acknowledge their complete frame after its uploads finish.
             local ready = not state_typed.bool("draw_barrier_enabled", false) or not accepted_id
@@ -441,6 +456,7 @@ return {
         local replay = was_held or not can_eval
         local probs = if replay then scored else accepted_scores
         local updating = not replay and probs ~= nil and (pending_id ~= nil or queued)
+        local status = if updating then "Updating" elseif not replay and refused then "Update failed" else nil
         if can_eval then
             local visible_id = if was_held then reply_id else accepted_id
             if state_typed.str("draw_evaluation", "") ~= (visible_id or "") then
@@ -473,9 +489,9 @@ return {
             canvas.text(24, 14, "PREDICTION", theme.secondary, { size = theme.small_size, align_y = 0.5 })
             local pred_w = canvas.text_size("PREDICTION", { size = theme.small_size })
             local top_left_w = pred_w
-            if updating then
-                local upd_w = canvas.text_size("Updating", { size = theme.small_size })
-                canvas.text(24 + pred_w + theme.space_2, 14, "Updating", theme.secondary, { size = theme.small_size, align_y = 0.5 })
+            if status then
+                local upd_w = canvas.text_size(status, { size = theme.small_size })
+                canvas.text(24 + pred_w + theme.space_2, 14, status, theme.secondary, { size = theme.small_size, align_y = 0.5 })
                 top_left_w = pred_w + theme.space_2 + upd_w
             end
             local margin_text = string.format("margin +%.1f%%", (top_prob - second_prob) * 100.0)
@@ -498,7 +514,7 @@ return {
             canvas.text(pct_right, 23, pct_text, theme.text, { mono = true, size = pct_size, align_x = 1.0, align_y = 0.5 })
         elseif can_eval then
             canvas.circle_filled(12, 23, 4.0, theme.status_wait)
-            canvas.text(24, 23, "Awaiting eval", theme.secondary, { align_y = 0.5 })
+            canvas.text(24, 23, status or "Awaiting eval", theme.secondary, { align_y = 0.5 })
         end
         canvas.finish()
         if not can_eval and probs then ui.text_muted(READ_ONLY) end

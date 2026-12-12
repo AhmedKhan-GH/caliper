@@ -8516,6 +8516,11 @@ TEST_CASE("ui_piece: paired pad waits for its reply or terminal refusal") {
     REQUIRE(second.commands.size() == 1);
     CHECK(second.commands.front().evaluation_id != first.commands.front().evaluation_id);
     in.failed_evaluation = second.commands.front().evaluation_id;
+    auto retry = frame();
+    REQUIRE(retry.commands.size() == 1);
+    CHECK(*retry.commands.front().buffers.at("values") == *second.commands.front().buffers.at("values"));
+    CHECK(frame().commands.empty());
+    in.failed_evaluation = retry.commands.front().evaluation_id;
     CHECK(frame().commands.empty());
     CHECK(frame().commands.empty());
 }
