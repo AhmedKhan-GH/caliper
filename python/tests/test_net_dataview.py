@@ -267,7 +267,10 @@ def test_budgets_and_zoom(server, device):
 
 @pytest.mark.parametrize(("point_device", "label_device"), [
     ("cpu", "cpu"),
-    pytest.param("mps", "cpu", marks=pytest.mark.skipif(not MPS, reason="no MPS device")),
+    pytest.param("mps", "cpu", marks=(
+        pytest.mark.gpu,
+        pytest.mark.skipif(not MPS, reason="no MPS device"),
+    )),
     pytest.param("cuda:0", "cpu", marks=(
         pytest.mark.gpu,
         pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
