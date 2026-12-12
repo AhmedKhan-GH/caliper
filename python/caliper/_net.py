@@ -755,13 +755,20 @@ class _Producer:
             st = self.ring.series.get(s.view)
             if st is None:
                 return
+            got, s_busy = self._pump_series(st)
             h = self.history(st)
             back = s.resolved["budget"]["max_backfill"]
             s.series = st
             s.next = max(h.first(), h.total - back)
+            if got and st.watched:
+                for ln in self.links:
+                    if any(x.series is st for x in ln.subs.values()):
+                        ln.wake.set()
             st.watched = True
             link.wake.set()
             self.ring.changed()
+            if s_busy or st.q:
+                self.ring._wake()
             return
         with self.ring.lock:
             v = self.ring.views.get(s.view)
@@ -851,37 +858,9 @@ class _Producer:
         if scenes is not None and scenes.pump():
             busy = True
         for st in list(ring.series.values()):
-            q = st.q
-            got = False
-            floats, stamps, stamp = [], [], 0
-            while q:
-                item = q[0]
-                if isinstance(item, tuple):
-                    floats.append(item[0])
-                    stamp = item[1]
-                    if len(item) >= 4:
-                        stamps.append((item[2], item[3]))
-                else:
-                    if floats:
-                        self.history(st).append(floats, stamp, stamps or None)
-                        floats, stamps = [], []
-                    if not item.ready():
-                        busy = True
-                        break
-                    h = self.history(st)
-                    c_stamps = None
-                    if item.stamps:
-                        c_stamps = h._np.empty((item.n, 2), dtype=h._np.int64)
-                        at = 0
-                        for cnt, step, wall in item.stamps:
-                            c_stamps[at:at + cnt, 0] = step
-                            c_stamps[at:at + cnt, 1] = wall
-                            at += cnt
-                    h.append(item.buf.numpy()[:item.n], item.stamp_ns, c_stamps)
-                q.popleft()
-                got = True
-            if floats:
-                self.history(st).append(floats, stamp, stamps or None)
+            got, s_busy = self._pump_series(st)
+            if s_busy:
+                busy = True
             if got and st.watched:
                 for link in self.links:
                     for s in link.subs.values():
@@ -889,6 +868,41 @@ class _Producer:
                             link.wake.set()
                             break
         return busy
+
+    def _pump_series(self, st) -> tuple[bool, bool]:
+        q = st.q
+        got = False
+        busy = False
+        floats, stamps, stamp = [], [], 0
+        while q:
+            item = q[0]
+            if isinstance(item, tuple):
+                floats.append(item[0])
+                stamp = item[1]
+                if len(item) >= 4:
+                    stamps.append((item[2], item[3]))
+            else:
+                if floats:
+                    self.history(st).append(floats, stamp, stamps or None)
+                    floats, stamps = [], []
+                if not item.ready():
+                    busy = True
+                    break
+                h = self.history(st)
+                c_stamps = None
+                if item.stamps:
+                    c_stamps = h._np.empty((item.n, 2), dtype=h._np.int64)
+                    at = 0
+                    for cnt, step, wall in item.stamps:
+                        c_stamps[at:at + cnt, 0] = step
+                        c_stamps[at:at + cnt, 1] = wall
+                        at += cnt
+                h.append(item.buf.numpy()[:item.n], item.stamp_ns, c_stamps)
+            q.popleft()
+            got = True
+        if floats:
+            self.history(st).append(floats, stamp, stamps or None)
+        return got, busy
 
     def deliver(self, p) -> None:
         """A completed snapshot: copy it out of pinned memory and offer it to

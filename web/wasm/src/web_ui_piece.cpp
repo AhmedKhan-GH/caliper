@@ -544,6 +544,13 @@ bool WebUiPieceController::feed_data(const char* data_json) {
                     td.truncated = true;
                 }
             }
+            if (const auto steps = entry.find("steps"); steps != entry.end() &&
+                !td.shape.empty() && td.shape.front() > 0) {
+                auto stamps = decode_wire_doubles(*steps);
+                if (stamps.size() == static_cast<std::uint64_t>(td.shape.front()) &&
+                    std::all_of(stamps.begin(), stamps.end(), [](double step) { return std::isfinite(step); }))
+                    td.steps = std::move(stamps);
+            }
             next_tensors[slot] = std::move(td);
         }
         tensors_ = std::move(next_tensors);

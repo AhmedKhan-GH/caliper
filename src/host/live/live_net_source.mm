@@ -7,6 +7,7 @@
 #include "../../builder/load_log.h"
 #include "live/live_net_source.h"
 #include "live/live_series_ring.h"
+#include "live/probe_history_series.h"
 #include "live/scene_piece_form.h"
 #include "live/scene_queue.h"
 
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
@@ -275,8 +277,14 @@ public:
         if (views_gen_ == seen_gen_) return false;
         seen_gen_ = views_gen_;
         frame_views_ = views_;
+        frame_session_ = views_session_;
         views->clear();
-        for (const auto& v : frame_views_) views->push_back({v->key, v->name, v->kind});
+        for (const auto& v : frame_views_) {
+            // These series carry probe history to Retention, not Live plots.
+            if (v->kind == CALIPER_LIVE_KIND_SERIES && probe_history_column(v->name))
+                continue;
+            views->push_back({v->key, v->name, v->kind});
+        }
         return true;
     }
 
@@ -589,6 +597,14 @@ public:
     std::map<std::string, std::string> view_cadences() override {
         std::lock_guard<std::mutex> g(mu_);
         return cadences_;
+    }
+
+    std::string frame_session() const override { return frame_session_; }
+
+    std::optional<std::uint64_t> frame_series_id(const std::string& name) const override {
+        for (const auto& v : frame_views_)
+            if (v->kind == CALIPER_LIVE_KIND_SERIES && v->name == name) return v->view_id;
+        return std::nullopt;
     }
 
     bool series_steps(const std::string& name, uint64_t first, size_t count, std::vector<int64_t>* out) override {
@@ -1522,6 +1538,23 @@ private:
         }
         if (!views_session_.empty() && views_session_ != *v.session) forget_session_state();
         session_id_ = *v.session;
+        // Retention needs the series identities before the frame or subscription can use them.
+        if (retention_) {
+            std::optional<std::size_t> probe_rows;
+            std::map<std::string, std::uint64_t> series_ids;
+            std::map<std::size_t, std::bitset<kProbeClasses>> columns;
+            for (const auto& view : v.list) {
+                if (view.kind != CALIPER_NET_KIND_SERIES) continue;
+                series_ids.emplace(view.name, view.id);
+                if (timelines_listed_) {
+                    const auto column = probe_history_column(view.name);
+                    if (column && columns[column->rows].set(column->column).all())
+                        probe_rows = column->rows;
+                }
+            }
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->session) retention_->session(session_id_, probe_rows, series_ids);
+        }
         note_session_caps();
         session_seen_on_connection_ = true;
         bool live = true;
@@ -1532,7 +1565,6 @@ private:
             }
         std::vector<std::shared_ptr<NetView>> old = views_snapshot();
         const bool same_session = views_session_ == session_id_;
-        views_session_ = session_id_;
         std::vector<std::shared_ptr<NetView>> next;
         for (const wire::ViewInfo& vi : v.list) {
             if ((vi.kind < CALIPER_LIVE_KIND_HEATMAP || vi.kind > CALIPER_LIVE_KIND_HISTOGRAM) &&
@@ -1574,6 +1606,7 @@ private:
                     if (v.list[i].name == view->name) view->offer = v.views.at(i);
             item_axes_ = std::move(axes);
             views_ = next;
+            views_session_ = session_id_;
             ++views_gen_;
             if (program_fresh_ || program_session_ != session_id_) {
                 program_epoch_ = ++g_program_epochs;   // the script may hold none of the programs sent before
@@ -1789,6 +1822,11 @@ private:
                 delta.steps.assign(count, step == CALIPER_NET_STAMP_ABSENT ? INT64_MIN : step);
             }
         }
+        if (retention_ && !delta.steps.empty()) {
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->series)
+                retention_->series(session_id_, v.name, v.view_id, delta.start, s.total, delta.values, delta.steps);
+        }
         const uint64_t end = s.start + count;
         std::lock_guard<std::mutex> g(mu_);
         v.series_stamp = s.stamp_ns;
@@ -1815,6 +1853,7 @@ private:
     std::condition_variable cv_;
     // Guarded by mu_.
     std::vector<std::shared_ptr<NetView>> views_;
+    std::string views_session_;     // the session the views belong to (kept across reconnects)
     uint64_t views_gen_ = 0;
     std::string label_, script_, problem_;
     uint64_t start_ms_ = 0;
@@ -1851,13 +1890,13 @@ private:
     // Frame thread only.
     uint64_t seen_gen_ = UINT64_MAX;
     std::vector<std::shared_ptr<NetView>> frame_views_;
+    std::string frame_session_;
 
     // Network thread only.
     std::map<uint32_t, std::shared_ptr<NetView>> by_sub_;
     std::vector<wire::SessionInfo> sessions_;
     Json sessions_json_ = Json::array();   // the same list as sent, for the capabilities
     std::string session_id_;        // attached on this connection ("" = not attached)
-    std::string views_session_;     // the session the views belong to (kept across reconnects)
     std::string bye_reason_;
     bool welcomed_ = false, attach_sent_ = false, session_seen_on_connection_ = false;
     uint32_t next_sub_ = 1, next_request_ = 1, ping_nonce_ = 0;

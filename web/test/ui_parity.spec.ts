@@ -1045,6 +1045,10 @@ local function draw(ctx: UiContext): ()
     if w == nil or #w.shape ~= 2 or w.shape[1] ~= 2 or w.shape[2] ~= 2 or w.values[4] ~= 4.0 then
         error("unexpected tensor data")
     end
+    local steps = w.steps
+    if steps == nil or #steps ~= 2 or steps[1] ~= 0 or steps[2] ~= 12 then
+        error("unexpected tensor row steps")
+    end
     local tb = sources.table("metrics")
     if tb == nil or #tb.columns ~= 2 or #tb.rows ~= 2 or tb.rows[2][1] ~= "val" or tb.rows[2][2] ~= 0.5 then
         error("unexpected table data")
@@ -1096,7 +1100,8 @@ return { draw = draw }
     const inspectorData = ready('inspector', 'ui', {
       series: {},
       tensors: {
-        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]), truncated: false },
+        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]),
+          steps: f64([0, 12]), truncated: false },
       },
       tables: {
         metrics: { columns: ['split', 'loss'], rows: [['train', 1.25], ['val', 0.5]], total_rows: 2, truncated: false },

@@ -457,6 +457,7 @@ inline void seed_class_separation_history(caliper_builder::StepHistory& history,
         const std::vector<float> logits = make_probe_logits_for_alpha(alpha);
         history.append("live:probe.class_separation.logits", step, make_f32_tensor({512, 10}, logits));
         history.append_series("live:accuracy", step, alpha);
+        history.append_series("live:loss", step, 2.30f - 2.00f * alpha);
     }
     caliper_builder::CursorState cur = history.cursor();
     cur.step = 40;

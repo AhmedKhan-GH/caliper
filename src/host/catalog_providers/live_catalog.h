@@ -52,8 +52,13 @@
 // Thread-safe (update() from one thread at a time).
 #pragma once
 
+#include "live/probe_history_series.h"
+
+#include <array>
+
 #include <caliper_builder/catalog/catalog.h>
 #include <caliper_builder/loaders/tensor.h>
+#include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
 
 #include <cstdint>
@@ -69,7 +74,6 @@
 struct CaliperCore;
 namespace caliper_builder {
 class EventSink;
-class StepHistory;
 }  // namespace caliper_builder
 namespace caliper_live { class Attachment; struct Snapshot; }
 
@@ -112,6 +116,17 @@ public:
                 std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
+    // Receive thread: select the wire session and announce the offered series and probe row count.
+    void set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows = std::nullopt,
+                              const std::map<std::string, std::uint64_t>* series_ids = nullptr);
+    // Receive thread: retain stamped series chunks before the display ring drops older samples.
+    void retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
+                       const std::vector<float>& values, const std::vector<std::int64_t>& steps,
+                       std::uint64_t total = 0, std::optional<std::uint64_t> view_id = std::nullopt);
+    void retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
+                       const std::vector<std::int64_t>& steps);
+    // Clears retained series state before attaching a new stream.
+    void reset_retained_series();
     // Frame thread: restore the active run from its bounded raw history.
     void restore();
     // The same for any core whose live views to read (null: detached), with
@@ -191,6 +206,7 @@ public:
         // step stamps when the producer sent `stamps` (INT64_MIN where absent).
         std::uint64_t series_total = 0;
         std::vector<std::int64_t> series_steps;
+        std::optional<std::uint64_t> wire_series_id;
         // Why the view updates less often than it asks: the script's shared
         // cadence of its snapshots thinned it (cadence_note()); empty otherwise.
         std::string note;
@@ -220,8 +236,6 @@ private:
         // frame thread only
         std::uint64_t updates_seen = 0;
         std::uint64_t copied_updates = 0;
-        std::uint64_t kept_series_total = 0;
-        std::shared_ptr<const std::vector<std::int64_t>> kept_series_steps;
         std::uint64_t copied_at = 0;
         std::deque<std::uint64_t> arrivals;
         std::optional<std::int64_t> step;   // of the newest snapshot
@@ -241,23 +255,81 @@ private:
     class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
-    struct SeriesUpdate {
-        std::uint64_t first;
-        std::size_t offset;
-        std::uint64_t previous_total;
-        caliper_builder::TensorData previous_values;
-        std::shared_ptr<const std::vector<std::int64_t>> previous_steps;
+    static constexpr std::size_t kProbeClasses = caliper_live::kProbeClasses;
+    struct ProbeFrame {
+        std::int64_t step;
+        caliper_builder::TensorData logits;
+        std::array<std::size_t, kProbeClasses> rows_kept{};
     };
+    struct ProbeHistory {
+        std::size_t rows = 0;
+        std::array<std::uint64_t, kProbeClasses> column_ends{};
+        // The common retained range that must be complete before the first publication.
+        std::uint64_t replay_begin = 0;
+        std::uint64_t replay_end = 0;
+        std::map<std::uint64_t, ProbeFrame> frames;
+        std::map<std::int64_t, caliper_builder::TensorData> ready;
+        std::optional<std::uint64_t> applied_sequence;
+        std::optional<std::int64_t> applied_step;
+        bool dirty = false;
+        bool announced = false;
+        bool active = false;
+    };
+    void receive_probe_series(std::size_t rows, std::size_t column, std::uint64_t start, std::uint64_t total,
+                              const std::vector<float>& values, const std::vector<std::int64_t>& steps);
+    bool refill_probe_history(bool will_clear_history);
+    void publish_probe_view(bool history_changed);
+    struct RetainedSeries {
+        std::uint64_t first = 0;
+        std::uint64_t total = 0;
+        std::uint64_t applied_updates = 0;
+        std::uint64_t replay_total = 0;
+        std::vector<float> values;
+        std::vector<std::int64_t> steps;
+        std::optional<std::size_t> distinct_steps;
+        bool from_retention = false;
+    };
+    struct SeriesKeepWork {
+        std::string name;
+        std::uint32_t kind = 0;
+        caliper_builder::TensorData values;
+        std::vector<std::int64_t> steps;
+        std::size_t offset = 0;
+        std::optional<std::size_t> backfill_from;
+        caliper_builder::SeriesCorrections corrections;
+    };
+    bool account_replay_archive() const;
+    void select_retained_session(const std::string& wire_session);
+    void record_wire_series(const std::string& name, std::uint64_t id);
+    static void merge_retained_series(RetainedSeries& r, std::uint64_t start, const float* vals,
+                                      const std::int64_t* stps, std::size_t count, bool full_window,
+                                      caliper_builder::SeriesCorrections* corrections, std::size_t* new_tail_offset);
+    bool schedule_retained_refill(const std::string& sname, std::uint32_t skind, RetainedSeries& r,
+                                  bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const;
+    void push_clamped_cursor_event(const caliper_builder::CursorState& before,
+                                   const caliper_builder::CursorState& after);
     // Appends the copies of the views whose steps the history keeps, at
     // their steps, outside the catalog's lock.
     void keep_steps(const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
                     const std::map<std::string, std::int64_t>& steps,
-                    const std::map<std::string, SeriesUpdate>& series_updates);
+                    const std::vector<SeriesKeepWork>& series_work);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;
+    mutable std::mutex history_append_mutex_;
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name
+    std::map<std::string, RetainedSeries> retained_series_;   // by name
+    ProbeHistory probe_history_;
+    struct WireSeriesView {
+        std::uint64_t id;
+        bool offered;
+    };
+    // Keep the last ID after removal so re-creation also replaces the kept steps.
+    std::map<std::string, WireSeriesView> wire_series_views_;
+    bool wire_series_offers_ = false;
+    std::string retained_session_;
+    bool fresh_retention_ = false;
     bool attached_ = false;
     void set_publication(LivePublicationState state);  // Caller holds mutex_.
     LivePublicationState publication_;

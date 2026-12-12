@@ -15,6 +15,7 @@
 #include "../../../../tests/ui_piece/test_clock.h"
 
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/blueprint/format.h>
 
 #include <doctest/doctest.h>
@@ -493,9 +494,11 @@ TEST_CASE("blueprint.check: Class Separation, Stroke Evidence, and Decision Boun
         if (std::string(c.name) == "class_separation") {
             const auto logits_served = live->read("live:probe.class_separation.logits", {});
             const auto accuracy = live->read("live:accuracy", {});
+            const auto loss = live->read("live:loss", {});
             for (int step = 10; step <= 40; step += 10) {
                 s.history().append("live:probe.class_separation.logits", step, logits_served.tensor);
                 s.history().append_series("live:accuracy", step, accuracy.tensor.element(step / 10 - 1));
+                s.history().append_series("live:loss", step, loss.tensor.element(step / 10 - 1));
             }
             // Accuracy updates every optimizer step, including between the 1,024 kept projections.
             for (int step = 41; step <= 40 + 1024; ++step)
@@ -2150,6 +2153,163 @@ end}
         CHECK(check["runtime_errors"].empty() == (check["fixture"] != "oversized"));
     session.set_host(nullptr);
     session.close();
+}
+
+TEST_CASE("prepare_panel uses window step stamps on native series panels and multi-rank UI piece windows") {
+    const std::string ws = fresh_dir("window-step-stamps");
+    auto opened = caliper_builder::Session::open(ws);
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& s = *opened.session;
+    s.data_sources().set(caliper_builder::CatalogKind::live, std::make_shared<SyntheticLiveSource>());
+
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[[source]]
+id = "probe_logits"
+catalog = "live:probe.class_separation.logits"
+history = 64
+
+[[source]]
+id = "digit_trajectory"
+from = "probe_logits"
+  [[source.transform]]
+  op = "window"
+  [[source.transform]]
+  op = "slice"
+  axis = 1
+  index = 0
+
+[[source]]
+id = "loss"
+catalog = "live:loss"
+history = 64
+
+[[source]]
+id = "loss_history"
+from = "loss"
+  [[source.transform]]
+  op = "window"
+
+[[panel]]
+id = "loss_chart"
+primitive = "series"
+bind = { y = ["loss_history"] }
+
+[[panel]]
+id = "inspector"
+primitive = "ui"
+bind = { loss = "loss_history", trajectory = "digit_trajectory" }
+)toml";
+    const auto parsed = caliper_builder::blueprint::parse_toml(toml);
+    REQUIRE(parsed.ok());
+    s.history().configure(parsed.blueprint);
+
+    // Dense batch steps 0..4 for loss alongside sparse probe steps {0, 2, 4}.
+    for (int step = 0; step <= 4; ++step) s.history().append_series("live:loss", step, 2.0 - 0.3 * step);
+    for (int step : {0, 2, 4})
+        s.history().append("live:probe.class_separation.logits", step, make_f32_tensor({2, 10}, std::vector<float>(20, float(step))));
+
+    auto check_at = [&](bool live_cursor, std::int64_t target_step, std::vector<double> expected_loss_x,
+                        std::vector<double> expected_traj_x) {
+        caliper_builder::CursorState want = s.history().cursor();
+        want.live = live_cursor;
+        want.step = target_step;
+        const auto cur = s.history().set_cursor(want);
+        const caliper_builder::ChainContext chain{&s.values(), &s.history(), cur.step, cur.live};
+
+        const auto series_data =
+            caliper_builder::resolve_panel(parsed.blueprint, "loss_chart", s.store(), {}, &s.data_sources(), &chain);
+        REQUIRE_MESSAGE(series_data.error.ok(), series_data.error.message);
+        const auto prepared_series = caliper_host::prepare_panel(parsed.blueprint, *parsed.blueprint.find_panel("loss_chart"), series_data);
+        REQUIRE(prepared_series.series.lines.size() == 1);
+        CHECK_FALSE(prepared_series.series.x_index);
+        CHECK(prepared_series.series.lines[0].x == expected_loss_x);
+
+        const auto ui_data =
+            caliper_builder::resolve_panel(parsed.blueprint, "inspector", s.store(), {}, &s.data_sources(), &chain);
+        REQUIRE_MESSAGE(ui_data.error.ok(), ui_data.error.message);
+        const auto prepared_ui = caliper_host::prepare_panel(parsed.blueprint, *parsed.blueprint.find_panel("inspector"), ui_data);
+        REQUIRE(prepared_ui.ui.series.count("loss"));
+        CHECK(prepared_ui.ui.series.at("loss").x == expected_loss_x);
+        CHECK(prepared_ui.ui.series.count("trajectory") == 0);
+        REQUIRE(prepared_ui.ui.tensors.count("trajectory"));
+        const auto& trajectory = prepared_ui.ui.tensors.at("trajectory");
+        CHECK(trajectory.steps == expected_traj_x);
+        REQUIRE(trajectory.values.size() == expected_traj_x.size() * 10);
+        for (std::size_t i = 0; i < expected_traj_x.size(); ++i)
+            for (std::size_t cls = 0; cls < 10; ++cls) CHECK(trajectory.values[i * 10 + cls] == expected_traj_x[i]);
+    };
+
+    check_at(true, 4, {0, 1, 2, 3, 4}, {0, 2, 4});
+    check_at(false, 2, {0, 1, 2}, {0, 2});
+    check_at(false, 0, {0}, {0});
+    s.close();
+}
+
+
+TEST_CASE("series lines keep their own window stamps and decimation endpoints") {
+    const auto parsed = caliper_builder::blueprint::parse_toml(R"toml(
+caliper_blueprint = 4
+[[source]]
+id = "values"
+catalog = "live:values"
+[[panel]]
+id = "chart"
+primitive = "series"
+bind = { y = ["values"] }
+)toml");
+    REQUIRE(parsed.ok());
+    const auto& panel = *parsed.blueprint.find_panel("chart");
+    caliper_builder::PanelData data;
+    data.panel = "chart";
+    auto line = [](std::size_t index, const std::vector<float>& values, const std::vector<float>& stamps) {
+        caliper_builder::SlotData slot;
+        slot.slot = "y";
+        slot.index = index;
+        slot.binding = "values";
+        slot.source = "values";
+        slot.tensor = make_f32_tensor({static_cast<int64_t>(values.size())}, values);
+        if (!stamps.empty()) slot.steps = make_f32_tensor({static_cast<int64_t>(stamps.size())}, stamps);
+        return slot;
+    };
+    auto check = [&](const std::vector<std::vector<double>>& expected, std::size_t buckets = 2048) {
+        PrepareLimits native_limits;
+        native_limits.series_raw_max = buckets == 2048 ? 8192 : 1;
+        native_limits.series_buckets = buckets;
+        caliper_builder::PanelDataLimits api_limits;
+        api_limits.series_raw_max = native_limits.series_raw_max;
+        api_limits.series_buckets = buckets;
+        const auto native = prepare_panel(parsed.blueprint, panel, data, native_limits);
+        const auto encoded = caliper_builder::panel_data_result(parsed.blueprint, data, 1, api_limits);
+        REQUIRE(native.series.lines.size() == expected.size());
+        REQUIRE(encoded["data"]["lines"].size() == expected.size());
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            CHECK(native.series.lines[i].x == expected[i]);
+            const auto& x = encoded["data"]["lines"][i]["x"];
+            CHECK(x["shape"][0] == expected[i].size());
+            const std::string bytes = base64_decode(x["base64"].get<std::string>());
+            REQUIRE(bytes.size() == expected[i].size() * sizeof(double));
+            std::vector<double> actual(expected[i].size());
+            if (!bytes.empty()) std::memcpy(actual.data(), bytes.data(), bytes.size());
+            CHECK(actual == expected[i]);
+        }
+    };
+    data.slots = {line(0, {4, 3, 2, 1, 0}, {0, 1, 2, 3, 4}),
+                  line(1, {5, 6, 7}, {0, 2, 4}), line(2, {8, 9, 10, 11}, {})};
+    check({{0, 1, 2, 3, 4}, {0, 2, 4}, {0, 1, 2, 3}});
+    std::swap(data.slots[0].index, data.slots[1].index);
+    check({{0, 2, 4}, {0, 1, 2, 3, 4}, {0, 1, 2, 3}});
+    auto x = line(0, {10, 20, 30}, {});
+    x.slot = "x";
+    data.slots.push_back(x);
+    check({{10, 20, 30}, {10, 20, 30}, {10, 20, 30}});
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    data.slots = {line(0, {nan, 5, 1, 9, 2, 8, 3, 7, 4, 6, nan},
+                       {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10})};
+    check({{1, 2, 3, 6, 7, 9}}, 3);
+    check({{1, 9}}, 1);
 }
 
 }  // TEST_SUITE("gpu")

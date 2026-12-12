@@ -55,10 +55,21 @@ void AppProviders::connect(AppSession& session, caliper_live::Attachment& live,
     frame(session, live, programs);
     if (!impl_->session || !impl_->providers.live) return;
     if (impl_->retention) impl_->retention->close();
+    impl_->providers.live->reset_retained_series();
     impl_->session->history().select_run(run);
     impl_->retention = std::make_shared<caliper_live::Retention>();
+    impl_->retention->session = [catalog = impl_->providers.live](const auto& wire_session, auto probe_rows,
+                                                                  const auto& series_ids) {
+        catalog->set_retained_session(wire_session, probe_rows, &series_ids);
+    };
     impl_->retention->snapshot = [catalog = impl_->providers.live](const auto& name, const auto& snapshot) {
         catalog->retain_snapshot(name, snapshot);
+    };
+    impl_->retention->series = [catalog = impl_->providers.live](const auto& wire_session, const auto& name,
+                                                                 std::uint64_t view_id, std::uint64_t start,
+                                                                 std::uint64_t total, const auto& values,
+                                                                 const auto& steps) {
+        catalog->retain_series(wire_session, name, start, values, steps, total, view_id);
     };
     refresh_retention(programs);
     live.set_retention(impl_->retention);
@@ -91,7 +102,10 @@ void AppProviders::close(AppSession& session) {
     Impl& im = *impl_;
     if (im.retention) im.retention->close();
     im.retention.reset();
-    if (im.session && im.session == session.session()) unregister_catalog_providers(*im.session);
+    if (im.session && im.session == session.session()) {
+        if (im.providers.live) im.providers.live->reset_retained_series();
+        unregister_catalog_providers(*im.session);
+    }
     im.providers = {};   // joins the metrics summary's thread
     im.session = nullptr;
 }

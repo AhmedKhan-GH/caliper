@@ -20,8 +20,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <tuple>
@@ -219,6 +221,82 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
     }
 }
 
+// Match SERIES_RETAIN, the producer's per-series wire sample capacity.
+constexpr std::size_t kMaxRetainedSeries = std::size_t{1} << 20;
+
+constexpr const char* kProbeLogitsView = "probe.class_separation.logits";
+const std::vector<std::string> kProbeAxes{"digit", "class"};
+
+struct EpochTail {
+    std::size_t epoch_offset = 0;
+    std::size_t distinct_steps = 0;
+    std::optional<std::int64_t> last_step;
+};
+
+EpochTail epoch_tail_of(const std::vector<std::int64_t>& steps, std::size_t count) {
+    EpochTail out;
+    count = std::min(count, steps.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::int64_t s = steps[i];
+        if (s == INT64_MIN) continue;
+        if (out.last_step && s < *out.last_step) out.epoch_offset = i;
+        out.last_step = s;
+    }
+    if (!out.last_step) return out;
+    std::optional<std::int64_t> prev;
+    for (std::size_t i = out.epoch_offset; i < count; ++i) {
+        const std::int64_t s = steps[i];
+        if (s == INT64_MIN) continue;
+        if (!prev || s != *prev) {
+            ++out.distinct_steps;
+            prev = s;
+        }
+    }
+    return out;
+}
+
+std::size_t backfill_start_of(const std::vector<std::int64_t>& steps, std::size_t count,
+                              std::size_t epoch_offset, std::size_t want_distinct) {
+    count = std::min(count, steps.size());
+    if (want_distinct == 0 || epoch_offset >= count) return count;
+    std::size_t seen_distinct = 0;
+    std::optional<std::int64_t> current;
+    std::size_t start = count;
+    for (std::size_t i = count; i > epoch_offset; --i) {
+        const std::int64_t s = steps[i - 1];
+        if (s == INT64_MIN) continue;
+        if (!current || s != *current) {
+            if (seen_distinct == want_distinct) break;
+            ++seen_distinct;
+            current = s;
+        }
+        start = i - 1;
+    }
+    return start;
+}
+
+// A fork keeps its prefix through the rewind step. The later sample wins
+// where two samples have the same stamp.
+std::vector<std::size_t> current_series_indices(const std::vector<std::int64_t>& steps, std::size_t count,
+                                                std::optional<std::int64_t>* rewind = nullptr) {
+    std::vector<std::size_t> indices;
+    indices.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (steps[i] == INT64_MIN) continue;
+        if (rewind && !indices.empty() && steps[indices.back()] > steps[i])
+            *rewind = steps[i];
+        while (!indices.empty() && steps[indices.back()] >= steps[i]) indices.pop_back();
+        indices.push_back(i);
+    }
+    return indices;
+}
+
+TensorResult make_f32_slice(const float* data, std::size_t count) {
+    TensorResult out = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(count)});
+    if (!out.error && count > 0) std::memcpy(out.tensor.mutable_data(), data, count * sizeof(float));
+    return out;
+}
+
 }  // namespace
 
 LiveCatalog::LiveCatalog() : LiveCatalog(Options{}) {}
@@ -233,6 +311,11 @@ std::uint64_t LiveCatalog::now() const {
 
 void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
     if (!options_.history || snapshot.step == INT64_MIN || !snapshot.host_base) return;
+    std::unique_lock<std::mutex> probe_lock(history_append_mutex_, std::defer_lock);
+    if (name == kProbeLogitsView) {
+        probe_lock.lock();
+        if (probe_history_.announced || probe_history_.active) return;
+    }
     ViewFrame f;
     f.name = name;
     f.kind = snapshot.kind;
@@ -261,8 +344,407 @@ void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::S
     if (!copied.error) options_.history->append_view(make_catalog_id(CatalogKind::live, name), snapshot.step, copied.tensor, false, f.kind, f.dims);
 }
 
+void LiveCatalog::merge_retained_series(RetainedSeries& r, std::uint64_t start, const float* vals,
+                                        const std::int64_t* stps, std::size_t count, bool full_window,
+                                        SeriesCorrections* corrections, std::size_t* new_tail_offset) {
+    if (new_tail_offset) *new_tail_offset = r.values.size();
+    if (count == 0 || !vals || !stps) return;
+    r.distinct_steps.reset();
+    if (full_window && start + count < r.total) {
+        r.first = 0;
+        r.total = 0;
+        r.values.clear();
+        r.steps.clear();
+    }
+    const std::uint64_t prev_total = r.total;
+    const std::uint64_t end_in = start + count;
+    if (corrections && !r.values.empty()) {
+        const std::uint64_t ov_begin = std::max(start, r.first);
+        const std::uint64_t ov_end = std::min(end_in, prev_total);
+        for (std::uint64_t idx = ov_begin; idx < ov_end; ++idx) {
+            const std::size_t old_idx = static_cast<std::size_t>(idx - r.first);
+            const std::size_t in_idx = static_cast<std::size_t>(idx - start);
+            const std::int64_t old_step = r.steps[old_idx];
+            const std::int64_t step = stps[in_idx];
+            if (old_step == step && std::memcmp(&r.values[old_idx], &vals[in_idx], sizeof(float)) == 0) continue;
+            if (old_step != INT64_MIN) corrections->values.try_emplace(old_step);
+            if (step != INT64_MIN) corrections->values.try_emplace(step);
+        }
+        if (!corrections->values.empty()) {
+            for (const std::int64_t s : r.steps)
+                if (s != INT64_MIN) corrections->previous_last = s;
+        }
+    }
+    if (r.values.empty() || (start > r.total && start - r.total > kMaxRetainedSeries)) {
+        const std::size_t skip = count > kMaxRetainedSeries ? count - kMaxRetainedSeries : 0;
+        r.first = start + skip;
+        r.values.assign(vals + skip, vals + count);
+        r.steps.assign(stps + skip, stps + count);
+        r.total = start + count;
+    } else {
+        std::size_t skip = 0;
+        if (start < r.first) {
+            const std::uint64_t lead = r.first - start;
+            if (lead + r.values.size() <= kMaxRetainedSeries) {
+                const std::size_t n_lead = static_cast<std::size_t>(lead);
+                r.values.insert(r.values.begin(), n_lead, std::numeric_limits<float>::quiet_NaN());
+                r.steps.insert(r.steps.begin(), n_lead, INT64_MIN);
+                r.first = start;
+            } else {
+                skip = static_cast<std::size_t>(std::min<std::uint64_t>(count, lead));
+            }
+        }
+        if (start > r.total) {
+            const std::size_t gap = static_cast<std::size_t>(start - r.total);
+            r.values.insert(r.values.end(), gap, std::numeric_limits<float>::quiet_NaN());
+            r.steps.insert(r.steps.end(), gap, INT64_MIN);
+        }
+        for (std::size_t i = skip; i < count; ++i) {
+            const std::uint64_t idx = start + i;
+            if (idx < r.first) continue;
+            const std::size_t pos = static_cast<std::size_t>(idx - r.first);
+            if (pos < r.values.size()) {
+                r.values[pos] = vals[i];
+                r.steps[pos] = stps[i];
+            } else {
+                r.values.push_back(vals[i]);
+                r.steps.push_back(stps[i]);
+            }
+        }
+        r.total = r.first + r.values.size();
+        if (r.values.size() > kMaxRetainedSeries) {
+            const std::size_t drop = r.values.size() - kMaxRetainedSeries;
+            r.values.erase(r.values.begin(), r.values.begin() + static_cast<std::ptrdiff_t>(drop));
+            r.steps.erase(r.steps.begin(), r.steps.begin() + static_cast<std::ptrdiff_t>(drop));
+            r.first += drop;
+            r.total = r.first + r.values.size();
+        }
+    }
+    if (corrections && !corrections->values.empty()) {
+        const std::size_t prefix_end =
+            prev_total > r.first
+                ? static_cast<std::size_t>(std::min<std::uint64_t>(r.values.size(), prev_total - r.first))
+                : 0;
+        for (std::size_t i = 0; i < prefix_end; ++i) {
+            const std::int64_t s = r.steps[i];
+            if (s != INT64_MIN) corrections->last = s;
+            if (auto it = corrections->values.find(s); it != corrections->values.end()) it->second = r.values[i];
+        }
+    }
+    if (new_tail_offset) {
+        const std::uint64_t new_from = std::max(r.first, prev_total);
+        *new_tail_offset = new_from < r.total ? static_cast<std::size_t>(new_from - r.first) : r.values.size();
+    }
+}
+
+void LiveCatalog::reset_retained_series() {
+    std::lock_guard<std::mutex> hlock(history_append_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    retained_series_.clear();
+    probe_history_ = {};
+    account_replay_archive();
+    retained_session_.clear();
+    wire_series_views_.clear();
+    wire_series_offers_ = false;
+    fresh_retention_ = true;
+}
+
+bool LiveCatalog::account_replay_archive() const {
+    if (!options_.history) return true;
+    std::uint64_t bytes = 0;
+    for (const auto& [_, series] : retained_series_) {
+        bytes += series.values.capacity() * sizeof(float) + series.steps.capacity() * sizeof(std::int64_t);
+    }
+    // Ready matrices share the allocation of their received frames.
+    if (!probe_history_.frames.empty())
+        bytes += probe_history_.frames.size() * probe_history_.frames.begin()->second.logits.nbytes();
+    return options_.history->set_replay_archive_bytes(bytes);
+}
+
+void LiveCatalog::set_retained_session(const std::string& wire_session, std::optional<std::size_t> probe_rows,
+                                       const std::map<std::string, std::uint64_t>* series_ids) {
+    if (wire_session.empty()) return;
+    std::lock_guard<std::mutex> hlock(history_append_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    select_retained_session(wire_session);
+    if (series_ids) {
+        wire_series_offers_ = true;
+        bool removed = false;
+        for (auto& [name, view] : wire_series_views_) {
+            view.offered = series_ids->count(name) != 0;
+            if (!view.offered && retained_series_.erase(name)) removed = true;
+        }
+        if (removed) account_replay_archive();
+        for (const auto& [name, id] : *series_ids) record_wire_series(name, id);
+    }
+    if (options_.history && probe_rows && !probe_history_.announced && !probe_history_.active) {
+        if (probe_history_.rows != *probe_rows) {
+            probe_history_ = {};
+            probe_history_.rows = *probe_rows;
+            account_replay_archive();
+        }
+        probe_history_.announced = true;
+    }
+}
+
+void LiveCatalog::select_retained_session(const std::string& wire_session) {
+    if (wire_session.empty()) return;
+    const bool changed = !retained_session_.empty() && retained_session_ != wire_session;
+    if (changed || (retained_session_.empty() && !fresh_retention_)) {
+        retained_series_.clear();
+        probe_history_ = {};
+        wire_series_views_.clear();
+        wire_series_offers_ = false;
+        account_replay_archive();
+    }
+    if (changed && options_.history) options_.history->clear_active();
+    retained_session_ = wire_session;
+    fresh_retention_ = false;
+}
+
+void LiveCatalog::record_wire_series(const std::string& name, std::uint64_t id) {
+    auto [it, fresh] = wire_series_views_.try_emplace(name, WireSeriesView{id, true});
+    if (!fresh && it->second.id != id) {
+        if (caliper_live::probe_history_column(name)) {
+            probe_history_ = {};
+            account_replay_archive();
+        } else {
+            if (retained_series_.erase(name)) account_replay_archive();
+            if (views_.erase(name)) {
+                ++revision_;
+                ++served_version_;
+            }
+            if (options_.history) options_.history->clear_view(make_catalog_id(CatalogKind::live, name));
+        }
+    }
+    it->second = {id, true};
+}
+
+void LiveCatalog::retain_series(const std::string& name, std::uint64_t start, const std::vector<float>& values,
+                                const std::vector<std::int64_t>& steps) {
+    retain_series({}, name, start, values, steps);
+}
+
+void LiveCatalog::retain_series(const std::string& wire_session, const std::string& name, std::uint64_t start,
+                                const std::vector<float>& values, const std::vector<std::int64_t>& steps,
+                                std::uint64_t total, std::optional<std::uint64_t> view_id) {
+    const std::size_t count = std::min(values.size(), steps.size());
+    if (count == 0) return;
+    std::lock_guard<std::mutex> hlock(history_append_mutex_);
+    SeriesCorrections corrections;
+    TensorData tail_tensor;
+    std::vector<std::int64_t> tail_steps;
+    std::size_t tail_offset = 0;
+    bool replay = false;
+    std::optional<std::int64_t> replay_fork;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        select_retained_session(wire_session);
+        if (view_id) {
+            const auto it = wire_series_views_.find(name);
+            if (wire_series_offers_ &&
+                (it == wire_series_views_.end() || !it->second.offered || it->second.id != *view_id)) return;
+            if (!wire_series_offers_) record_wire_series(name, *view_id);
+        }
+        if (const auto column = caliper_live::probe_history_column(name)) {
+            receive_probe_series(column->rows, column->column, start, total, values, steps);
+            if (!account_replay_archive()) {
+                auto& probe = probe_history_;
+                if (!probe.frames.empty())
+                    probe.replay_begin = std::max(probe.replay_begin, probe.frames.rbegin()->first + 1);
+                probe.frames.clear();
+                probe.ready.clear();
+                probe.dirty = false;
+                account_replay_archive();
+            }
+            return;
+        }
+        RetainedSeries& r = retained_series_[name];
+        if (!r.from_retention) r.replay_total = total;
+        r.from_retention = true;
+        std::size_t slice_start = 0;
+        merge_retained_series(r, start, values.data(), steps.data(), count, false, &corrections, &slice_start);
+        if (!account_replay_archive()) {
+            retained_series_.erase(name);
+            account_replay_archive();
+            return;
+        }
+        if (r.replay_total != 0) {
+            if (r.total < r.replay_total) return;
+            const auto end = static_cast<std::size_t>(r.replay_total > r.first ? r.replay_total - r.first : 0);
+            r.replay_total = 0;
+            if (options_.history) {
+                const auto indices = current_series_indices(r.steps, end, &replay_fork);
+                std::vector<float> samples;
+                samples.reserve(indices.size() + r.values.size() - end);
+                tail_steps.reserve(samples.capacity());
+                for (const auto i : indices) {
+                    samples.push_back(r.values[i]);
+                    tail_steps.push_back(r.steps[i]);
+                }
+                tail_offset = samples.size();
+                samples.insert(samples.end(), r.values.begin() + static_cast<std::ptrdiff_t>(end), r.values.end());
+                tail_steps.insert(tail_steps.end(), r.steps.begin() + static_cast<std::ptrdiff_t>(end), r.steps.end());
+                TensorResult packed = make_f32_slice(samples.data(), samples.size());
+                if (packed.error) return;
+                tail_tensor = std::move(packed.tensor);
+            }
+            replay = true;
+        }
+        if (options_.history && !replay) {
+            const std::size_t tail_count = r.values.size() - std::min(slice_start, r.values.size());
+            if (tail_count > 0 || !corrections.values.empty()) {
+                TensorResult sliced = make_f32_slice(r.values.data() + slice_start, tail_count);
+                if (!sliced.error) {
+                    tail_tensor = std::move(sliced.tensor);
+                    tail_steps.assign(r.steps.begin() + static_cast<std::ptrdiff_t>(slice_start), r.steps.end());
+                }
+            }
+        }
+    }
+    if (!options_.history || (!tail_tensor.valid() && corrections.values.empty())) return;
+    const CursorState before = options_.history->cursor();
+    options_.history->append_view(make_catalog_id(CatalogKind::live, name), tail_steps, tail_tensor, tail_offset,
+                                  CALIPER_LIVE_KIND_SERIES, corrections,
+                                  replay ? std::optional<std::size_t>(0) : std::nullopt, replay, replay_fork);
+    push_clamped_cursor_event(before, options_.history->cursor());
+}
+
+void LiveCatalog::receive_probe_series(std::size_t rows, std::size_t column, std::uint64_t start,
+                                      std::uint64_t total, const std::vector<float>& values,
+                                      const std::vector<std::int64_t>& steps) {
+    if (!options_.history) return;
+    auto& history = probe_history_;
+    if (history.rows != 0 && history.rows != rows) return;
+    history.rows = rows;
+    const std::size_t count = std::min(values.size(), steps.size());
+    if (count > std::numeric_limits<std::uint64_t>::max() - start) return;
+    auto& column_end = history.column_ends[column];
+    if (!history.active) {
+        if (column_end == 0)
+            history.replay_end = std::max(history.replay_end, std::max(total, start + count) / rows);
+        // A column can start inside a matrix or skip values the producer evicted.
+        if (start > column_end)
+            history.replay_begin = std::max(history.replay_begin, start / rows + (start % rows != 0));
+    }
+    column_end = std::max(column_end, start + count);
+    // A frame occupies one vector per column in the stamped wire series.
+    // Keep as many complete frames as fit the wire, source, and blueprint limits.
+    const std::size_t depth = std::min({static_cast<std::size_t>(caliper_builder::blueprint::limits::kHistorySteps),
+                                        kMaxRetainedSeries / rows,
+                                        static_cast<std::size_t>(kHistorySourceBytes / (rows * kProbeClasses * sizeof(float)))});
+    for (std::size_t at = 0; at < count;) {
+        const auto sequence = (start + at) / rows;
+        const auto row = static_cast<std::size_t>((start + at) % rows);
+        const auto length = std::min(rows - row, count - at);
+        const auto step = steps[at];
+        const float* data = values.data() + at;
+        at += length;
+
+        if (step == INT64_MIN || !std::all_of(steps.begin() + at - length, steps.begin() + at,
+                                              [step](std::int64_t x) { return x == step; }))
+            continue;
+        if (!history.frames.empty() && history.frames.rbegin()->first > sequence &&
+            history.frames.rbegin()->first - sequence >= depth)
+            continue;
+        auto found = history.frames.find(sequence);
+        if (found == history.frames.end()) {
+            if (row != 0) continue;
+            auto tensor = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(rows), kProbeClasses});
+            if (tensor.error) continue;
+            found = history.frames.emplace(sequence, ProbeFrame{step, std::move(tensor.tensor)}).first;
+        }
+        ProbeFrame& frame = found->second;
+        auto& filled = frame.rows_kept[column];
+        if (frame.step != step || row > filled || row + length <= filled) continue;
+        float* out = reinterpret_cast<float*>(frame.logits.mutable_data());
+        for (std::size_t i = filled - row; i < length; ++i)
+            out[(row + i) * kProbeClasses + column] = data[i];
+        filled = row + length;
+        if (std::all_of(frame.rows_kept.begin(), frame.rows_kept.end(), [rows](std::size_t n) { return n == rows; }))
+            history.dirty = true;
+        const auto newest = history.frames.rbegin()->first;
+        while (!history.frames.empty() && newest - history.frames.begin()->first >= depth) {
+            history.replay_begin = std::max(history.replay_begin, history.frames.begin()->first + 1);
+            history.ready.clear();
+            history.frames.erase(history.frames.begin());
+            history.dirty = true;
+        }
+    }
+}
+
+bool LiveCatalog::refill_probe_history(bool will_clear_history) {
+    auto& history = probe_history_;
+    if (!options_.history || history.rows == 0 || options_.history->refills_suspended()) return false;
+    const std::string id = make_catalog_id(CatalogKind::live, kProbeLogitsView);
+    if (history.dirty) {
+        std::map<std::int64_t, TensorData> ready;
+        std::optional<std::uint64_t> newest;
+        std::optional<std::int64_t> newest_step;
+        std::optional<std::pair<std::int64_t, TensorData>> rewind;
+        auto next = history.replay_begin;
+        for (const auto& [sequence, frame] : history.frames) {
+            const bool complete = std::all_of(frame.rows_kept.begin(), frame.rows_kept.end(),
+                                              [&](std::size_t n) { return n == history.rows; });
+            if (!history.active && sequence >= next) {
+                if (sequence != next || !complete) break;
+                ++next;
+            }
+            if (!complete) continue;
+            if (newest_step && frame.step < *newest_step) ready.erase(ready.upper_bound(frame.step), ready.end());
+            if (history.applied_sequence && sequence > *history.applied_sequence && history.applied_step &&
+                frame.step < newest_step.value_or(*history.applied_step))
+                rewind.emplace(frame.step, frame.logits);
+            ready.insert_or_assign(frame.step, frame.logits);
+            newest = sequence;
+            newest_step = frame.step;
+        }
+        if (!newest || (!history.active && next < history.replay_end)) return false;
+        if (rewind)
+            options_.history->append_view(id, rewind->first, rewind->second, false, CALIPER_LIVE_KIND_HEATMAP, kProbeAxes);
+        history.ready = std::move(ready);
+        history.applied_sequence = newest;
+        history.applied_step = newest_step;
+        history.dirty = false;
+    } else if (history.ready.empty() || (!will_clear_history &&
+        options_.history->series_refill_steps(id, history.ready.size(), history.ready.rbegin()->first, true) == 0)) {
+        return false;
+    }
+    const CursorState before = options_.history->cursor();
+    const bool changed = options_.history->refill_view(id, history.ready, CALIPER_LIVE_KIND_HEATMAP, kProbeAxes);
+    if (!changed && options_.history->refills_suspended()) {
+        history.dirty = true;
+    } else {
+        history.active = true;
+    }
+    push_clamped_cursor_event(before, options_.history->cursor());
+    return changed;
+}
+
+void LiveCatalog::publish_probe_view(bool history_changed) {
+    const auto it = views_.find(kProbeLogitsView);
+    if (it == views_.end() || probe_history_.ready.empty()) return;
+    View& view = it->second;
+    const auto& [step, logits] = *probe_history_.ready.rbegin();
+    if (view.copy.data() == logits.data() && view.copy_step == step && !history_changed) return;
+    if (!view.has_payload || view.shape != logits.shape()) ++revision_;
+    view.kind = CALIPER_LIVE_KIND_HEATMAP;
+    view.has_payload = true;
+    view.readable = true;
+    view.copy_too_large = false;
+    view.dtype = logits.dtype();
+    view.shape = logits.shape();
+    view.dims = kProbeAxes;
+    view.bytes = logits.nbytes();
+    view.step = view.copy_step = step;
+    view.copy = logits;
+    view.generation = next_generation_++;
+    ++served_version_;
+}
+
 void LiveCatalog::restore() {
     if (!options_.history) return;
+    reset_retained_series();
     const auto values = options_.history->latest_views();
     std::vector<ViewFrame> frames;
     for (const auto& [id, value] : values) {
@@ -278,6 +760,10 @@ void LiveCatalog::restore() {
         f.payload_bytes = value.value.nbytes();
         f.updates = 1;
         f.step = value.step;
+        if (!value.series_steps.empty()) {
+            f.series_total = value.series_steps.size();
+            f.series_steps = value.series_steps;
+        }
         frames.push_back(std::move(f));
     }
     apply(true, options_.history->run(), frames, {false, true, {}});
@@ -304,12 +790,67 @@ void LiveCatalog::update(const caliper_live::Attachment& attachment, bool starti
             attachment.attached() && !status.alive && !status.pending, std::move(stopped_programs)});
 }
 
+bool LiveCatalog::schedule_retained_refill(const std::string& sname, std::uint32_t skind, RetainedSeries& r,
+                                           bool will_clear_history, std::vector<SeriesKeepWork>* series_work) const {
+    if (!options_.history || !series_work || r.replay_total != 0 || r.values.empty() || r.steps.empty() ||
+        options_.history->refills_suspended()) return false;
+    const std::size_t n = std::min(r.values.size(), r.steps.size());
+    const std::string id = make_catalog_id(CatalogKind::live, sname);
+    const auto last = std::find_if(r.steps.rbegin(), r.steps.rend(), [](std::int64_t s) { return s != INT64_MIN; });
+    if (last == r.steps.rend() ||
+        (!will_clear_history && options_.history->series_refill_steps(id, r.distinct_steps.value_or(n), *last, true) == 0))
+        return false;
+    const auto indices = current_series_indices(r.steps, n);
+    r.distinct_steps = indices.size();
+    if (indices.empty()) return false;
+    const std::size_t need =
+        will_clear_history ? indices.size()
+                           : options_.history->series_refill_steps(id, indices.size(), r.steps[indices.back()], true);
+    if (need == 0) return false;
+    std::vector<float> samples;
+    samples.reserve(need);
+    SeriesKeepWork work;
+    work.name = sname;
+    work.kind = skind;
+    work.steps.reserve(need);
+    for (auto it = indices.end() - static_cast<std::ptrdiff_t>(need); it != indices.end(); ++it) {
+        samples.push_back(r.values[*it]);
+        work.steps.push_back(r.steps[*it]);
+    }
+    TensorResult packed = make_f32_slice(samples.data(), samples.size());
+    if (packed.error) return false;
+    work.values = std::move(packed.tensor);
+    work.offset = work.steps.size();
+    work.backfill_from = 0;
+    series_work->push_back(std::move(work));
+    return true;
+}
+
 void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePublicationState state) {
     if (!core) {
         if (options_.history && !options_.history->run().empty()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            state.ended = !state.announcing;
-            set_publication(std::move(state));
+            std::unique_lock<std::mutex> hlock(history_append_mutex_);
+            std::vector<SeriesKeepWork> series_work;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state.ended = !state.announcing;
+                set_publication(std::move(state));
+                for (auto& [sname, r] : retained_series_) {
+                    schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r, false, &series_work);
+                }
+            }
+            if (!series_work.empty()) keep_steps({}, {}, series_work);
+            const bool probe_changed = refill_probe_history(false);
+            if (!series_work.empty() || probe_changed) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (probe_changed) publish_probe_view(true);
+                for (const SeriesKeepWork& work : series_work) {
+                    const auto it = views_.find(work.name);
+                    if (it == views_.end()) continue;
+                    it->second.generation = next_generation_++;
+                    ++served_version_;
+                }
+            }
             return;
         }
         apply(false, {}, {}, std::move(state));
@@ -335,23 +876,28 @@ void LiveCatalog::update(CaliperCore* core, const std::string& session, LivePubl
         f.kind = st.kind;
         frames.push_back(std::move(f));
     }
-    if (caliper_live::Source* src = caliper_live_stream(core)) {   // 3.2 draft: the views' cadence
+    std::string wire_session;
+    if (caliper_live::Source* src = caliper_live_stream(core)) {
+        wire_session = src->frame_session();
         if (src->retains_history())
             for (auto& f : frames)
                 f.retained = f.step.has_value() && f.kind != CALIPER_LIVE_KIND_SERIES &&
                              f.kind != CALIPER_LIVE_KIND_HISTOGRAM;
-        for (auto& f : frames)
-            if (f.kind == CALIPER_LIVE_KIND_SERIES && f.has_payload && !f.shape.empty() && f.shape[0] > 0) {
+        for (auto& f : frames) {
+            if (f.kind != CALIPER_LIVE_KIND_SERIES) continue;
+            f.wire_series_id = src->frame_series_id(f.name);
+            if (f.has_payload && !f.shape.empty() && f.shape[0] > 0) {
                 const std::size_t count = static_cast<std::size_t>(f.shape[0]);
                 const std::uint64_t total = f.series_total >= count ? f.series_total : count;
                 src->series_steps(f.name, total - count, count, &f.series_steps);
             }
+        }
         const std::map<std::string, std::string> cadences = src->view_cadences();
         if (!cadences.empty())
             for (ViewFrame& f : frames)
                 if (const auto it = cadences.find(f.name); it != cadences.end()) f.note = cadence_note(it->second);
     }
-    apply(true, session, frames, std::move(state));
+    apply(true, wire_session.empty() ? session : wire_session, frames, std::move(state));
 }
 
 void LiveCatalog::set_publication(LivePublicationState state) {
@@ -365,13 +911,18 @@ void LiveCatalog::set_publication(LivePublicationState state) {
 
 void LiveCatalog::apply(bool attached, const std::string& session, const std::vector<ViewFrame>& views,
                         LivePublicationState state) {
+    std::unique_lock<std::mutex> hlock(history_append_mutex_);
     const std::uint64_t t = now();
+    const bool under_pressure = options_.history && options_.history->refills_suspended();
     std::vector<const ViewFrame*> to_copy;
     std::map<std::string, std::int64_t> steps;   // the step of each snapshot to keep, by view
-    std::map<std::string, SeriesUpdate> series_updates;
+    std::vector<SeriesKeepWork> series_work;
     bool new_attachment = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        // The receive thread can start the next session while the frame still
+        // holds the old view list. Keep that frame out of the new history.
+        if (attached && !retained_session_.empty() && retained_session_ != session) return;
         set_publication(std::move(state));
         if (!attached) {
             if (attached_ || !views_.empty()) {
@@ -380,6 +931,13 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             }
             if (attached_ && options_.history && options_.history->run().empty()) options_.history->clear();
             views_.clear();
+            retained_series_.clear();
+            probe_history_ = {};
+            account_replay_archive();
+            retained_session_.clear();
+            wire_series_views_.clear();
+            wire_series_offers_ = false;
+            fresh_retention_ = false;
             attached_ = false;
             session_.clear();
             return;
@@ -387,9 +945,19 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         // A new attachment clears the kept steps (Step History, Reset).
         new_attachment = !attached_ || session_ != session;
         if (new_attachment) {
+            if (retained_session_.empty()) wire_series_views_.clear();
+            if (retained_session_.empty() && !fresh_retention_ && attached_ && !session_.empty() &&
+                session_ != session) {
+                retained_series_.clear();
+                probe_history_ = {};
+                account_replay_archive();
+                retained_session_.clear();
+            }
             views_.clear();
             ++served_version_;
         }
+        if (!retained_series_.empty()) fresh_retention_ = false;
+        const bool will_clear_history = new_attachment && options_.history && options_.history->run().empty();
         if (!attached_) ++revision_;
         attached_ = true;
         session_ = session;
@@ -397,6 +965,10 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         for (const ViewFrame& f : views) names.insert(f.name);
         for (auto it = views_.begin(); it != views_.end();) {
             if (!names.count(it->first) && !(publication_.ended && it->second.copy.valid())) {
+                const auto wire_view = wire_series_views_.find(it->first);
+                const bool still_offered = wire_series_offers_ && wire_view != wire_series_views_.end() &&
+                                           wire_view->second.offered;
+                if (!still_offered && retained_series_.erase(it->first)) account_replay_archive();
                 it = views_.erase(it);
                 ++revision_;
                 ++served_version_;
@@ -404,7 +976,20 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                 ++it;
             }
         }
+        std::set<std::string> checked_retained;
         for (const ViewFrame& f : views) {
+            if (f.kind == CALIPER_LIVE_KIND_SERIES) {
+                if (caliper_live::probe_history_column(f.name)) continue;
+                if (f.wire_series_id) {
+                    // The frame can still hold the previous ID after receive-side retention starts.
+                    const auto it = wire_series_views_.find(f.name);
+                    if (wire_series_offers_ &&
+                        (it == wire_series_views_.end() || !it->second.offered || it->second.id != *f.wire_series_id))
+                        continue;
+                    if (!wire_series_offers_) record_wire_series(f.name, *f.wire_series_id);
+                }
+            }
+            const bool probe_replay = f.name == kProbeLogitsView && (probe_history_.announced || probe_history_.active);
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
             const auto served_fields = [](const View& x) { return std::make_tuple(x.has_payload, x.bytes, x.readable); };
@@ -412,6 +997,18 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (fresh) {
                 v.name = f.name;
                 ++revision_;
+            }
+            // Once replay is established, a pressure warning can use the ordinary live payload.
+            if (probe_replay && (!under_pressure || !probe_history_.active || !f.step ||
+                                 f.step < probe_history_.applied_step)) {
+                if (fresh || (!probe_history_.active && v.has_payload)) {
+                    if (!fresh) ++revision_;
+                    v = View{};
+                    v.name = f.name;
+                    v.kind = f.kind;
+                    ++served_version_;
+                }
+                continue;
             }
             // A series grows with its data, so only its rank is schema.
             const bool same_shape = f.kind == CALIPER_LIVE_KIND_SERIES ? v.shape.size() == f.shape.size()
@@ -455,17 +1052,80 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             bool keeps = false;
             bool needs_history = false;
             if (stamped_series) {
-                // An unchanged series can still contain samples from before a run rewind.
-                if (!f.has_payload || !f.data || v.copied_updates == f.updates) continue;
-                const std::size_t count = !f.shape.empty() && f.shape[0] > 0 ? static_cast<std::size_t>(f.shape[0]) : 0;
+                if (!f.has_payload || !f.data) continue;
+                checked_retained.insert(f.name);
+                const std::size_t count =
+                    !f.shape.empty() && f.shape[0] > 0
+                        ? std::min(f.series_steps.size(), static_cast<std::size_t>(f.shape[0]))
+                        : 0;
                 const std::uint64_t total = f.series_total >= count ? f.series_total : count;
                 const std::uint64_t first = total - count;
-                if (options_.history && !f.retained) {
-                    const auto append_from = total < v.kept_series_total ? first : std::max(first, v.kept_series_total);
-                    series_updates.emplace(f.name, SeriesUpdate{first, static_cast<std::size_t>(append_from - first),
-                        v.kept_series_total, v.copy, v.kept_series_steps});
-                    keeps = true;
+                RetainedSeries& r = retained_series_[f.name];
+                if (!r.from_retention) {
+                    if (f.updates != r.applied_updates && count > 0 && f.dtype == DType::f32 &&
+                        f.payload_bytes >= count * sizeof(float)) {
+                        r.applied_updates = f.updates;
+                        SeriesCorrections corrections;
+                        std::size_t tail_offset = 0;
+                        merge_retained_series(r, first, reinterpret_cast<const float*>(f.data), f.series_steps.data(),
+                                              count, true, &corrections, &tail_offset);
+                        if (!account_replay_archive()) {
+                            retained_series_.erase(f.name);
+                            account_replay_archive();
+                            continue;
+                        }
+                        if (options_.history && !f.retained) {
+                            const std::size_t n = std::min(r.values.size(), r.steps.size());
+                            std::optional<std::size_t> backfill_from;
+                            const EpochTail pre_tail = epoch_tail_of(r.steps, tail_offset);
+                            if (pre_tail.last_step && pre_tail.distinct_steps > 0) {
+                                const std::string id = make_catalog_id(CatalogKind::live, f.name);
+                                const std::size_t need =
+                                    will_clear_history
+                                        ? pre_tail.distinct_steps
+                                        : options_.history->series_refill_steps(id, pre_tail.distinct_steps,
+                                                                                *pre_tail.last_step);
+                                if (need > 0)
+                                    backfill_from =
+                                        backfill_start_of(r.steps, tail_offset, pre_tail.epoch_offset, need);
+                            }
+                            const std::size_t slice_start = backfill_from.value_or(tail_offset);
+                            if (slice_start < n || !corrections.values.empty()) {
+                                TensorResult sliced = make_f32_slice(r.values.data() + slice_start, n - slice_start);
+                                if (!sliced.error) {
+                                    SeriesKeepWork work;
+                                    work.name = f.name;
+                                    work.kind = f.kind;
+                                    work.values = std::move(sliced.tensor);
+                                    work.steps.assign(r.steps.begin() + static_cast<std::ptrdiff_t>(slice_start),
+                                                      r.steps.begin() + static_cast<std::ptrdiff_t>(n));
+                                    work.offset = tail_offset - slice_start;
+                                    if (backfill_from) work.backfill_from = 0;
+                                    work.corrections = std::move(corrections);
+                                    series_work.push_back(std::move(work));
+                                    keeps = true;
+                                }
+                            }
+                        }
+                    } else if (!f.retained) {
+                        schedule_retained_refill(f.name, f.kind, r, will_clear_history, &series_work);
+                    }
+                } else {
+                    if (count > 0 && first < r.first && f.dtype == DType::f32 &&
+                        f.payload_bytes >= count * sizeof(float)) {
+                        const std::size_t prefix_count =
+                            std::min<std::size_t>(count, static_cast<std::size_t>(r.first - first));
+                        merge_retained_series(r, first, reinterpret_cast<const float*>(f.data), f.series_steps.data(),
+                                              prefix_count, false, nullptr, nullptr);
+                        if (!account_replay_archive()) {
+                            retained_series_.erase(f.name);
+                            account_replay_archive();
+                            continue;
+                        }
+                    }
+                    if (!f.retained) schedule_retained_refill(f.name, f.kind, r, will_clear_history, &series_work);
                 }
+                if (v.copied_updates == f.updates) continue;
             } else {
                 const bool series = f.kind == CALIPER_LIVE_KIND_SERIES || f.kind == CALIPER_LIVE_KIND_HISTOGRAM;
                 const bool held = options_.run_held ? options_.run_held() : publication_.ended;
@@ -483,7 +1143,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                     options_.history->window(make_catalog_id(CatalogKind::live, f.name), *history_step, *history_step).empty();
                 if (!f.has_payload || !f.data || (v.copied_updates == f.updates && !needs_history)) continue;
                 keeps = options_.history && history_step.has_value();
-                if (keeps && !f.retained) steps[f.name] = *history_step;
+                if (keeps && !f.retained && !probe_replay) steps[f.name] = *history_step;
             }
             const bool wanted = keeps || t < v.wanted_until;
             if (!wanted && v.generation != 0 && t - v.copied_at < options_.idle_copy_ns) continue;
@@ -494,6 +1154,10 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
             if (v.copy_too_large) continue;
             to_copy.push_back(&f);
         }
+        for (auto& [sname, r] : retained_series_) {
+            if (!checked_retained.count(sname))
+                schedule_retained_refill(sname, CALIPER_LIVE_KIND_SERIES, r, will_clear_history, &series_work);
+        }
     }
     if (new_attachment && options_.history && options_.history->run().empty()) options_.history->clear();
     // The copies, outside the lock: the payloads stay claimed until the next poll.
@@ -503,9 +1167,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         if (r.error) continue;
         made.emplace_back(f, std::move(r.tensor));
     }
-    if (made.empty()) return;
-    keep_steps(made, steps, series_updates);
+    if (!made.empty() || !series_work.empty()) keep_steps(made, steps, series_work);
+    const bool probe_changed = refill_probe_history(new_attachment);
+    if (made.empty() && series_work.empty() && !probe_changed && !probe_history_.active) return;
     std::lock_guard<std::mutex> lock(mutex_);
+    std::set<std::string> bumped;
     for (auto& [f, tensor] : made) {
         const auto it = views_.find(f->name);
         if (it == views_.end()) continue;
@@ -515,18 +1181,17 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         v.generation = next_generation_++;
         ++served_version_;
         v.copied_updates = f->updates;
-        if (f->kind == CALIPER_LIVE_KIND_SERIES && !f->series_steps.empty()) {
-            const std::size_t count = !f->shape.empty() && f->shape[0] > 0 ? static_cast<std::size_t>(f->shape[0]) : 0;
-            v.kept_series_total = f->series_total >= count ? f->series_total : count;
-            const auto n = std::min(f->series_steps.size(), static_cast<std::size_t>(v.copy.numel()));
-            v.kept_series_steps = std::make_shared<const std::vector<std::int64_t>>(
-                f->series_steps.begin(), f->series_steps.begin() + n);
-        } else {
-            v.kept_series_total = 0;
-            v.kept_series_steps.reset();
-        }
         v.copied_at = t;
         ++copies_;
+        bumped.insert(f->name);
+    }
+    if (!under_pressure && (probe_changed || probe_history_.active)) publish_probe_view(probe_changed);
+    for (const SeriesKeepWork& work : series_work) {
+        if (!bumped.insert(work.name).second) continue;
+        const auto it = views_.find(work.name);
+        if (it == views_.end()) continue;
+        it->second.generation = next_generation_++;
+        ++served_version_;
     }
 }
 
@@ -757,61 +1422,11 @@ std::shared_ptr<const LiveCatalog::ServedState> LiveCatalog::served_state() {
 
 std::unique_ptr<ServedSet> LiveCatalog::served_set() { return std::make_unique<Set>(*this, served_state()); }
 
-void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, TensorData>>& made,
-                             const std::map<std::string, std::int64_t>& steps,
-                             const std::map<std::string, SeriesUpdate>& series_updates) {
-    if (!options_.history || (steps.empty() && series_updates.empty())) return;
-    const caliper_builder::CursorState before = options_.history->cursor();
-    for (const auto& [f, tensor] : made) {
-        const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
-        if (const auto it = series_updates.find(f->name); it != series_updates.end()) {
-            const SeriesUpdate& update = it->second;
-            SeriesCorrections corrections;
-            const auto count = std::min(f->series_steps.size(), static_cast<std::size_t>(tensor.numel()));
-            const auto prefix = std::min(update.offset, count);
-            if (prefix && update.previous_steps && update.previous_values.valid()) {
-                const auto& previous = *update.previous_steps;
-                const auto previous_first = update.previous_total - previous.size();
-                const auto first = std::max(update.first, previous_first);
-                const auto end = std::min(update.first + prefix, update.previous_total);
-                const auto* old_data = update.previous_values.data();
-                const auto* data = tensor.data();
-                const bool same_dtype = update.previous_values.dtype() == tensor.dtype();
-                const auto item_bytes = dtype_size(tensor.dtype());
-                for (std::uint64_t i = first; i < end; ++i) {
-                    const auto old_index = i - previous_first;
-                    const auto index = i - update.first;
-                    const auto old_step = previous[old_index];
-                    const auto step = f->series_steps[index];
-                    if (old_step == step && same_dtype &&
-                        std::memcmp(old_data + old_index * item_bytes, data + index * item_bytes, item_bytes) == 0)
-                        continue;
-                    if (old_step != INT64_MIN) corrections.values.try_emplace(old_step);
-                    if (step != INT64_MIN) corrections.values.try_emplace(step);
-                }
-                // Read the last sample at each affected step, including unchanged duplicates.
-                if (!corrections.values.empty()) {
-                    for (const auto step : previous)
-                        if (step != INT64_MIN) corrections.previous_last = step;
-                    for (std::size_t i = 0; i < prefix; ++i) {
-                        const auto step = f->series_steps[i];
-                        if (step != INT64_MIN) corrections.last = step;
-                        if (auto corrected = corrections.values.find(step); corrected != corrections.values.end())
-                            corrected->second = static_cast<float>(tensor.element(i));
-                    }
-                }
-            }
-            options_.history->append_view(id, f->series_steps, tensor, update.offset, f->kind, corrections);
-            continue;
-        }
-        const auto step = steps.find(f->name);
-        if (step == steps.end()) continue;
-        options_.history->append_view(id, step->second, tensor, f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
-    }
+void LiveCatalog::push_clamped_cursor_event(const caliper_builder::CursorState& before,
+                                            const caliper_builder::CursorState& after) {
     // A held cursor that fell out of every source moved to the first kept
     // step: one `cursor` event says so (design/instrument-interface.md,
     // Cursor Events). A live cursor's moves add no event.
-    const caliper_builder::CursorState after = options_.history->cursor();
     if (before.live || after.live || after.step == before.step || !options_.events) return;
     caliper_builder::Event e;
     e.kind = caliper_builder::EventKind::cursor;
@@ -819,6 +1434,25 @@ void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, Tenso
     e.fields = {{"change", "clamped"},      {"step", after.step},       {"first", after.first},
                 {"latest", after.latest},   {"playing", after.playing}, {"speed", after.speed}};
     options_.events->push(std::move(e));
+}
+
+void LiveCatalog::keep_steps(const std::vector<std::pair<const ViewFrame*, TensorData>>& made,
+                             const std::map<std::string, std::int64_t>& steps,
+                             const std::vector<SeriesKeepWork>& series_work) {
+    if (!options_.history || (steps.empty() && series_work.empty())) return;
+    const caliper_builder::CursorState before = options_.history->cursor();
+    for (const SeriesKeepWork& work : series_work) {
+        const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, work.name);
+        options_.history->append_view(id, work.steps, work.values, work.offset, work.kind, work.corrections,
+                                      work.backfill_from);
+    }
+    for (const auto& [f, tensor] : made) {
+        const auto step = steps.find(f->name);
+        if (step == steps.end()) continue;
+        const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
+        options_.history->append_view(id, step->second, tensor, f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
+    }
+    push_clamped_cursor_event(before, options_.history->cursor());
 }
 
 std::optional<std::int64_t> LiveCatalog::step(const std::string& id) const {

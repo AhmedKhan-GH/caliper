@@ -2,6 +2,7 @@
 #include "run_connection.h"
 
 #include "../../caliper_codes.gen.h"
+#include "live/probe_history_series.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
@@ -229,6 +230,7 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
             const bool is_series = info.kind == CALIPER_NET_KIND_SERIES;
             const bool is_snapshot = info.kind == CALIPER_NET_KIND_HEATMAP || info.kind == CALIPER_NET_KIND_IMAGE;
             if ((!is_series && !is_snapshot) || subscribed_.count(info.name)) continue;
+            if (is_series && caliper_live::probe_history_column(info.name)) continue;
             wire::Subscribe sub;
             sub.sub = next_sub_++;
             sub.view = info.name;
@@ -318,6 +320,7 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
     } else if (const auto* s = std::get_if<wire::Series>(&msg)) {
         const auto it = sub_views_.find(s->sub);
         const std::string name = it != sub_views_.end() ? it->second : s->view;
+        if (caliper_live::probe_history_column(name)) return;
         if (name.empty() || !s->values.data || s->values.size % sizeof(float) != 0) return;
         const std::size_t m = s->values.size / sizeof(float);
         std::vector<float> vals(m);

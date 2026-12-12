@@ -5,6 +5,7 @@
 
 #include "catalog_providers/live_catalog.h"
 #include "live/live_source.h"
+#include "net/hub.h"
 
 #include <caliper/live_views.h>
 #include <caliper_builder/loaders/store.h>
@@ -14,10 +15,14 @@
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/source_gate.h>
 
+#include <algorithm>
+#include <atomic>
 #include <filesystem>
+#include <map>
 #include <random>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace caliper_host;
@@ -703,4 +708,731 @@ TEST_CASE("an append after a correction to the final series stamp does not rewin
     REQUIRE(f.history.window("act", 0, 3).size() == 4);
     CHECK(f.history.window("act", 4, 4).empty());
     CHECK(f.history.window("quiet", 6, 6).size() == 1);
+}
+
+TEST_CASE("opening an instrument mid-run or after the run backfills stamped series from step 0 and continues live") {
+    Fixture f;
+    std::vector<float> values;
+    std::vector<std::int64_t> steps;
+    for (int i = 0; i < 120; ++i) {
+        values.push_back(0.1f + 0.005f * static_cast<float>(i));
+        steps.push_back(i * 2);
+    }
+    const auto s120 = stamped_series("robust.natural", 1, values, steps);
+    const std::vector<float> probe_vals{42.0f};
+    const auto probe = frame("act", 1, probe_vals, 238);
+    f.catalog->apply(true, "s1", {s120, probe});
+
+    // Before the Spatial Robustness blueprint opens, the raw cache kept only kDefaultLiveDepth (64) steps.
+    CHECK(f.history.window("live:robust.natural", 0, 1000).size() == static_cast<std::size_t>(kDefaultLiveDepth));
+    CHECK(f.history.window("live:robust.natural", 0, 1000).front().first > 0);
+    const std::uint64_t gen_before_open = f.catalog->generation("live:robust.natural");
+
+    // Opening the instrument while the series is unchanged (paused or finished) refills from step 0 without rewinding.
+    const auto spatial = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'act'\ncatalog = 'live:act'\nhistory = 64\n"
+        "[[source]]\nid = 'robust_natural'\ncatalog = 'live:robust.natural'\nhistory = 1024\n"
+        "[[source]]\nid = 'robust_natural_steps'\nfrom = 'robust_natural'\ntransform = [{ op = 'window' }]\n");
+    REQUIRE(spatial.ok());
+    f.history.configure(spatial.blueprint, "spatial_robustness");
+    f.catalog->apply(true, "s1", {s120, probe});
+    const std::uint64_t gen_after_open = f.catalog->generation("live:robust.natural");
+    CHECK(gen_after_open > gen_before_open);
+
+    auto full = f.history.window("robust_natural", 0, 1000);
+    REQUIRE(full.size() == 120);
+    CHECK(full.front().first == 0);
+    CHECK(full.back().first == 238);
+    CHECK(full.front().second.element(0) == doctest::Approx(values.front()));
+    // Snapshot history on other views was not wiped by a false run rewind.
+    REQUIRE(f.history.at("act", 238));
+    CHECK(f.history.at("act", 238)->second.element(0) == doctest::Approx(42.0f));
+
+    // A frame during pressure leaves the cache shrunk. Recovery refills every retained step.
+    f.history.shrink_for_pressure();
+    CHECK(f.history.window("robust_natural", 0, 1000).empty());
+    f.catalog->apply(true, "s1", {s120, probe});
+    CHECK(f.history.window("robust_natural", 0, 1000).empty());
+    CHECK(f.history.at("robust_natural", 238));
+    f.history.resume_after_pressure();
+    f.catalog->apply(true, "s1", {s120, probe});
+    CHECK(f.catalog->generation("live:robust.natural") > gen_after_open);
+    full = f.history.window("robust_natural", 0, 1000);
+    REQUIRE(full.size() == 120);
+    CHECK(full.front().first == 0);
+    CHECK(full.back().first == 238);
+
+    // Live updates continue appending onto the full series from step 0.
+    for (int i = 120; i < 125; ++i) {
+        values.push_back(0.1f + 0.005f * static_cast<float>(i));
+        steps.push_back(i * 2);
+    }
+    f.catalog->apply(true, "s1", {stamped_series("robust.natural", 2, values, steps), probe});
+    full = f.history.window("robust_natural", 0, 1000);
+    REQUIRE(full.size() == 125);
+    CHECK(full.front().first == 0);
+    CHECK(full.back().first == 248);
+}
+
+TEST_CASE("retain_series preserves stamped history across wire chunks and restores full series across runs") {
+    StepHistory history;
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    history.select_run("run-a");
+
+    // Simulate a late subscriber receiving 5,000 samples in two wire chunks before the instrument opens.
+    for (std::size_t chunk_start : {std::size_t(0), std::size_t(4096)}) {
+        const std::size_t chunk_len = std::min<std::size_t>(4096, 5000 - chunk_start);
+        std::vector<float> vals(chunk_len);
+        std::vector<std::int64_t> stps(chunk_len);
+        for (std::size_t i = 0; i < chunk_len; ++i) {
+            const std::size_t idx = chunk_start + i;
+            vals[i] = static_cast<float>(idx) * 0.0001f;
+            stps[i] = static_cast<std::int64_t>(idx);
+        }
+        catalog.retain_series("accuracy", chunk_start, vals, stps);
+    }
+
+    // Now open Class Separation after all 5,000 samples arrived. Use a shorter synthetic display window.
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 65536\n"
+        "[[source]]\nid = 'accuracy_history'\nfrom = 'accuracy'\ntransform = [{ op = 'window' }]\n");
+    REQUIRE(bp.ok());
+    history.configure(bp.blueprint, "class_separation");
+
+    std::vector<float> display_vals(4096);
+    std::vector<std::int64_t> display_steps(4096);
+    for (std::size_t i = 0; i < 4096; ++i) {
+        const std::size_t idx = 5000 - 4096 + i;
+        display_vals[i] = static_cast<float>(idx) * 0.0001f;
+        display_steps[i] = static_cast<std::int64_t>(idx);
+    }
+    auto display = stamped_series("accuracy", 1, display_vals, display_steps);
+    display.series_total = 5000;
+    catalog.apply(true, "run-a-session", {display});
+
+    const auto kept = history.window("accuracy", 0, 10000);
+    REQUIRE(kept.size() == 5000);
+    CHECK(kept.front().first == 0);
+    CHECK(kept.back().first == 4999);
+    CHECK(kept.front().second.element(0) == doctest::Approx(0.0f));
+    CHECK(kept.back().second.element(0) == doctest::Approx(0.4999f));
+
+    // Switch from an active/ended run (where update(nullptr) preserves attached_/session_) to run-b,
+    // delivering pre-apply retain_series chunks before the first run-b catalog frame, then restore run-a.
+    catalog.update(nullptr, {}, {false, true, {}});
+    catalog.reset_retained_series();
+    history.select_run("run-b");
+    for (std::size_t chunk_start : {std::size_t(0), std::size_t(4096)}) {
+        const std::size_t chunk_len = std::min<std::size_t>(4096, 5000 - chunk_start);
+        std::vector<float> vals(chunk_len);
+        std::vector<std::int64_t> stps(chunk_len);
+        for (std::size_t i = 0; i < chunk_len; ++i) {
+            const std::size_t idx = chunk_start + i;
+            vals[i] = 0.5f + static_cast<float>(idx) * 0.0001f;
+            stps[i] = static_cast<std::int64_t>(idx);
+        }
+        catalog.retain_series("accuracy", chunk_start, vals, stps);
+    }
+    catalog.apply(true, "run-b-session", {display});
+    history.configure(bp.blueprint, "class_separation");
+    catalog.apply(true, "run-b-session", {display});
+    const auto kept_b = history.window("accuracy", 0, 10000);
+    REQUIRE(kept_b.size() == 5000);
+    CHECK(kept_b.front().first == 0);
+    CHECK(kept_b.back().first == 4999);
+    CHECK(kept_b.front().second.element(0) == doctest::Approx(0.5f));
+
+    history.select_run("run-a");
+    catalog.restore();
+
+    const ServedData restored = catalog.read("live:accuracy", {});
+    REQUIRE_MESSAGE(restored.error.ok(), restored.error.message);
+    REQUIRE(restored.tensor.valid());
+    CHECK(restored.tensor.shape() == std::vector<std::int64_t>{5000});
+    CHECK(restored.tensor.element(0) == doctest::Approx(0.0f));
+    CHECK(restored.tensor.element(4999) == doctest::Approx(0.4999f));
+    CHECK(restored.step == 4999);
+}
+
+TEST_CASE("concurrent retain_series backfill and catalog apply never trigger a false epoch wipe") {
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'act'\ncatalog = 'live:act'\nhistory = 64\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 65536\n");
+    REQUIRE(bp.ok());
+
+    for (int round = 0; round < 24; ++round) {
+        StepHistory history;
+        history.select_run("run-concurrent");
+        history.configure(bp.blueprint, "class_separation");
+        LiveCatalog::Options options;
+        options.history = &history;
+        LiveCatalog catalog(options);
+        catalog.reset_retained_series();
+
+        const std::vector<float> probe_vals{42.0f};
+        const LiveCatalog::ViewFrame probe = frame("act", 1, probe_vals, 50);
+        catalog.apply(true, "s-concurrent", {probe});
+        REQUIRE(history.at("act", 50));
+
+        std::vector<float> vals(51);
+        std::vector<std::int64_t> stps(51);
+        for (int i = 0; i <= 50; ++i) {
+            vals[static_cast<std::size_t>(i)] = static_cast<float>(i) * 0.01f;
+            stps[static_cast<std::size_t>(i)] = i;
+        }
+        auto series_frame = stamped_series("accuracy", 1, vals, stps);
+
+        std::atomic<bool> go{false};
+        std::thread receiver([&] {
+            while (!go.load(std::memory_order_acquire)) {}
+            catalog.retain_series("accuracy", 0, vals, stps);
+        });
+        go.store(true, std::memory_order_release);
+        catalog.apply(true, "s-concurrent", {series_frame, probe});
+        receiver.join();
+
+        REQUIRE(history.at("act", 50));
+        CHECK(history.at("act", 50)->second.element(0) == doctest::Approx(42.0f));
+        const auto acc = history.window("accuracy", 0, 100);
+        REQUIRE(acc.size() == 51);
+        CHECK(acc.front().first == 0);
+        CHECK(acc.back().first == 50);
+    }
+}
+
+TEST_CASE("pending stream attach, hub session switch, and detached ended-run refill preserve step 0") {
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 65536\n");
+    REQUIRE(bp.ok());
+
+    StepHistory history;
+    history.select_run("run-net");
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    catalog.reset_retained_series();
+
+    // Pending attach: frame 1 observes the display URL before VIEWS/SESSIONS arrive.
+    catalog.apply(true, "ws://127.0.0.1:9999/caliper", {});
+
+    // VIEWS and initial SERIES chunk [0..99] arrive for wire session clp-a before the display ring syncs.
+    catalog.set_retained_session("clp-a");
+    std::vector<float> vals_a1(100), vals_a2(50), vals_a_all(150);
+    std::vector<std::int64_t> stps_a1(100), stps_a2(50), stps_a_all(150);
+    for (int i = 0; i < 150; ++i) {
+        const float v = 0.1f + 0.001f * static_cast<float>(i);
+        vals_a_all[static_cast<std::size_t>(i)] = v;
+        stps_a_all[static_cast<std::size_t>(i)] = i;
+        if (i < 100) {
+            vals_a1[static_cast<std::size_t>(i)] = v;
+            stps_a1[static_cast<std::size_t>(i)] = i;
+        } else {
+            vals_a2[static_cast<std::size_t>(i - 100)] = v;
+            stps_a2[static_cast<std::size_t>(i - 100)] = i;
+        }
+    }
+    catalog.retain_series("clp-a", "accuracy", 0, vals_a1, stps_a1);
+
+    // Frame 2 transitions label from URL to clp-a while payload is still pending, then chunk 2 [100..149] lands.
+    LiveCatalog::ViewFrame announced;
+    announced.name = "accuracy";
+    announced.kind = CALIPER_LIVE_KIND_SERIES;
+    catalog.apply(true, "clp-a", {announced});
+    catalog.retain_series("clp-a", "accuracy", 100, vals_a2, stps_a2);
+
+    const auto frame_a = stamped_series("accuracy", 1, vals_a_all, stps_a_all);
+    catalog.apply(true, "clp-a", {frame_a});
+
+    // Run ends and detaches BEFORE Class Separation opens: opening on the detached run refills all 150 steps.
+    catalog.update(nullptr, {}, {false, true, {}});
+    const std::uint64_t gen_before_detached_open = catalog.generation("live:accuracy");
+    history.configure(bp.blueprint, "class_separation");
+    catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(catalog.generation("live:accuracy") > gen_before_detached_open);
+    auto kept_a = history.window("accuracy", 0, 1000);
+    REQUIRE(kept_a.size() == 150);
+    CHECK(kept_a.front().first == 0);
+    CHECK(kept_a.back().first == 149);
+    CHECK(kept_a.front().second.element(0) == doctest::Approx(0.1f));
+
+    // A detached run can refill from the archive when pressure passes.
+    const std::uint64_t gen_before_shrink = catalog.generation("live:accuracy");
+    history.shrink_for_pressure();
+    CHECK(history.window("accuracy", 0, 1000).empty());
+    catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(history.window("accuracy", 0, 1000).empty());
+    CHECK(history.at("accuracy", 149));
+    history.resume_after_pressure();
+    catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(catalog.generation("live:accuracy") > gen_before_shrink);
+    CHECK(history.window("accuracy", 0, 1000).size() == 150);
+
+    // Hub switches to session clp-b without AppProviders::connect(): clp-a's tail is cleared and clp-b keeps 0..79.
+    catalog.set_retained_session("clp-b");
+    std::vector<float> vals_b(80);
+    std::vector<std::int64_t> stps_b(80);
+    for (int i = 0; i < 80; ++i) {
+        vals_b[static_cast<std::size_t>(i)] = 0.8f + 0.001f * static_cast<float>(i);
+        stps_b[static_cast<std::size_t>(i)] = i;
+    }
+    catalog.retain_series("clp-b", "accuracy", 0, vals_b, stps_b);
+    const auto frame_b = stamped_series("accuracy", 1, vals_b, stps_b);
+    catalog.apply(true, "clp-b", {frame_b});
+    const auto kept_b = history.window("accuracy", 0, 1000);
+    REQUIRE(kept_b.size() == 80);
+    CHECK(kept_b.front().first == 0);
+    CHECK(kept_b.back().first == 79);
+    CHECK(kept_b.front().second.element(0) == doctest::Approx(0.8f));
+}
+
+TEST_CASE("a frame from the previous session cannot supply a retained prefix for the next session") {
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'accuracy'\ncatalog = 'live:accuracy'\nhistory = 64\n");
+    REQUIRE(bp.ok());
+
+    StepHistory history;
+    history.configure(bp.blueprint, "class_separation");
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+
+    const std::vector<float> old_values{0.1f, 0.2f, 0.3f};
+    const std::vector<std::int64_t> old_steps{0, 1, 2};
+    catalog.retain_series("old", "accuracy", 0, old_values, old_steps);
+    const auto old_frame = stamped_series("accuracy", 1, old_values, old_steps);
+    catalog.apply(true, "old", {old_frame});
+    REQUIRE(history.window("accuracy", 0, 2).size() == 3);
+
+    // The new session can retain a tail before the frame thread has applied
+    // its VIEWS. A stale frame must never fill its missing prefix.
+    const std::vector<float> new_values{0.7f, 0.8f};
+    const std::vector<std::int64_t> new_steps{1, 2};
+    catalog.retain_series("new", "accuracy", 1, new_values, new_steps);
+    catalog.apply(true, "old", {old_frame});
+
+    auto new_frame = stamped_series("accuracy", 1, new_values, new_steps);
+    new_frame.series_total = 3;
+    catalog.apply(true, "new", {new_frame});
+    const auto kept = history.window("accuracy", 0, 2);
+    REQUIRE(kept.size() == 2);
+    CHECK(kept.front().first == 1);
+    CHECK(kept.front().second.element(0) == doctest::Approx(0.7f));
+    CHECK(kept.back().first == 2);
+    CHECK(kept.back().second.element(0) == doctest::Approx(0.8f));
+}
+
+TEST_CASE("a new wire ID replaces a series without clearing other histories") {
+    Fixture f("history = 64\n");
+    const std::vector<float> old_values{10, 11, 12};
+    const std::vector<std::int64_t> old_steps{10, 11, 12};
+    auto old_frame = stamped_series("act", 1, old_values, old_steps);
+    old_frame.wire_series_id = 4;
+    const std::vector<float> other_values{7, 8};
+    const auto other = frame("other", 1, other_values, 24);
+    const std::map<std::string, std::uint64_t> old_ids{{"act", 4}};
+    const std::map<std::string, std::uint64_t> no_ids;
+    const std::map<std::string, std::uint64_t> new_ids{{"act", 9}};
+
+    f.history.select_run("inactive");
+    const std::vector<float> inactive_values{30};
+    f.catalog->apply(true, "prior", {frame("act", 1, inactive_values, 30)});
+    f.history.select_run("run");
+    f.catalog->set_retained_session("stream", std::nullopt, &old_ids);
+    f.catalog->retain_series("stream", "act", 0, old_values, old_steps, old_values.size(), 4);
+    f.catalog->apply(true, "stream", {old_frame, other});
+    REQUIRE(f.history.window("act", 0, 24).size() == 3);
+    const auto other_generation = f.catalog->generation("live:other");
+
+    std::uint64_t start = 0;
+    std::int64_t new_step = 0;
+    SUBCASE("one VIEWS update announces the replacement") {}
+    SUBCASE("a stale frame can offer an old absolute prefix") {
+        f.catalog->set_retained_session("stream", std::nullopt, &no_ids);
+        start = 1;
+        new_step = 20;
+    }
+    f.catalog->set_retained_session("stream", std::nullopt, &new_ids);
+    const std::vector<float> new_values{42};
+    const std::vector<std::int64_t> new_steps{new_step};
+    f.catalog->retain_series("stream", "act", start, new_values, new_steps, start + new_values.size(), 9);
+
+    // The stale frame must neither publish its copy nor merge the old prefix.
+    f.catalog->retain_series("stream", "act", 0, old_values, old_steps, old_values.size(), 4);
+    f.catalog->apply(true, "stream", {old_frame, other});
+    CHECK(f.catalog->read("live:act", {}).error);
+    auto new_frame = stamped_series("act", 1, new_values, new_steps);
+    new_frame.wire_series_id = 9;
+    new_frame.series_total = start + new_values.size();
+    f.catalog->apply(true, "stream", {new_frame, other});
+
+    const auto kept = f.history.window("act", 0, 24);
+    REQUIRE(kept.size() == 1);
+    CHECK(kept.front().first == new_step);
+    CHECK(kept.front().second.element(0) == 42);
+    const auto served = f.catalog->read("live:act", {});
+    REQUIRE(served.error.ok());
+    CHECK(served.tensor.shape() == std::vector<std::int64_t>{1});
+    CHECK(served.tensor.element(0) == 42);
+    CHECK(f.catalog->generation("live:other") == other_generation);
+    CHECK(f.history.window("live:other", 24, 24).size() == 1);
+    CHECK(f.history.cursor().latest == 24);
+
+    f.history.select_run("inactive");
+    const auto inactive = f.history.at("live:act", 30);
+    REQUIRE(inactive);
+    CHECK(inactive->second.element(0) == 30);
+}
+
+TEST_CASE("run restore keeps the latest unstamped value and the stamped scalar history") {
+    Fixture f("history = 64\n");
+    f.history.select_run("original");
+    const std::vector<float> first_values{1, 2}, latest_values{1, 2, 3};
+    auto first = frame("act", 1, first_values, std::nullopt);
+    first.kind = CALIPER_LIVE_KIND_SERIES;
+    auto latest = frame("act", 2, latest_values, std::nullopt);
+    latest.kind = CALIPER_LIVE_KIND_SERIES;
+    const std::vector<float> stamped_values{5, 6}, snapshot_values{7, 8};
+    const auto stamped = stamped_series("stamped", 1, stamped_values, {0, 3});
+    const auto snapshot = frame("snapshot", 1, snapshot_values, 4);
+    f.run_step = 1;
+    f.catalog->apply(true, "stream", {first});
+    f.run_step = 2;
+    f.catalog->apply(true, "stream", {latest, stamped, snapshot});
+
+    const auto scalars = f.history.window("act", 0, 4);
+    REQUIRE(scalars.size() == 2);
+    CHECK(scalars.front().second.rank() == 0);
+    CHECK(scalars.front().second.element(0) == 2);
+    CHECK(scalars.back().second.element(0) == 3);
+
+    f.history.select_run("next");
+    f.catalog->restore();
+    CHECK(f.catalog->read("live:act", {}).error);
+    f.history.select_run("original");
+    f.catalog->restore();
+
+    const auto restored = f.catalog->read("live:act", {});
+    REQUIRE(restored.error.ok());
+    CHECK(restored.step == 2);
+    REQUIRE(restored.tensor.rank() == 0);
+    CHECK(restored.tensor.element(0) == 3);
+    const auto restored_views = f.history.latest_views();
+    CHECK(restored_views.at("live:act").series_steps.empty());
+    CHECK(restored_views.at("live:stamped").series_steps == std::vector<std::int64_t>{0, 3});
+    const auto stamped_copy = f.catalog->read("live:stamped", {});
+    REQUIRE(stamped_copy.error.ok());
+    CHECK(stamped_copy.step == 3);
+    REQUIRE(stamped_copy.tensor.shape() == std::vector<std::int64_t>{2});
+    CHECK(stamped_copy.tensor.element(0) == 5);
+    CHECK(stamped_copy.tensor.element(1) == 6);
+    const auto snapshot_copy = f.catalog->read("live:snapshot", {});
+    REQUIRE(snapshot_copy.error.ok());
+    CHECK(snapshot_copy.step == 4);
+    REQUIRE(snapshot_copy.tensor.shape() == std::vector<std::int64_t>{2});
+    CHECK(snapshot_copy.tensor.element(0) == 7);
+    CHECK(snapshot_copy.tensor.element(1) == 8);
+}
+
+TEST_CASE("a late Class Separation viewer receives the complete probe replay before the live view") {
+    const std::string name = "probe.class_separation.logits";
+    const std::string key = "live:" + name;
+    const auto bp = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'probe'\ncatalog = 'live:probe.class_separation.logits'\nhistory = 64\n");
+    REQUIRE(bp.ok());
+
+    StepHistory history;
+    history.select_run("run");
+    history.configure(bp.blueprint, "class_separation");
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+
+    const auto receive_snapshot = [&](std::vector<float>& values, std::int64_t step, std::uint64_t updates) {
+        caliper_live::Snapshot snapshot;
+        snapshot.host_base = values.data();
+        snapshot.kind = CALIPER_LIVE_KIND_HEATMAP;
+        snapshot.dtype = CALIPER_DT_F32;
+        snapshot.ndim = 2;
+        snapshot.shape[0] = 2;
+        snapshot.shape[1] = 10;
+        snapshot.step = step;
+        snapshot.copied_bytes = values.size() * sizeof(float);
+        catalog.retain_snapshot(name, snapshot);
+        auto live = frame(name, updates, values, step);
+        live.shape = {2, 10};
+        live.dims = {"digit", "class"};
+        live.retained = true;
+        return live;
+    };
+    const auto send_column = [&](int column, std::uint64_t start, std::uint64_t total,
+                                 const std::vector<float>& values, const std::vector<std::int64_t>& steps) {
+        catalog.retain_series("stream", "probe.class_separation.logits_history.2." + std::to_string(column),
+                              start, values, steps, total);
+    };
+
+    catalog.set_retained_session("stream", 2);
+    std::vector<float> before_replay(20, -1.0f);
+    const auto ordinary = receive_snapshot(before_replay, 2, 1);
+    CHECK(history.window("probe", 0, 2).empty());
+    catalog.apply(true, "stream", {ordinary});
+    CHECK(history.window("probe", 0, 2).empty());
+    CHECK(catalog.read(key, {}).error);
+    CHECK(catalog.generation(key) == 0);
+
+    // One matrix is complete. The first column announced a second matrix.
+    for (int c = 0; c < 10; ++c) {
+        const float value = static_cast<float>(c);
+        if (c == 0)
+            send_column(c, 0, 4, {value, value + 10, value + 20}, {0, 0, 2});
+        else
+            send_column(c, 0, 2, {value, value + 10}, {0, 0});
+    }
+    catalog.apply(true, "stream", {ordinary});
+    CHECK(history.window("probe", 0, 2).empty());
+    CHECK(catalog.read(key, {}).error);
+
+    send_column(0, 3, 4, {30.0f}, {2});
+    for (int c = 1; c < 10; ++c)
+        send_column(c, 2, 4, {static_cast<float>(c + 20), static_cast<float>(c + 30)}, {2, 2});
+    catalog.apply(true, "stream", {ordinary});
+    const auto kept = history.window("probe", 0, 2);
+    REQUIRE(kept.size() == 2);
+    REQUIRE(kept.front().first == 0);
+    REQUIRE(kept.back().first == 2);
+    REQUIRE(kept.front().second.shape() == std::vector<std::int64_t>{2, 10});
+    for (int i = 0; i < 20; ++i) {
+        CHECK(kept.front().second.element(i) == static_cast<float>(i));
+        CHECK(kept.back().second.element(i) == static_cast<float>(i + 20));
+    }
+    const auto current = catalog.read(key, {});
+    REQUIRE_FALSE(current.error);
+    CHECK(current.step == 2);
+    CHECK(current.tensor.element(19) == 39.0);
+
+    for (int c = 0; c < 10; ++c)
+        send_column(c, 4, 6, {static_cast<float>(c + 40), static_cast<float>(c + 50)}, {4, 4});
+    catalog.apply(true, "stream", {ordinary});
+    REQUIRE(history.window("probe", 0, 4).size() == 3);
+    CHECK(catalog.read(key, {}).step == 4);
+
+    std::weak_ptr<const void> old_snapshot_storage;
+    {
+        auto old = TensorData::allocate(DType::f32, {2, 2});
+        auto latest = TensorData::allocate(DType::f32, {2, 2});
+        REQUIRE_FALSE(old.error);
+        REQUIRE_FALSE(latest.error);
+        old_snapshot_storage = old.tensor.storage_owner();
+        history.append_view("live:disposable", 0, old.tensor, false, CALIPER_LIVE_KIND_HEATMAP);
+        history.append_view("live:disposable", 4, latest.tensor, false, CALIPER_LIVE_KIND_HEATMAP);
+    }
+    REQUIRE_FALSE(old_snapshot_storage.expired());
+    history.shrink_for_pressure();
+    CHECK(old_snapshot_storage.expired());
+    CHECK(history.window("probe", 0, 4).empty());
+    std::vector<float> latest(20, 60.0f);
+    auto live = receive_snapshot(latest, 6, 2);
+    live.retained = false;
+    catalog.apply(true, "stream", {live});
+    CHECK(catalog.read(key, {}).step == 6);
+    CHECK(catalog.read(key, {}).tensor.element(0) == 60.0f);
+    for (int c = 0; c < 10; ++c)
+        send_column(c, 6, 8, {static_cast<float>(c + 60), static_cast<float>(c + 70)}, {6, 6});
+    catalog.update(nullptr, {}, {false, true, {}});
+    CHECK(history.window("probe", 0, 6).empty());
+    const auto held = history.at("probe", 6);
+    REQUIRE(held);
+    CHECK(held->first == 4);
+    history.resume_after_pressure();
+    catalog.update(nullptr, {}, {false, true, {}});
+    const auto refilled = history.window("probe", 0, 6);
+    REQUIRE(refilled.size() == 4);
+    CHECK(refilled.front().first == 0);
+    CHECK(refilled[2].second.element(19) == 59.0);
+    CHECK(refilled.back().first == 6);
+    CHECK(refilled.back().second.element(19) == 79.0);
+    CHECK(catalog.read(key, {}).tensor.element(19) == 79.0);
+
+    catalog.set_retained_session("older-producer");
+    catalog.apply(true, "older-producer", {receive_snapshot(latest, 6, 1)});
+    const auto ordinary_history = history.window("probe", 0, 6);
+    REQUIRE(ordinary_history.size() == 1);
+    CHECK(ordinary_history.front().first == 6);
+    CHECK(ordinary_history.front().second.element(19) == 60.0);
+    CHECK(catalog.read(key, {}).tensor.element(19) == 60.0);
+}
+
+TEST_CASE("subscription replay refills the same run without rewinding and isolates a new wire session") {
+    Fixture f("history = 64\n[[source]]\nid = 'probe'\ncatalog = 'live:probe'\nhistory = 64\n");
+    f.history.select_run("managed");
+    const std::vector<float> prior_values{0.0f, 1.0f}, probe_values{9.0f};
+    const auto prior = stamped_series("act", 1, prior_values, {0, 1});
+    const auto probe = frame("probe", 1, probe_values, 2);
+    f.catalog->apply(true, "wire-a", {prior, probe});
+    REQUIRE(f.history.at("probe", 2));
+
+    f.catalog->reset_retained_series();
+    f.catalog->set_retained_session("wire-a");
+    f.catalog->retain_series("wire-a", "act", 0, {0.0f}, {0}, 3);
+    f.catalog->retain_series("wire-a", "act", 1, {1.0f, 2.0f}, {1, 2}, 3);
+    const auto replayed = f.history.window("act", 0, 2);
+    REQUIRE(replayed.size() == 3);
+    CHECK(replayed.back().first == 2);
+    CHECK(f.history.at("probe", 2));
+
+    f.catalog->set_retained_session("wire-b");
+    f.catalog->retain_series("wire-b", "act", 0, {4.0f}, {4}, 1);
+    const auto switched = f.history.window("act", 0, 4);
+    REQUIRE(switched.size() == 1);
+    CHECK(switched.front().first == 4);
+    CHECK(f.history.window("probe", 0, 4).empty());
+}
+
+TEST_CASE("retained vector samples preserve the first step past 65536 samples") {
+    Fixture f("history = 64\n");
+    constexpr std::size_t width = 4096;
+    constexpr std::size_t count = 17 * width;
+    std::vector<float> values(count);
+    std::vector<std::int64_t> steps(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        values[i] = static_cast<float>(i);
+        steps[i] = static_cast<std::int64_t>(i / width);
+    }
+    for (std::size_t start = 0; start < count; start += width) {
+        f.catalog->retain_series("stream", "act", start,
+                                 {values.begin() + start, values.begin() + start + width},
+                                 {steps.begin() + start, steps.begin() + start + width}, count);
+    }
+    const auto kept = f.history.window("act", 0, 16);
+    REQUIRE(kept.size() == 17);
+    CHECK(kept.front().first == 0);
+    CHECK(kept.front().second.element(0) == static_cast<float>(width - 1));
+    CHECK(kept.back().first == 16);
+    CHECK(kept.back().second.element(0) == static_cast<float>(count - 1));
+}
+
+TEST_CASE("default-size probe replay keeps the complete wire window across rollover") {
+    Fixture f("history = 65536\n[[source]]\nid = 'probe'\n"
+              "catalog = 'live:probe.class_separation.logits'\nhistory = 65536\n");
+    constexpr std::size_t rows = 512;  // The default MNIST probe size.
+    const std::size_t frames = caliper_net::HubOptions{}.series_retain / rows;
+    std::size_t first_frame = 0;
+    SUBCASE("the initial probe still fits") { first_frame = 0; }
+    SUBCASE("the producer evicted the initial probe before attachment") { first_frame = 1; }
+    const auto stamp = [](std::size_t frame) -> std::int64_t { return frame < 2 ? frame : 2 * (frame - 1); };
+    std::vector<std::int64_t> steps(frames * rows);
+    for (std::size_t i = 0; i < frames; ++i)
+        std::fill_n(steps.begin() + i * rows, rows, stamp(first_frame + i));
+    const auto first = first_frame * rows;
+    const auto total = first + steps.size();
+    for (std::size_t col = 0; col < caliper_live::kProbeClasses; ++col) {
+        const std::string name = "probe.class_separation.logits_history." + std::to_string(rows) + "." +
+                                 std::to_string(col);
+        for (std::size_t offset = 0; offset < steps.size(); offset += CALIPER_NET_SERIES_MAX_VALUES) {
+            const auto count = std::min<std::size_t>(CALIPER_NET_SERIES_MAX_VALUES, steps.size() - offset);
+            std::vector<float> samples(count);
+            for (std::size_t i = 0; i < count; ++i) samples[i] = static_cast<float>(col + steps[offset + i]);
+            f.catalog->retain_series("stream", name, first + offset, samples,
+                                     {steps.begin() + offset, steps.begin() + offset + count}, total);
+        }
+    }
+    LiveCatalog::ViewFrame announced;
+    announced.name = "probe.class_separation.logits";
+    announced.kind = CALIPER_LIVE_KIND_HEATMAP;
+    f.catalog->apply(true, "stream", {announced});
+    const auto kept = f.history.window("probe", 0, steps.back());
+    REQUIRE(kept.size() == frames);
+    for (std::size_t i = 0; i < frames; ++i) CHECK(kept[i].first == steps[rows * i]);
+    const auto last_class = caliper_live::kProbeClasses - 1;
+    const auto last_value = rows * caliper_live::kProbeClasses - 1;
+    CHECK(kept.front().second.element(last_value) == static_cast<double>(steps.front() + last_class));
+    CHECK(kept.back().second.element(last_value) == static_cast<double>(steps.back() + last_class));
+}
+
+TEST_CASE("same-session replay replaces a fork without discarding matching history") {
+    Fixture f("history = 64\n[[source]]\nid = 'probe'\ncatalog = 'live:probe'\nhistory = 64\n");
+    f.history.select_run("managed");
+    const std::vector<float> old{10, 11, 12, 13};
+    const std::vector<float> snapshot{42};
+    const std::vector<float> branch{10, 11, 12, 13, 21, 22};
+    const std::vector<std::int64_t> branch_steps{0, 1, 2, 3, 1, 2};
+    f.catalog->apply(true, "stream", {stamped_series("act", 1, old, {0, 1, 2, 3}),
+                                     frame("probe", 1, snapshot, 3)});
+    REQUIRE(f.history.at("probe", 3));
+    const auto replay = [&] {
+        f.catalog->reset_retained_series();
+        f.catalog->retain_series("stream", "act", 0, branch, branch_steps, branch.size());
+    };
+    replay();
+    const auto kept = f.history.window("act", 0, 3);
+    REQUIRE(kept.size() == 3);
+    CHECK(kept.front().first == 0);
+    CHECK(kept[1].second.element(0) == 21);
+    CHECK(kept.back().first == 2);
+    CHECK(kept.back().second.element(0) == 22);
+    CHECK_FALSE(f.history.at("probe", 3));
+
+    f.history.append_view("live:probe", 2, kept.back().second, false, CALIPER_LIVE_KIND_HEATMAP);
+    replay();
+    CHECK(f.history.at("probe", 2));
+}
+
+TEST_CASE("series replay allocations share the step history budget") {
+    const auto blueprint = blueprint::parse_toml(
+        "caliper_blueprint = 4\n"
+        "[[source]]\nid = 'first'\ncatalog = 'live:first'\nhistory = 64\n"
+        "[[source]]\nid = 'second'\ncatalog = 'live:second'\nhistory = 64\n");
+    REQUIRE(blueprint.ok());
+    // A small budget simulates a full archive without allocating production-size data.
+    StepHistory history(256);
+    history.configure(blueprint.blueprint);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    const std::vector<float> samples{0, 1, 2, 3};
+    const std::vector<std::int64_t> steps{0, 1, 2, 3};
+    catalog.retain_series("stream", "first", 0, samples, steps, steps.size());
+    catalog.retain_series("stream", "second", 0, samples, steps, steps.size());
+    CHECK(history.retained_bytes() >= 2 * samples.size() * (sizeof(float) + sizeof(std::int64_t)));
+    const auto kept = history.retained_bytes();
+    CHECK(kept <= history.budget_bytes());
+    catalog.retain_series("stream", "oversized", 0, std::vector<float>(32, 1),
+                          std::vector<std::int64_t>(32, 0), 32);
+    CHECK(history.retained_bytes() == kept);
+    CHECK(history.window("first", 0, 3).size() == steps.size());
+    CHECK(history.window("second", 0, 3).size() == steps.size());
+    catalog.reset_retained_series();
+    CHECK(history.retained_bytes() < kept);
+}
+
+TEST_CASE("subscription and pressure refill keep the shared prefix of a fork") {
+    Fixture f("history = 64\n");
+    const std::vector<float> values{10, 11, 12, 21, 22, 23};
+    const std::vector<std::int64_t> steps{0, 1, 2, 1, 2, 3};
+    f.catalog->retain_series("stream", "act", 0, values, steps, values.size());
+    const auto display = stamped_series("act", 1, values, steps);
+    f.catalog->apply(true, "stream", {display});
+    const auto check = [&] {
+        const auto kept = f.history.window("act", 0, 3);
+        REQUIRE(kept.size() == 4);
+        CHECK(kept.front().first == 0);
+        CHECK(kept.front().second.element(0) == 10);
+        CHECK(kept[1].second.element(0) == 21);
+        CHECK(kept.back().second.element(0) == 23);
+    };
+    check();
+    f.history.shrink_for_pressure();
+    f.catalog->apply(true, "stream", {display});
+    CHECK(f.history.window("act", 0, 3).empty());
+    CHECK(f.history.at("act", 3));
+    f.history.resume_after_pressure();
+    f.catalog->apply(true, "stream", {display});
+    check();
 }

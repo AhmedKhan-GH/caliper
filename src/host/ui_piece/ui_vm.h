@@ -111,6 +111,7 @@ struct UiTensorData {
     std::vector<double> values;
     bool truncated = false;
     std::uint64_t generation = 0;
+    std::vector<double> steps;
 };
 
 struct UiTableData {

@@ -181,11 +181,16 @@ public:
     // The total byte budget this history shares across sources and published
     // resources.
     std::uint64_t budget_bytes() const;
+    // The active run's compact live replay shares this budget with the rings.
+    // Returns false if the archive and current published resources do not fit.
+    bool set_replay_archive_bytes(std::uint64_t bytes);
 
     // Drops older kept steps and resource versions when OS memory pressure
     // reaches warning or critical, keeping the cursor step (when held) and
     // the latest step per ring.
     void shrink_for_pressure();
+    void resume_after_pressure();
+    bool refills_suspended() const;
 
     // Sets each source's depth and history point from the blueprint, keeps what
     // still fits and clears what changed. A saved instrument's evaluation rings survive
@@ -217,8 +222,19 @@ public:
         TensorData value;
         std::uint32_t kind = 0;
         std::vector<std::string> dims;
+        std::vector<std::int64_t> series_steps;
     };
     std::map<std::string, RetainedView> latest_views() const;
+    // How many recent distinct current-epoch steps `catalog_id` needs refilled
+    // (0 when every target ring already holds them or when `last_step` belongs
+    // to an epoch before a run rewind). A frame with no new samples can
+    // limit refill to views used by the open instrument.
+    std::size_t series_refill_steps(const std::string& catalog_id, std::size_t available_steps,
+                                    std::int64_t last_step, bool open_instrument_only = false) const;
+    // Clear the active wire session without discarding other managed runs.
+    void clear_active();
+    // Forget the replaced view and its source rings in the active run.
+    void clear_view(const std::string& catalog_id);
     // Clear the active run and all inactive runs.
     void clear();
 
@@ -243,11 +259,22 @@ public:
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
     // Appends the new tail [offset, value.numel()) of a stamped live series.
-    // Corrections to earlier samples replace or erase a kept step without
-    // rewinding the run. INT64_MIN tail entries are skipped.
+    // Samples in [backfill_from, offset) refill missing steps of the current
+    // epoch without starting a new epoch. Corrections to earlier samples
+    // replace or erase a kept step without rewinding the run. With replay,
+    // the initial subscription prefix can also extend the previous attachment.
+    // A replay with a fork stamp replaces any stale branch it overlaps.
+    // INT64_MIN tail entries are skipped.
     void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
                      const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0,
-                     const SeriesCorrections& corrections = {});
+                     const SeriesCorrections& corrections = {},
+                     std::optional<std::size_t> backfill_from = std::nullopt,
+                     bool replay = false, std::optional<std::int64_t> replay_fork = std::nullopt);
+
+    // Refill complete tensor frames from the current wire epoch in one update.
+    // Older stamps do not start a new epoch. Returns true when history changes.
+    bool refill_view(const std::string& catalog_id, const std::map<std::int64_t, TensorData>& frames,
+                     std::uint32_t kind, const std::vector<std::string>& dims);
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up
