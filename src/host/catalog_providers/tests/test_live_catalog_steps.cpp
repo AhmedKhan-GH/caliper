@@ -1105,6 +1105,29 @@ TEST_CASE("subscription replay refills the same run without rewinding and isolat
     CHECK(f.history.window("probe", 0, 4).empty());
 }
 
+TEST_CASE("retained vector samples preserve the first step past 65536 samples") {
+    Fixture f("history = 64\n");
+    constexpr std::size_t width = 4096;
+    constexpr std::size_t count = 17 * width;
+    std::vector<float> values(count);
+    std::vector<std::int64_t> steps(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        values[i] = static_cast<float>(i);
+        steps[i] = static_cast<std::int64_t>(i / width);
+    }
+    for (std::size_t start = 0; start < count; start += width) {
+        f.catalog->retain_series("stream", "act", start,
+                                 {values.begin() + start, values.begin() + start + width},
+                                 {steps.begin() + start, steps.begin() + start + width}, count);
+    }
+    const auto kept = f.history.window("act", 0, 16);
+    REQUIRE(kept.size() == 17);
+    CHECK(kept.front().first == 0);
+    CHECK(kept.front().second.element(0) == static_cast<float>(width - 1));
+    CHECK(kept.back().first == 16);
+    CHECK(kept.back().second.element(0) == static_cast<float>(count - 1));
+}
+
 TEST_CASE("subscription and pressure refill keep the shared prefix of a fork") {
     Fixture f("history = 64\n");
     const std::vector<float> values{10, 11, 12, 21, 22, 23};

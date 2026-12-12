@@ -222,8 +222,8 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
     }
 }
 
-constexpr std::size_t kMaxRetainedSeries =
-    static_cast<std::size_t>(caliper_builder::blueprint::limits::kHistorySteps);
+// Match SERIES_RETAIN, the producer's per-series wire sample capacity.
+constexpr std::size_t kMaxRetainedSeries = std::size_t{1} << 20;
 
 constexpr std::string_view kProbeHistoryPrefix = "probe.class_separation.logits_history.";
 constexpr const char* kProbeLogitsView = "probe.class_separation.logits";
