@@ -1494,6 +1494,69 @@ TEST_CASE("live/net: a snapshot's step stamp reaches the view info when VIEWS li
     guard.close();
 }
 
+TEST_CASE("live/net: probe history reaches retention without a Live view") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    auto retention = std::make_shared<caliper_live::Retention>();
+    CoreGuard guard(core);
+    const std::string probe = "probe.class_separation.logits_history.128.0";
+    std::vector<float> retained;
+    std::vector<int64_t> retained_steps;
+    retention->series = [&](const std::string&, const std::string& name, uint64_t, uint64_t,
+                            const std::vector<float>& values, const std::vector<int64_t>& steps) {
+        if (name == probe) { retained = values; retained_steps = steps; }
+    };
+    core->live_retention = retention;
+    FakeProducer p;
+    Json entry = p.views.at(3);
+    entry.set("id", 6);
+    entry.set("name", probe);
+    p.views.push(entry);
+    entry.set("id", 7);
+    entry.set("name", "probe.class_separation.logits_history_extra");
+    p.views.push(entry);
+    Json step = Json::object();
+    step.set("name", "step");
+    step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+    p.timelines = Json::array();
+    p.timelines.push(step);
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_TIMELINES};
+    p.start();
+    REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    REQUIRE(poll_until(core, [&] { return p.call([&](FakeProducer& f) { return f.sub_of.count(probe); }) == 1; }));
+    CHECK(caliper_core_live_view_count(core) == 6);
+    CHECK(std::string(view_status(core, probe).name).empty());
+    CHECK(std::string(view_status(core, "loss").name) == "loss");
+    CHECK(std::string(view_status(core, "probe.class_separation.logits_history_extra").name) ==
+          "probe.class_separation.logits_history_extra");
+    p.call([&](FakeProducer& f) {
+        const float value = 3.5f;
+        const int64_t stamp = 7;
+        wire::Series s;
+        s.sub = f.sub_of.at(probe);
+        s.view = probe;
+        s.total = 1;
+        s.stamp_ns = 1000;
+        s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, &value, sizeof value);
+        s.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {1}, &stamp, sizeof stamp);
+        f.send(s);
+        return 0;
+    });
+    REQUIRE(wait_until([&] {
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        return !retained.empty();
+    }));
+    {
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        CHECK(retained == std::vector<float>{3.5f});
+        CHECK(retained_steps == std::vector<int64_t>{7});
+    }
+    caliper_core_live_detach(core);
+    guard.close();
+}
+
 TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes them") {
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);

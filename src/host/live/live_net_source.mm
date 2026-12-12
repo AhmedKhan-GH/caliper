@@ -277,7 +277,13 @@ public:
         frame_views_ = views_;
         frame_session_ = views_session_;
         views->clear();
-        for (const auto& v : frame_views_) views->push_back({v->key, v->name, v->kind});
+        for (const auto& v : frame_views_) {
+            // These series carry probe history to Retention, not Live plots.
+            if (v->kind == CALIPER_LIVE_KIND_SERIES &&
+                v->name.rfind("probe.class_separation.logits_history.", 0) == 0)
+                continue;
+            views->push_back({v->key, v->name, v->kind});
+        }
         return true;
     }
 
