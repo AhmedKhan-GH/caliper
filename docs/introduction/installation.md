@@ -234,7 +234,7 @@ cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
 
 ### Caliper Py
 
-Caliper Py builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The first build compiles `libcaliper` and DuckDB into `build/<wheel-tag>`, and later builds reuse that build tree.
+Caliper Py builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The macOS wheel builds `libcaliper` and DuckDB. The Linux wheel builds the native network sender. Both builds reuse the build directory at `build/<wheel-tag>`. For CUDA training on DGX Spark, see [Linux aarch64 Training Build](../development/setup-and-build.md#linux-aarch64-training-build).
 
 To include prebuilt WebAssembly views for Caliper JS without Emscripten, run `scripts/fetch_wasm.py` before you build the wheel. That script uses only the Python standard library and copies three WebAssembly files into `python/caliper/_web/`.
 
