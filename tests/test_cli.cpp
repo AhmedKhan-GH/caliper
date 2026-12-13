@@ -373,6 +373,27 @@ TEST_CASE("cli: wrong --api command lines are usage errors") {
     CHECK(parse({"--api=7400"}).error == "--api takes no value; choose the port with --api-port <n>");
 }
 
+TEST_CASE("cli: --api-token-file names the file of the person's session token and needs --api") {
+    CHECK(parse({"--api"}).api_token_file.empty());
+    CHECK(parse({"--api", "--api-token-file", "/k/token"}).api_token_file == "/k/token");
+    auto dev = parse({"dev", "/a", "--api-token-file=/k/token", "--api"});
+    CHECK(dev.error.empty());
+    CHECK(dev.api_token_file == "/k/token");
+    auto shot = parse({"shot", "--launch", "x", "--out", "o.png", "--api", "--api-token-file", "t"});
+    CHECK(shot.error.empty());
+    CHECK(shot.api_token_file == "t");
+    CHECK(parse({"--api-token-file", "/k/token"}).error == "--api-token-file needs --api");
+    CHECK(parse({"serve", "--api-token-file", "/k/token"}).error ==
+          "--api-token-file applies only to starting the app, dev and shot");
+    CHECK(parse({"--api", "--api-token-file"}).error == "--api-token-file needs a file");
+    CHECK(parse({"--api", "--api-token-file", "--hidden"}).error == "--api-token-file needs a file");
+    CHECK(parse({"--api", "--api-token-file="}).error == "--api-token-file needs a file");
+    CHECK(parse({"--api", "--api-token-file", "a", "--api-token-file", "b"}).error ==
+          "--api-token-file is given twice");
+    // serve's own option keeps its name and meaning.
+    CHECK(parse({"serve", "--token-file", "/k/token"}).token_file == "/k/token");
+}
+
 TEST_CASE("cli: --url attaches the app or dev to a stream at start") {
     auto app = parse({"--url", "ws://127.0.0.1:7340/v3/stream?token=abc"});
     CHECK(app.error.empty());
@@ -443,11 +464,12 @@ TEST_CASE("cli: the workspace is --workspace, then CALIPER_WORKSPACE, then the d
 
 TEST_CASE("cli: the usage names --url, --api, --allow-control and --hidden") {
     const std::string u = usage_text();
-    CHECK(u.find("usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]] "
-                 "[--hidden]") != std::string::npos);
+    CHECK(u.find("usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] "
+                 "[--api-token-file <file>] [--allow-control]] [--hidden]") != std::string::npos);
     CHECK(u.find("caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] "
-                 "[--allow-control]]\n                   [--hidden]") != std::string::npos);
-    CHECK(u.find("--out <file.png> [--api [--api-port <n>] [--allow-control]]") != std::string::npos);
+                 "[--api-token-file <file>] [--allow-control]]\n                   [--hidden]") != std::string::npos);
+    CHECK(u.find("--out <file.png> [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]") !=
+          std::string::npos);
     CHECK(u.find("caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]") !=
           std::string::npos);
     CHECK(u.find("[--hidden]\n               [--workspace <dir>]\n") != std::string::npos);

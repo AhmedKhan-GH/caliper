@@ -6,9 +6,9 @@
 // starting it, so it never shows a window. `shot` draws the app's instrument page
 // into an offscreen canvas (shot.h) and opens no window either.
 //
-//   caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]] [--hidden]
+//   caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]] [--hidden]
 //           [--workspace <dir>]               start the app
-//   caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]]
+//   caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]
 //               [--hidden] [--workspace <dir>] start the app, <folder> searched first
 //   caliper list [--instruments <dir>]... [--workspace <dir>]
 //                                             list the instruments in search order
@@ -18,7 +18,7 @@
 //   caliper build <folder>                    configure and build it, then check it
 //   caliper info                              print versions and served services
 //   caliper shot [--instruments <dir>]... --launch <id> [--size <W>x<H>]
-//                [--frames <N>] --out <file.png> [--api [--api-port <n>] [--allow-control]]
+//                [--frames <N>] --out <file.png> [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]
 //                [--workspace <dir>]          write the instrument page as a PNG
 //   caliper serve [--port <n>] [--token-file <file>] [--assets <dir>]
 //                                             run the hub of wire protocol v3
@@ -47,7 +47,11 @@
 // `--api` serves Caliper API v0 (api/api_server.h) on 127.0.0.1 while the app
 // runs: with no subcommand, with dev, and with shot, whose offscreen canvas
 // is the app's windowless mode. `--api-port <n>` chooses its port (7341
-// without it, 0 for any free port) and needs --api.
+// without it, 0 for any free port) and needs --api. `--api-token-file <file>`
+// reads the person's session token from the first line of <file>, with the
+// checks of serve's --token-file (net/hub.h, read_token_file), and needs
+// --api. With it, the start line names the file and not the token, as Jupyter
+// Server logs no token that it did not generate.
 //
 // `--url <link>` (or `--url=<link>`) attaches the app to a stream of wire
 // protocol v3 as soon as it starts, as the attach pane's stream link does: the
@@ -129,6 +133,7 @@ struct CommandLine {
     // Caliper API (the app, dev and shot)
     bool api = false;                       // --api
     int api_port = -1;                      // --api-port; -1: caliper_api::kDefaultPort
+    std::string api_token_file;             // --api-token-file: the person's session token
     bool hidden = false;                    // --hidden: the app's window is never shown
     std::string url;                        // --url: a stream link to attach to at start
     bool allow_control = false;             // --allow-control: the hub forwards controls
@@ -144,9 +149,9 @@ struct CommandLine {
 };
 
 inline const char* usage_text() {
-    return "usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]] [--hidden]\n"
+    return "usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]] [--hidden]\n"
            "               [--workspace <dir>]\n"
-           "       caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]]\n"
+           "       caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]\n"
            "                   [--hidden] [--workspace <dir>]\n"
            "       caliper list [--instruments <dir>]... [--workspace <dir>]\n"
            "       caliper check <folder>\n"
@@ -155,7 +160,7 @@ inline const char* usage_text() {
            "       caliper build <folder>\n"
            "       caliper info\n"
            "       caliper shot [--instruments <dir>]... --launch <id> [--size <W>x<H>]\n"
-           "                    [--frames <N>] --out <file.png> [--api [--api-port <n>] [--allow-control]]\n"
+           "                    [--frames <N>] --out <file.png> [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]\n"
            "                    [--workspace <dir>]\n"
            "       caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]\n"
            "       caliper setup [<feature>...] [--list] [--python] [--json]\n"
@@ -394,6 +399,25 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
             }
             continue;
         }
+        // The person's session token of Caliper API: --api-token-file <file>.
+        if (arg == "--api-token-file" || arg.rfind("--api-token-file=", 0) == 0) {
+            std::string value;
+            if (arg == "--api-token-file") {
+                if (i + 1 < argc && argv[i + 1]) value = argv[++i];
+            } else {
+                value = arg.substr(std::string("--api-token-file=").size());
+            }
+            if (value.empty() || value.rfind("--", 0) == 0) {
+                cl.error = "--api-token-file needs a file";
+                return cl;
+            }
+            if (!cl.api_token_file.empty()) {
+                cl.error = "--api-token-file is given twice";
+                return cl;
+            }
+            cl.api_token_file = value;
+            continue;
+        }
         // The options of serve: --port, --token-file, --assets.
         bool serve_option = false;
         for (const char* opt : {"--port", "--token-file", "--assets"}) {
@@ -612,11 +636,13 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
     if (cl.error.empty() && json_option && cl.command != C::Setup && cl.command != C::Demo &&
         cl.command != C::Help)
         cl.error = "--json applies only to setup and demo";
-    if (cl.error.empty() && (cl.api || api_port_given) && cl.command != C::Run &&
+    const bool api_token_file_given = !cl.api_token_file.empty();
+    if (cl.error.empty() && (cl.api || api_port_given || api_token_file_given) && cl.command != C::Run &&
         cl.command != C::Dev && cl.command != C::Shot && cl.command != C::Help)
-        cl.error = std::string(cl.api ? "--api" : "--api-port") +
+        cl.error = std::string(cl.api ? "--api" : api_port_given ? "--api-port" : "--api-token-file") +
                    " applies only to starting the app, dev and shot";
     if (cl.error.empty() && api_port_given && !cl.api) cl.error = "--api-port needs --api";
+    if (cl.error.empty() && api_token_file_given && !cl.api) cl.error = "--api-token-file needs --api";
     if (cl.error.empty() && cl.hidden && cl.command != C::Run && cl.command != C::Dev &&
         cl.command != C::Help)
         cl.error = "--hidden applies only to starting the app and dev";
