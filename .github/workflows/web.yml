@@ -43,9 +43,7 @@ jobs:
   # job below packs. The files are not checked in.
   views:
     if: ${{ github.event.pull_request.draft != true }}
-    # macOS, as in the Build workflow: the headless checks' flags
-    # (web/wasm/README.md, "Checking") are verified on macOS.
-    runs-on: macos-15
+    runs-on: ${{ inputs.nightly && 'macos-15' || 'ubuntu-24.04-arm' }}
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 60
     env:
@@ -60,6 +58,14 @@ jobs:
       # remotes, so init-submodules.sh and its fallbacks are not needed here.
       - run: git submodule update --init --depth 1 third_party/imgui third_party/implot third_party/implot3d
       - run: brew install ninja
+        if: runner.os == 'macOS'
+      - name: Install Ninja on Linux if needed
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v ninja >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ninja-build
+          fi
       - id: pin
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
       # The emsdk checkout at the tag of the pinned release, with that release
@@ -100,7 +106,7 @@ jobs:
         working-directory: web/wasm/test
         run: |
           npm ci
-          npx playwright-core install chromium-headless-shell
+          npx playwright-core install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium-headless-shell
           mkdir -p "$RUNNER_TEMP/shots"
           # A hosted runner draws the demo page on SwiftShader at well under one frame a second, so the
           # checks wait for 20 frames here, not the 300 of a local run.
@@ -139,7 +145,7 @@ jobs:
           PLAYWRIGHT_HTML_OPEN: never
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/swiftshader
         run: |
-          echo "This runner has $(sysctl -n hw.ncpu) cores."
+          echo "This runner has $(node -p 'require("node:os").cpus().length') cores."
           npx playwright test ${{ inputs.nightly && '--grep @nightly' || '--grep-invert @nightly' }} --project=swiftshader --reporter=list,html --trace=retain-on-failure --output=test-results/swiftshader
       - name: Test the web package on Canvas 2D
         if: ${{ !cancelled() && steps.web-build.outcome == 'success' }}
@@ -148,7 +154,7 @@ jobs:
           PLAYWRIGHT_HTML_OPEN: never
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/canvas2d
         run: |
-          echo "This runner has $(sysctl -n hw.ncpu) cores."
+          echo "This runner has $(node -p 'require("node:os").cpus().length') cores."
           npx playwright test ${{ inputs.nightly && '--grep @nightly' || '--grep-invert @nightly' }} --project=canvas2d --reporter=list,html --trace=retain-on-failure --output=test-results/canvas2d
       # The TypeScript bundle stays checked in; it must match a fresh build of web/.
       # It runs after a failed test step too, so that a test failure cannot hide it.

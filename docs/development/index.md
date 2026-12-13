@@ -35,7 +35,7 @@ Seven GitHub Actions workflows in `.github/workflows/` verify native builds, Cal
 | Workflow | File | Platforms | Scope |
 |---|---|---|---|
 | Build | `.github/workflows/build.yml` | `macos-15`, `windows-latest` | Native C++, Caliper SDK and Caliper C++ probes, Caliper Py modules, acceptance, draw parity |
-| `Browser views` | `.github/workflows/web.yml` | `macos-15` | WebAssembly `caliper-views`, Caliper JS Playwright suites, bundle check, wheel |
+| `Browser views` | `.github/workflows/web.yml` | `ubuntu-24.04-arm` for merge-lane views. `macos-15` for nightly views and the wheel. | WebAssembly `caliper-views`, Caliper JS Playwright suites, bundle check, wheel |
 | Shaders | `.github/workflows/shaders.yml` | `ubuntu-24.04` | Pinned `naga-driver` check, SPIR-V validation, header syntax |
 | WGSL Library | `.github/workflows/wgsl.yml` | `macos-15`, `windows-latest` | Static `caliper-wgsl` Rust build, tests, release publish |
 | Interpretability | `.github/workflows/interp.yml` | `macos-15`, `windows-latest` | Offline CPU fixture tests for TransformerLens and pieces |

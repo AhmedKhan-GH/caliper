@@ -28,7 +28,7 @@ Branch protection on `main` requires four checks: `macos`, `asan`, `tsan`, and `
 
 ## Test Lanes
 
-Pull requests and pushes use the merge lane. The nightly workflow, which starts only by hand (`workflow_dispatch`), calls the same native and browser workflows with `nightly: true`. Thus both lanes use the same platforms, build options, and dependencies. Native tests use the CTest `nightly` label, and browser tests use the Playwright `@nightly` tag. The nightly workflow selects that class and the packaged install job.
+Pull requests and pushes use the merge lane. The nightly workflow, which starts only by hand (`workflow_dispatch`), calls the same native and browser workflows with `nightly: true`. The native workflows use the same platforms, build options, and dependencies in both lanes. The `views` job uses `ubuntu-24.04-arm` for the merge lane and `macos-15` for the nightly lane. Native tests use the CTest `nightly` label, and browser tests use the Playwright `@nightly` tag. The nightly workflow selects that class and the packaged install job.
 
 The merge lane keeps wire golden suites, acceptance suites, crash and data-loss tests, hang guards, and SDK checks. The packaged install check runs nightly. Registry checks, documentation links, Windows builds, and the macOS minimum version check also remain in the merge lane. The three local checker scripts and their CTest `manual` entries do not run in CI.
 
@@ -149,7 +149,7 @@ python -m pytest -q tests/interp -m "not local_model and not gpu" --strict-marke
 
 ## Caliper JS Tests
 
-The Caliper JS Playwright tests run in two steps on a hosted macOS runner with three cores and no GPU.
+The Caliper JS Playwright tests run in two steps. The merge lane uses `ubuntu-24.04-arm`, and the nightly lane uses `macos-15`.
 
 The first step runs the `swiftshader` project on the SwiftShader WebGPU software adapter, one test at a time. It runs only WebGPU drawing blueprints, including WebAssembly views, renderer selection, fallback, 3-D points, colormap shaders, linked selection, and pixel readback.
 
