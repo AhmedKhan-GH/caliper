@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -1630,7 +1631,10 @@ bool is_ui_runaway_guard_code(std::string_view code);
 
 class UiVm {
 public:
+    // Synchronous callers have no Stop control and retain the safepoint guard.
     UiVm();
+    // A live owner keeps this latch alive until VM disposal. Stop is terminal.
+    explicit UiVm(std::atomic_bool& stop);
     ~UiVm();
     UiVm(const UiVm&) = delete;
     UiVm& operator=(const UiVm&) = delete;

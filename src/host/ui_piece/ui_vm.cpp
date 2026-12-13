@@ -3582,8 +3582,11 @@ UiCheckResult check_and_compile_ui_piece(
     std::string_view piece) {
     UiCheckResult out;
 
-    static std::once_flag s_init_heap_limit;
-    std::call_once(s_init_heap_limit, []() {
+    // Analysis can create a VM too. Publish both process flags before
+    // any frontend, sandbox or host module can observe them.
+    static std::once_flag luau_flags;
+    std::call_once(luau_flags, []() {
+        DFFlag::LuauGcHeapShrinkFix.value = true;
         FInt::DebugLuauTypeFunctionRuntimeHeapLimit.value = kTypeFunctionHeapLimitBytes;
     });
 
@@ -4467,6 +4470,10 @@ void UiVm::Impl::guard_interrupt(lua_State* state, int gc) {
     if (!self)
         return;
 
+    // A protected Lua call can catch the error, even inside a comparator.
+    // Keep raising it at subsequent safe points and check again at each exit.
+    if (self->interrupted())
+        luaL_error(state, "UI piece stopped.");
     if (self->active_backend && self->pick_mask_bytes_used +
         self->active_backend->key_mask_readback_bytes() - self->pick_mask_readback_start >
             self->limits.max_pick_mask_bytes)
@@ -4476,6 +4483,10 @@ void UiVm::Impl::guard_interrupt(lua_State* state, int gc) {
         luaL_error(state, "%s", self->limits_error_msg.c_str());
     if (self->host_memory_exceeded)
         luaL_error(state, "UI piece frame exceeded its native memory limit");
+    // Keep the pre-Stop instruction bound on tools, controls and unsliced Web.
+    constexpr std::uint64_t synchronous_limit = 16000000;
+    if (!self->stop && ++self->synchronous_steps > synchronous_limit)
+        self->fail_guard(state, "Synchronous UI piece exceeded its step limit.");
     if (self->host_check_pending) {
         self->host_check_pending = false;
         self->check_host_memory(state);
@@ -4492,7 +4503,10 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
     }
     d.line = parse_luau_error_line(raw_msg);
 
-    if (rc == LUA_ERRMEM || memory.exceeded || host_memory_exceeded) {
+    if (interrupted()) {
+        d.code = caliper_codes::kProgramUiError;
+        d.message = "UI piece stopped.";
+    } else if (rc == LUA_ERRMEM || memory.exceeded || host_memory_exceeded) {
         d.code = caliper_codes::kProgramUiOverMemory;
         d.message = raw_msg.empty()
             ? ("UI piece exceeded memory limit (" + std::to_string(limits.max_memory_bytes) + " bytes).")
@@ -4508,6 +4522,7 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
 }
 
 UiVm::UiVm() : impl_(std::make_unique<Impl>()) {}
+UiVm::UiVm(std::atomic_bool& stop) : UiVm() { impl_->stop = &stop; }
 UiVm::~UiVm() = default;
 
 bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_view piece) {
@@ -4527,21 +4542,10 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         return false;
     }
 
-    // Enable upstream Luau 0.748 heap-shrink GC fix once after static constructors complete:
-    // - Native targets compile src/host/ui_piece/ui_vm.cpp into caliper_ui_vm
-    //   (src/host/ui_piece/CMakeLists.txt).
-    // - WebAssembly compiles this identical src/host/ui_piece/ui_vm.cpp source into
-    //   caliper_view_layer (web/wasm/CMakeLists.txt), where
-    //   caliper_web::WebUiPieceController (web/wasm/src/web_ui_piece.h) hosts
-    //   caliper_ui::UiPanelHost -> UiVm::load.
-    // - lua_newstate immediately below is the sole lua_newstate / luaL_newstate call
-    //   site in the repository, so initializing DFFlag::LuauGcHeapShrinkFix once here
-    //   runs after all translation-unit static constructors (including Luau.VM
-    //   VM/src/lgc.cpp:24) complete on both targets without duplicate initialization.
-    static std::once_flag s_init_luau_gc_flags;
-    std::call_once(s_init_luau_gc_flags, []() {
-        DFFlag::LuauGcHeapShrinkFix.value = true;
-    });
+    if (impl_->interrupted()) {
+        impl_->diagnostic = impl_->classify_runtime_error(LUA_OK, nullptr);
+        return false;
+    }
 
     impl_->L = lua_newstate(&budgeted_alloc, &impl_->memory);
     if (!impl_->L) {
@@ -4590,12 +4594,13 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     impl_->host_memory_exceeded = false;
     impl_->state_bytes_used = 0;
     impl_->frame_start = caliper_ui::UiClock::now();
+    impl_->synchronous_steps = 0;
     lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
 
     rc = lua_pcall(impl_->T, 0, 1, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
 
-    if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
+    if (impl_->interrupted() || rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
         impl_->diagnostic = impl_->classify_runtime_error(rc, impl_->T);
         impl_->close();
         return false;
@@ -4774,6 +4779,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         }
     } cleanup{impl_.get(), base_top, prev_cursor_frame};
 
+    impl_->synchronous_steps = 0;
     lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
     lua_pushcfunction(impl_->T, &call_draw_protected, "caliper_draw_trampoline");
     const int rc = lua_pcall(impl_->T, 0, 0, 0);
@@ -4821,7 +4827,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.frame_host_bytes = impl_->frame_native_bytes(/*exact=*/true);
     if (rc == LUA_OK && out.frame_host_bytes > impl_->limits.max_frame_host_bytes)
         impl_->host_memory_exceeded = true;
-    if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded || impl_->host_memory_exceeded) {
+    if (impl_->interrupted() || rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded || impl_->host_memory_exceeded) {
         if (impl_->scene_open) {
             backend.scene_abort();
             impl_->scene_open = false;

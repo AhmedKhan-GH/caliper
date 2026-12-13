@@ -42,6 +42,14 @@ struct UiVm::Impl {
     int draw_ref = LUA_NOREF;
     bool ready = false;
 
+    std::atomic_bool* stop = nullptr;
+    bool canceled = false;
+    bool interrupted() {
+        if (stop && stop->load(std::memory_order_relaxed)) canceled = true;
+        return canceled;
+    }
+    std::uint64_t synchronous_steps = 0;
+
     // Active frame execution state.
     std::chrono::steady_clock::time_point frame_start{};
     bool limits_exceeded = false;
