@@ -571,6 +571,7 @@ struct UiSceneHost::Impl {
         bool saved_borrowed_state = false;
         bool prev_scale_bar = false;
         caliper_draw::DrawFeed* prev_draw_feed = nullptr;
+        caliper_draw::KeyMasks* prev_key_masks = nullptr;
         caliper_draw::DrawFeed* feed = nullptr;
         bool has_pan_zoom_program = false;
         bool has_orbit_program = false;
@@ -892,10 +893,23 @@ struct UiSceneHost::Impl {
         return true;
     }
 
+    void bind_view(SceneView& view) {
+        if (active.borrowed) {
+            active.saved_borrowed_state = true;
+            active.prev_scale_bar = view.scale_bar_on();
+            active.prev_draw_feed = view.draw_feed();
+            active.prev_key_masks = view.key_masks();
+        }
+        view.set_scale_bar(active.opts.scale_bar.value_or(false));
+        view.set_draw_feed(active.feed);
+    }
+
     void restore_borrowed_view() {
         if (active.open && active.borrowed && active.view && active.saved_borrowed_state) {
             active.view->set_scale_bar(active.prev_scale_bar);
             active.view->set_draw_feed(active.prev_draw_feed);
+            // The borrowed scene can outlive the live piece and its mask pool.
+            if (piece) active.view->set_key_masks(active.prev_key_masks);
         }
         active.saved_borrowed_state = false;
     }
@@ -2473,20 +2487,6 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
         vp.gesture_captured_this_frame = false;
     }
 
-    bool saved_borrowed_state = false;
-    bool prev_scale_bar = false;
-    caliper_draw::DrawFeed* prev_draw_feed = nullptr;
-    if (view) {
-        if (borrowed) {
-            saved_borrowed_state = true;
-            prev_scale_bar = view->scale_bar_on();
-            prev_draw_feed = view->draw_feed();
-        }
-        view->set_scale_bar(opts.scale_bar.value_or(false));
-        view->set_draw_feed(effective_feed);
-        view->poll();
-    }
-
     vp.emitted_this_frame.clear();
 
     impl_->active = Impl::ActiveViewport{};
@@ -2495,9 +2495,6 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     impl_->active.entry = &vp;
     impl_->active.view = view;
     impl_->active.borrowed = borrowed;
-    impl_->active.saved_borrowed_state = saved_borrowed_state;
-    impl_->active.prev_scale_bar = prev_scale_bar;
-    impl_->active.prev_draw_feed = prev_draw_feed;
     impl_->active.feed = effective_feed;
     impl_->active.has_pan_zoom_program = has_pan_zoom_program;
     impl_->active.has_orbit_program = has_orbit_program;
@@ -2511,6 +2508,8 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
 
     // Poll any in-flight GPU pick from the previous frame before scene.input() is read.
     if (view) {
+        impl_->bind_view(*view);
+        view->poll();
         if (!canvas_input.hovered)
             impl_->cancel_pending_hover_pick(vp, *view);
         impl_->poll_pending_pick(vp, *view);
@@ -3976,14 +3975,8 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
 
     Impl::ViewportEntry& vp = *impl_->active.entry;
     SceneView* view = impl_->active_view();
-    auto& active = impl_->active;
-    if (view && impl_->piece && active.borrowed) {
-        active.saved_borrowed_state = true;
-        active.prev_scale_bar = view->scale_bar_on();
-        active.prev_draw_feed = view->draw_feed();
-        view->set_scale_bar(active.opts.scale_bar.value_or(false));
-        view->set_draw_feed(active.feed);
-    }
+    if (view && impl_->piece && impl_->active.borrowed)
+        impl_->bind_view(*view);
     const ImVec2 p0 = impl_->active.rmin;
     const ImVec2 p1 = impl_->active.rmax;
     const float rect_w = std::max(1.0f, p1.x - p0.x);
