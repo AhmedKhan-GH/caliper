@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { colormapLut, lutIndex } from '../src/render/colormap.js';
-import { bodyPixels, drawn, expect, shotPath, WEB } from './util.js';
+import { bodyPixels, decodePng, drawn, expect, shotPath, WEB, type Pixels } from './util.js';
 import { HAVE_PYTHON, startProducer, WASM, type Producer } from './producer.js';
 
 test.skip(!HAVE_PYTHON, 'needs a Python with numpy and websockets (CALIPER_PYTHON)');
@@ -65,22 +65,28 @@ for (const [vmin, vmax] of RANGES) {
       const lut = colormapLut('magma');
       const want = (v: number) => [...lut.subarray(lutIndex(v, vmin, vmax) * 4, lutIndex(v, vmin, vmax) * 4 + 3), 255];
       const which = renderers(info.project.name);
+      const reuseShot = !!process.env.CI && info.project.name === 'swiftshader';
       for (const [view, n] of [['edges', 64 * 64], ['edge_points', 1024]] as const) {
         await open(page, prod, view, which);
         for (const r of which) {
           const id = `${view}-${r}`;
           const s = await state(page, id);
-          const { px } = await bodyPixels(page, `#${id}`);
+          // A heatmap cell's centre (rows grow down), or a point at (i % 32, i / 32).
+          const samples = Array.from({ length: n }, (_, i) => view === 'edges'
+            ? pixelOf(s, (i % 64) + 0.5, Math.floor(i / 64) + 0.5, true)
+            : pixelOf(s, i % 32, Math.floor(i / 32), false));
+          const selector = `#${id}`;
+          const screenshot = () => page.locator(selector).screenshot({ path: shotPath(info, `edges-${view}-${r}-${vmin}-${vmax}`) });
+          const fromShot = reuseShot ? await elementPixels(page, selector, samples, screenshot) : undefined;
+          const at = fromShot ?? (await bodyPixels(page, selector)).px.at;
           const wrong: string[] = [];
           for (let i = 0; i < n; i++) {
             const v = prod.values[i % prod.values.length];
-            // A heatmap cell's centre (rows grow down), or a point at (i % 32, i / 32).
-            const [x, y] = view === 'edges' ? pixelOf(s, (i % 64) + 0.5, Math.floor(i / 64) + 0.5, true)
-              : pixelOf(s, i % 32, Math.floor(i / 32), false);
-            const got = px.at(x, y), w = want(v);
+            const [x, y] = samples[i];
+            const got = at(x, y), w = want(v);
             if (got.join() !== w.join()) wrong.push(`${i} (${v}) at ${x},${y}: ${got} != ${w}`);
           }
-          await page.locator(`#${id}`).screenshot({ path: shotPath(info, `edges-${view}-${r}-${vmin}-${vmax}`) });
+          if (!fromShot) await screenshot();
           expect(wrong.slice(0, 8), `${r} ${view}: ${wrong.length} of ${n} differ`).toEqual([]);
         }
         if (view === 'edges' && which.includes('wasm')) {
@@ -95,4 +101,39 @@ for (const [vmin, vmax] of RANGES) {
       prod.stop();
     }
   });
+}
+
+function captureBounds(page: Page, selector: string) {
+  return page.evaluate((sel) => {
+    const viewport = window.visualViewport;
+    if (window.devicePixelRatio !== 1 || viewport?.scale !== 1 || window.scrollX !== 0 || window.scrollY !== 0 ||
+        viewport.offsetLeft !== 0 || viewport.offsetTop !== 0) return;
+    const el = document.querySelector(sel);
+    const body = el?.shadowRoot?.querySelector('.body')?.getBoundingClientRect();
+    if (!el || !body) return;
+    const host = el.getBoundingClientRect();
+    const bounds = [host.left, host.top, host.right, host.bottom, body.left, body.top, body.right, body.bottom] as const;
+    if (!bounds.every(Number.isInteger) || host.left < 0 || host.top < 0 ||
+        host.right > viewport.width || host.bottom > viewport.height ||
+        body.left < host.left || body.top < host.top || body.right > host.right || body.bottom > host.bottom ||
+        body.width <= 0 || body.height <= 0) return;
+    return bounds;
+  }, selector);
+}
+
+/** Maps the original body samples into the full screenshot when both captures use the same pixel grid. */
+async function elementPixels(
+  page: Page, selector: string, samples: [number, number][], screenshot: () => Promise<Buffer>,
+): Promise<Pixels['at'] | undefined> {
+  const before = await captureBounds(page, selector);
+  if (!before) return;
+  const [left, top, right, bottom, bodyLeft, bodyTop, bodyRight, bodyBottom] = before;
+  if (!samples.every(([x, y]) => x >= 0 && x < bodyRight - bodyLeft && y >= 0 && y < bodyBottom - bodyTop)) return;
+
+  const png = await screenshot();
+  const after = await captureBounds(page, selector);
+  if (!after || !before.every((edge, i) => edge === after[i])) return;
+  const px = decodePng(png);
+  if (px.width !== right - left || px.height !== bottom - top) return;
+  return (x, y) => px.at(x + bodyLeft - left, y + bodyTop - top);
 }
