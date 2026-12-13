@@ -26,6 +26,8 @@ Escape or **esc Close** closes the popup. The app stores your provider settings 
 
 In Settings, click the current percentage next to **Interface Size** and choose a size from the list. The app changes the size right away and saves it separately in `desktop-zoom.json`. It restores the saved size when you reopen the app.
 
+![Settings with the Interface Size menu open](../assets/desktop/settings-size.png)
+
 Press **⌘+** or **⌘=** to increase the size. Press **⌘−** to decrease it or **⌘0** to reset it. On Windows and Linux, use **Ctrl++**, **Ctrl+=**, **Ctrl+-**, and **Ctrl+0**.
 
 ## Provider Choice
