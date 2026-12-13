@@ -85,7 +85,7 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 
 In `class_projection`, `scene.begin` renders all 512 probe digits with `scene.points` (`points@1`) and the selected digit trail with `scene.lines` (`lines@1`). The scene sets `lock_view = true`, so the pan-zoom camera does not move the view, and a drag on a class-axis handle (`0..9`) rotates the axes. A click on any digit sets `selected_digit` from `inp.pick.index` and highlights that point, its trail, and its `28x28` image. A toolbar toggle switches between `Probabilities` (the default softmax simplex) and centered `Logits`, while the caption lists live milestones and confused digits.
 
-In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts show 10-class outputs and a `10x10` confusion matrix for the same retained probe as the projection. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line. Batch Accuracy shows the recorded samples through the selected step.
+In `digit_inspector`, the top section shows the stitched `28x28` image, true label, predicted label, confidence, margin, and navigation buttons. The middle charts show 10-class outputs and a `10x10` confusion matrix for the same retained probe as the projection. The panel normalizes each matrix row by its class total. A click on any matrix cell cycles through probe digits in that `(true, predicted)` cell. The bottom tabs plot batch `Accuracy`, NLL `Loss`, and `Digit Trace` with a clickable cursor line. Batch Accuracy shows the recorded samples from the first step of the run through the selected step. It also does so when the instrument opens during training or after the run ([Series History](../builder/time-cursor.md#series-history)).
 
 ### Separation Milestones
 
@@ -162,7 +162,7 @@ The circles show the random draws across all vertical shifts. If the step number
 
 Scores And Measures scans the nine shifts at minus one, zero, and plus one pixel on each axis. Top-1 change follows [Azulay and Weiss, JMLR 2019](https://jmlr.org/papers/volume20/19-519/19-519.pdf). It compares the original digit with the digit shifted one pixel down. Classification consistency follows [Zhang, ICML 2019, Section 4.2](https://proceedings.mlr.press/v97/zhang19a/zhang19a.pdf). It averages equal predictions across all 81 ordered pairs of the nine shifts. The scan label shows the model steps that supplied its scores. These measures do not reproduce the papers' ImageNet benchmarks.
 
-When the run pauses or finishes, the Grid line measures all 512 probe digits against the paper's 775-point grid. A digit counts as correct only if every grid point is correct. The panel keeps the last complete result while a pass runs. The accuracy chart shows natural, random, and worst-of-10 accuracy over training and marks the completed grid result at its model step.
+When the run pauses or finishes, the Grid line measures all 512 probe digits against the paper's 775-point grid. A digit counts as correct only if every grid point is correct. The panel keeps the last complete result while a pass runs. The accuracy chart shows natural, random, and worst-of-10 accuracy over training from the first step of the run. It also does so when the instrument opens during training or after the run. The chart marks the completed grid result at its model step.
 
 Open `instruments/spatial_robustness/spatial_robustness.blueprint.toml` in the MNIST workspace. The instrument needs the watched Python model for `run.eval`. A held cursor reads the kept training and draw data. The evaluation sources still serve their newest replies. A read-only Caliper Web session requires a complete stored result to show a landscape or a scan. The newest reply from a two-part request contains only part of that result.
 
@@ -193,7 +193,7 @@ The stage accepts a reply when every echoed input row equals the row that it sen
 
 ## Execution Modes
 
-Install Caliper App and Caliper Py with `caliper[examples]` (plus `caliper[notebook]` for JupyterLab) on [Installation](../introduction/installation.md) first. The script downloads MNIST into `~/.cache/caliper/mnist` (or `$CALIPER_MNIST_DATA_DIR`) on its first run and selects MPS, CUDA, or CPU automatically.
+Install Caliper Py with `caliper[examples]`. For a desktop viewer, install Caliper App. See [Installation](../introduction/installation.md) for both steps. On DGX Spark, see [Linux Training Build](../development/setup-and-build.md#linux-training-build) for the subscribed CUDA examples. The Python example downloads MNIST into `~/.cache/caliper/mnist` or `$CALIPER_MNIST_DATA_DIR` on its first run. It can select MPS, CUDA, or CPU automatically.
 
 ### Caliper App and Caliper Viewer
 
@@ -219,28 +219,27 @@ Start the local hub with the web assets bundled inside the repository to view ru
 caliper serve --assets python/caliper/_web
 ```
 
-Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. Both routes print a local stream link (`http://127.0.0.1:<port>/?token=<token>`) that opens in Caliper Web. `--mode app` also prints the stream link from `caliper.watch` when you prefer a browser tab over the desktop window.
+Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. For a direct run, `--mode app` prints a private stream link. Open it in a browser on the same machine.
 
 ### Caliper C++ Training Program
 
 The C++ training program in `examples/mnist/train.cpp` (target `mnist_train`) runs the same MNIST demo from C++ through `Caliper::Caliper` and optional `Caliper::Embed`. It shares the LibTorch CNN, dataset cache lookup, orthonormal projection, and training helpers with `examples/mnist/mnist.cpp` through `examples/mnist/mnist_common.hpp`. One `caliper::watch(*model, optimizer, watch_opts)` call publishes `loss`, `lr`, the `model` 3-D scene, module weights, and run control. The loop also publishes `accuracy`, `conv1.filters`, `conv1.act`, `embedding`, `fc1.weight.hist`, and the `probe.*` tensors for GPU programs.
 
-Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH=ON`, then select an execution mode:
+Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH=ON`, then select an execution mode. On DGX Spark, use the Torch prefix and headless commands in [Linux Training Build](../development/setup-and-build.md#linux-training-build).
 
 ```sh
 cmake --preset release
 cmake --build cmake-build-release --target mnist_train
 
-# Stream to Caliper App or Caliper Web (prints the local stream link)
-./cmake-build-release/examples/mnist/mnist_train --mode app
-
-# Connect to an active caliper serve hub for Caliper Web
-./cmake-build-release/examples/mnist/mnist_train --mode connect --url ws://127.0.0.1:8765/v3/stream?token=<token>
+# Serve the bundled web assets and wait for a viewer to attach
+./cmake-build-release/examples/mnist/mnist_train --mode app --assets python/caliper/_web
 
 # Render live views in a native macOS window or an offscreen PNG with Caliper::Embed
 ./cmake-build-release/examples/mnist/mnist_train --mode window
 ./cmake-build-release/examples/mnist/mnist_train --mode offscreen --steps 20 --png out/mnist-offscreen.png
 ```
+
+`--mode connect` requires `--url <hub_url>` to send the run to an active Caliper hub. See [Hub Connection Calls](../cpp/transport-calls.md#hub-connection-calls).
 
 `--mode window` opens a native macOS window through AppKit, while `--mode offscreen` renders without a window on macOS and Windows. Pass `--hidden` or set `CALIPER_TEST_NO_WINDOW=1` (or `CALIPER_HIDDEN=1`) to run `--mode window` with no visible window. When `CALIPER_RUN_DIR` and `CALIPER_RUN_LINK_FILE` are set, `mnist_train` defaults to `--mode none`, and `Session::serve()` writes the stream link file atomically.
 

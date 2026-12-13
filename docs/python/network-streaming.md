@@ -35,17 +35,17 @@ Multiple producers can stream to one hub, and multiple viewers can watch that hu
 
 A script calls `show()`, `points()`, `series()`, `histogram()`, `scene()`, and `watch()` once, regardless of which viewers attach. Every open route inspects each call, and every route with an attached viewer takes its own snapshot. Local sessions write to shared memory and in-process windows use a local render thread ([Live Sessions](live-streaming.md)). The network route sends copies over a loopback WebSocket.
 
-View names, arguments, rate limits, and device-side preparation remain identical across routes. As a result, the same training script displays in Caliper App, a notebook widget, and Caliper JS at the same time.
+View names, arguments, and rate limits stay the same across routes. On a system with all three viewers, the same training script can display in Caliper App, a notebook widget, and Caliper JS at the same time.
 
-Only snapshot delivery differs. Local transports share physical tensor pages with zero copies ([Zero-Copy Tensors](zero-copy-tensors.md)). A WebSocket transmits raw bytes, so the network route copies reduced snapshots off the device into pinned host memory and encodes binary wire frames. The zero-copy property thus applies only to local shared-memory sessions and in-process windows.
+Local transports share physical tensor pages with zero copies ([Zero-Copy Tensors](zero-copy-tensors.md)). The network route uses host memory to encode each snapshot as a binary wire frame.
 
 In a browser, each `<caliper-view>` element selects its renderer per view ([Renderer Selection](../web/browser-elements.md#renderer-selection)). When WebGPU provides an adapter and the WebAssembly views are installed, Caliper's compiled views draw heatmaps, images, points, series, histograms, and scenes on the GPU. Otherwise, TypeScript views draw with Canvas 2D. Both paths share selection, picking, and hover gestures in source coordinates, so `widget.selection` and `server.events()` never depend on the browser renderer.
 
 ## Device-Side Reduction
 
-Training tensors can exceed what any viewer needs to draw. A 4096 by 4096 `float32` weight occupies 64 MiB, which produces 3.75 GiB/s at 60 snapshots per second for a small widget. The network transport thus runs every index, reduction, mosaic, and budget pool directly on the compute device before copying a single byte. Under the default budget, a heatmap pools to at most 512 by 512 values, or 1 MiB ([Data Views](data-views.md)).
+Training tensors can exceed what a viewer needs to draw. Under the default budget, a heatmap pools to at most 512 by 512 values, or 1 MiB ([Data Views](data-views.md)). For MPS, the network route reduces tensors on the device before it copies each snapshot into pinned host memory. For CUDA, the snapshot plan copies tensors to the CPU and prepares the snapshot there.
 
-Reduction must stay on the device because reading the full tensor back to host memory wastes bandwidth and stalls PyTorch's MPS queue ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). The browser never computes tensor reductions, and PyTorch remains native inside the producer process.
+The producer computes tensor reductions. See the MPS measurements in [Platform and Memory](../development/platform-and-memory.md#live-streaming).
 
 ## Latest-Wins Delivery
 
@@ -57,11 +57,11 @@ Series views form the one exception because loss curves require every point. A s
 
 The producer retains the newest 1,048,576 values per series whether or not a viewer subscribes, exceeding the protocol minimum of 4,096. A viewer that joins late receives that retained history first and then continues with live deltas. Because every delta carries an absolute index, a late viewer draws the exact same curve.
 
-Outside retained series values, the producer performs no snapshot work for views that have no active subscription. A notebook displaying one view pays only for that view.
+The producer sends snapshots only for views with active subscriptions. For a named CUDA view, offer registration or refresh can copy tensors to the CPU before the producer checks for a subscription.
 
 ## Non-Blocking Training
 
-Every view call queues device-side reduction and a non-blocking copy into pinned host memory, then returns immediately to the training loop. Encoding and socket I/O run outside the training thread. A slow viewer or a disconnect never blocks training. Always pass `loss.detach()` or `loss` directly rather than `loss.item()`, because `.item()` synchronizes the GPU inside Python.
+An MPS view call queues device-side reduction and a non-blocking copy into pinned host memory. A CUDA view call can wait for the copy to the CPU. Encoding and socket I/O run outside the training thread. A slow viewer or a disconnect never blocks training. Pass `loss.detach()` or `loss` directly to avoid the GPU synchronization in `loss.item()`.
 
 To minimize GIL contention, `caliper._netio` moves HTTP serving, framing, coalescing, and socket sends onto a C++ thread ([Native Modules](native-modules.md)). Due views snapshot together on a shared tick. When a watched script calls `caliper.step()` with GPU programs active, the adaptive cadence controller sets those ticks. Fast loops typically tick a few times per second while every series value arrives in batches ([Views in the Cadence](../agents/gpu-programs.md#views-in-the-cadence)). Scripts without `caliper.step()` tick on the clock at up to 60 Hz.
 
@@ -73,9 +73,9 @@ Network streaming delivers reduced snapshots over loopback on one machine with t
 
 | Limit | Value |
 |---|---|
-| Platform | macOS only. Caliper Py and the server build and test on macOS. |
+| Platform | macOS and the Linux aarch64 training build |
 | Machine | The browser must run on the producer host because widgets connect to `127.0.0.1`. |
-| Copies | Every network snapshot copies off the device after device-side reduction. |
+| Copies | MPS copies after device-side reduction. CUDA copies to the CPU for snapshot preparation. |
 | Browser Work | Browsers draw snapshots and run no model code or library Instruments. |
 | WebAssembly Heap | 32-bit WebAssembly caps the view module heap at 512 MiB, bounding snapshot sizes. |
 | Browser Copy | Browsers copy snapshots from WebAssembly memory into the browser GPU process. |
@@ -84,7 +84,7 @@ Network streaming delivers reduced snapshots over loopback on one machine with t
 | Widget Traits | Notebook `selection` and `data_view` traits sync over Jupyter messages between cells, while widget pickers work live over the stream. |
 | Stream Order | One WebSocket delivers frames in order, so a large snapshot delays frames behind it. |
 | Queued Requests | The native sender queues at most 256 viewer requests per connection and closes peers that flood unread replies with code 1008. |
-| Throughput Kept | 95.4 to 99.0 % of a commit-matched control with one or two viewers ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). |
+| Throughput Kept (MPS Measurement) | 95.4 to 99.0 % of a commit-matched control with one or two viewers ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). |
 
 ## Security
 

@@ -438,7 +438,7 @@ if(TARGET caliper)
         "-DBUILD_TYPE=$<CONFIG>"
         "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_new_build.cmake")
-    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 34
+    set_tests_properties(caliper_cli_new_builds PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "cli;sdk" TIMEOUT 900 COST 34
         RESOURCE_LOCK cmake_install)
 
     # `caliper build`: the template configured, built and checked against
@@ -457,7 +457,7 @@ if(TARGET caliper)
             "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_build.cmake")
-        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 27
+        set_tests_properties(caliper_cli_build PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "cli;sdk" TIMEOUT 900 COST 27
             RESOURCE_LOCK cmake_install)
     endif()
 
@@ -1066,6 +1066,15 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/class-separation-work" --ctest)
     set_tests_properties(caliper_class_separation_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
+        SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
+
+    # Two real runs, one of 4,400 steps: the 900 s hang guard of caliper_dashboard_viewer_acceptance.
+    add_test(NAME caliper_chart_history_acceptance COMMAND "${_acceptance_python}"
+        "${CMAKE_SOURCE_DIR}/tests/acceptance/chart_history.py"
+        "${CMAKE_CURRENT_BINARY_DIR}/chart-history-captures"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_CURRENT_BINARY_DIR}/chart-history-work" --ctest)
+    set_tests_properties(caliper_chart_history_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 900
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
     # Same 300 s CTest hang guard as caliper_class_separation_acceptance and caliper_m17_demo_acceptance.

@@ -30,6 +30,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -566,7 +567,7 @@ struct World {
     }
     // Hang guard: stops a stuck test, not a speed bar.
     bool until(const std::function<bool()>& done, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
         while (std::chrono::steady_clock::now() < end) {
             once();
             if (done()) return true;
@@ -1844,7 +1845,7 @@ uint64_t series_end_before(const Peer& v, uint32_t sub, int n) {
 // so that the hub holds data in the viewer's send queue and pending for it.
 // Hang guard: stops a stuck drain wait, not a speed bar.
 bool drain_slowly(Peer& p, Peer& v, const std::function<bool()>& done, int ms = 10000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     for (int i = 0; std::chrono::steady_clock::now() < end; ++i) {
         p.poll(0);
         if (i % 6 == 0) v.poll(0);
@@ -2550,7 +2551,7 @@ TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coa
     // Stop reading on `slow` and fill its TCP buffer plus hub send queue with 48 KiB snapshots
     // (each fits inside the 64 KiB max_queued_bytes individually, leaving ~15 KiB of queue room).
     w.peers.erase(std::find(w.peers.begin(), w.peers.end(), slow.get()));
-    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(10));   // hang guard
     for (int i = 0;
          (h.stats().queued_bytes < 32 * 1024 || h.stats().snapshots_superseded < 3) &&
          std::chrono::steady_clock::now() < stall_limit;

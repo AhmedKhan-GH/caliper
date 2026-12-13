@@ -10,7 +10,7 @@
  *       Resolves ONLY the nine cuMem* symbols the pool needs — no toolkit link,
  *       no host-internal headers (those of src/host), no cuInit (torch owns the ctx).
  *   §2  ExportablePool — a CUDAPluggableAllocator whose alloc fn cuMemCreate's
- *       shareable blocks + registers them; a c10::cuda::MemPool over it; a
+ *       shareable blocks + registers them; a Torch MemPool over it; a
  *       Scope RAII that routes in-scope tensor allocations into the pool.
  *   §3  to_bridge() glue — resolves a tensor's device ptr in the AllocRegistry,
  *       imports its block into the bridge once (cached by base; negative-cached
@@ -28,10 +28,9 @@
  *         MempoolId_t, std::function<bool(cudaStream_t)>)
  *   - c10/cuda/CUDACachingAllocator.h:379  endAllocateToPool(DeviceIndex,MempoolId_t)
  *   - c10/cuda/CUDACachingAllocator.h:417  releasePool(DeviceIndex,MempoolId_t)
- * The custom-allocator-per-MemPool mechanism itself is documented at
- * CUDACachingAllocator.h:455-493 ("route allocations to a user provided
- * allocator ... active_pool->allocator()->raw_alloc(size)"). Runtime routing is
- * validated on hardware in Task 6; this header is compiled out on macOS.
+ * Newer Torch versions use ATen/cuda/MemPool.h. That pool owns a reference
+ * on its construction device. Each allocation scope holds a separate
+ * reference, as in torch.cuda.use_mem_pool.
  */
 #include <caliper/adapters/alloc_registry.hpp>
 #include <caliper/caliper.hpp>
@@ -59,6 +58,13 @@
 #if CALIPER_EXPORTABLE_POOL_CUDA
 #include <torch/csrc/cuda/CUDAPluggableAllocator.h>
 #include <c10/cuda/CUDACachingAllocator.h>
+#if __has_include(<ATen/cuda/MemPool.h>)
+#include <ATen/cuda/MemPool.h>
+#include <c10/cuda/CUDAGuard.h>
+#define CALIPER_EXPORTABLE_POOL_ATEN 1
+#else
+#define CALIPER_EXPORTABLE_POOL_ATEN 0
+#endif
 
 #include <map>
 #include <memory>
@@ -241,24 +247,30 @@ public:
         Scope& operator=(Scope&&)      = delete;
         ~Scope() {
             if (owner_) {
-                c10::cuda::CUDACachingAllocator::endAllocateToPool(
-                    static_cast<c10::DeviceIndex>(owner_->device_),
-                    owner_->pool_->id());
+                const auto device = static_cast<c10::DeviceIndex>(owner_->device_);
+                const auto id = owner_->pool_->id();
+                c10::cuda::CUDACachingAllocator::endAllocateToPool(device, id);
+#if CALIPER_EXPORTABLE_POOL_ATEN
+                c10::cuda::CUDACachingAllocator::releasePool(device, id);
+#endif
             }
-            // ctx_ destructor pops the MemPoolContext (restores the prior pool).
         }
     private:
         friend class ExportablePool;
         explicit Scope(ExportablePool* owner) {
             if (!owner || !owner->ok_) return;
-            owner_ = owner;
+#if !CALIPER_EXPORTABLE_POOL_ATEN
             ctx_ = std::make_unique<c10::cuda::MemPoolContext>(owner->pool_.get());
+#endif
             c10::cuda::CUDACachingAllocator::beginAllocateToPool(
                 static_cast<c10::DeviceIndex>(owner->device_), owner->pool_->id(),
                 [](cudaStream_t) { return true; });   // route every stream
+            owner_ = owner;
         }
-        ExportablePool*                                 owner_ = nullptr;
-        std::unique_ptr<c10::cuda::MemPoolContext>      ctx_;
+        ExportablePool* owner_ = nullptr;
+#if !CALIPER_EXPORTABLE_POOL_ATEN
+        std::unique_ptr<c10::cuda::MemPoolContext> ctx_;
+#endif
     };
 
     explicit ExportablePool(int device_index) : device_(device_index) {
@@ -269,25 +281,39 @@ public:
         // uninitialized per-device table terminates the process when the pool
         // scope is the process's FIRST CUDA use. Force init here.
         if (!torch::cuda::is_available()) return;   // ok_ stays false -> fallback
+#if CALIPER_EXPORTABLE_POOL_ATEN
+        at::globalContext().lazyInitDevice(at::kCUDA);
+#else
         at::globalContext().lazyInitCUDA();
+#endif
         allocator_ = torch::cuda::CUDAPluggableAllocator::createCustomAllocator(
             [this](size_t size, int device, cudaStream_t stream) {
                 return alloc_block(size, device, stream);
             },
             [this](void* ptr, size_t, int, cudaStream_t) { free_block(ptr); });
         if (!allocator_) return;
+#if CALIPER_EXPORTABLE_POOL_ATEN
+        const c10::cuda::CUDAGuard guard(static_cast<c10::DeviceIndex>(device_));
+        pool_ = std::make_unique<at::cuda::MemPool>(allocator_);
+#else
         pool_ = std::make_unique<c10::cuda::MemPool>(allocator_.get(),
                                                      /*is_user_created=*/true);
+#endif
         ok_ = true;
     }
 
     ~ExportablePool() {
+#if CALIPER_EXPORTABLE_POOL_ATEN
+        // Torch can call free_block() when its pool releases cached memory.
+        pool_.reset();
+#else
         if (ok_ && pool_) {
             // Drop torch's bookkeeping for this private pool; then reclaim any
             // block the allocator still holds (frees VA + shareable handle).
             c10::cuda::CUDACachingAllocator::releasePool(
                 static_cast<c10::DeviceIndex>(device_), pool_->id());
         }
+#endif
         std::lock_guard<std::mutex> lock(mu_);
         // The destructor is a frame-thread call site, so bridge releases are
         // legal here: drain whatever the allocator callbacks queued, then
@@ -469,7 +495,11 @@ private:
 
     AllocRegistry registry_;
     std::shared_ptr<c10::cuda::CUDACachingAllocator::CUDAAllocator> allocator_;
+#if CALIPER_EXPORTABLE_POOL_ATEN
+    std::unique_ptr<at::cuda::MemPool> pool_;
+#else
     std::unique_ptr<c10::cuda::MemPool>                             pool_;
+#endif
 
     std::mutex                         mu_;      // guards the maps below
     std::map<uintptr_t, Block>         blocks_;
@@ -610,3 +640,5 @@ private:
 #endif  // CALIPER_EXPORTABLE_POOL_CUDA / __APPLE__
 
 }  // namespace caliper::adapters
+
+#undef CALIPER_EXPORTABLE_POOL_ATEN
