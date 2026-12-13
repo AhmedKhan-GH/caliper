@@ -2542,6 +2542,10 @@ TEST_CASE("ui_piece: live publication preserves newer state edits") {
     using namespace caliper_ui;
     PanelSurface surface;
     UiPanelHost host{UiPanelHost::Mode::Live};
+    // Without a quality budget the display does not wait for a draw, so an
+    // edit can arrive between the submission and the collection.
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 0;
     host.set_piece("probe", "probe", R"luau(
 return { draw = function(_ctx: UiContext)
     local x = state.get("probe_x") :: number
@@ -2556,7 +2560,7 @@ return { draw = function(_ctx: UiContext)
     state.set("score_case", y * (29 - w) + x + 1)
     state.set("positions", (29 - w) * (29 - h))
 end }
-)luau");
+)luau", limits);
     UiFrameInput input;
     input.states = {{"probe_x", 9}, {"probe_y", 21}, {"cover_width", 6}, {"cover_height", 6}};
     const auto draw = [&] {
@@ -2639,8 +2643,10 @@ TEST_CASE("ui_piece: late collection preserves live frame quality") {
     ScopedUiClock display_clock;
     PanelSurface surface;
     UiPanelHost host{UiPanelHost::Mode::Live};
+    // A budget below one tick of the wait clock keeps the collection late:
+    // the display does not wait for the draw inside its frame.
     UiFrameLimits limits;
-    REQUIRE(limits.quality_frame_ms > 0);
+    limits.quality_frame_ms = 1e-7;
     host.set_piece("quality", "quality", R"luau(
 return { draw = function(_ctx: UiContext) ui.text("Simple frame") end }
 )luau", limits);
@@ -2739,6 +2745,92 @@ end }
     }, [](const auto& output) { return output.published; });
     CHECK(wrote(out, "updated"));
     CHECK(wrote(out, "direct"));
+}
+
+TEST_CASE("ui_piece: a quick live draw with scene requests publishes in its display frame") {
+    using namespace caliper_ui;
+    struct Scene final : UiSceneProvider {
+        int requests = 0;
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            ++requests;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override { ++requests; }
+        void stage_lines(std::string_view, const UiSceneLines&) override { ++requests; }
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override { return {float(x), float(y)}; }
+        std::tuple<double, double, double> pixels_to_world(float x, float y, double z) const override { return {x, y, z}; }
+        UiSceneInput finish_viewport(ImDrawList*) override {
+            ++requests;
+            return {};
+        }
+        void abort_viewport() override {}
+    };
+    const char* source = R"luau(
+return { draw = function(_ctx: UiContext)
+    if scene.begin("axes", 120, 60) then
+        scene.lines("grid", {xs = {0, 1}, ys = {0, 1}})
+        scene.points("digits", {xs = {1}, ys = {2}})
+        scene.lines("trajectory", {xs = {0, 2}, ys = {0, 2}})
+        scene.finish()
+    end
+    state.set("echo", state.get("turn"))
+end }
+)luau";
+    // Each live draw posts five renderer requests.
+    const auto run = [&](double quality_frame_ms, const auto& check) {
+        PanelSurface surface;
+        Scene scene;
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = quality_frame_ms;
+        host.set_piece("axes", "axes", source, limits);
+        UiFrameInput input;
+        input.states = {{"turn", 0}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        check(scene, input, draw);
+    };
+
+    SUBCASE("the display serves all requests of a draw within the wait") {
+        // The wait is long so that a sanitizer or a busy machine cannot hold the draw.
+        run(10000, [](Scene& scene, UiFrameInput& input, const auto& draw) {
+            for (int turn = 1; turn <= 4; ++turn) {
+                input.states["turn"] = turn;
+                const int before = scene.requests;
+                const auto out = draw();
+                REQUIRE(out.published);
+                CHECK_FALSE(out.kept_last_good_frame);
+                CHECK(scene.requests == before + 5);
+                REQUIRE(wrote(out, "echo"));
+                for (const auto& write : out.state_writes)
+                    if (write.id == "echo") CHECK(write.value == turn);
+            }
+        });
+    }
+    SUBCASE("without a wait the display serves one request in each frame") {
+        run(0, [](Scene& scene, UiFrameInput&, const auto& draw) {
+            int draws = 0;
+            const int before = scene.requests;
+            draw_live_until([&] {
+                const int served = scene.requests;
+                auto out = draw();
+                ++draws;
+                CHECK(scene.requests <= served + 1);
+                return out;
+            }, [](const auto& frame) { return frame.published; });
+            CHECK(scene.requests == before + 5);
+            CHECK(draws >= 6);
+        });
+    }
 }
 
 TEST_CASE("ui_piece: native Stop retains output and Restart starts a new VM") {

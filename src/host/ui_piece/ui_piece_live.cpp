@@ -585,10 +585,12 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
     if (generation) {
         // An idle piece draws for this display frame. A draw that ends
         // within the wait below publishes in the same frame.
-        if (!hidden && diagnostic.ok() && generation->phase == Generation::Idle && !candidate_.pixels.valid() &&
-            !out.source_gate.unavailable)
-            submit(true);
         auto phase = generation->phase.load();
+        if (!hidden && diagnostic.ok() && phase == Generation::Idle && !candidate_.pixels.valid() &&
+            !out.source_gate.unavailable) {
+            submit(true);
+            if (generation->phase != Generation::Idle) phase = Generation::Drawing;
+        }
         if (phase == Generation::Drawing) {
             UiPieceService::Renderer renderer{provider_, images_, display, bindings_};
             // A draw posts one renderer request for each scene or texture
@@ -596,22 +598,24 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             // finished draw in the same frame. The total wait for one draw
             // stays within the frame quality budget of the piece. After that
             // a slower draw gets one request per frame and the display holds
-            // the last frame.
+            // the last frame. A budget below one clock tick gives no wait.
+            using Wait = std::chrono::steady_clock;
+            bool waited = false;
             for (;;) {
                 if (auto failure = generation->service.poll(renderer)) {
                     if (generation == worker_) cancel(failure);
                     break;
                 }
-                if (generation != worker_ || generation->phase != Generation::Drawing ||
-                    wait_left_ <= wait_left_.zero()) break;
-                const auto from = std::chrono::steady_clock::now();
+                const auto left = std::chrono::duration_cast<Wait::duration>(wait_left_);
+                if (generation != worker_ || left <= left.zero()) break;
+                const auto from = Wait::now();
                 const bool more = generation->service.await_request(
-                    from + std::chrono::duration_cast<std::chrono::steady_clock::duration>(wait_left_),
-                    [&] { return generation->phase != Generation::Drawing; });
-                wait_left_ -= std::chrono::steady_clock::now() - from;
+                    from + left, [&] { return generation->phase != Generation::Drawing; });
+                wait_left_ -= Wait::now() - from;
+                waited = true;
                 if (!more) break;
             }
-            if (generation == worker_) phase = generation->phase.load();
+            if (waited && generation == worker_) phase = generation->phase.load();
         }
         if (phase == Generation::Failed) diagnostic = generation->error;
         if (phase == Generation::Complete) receive(display, out);
