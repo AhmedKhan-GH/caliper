@@ -224,7 +224,7 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     REQUIRE(list.contains("result"));
     CHECK_FALSE(list["result"].contains("resultType"));
     CHECK_FALSE(list["result"].contains("ttlMs"));
-    CHECK(list["result"]["tools"].size() == command_table().size() - 3 + 1);  // 101 commands plus tool_schema
+    CHECK(list["result"]["tools"].size() == command_table().size() - 7 + 1);  // the commands agents may run (not undo, redo, the card decision, chat.*) plus tool_schema
 
     const json missing = h.request(7, "resources/read", {{"uri", "caliper://docs/none.md"}});
     const json seven = 7;
@@ -271,7 +271,7 @@ TEST_CASE("modern requests carry their revision and get the revision's result fi
     CHECK(list["result"]["resultType"] == "complete");
     CHECK(list["result"]["ttlMs"] == 0);
     CHECK(list["result"]["cacheScope"] == "public");
-    CHECK(list["result"]["tools"].size() == command_table().size() - 3 + 1);  // 101 commands plus tool_schema
+    CHECK(list["result"]["tools"].size() == command_table().size() - 7 + 1);  // the commands agents may run (not undo, redo, the card decision, chat.*) plus tool_schema
     CHECK(tool_declarations_bytes(list["result"]["tools"]) <= ToolTableLimits::max_declarations_bytes);
     for (const auto& t : list["result"]["tools"]) {
         CHECK(command_code_points(t["description"].get<std::string>()) <= ToolTableLimits::max_description_chars);

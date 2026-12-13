@@ -518,6 +518,15 @@ CommandResult CommandRegistry::invoke(CommandInvocation inv) {
                           "approval.decide is the person's own decision on a review card, from Caliper App or its "
                           "browser page only.",
                           "origin"));
+    // The side chat's conversation is the person's: only the person's own UI
+    // reads it, writes to it or answers its agent's permission requests. An
+    // agent never writes to its own conversation or answers its own request,
+    // a UI piece sends as the origin agent, and the viewer link reads only
+    // the blueprint page.
+    if (inv.name.rfind("chat.", 0) == 0 && inv.origin != CommandOrigin::ui)
+        return CommandResult::failure(
+            inv.id, Error(caliper_codes::kCommandNotAllowed,
+                          inv.name + " is the person's own side chat, from Caliper App's own UI only.", "origin"));
     // The person's own commands (history.undo and history.redo) are refused
     // to agents before any policy or history work, so they are never journaled.
     if (!entry.descriptor.agents && (inv.origin == CommandOrigin::agent || inv.origin == CommandOrigin::mcp))

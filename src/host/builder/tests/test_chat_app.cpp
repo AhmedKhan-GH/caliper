@@ -5,8 +5,9 @@
 //   - The blueprint page: a dashboard built by a command script, the chat opened
 //     with ⌘L Chat's toggle, a turn in which the stub agent adds a panel
 //     through caliper-mcp, held for review and approved through the
-//     approval cards' test-only decisions file, Ask in chat from ⌘K with its
-//     draft, and the agent ending. The app was started without --api, so the
+//     approval cards' test-only decisions file, the conversation read back
+//     through chat.get as a second window reads it, Ask in chat from ⌘K
+//     with its draft, and the agent ending. The app was started without --api, so the
 //     chat starts Caliper API, on 127.0.0.1 whatever its settings file says,
 //     and stops it when the agent ends.
 //   - The acceptance case "plot attention entropy per layer while it trains":
@@ -168,7 +169,8 @@ TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the 
         "type Add a panel of the learning rate; wait 3; key enter; chat item tool catalog.describe in_progress; "
         "wait 5; shot t-2; touch " + (gates / "turn").string() + "; chat item approval panel.create waiting; "
         "cards 1; shot t-3; append " + decisions.string() + " approve panel.create agent; chat item stop - DONE; "
-        "wait 10; shot t-4; focus curves; wait 3; leave; key cmd+k; until unavailable; wait 3; "
+        "wait 10; shot t-4; chat get " + (root / "chat-read.json").string() + "; "
+        "focus curves; wait 3; leave; key cmd+k; until unavailable; wait 3; "
         "type Build a loader for the validation logs; wait 3; key enter; chat draft; wait 5; shot t-5; "
         "chat focus; wait 3; key enter; wait 30; chat until ready; chat focus; wait 3; "
         "type copy-api; wait 3; key enter; wait 30; chat until ready; chat focus; wait 3; "
@@ -209,6 +211,23 @@ TEST_CASE("chat app: the side chat on the hidden app's blueprint page, with the 
     CHECK(run.err.find("panel.create (agent) approved") != std::string::npos);
     // Ask in chat put a draft in the chat's input.
     CHECK(run.err.find("chat draft of") != std::string::npos);
+    // A second window's read of the turn: chat.get from the origin ui gave
+    // every item and the header as the pane held them (the step compares
+    // them), with the agent's call and its approval row decided.
+    CHECK(run.err.find("[ui] chat get: ") != std::string::npos);
+    {
+        const json read = json::parse(read_file(root / "chat-read.json"), nullptr, false);
+        REQUIRE(read.is_object());
+        CHECK(read["header"]["agent"] == "Stub agent");
+        bool person = false, approved = false;
+        for (const json& it : read["items"]) {
+            person = person || (it["kind"] == "person" && it.value("text", "") == "Add a panel of the learning rate");
+            approved = approved || (it["kind"] == "approval" && it.value("command", "") == "panel.create" &&
+                                    it.value("status", "") == "approved");
+        }
+        CHECK(person);
+        CHECK(approved);
+    }
     // The chat started Caliper API on loopback, whatever the settings say,
     // and stopped it when its agent ended.
     const std::string started = "[chat] Caliper API started on 127.0.0.1:";

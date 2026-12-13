@@ -54,7 +54,7 @@ TEST_CASE("every command of the table that agents may run becomes one valid tool
     std::vector<CommandDescriptor> table;
     for (const auto& d : command_table())
         if (d.agents) table.push_back(d);
-    REQUIRE(table.size() == command_table().size() - 3);
+    REQUIRE(table.size() == command_table().size() - 7);   // not undo, redo, the card decision and chat.*
     ToolTableBuild b = build_tool_table(command_table(), "built-in");
     REQUIRE(b.error.ok());
     REQUIRE(b.table);
@@ -211,7 +211,7 @@ TEST_CASE("the app's table is parsed strictly and a bad command is dropped alone
     ToolTableBuild ok = parse_app_command_table(body);
     REQUIRE(ok.error.ok());
     CHECK(ok.table->source == "app");
-    const std::size_t agents_may = command_table().size() - 3;  // not history.undo, history.redo, approval.decide
+    const std::size_t agents_may = command_table().size() - 7;  // not history.undo, history.redo, approval.decide, chat.*
     CHECK(ok.table->commands.size() == agents_may);
     CHECK(ok.dropped.empty());
     // The same table from the app and built in has the same fingerprint.

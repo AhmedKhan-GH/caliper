@@ -3843,7 +3843,7 @@ copies = [
 ]
 
 [limit.query_max_json_bytes]
-summary = "Maximum serialized JSON bytes returned in one data.query page before a next_cursor split."
+summary = "Maximum serialized JSON bytes returned in one data.query or chat.get page before the next page."
 source = "8 MiB page payload bound that matches Caliper MCP message size in session_internal.h."
 status = "active"
 class = "input_safety"
