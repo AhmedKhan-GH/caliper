@@ -528,6 +528,33 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
     CHECK(snapshot.stats[1] == 7);
 }
 
+#ifdef __APPLE__
+TEST_CASE("live/posix: a dead control of another protocol version is reclaimed on Apple") {
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    {
+        const int fd = shm_open(ctl_name(test.token).c_str(), O_RDWR, 0);
+        REQUIRE(fd >= 0);
+        void* p = mmap(nullptr, ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        REQUIRE(p != MAP_FAILED);
+        static_cast<CaliperLiveControl*>(p)->version = CALIPER_LIVE_PROTOCOL_VERSION + 1;
+        munmap(p, ctl_bytes());
+    }
+    // The producer runs: its control and record stay.
+    CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
+    CHECK(shm_exists(ctl_name(test.token)));
+    REQUIRE(kill(child.pid, SIGKILL) == 0);
+    REQUIRE(child.finish() >= 0);
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+    CHECK(open_client(test.root.c_str(), test.token.c_str()));
+}
+#endif
+
 #ifdef __linux__
 TEST_CASE("live/posix: producer death during Linux allocation leaves no orphan") {
     Session test;
@@ -713,18 +740,34 @@ TEST_CASE("live/posix: the reader lock admits one reader without a heartbeat") {
     Session test;
     auto client = open_client(test.root.c_str(), test.token.c_str());
     REQUIRE(client);
+    auto d = points(2);
+    auto* view = caliper_live_client_add_view(client.get(), &d);
+    REQUIRE(view);
+    REQUIRE(publish(view, 5));
     auto first = open_reader(test, nullptr);
     std::string error;
     CHECK_FALSE(open_shm_source(test.token, nullptr, &error, nullptr));
     CHECK(error.find("one viewer per session") != std::string::npos);
-    // A fork child of the reader holds no lock and returns no claims.
+    std::vector<SourceView> views;
+    REQUIRE(first->sync(&views));
+    Snapshot held;
+    REQUIRE(first->take(views.at(0).key, 0, &held));
+    const auto* header = static_cast<const CaliperLiveSegmentHeader*>(held.host_base);
+    // A fork child of the reader holds no lock. It cannot read the session
+    // through its copy of the source, and it returns no claims.
     const pid_t pid = fork();
     REQUIRE(pid >= 0);
     if (!pid) {
+        Snapshot stolen;
+        const bool used = first->take(views.at(0).key, 0, &stolen);
+        first->unclaim(views.at(0).key);
         first.reset();
-        _exit(0);
+        _exit(used ? 1 : 0);
     }
-    REQUIRE(waitpid(pid, nullptr, 0) == pid);
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    CHECK(WEXITSTATUS(status) == 0);
+    CHECK(load_seqcst(&header->viewer_reading_slot) == held.slot);
     CHECK_FALSE(open_shm_source(test.token, nullptr, &error, nullptr));
     first.reset();
     CHECK(open_shm_source(test.token, nullptr, &error, nullptr));
@@ -740,11 +783,35 @@ TEST_CASE("live/posix: cleanup leaves an object that the dead producer did not l
     // The producer died after a collision on its first view name: the row has
     // the name under an odd generation, and the object belongs to another.
     const auto other = seg_name(test.token, 1);
-    REQUIRE(shm_unlink(other.c_str()) == 0);
-    const int fd = shm_open(other.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    REQUIRE(fd >= 0);
-    close(fd);
-    {
+    const auto other_path = "/dev/shm" + other;
+    bool pending = true;
+    SUBCASE("an empty object") {
+        REQUIRE(shm_unlink(other.c_str()) == 0);
+        const int fd = shm_open(other.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+        REQUIRE(fd >= 0);
+        close(fd);
+    }
+    SUBCASE("a symbolic link") {
+        REQUIRE(shm_unlink(other.c_str()) == 0);
+        REQUIRE(symlink("/dev/null", other_path.c_str()) == 0);
+    }
+    SUBCASE("a FIFO without a writer") {
+        REQUIRE(shm_unlink(other.c_str()) == 0);
+        REQUIRE(mkfifo(other_path.c_str(), 0600) == 0);
+    }
+    SUBCASE("a view with a layout that a reader refuses") {
+        // The table names this object as an active view of the dead producer.
+        pending = false;
+        const int fd = shm_open(other.c_str(), O_RDWR, 0);
+        REQUIRE(fd >= 0);
+        void* p = mmap(nullptr, sizeof(CaliperLiveSegmentHeader), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        REQUIRE(p != MAP_FAILED);
+        auto* h = static_cast<CaliperLiveSegmentHeader*>(p);
+        h->stats_offset[0] = h->slot_offset[0];
+        munmap(p, sizeof(CaliperLiveSegmentHeader));
+    }
+    if (pending) {
         MappedControl control(test.token);
         control.ctl->generation |= 1;
         control.ctl->views[0].state = CALIPER_LIVE_ENTRY_FREE;
@@ -753,9 +820,10 @@ TEST_CASE("live/posix: cleanup leaves an object that the dead producer did not l
     CHECK_FALSE(std::filesystem::exists(path));
     CHECK_FALSE(shm_exists(ctl_name(test.token)));
     CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
-    CHECK(shm_exists(other));
+    struct stat st{};
+    CHECK(lstat(other_path.c_str(), &st) == 0);
     CHECK(open_client(test.root.c_str(), test.token.c_str()));
-    CHECK(shm_unlink(other.c_str()) == 0);
+    CHECK(unlink(other_path.c_str()) == 0);
 }
 
 namespace {
@@ -810,6 +878,8 @@ void fork_in_lock_window(const std::string& dir, const std::string& path, bool a
     REQUIRE(pipe(fork_ready) == 0);
     REQUIRE(pipe(fork_release) == 0);
     auto opener = [&] { return open((dir + "/.lock").c_str(), O_WRONLY | O_CLOEXEC); };
+    // A failed requirement must not leave a joinable thread for the next subcase.
+    struct Join { ~Join() { if (fork_thread.joinable()) fork_thread.join(); } } join;
     {
         if (at_open) LockFd::window() = fork_in_window;
         LockFd lock(opener);
@@ -906,6 +976,30 @@ TEST_CASE("live/posix: a dead session of the token goes before the new control r
     CHECK_FALSE(shm_exists(ctl_name(test.token)));
     CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
     CHECK(open_client(test.root.c_str(), test.token.c_str()));
+}
+
+TEST_CASE("live/posix: a reader of a dead session does not map a view of the next producer") {
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    auto old_reader = open_reader(test, nullptr);
+    const int32_t old_pid = child.pid;
+    REQUIRE(kill(child.pid, SIGKILL) == 0);
+    REQUIRE(child.finish() >= 0);
+    auto next = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(next);
+    auto d = points(2);
+    auto* view = caliper_live_client_add_view(next.get(), &d);
+    REQUIRE(view);
+    REQUIRE(info(view).segment_name == seg_name(test.token, 1));
+    // The next producer can have the PID of the first in another PID namespace.
+    auto* h = static_cast<CaliperLiveSegmentHeader*>(info(view).host_ptr);
+    h->writer_pid = old_pid;
+    store_seqcst(&h->viewer_reading_slot, 1u);
+    std::vector<SourceView> views;
+    old_reader->sync(&views);
+    CHECK(views.empty());
+    CHECK(load_seqcst(&h->viewer_reading_slot) == 1u);
 }
 
 TEST_CASE("live/posix: proc stat identity and allocation refusal") {

@@ -44,6 +44,14 @@
 namespace caliper_live {
 namespace {
 
+// Discovery and cleanup open names that another program can replace. On Linux
+// a FIFO under such a name must not stop the open.
+#ifdef __linux__
+constexpr int kPeekFlags = O_RDONLY | O_NONBLOCK;
+#else
+constexpr int kPeekFlags = O_RDONLY;
+#endif
+
 // An open descriptor remains tied to the original object even if the name
 // is removed or replaced. Writers do not resize an initialized segment.
 bool shm_size_ok(const struct stat& st, uint64_t len) {
@@ -123,12 +131,14 @@ public:
     }
 
     void heartbeat() override {
+        if (!admitted()) return;
         store_release(&ctl_->viewer_pid, (int32_t)getpid());
         store_release(&ctl_->viewer_heartbeat_ns, now_ns());
     }
 
     bool sync(std::vector<SourceView>* views) override {
         // Seqlock read of the table: equal, even generations around the copy.
+        if (!admitted()) return false;
         const uint64_t g1 = load_acquire(&ctl_->generation);
         if (g1 == gen_seen_ || (g1 & 1)) return false;
         std::vector<CaliperLiveViewEntry> table(CALIPER_LIVE_MAX_VIEWS);
@@ -163,7 +173,7 @@ public:
 
     bool take(uint64_t key, uint64_t after_seq, Snapshot* out) override {
         Mapped* m = find(key);
-        if (!m) return false;
+        if (!m || !admitted()) return false;
         CaliperLiveSegmentHeader* h = m->hdr;
         uint64_t seq = load_acquire(&h->seq);
         if (seq == 0 || seq == after_seq) return false;
@@ -214,20 +224,20 @@ public:
 
     void release_prev(uint64_t key) override {
         Mapped* m = find(key);
-        if (!m || m->prev == CALIPER_LIVE_SLOT_NONE) return;
+        if (!m || m->prev == CALIPER_LIVE_SLOT_NONE || !admitted()) return;
         store_seqcst(&m->hdr->viewer_prev_slot, CALIPER_LIVE_SLOT_NONE);
         m->prev = CALIPER_LIVE_SLOT_NONE;
     }
 
     void unclaim(uint64_t key) override {
         Mapped* m = find(key);
-        if (!m || m->layout.slot_count == 1) return;
+        if (!m || m->layout.slot_count == 1 || !admitted()) return;
         restore(*m);
     }
 
     void drew(uint64_t key, uint64_t seq, uint64_t skipped) override {
         Mapped* m = find(key);
-        if (!m) return;
+        if (!m || !admitted()) return;
         store_release(&m->hdr->viewer_seq, seq);
         if (skipped) fetch_add(&m->hdr->skipped_viewer, skipped);
     }
@@ -238,6 +248,28 @@ public:
     }
 
 private:
+    // The reader words of the session belong to the source that holds the
+    // reader lock. A fork child has the object but not the lock.
+    bool admitted() const {
+#ifdef __linux__
+        return lock_.get() >= 0;
+#else
+        return true;
+#endif
+    }
+
+#ifdef __linux__
+    // True while the control name is still the control of this source. A
+    // producer links views only while its control has the name, and an
+    // unlinked control does not get the name back. A view that the source
+    // opened before a true result thus belongs to this control's producer.
+    bool control_has_name() const {
+        struct stat mine{}, named{};
+        return fstat(lock_.get(), &mine) == 0 &&
+               lstat(("/dev/shm" + ctl_name(session_)).c_str(), &named) == 0 && same_file(mine, named);
+    }
+#endif
+
     struct Mapped {
         uint64_t    key = 0;
         std::string name;
@@ -333,6 +365,10 @@ private:
 
         m->mapping = map_view_segment(e.segment, e.segment_bytes);
         if (!m->mapping) return false;   // removed before we got here
+#ifdef __linux__
+        // A new producer of the same token can link the same view name.
+        if (!control_has_name()) return false;
+#endif
         auto* h = static_cast<CaliperLiveSegmentHeader*>(m->mapping.get());
         CaliperLiveSegmentHeader layout{};
         layout.magic = h->magic;
@@ -399,6 +435,7 @@ struct CtlPeek {
     bool     ok = false;
     uint64_t magic = 0;
     int32_t  client_pid = 0;
+    int32_t  any_version_pid = 0;   // from a control with the Caliper magic, of any protocol
     uint64_t start_ms = 0;
     uint32_t state = 0;
     int32_t  views = 0;
@@ -416,8 +453,11 @@ CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
     const auto* c = static_cast<const CaliperLiveControl*>(p);
     r.inspected = true;
     r.magic = load_acquire(&c->magic);
+    // Shared structs are append-only, so the PID has one position in each version.
+    if (r.magic == CALIPER_LIVE_CTL_MAGIC) r.any_version_pid = c->client_pid;
     if (r.magic == CALIPER_LIVE_CTL_MAGIC && c->version == CALIPER_LIVE_PROTOCOL_VERSION &&
-        c->struct_size >= sizeof(CaliperLiveControl) && c->entry_size == sizeof(CaliperLiveViewEntry) &&
+        c->struct_size >= sizeof(CaliperLiveControl) && c->struct_size <= len &&
+        c->entry_size == sizeof(CaliperLiveViewEntry) &&
         c->max_views == CALIPER_LIVE_MAX_VIEWS && c->client_pid > 0 &&
         cstr(c->session, sizeof c->session) == session) {
         r.ok = true;
@@ -445,7 +485,7 @@ CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
 }
 
 CtlPeek peek_ctl(const std::string& session) {
-    const int fd = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
+    const int fd = shm_open(ctl_name(session).c_str(), kPeekFlags, 0);
     if (fd < 0) return {};
     struct stat st{};
     CtlPeek result;
@@ -515,8 +555,10 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
     if (parsed.ec != std::errc{} || parsed.ptr != end || !id || id > kMaxViewId ||
         name != seg_name(session, id)) return true;
 
-    const int fd = shm_open(name.c_str(), O_RDONLY, 0);
-    if (fd < 0) return errno == ENOENT || (foreign && errno == EACCES);
+    const int fd = shm_open(name.c_str(), kPeekFlags, 0);
+    // A link, a FIFO without a writer or an object of another mode is not a view.
+    if (fd < 0)
+        return errno == ENOENT || (foreign && (errno == EACCES || errno == ELOOP || errno == ENXIO));
     struct stat st{};
     if (fstat(fd, &st) != 0) { close(fd); return false; }
     if (st.st_uid != getuid() || st.st_size < (off_t)sizeof(CaliperLiveSegmentHeader) ||
@@ -533,14 +575,19 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
     const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && h->version == CALIPER_LIVE_PROTOCOL_VERSION &&
                        h->struct_size >= sizeof(*h) && h->segment_bytes == (uint64_t)st.st_size &&
                        h->view_id == id && h->writer_pid > 0 &&
-                       (pid ? h->writer_pid == pid : !pid_alive(h->writer_pid));
+                       (pid ? h->writer_pid == pid : !pid_alive(h->writer_pid))
+#ifdef __linux__
+                       // A complete view passes the same layout checks as for a reader.
+                       && header_ok(h, (uint64_t)st.st_size, nullptr)
+#endif
+                       ;
     // A legacy Darwin record can pair an empty control with an empty view.
     const bool empty = ctl && !ctl->magic && !h->magic && !h->writer_pid && !h->view_id;
     auto mapping = own_mapping(p, sizeof(*h));
     if (!owned && !empty) return foreign;
 
     if (!ctl) {
-        const int current = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
+        const int current = shm_open(ctl_name(session).c_str(), kPeekFlags, 0);
         if (current >= 0) { close(current); return false; }
         if (errno != ENOENT) return false;
     }
@@ -557,7 +604,7 @@ enum class ControlOwner { Unknown, Alive, Dead };
 
 bool control_is_current(const std::string& session, const struct stat& identity,
                         const CtlPeek& before) {
-    const int fd = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
+    const int fd = shm_open(ctl_name(session).c_str(), kPeekFlags, 0);
     if (fd < 0) return false;
     struct stat current{};
     bool matches = fstat(fd, &current) == 0 && same_file(identity, current);
@@ -588,7 +635,7 @@ bool reclaim_orphan_view(const std::string& session, const std::string& name) {
 
 #ifdef __linux__
 static ControlOwner control_owner(const SessionFile& record) {
-    const int fd = shm_open(ctl_name(record.session).c_str(), O_RDONLY, 0);
+    const int fd = shm_open(ctl_name(record.session).c_str(), kPeekFlags, 0);
     if (fd < 0) return ControlOwner::Unknown;
     struct stat st{};
     ControlOwner owner = ControlOwner::Unknown;
@@ -627,7 +674,7 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     // mappings. Read the control through a second description of the inode.
     auto peek = [&] {
         CtlPeek result;
-        const int view = shm_open(name.c_str(), O_RDONLY, 0);
+        const int view = shm_open(name.c_str(), kPeekFlags, 0);
         if (view < 0) return result;
         struct stat same{};
         if (fstat(view, &same) == 0 && same_file(st, same)) result = peek_ctl(view, same, session);
@@ -662,7 +709,7 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
 // the PID in the control is the proof of life there.
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const std::string name = ctl_name(session);
-    const int fd = shm_open(name.c_str(), O_RDONLY, 0);
+    const int fd = shm_open(name.c_str(), kPeekFlags, 0);
     if (fd < 0) {
         if (errno != ENOENT) return false;
         // Older Darwin listers removed the control first. Finish only the
@@ -680,7 +727,11 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
         close(fd);
         return true;   // Only the obsolete record belongs to this cleanup.
     }
-    const bool dead = ctl.ok && (stale || !pid_alive(ctl.client_pid));
+    // A control with the Caliper magic and another protocol is still a Caliper
+    // control. Its dead producer leaves it reclaimable, as before the port.
+    const bool other_version = !ctl.ok && ctl.any_version_pid > 0 &&
+                               (stale ? ctl.any_version_pid == stale->pid : !pid_alive(ctl.any_version_pid));
+    const bool dead = other_version || (ctl.ok && (stale || !pid_alive(ctl.client_pid)));
     const bool short_control = stale && st.st_size >= 0 &&
                                (uint64_t)st.st_size < sizeof(CaliperLiveControl);
     const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0) ||

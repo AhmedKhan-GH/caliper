@@ -13,6 +13,7 @@
 #include "app_paths.h"   // caliper::app_data_dir (honours the embed data_dir override)
 #include "../env_gen.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -554,6 +555,7 @@ public:
         {
             std::lock_guard<std::mutex> lk(mu());
             shut();
+            enroll();
             const int fd = opener();
             error = errno;
             if (window()) window()();
@@ -564,6 +566,7 @@ public:
     void take(LockFd& from) {
         std::lock_guard<std::mutex> lk(mu());
         shut();
+        enroll();
         fd_ = std::exchange(from.fd_, -1);
     }
     void close() {
@@ -582,6 +585,10 @@ private:
         ::close(fd_);
         fd_ = -1;
     }
+    void enroll() {
+        auto& v = all();
+        if (std::find(v.begin(), v.end(), this) == v.end()) v.push_back(this);
+    }
     static std::mutex& mu() { static std::mutex m; return m; }
     static std::vector<LockFd*>& all() { static std::vector<LockFd*> v; return v; }
     static void prepare() { mu().lock(); }
@@ -589,6 +596,9 @@ private:
     static void child() {
         for (LockFd* lock : all())
             if (lock->fd_ >= 0) { ::close(lock->fd_); lock->fd_ = -1; }
+        // An object on the stack of another thread has no owner in the child,
+        // so no entry stays. An object that opens again enrolls again.
+        all().clear();
         mu().unlock();
     }
     int fd_ = -1;
@@ -608,11 +618,19 @@ public:
         // A lock needs no access mode. Write access lets NFS emulate the lock,
         // and read access is the alternative when a umask removed write access.
         const std::string file = dir + "/.lock";
+        // O_NONBLOCK: a FIFO under this name must not stop the open.
         lock_.open([&] {
-            const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-            return fd < 0 && errno == EACCES ? open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC) : fd;
+            const int flags = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+            const int fd = open(file.c_str(), O_WRONLY | O_CREAT | flags, 0600);
+            return fd < 0 && errno == EACCES ? open(file.c_str(), O_RDONLY | flags) : fd;
         });
         if (lock_.get() < 0) return;
+        struct stat st{};
+        if (fstat(lock_.get(), &st) != 0 || !S_ISREG(st.st_mode)) {
+            lock_.close();
+            errno = EINVAL;
+            return;
+        }
         int rc;
         do { rc = flock(lock_.get(), wait ? LOCK_EX : LOCK_EX | LOCK_NB); } while (rc < 0 && errno == EINTR);
         if (rc < 0) { const int error = errno; lock_.close(); errno = error; }
