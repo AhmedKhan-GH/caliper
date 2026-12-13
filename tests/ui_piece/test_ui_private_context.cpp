@@ -2538,6 +2538,64 @@ static auto draw_live_until(const Draw& draw, const Ready& ready) {
     return output;
 }
 
+TEST_CASE("ui_piece: live publication preserves newer state edits") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_piece("probe", "probe", R"luau(
+return { draw = function(_ctx: UiContext)
+    local x = state.get("probe_x") :: number
+    local y = state.get("probe_y") :: number
+    local w = state.get("cover_width") :: number
+    local h = state.get("cover_height") :: number
+    ui.text("Probe")
+    state.set("cover_width", w)
+    state.set("cover_height", h)
+    state.set("probe_x", x)
+    state.set("probe_y", y)
+    state.set("score_case", y * (29 - w) + x + 1)
+    state.set("positions", (29 - w) * (29 - h))
+end }
+)luau");
+    UiFrameInput input;
+    input.states = {{"probe_x", 9}, {"probe_y", 21}, {"cover_width", 6}, {"cover_height", 6}};
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto publish = [&] {
+        auto out = draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+
+    publish();
+    REQUIRE(input.states["score_case"] == 493);
+    REQUIRE(input.states["positions"] == 529);
+    // The next draw takes the old coordinates. Edit only x before collection.
+    REQUIRE_FALSE(draw().published);
+    input.states["probe_x"] = 10;
+    const auto previous = publish();
+    CHECK_FALSE(wrote(previous, "probe_x"));
+    CHECK(wrote(previous, "probe_y"));
+    CHECK(input.states["probe_x"] == 10);
+    publish();
+    CHECK(input.states["score_case"] == 494);
+
+    REQUIRE_FALSE(draw().published);
+    input.states["cover_width"] = 9;
+    input.states["cover_height"] = 5;
+    publish();
+    CHECK(input.states["cover_width"] == 9);
+    CHECK(input.states["cover_height"] == 5);
+    publish();
+    CHECK(input.states["positions"] == 480);
+}
+
 TEST_CASE("ui_piece: a live nested scrollbar preserves the last complete bound body") {
     using namespace caliper_ui;
     PanelSurface surface;
