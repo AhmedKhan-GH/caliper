@@ -2002,10 +2002,12 @@ void LandingScreen::draw_instruments(const Context& ctx) {
 void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx) {
     if (saved_unavailable(ctx, entry)) {
         if (ctx.saved_loading) {
-            // Progress is state: teal.
-            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, col::live_mark);
+            // The label crosses the fill. Blend the live mark over an opaque track.
+            const ImU32 fill = ImAlphaBlendColors(col::deep, sternbild::with_alpha(col::live_mark, 153));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, col::deep);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, fill);
             ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-1, ImGui::GetTextLineHeight()), "Loading");
-            ImGui::PopStyleColor();
+            ImGui::PopStyleColor(2);
         } else
             ImGui::TextUnformatted(ctx.saved_error.c_str());
         row_status_[ctx.loader->saved_id(entry)] = ctx.saved_loading ? "Loading" : ctx.saved_error;
