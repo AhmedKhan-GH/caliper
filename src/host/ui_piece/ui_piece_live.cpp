@@ -133,12 +133,21 @@ struct UiLivePanel::Generation {
                 draw(vm);
                 heap = vm.current_memory_bytes();
                 if (service.stop) break;
-                phase = Complete;
+                settle(Complete);
             }
         } catch (const std::exception& e) {
             error = {caliper_codes::kProgramUiError, e.what()};
-            phase = Failed;
+            settle(Failed);
         }
+    }
+
+    // The display can wait for the end of a draw inside a frame.
+    void settle(Phase next) {
+        {
+            std::lock_guard lock(service.mutex);
+            phase = next;
+        }
+        service.wake.notify_all();
     }
 
     void draw(UiVm& vm) {
@@ -364,6 +373,7 @@ void UiLivePanel::dispatch(const UiPieceContextScope& parent, const ImGuiViewpor
     parent.restore();
     start_ = UiClock::now();
     start_frame_ = parent.imgui->FrameCount;
+    wait_left_ = std::chrono::duration<double, std::milli>(limits_.quality_frame_ms);
     {
         std::lock_guard lock(job.service.mutex);
         job.phase = Generation::Drawing;
@@ -551,13 +561,31 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
     out.source_gate = caliper::source_gate(bindings, cursor_step(input));
     const auto generation = worker_;
     if (generation) {
-        const auto phase = generation->phase.load();
-        if (phase == Generation::Failed) diagnostic = generation->error;
+        auto phase = generation->phase.load();
         if (phase == Generation::Drawing) {
             UiPieceService::Renderer renderer{provider_, images_, display, bindings_};
-            if (auto failure = generation->service.poll(renderer); failure && generation == worker_)
-                cancel(failure);
+            // A draw makes several renderer requests. Serve them in this
+            // frame while the worker keeps posting them, and take a finished
+            // draw in the same frame. The wait for one draw stays within the
+            // frame quality budget of the piece. A slower draw gets one
+            // request per frame and the display holds the last frame.
+            for (;;) {
+                bool served = false;
+                if (auto failure = generation->service.poll(renderer, &served)) {
+                    if (generation == worker_) cancel(failure);
+                    break;
+                }
+                if (!served || generation != worker_ || wait_left_ <= wait_left_.zero()) break;
+                const auto from = std::chrono::steady_clock::now();
+                const bool more = generation->service.await_request(
+                    from + std::chrono::duration_cast<std::chrono::steady_clock::duration>(wait_left_),
+                    [&] { return generation->phase != Generation::Drawing; });
+                wait_left_ -= std::chrono::steady_clock::now() - from;
+                if (!more) break;
+            }
+            if (generation == worker_) phase = generation->phase.load();
         }
+        if (phase == Generation::Failed) diagnostic = generation->error;
         if (phase == Generation::Complete) receive(display, out);
     }
     if (candidate_.pixels.valid()) {

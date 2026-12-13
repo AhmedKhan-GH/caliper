@@ -3,9 +3,11 @@
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_piece_render_owner.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <mutex>
 #include <utility>
 
@@ -28,7 +30,11 @@ public:
     std::mutex mutex;
     std::condition_variable wake;
     void cancel();
-    std::exception_ptr poll(Renderer& renderer);
+    // Serves the pending request, if any. `served` reports whether one ran.
+    std::exception_ptr poll(Renderer& renderer, bool* served = nullptr);
+    // Display side. Waits until the worker posts its next request, `settled`
+    // holds or the deadline passes. True means a request is pending.
+    bool await_request(std::chrono::steady_clock::time_point deadline, const std::function<bool()>& settled);
     void prepare(ImGuiContext& piece, unsigned int bank, std::uint64_t readback);
     std::vector<std::string> copies;
 

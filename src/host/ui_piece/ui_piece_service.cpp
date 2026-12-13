@@ -18,16 +18,27 @@ void UiPieceService::request(Request work) {
     // cannot inspect the private contexts until it owns this loan.
     Loan loan{work, {}};
     pending_ = &loan;
+    // The display can wait for this request inside a frame.
+    wake.notify_all();
     // A reentrant close can revoke a reply while the renderer still holds
     // the loan. Keep the stack alive until the renderer leaves that scope.
     wake.wait(lock, [&] { return !servicing_ && !pending_; });
 }
 
-std::exception_ptr UiPieceService::poll(Renderer& renderer) {
+bool UiPieceService::await_request(std::chrono::steady_clock::time_point deadline,
+                                   const std::function<bool()>& settled) {
+    std::unique_lock lock(mutex);
+    wake.wait_until(lock, deadline, [&] { return pending_ || stop || settled(); });
+    return pending_ && !stop;
+}
+
+std::exception_ptr UiPieceService::poll(Renderer& renderer, bool* served) {
+    if (served) *served = false;
     Loan* loan;
     {
         std::lock_guard lock(mutex);
         if (!pending_ || stop) return {};
+        if (served) *served = true;
         servicing_ = true;
         loan = std::exchange(pending_, nullptr);
     }
@@ -59,7 +70,7 @@ std::exception_ptr UiPieceService::poll(Renderer& renderer) {
         if (failure) stop = true;
         servicing_ = false;
     }
-    wake.notify_one();
+    wake.notify_all();
     return failure;
 }
 

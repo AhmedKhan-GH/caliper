@@ -56,6 +56,7 @@ private:
     ImRect button_;
     int control_frame_ = -1;
     int start_frame_ = -1;
+    std::chrono::duration<double, std::milli> wait_left_{};
     std::uint64_t frames_ = 0;
     std::uint64_t dismissal_ = 0;
     Frame shown_;
