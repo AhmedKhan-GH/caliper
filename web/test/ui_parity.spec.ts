@@ -1204,9 +1204,12 @@ end }
     test('Finite Bound-Source Draw Across Browser Frames', async ({ page }) => {
       const step = 12;
       const value = 42;
+      const initialProbeX = 9;
+      const editedProbeX = 10;
       const label = `Bound input ${value}`;
       const source = `--!strict
 return { draw = function(_ctx: UiContext): ()
+    local probe_x = state.get("probe_x")
     local input = sources.tensor("input")
     if not input then error("expected bound input") end
     local value = input.values[1]
@@ -1216,6 +1219,9 @@ return { draw = function(_ctx: UiContext): ()
     end)
     -- The accumulator runs at the top level of draw after the child callback returns.
     if state.get("bound_draw_total") == nil then
+        if type(probe_x) ~= "number" then error("expected numeric probe_x") end
+        state.set("probe_x", probe_x)
+        state.set("bound_draw_probe_x", probe_x)
         state.set("bound_draw_value", value)
         ${finiteAccumulator.replaceAll('\n', '\n        ')}
         state.set("bound_draw_total", total)
@@ -1223,30 +1229,66 @@ return { draw = function(_ctx: UiContext): ()
 end }
 `;
 
-      type DrawObservation = { held: boolean; premature: UiStats | null; first: UiStats | null };
-      await page.addInitScript(({ id, label }) => {
+      type DrawObservation = {
+        held: boolean;
+        premature: UiStats | null;
+        edit: { previous: unknown; shared: unknown; accepted: boolean } | null;
+        first: UiStats | null;
+        shared: Record<string, unknown> | null;
+      };
+      await page.addInitScript(({ id, label, editedProbeX }) => {
         const w = window as any;
-        const observed: DrawObservation = { held: false, premature: null, first: null };
+        const observed: DrawObservation = { held: false, premature: null, edit: null, first: null, shared: null };
         w.__boundDrawObservation = observed;
         const observe = () => {
-          const stats: (UiStats & { shownStep: number | null }) | undefined =
-            w.caliperBlueprint?.debugState().uiPieces?.[id]?.stats;
+          const blueprint = w.caliperBlueprint;
+          const pageState = blueprint?.debugState();
+          const stats: (UiStats & { shownStep: number | null }) | undefined = pageState?.uiPieces?.[id]?.stats;
           if (stats?.partialFrame) observed.premature = stats;
           if (stats?.state === 'held' && stats.heldMark) {
             observed.held = true;
             if (stats.frames !== 0 || stats.shownStep !== null ||
+                stats.stateValues.bound_draw_probe_x !== undefined ||
                 stats.stateValues.bound_draw_value !== undefined || stats.stateValues.bound_draw_total !== undefined ||
                 stats.widgets.some((widget) => widget.label === label)) {
               observed.premature = stats;
             }
+            if (stats.frames === 0 && !observed.edit) {
+              const views = blueprint.uiPieces;
+              const handle = views.mounts.get(id).handle;
+              const feed = handle.feedUiState;
+              let accepted = false;
+              // The feed accepts state now. The next browser frame publishes statistics.
+              handle.feedUiState = (states: Record<string, unknown>) => {
+                const ok: boolean = feed.call(handle, states);
+                accepted = ok && states.probe_x === editedProbeX;
+                return ok;
+              };
+              try {
+                views.localState.probe_x = editedProbeX;
+                views.syncStates();
+              } finally {
+                handle.feedUiState = feed;
+              }
+              observed.edit = {
+                previous: stats.stateValues.probe_x,
+                shared: blueprint.debugState().localState.probe_x,
+                accepted,
+              };
+            }
           }
-          if (stats?.frames) observed.first = stats;
-          else requestAnimationFrame(observe);
+          if (stats?.frames) {
+            observed.first = stats;
+            observed.shared = pageState.localState;
+          } else {
+            requestAnimationFrame(observe);
+          }
         };
         requestAnimationFrame(observe);
-      }, { id: panel, label });
+      }, { id: panel, label, editedProbeX });
 
       const { pageErrors } = await openPiece(page, source, (data) => {
+        data.states = { probe_x: initialProbeX };
         data.tensors = { input: { dtype: 'f32', shape: [1], values: [value] } };
         data.bound_sources = [{ source: 'input', slot: 'input', state: 'ready', step }];
       });
@@ -1254,16 +1296,24 @@ end }
         const observed = (window as any).__boundDrawObservation;
         return observed?.first ? observed : false;
       }, undefined, { timeout: WAIT_MS });
-      const { held, premature, first } = await match.jsonValue() as DrawObservation;
+      const { held, premature, edit, first, shared } = await match.jsonValue() as DrawObservation;
       await match.dispose();
       expect(held, 'Held before the first bound frame').toBe(true);
       expect(premature).toBeNull();
+      expect(edit, 'The page edit reached the state feed during Held').toEqual({
+        previous: initialProbeX, shared: editedProbeX, accepted: true,
+      });
       expect(first).toMatchObject({
         state: 'ready', sourcesBound: 1, sourcesReady: 1, shownStep: step, partialFrame: false, errorCard: false,
-        stateValues: { bound_draw_value: value, bound_draw_total: finiteTotal },
+        stateValues: { bound_draw_value: value, bound_draw_total: finiteTotal, bound_draw_probe_x: initialProbeX },
       });
       expect(first?.widgets.some((widget) => widget.kind === 'button' && widget.label === label)).toBe(true);
       expect(pageErrors).toEqual([]);
+      expect(shared, 'The draw still publishes unrelated writes to the page').toMatchObject({
+        bound_draw_probe_x: initialProbeX, bound_draw_value: value, bound_draw_total: finiteTotal,
+      });
+      expect({ panel: first?.stateValues.probe_x, page: shared?.probe_x }, 'The first publication preserves the page edit')
+        .toEqual({ panel: editedProbeX, page: editedProbeX });
     });
 
     test('Held Draw Output, Stop, and Fresh Restart', async ({ page }) => {
