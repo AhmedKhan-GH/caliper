@@ -18,6 +18,9 @@ enum class UiPiecePopup { None, Measuring, Visible, Clipped };
 
 class UiPieceReplay {
 public:
+    // Display controls sit above the piece and below the host popup windows.
+    static ImDrawList* control_draw_list();
+
     // Track a private list whose vertex colors can change until the parent Render().
     // The token expires at the next private frame or context shutdown.
     static std::weak_ptr<const void> track_color_updates(ImDrawList* list);

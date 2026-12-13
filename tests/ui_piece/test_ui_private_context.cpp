@@ -2636,11 +2636,30 @@ return { draw = function(_ctx: UiContext) ui.text("Unreachable") end }
     caliper_ui::UiFrameInput input;
     input.held_mark_in_chrome = false;
     ImVec2 pointer{3, 3};
-    const auto draw = [&](bool down = false) {
+    caliper_ui::UiLookColors look;
+    look.accent = 0xFF319462u;
+    ImDrawList* menu_list = nullptr;
+    ImRect row;
+    bool clicked = false;
+    const auto draw = [&](bool down = false, bool open_menu = false) {
         surface.begin(pointer, down);
         ++input.frame;
         host.control_press();
-        const auto out = host.draw({12, 12}, {300, 250}, input, {});
+        const auto out = host.draw({12, 12}, {300, 250}, input, look);
+        // The page submits its panel menu after it draws all the panels.
+        if (open_menu) ImGui::OpenPopup("##panel.menu");
+        if (ImGui::IsPopupOpen("##panel.menu"))
+            ImGui::SetNextWindowPos({pointer.x - 12, pointer.y - 8});
+        if (ImGui::BeginPopup("##panel.menu")) {
+            menu_list = ImGui::GetWindowDrawList();
+            if (ImGui::InvisibleButton("Remove panel", {160, 26})) {
+                clicked = true;
+                ImGui::CloseCurrentPopup();
+            }
+            row = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            menu_list->AddText(row.Min, IM_COL32_WHITE, "Remove panel");
+            ImGui::EndPopup();
+        }
         surface.end();
         CHECK_MESSAGE(out.error.ok(), out.error.message);
         CHECK_FALSE(out.published);
@@ -2656,6 +2675,30 @@ return { draw = function(_ctx: UiContext) ui.text("Unreachable") end }
     REQUIRE(stop != held.widgets.end());
     const auto& rect = stop->rect;
     pointer = {rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    SUBCASE("Stop on the uncovered chip") {}
+    SUBCASE("the host menu paints above Stop and owns the overlapping press") {
+        draw(false, true);
+        const auto visible = draw();
+        REQUIRE(visible.running);
+        REQUIRE_FALSE(visible.widgets.empty());
+        REQUIRE(visible.widgets.back().label == "Stop");
+        const auto& button = visible.widgets.back().rect;
+        REQUIRE(ImRect(button[0], button[1], button[0] + button[2], button[1] + button[3]).Contains(pointer));
+        REQUIRE(row.Contains(pointer));
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        const auto menu = std::find(lists.begin(), lists.end(), menu_list);
+        REQUIRE(menu != lists.end());
+        const auto chip = std::find_if(lists.begin(), lists.end(), [&](const ImDrawList* list) {
+            return std::any_of(list->VtxBuffer.begin(), list->VtxBuffer.end(),
+                [&](const ImDrawVert& vertex) { return vertex.col == look.accent; });
+        });
+        REQUIRE(chip != lists.end());
+        CHECK(chip < menu);
+        CHECK(draw(true).running);
+        CHECK(draw().running);
+        REQUIRE(clicked);
+        draw();
+    }
     const auto stopped = draw(true);
     CHECK(stopped.stopped);
     CHECK_FALSE(stopped.running);

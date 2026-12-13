@@ -466,12 +466,16 @@ bool UiLivePanel::pressed() {
     const auto& io = ImGui::GetIO();
     if (control_frame_ < 0 || ImGui::GetFrameCount() != control_frame_ + 1 ||
         !io.MouseClicked[ImGuiMouseButton_Left] || !button_.Contains(io.MousePos)) return false;
+    // A display popup owns its part of the button. A replayed piece popup
+    // has no window in this context and stays below the control.
+    const auto* hovered = ImGui::GetCurrentContext()->HoveredWindow;
+    if (hovered && (hovered->RootWindow->Flags & ImGuiWindowFlags_Popup)) return false;
     UiPieceInput::claim_control(*ImGui::GetCurrentContext());
     return true;
 }
 
 void UiLivePanel::control(ImVec2 min, ImVec2 max, const UiLookColors& look, UiPanelDrawOutput& out) {
-    auto* list = ImGui::GetForegroundDrawList(ImGui::GetWindowViewport());
+    auto* list = UiPieceReplay::control_draw_list();
     const char* action = stopped ? "Restart" : "Stop";
     char status[80];
     if (stopped) std::snprintf(status, sizeof(status), "Stopped");

@@ -155,6 +155,7 @@ struct Destination {
     std::vector<Texture> atlas_textures;
     std::vector<std::unique_ptr<Placement>> placements;
     std::vector<std::unique_ptr<ImDrawList, DeleteDrawList>> output;
+    std::unordered_map<ImGuiID, ImDrawList*> controls;
     std::unordered_map<const CapturedList*, ColorRefresh> colors;
 
     void retire_textures() {
@@ -322,7 +323,7 @@ void compose_anchor(Destination& destination, ImDrawList& anchor, ImVector<ImDra
 }
 
 void compose(Destination& destination) {
-    if (destination.placements.empty())
+    if (destination.placements.empty() && destination.controls.empty())
         return;
     ImGuiContext& context = *destination.context;
     const auto owners = draw_list_owners(context);
@@ -363,6 +364,13 @@ void compose(Destination& destination) {
                 for (ImDrawList* list : popups) add(list);
             if (i == tooltip_at)
                 for (ImDrawList* list : tooltips) add(list);
+            if (i == popup_at) {
+                const auto control = destination.controls.find(viewport->ID);
+                if (control != destination.controls.end()) {
+                    control->second->_PopUnusedDrawCmd();
+                    add(control->second);
+                }
+            }
             if (i < body.Size)
                 add(body[i]);
         }
@@ -381,6 +389,7 @@ void destination_hook(ImGuiContext*, ImGuiContextHook* hook) {
         (*owner)->colors.clear();
     } else {
         (*owner)->colors.clear();
+        (*owner)->controls.clear();
         (*owner)->output.clear();
         (*owner)->placements.clear();
         (*owner)->retire_textures();
@@ -501,6 +510,27 @@ Texture transfer_atlas(Source& source, ImTextureData& texture, Destination& dest
 }
 
 }  // namespace
+
+ImDrawList* UiPieceReplay::control_draw_list() {
+    auto* context = ImGui::GetCurrentContext();
+    auto* viewport = ImGui::GetWindowViewport();
+    if (context->OpenPopupStack.empty())
+        return ImGui::GetForegroundDrawList(viewport);
+
+    // The host can submit its menus after the panels. Use their final draw
+    // order, including when first load has no piece frame to replay.
+    auto destination = destination_state(context);
+    auto*& list = destination->controls[viewport->ID];
+    if (!list) {
+        list = destination->keep(IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData()));
+        list->_OwnerName = "##PieceControls";
+        list->_ResetForNewFrame();
+        list->PushTexture(context->IO.Fonts->TexRef);
+        list->PushClipRect(viewport->Pos,
+            ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y));
+    }
+    return list;
+}
 
 std::weak_ptr<const void> UiPieceReplay::track_color_updates(ImDrawList* list) {
     Source& source = source_state(ImGui::GetCurrentContext());
