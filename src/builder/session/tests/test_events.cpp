@@ -89,7 +89,7 @@ CommandInvocation wait_call(json args) {
 
 TEST_CASE("the event kinds have stable names and the ring keeps 1024 events") {
     for (EventKind k : {EventKind::pick, EventKind::select, EventKind::control, EventKind::run, EventKind::blueprint,
-                        EventKind::approval, EventKind::program, EventKind::state, EventKind::cursor})
+                        EventKind::approval, EventKind::program, EventKind::state, EventKind::cursor, EventKind::chat})
         CHECK(event_kind_from_name(event_kind_name(k)) == k);
     CHECK_FALSE(event_kind_from_name("hover"));
     CHECK(EventRing::kCapacity == 1024);
@@ -130,6 +130,18 @@ TEST_CASE("events: the ring numbers events from 1, stamps their time and gives t
     CHECK(cleared["entities"] == json::array());
     CHECK_FALSE(cleared.contains("space"));
     CHECK(j.size() == 8);   // the six common keys, entity and index
+    // A change of the side chat's conversation carries its state and stamp,
+    // never its text, because every origin that reads the ring sees it.
+    EventRing chats;
+    Event chat = make(EventKind::chat);
+    chat.fields = {{"state", "running"}, {"stamp", 12}, {"text", "the person's message"}};
+    chats.push(chat);
+    const json c = event_json(chats.read(0, {}, 1).events.at(0));
+    CHECK(c["kind"] == "chat");
+    CHECK(c["state"] == "running");
+    CHECK(c["stamp"] == 12);
+    CHECK_FALSE(c.contains("text"));
+    CHECK(c.size() == 8);   // the six common keys, state and stamp
 
     ring.close();
     CHECK(ring.push(make(EventKind::pick)) == 0);   // later pushes are dropped

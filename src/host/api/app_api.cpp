@@ -74,7 +74,13 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
 
     caliper_api::Options o;
     o.port = (uint16_t)(cl.api_port >= 0 ? cl.api_port : caliper_api::kDefaultPort);
-    o.token = caliper_net::random_token();
+    // The person's session token: from --api-token-file, with the checks of
+    // serve's --token-file, or a new one.
+    if (!cl.api_token_file.empty()) {
+        if (!caliper_net::read_token_file(cl.api_token_file, &o.token, err)) return false;
+    } else {
+        o.token = caliper_net::random_token();
+    }
     // The blueprint page's link carries a token of its own, which opens only the
     // page and its read-only commands (api_server.h, THE BLUEPRINT PAGE).
     do o.viewer_token = caliper_net::random_token();
@@ -110,10 +116,14 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
         file_.clear();
         file_text_.clear();
     }
-    // The person's token is on this line only; the API file holds the token
-    // for outside agents, whose commands are reviewed in the app.
-    out << "[api] " << caliper_names::kProductHttpApiTitle << " on " << server_->base_url()
-        << " with the session token " << server_->token();
+    // A token the app made is on this line only, as Jupyter Server prints the
+    // token it generates. A token from the person's file is never printed: the
+    // line names the file (Jupyter Server logs a configured token as "...").
+    // The API file holds the token for outside agents, whose commands are
+    // reviewed in the app.
+    out << "[api] " << caliper_names::kProductHttpApiTitle << " on " << server_->base_url();
+    if (cl.api_token_file.empty()) out << " with the session token " << server_->token();
+    else out << " with the session token from " << cl.api_token_file;
     if (!file_.empty()) out << " (agents read " << file_ << ", whose commands are reviewed)";
     out << std::endl;
     if (!caliper_api::blueprint_page_html().empty())

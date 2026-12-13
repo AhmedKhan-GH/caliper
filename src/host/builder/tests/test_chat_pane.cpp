@@ -2,8 +2,9 @@
 // toggle and its key, the column it claims after the page's strips so the
 // canvas keeps the rest, Ask in chat opening it with the handoff draft, a
 // command approval of the agent's turn as one row, the line it writes when
-// the app starts Caliper API for it, and the hook that lets the app stop
-// that API when the agent ends. A real AppSession runs on the test's thread
+// the app starts Caliper API for it, the hook that lets the app stop that API
+// when the agent ends, and the pane as the session's chat control with its
+// chat event. A real AppSession runs on the test's thread
 // as the app's frame loop does; the agents are the stub agents.
 #include "api/api_server.h"
 #include "api/session_gateway.h"
@@ -22,6 +23,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -546,4 +548,121 @@ TEST_CASE("chat pane: answer_permission answers an open agent permission request
     CHECK(pane.answer_permission("deny") == "Edit demo.blueprint.toml");
     REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
     pane.shutdown();
+}
+
+// The pane is the session's chat control (chat_control.h): the commands of a
+// second window read and act on the same conversation from the origin ui,
+// and one chat event marks each frame in which an item appeared, a status
+// changed or the header changed.
+TEST_CASE("chat pane: the chat commands read and act on the pane's conversation, and the chat event marks its changes") {
+    const fs::path dir = fresh("chat-pane-commands");
+    fs::create_directories(dir / "empty");
+    const fs::path api = dir / "api.json";
+    std::ofstream(api) << "{}\n";
+    const std::string path = (dir / "side-chat.json").string();
+    REQUIRE(write_chat_settings(path, stub_settings()));   // the pane is closed
+    App a(dir / "ws");
+    ChatPane pane;
+    ChatPane::Options o;
+    o.settings_path = path;
+    o.path = (dir / "empty").string();
+    ChatPane::Hooks h;
+    h.start_api = [&](std::string*, std::string*) { return api.string(); };
+    pane.start(o, h);
+    REQUIRE(a.run(pane, [&] { return a.app.session() != nullptr; }));
+    caliper_builder::Session& session = *a.app.session();
+
+    // Before the chat is made: an empty conversation, and nothing to cancel.
+    caliper_builder::CommandResult r = invoke(session, "chat.get", json::object());
+    REQUIRE(r.ok);
+    CHECK(r.result["header"]["state"] == "none");
+    CHECK(r.result["items"].empty());
+    CHECK(invoke(session, "chat.cancel", json::object()).result["state"] == "none");
+    CHECK(invoke(session, "chat.answer", {{"item", 1}, {"option", "allow"}}).error.code == "acp.unknown_permission");
+
+    // A send makes the chat without opening the pane, and starts the agent;
+    // the first message carries the opening context, as the pane's does.
+    r = invoke(session, "chat.send", {{"text", "hello"}});
+    REQUIRE(r.ok);
+    CHECK(r.result["state"] == "starting");
+    CHECK_FALSE(pane.open());
+    CHECK(invoke(session, "chat.send", {{"text", "again"}}).error.code == "acp.turn_active");
+    REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
+    SideChat* chat = chat_pane_chat(pane);
+    REQUIRE(chat != nullptr);
+    // A message that is empty once trimmed is refused, with nothing added.
+    const size_t items = chat->items().size();
+    r = invoke(session, "chat.send", {{"text", "  "}});
+    CHECK(r.error.code == "command.invalid_args");
+    CHECK(r.error.where == "args.text");
+    CHECK(chat->items().size() == items);
+
+    // chat.get gives each item as the pane holds it, and after a stamp only what changed.
+    r = invoke(session, "chat.get", {{"since", 0}});
+    REQUIRE(r.ok);
+    CHECK(r.result["stamp"] == chat->stamp());
+    CHECK(r.result["header"] == chat_header_to_json(chat->header()));
+    REQUIRE(r.result["items"].size() == chat->items().size());
+    for (const json& got : r.result["items"]) {
+        const auto it = std::find_if(chat->items().begin(), chat->items().end(),
+                                     [&](const ChatItem& i) { return i.serial == got["serial"].get<std::uint64_t>(); });
+        REQUIRE(it != chat->items().end());
+        CHECK(got == chat_item_to_json(*it));
+    }
+    CHECK(invoke(session, "chat.get", {{"since", chat->stamp()}}).result["items"].empty());
+
+    // The agent's own permission request, answered by its item's serial.
+    REQUIRE(invoke(session, "chat.send", {{"text", "edit"}}).ok);
+    REQUIRE(a.run(pane, [&] { return pane.has_item("permission", "", "open"); }));
+    std::uint64_t serial = 0;
+    for (const ChatItem& it : chat->items())
+        if (it.kind == ChatItem::Kind::permission) serial = it.serial;
+    r = invoke(session, "chat.answer", {{"item", serial}, {"option", "no-such-option"}});
+    CHECK(r.error.code == "acp.unknown_option");
+    CHECK(r.error.where == "args.option");
+    r = invoke(session, "chat.answer", {{"item", serial}, {"option", "allow"}});
+    REQUIRE(r.ok);
+    CHECK(r.result == json{{"item", serial}, {"answer", "Allow"}});
+    r = invoke(session, "chat.answer", {{"item", serial}, {"option", "allow"}});
+    CHECK(r.error.code == "acp.unknown_permission");
+    CHECK(r.error.message.find("Allow") != std::string::npos);
+    REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
+
+    // A streamed reply: its chunks add no chat event, and chat.cancel stops it.
+    const auto chat_events = [&] {
+        return session.events().read(0, caliper_builder::EventFilter{{caliper_builder::EventKind::chat}, {}}, 1024).events;
+    };
+    const auto ticks = [&] {
+        const ChatItem& last = chat->items().back();
+        size_t n = 0;
+        if (last.kind == ChatItem::Kind::agent)
+            for (size_t at = last.text.find("tick "); at != std::string::npos; at = last.text.find("tick ", at + 1)) ++n;
+        return n;
+    };
+    REQUIRE(invoke(session, "chat.send", {{"text", "slow"}}).ok);
+    REQUIRE(a.run(pane, [&] { return ticks() > 0; }));
+    a.app.frame();
+    pane.frame(a.app);
+    const size_t events = chat_events().size(), first = ticks();
+    REQUIRE(a.run(pane, [&] { return ticks() >= first + 3; }));
+    CHECK(chat_events().size() == events);
+    CHECK(invoke(session, "chat.cancel", json::object()).result["state"] == "cancelling");
+    REQUIRE(a.run(pane, [&] { return pane.state() == "ready"; }));
+    a.app.frame();
+    pane.frame(a.app);
+    const std::vector<caliper_builder::Event> all = chat_events();
+    REQUIRE(all.size() > events);
+    for (const caliper_builder::Event& e : all) {
+        const json j = caliper_builder::event_json(e);
+        CHECK(j["origin"] == "ui");
+        CHECK(j.contains("state"));
+        CHECK(j.contains("stamp"));
+        CHECK_FALSE(j.contains("text"));
+    }
+    CHECK(all.back().fields["state"] == "ready");
+    CHECK(all.back().fields["stamp"] == chat->stamp());
+
+    // Without the pane the session has no chat control.
+    pane.shutdown();
+    CHECK(invoke(session, "chat.get", json::object()).error.code == "command.not_available");
 }

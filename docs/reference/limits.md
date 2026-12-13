@@ -412,7 +412,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `python_loader_max_warnings` | `64` | None | Maximum warnings recorded per output or run by a Python loader. | 64-warning cap in PythonOutputLimits (loaders/python_loader.h). |
 | `python_loader_max_csv_columns` | `10000` | None | Maximum typed columns accepted in a CSV table from a Python loader. | 10,000-column cap in PythonOutputLimits (loaders/python_loader.h). |
 | `python_loader_max_output_bytes` | `1048576` | None | Maximum stdout or stderr bytes captured from a Python loader subprocess. | 1 MiB stream capture cap in PythonProcessOptions (loaders/python_loader.h). |
-| `query_max_json_bytes` | `8388608` | None | Maximum serialized JSON bytes returned in one data.query page before a next_cursor split. | 8 MiB page payload bound that matches Caliper MCP message size in session_internal.h. |
+| `query_max_json_bytes` | `8388608` | None | Maximum serialized JSON bytes returned in one data.query or chat.get page before the next page. | 8 MiB page payload bound that matches Caliper MCP message size in session_internal.h. |
 | `resolve_max_rows` | `100000` | None | Default tabular row bound for blueprint panel resolution and served catalog reads. | 100,000-row resolver bound in ResolveLimits and ServedRequest (session/resolve.h). |
 | `resolve_max_cells` | `4194304` | None | Maximum tabular cells materialized for one source during panel resolution. | 4,194,304-cell bound in ResolveLimits and ServedRequest (session/resolve.h). |
 | `resolve_max_tensor_bytes` | `268435456` | None | Maximum byte size of one intermediate transformed tensor during panel resolution. | 256 MiB transform safety bound in ResolveLimits and ServedRequest (session/resolve.h). |

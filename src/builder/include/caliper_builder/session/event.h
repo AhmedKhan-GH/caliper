@@ -12,9 +12,10 @@
 
 namespace caliper_builder {
 
-enum class EventKind { pick, select, control, run, blueprint, approval, program, state, cursor };
+enum class EventKind { pick, select, control, run, blueprint, approval, program, state, cursor, chat };
 
-// "pick", "select", "control", "run", "blueprint", "approval", "program".
+// "pick", "select", "control", "run", "blueprint", "approval", "program",
+// "state", "cursor", "chat".
 const char* event_kind_name(EventKind kind);
 std::optional<EventKind> event_kind_from_name(std::string_view name);
 
