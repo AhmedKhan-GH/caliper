@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-model MNIST acceptance test of the scalar chart history.
 
-The charts of the training series (batch accuracy and loss in Class Separation, the three
+The charts of the training series (batch accuracy in Class Separation, the three
 robustness series in Spatial Robustness) show every recorded step from step 0 when their
 instrument opens at the start of a run, during training or after the run, and then continue
 live (docs/builder/time-cursor.md, Series History).
@@ -54,8 +54,8 @@ from caliper._env_gen import (  # noqa: E402
 
 SKIP_CODE = 77
 CHILD_EXIT_WAIT_S = 10.0  # The same child shutdown guard as demo_run_again.py.
-# Run 1 is longer than the 4,096 steps that the loss source kept before it kept the whole
-# allowance of blueprint_max_history_steps, and shorter than the default run of 13,132 steps.
+# Run 1 has more robustness probes (441) than kDefaultLiveDepth (64) and more batch steps than
+# the 4,096 kept cursor steps of panel.data. It is shorter than the default run of 13,132 steps.
 LONG_RUN_STEPS = 4400
 LONG_RUN_PROBE_EVERY = 10  # The default of mnist.py.
 PAUSE_AFTER_STEP = LONG_RUN_STEPS // 2
@@ -133,7 +133,9 @@ def check_kept(label: str, before: dict[str, dict], after: dict[str, dict]) -> N
 
 
 def check_class_separation(s: Session, phase: str, **bounds) -> dict[str, dict]:
-    return check_chart(s, phase, "digit_inspector", ("accuracy", "loss"), **bounds)
+    # The loss slot of the inspector binds the newest kept value, not a window of kept steps, so
+    # it has no line to check here.
+    return check_chart(s, phase, "digit_inspector", ("accuracy",), **bounds)
 
 
 def check_spatial_robustness(s: Session, phase: str, every: int, **bounds) -> dict[str, dict]:
