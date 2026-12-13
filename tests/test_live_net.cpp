@@ -81,6 +81,7 @@ public:
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
     std::string close_on_hello;         // a refusal before WELCOME
+    bool drop_on_hello = false;
     bool malformed_upgrade = false;
 
     // Producer-thread state (read through call()).
@@ -448,6 +449,10 @@ private:
         if (auto* hh = std::get_if<wire::Hello>(&m)) {
             ++hellos;
             hello_caps = hh->capabilities;
+            if (drop_on_hello) {
+                server_.shutdown(caliper_net::kCloseGoingAway, 0);   // Drop the socket before the close frame goes out.
+                return;
+            }
             if (!close_on_hello.empty()) {
                 server_.close(conn, caliper_net::kClosePolicy, close_on_hello);
                 return;
@@ -1817,6 +1822,15 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
         const std::string why = caliper_core_last_error(core);
         CHECK(why.find(p.url().substr(0, p.url().find('?')) + ": malformed upgrade response") != std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("the connection drops after HELLO without a close frame") {
+        p.drop_on_hello = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("without a close frame") != std::string::npos);
+        CHECK(why.find("the server closed") == std::string::npos);
         CHECK(log.has(why));
     }
     SUBCASE("the peer quotes the request target before attachment") {

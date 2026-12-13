@@ -989,7 +989,9 @@ private:
         if (!ever) {
             std::string why = problem();
             if (!why.empty()) return fail_final(why);
-            // After Open the peer can supply any close reason, even one that looks local.
+            // The socket reports 1006 locally. A peer close frame can contain arbitrary text.
+            if (was_open && e.code == caliper_net::kCloseAbnormal)
+                return fail_final("the connection ended without a close frame");
             if (was_open) return fail_final("the server closed the connection (code " + std::to_string(e.code) + ")");
 
             // Before Open, ws.cpp supplies socket errors from strerror and fixed
