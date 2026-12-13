@@ -203,7 +203,7 @@ Slot retention duration depends on how each view kind consumes payload memory.
 
 | Kind | Payload Read | Slot Release |
 |---|---|---|
-| Heatmap, image | Once per apply into the view texture, and by the hover while the view shows it | When the view adopts a later snapshot, in an attached session |
+| Heatmap, image | Once per apply into the view texture, and by the hover while the view shows it | When the view adopts a later snapshot and the device update of the apply that read the slot has finished |
 | Points | Redrawn on GPU on payload, camera, or resize change | Current slot stays claimed and previous slot releases after its last frame retires |
 | Series | Append-only single ring slot copied for the visible window | Never claimed |
 | Histogram | Bin counts copied at apply | Immediate |

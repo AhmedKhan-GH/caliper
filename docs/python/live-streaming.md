@@ -120,7 +120,7 @@ The throughput numbers compare 60 Hz live streaming against a commit-matched con
 
 A local session accepts one viewer at a time because slot claims track one reader. Attach refuses a second viewer while a first viewer holds the session. Use `caliper.serve()` or `caliper serve` when multiple viewers must watch one run at once.
 
-A points view holds its slot claim while the viewer draws that buffer. With 3 slots, a points ring fills more often than other kinds and updates near 50 times per second.
+A heatmap, image or points view holds the claim on the slot that it shows. A points view also holds the slot before it while the viewer still draws that buffer. With 3 slots, a points ring fills more often than other kinds and updates near 50 times per second.
 
 PyTorch does not formally document `torch.from_dlpack` on a foreign `kDLMetal` buffer. Caliper verifies this path on PyTorch 2.14.1, and `remove()` and `close()` wait for pending slot events before releasing any segment buffer.
 

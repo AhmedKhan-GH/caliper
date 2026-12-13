@@ -37,10 +37,12 @@
 // Slot safety (the tearing-free rule): a slot the core may still read is
 // CLAIMED and reported by reading_slots(); the producer never rewrites a
 // claimed slot nor its last published one. Claims (live_views.h rules): the
-// slot being applied; heatmap/image: the current and previous payloads until
-// caliper_core_live_view_read_done() is 1 (their colormap/blit retired); points:
-// the current payload while it is current (drawn every frame) and the previous
-// one until read_done; series/histogram: none (copied at apply). A queued
+// slot being applied; heatmap/image: the current payload while the view shows it
+// (the hover reads it), and the payload before it until
+// caliper_core_live_view_read_done() is 1 when its device update had not retired
+// at adoption; points: the current payload while it is current (drawn every
+// frame) and the previous one until read_done; series/histogram: none (copied
+// at apply). A view that adopts no snapshot keeps its claims. A queued
 // snapshot of a view is taken only once its previous claim cleared. The v1.2
 // route (switch off: caliper_core_view_tensor + WAIT_GPU on this thread) has
 // retired its read when the call returns, so it leaves no claim.
@@ -460,17 +462,19 @@ struct LiveSnap {
     uint64_t stamp_ns = 0;
 };
 
-// Slots of one view the core may still read (caliper/live_views.h claim rules):
-//   heatmap/image  cur and prev until read_done (then every applied payload,
-//                  the current one included, is free);
+// Slots of one view the core may still read (the claim rules of src/host/live/live_core.cpp):
+//   heatmap/image  cur while the view shows it (the hover reads it). The payload
+//                  before it is free when the view adopts cur, if its device
+//                  update retired by then, else it is prev until read_done;
 //   points         cur while it is current (drawn every frame), prev until
 //                  read_done (every superseded payload retired);
 //   series/hist    copied at apply: nothing.
+// A view that did not adopt a snapshot (the apply failed, or a paused display dropped it) keeps
+// the claims that it had.
 struct Claim {
     int taking = -1;   // being applied right now
     int cur = -1;      // the view's current payload
     int prev = -1;     // the payload before it
-    int32_t kind = 0;
 };
 
 // Bounded sample buffer (telemetry).
@@ -885,8 +889,9 @@ public:
             @autoreleasepool {
                 settle_sync(name);
                 s.flags |= CALIPER_LIVE_APPLY_WAIT_GPU;   // the test mode: reads retired on return
+                const bool adopted = adopts(s), retired = earlier_reads_retired(s);
                 ok = apply_live(s, err);
-                after_apply(s, ok);
+                after_apply(s, ok, adopted, retired);
                 settle_prev_claims();
             }
             if (ok) {
@@ -1462,45 +1467,58 @@ private:
         return true;
     }
 
-    // Claims after an apply attempt (frame thread).
-    void after_apply(const LiveSnap& s, bool ok) {
+    // True when an apply of `s` now makes the view show it. A paused display accepts a snapshot of
+    // the typed route and drops it (caliper_core_live_apply), thus the view keeps what it shows.
+    // Frame thread, directly before apply_live().
+    bool adopts(const LiveSnap& s) const { return !(via_live_apply(s.kind) && caliper_core_live_paused(core_)); }
+
+    // True when the GPU reads of every earlier apply of this view retired. Frame thread, directly
+    // before apply_live(): the answer does not yet count the apply that follows. after_apply() uses
+    // it for heatmap and image views only.
+    bool earlier_reads_retired(const LiveSnap& s) const {
+        return caliper_core_live_view_read_done(core_, s.name.c_str()) == 1;
+    }
+
+    // Claims after an apply attempt (frame thread). `adopted` and `retired` are the results of
+    // adopts() and earlier_reads_retired() before it.
+    void after_apply(const LiveSnap& s, bool ok, bool adopted, bool retired) {
         std::lock_guard<std::mutex> lk(mu_);
-        Claim& c = claims_[s.name];
+        auto it = claims_.find(s.name);
+        if (it == claims_.end()) return;   // the view was removed during the apply
+        Claim& c = it->second;
         c.taking = -1;
-        if (!ok) return;    // nothing read; the view keeps its previous payload
+        if (!ok || !adopted) return;    // the view keeps its previous payload, and its claims
         const bool copies = s.kind == CALIPER_LIVE_KIND_SERIES || s.kind == CALIPER_LIVE_KIND_HISTOGRAM;
         if (!via_live_apply(s.kind) || copies) {
             c.cur = -1;
             c.prev = -1;
-            c.kind = s.kind;
             return;
         }
-        if (c.cur >= 0 && c.cur != s.slot) c.prev = c.cur;
+        // A points view draws the payload before this one until a frame with this one retired.
+        // A heatmap or image view left the payload before this one. That payload is free at once
+        // when its device update retired, as in an attached session (live_core.cpp). No earlier
+        // claim is in prev here, because a take waits until prev is clear.
+        const bool texture = s.kind == CALIPER_LIVE_KIND_HEATMAP || s.kind == CALIPER_LIVE_KIND_IMAGE;
+        if (!(texture && retired) && c.cur >= 0 && c.cur != s.slot) c.prev = c.cur;
         c.cur = s.slot;
-        c.kind = s.kind;
     }
 
     // Release claims whose GPU reads retired (frame thread; never waits):
-    // read_done == 1 frees every applied heatmap/image payload, and every
-    // superseded points payload (the current one stays claimed).
+    // read_done == 1 frees every superseded payload. The current one stays
+    // claimed: a points view draws it, and the hover of a heatmap or image reads it.
     void settle_prev_claims() {
         std::vector<std::string> names;
         {
             std::lock_guard<std::mutex> lk(mu_);
-            for (auto& kv : claims_) {
-                const Claim& c = kv.second;
-                const bool texture = c.kind == CALIPER_LIVE_KIND_HEATMAP || c.kind == CALIPER_LIVE_KIND_IMAGE;
-                if (c.prev >= 0 || (texture && c.cur >= 0)) names.push_back(kv.first);
-            }
+            for (auto& kv : claims_)
+                if (kv.second.prev >= 0) names.push_back(kv.first);
         }
         for (auto& n : names) {
             if (caliper_core_live_view_read_done(core_, n.c_str())) {
                 std::lock_guard<std::mutex> lk(mu_);
                 auto it = claims_.find(n);
                 if (it == claims_.end()) continue;
-                Claim& c = it->second;
-                c.prev = -1;
-                if (c.kind != CALIPER_LIVE_KIND_POINTS) c.cur = -1;
+                it->second.prev = -1;
             }
         }
     }
@@ -1608,7 +1626,7 @@ private:
                 settle_prev_claims();
                 {
                     // Take the newest snapshot per view whose previous payload's
-                    // read retired; from here until its read is done the
+                    // read retired; from here until the view leaves it the
                     // producer must not rewrite that slot.
                     std::lock_guard<std::mutex> lk(mu_);
                     for (auto it = queued_.begin(); it != queued_.end();) {
@@ -1635,8 +1653,9 @@ private:
                 std::vector<uint64_t> stamps;
                 for (auto& s : draw) {
                     std::string err;
+                    const bool adopted = adopts(s), retired = earlier_reads_retired(s);
                     const bool ok = apply_live(s, err);
-                    after_apply(s, ok);
+                    after_apply(s, ok, adopted, retired);
                     if (ok) {
                         ++ok_count;
                         stamps.push_back(s.stamp_ns);
