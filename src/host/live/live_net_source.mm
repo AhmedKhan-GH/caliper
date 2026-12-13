@@ -213,6 +213,7 @@ struct NetView {
     uint32_t published = kNone, reading = kNone, prev = kNone;
     uint64_t seq = 0;        // local publishes: completed snapshots, or queued series deltas
     uint64_t dropped = 0;    // snapshots the producer (or a hub) replaced before sending
+    std::optional<SnapshotLoss> last_loss;
     std::deque<SeriesDelta> pending;
     uint64_t pending_end = 0;   // the largest end among the queued deltas
     uint64_t series_stamp = 0;  // stamp_ns of the newest SERIES message
@@ -292,6 +293,13 @@ public:
         v->reading = v->published;
         fill(s, v->reading, out);
         return true;
+    }
+
+    std::optional<SnapshotLoss> last_snapshot_loss(uint64_t key) override {
+        NetView* v = find(key);
+        if (!v) return std::nullopt;
+        std::lock_guard<std::mutex> g(mu_);
+        return v->last_loss;
     }
 
     void release_prev(uint64_t key) override {
@@ -1702,7 +1710,9 @@ private:
             const uint64_t cap = align_up(need, 64 * 1024);
             id<MTLBuffer> b = [device_ newBufferWithLength:(NSUInteger)cap options:MTLResourceStorageModeShared];
             if (b == nil) {
-                set_problem("view '" + v.name + "': no memory for a " + std::to_string(cap) + "-byte slot");
+                std::lock_guard<std::mutex> g(mu_);
+                v.last_loss = SnapshotLoss{s.sub, s.seq};
+                problem_ = "view '" + v.name + "': no memory for a " + std::to_string(cap) + "-byte slot";
                 return;
             }
             slot.buf = b;
