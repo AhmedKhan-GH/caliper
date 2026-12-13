@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <iostream>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -243,6 +244,46 @@ bool shm_exists(const std::string& name) {
     close(fd);
     return true;
 }
+
+#ifdef __linux__
+// Drive the regular CPU reader from a separate Python producer. A line names
+// a view. The reply is "pending", or metadata followed by the claimed bytes.
+int read_session(const char* token) {
+    std::string error;
+    auto reader = open_shm_source(token, nullptr, &error, nullptr);
+    if (!reader) {
+        std::cerr << error << '\n';
+        return 1;
+    }
+    std::vector<SourceView> views;
+    std::string name;
+    for (std::cout << "ready" << std::endl; std::getline(std::cin, name);) {
+        if (name.empty()) return 0;
+        reader->heartbeat();
+        reader->sync(&views);
+        const auto view = std::find_if(views.begin(), views.end(), [&](const auto& v) { return v.name == name; });
+        Snapshot snap;
+        if (view == views.end() || !reader->take(view->key, 0, &snap)) {
+            std::cout << "pending" << std::endl;
+            continue;
+        }
+        const auto* base = static_cast<const char*>(snap.host_base);
+        size_t payload_bytes = dtype_bytes(snap.dtype);
+        for (int d = 0; d < snap.ndim; ++d) payload_bytes *= static_cast<size_t>(snap.shape[d]);
+        const auto aux_bytes = snap.aux_count * sizeof(float);
+        const auto stats_bytes = snap.stats_count * sizeof(float);
+        std::cout << snap.seq << ' ' << snap.slot << ' ' << payload_bytes << ' ' << aux_bytes << ' '
+                  << stats_bytes << ' ' << snap.points_dims << ' ' << snap.label_count << ' '
+                  << snap.series_total << ' ' << snap.copied_bytes << '\n';
+        std::cout.write(base + snap.byte_offset, payload_bytes);
+        if (aux_bytes) std::cout.write(base + snap.aux_offset, aux_bytes);
+        if (stats_bytes) std::cout.write(reinterpret_cast<const char*>(snap.stats), stats_bytes);
+        std::cout.flush();
+        reader->release_prev(view->key);
+    }
+    return std::cout ? 0 : 1;
+}
+#endif
 
 }  // namespace
 
@@ -1069,6 +1110,9 @@ int main(int argc, char** argv) {
                     (int)shm_exists(ctl_name(argv[3])), (int)shm_exists(seg_name(argv[3], 1)));
         return 0;
     }
+#ifdef __linux__
+    if (argc == 3 && std::strcmp(argv[1], "--read-session") == 0) return read_session(argv[2]);
+#endif
     test_program = argv[0];
     doctest::Context context(argc, argv);
     const int result = context.run();

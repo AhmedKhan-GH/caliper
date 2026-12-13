@@ -9,7 +9,7 @@ torch through DLPack, so torch writes them on its own stream and nothing is ever
 copied to the host.
 
 The ring (SnapshotRing, below the contract) owns slot choice, the per-view rate
-limit, torch.mps.Event recording and the oldest-first query/publish polling; it
+limit, GPU event recording and the oldest-first query/publish polling; it
 knows nothing about where a completed snapshot goes. A Transport knows nothing
 about tensors beyond allocating slots and receiving completed snapshots.
 
@@ -104,6 +104,7 @@ class Transport(Protocol):
 # Implementation (below the contract): the ring both transports share
 # ===========================================================================
 import collections
+import logging
 import math
 import threading
 import time
@@ -117,6 +118,7 @@ DEFAULT_RATE_HZ = 60.0
 # caliper's module lock: serialises every ring, the publisher thread and the
 # transports' teardown (show() may run on any thread).
 LOCK = threading.RLock()
+_LOG = logging.getLogger(__name__)
 
 
 def rate_interval(rate) -> float:
@@ -137,6 +139,79 @@ class RingSlot(Slot):
     hi: Any = None            # stats[1]
     axis_min: Any = None      # stats[2:8:2]: xmin, ymin, zmin
     axis_max: Any = None      # stats[3:8:2]: xmax, ymax, zmax
+
+    generation: Any = None
+    initialized: bool = False
+    cuda_unusable: bool = False
+    cuda_inputs: list | None = None
+
+
+class _CudaWrite:
+    """One submission on the calling thread's CUDA stream."""
+    def __init__(self, stream, event, inputs):
+        self.stream = stream
+        self.event = event
+        self.inputs = list(inputs)
+        self.slot = None
+        # A new CUDA event can report success before its first record.
+        # A reentrant flush must leave the reservation and its inputs alone.
+        self.fence = None
+        self.done = False
+        self.failed = False
+
+    def record(self) -> None:
+        try:
+            self.event.record(self.stream)
+        except BaseException:
+            self.failed = True
+            self.fence = self.stream
+            raise
+        self.fence = self.event
+
+    def query(self) -> bool:
+        if self.done or self.fence is None:
+            return self.done
+        if self.fence is self.stream:
+            self._check_stream(wait=False)
+            return self.done
+        try:
+            complete = self.event.query()
+        except Exception:
+            # Only the original stream can now prove safe retirement.
+            self.failed = True
+            self.fence = self.stream
+            _LOG.exception("CUDA snapshot completion failed")
+        else:
+            if complete:
+                if self.slot is not None and not self.failed:
+                    self.slot.initialized = True
+                self._finish()
+        return self.done
+
+    def _check_stream(self, *, wait: bool) -> None:
+        """Poll after a failure. Only process shutdown waits for the writer."""
+        if self.done:
+            return
+        try:
+            if wait:
+                self.stream.synchronize()
+            elif not self.stream.query():
+                return
+        except BaseException:
+            self.failed = True
+            if self.slot is not None:
+                self.slot.cuda_unusable = True
+            from . import _live
+            _live._pin_failed_cuda_work(self)
+            self.done = True
+            _LOG.exception("CUDA stream completion unknown. Snapshot buffers remain retained.")
+        else:
+            self._finish()
+
+    def _finish(self) -> None:
+        self.done = True
+        self.inputs.clear()
+        self.slot = None
 
 
 @dataclass(eq=False)
@@ -190,6 +265,7 @@ class SnapshotRing:
         self._claimed = (getattr(transport, "claimed_slots", None)
                          or getattr(transport, "reading_slots", None))
         self._count_drop = getattr(transport, "count_drop", None)
+        self._generation = getattr(transport, "_slot_generation", None)
         self._views: dict[str, _View] = {}
         self._pending: set[str] = set()
         self._retiring: list[_View] = []
@@ -243,15 +319,35 @@ class SnapshotRing:
 
     def due(self, name: str, interval: float, now: float) -> bool:
         v = self._views.get(name)
-        if v is None or now - v.last >= interval:
+        if v is None or not self._current(name, v) or now - v.last >= interval:
             return True
         self.counters["skipped"] += 1
         return False
 
     # -- snapshots -------------------------------------------------------------------
-    def take(self, name: str, plan, now: float) -> bool:
+    def _take_cuda(self, name, device, now, make, args) -> bool:
+        from . import _publisher
+        import torch
+
+        stream = torch.cuda.current_stream(device)
+        with torch.cuda.stream(stream):
+            work = _CudaWrite(stream, torch.cuda.Event(), args)
+            _publisher.track_cuda(work)
+            try:
+                plan = make(*args, cuda=True)
+                return plan is not None and self.take(name, plan, now, _cuda=work)
+            except BaseException:
+                work.failed = True
+                raise
+            finally:
+                if work.fence is None:
+                    work.record()
+
+    def take(self, name: str, plan, now: float, *, _cuda=None) -> bool:
         """Snapshot ``plan`` into view ``name``. Returns True if a snapshot was
-        taken (published now for CPU slots, once its event completed for MPS)."""
+        taken (published now for CPU slots, after an event for GPU slots)."""
+        if plan.device.type == "cuda" and _cuda is None:
+            raise ValueError("CUDA slots require a tracked stream submission")
         level = current_pressure()
         v = self._views.get(name)
         if level >= PressureLevel.CRITICAL:
@@ -273,7 +369,7 @@ class SnapshotRing:
         elif v is not None:
             v.warn_skip = False
         stamp = time.monotonic_ns()
-        if v is None or v.key != plan.key:
+        if v is None or v.key != plan.key or not self._current(name, v):
             v = self._create(name, plan.kind, plan.key, plan.shape, plan.dtype, plan.device,
                              plan.aux_shape, self.nslots, plan.init)
         idx = self._pick(name, v)
@@ -281,23 +377,40 @@ class SnapshotRing:
             self.counters["ring_full"] += 1
             if self._count_drop is not None:
                 self._count_drop(name)
-            if v.pending:
+            if v.pending and _cuda is None:
                 self._poll_view(name, v)
             return False
         slot = v.slots[idx]
-        plan.write(slot)
-        ev = slot.event
-        if ev is not None:
-            ev.record()
         meta = SnapshotMeta(plan.kind, idx, 0, stamp, plan.colormap, plan.vmin, plan.vmax,
                             plan.flags, 0, plan.points_dims, plan.label_count, plan.stats_count)
+        if _cuda is not None:
+            # Reserve the slot and retain its aliases before the first write.
+            # An exception leaves the slot pending until the captured stream ends.
+            _cuda.slot = slot
+            _cuda.inputs.append(plan)
+            v.pending.append((idx, meta, _cuda))
+            self._pending.add(name)
+            slot.cuda_inputs = _cuda.inputs
+            try:
+                if not slot.initialized and plan.init is not None:
+                    plan.init(slot)
+                plan.write(slot)
+                _cuda.record()
+            finally:
+                slot.cuda_inputs = None
+        else:
+            plan.write(slot)
+            ev = slot.event
+            if ev is not None:
+                ev.record()
+            v.pending.append((idx, meta, ev))
+            self._pending.add(name)
         self._wseq += 1
         v.written[idx] = self._wseq
-        v.pending.append((idx, meta, ev))
         v.last = now
-        self._pending.add(name)
         self.counters["taken"] += 1
-        self._poll_view(name, v)
+        if _cuda is None:
+            self._poll_view(name, v)
         if v.pending and self.on_pending is not None:
             self.on_pending()
         return True
@@ -313,7 +426,7 @@ class SnapshotRing:
                 self._count_drop(name)
             self.drop_pending_for_pressure()
             return False
-        if v is None or v.spec.kind != KIND_SERIES:
+        if v is None or v.spec.kind != KIND_SERIES or not self._current(name, v):
             v = self._create_series(name, sp.device)
         elif v.spec.device.type == "cpu" and sp.device.type != "cpu" and level < PressureLevel.CRITICAL:
             v = self._upgrade_series(name, v, sp.device)
@@ -416,10 +529,12 @@ class SnapshotRing:
             if ev is not None and not ev.query():
                 break
             pend.popleft()
+            if isinstance(ev, _CudaWrite) and ev.failed:
+                continue
             if done is not None:
                 self.counters["superseded"] += 1      # a newer one completed too
             done = (idx, meta)
-        if done is not None:
+        if done is not None and self._current(name, v):
             idx, meta = done
             v.seq += 1
             meta.seq = v.seq
@@ -437,6 +552,11 @@ class SnapshotRing:
         if v is not None:
             self._retire(name, v)
 
+    def _retire_cuda_views(self) -> None:
+        for name, view in list(self._views.items()):
+            if view.spec.device.type == "cuda":
+                self.forget(name)
+
     def close(self) -> None:
         unregister = getattr(self, "_pressure_unregister", None)
         self._pressure_unregister = None
@@ -452,11 +572,16 @@ class SnapshotRing:
         v = self._views.get(name)
         return v.spec.kind if v is not None else 0
 
+    def _current(self, name: str, v: _View) -> bool:
+        return self._generation is None or v.slots[0].generation is self._generation(name)
+
     def _retire(self, name: str, v: _View) -> None:
         # Slots with a pending event stay referenced until it completed: torch
         # may encode with unretained references to their buffers.
-        self.transport.remove(name)
-        if self._drain_retired(v):
+        if self._current(name, v):
+            self.transport.remove(name)
+        # The publisher owns CUDA submissions independently of this ring.
+        if v.spec.device.type != "cuda" and self._drain_retired(v):
             self._retiring.append(v)
 
     @staticmethod
@@ -479,15 +604,22 @@ class SnapshotRing:
         spec = ViewSpec(kind, tuple(shape), dtype, device, aux_shape, slots=nslots)
         tr = self.transport
         slots = []
-        for i in range(nslots):
-            payload = tr.alloc(name, spec, i, ROLE_PAYLOAD, spec.shape, dtype)
-            stats = tr.alloc(name, spec, i, ROLE_STATS, (STATS_FLOATS,), torch.float32)
-            aux = tr.alloc(name, spec, i, ROLE_AUX, aux_shape, torch.float32) if aux_shape else None
-            ev = torch.mps.Event() if device.type == "mps" else None
-            s = RingSlot(i, payload, stats, aux, ev, stats[0], stats[1], stats[2:8:2], stats[3:8:2])
-            if init is not None:
-                init(s)
-            slots.append(s)
+        try:
+            for i in range(nslots):
+                payload = tr.alloc(name, spec, i, ROLE_PAYLOAD, spec.shape, dtype)
+                stats = tr.alloc(name, spec, i, ROLE_STATS, (STATS_FLOATS,), torch.float32)
+                aux = tr.alloc(name, spec, i, ROLE_AUX, aux_shape, torch.float32) if aux_shape else None
+                ev = torch.mps.Event() if device.type == "mps" else None
+                s = RingSlot(i, payload, stats, aux, ev, stats[0], stats[1], stats[2:8:2], stats[3:8:2])
+                if self._generation is not None:
+                    s.generation = self._generation(name)
+                if init is not None and device.type != "cuda":
+                    init(s)
+                slots.append(s)
+        except BaseException:
+            if device.type == "cuda":
+                tr.remove(name)
+            raise
         v = _View(spec, key, slots, [0] * nslots)
         self._views[name] = v
         self.counters["allocs"] += 1
@@ -522,7 +654,8 @@ class SnapshotRing:
         best = None
         written = v.written
         for i in range(len(v.slots)):
-            if i not in busy and (best is None or written[i] < written[best]):
+            if i not in busy and not v.slots[i].cuda_unusable and (
+                    best is None or written[i] < written[best]):
                 best = i
         return best
 
@@ -537,9 +670,14 @@ class Publisher:
         self.lock = lock
         self.interval = interval
         self.rings: list[SnapshotRing] = []
+        self._cuda: list[_CudaWrite] = []
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._stop = False
+
+    def track_cuda(self, work: _CudaWrite) -> None:
+        self._cuda.append(work)
+        self.kick()
 
     def kick(self) -> None:
         if not self._wake.is_set():
@@ -555,7 +693,8 @@ class Publisher:
             if self._stop:
                 break
             with self.lock:
-                left = 0
+                self._cuda[:] = [work for work in self._cuda if not work.query()]
+                left = len(self._cuda)
                 for r in self.rings:
                     try:
                         left += r.poll()
@@ -567,5 +706,9 @@ class Publisher:
                 time.sleep(self.interval)
 
     def stop(self) -> None:
-        self._stop = True
-        self._wake.set()
+        with self.lock:
+            self._stop = True
+            self._wake.set()
+            pending, self._cuda = self._cuda, []
+        for work in pending:
+            work._check_stream(wait=True)

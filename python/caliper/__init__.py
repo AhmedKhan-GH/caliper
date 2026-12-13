@@ -135,6 +135,9 @@ class _Route:
     def __init__(self, transport, rate: float = DEFAULT_RATE_HZ):
         self.transport = transport
         self.ring = SnapshotRing(transport, rate, on_pending=_publisher.kick)
+        bind_ring = getattr(transport, "_bind_ring", None)
+        if bind_ring is not None:
+            bind_ring(self.ring)
         self.closed = False
 
     def close(self) -> None:
@@ -142,6 +145,7 @@ class _Route:
             if self.closed:
                 return
             self.closed = True
+            self.ring._retire_cuda_views()
             try:
                 self.ring.flush(timeout=1.0)
             except Exception:
@@ -153,6 +157,7 @@ class _Route:
 
 
 _publisher = Publisher(LOCK)
+atexit.register(_publisher.stop)
 _routes: tuple = ()          # read without the lock on the hot path (atomic swap)
 _window = None               # the in-process Window (window or offscreen), or None
 _session_route: _Route | None = None
@@ -310,13 +315,14 @@ def _send_final_reads() -> None:
                 untaken.pop((e.name, src), None)
 
 
-def _dispatch(kind, name, rate, make, a, b, c, d, e):
+def _dispatch(name, rate, make, a, b, c, d, e, *, named=False):
     """Offer one snapshot to every attached route (the module lock held)."""
     now = time.perf_counter()
     taken = False
     sync = None
+    args = (a, b, c, d, e)
     with LOCK:
-        plan = None
+        call = plan = None
         for r in _routes:
             if not _route_attached(r, name):
                 continue
@@ -324,13 +330,23 @@ def _dispatch(kind, name, rate, make, a, b, c, d, e):
             iv = ring.default_interval if rate is None else rate_interval(rate)
             if not ring.due(name, iv, now):
                 continue
-            if plan is None:
-                plan = make(a, b, c, d, e)
-                if plan is None:                 # a data view source without a tensor yet
-                    break
-            take_call = getattr(ring, "take_call", None)   # the serve() route also wants the call
-            if (take_call(name, plan, now, (a, b, c, d, e)) if take_call is not None
-                    else ring.take(name, plan, now)):
+            device = r.transport._cuda_source_device(a) if r is _session_route else None
+            if device is not None and not r.transport._supports_cuda(device):
+                continue
+            if named and call is None:
+                call = make(*args)
+            if device is not None:
+                ok = (ring._take_cuda(name, device, now, _dv_call_plan, (call,)) if named
+                      else ring._take_cuda(name, device, now, make, args))
+            else:
+                if plan is None:
+                    plan = _dv_call_plan(call) if named else make(*args)
+                    if plan is None:
+                        break
+                take_call = getattr(ring, "take_call", None)   # serve() also wants the original call
+                ok = (take_call(name, plan, now, args) if take_call is not None
+                      else ring.take(name, plan, now))
+            if ok:
                 taken = True
                 if r.sync:
                     sync = r
@@ -414,19 +430,19 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
     cm = _cmap(cmap)
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
-    args = ((KIND_HEATMAP, name, rate, _dv_show_plan, t, cm, vmin, vmax, (_raw, name, dims, data_view))
-            if dims is not None or data_view is not None else
-            (KIND_HEATMAP, name, rate, plan_show, t, cm, vmin, vmax, _raw))
+    named = dims is not None or data_view is not None
+    args = ((_dv_show_call, t, cm, vmin, vmax, (_raw, name, dims, data_view)) if named
+            else (plan_show, t, cm, vmin, vmax, _raw))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
         return False
-    return _dispatch(*args)
+    return _dispatch(name, rate, *args, named=named)
 
 
-def _points_plan(z, labels, classes, cm, rng):
-    return plan_points(z, labels, classes, cm, rng[0], rng[1])
+def _points_plan(z, labels, classes, cm, rng, *, cuda=False):
+    return plan_points(z, labels, classes, cm, rng[0], rng[1], cuda=cuda)
 
 
 def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", vmin=None,
@@ -478,19 +494,19 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
     cm = _cmap(cmap)
     if vmin is not None or vmax is not None:
         check_range(vmin, vmax)
-    args = ((KIND_POINTS, name, rate, _dv_points_plan, z, labels, classes, cm, (vmin, vmax, name, dims, data_view))
-            if dims is not None or data_view is not None else
-            (KIND_POINTS, name, rate, _points_plan, z, labels, classes, cm, (vmin, vmax)))
+    named = dims is not None or data_view is not None
+    args = ((_dv_points_call, z, labels, classes, cm, (vmin, vmax, name, dims, data_view)) if named
+            else (_points_plan, z, labels, classes, cm, (vmin, vmax)))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
         return False
-    return _dispatch(*args)
+    return _dispatch(name, rate, *args, named=named)
 
 
-def _hist_plan(t, bins, _c, _d, _e):
-    return plan_histogram(t, bins)
+def _hist_plan(t, bins, _c, _d, _e, *, cuda=False):
+    return plan_histogram(t, bins, cuda=cuda)
 
 
 def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=None,
@@ -501,8 +517,8 @@ def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=Non
     from a GPU `aminmax`. Constant data uses [v - 1, v + 1] as `torch.histc` does, and NaN values
     fall into bin 0.
 
-    On MPS the binning runs on the device (`index_add_`) because `torch.histc` on MPS reads its
-    range back to the host and drains the queue. On the CPU it is `torch.histc`. With `dims` or
+    MPS and local Linux CUDA slots use `index_add_` on the device. On the CPU the plan uses
+    `torch.histc`. With `dims` or
     `data_view`, the histogram bins the data view of `t`. See
     [Data Views](data-view-calls.md#data-views).
 
@@ -522,15 +538,15 @@ def histogram(t, name: str = "histogram", bins: int = 64, rate=None, *, dims=Non
         DataViewError: When `data_view` does not fit `t`.
     """
     _name_ok(name)
-    args = ((KIND_HISTOGRAM, name, rate, _dv_hist_plan, t, bins, name, dims, data_view)
-            if dims is not None or data_view is not None else
-            (KIND_HISTOGRAM, name, rate, _hist_plan, t, bins, None, None, None))
+    named = dims is not None or data_view is not None
+    args = ((_dv_hist_call, t, bins, name, dims, data_view) if named
+            else (_hist_plan, t, bins, None, None, None))
     for r in _routes or _auto_routes():
         if _route_attached(r, name):
             break
     else:
         return False
-    return _dispatch(*args)
+    return _dispatch(name, rate, *args, named=named)
 
 
 def series(value, name: str = "series", rate=None, *, items=None):
@@ -945,21 +961,17 @@ def _dv_options(kind, options):
     return o
 
 
-def _dv_call_plan(call):
-    """make() of a call with dims or data_view: the lazy plan of the view's
-    default data view (no device work until a route writes it)."""
-    p = _dataview.REGISTRY.default_program(call.entry, call.x)
-    return None if p is None else _dataview.lazy_plan(call, p)
+def _dv_call_plan(call, *, cuda=False):
+    return _dataview.REGISTRY.default_plan(call, cuda=cuda)
 
 
-def _dv_show_plan(t, cm, vmin, vmax, extra):
+def _dv_show_call(t, cm, vmin, vmax, extra):
     raw, name, dims, dv = extra
     e, x = _dataview.REGISTRY.for_call(name, "show", dims, dv, t)
-    return _dv_call_plan(_dataview.DataCall(e, name, x, {"cmap": cm, "vmin": vmin, "vmax": vmax,
-                                                          "raw": raw}))
+    return _dataview.DataCall(e, name, x, {"cmap": cm, "vmin": vmin, "vmax": vmax, "raw": raw})
 
 
-def _dv_points_plan(z, labels, classes, cm, extra):
+def _dv_points_call(z, labels, classes, cm, extra):
     import numpy as np
     import torch
 
@@ -971,14 +983,18 @@ def _dv_points_plan(z, labels, classes, cm, extra):
             source_device = z.device
         elif isinstance(z, np.ndarray):
             source_device = x.device
-    return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": labels, "classes": classes,
-                                                          "cmap": cm, "vmin": vmin, "vmax": vmax,
-                                                          "source_device": source_device}))
+    return _dataview.DataCall(e, name, x, {"labels": labels, "classes": classes,
+                                         "cmap": cm, "vmin": vmin, "vmax": vmax,
+                                         "source_device": source_device})
 
 
-def _dv_hist_plan(t, bins, name, dims, dv):
+def _dv_points_plan(z, labels, classes, cm, extra):
+    return _dv_call_plan(_dv_points_call(z, labels, classes, cm, extra))
+
+
+def _dv_hist_call(t, bins, name, dims, dv):
     e, x = _dataview.REGISTRY.for_call(name, "histogram", dims, dv, t)
-    return _dv_call_plan(_dataview.DataCall(e, name, x, {"bins": bins}))
+    return _dataview.DataCall(e, name, x, {"bins": bins})
 
 
 def _dv_dispatch(entry, source, tensor=None):
@@ -1015,9 +1031,13 @@ def _dv_dispatch(entry, source, tensor=None):
                 continue
             if call is None:
                 call = _dataview.DataCall(entry, source, tensor, entry.options)
-            if take_call is None:
+            device = r.transport._cuda_source_device(call.original()) if r is _session_route else None
+            if device is not None:
+                ok = r.transport._supports_cuda(device) and ring._take_cuda(
+                    name, device, now, _dv_call_plan, (call,))
+            elif take_call is None:
                 if plan is None:
-                    plan = _dataview.REGISTRY.default_plan(call)
+                    plan = _dv_call_plan(call)
                     if plan is None:
                         continue
                 ok = ring.take(name, plan, now)
@@ -1091,9 +1111,11 @@ def session(auto_launch: bool = False, viewer_path: str | None = None,
     with LOCK:
         if _session_route is not None and not _session_route.closed:
             tr = _session_route.transport
-            if auto_launch and not tr.viewer_alive():
-                tr.launch_viewer()
-            return tr
+            if not tr.closed:
+                if auto_launch and not tr.viewer_alive():
+                    tr.launch_viewer()
+                return tr
+            _session_route.close()
         try:
             from .live import SessionTransport
         except ImportError as e:

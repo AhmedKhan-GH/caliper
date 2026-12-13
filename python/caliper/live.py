@@ -11,7 +11,7 @@ never waits for it. Same user, local only, no network (caliper/live.h).
 
 :class:`SessionTransport` implements the ``Transport`` protocol of
 ``caliper/_ring.py`` (attached / alloc / reading_slot / publish / remove). The
-snapshot ring itself (slot choice, rate limit, torch.mps.Event polling) is
+snapshot ring itself (slot choice, rate limit, GPU event polling) is
 ``caliper._ring.SnapshotRing``, and the public ``caliper.show`` routing lives in
 ``caliper/__init__.py``; this module only knows where slots live and where a
 completed snapshot goes:
@@ -20,7 +20,8 @@ completed snapshot goes:
   stats regions of each slot): for MPS a kDLMetal DLPack capsule over the
   segment's MTLBuffer at the region's offset, so ``copy_`` / ``aminmax(out=)``
   run on torch's own stream straight into the shared pages (no host copy); for
-  CPU a kDLCPU capsule over the mapping. The segment is created lazily on the
+  CUDA on supported Linux a kDLCUDA capsule over the mapping; for CPU a
+  kDLCPU capsule over the mapping. The segment is created lazily on the
   first ``alloc`` of a view, sized from its ``ViewSpec``.
 * ``publish`` writes the slot metadata (colormap, range, flags, series_total,
   points_dims, label_count, stats_count, stamp) and the publish seq.
@@ -36,7 +37,7 @@ completed snapshot goes:
 Not imported by ``import caliper``; ``from caliper import live`` loads it.
 
 Naming: this glue is ``caliper.live`` (live.py), not ``caliper._live``, on
-purpose. The C++ extension built from python/src/_live.mm is
+purpose. The C++ extension built from python/src/_live.cpp is
 ``caliper/_live.cpython-*.so``, and Python's FileFinder tries extension suffixes
 before ``.py``, so a ``_live.py`` next to it would be shadowed by the .so.
 """
@@ -119,8 +120,13 @@ def _script_name() -> str:
 
 def _device_type(device) -> str:
     t = getattr(device, "type", None) or str(device).split(":")[0]
+    if t == "cuda" and sys.platform == "linux":
+        import torch
+        dev = torch.device(device)
+        ordinal = dev.index if dev.index is not None else torch.cuda.current_device()
+        return f"cuda:{ordinal}"
     if t not in ("mps", "cpu"):
-        raise ValueError(f"live sessions take MPS or CPU slots, not {device!r}")
+        raise ValueError(f"unsupported live slot device {device!r}")
     return t
 
 
@@ -214,6 +220,7 @@ class SessionTransport:
         self._viewer_path = viewer_path
         self._data_dir = data_dir
         self._views: dict[str, _View] = {}
+        self._ring_ref = None
         self._viewer: subprocess.Popen | None = None
         self._viewer_log = None
         self._lock = threading.Lock()
@@ -233,19 +240,29 @@ class SessionTransport:
         session-file root (default $CALIPER_DATA_DIR or Caliper's app data).
         ``viewer_log``: None discards the viewer's stderr, "-" inherits it, a
         path writes it there."""
+        try:
+            ext = _ext()
+        except ImportError as e:
+            from . import _SessionUnavailable
+            raise _SessionUnavailable("the live session extension is unavailable in this build") from e
         ptr = 0
         try:
             import torch
             if torch.backends.mps.is_available():
                 # Create the segment MTLBuffers on torch's own device.
-                ptr = torch.empty(1, device="mps").untyped_storage().data_ptr()
+                metal_probe = torch.empty(1, device="mps")
+                ptr = metal_probe.untyped_storage().data_ptr()
         except ImportError:
             pass
         script = script_name or _script_name()
-        client = _ext().Client(session, ptr, script, data_dir, session_file)
+        client = ext.Client(session, ptr, script, data_dir, session_file)
         t = cls(client, script, viewer_path, data_dir)
         if auto_launch:
-            t.launch_viewer(args=viewer_args, log=viewer_log)
+            try:
+                t.launch_viewer(args=viewer_args, log=viewer_log)
+            except BaseException:
+                t.close()
+                raise
         return t
 
     @property
@@ -270,17 +287,24 @@ class SessionTransport:
         "session ended". Tensors that the session handed out keep their pages until they are
         freed.
         """
-        with self._lock:
-            self._views.clear()
-            if not self._client.closed:
-                self._client.close()
-            # Drop the native instance (and the bound C method) now.
-            self._client = _ClosedClient()
-            self.attached = self._client.attached
-            if self._viewer_log is not None:
-                self._viewer_log.close()
-                self._viewer_log = None
-        _OPEN.discard(self)
+        with _ring.LOCK:
+            ring = self._ring_ref() if self._ring_ref is not None else None
+            if ring is not None:
+                ring._retire_cuda_views()
+            with self._lock:
+                self._views.clear()
+                if not self._client.closed:
+                    self._client.close()
+                # Drop the native instance (and the bound C method) now.
+                self._client = _ClosedClient()
+                self.attached = self._client.attached
+                if self._viewer_log is not None:
+                    self._viewer_log.close()
+                    self._viewer_log = None
+            _OPEN.discard(self)
+
+    def _bind_ring(self, ring) -> None:
+        self._ring_ref = weakref.ref(ring)
 
     def __enter__(self):
         return self
@@ -299,17 +323,42 @@ class SessionTransport:
         dev = _device_type(spec.device)
         key = (int(spec.kind), tuple(int(d) for d in spec.shape), _dtype_name(spec.dtype), dev,
                tuple(spec.aux_shape) if spec.aux_shape else None, int(spec.slots))
-        with self._lock:
+        ordinal = int(dev.partition(":")[2]) if dev.startswith("cuda:") else None
+        with _ring.LOCK, self._lock:
             v = self._views.get(name)
             if v is not None and v.key != key:
                 self._remove_locked(name)
                 v = None
-            if v is None:
+            created = v is None
+            if created:
                 aux = int(spec.aux_shape[0]) if spec.aux_shape else 0
-                seg = self._client.add_view(name, key[0], key[2], list(key[1]), key[5], aux)
+                seg = self._client.add_view(name, key[0], key[2], list(key[1]), key[5], aux,
+                                            _cuda_ordinal=ordinal)
                 v = self._views[name] = _View(name, key, seg)
-            cap = v.segment.region(role, int(slot), dev, [int(d) for d in shape], _dtype_name(dtype))
-        return torch.from_dlpack(cap)
+            try:
+                cap = v.segment.region(role, int(slot), dev, [int(d) for d in shape], _dtype_name(dtype))
+                return torch.from_dlpack(cap)
+            except BaseException:
+                if created:
+                    self._remove_locked(name)
+                raise
+
+    def _slot_generation(self, name: str):
+        return self._views.get(name)
+
+    @staticmethod
+    def _cuda_source_device(value):
+        if sys.platform != "linux":
+            return None
+        import torch
+        if isinstance(value, torch.Tensor) and value.device.type == "cuda":
+            return value.device
+        return None
+
+    @staticmethod
+    def _supports_cuda(device) -> bool:
+        from ._machine_budget import _cuda_device_capabilities
+        return _cuda_device_capabilities(device)[0]
 
     def reading_slot(self, name: str) -> int:
         """The slot the viewer may still be reading, or -1. A points view can
@@ -340,19 +389,21 @@ class SessionTransport:
     def publish(self, name: str, slot, meta) -> None:
         """Hand over a completed snapshot (its GPU writes completed). Never
         blocks. ``slot`` is a caliper._ring.Slot (or a slot index)."""
-        v = self._views.get(name)
-        if v is None:
-            return   # removed meanwhile
-        idx = slot.index if hasattr(slot, "index") else int(slot)
-        v.segment.publish_slot(idx, int(meta.stamp_ns), int(meta.colormap), _snap_flags(int(meta.flags)),
-                               float(meta.vmin), float(meta.vmax), int(meta.series_total),
-                               int(meta.points_dims), int(meta.label_count), int(meta.stats_count))
-        v.published += 1
+        with _ring.LOCK, self._lock:
+            v = self._views.get(name)
+            generation = getattr(slot, "generation", None)
+            if v is None or (generation is not None and v is not generation):
+                return
+            idx = slot.index if hasattr(slot, "index") else int(slot)
+            v.segment.publish_slot(idx, int(meta.stamp_ns), int(meta.colormap), _snap_flags(int(meta.flags)),
+                                   float(meta.vmin), float(meta.vmax), int(meta.series_total),
+                                   int(meta.points_dims), int(meta.label_count), int(meta.stats_count))
+            v.published += 1
 
     def remove(self, name: str) -> None:
         """Drop the view: its table row and shm name go now; the pages live on
         while the viewer's mapping or a tensor from alloc() holds them."""
-        with self._lock:
+        with _ring.LOCK, self._lock:
             self._remove_locked(name)
 
     def _remove_locked(self, name: str) -> None:
