@@ -15,7 +15,8 @@ namespace caliper_ui {
 
 // One channel per VM generation. A request lends the suspended private frame
 // (including any scene arrays on its stack) exclusively to the renderer.
-// Only the worker waits. No display callback or provider enters the VM.
+// The worker waits for each reply. The display waits only in await_request,
+// up to a deadline. No display callback or provider enters the VM.
 class UiPieceService final : public UiSceneProvider, public UiImageTexturePool {
 public:
     struct Renderer {

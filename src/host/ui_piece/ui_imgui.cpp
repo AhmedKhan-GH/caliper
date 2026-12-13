@@ -2695,6 +2695,8 @@ UiPanelDrawOutput UiPanelHost::draw(
                 if (before == impl_->pending_states.end()) return now != input.states.end();
                 return now == input.states.end() || *before != *now;
             }), writes.end());
+            impl_->pending_states = nullptr;
+            impl_->pending_scan_keys.clear();
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;

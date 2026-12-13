@@ -955,6 +955,8 @@ The error card uses a `plate` fill and a 1 px `status_error` border inside the p
 
 The `16.0 ms` frame budget (`kQualityFrameMs`) is a quality rule, not a runtime abort. No frame time stops a piece. A panel whose frame takes more than `16.0 ms` draws normally and shows a Sternbild slow-frame mark in its top-right corner. The mark draws over panel content with a `plate` fill, a 1 px `warning` border, and `warning` monospace `"Slow N ms"`. The mark never acts on the piece. Browsers treat a long task in the same way: the Long Tasks API reports a task of 50 ms or more and does not stop it.
 
+In the live Caliper App the same budget limits how long the display works for one draw inside a display frame. The display serves the scene and texture requests of a draw and waits for its end for at most this budget. A draw that ends in that time shows in the frame that started it. After that time the display continues, holds the last complete frame, and serves one request of the draw in each later frame.
+
 In `blueprint.check`, a panel that exceeds its quality frame budget (`16.0 ms`, or a smaller declared `[ui].frame_ms`) emits `piece.ui_lint_slow_frame` in `lint`. A slow frame never appears in `runtime_errors`. The declared `[ui].frame_ms` sets only this lint and the value on the foreign piece review card.
 
 ### Guard Telemetry and Soak Verification
@@ -993,7 +995,7 @@ The table lists the UI guards, their limits, and the failure that each guard pre
 |---|---:|---|
 | `ui.luau` source size (`kSourceBytesMax`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check`. Bounds the read of an untrusted file. To be derived (`piece_ui_source_max`) |
 | `piece.toml` manifest size (`kManifestBytes`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check` (`piece_manifest_max_bytes`) |
-| Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default declaration) | `blueprint.check` lint `piece.ui_lint_slow_frame` and the runtime slow-frame mark. Never stops a frame |
+| Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default declaration) | `blueprint.check` lint `piece.ui_lint_slow_frame` and the runtime slow-frame mark. Also the longest display time for one live draw inside a display frame. Never stops a frame |
 | Synchronous Luau step guard | `16,000,000` safepoints | The existing bound for each module load and draw in tools, synchronous controls, and Caliper Web |
 | Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
 | Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`). A runaway allocation fails inside the piece, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |

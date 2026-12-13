@@ -595,26 +595,28 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             UiPieceService::Renderer renderer{provider_, images_, display, bindings_};
             // A draw posts one renderer request for each scene or texture
             // call. Serve them in this frame while the draw runs, and take a
-            // finished draw in the same frame. The total wait for one draw
-            // stays within the frame quality budget of the piece. After that
-            // a slower draw gets one request per frame and the display holds
-            // the last frame. A budget below one clock tick gives no wait.
+            // finished draw in the same frame. The display time for one draw,
+            // serving and waiting together, stays within the frame quality
+            // budget of the piece. After that a slower draw gets one request
+            // per frame and the display holds the last frame. A hidden panel
+            // and a budget below one clock tick get no wait.
             using Wait = std::chrono::steady_clock;
+            const auto budget = hidden ? Wait::duration::zero()
+                                       : std::chrono::duration_cast<Wait::duration>(wait_left_);
+            const auto entered = Wait::now();
             bool waited = false;
             for (;;) {
                 if (auto failure = generation->service.poll(renderer)) {
                     if (generation == worker_) cancel(failure);
                     break;
                 }
-                const auto left = std::chrono::duration_cast<Wait::duration>(wait_left_);
-                if (generation != worker_ || left <= left.zero()) break;
-                const auto from = Wait::now();
+                if (generation != worker_ || budget <= budget.zero() || Wait::now() - entered >= budget) break;
                 const bool more = generation->service.await_request(
-                    from + left, [&] { return generation->phase != Generation::Drawing; });
-                wait_left_ -= Wait::now() - from;
+                    entered + budget, [&] { return generation->phase != Generation::Drawing; });
                 waited = true;
                 if (!more) break;
             }
+            if (budget > budget.zero()) wait_left_ -= Wait::now() - entered;
             if (waited && generation == worker_) phase = generation->phase.load();
         }
         if (phase == Generation::Failed) diagnostic = generation->error;
