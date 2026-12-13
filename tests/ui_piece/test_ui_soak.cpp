@@ -963,6 +963,8 @@ TEST_CASE("Morph retains the blend and sweep caches on idle frames") {
         "test_blend_computed", "test_sweep_prepared", "test_filmstrip_rebuilt", "test_plot_rebuilt",
     };
     for (const auto& id : rebuilds) REQUIRE(run.in.states.value(id, false));
+    // Luau can count an extra call for identical output when a collection is due (#353).
+    // The commands and cache writes show whether Morph did any of this work.
     for (int i = 0; i < 40; ++i) {
         const auto& out = run.frame();
         CHECK(out.commands.empty());
