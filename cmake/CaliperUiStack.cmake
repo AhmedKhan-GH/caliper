@@ -17,6 +17,8 @@
 #   implot3d=<commit>
 #   ImGuiFileDialog=<commit>
 #   imconfig=<SHA-256 of imgui/imconfig.h>
+#   user_config=<SHA-256 of caliper_imgui_config.h>
+#   draw=<SHA-256 of caliper_imgui_draw.cpp>
 #   definitions=<CALIPER_UI_STACK_DEFINITIONS, sorted, joined with ",">
 #
 # A commit is the checked-out HEAD of the library's own git checkout. Without
@@ -78,6 +80,9 @@ _caliper_ui_stack_pin(implot "${_ui_implot}" implot.cpp _ui_pin_implot)
 _caliper_ui_stack_pin(implot3d "${_ui_implot3d}" implot3d.cpp _ui_pin_implot3d)
 _caliper_ui_stack_pin(ImGuiFileDialog "${_ui_igfd}" ImGuiFileDialog.cpp _ui_pin_igfd)
 file(SHA256 "${_ui_imgui}/imconfig.h" _ui_imconfig)
+set(_ui_config "${CMAKE_CURRENT_LIST_DIR}/wrappers/imgui/caliper_imgui_config.h")
+file(SHA256 "${_ui_config}" _ui_config_hash)
+file(SHA256 "${CALIPER_IMGUI_DRAW}" _ui_draw_hash)
 set(_ui_definitions ${CALIPER_UI_STACK_DEFINITIONS})
 list(SORT _ui_definitions)
 list(JOIN _ui_definitions "," _ui_definitions)
@@ -90,6 +95,8 @@ string(APPEND CALIPER_UI_STACK_RECIPE
     "implot3d=${_ui_pin_implot3d}\n"
     "ImGuiFileDialog=${_ui_pin_igfd}\n"
     "imconfig=${_ui_imconfig}\n"
+    "user_config=${_ui_config_hash}\n"
+    "draw=${_ui_draw_hash}\n"
     "definitions=${_ui_definitions}\n")
 string(SHA256 _ui_sha "${CALIPER_UI_STACK_RECIPE}")
 string(SUBSTRING "${_ui_sha}" 0 16 CALIPER_UI_STACK_HASH)
@@ -102,11 +109,9 @@ file(WRITE "${CMAKE_BINARY_DIR}/caliper-ui-stack.txt.new"
 configure_file("${CMAKE_BINARY_DIR}/caliper-ui-stack.txt.new"
     "${CMAKE_BINARY_DIR}/caliper-ui-stack.txt" COPYONLY)
 
-# A changed header or imconfig reconfigures, which recomputes the hash. Of these
-# files only IMGUI_VERSION_NUM in imgui.h and the content of imconfig.h are
-# inputs; an uncommitted edit to the other sources leaves the hash unchanged.
+# FontAtlas.cmake also tracks the pinned source of the generated draw file.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${_ui_imgui}/imgui.h" "${_ui_imgui}/imconfig.h" "${_ui_implot}/implot.h"
+    "${_ui_config}" "${_ui_imgui}/imgui.h" "${_ui_imgui}/imconfig.h" "${_ui_implot}/implot.h"
     "${_ui_implot3d}/implot3d.h" "${_ui_igfd}/ImGuiFileDialog.h"
     "${_ui_igfd}/ImGuiFileDialogConfig.h")
 
@@ -116,6 +121,7 @@ set(_ui_dest share/caliper-sdk/ui_stack)
 install(FILES
     "${_ui_imgui}/imgui.h" "${_ui_imgui}/imgui_internal.h" "${_ui_imgui}/imconfig.h"
     "${_ui_imgui}/imstb_rectpack.h" "${_ui_imgui}/imstb_textedit.h" "${_ui_imgui}/imstb_truetype.h"
+    "${_ui_config}" "${CALIPER_IMGUI_DRAW}"
     "${_ui_imgui}/imgui.cpp" "${_ui_imgui}/imgui_demo.cpp" "${_ui_imgui}/imgui_draw.cpp"
     "${_ui_imgui}/imgui_tables.cpp" "${_ui_imgui}/imgui_widgets.cpp" "${_ui_imgui}/LICENSE.txt"
     DESTINATION ${_ui_dest}/imgui COMPONENT sdk)
