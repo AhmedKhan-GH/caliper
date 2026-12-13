@@ -1,5 +1,6 @@
 #include "test_clock.h"
 #include <doctest/doctest.h>
+#include "test_tooltip_output.h"
 
 #include "caliper_codes.gen.h"
 #include "ui/ui_recovery.h"
@@ -9712,6 +9713,7 @@ namespace {
 struct DisabledDraw {
     std::set<ImU32> colors;     // every vertex colour that the frame drew
     bool tooltip = false;       // a tooltip window was active
+    bool tooltip_replayed = false;
     bool error_card = false;
     int imgui_errors = 0;
     bool stacks_restored = false;
@@ -9727,6 +9729,7 @@ DisabledDraw draw_disabled_button(const std::string& src, bool control_chrome, b
     caliper_ui::UiPanelHost host;
     host.set_piece("disabled_tokens", "sha256:disabled_tokens", src);
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const ImGuiContext* producer = nullptr;
     for (int frame = 0; frame < 3; ++frame) {
         if (hover) ImGui::GetIO().AddMousePosEvent(60.0f, 14.0f);
         imgui.new_frame();
@@ -9739,18 +9742,38 @@ DisabledDraw draw_disabled_button(const std::string& src, bool control_chrome, b
         in.height = 30.0f;
         in.flush_padding = true;
         in.control_chrome = control_chrome;
+        // The first draw creates the producer with empty stacks and copies the destination style.
+        const int producer_colors_before = producer ? producer->ColorStack.Size : 0;
+        const int producer_vars_before = producer ? producer->StyleVarStack.Size : 0;
         const caliper_ui::UiPanelDrawOutput drawn = host.draw(ImVec2(0, 0), ImVec2(400, 30), in, look);
         out.error_card = drawn.error_card;
-        out.colors.clear();
         out.tooltip = false;
-        for (ImGuiWindow* window : g.Windows) {
-            if (window->Active && std::string(window->Name).rfind("##Tooltip", 0) == 0) out.tooltip = true;
-            for (const ImDrawVert& v : window->DrawList->VtxBuffer) out.colors.insert(v.col);
+        {
+            caliper_ui::UiPieceContextScope piece(host);
+            producer = ImGui::GetCurrentContext();
+            CAPTURE(frame);
+            CAPTURE(control_chrome);
+            CHECK(producer->ColorStack.Size == producer_colors_before);
+            CHECK(producer->StyleVarStack.Size == producer_vars_before);
+            CHECK(producer->Style.DisabledAlpha == alpha);
+            for (const auto* window : producer->Windows)
+                if (window->Active && std::string_view(window->Name).rfind("##Tooltip", 0) == 0)
+                    out.tooltip = true;
         }
         ImGui::End();
         out.stacks_restored = g.ColorStack.Size == colors_before && g.StyleVarStack.Size == vars_before &&
                               g.Style.DisabledAlpha == alpha;
-        imgui.end_frame();
+        ImGui::Render();
+        out.colors.clear();
+        out.tooltip_replayed = false;
+        for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+            if (list->_OwnerName && std::string_view(list->_OwnerName).rfind("##Tooltip", 0) == 0 &&
+                caliper_test::has_visible_indices(list)) {
+                out.tooltip_replayed = true;
+            }
+            for (const ImDrawVert& vertex : list->VtxBuffer)
+                out.colors.insert(vertex.col);
+        }
     }
     out.imgui_errors = errors.count;
     return out;
@@ -9780,11 +9803,13 @@ return {
     CHECK(chrome.colors.count(look.faint) > 0);        // the label
     CHECK(chrome.colors.count(look.rule_faint) > 0);   // the border
     CHECK(chrome.tooltip);                             // the reason shows on hover while disabled
+    CHECK(chrome.tooltip_replayed);
     // Outside the chrome, a disabled block keeps the alpha look and the label is not the faint token.
     const DisabledDraw panel = draw_disabled_button(src, false, false);
     CHECK(panel.imgui_errors == 0);
     CHECK(panel.colors.count(look.faint) == 0);
     CHECK_FALSE(panel.tooltip);
+    CHECK_FALSE(panel.tooltip_replayed);
 }
 
 TEST_CASE("ui.disabled in the control chrome restores the style stacks when its body raises") {

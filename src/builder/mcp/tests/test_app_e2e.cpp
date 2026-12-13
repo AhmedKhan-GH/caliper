@@ -27,6 +27,7 @@
 #include <fstream>
 #include <mutex>
 #include <thread>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_builder;
 using caliper_builder::acp::ExitStatus;
@@ -95,7 +96,7 @@ json request(Process& p, std::string* out_log, std::string* buf, const json& id,
     if (!params.contains("_meta")) params["_meta"] = modern_meta();
     const std::string line = json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}}.dump() + "\n";
     REQUIRE(p.write_stdin_all(line.data(), line.size(), 10000) == IoStatus::ok);
-    const auto end = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto end = Clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
     for (;;) {
         const auto nl = buf->find('\n');
         if (nl != std::string::npos) {

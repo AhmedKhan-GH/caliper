@@ -3,6 +3,7 @@
 
 #include "env_gen.h"
 #include "login_shell_env.h"
+#include "test_wait.h"
 
 #ifndef __APPLE__
 

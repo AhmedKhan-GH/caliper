@@ -295,7 +295,8 @@ typedef struct CaliperLiveSegmentHeader {
     uint32_t kind;
     /**
      * The slot that the viewer applied before `viewer_reading_slot`, which is its second claim, or
-     * `CALIPER_LIVE_SLOT_NONE`. Access it with atomic operations. Added in protocol v2.
+     * `CALIPER_LIVE_SLOT_NONE`. After a snapshot that the viewer did not adopt, it can hold the same
+     * slot as `viewer_reading_slot`. Access it with atomic operations. Added in protocol v2.
      */
     uint32_t viewer_prev_slot;
     /** The size in bytes of the aux region of one slot, or 0 for none. Added in protocol v2. */

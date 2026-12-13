@@ -36,6 +36,7 @@
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_piece_input.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/context_bundle.h>
@@ -578,8 +579,10 @@ struct BlueprintPage::Impl {
         // Elsewhere (a chart, a table, the title strip) it means within ImGui's drag threshold.
         // The release frame's own move is not in ImGui's drag distance yet, so the distance from the
         // press to the pointer is checked too: a quick flick that ends in its last move is a drag.
-        if (over && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-            const ImGuiIO& io = ImGui::GetIO();
+        const ImGuiIO& io = ImGui::GetIO();
+        if (over && (ImGui::IsMouseReleased(ImGuiMouseButton_Right) ||
+                     (io.MouseReleased[ImGuiMouseButton_Right] && caliper_ui::UiPieceInput::owns_body_button_in(
+                         *ImGui::GetCurrentContext(), ImGuiMouseButton_Right, *ImGui::GetCurrentWindowRead())))) {
             const ImVec2 press = io.MouseClickedPos[ImGuiMouseButton_Right];
             const float dx = io.MousePos.x - press.x, dy = io.MousePos.y - press.y;
             const bool camera = runtime && runtime->camera_area(f.id, press.x, press.y);
@@ -1254,8 +1257,10 @@ struct BlueprintPage::Impl {
     // above. A panel that is no longer shown loses the focus.
     void focus_and_frame() {
         const BlueprintLayout& layout = runtime->layout();
-        const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                             ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+        const bool clicked = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+            (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+             (ImGui::GetIO().MouseClicked[ImGuiMouseButton_Left] && caliper_ui::UiPieceInput::owns_body_button_in(
+                 *ImGui::GetCurrentContext(), ImGuiMouseButton_Left, *ImGui::GetCurrentWindowRead())));
         const ImVec2 mouse = ImGui::GetMousePos();
         bool still_shown = false;
         for (const auto& lp : layout.panels) {
