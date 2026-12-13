@@ -307,6 +307,7 @@ SideChat::SideChat(Options options, Hooks hooks) : options_(std::move(options)),
         if (chosen) options_.settings.agent = chosen->id;
     }
     state_ = chosen ? ChatState::idle : ChatState::no_agent;
+    stamped_header_ = header();
 }
 
 SideChat::~SideChat() {
@@ -365,12 +366,35 @@ ChatItem& SideChat::add(ChatItem::Kind kind) {
             return item.kind != ChatItem::Kind::person || (item.turn != turn_ && item.turn != newest);
         });
         items_.erase(remove, end);
+        // A reader older than the trim reads everything again; every item
+        // that stays is newer than the trim, so its pages move on.
+        trimmed_ = ++stamp_;
+        for (ChatItem& it : items_) it.stamp = ++stamp_;
     }
     items_.emplace_back();
     items_.back().serial = ++next_serial_;
     items_.back().kind = kind;
     items_.back().turn = turn_;
+    touch(items_.back());
     return items_.back();
+}
+
+void SideChat::touch(ChatItem& item, bool grew) {
+    item.stamp = ++stamp_;
+    if (!grew) event_stamp_ = stamp_;
+}
+
+ChatHeader SideChat::header() const {
+    ChatHeader h;
+    h.state = chat_state_name(state_);
+    h.agent = agent_title();
+    h.version = info_.version;
+    h.agent_mode = mode_;
+    h.tag = tag();
+    h.stalled = stalled_;
+    h.note = gpu_note();
+    h.caliper_mode = permission_word();
+    return h;
 }
 
 ChatItem* SideChat::find_tool(const std::string& id) {
@@ -500,23 +524,45 @@ void SideChat::clear_draft() {
     draft_ = {};
 }
 
-void SideChat::send() {
-    if (state_ == ChatState::no_agent || !agent()) return;
-    if (state_ == ChatState::running || state_ == ChatState::cancelling) return;   // one turn at a time
-    if (state_ == ChatState::starting && pending_send_) return;
-    const std::string text = trimmed(text_);
-    if (text.empty() && draft_.blocks.empty()) return;
+Error SideChat::can_send() const {
+    if (state_ == ChatState::no_agent || !agent())
+        return {caliper_codes::kChatNoAgent, "The side chat has no agent; choose one in its agent picker."};
+    if (state_ == ChatState::running || state_ == ChatState::cancelling)   // one turn at a time
+        return {caliper_codes::kAcpTurnActive, "A turn of the agent runs; send the message after it ends."};
+    if (state_ == ChatState::starting && pending_send_)
+        return {caliper_codes::kAcpTurnActive, "A message already waits for the agent to start."};
+    return {};
+}
+
+void SideChat::submit(const std::string& text, ChatDraft draft) {
     ++turn_;
     ChatItem& p = add(ChatItem::Kind::person);
     p.text = text.substr(0, std::min(text.size(), kMaxItemText));
-    p.chips = draft_.chips;
+    p.chips = draft.chips;
     pending_text_ = text;
-    pending_draft_ = std::move(draft_);
+    pending_draft_ = std::move(draft);
     pending_send_ = true;
-    draft_ = {};
-    text_.clear();
     if (state_ == ChatState::ready) send_now();
     else if (state_ != ChatState::starting) start_agent();
+}
+
+Error SideChat::send() {
+    if (Error e = can_send()) return e;
+    const std::string text = trimmed(text_);
+    if (text.empty() && draft_.blocks.empty()) return {caliper_codes::kCommandInvalidArgs, "The message is empty."};
+    ChatDraft draft = std::move(draft_);
+    draft_ = {};
+    text_.clear();
+    submit(text, std::move(draft));
+    return {};
+}
+
+Error SideChat::send_message(const std::string& message) {
+    if (Error e = can_send()) return e;
+    const std::string text = trimmed(message);
+    if (text.empty()) return {caliper_codes::kCommandInvalidArgs, "The message is empty."};
+    submit(text, {});
+    return {};
 }
 
 void SideChat::start_agent() {
@@ -620,8 +666,10 @@ bool SideChat::undo_turn(int turn) {
     if (top.agent_turn.empty() || prompt == items_.end() || prompt->history_turn != top.agent_turn ||
         !hooks_.undo_step(top.id)) return false;
     for (auto& item : items_)
-        if (item.kind == ChatItem::Kind::applied && std::find(top.seqs.begin(), top.seqs.end(), item.seq) != top.seqs.end())
+        if (item.kind == ChatItem::Kind::applied && std::find(top.seqs.begin(), top.seqs.end(), item.seq) != top.seqs.end()) {
             item.answer = "undone";
+            touch(item);
+        }
     return true;
 }
 
@@ -718,7 +766,10 @@ void SideChat::send_now() {
     if (hooks_.set_turn) {
         const std::string id = hooks_.set_turn(true);
         for (auto& item : items_)
-            if (item.kind == ChatItem::Kind::person && item.turn == turn_) item.history_turn = id;
+            if (item.kind == ChatItem::Kind::person && item.turn == turn_) {
+                item.history_turn = id;
+                touch(item, /*grew=*/true);
+            }
     }
     const Error e = client_->prompt_blocks(blocks);
     if (!e.ok()) {
@@ -732,32 +783,68 @@ void SideChat::send_now() {
     stalled_ = false;
 }
 
-void SideChat::cancel() {
-    if (state_ != ChatState::running || !client_) return;
+ChatState SideChat::cancel() {
+    if (state_ != ChatState::running || !client_) return state_;
     client_->cancel();
     state_ = ChatState::cancelling;
+    return state_;
 }
 
 void SideChat::restart() {
     for (ChatItem& it : items_) {
-        if (it.kind == ChatItem::Kind::permission && it.answer.empty()) it.answer = "withdrawn";
-        if (it.kind == ChatItem::Kind::tool && (it.tool.status == "pending" || it.tool.status == "in_progress"))
+        if (it.kind == ChatItem::Kind::permission && it.answer.empty()) {
+            it.answer = "withdrawn";
+            touch(it);
+        }
+        if (it.kind == ChatItem::Kind::tool && (it.tool.status == "pending" || it.tool.status == "in_progress")) {
             it.tool.status = "cancelled";
+            touch(it);
+        }
     }
     stalled_ = false;
     start_agent();
 }
 
-void SideChat::answer_permission(std::uint64_t permission, const std::string& option_id) {
+Error SideChat::answer_permission(std::uint64_t permission, const std::string& option_id) {
+    const ChatItem* closed = nullptr;
     for (ChatItem& it : items_) {
-        if (it.kind != ChatItem::Kind::permission || it.permission != permission || !it.answer.empty()) continue;
+        if (it.kind != ChatItem::Kind::permission || it.permission != permission) continue;
+        if (!it.answer.empty()) {
+            closed = &it;
+            continue;
+        }
         const acp::PermissionOption* chosen = nullptr;
         for (const auto& o : it.options)
             if (o.id == option_id) chosen = &o;
-        if (!chosen || !client_) return;
-        if (client_->respond_permission(permission, option_id).ok()) it.answer = chosen->name.empty() ? chosen->id : chosen->name;
-        return;
+        if (!chosen)
+            return {caliper_codes::kAcpUnknownOption, "The permission request offers no option " + option_id + ".",
+                    option_id};
+        // The agent has gone, or it withdrew the request after a cancel and the
+        // row says so at the next update().
+        const Error withdrawn{caliper_codes::kAcpUnknownPermission, "The permission request is closed: withdrawn."};
+        if (!client_) return withdrawn;
+        if (Error e = client_->respond_permission(permission, option_id))
+            return e.code == caliper_codes::kAcpUnknownPermission ? withdrawn : e;
+        it.answer = chosen->name.empty() ? chosen->id : chosen->name;
+        touch(it);
+        return {};
     }
+    if (closed) return {caliper_codes::kAcpUnknownPermission, "The permission request is closed: " + closed->answer + "."};
+    return {caliper_codes::kAcpUnknownPermission, "No permission request has that id."};
+}
+
+Error SideChat::answer_item(std::uint64_t serial, const std::string& option_id, std::string* answer) {
+    const auto it = std::find_if(items_.begin(), items_.end(), [serial](const ChatItem& i) { return i.serial == serial; });
+    if (it == items_.end() || it->kind != ChatItem::Kind::permission)
+        return {caliper_codes::kAcpUnknownPermission,
+                "Item " + std::to_string(serial) + " of the conversation is no permission request."};
+    // A closed request is never answered again, also when a later request of
+    // a new agent process has the same id.
+    if (!it->answer.empty())
+        return {caliper_codes::kAcpUnknownPermission, "The permission request is closed: " + it->answer + "."};
+    if (Error e = answer_permission(it->permission, option_id)) return e;
+    if (answer) *answer = it->answer;
+    return {};
 }
 
 void SideChat::act(ChatAction action) {
@@ -778,6 +865,14 @@ void SideChat::update() {
         for (int n = 0; n < 1024 && client_ && client_->poll(&e); ++n) on_event(e);
     }
     mirror_approvals();
+    // A change of the header alone (the state, the stalled flag, a mode, the
+    // GPU note, the agent) takes a stamp, so that a reader of chat.get and
+    // the chat event see it.
+    ChatHeader now = header();
+    if (now != stamped_header_) {
+        stamped_header_ = std::move(now);
+        event_stamp_ = ++stamp_;
+    }
 }
 
 void SideChat::on_event(const acp::AcpEvent& e) {
@@ -789,8 +884,13 @@ void SideChat::on_event(const acp::AcpEvent& e) {
             const ChatItem::Kind kind = e.kind == K::agent_message_chunk ? ChatItem::Kind::agent : ChatItem::Kind::thought;
             const std::string piece = e.content_type == "text" || e.content_type.empty() ? e.text : "[" + e.content_type + "]";
             ChatItem* last = items_.empty() ? nullptr : &items_.back();
-            if (last && last->kind == kind && last->turn == turn_) append_bounded(&last->text, piece);
-            else add(kind).text = piece.substr(0, std::min(piece.size(), kMaxItemText));
+            if (last && last->kind == kind && last->turn == turn_) {
+                const size_t before = last->text.size();
+                append_bounded(&last->text, piece);
+                if (last->text.size() != before) touch(*last, /*grew=*/true);
+            } else {
+                add(kind).text = piece.substr(0, std::min(piece.size(), kMaxItemText));
+            }
             break;
         }
         case K::tool_call:
@@ -800,15 +900,22 @@ void SideChat::on_event(const acp::AcpEvent& e) {
                 t = &add(ChatItem::Kind::tool);
                 t->tool.id = e.tool_call.id;
             }
+            const std::string status = t->tool.status;
             merge_tool(&t->tool, e.tool_call);
             t->command = caliper_command_of(t->tool);
             diff_of(t->tool, &t->diff, &t->diff_path);
+            touch(*t, /*grew=*/t->tool.status == status);
             break;
         }
         case K::plan: {
             ChatItem* p = last_of(ChatItem::Kind::plan);
             if (!p) p = &add(ChatItem::Kind::plan);
+            // The plan's status is its entries' statuses; new wording alone only grew it.
+            const bool same = p->plan.size() == e.plan.size() &&
+                              std::equal(p->plan.begin(), p->plan.end(), e.plan.begin(),
+                                         [](const acp::PlanEntry& a, const acp::PlanEntry& b) { return a.status == b.status; });
             p->plan = e.plan;
+            touch(*p, /*grew=*/same);
             break;
         }
         case K::current_mode: mode_ = e.mode_id; break;
@@ -831,8 +938,10 @@ void SideChat::on_event(const acp::AcpEvent& e) {
         }
         case K::permission_withdrawn:
             for (ChatItem& it : items_)
-                if (it.kind == ChatItem::Kind::permission && it.permission == e.permission_id && it.answer.empty())
+                if (it.kind == ChatItem::Kind::permission && it.permission == e.permission_id && it.answer.empty()) {
                     it.answer = "withdrawn";
+                    touch(it);
+                }
             break;
         case K::turn_ended: end_turn(e); break;
         case K::protocol_fault:
@@ -853,9 +962,14 @@ void SideChat::on_event(const acp::AcpEvent& e) {
                     if (!trimmed(*it).empty()) tail.insert(tail.begin(), *it);
             }
             for (ChatItem& it : items_) {
-                if (it.kind == ChatItem::Kind::permission && it.answer.empty()) it.answer = "withdrawn";
-                if (it.kind == ChatItem::Kind::tool && (it.tool.status == "pending" || it.tool.status == "in_progress"))
+                if (it.kind == ChatItem::Kind::permission && it.answer.empty()) {
+                    it.answer = "withdrawn";
+                    touch(it);
+                }
+                if (it.kind == ChatItem::Kind::tool && (it.tool.status == "pending" || it.tool.status == "in_progress")) {
                     it.tool.status = "cancelled";
+                    touch(it);
+                }
             }
             Error why = e.error;
             if (e.has_exit_status) why.message = e.exit_status.describe();
@@ -877,10 +991,15 @@ void SideChat::end_turn(const acp::AcpEvent& e) {
     if (hooks_.set_turn) hooks_.set_turn(false);
     for (ChatItem& it : items_) {
         if (it.turn != turn_) continue;
-        if (it.kind == ChatItem::Kind::permission && it.answer.empty()) it.answer = "withdrawn";
+        if (it.kind == ChatItem::Kind::permission && it.answer.empty()) {
+            it.answer = "withdrawn";
+            touch(it);
+        }
         if (e.stop_reason == "cancelled" && it.kind == ChatItem::Kind::tool &&
-            (it.tool.status == "pending" || it.tool.status == "in_progress"))
+            (it.tool.status == "pending" || it.tool.status == "in_progress")) {
             it.tool.status = "cancelled";
+            touch(it);
+        }
     }
     stalled_ = false;
     if (e.error.code == caliper_codes::kAcpAgentExited) return;   // the agent_exited event follows and says it
@@ -910,6 +1029,7 @@ void SideChat::mirror_approvals() {
                     const std::string next = hooks_.reissued_as(it.approval);
                     if (next.empty() || next == it.approval) break;
                     it.approval = next;
+                    touch(it, /*grew=*/true);   // it still waits
                 }
     for (const auto& p : pending) {
         if (p.invocation.origin != caliper_builder::CommandOrigin::agent) continue;
@@ -925,6 +1045,7 @@ void SideChat::mirror_approvals() {
         if (it.kind == ChatItem::Kind::approval && it.answer.empty() && !ids.count(it.approval)) {
             const std::string outcome = hooks_.approval_outcome ? hooks_.approval_outcome(it.approval) : std::string();
             it.answer = outcome.empty() ? "decided" : outcome;
+            touch(it);
         }
 }
 

@@ -19,13 +19,15 @@ const char* event_kind_name(EventKind kind) {
         case EventKind::program: return "program";
         case EventKind::state: return "state";
         case EventKind::cursor: return "cursor";
+        case EventKind::chat: return "chat";
     }
     return "pick";
 }
 
 std::optional<EventKind> event_kind_from_name(std::string_view name) {
     for (EventKind k : {EventKind::pick, EventKind::select, EventKind::control, EventKind::run, EventKind::blueprint,
-                        EventKind::approval, EventKind::program, EventKind::state, EventKind::cursor})
+                        EventKind::approval, EventKind::program, EventKind::state, EventKind::cursor,
+                        EventKind::chat})
         if (name == event_kind_name(k)) return k;
     return std::nullopt;
 }
@@ -54,6 +56,10 @@ const std::vector<const char*>& kind_keys(EventKind kind) {
     // design/instrument-interface.md, Events.
     static const std::vector<const char*> state = {"state", "value", "previous", "writer"};
     static const std::vector<const char*> cursor = {"change", "step", "first", "latest", "playing", "speed"};
+    // The side chat's conversation changed (docs/agents/side-chat.md): its
+    // state and stamp only, never its text, because every origin that may
+    // call events.wait reads the ring.
+    static const std::vector<const char*> chat = {"state", "stamp"};
     switch (kind) {
         case EventKind::pick: return pick;
         case EventKind::select: return select;
@@ -64,6 +70,7 @@ const std::vector<const char*>& kind_keys(EventKind kind) {
         case EventKind::program: return program;
         case EventKind::state: return state;
         case EventKind::cursor: return cursor;
+        case EventKind::chat: return chat;
     }
     return pick;
 }

@@ -2,9 +2,9 @@
 # included from the top-level CMakeLists.txt after the widget surface. Built
 # only with CALIPER_WITH_BUILDER.
 #
-#   caliper_side_chat        the agents and their launch, the handoff draft,
-#                            the state machine over AcpClient, the layout and
-#                            the ImGui side
+#   caliper_side_chat        the conversation as data, the agents and their
+#                            launch, the handoff draft, the state machine over
+#                            AcpClient, the layout and the ImGui side
 #   caliper-chat-shot        a development tool, not installed: the dashboard
 #                            drawn by the blueprint runtime beside the side chat,
 #                            driven by a scripted agent through a session, the
@@ -23,6 +23,7 @@ endif()
 
 set(_chat_dir ${CMAKE_SOURCE_DIR}/src/host/builder)
 add_library(caliper_side_chat STATIC
+    ${_chat_dir}/chat_conversation.cpp
     ${_chat_dir}/side_chat.cpp
     ${_chat_dir}/side_chat_agents.cpp
     ${_chat_dir}/side_chat_layout.cpp

@@ -109,6 +109,7 @@
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/store.h>
+#include <caliper_builder/session/chat_control.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/loader_catalog.h>
@@ -371,6 +372,13 @@ public:
     // the five commands answer command.not_available. Any thread.
     void set_model_runner(ModelRunner* runner);
     ModelRunner* model_runner() const;
+
+    // The side chat's conversation, which chat.get, chat.send, chat.cancel
+    // and chat.answer act through (chat_control.h). The app gives its chat
+    // pane's and takes it back with null before it destroys it; without one
+    // the four commands answer command.not_available. Any thread.
+    void set_chat_control(ChatControl* control);
+    ChatControl* chat_control() const;
 
     // The hosts of the open blueprint's GPU programs (in the attached script) and
     // pieces' draw halves (in the viewer), which program.status reads and which the
