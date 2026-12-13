@@ -297,7 +297,7 @@ If physical RAM cannot be read, the memory floor applies. Global overrides `CALI
 
 TransformerLens, SAE, and circuit-tracing workloads use `MemoryGuard` in `python/caliper/interp/_memory.py`. On MPS, the default limit is Metal's recommended working set. `MemoryGuard` sets the Torch memory fraction to the limit divided by the working set, with a maximum of one. On discrete CUDA, the default device limit is total device memory. The separate host limit defaults to 80 percent of physical RAM. The CPU limit uses the same RAM share.
 
-On Linux, a request for `cuda` uses the current Torch device. The guard keeps that device for all checks. On Windows, Torch resolves `cuda` at each check. An explicit device index stays fixed on both platforms.
+On Linux, a request for `cuda` uses the current Torch device for the shared pool decision. If that device is integrated, the guard keeps it for all checks. For other devices and on Windows, Torch resolves `cuda` at each check. An explicit device index stays fixed on both platforms.
 
 The two pageable-memory attributes identify access through host page tables on Linux. The integrated attribute identifies a shared physical memory pool. For an integrated device, `MemoryGuard` uses one limit of 80 percent of physical RAM after the cgroup v2 `memory.max` cap. An explicit `limit_gb` takes precedence over `CALIPER_INTERP_MEMORY_BUDGET`, which takes precedence over the default.
 

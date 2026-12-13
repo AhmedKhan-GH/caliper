@@ -201,12 +201,15 @@ class MemoryGuard:
             live_cuda = torch.cuda.is_available()
             if not live_cuda and cuda_memory is None:
                 raise ValueError("CUDA is unavailable")
-            # Only Linux binds the guard to the ordinal used for the pool decision.
+            # Only a shared Linux pool keeps the ordinal of its decision.
+            probe_device = self.device
             if sys.platform.startswith("linux") and self.device.index is None and live_cuda:
                 ordinal = _cuda_device_ordinal(self.device)
                 if ordinal is not None:
-                    self.device = torch.device("cuda", ordinal)
-            self._cuda_shared_physical_memory = _cuda_device_capabilities(self.device)[1]
+                    probe_device = torch.device("cuda", ordinal)
+            self._cuda_shared_physical_memory = _cuda_device_capabilities(probe_device)[1]
+            if self._cuda_shared_physical_memory:
+                self.device = probe_device
             if cuda_memory is None:
                 def _default_cuda_memory():
                     reserved = int(torch.cuda.memory_reserved(self.device))

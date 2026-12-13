@@ -108,6 +108,25 @@ def test_linux_available_memory_uses_memavailable_and_ancestor_room(monkeypatch)
     assert budget._linux_available_memory_bytes() == 0
 
 
+def test_zero_leaf_cgroup_cap_leaves_no_shared_room(monkeypatch):
+    data = {
+        "/proc/meminfo": "MemAvailable: 20 kB\n",
+        "/proc/self/cgroup": "0::/test/child\n",
+        "/sys/fs/cgroup/test/child/memory.max": "0\n",
+        "/sys/fs/cgroup/test/child/memory.current": "0\n",
+        "/sys/fs/cgroup/test/memory.max": "max\n",
+    }
+
+    def read(path, **_kwargs):
+        try:
+            return data[str(path)]
+        except KeyError:
+            raise FileNotFoundError(path) from None
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert budget._linux_available_memory_bytes() == 0
+
+
 def test_parse_byte_size_valid_and_invalid():
     assert budget.parse_byte_size("1") == 1
     assert budget.parse_byte_size("1024") == 1024

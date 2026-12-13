@@ -252,10 +252,12 @@ def test_cuda_guard_bounds_device_and_host_and_empties_cache_on_warning(monkeypa
         guard.check("host oom")
 
 
-def test_windows_bare_cuda_guard_follows_current_device(monkeypatch):
-    monkeypatch.setattr(_memory.sys, "platform", "win32")
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_unshared_bare_cuda_guard_follows_current_device(monkeypatch, platform):
+    monkeypatch.setattr(_memory.sys, "platform", platform)
     monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
     current = [0]
+    monkeypatch.setattr(_memory, "_cuda_device_capabilities", lambda device: (False, False))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
     monkeypatch.setattr(torch.cuda, "memory_reserved",
