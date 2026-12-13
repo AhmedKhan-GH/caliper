@@ -72,6 +72,14 @@ struct ChatItem {
 const char* chat_item_kind_name(ChatItem::Kind kind);
 bool chat_item_kind_from_name(const std::string& name, ChatItem::Kind* out);
 
+// The chat's state, and its name in the header ("no_agent", "idle", ...).
+enum class ChatState { no_agent, idle, starting, ready, running, cancelling, needs_login, exited, failed };
+const char* chat_state_name(ChatState state);
+// The state of a header's name. "none", the name before the chat is made, is
+// idle: a window may send then, as chat.send makes the chat and starts its
+// agent. False for another name.
+bool chat_state_from_name(const std::string& name, ChatState* out);
+
 // What the pane's header shows of the chat.
 struct ChatHeader {
     std::string state = "none";   // chat_state_name() of the chat's state; "none" before the chat is made

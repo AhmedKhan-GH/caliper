@@ -4,35 +4,34 @@
 // drawn from the conversation as data and changed only through actions.
 //
 // ChatView draws the header, the conversation, the draft's chips, the input
-// row, the menus and the diagnostics in the house style, as SideChat drew them
-// itself before. It reads the conversation from a ChatViewSource: the header
-// and the items of chat_conversation.h, read when the view draws and again
-// after an action in the same frame, so a source of the app gives the values
-// of that moment. It changes the conversation only through ChatViewActions.
-// It keeps the state of its own window: a thought or a diff shown in full, the
-// groups opened or closed, the menus and popups, the scroll that follows the
-// newest item, the Markdown laid out, and the input's text and focus.
+// row, the menus and the diagnostics in the house style. It reads the
+// conversation from a ChatViewSource: the header and the items of
+// chat_conversation.h, read when the view draws and again after an action in
+// the same frame, so a source gives the values of that moment. It changes the
+// conversation only through ChatViewActions. It keeps the state of its own
+// window: a thought or a diff shown in full, the groups opened or closed, the
+// menus and popups, the scroll that follows the newest item, the Markdown laid
+// out, and the input's text and focus.
 //
-// Two forms of the source and the actions are planned. SideChat gives the
-// app's form, over its own data, with every part of the pane. The browser
-// module gets a form over chat.get, chat.send, chat.cancel and chat.answer,
-// without the parts that no command does: ChatAppParts says which parts a
-// window has, and the view draws, reads and acts on no other part.
+// A window states with ChatAppParts which parts of the pane it has beyond the
+// conversation's own actions (chat.send, chat.cancel, chat.answer and the
+// approval row's link). The view draws, reads and acts on no other part.
+// SideChat is the app's window, with every part (side_chat.h).
 //
 // This file and chat_view.cpp call no AcpClient, start no process and no
 // thread. They use the value types of acp_client.h only through
-// chat_conversation.h, so that the browser module can compile the view.
+// chat_conversation.h.
 //
-// Here too: the names the view and the state machine share (the states, the
-// actions, the words of a tool's status), the rows of the conversation with
-// their groups, and the layout of the column and of the pane, which are plain
-// rectangles computed without ImGui.
+// Here too: the names the view and the state machine share (the actions and
+// the words of a tool's status; the states are in chat_conversation.h), the
+// rows of the conversation with their groups, and the layout of the column and
+// of the pane, which are plain rectangles computed without ImGui.
 //
 // Built only with CALIPER_WITH_BUILDER.
 // ============================================================================
 #include "builder/chat_conversation.h"
 #include "builder/chat_markdown.h"
-#include "builder/widget_surface.h"
+#include "builder/widget_rect.h"
 
 #include <caliper_builder/error.h>
 
@@ -53,8 +52,7 @@ struct BlueprintLook;
 
 // ---- names --------------------------------------------------------------------------------
 
-enum class ChatState { no_agent, idle, starting, ready, running, cancelling, needs_login, exited, failed };
-const char* chat_state_name(ChatState state);
+// ChatState and its names are in chat_conversation.h.
 
 enum class ChatAction { send, cancel, restart, custom, use_ollama, clear };
 const char* chat_action_label(ChatAction action);   // the noun on the pane
@@ -129,6 +127,9 @@ struct ChatLayoutMetrics {
     float min_upper = 160;     // the upper part's minimum height (Selection, Properties)
     float min_left = 220;      // the builder's left column's minimum width (Sources, Primitives)
     int max_input_lines = 6;
+    float item_line = 22;      // a row of the conversation: a tag, a tool call, an approval
+    float item_gap = 8;        // between the conversation's rows
+    float item_inset = 10;     // the rows' inset from the pane's sides: the pad and 2 px
     static ChatLayoutMetrics for_text_scale(float s);
 };
 
@@ -293,7 +294,10 @@ public:
     // ---- the conversation's own
     // Sends the input's text as the person's message. True when it went, and
     // the view empties its input; false keeps the text there, as for a turn
-    // that runs (acp.turn_active).
+    // that runs (acp.turn_active). A form whose answer comes later returns
+    // false while its state is running or cancelling, as the turn rule
+    // refuses then; else it returns at once, and when the answer comes it
+    // puts back or empties the text through ChatView::set_text().
     virtual bool send(const std::string& text) = 0;
     virtual void cancel() = 0;
     // Answers the open permission request of the item `serial` with the option `option` (its id).
@@ -316,6 +320,9 @@ public:
     virtual void set_allow_all(bool /*on*/) {}                    // modes: its menu item and the banner's End
 };
 
+// The text widths the view lays its pane out with, in `look`'s faces.
+ChatMeasure chat_view_measure(const BlueprintLook& look);
+
 // The layout input of a source's state for a pane, with `header` as the
 // source gave it in this frame and `input` the input's text.
 ChatPaneInput chat_pane_input(const ChatViewSource& source, const ChatHeader& header, const ChatAppParts& parts,
@@ -336,6 +343,11 @@ public:
     void focus_input() { focus_input_ = true; }
     // Opens the agent picker on the next draw (the captures show it); with the agents part only.
     void open_picker() { picker_open_ = parts_.agents; }
+    // Forgets what the view keeps of the conversation's items (shown in full,
+    // the Markdown, the groups opened or closed), for a conversation that
+    // starts again with new serials, as a chat.get reset of a new chat says.
+    // The input's text stays.
+    void forget_conversation();
     const ChatAppParts& parts() const { return parts_; }
 
 private:

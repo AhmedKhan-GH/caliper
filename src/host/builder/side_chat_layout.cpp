@@ -2,7 +2,7 @@
 // computation for the side chat's view (chat_view.h), without ImGui.
 #include "builder/chat_view.h"
 #include "builder/side_chat_internal.h"
-#include "builder/widget_surface.h"
+#include "builder/widget_rect.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +36,9 @@ ChatLayoutMetrics ChatLayoutMetrics::for_text_scale(float s) {
     m.min_canvas = r(480);
     m.min_upper = r(160);
     m.min_left = r(220);
+    m.item_line = r(22);
+    m.item_gap = r(8);
+    m.item_inset = m.pad + r(2);
     return m;
 }
 

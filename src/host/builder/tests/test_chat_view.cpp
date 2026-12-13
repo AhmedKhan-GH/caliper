@@ -1,7 +1,8 @@
 // The side chat's view without SideChat: the pane drawn in a headless ImGui
 // context from a conversation snapshot (chat_conversation.h), with an actions
 // object that records what the view asks for. A click and a key act as a
-// person's do; no agent, process or thread takes part.
+// person's do; no agent, process or thread takes part. The places of the
+// clicks come from the pane's layout (layout_chat_pane()) and its metrics.
 #include "builder/chat_view.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
@@ -11,7 +12,6 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -19,15 +19,19 @@ using namespace caliper_host;
 
 namespace {
 
-// A window's conversation as a snapshot, and the app's data, whose reads it counts.
+// A window's conversation as a snapshot, its state read from the header's
+// name, and the app's data, whose reads it counts.
 struct SnapshotSource : ChatViewSource {
     ChatSnapshot snapshot;
-    ChatState chat_state = ChatState::ready;
     mutable int app_reads = 0;
     ChatHeader header() const override { return snapshot.header; }
-    ChatState state() const override { return chat_state; }
+    ChatState state() const override {
+        ChatState s = ChatState::no_agent;
+        REQUIRE(chat_state_from_name(snapshot.header.state, &s));
+        return s;
+    }
     const std::vector<ChatItem>& items() const override { return snapshot.items; }
-    std::uint64_t trim_stamp() const override { return 0; }
+    std::uint64_t trim_stamp() const override { return snapshot.trim_stamp; }
     std::vector<ChatAction> header_actions() const override { return ++app_reads, std::vector<ChatAction>{}; }
     std::string permission_note() const override { return ++app_reads, std::string(); }
     int undoable_turn() const override { return ++app_reads, 0; }
@@ -40,6 +44,7 @@ struct SnapshotSource : ChatViewSource {
     ChatAgentChoice agents() const override { return ++app_reads, ChatAgentChoice{}; }
 };
 
+// Every action, the app's own too, as a line.
 struct Recorder : ChatViewActions {
     std::vector<std::string> calls;
     bool accept = true;   // what send() answers
@@ -52,6 +57,19 @@ struct Recorder : ChatViewActions {
         calls.push_back("answer " + std::to_string(serial) + " " + option);
     }
     void show_approval(const std::string& approval) override { calls.push_back("show_approval " + approval); }
+    void restart() override { calls.push_back("restart"); }
+    void choose_agent(const std::string& id) override { calls.push_back("choose_agent " + id); }
+    void use_ollama() override { calls.push_back("use_ollama"); }
+    void set_local_model(bool on) override { calls.push_back(std::string("set_local_model ") + (on ? "on" : "off")); }
+    caliper_builder::Error set_custom_agent(const std::string& name, const std::string&) override {
+        calls.push_back("set_custom_agent " + name);
+        return {};
+    }
+    void clear_draft() override { calls.push_back("clear_draft"); }
+    void undo_turn(int turn) override { calls.push_back("undo_turn " + std::to_string(turn)); }
+    void set_permission_mode(const std::string& mode) override { calls.push_back("set_permission_mode " + mode); }
+    void cycle_permission_mode() override { calls.push_back("cycle_permission_mode"); }
+    void set_allow_all(bool on) override { calls.push_back(std::string("set_allow_all ") + (on ? "on" : "off")); }
 };
 
 ChatItem item(ChatItem::Kind kind, std::uint64_t serial) {
@@ -63,15 +81,21 @@ ChatItem item(ChatItem::Kind kind, std::uint64_t serial) {
     return it;
 }
 
+ChatHeader header(const std::string& state, const std::string& caliper_mode = "Ask") {
+    ChatHeader h;
+    h.state = state;
+    h.agent = "Stub agent";
+    h.tag = state == "running" ? "RUNNING" : "";
+    h.caliper_mode = caliper_mode;
+    return h;
+}
+
 // A conversation of one turn: a waiting approval first, then an open
 // permission request of the agent's own tool, the person's message, the
 // agent's text and a tool call.
 ChatSnapshot conversation() {
     ChatSnapshot s;
-    s.header.state = "running";
-    s.header.agent = "Stub agent";
-    s.header.tag = "RUNNING";
-    s.header.caliper_mode = "Ask";
+    s.header = header("running");
     ChatItem a = item(ChatItem::Kind::approval, 1);
     a.command = "panel.create";
     a.approval = "ap-7";
@@ -96,6 +120,7 @@ struct Ui {
     static constexpr float kW = 600, kH = 700;
     ImGuiContext* ctx = nullptr;
     BlueprintLook look;
+    const ChatLayoutMetrics m = ChatLayoutMetrics::for_text_scale(1.0f);
     Ui() {
         ctx = ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
@@ -107,6 +132,11 @@ struct Ui {
         look.ui = look.mono = io.Fonts->AddFontDefault();
     }
     ~Ui() { ImGui::DestroyContext(ctx); }
+    // The pane's rectangles as the view lays them out for `view` and `source`.
+    ChatPaneLayout layout(const ChatView& view, const ChatViewSource& source) const {
+        const ChatPaneInput in = chat_pane_input(source, source.header(), view.parts(), view.text(), {0, 0, kW, kH});
+        return layout_chat_pane(in, m, chat_view_measure(look));
+    }
     void frame(ChatView& view, const ChatViewSource& source, ChatViewActions& actions) {
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -126,20 +156,23 @@ struct Ui {
         }
     }
     // A press and a release at (x, y), each in a frame of its own, as a person clicks.
-    void click(float x, float y, ChatView& view, const ChatViewSource& source, ChatViewActions& actions) {
+    void click(ImVec2 at, ChatView& view, const ChatViewSource& source, ChatViewActions& actions) {
         ImGuiIO& io = ImGui::GetIO();
-        io.AddMousePosEvent(x, y);
+        io.AddMousePosEvent(at.x, at.y);
         frame(view, source, actions);
         io.AddMouseButtonEvent(0, true);
         frame(view, source, actions);
         io.AddMouseButtonEvent(0, false);
         frame(view, source, actions);
     }
-    void type_and_enter(const std::string& text, ChatView& view, const ChatViewSource& source, ChatViewActions& actions) {
-        ImGuiIO& io = ImGui::GetIO();
+    void focus(ChatView& view, const ChatViewSource& source, ChatViewActions& actions) {
         view.focus_input();
         frame(view, source, actions);
         frame(view, source, actions);
+    }
+    void type_and_enter(const std::string& text, ChatView& view, const ChatViewSource& source, ChatViewActions& actions) {
+        ImGuiIO& io = ImGui::GetIO();
+        focus(view, source, actions);
         io.AddInputCharactersUTF8(text.c_str());
         frame(view, source, actions);
         io.AddKeyEvent(ImGuiKey_Enter, true);
@@ -147,12 +180,26 @@ struct Ui {
         io.AddKeyEvent(ImGuiKey_Enter, false);
         frame(view, source, actions);
     }
+    void shift_tab(ChatView& view, const ChatViewSource& source, ChatViewActions& actions) {
+        ImGuiIO& io = ImGui::GetIO();
+        focus(view, source, actions);
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        frame(view, source, actions);
+        io.AddKeyEvent(ImGuiKey_Tab, true);
+        frame(view, source, actions);
+        io.AddKeyEvent(ImGuiKey_Tab, false);
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        frame(view, source, actions);
+    }
+    // The middle of the conversation's row `n` (0 first) when the rows above
+    // it are one line each.
+    ImVec2 row(const ChatPaneLayout& lay, int n) const {
+        return ImVec2(lay.conversation.x + lay.conversation.w * 0.5f,
+                      lay.conversation.y + m.item_gap + (float)n * (m.item_line + m.item_gap) + m.item_line * 0.5f);
+    }
+    static ImVec2 middle(const WidgetRect& r) { return ImVec2(r.x + r.w * 0.5f, r.y + r.h * 0.5f); }
+    static bool popup_open() { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); }
 };
-
-// Rows of the conversation at text scale 1, as the view places them: the
-// header's 26 px, then an 8 px gap before each row.
-constexpr float kConv = 26, kGap = 8, kLine = 22, kPad = 8;
-constexpr float kRowX = 10;   // the rows' left: the pad and 2 px
 
 }  // namespace
 
@@ -160,25 +207,28 @@ TEST_CASE("chat view: drawn from a snapshot, the person's clicks and keys reach 
     Ui ui;
     SnapshotSource src;
     src.snapshot = conversation();
-    src.chat_state = ChatState::running;
     Recorder rec;
     ChatView view;
     ui.frame(view, src, rec);
     CHECK(rec.calls.empty());
+    const ChatPaneLayout lay = ui.layout(view, src);
 
     // The approval row, the first row, points at its card.
-    ui.click(kRowX + 40, kConv + kGap + kLine * 0.5f, view, src, rec);
-    // The permission request's first option, Allow, under the request's tag
-    // line: the card's top pad (4), the line, the gap of the buttons (6).
-    const float card = kConv + kGap + kLine + kGap;
-    ui.click(kRowX + kPad + 6, card + 4 + kLine + 6 + 11, view, src, rec);
-    // While a turn runs, the input row's button is Cancel, at the row's right.
-    ui.click(Ui::kW - 14, Ui::kH - 23, view, src, rec);
+    ui.click(ui.row(lay, 0), view, src, rec);
+    // The permission request's first option, Allow: under the card's top
+    // pad, its tag line and the gap above its buttons, at the card's inner left.
+    const float card = lay.conversation.y + ui.m.item_gap + ui.m.item_line + ui.m.item_gap;
+    ui.click(ImVec2(lay.conversation.x + ui.m.item_inset + ui.m.pad + 4.0f,
+                    card + ui.m.pad * 0.5f + ui.m.item_line + ui.m.gap + ui.m.button * 0.5f),
+             view, src, rec);
+    // While a turn runs, the input row's button is Cancel.
+    REQUIRE(lay.send.w > 0.0f);
+    ui.click(Ui::middle(lay.send), view, src, rec);
     CHECK(rec.calls == std::vector<std::string>{"show_approval ap-7", "answer 2 allow_once", "cancel"});
 
     // Enter sends the input's text. A send that went empties the input; one
     // that did not keeps the text, as for a turn that runs.
-    src.chat_state = ChatState::ready;
+    src.snapshot.header = header("ready");
     rec.calls.clear();
     rec.accept = false;
     ui.type_and_enter("Compare the layers", view, src, rec);
@@ -190,6 +240,12 @@ TEST_CASE("chat view: drawn from a snapshot, the person's clicks and keys reach 
     CHECK(rec.calls == std::vector<std::string>{"send Compare the layers"});
     CHECK(view.text().empty());
 
+    // The header's "none", before the chat is made, lets the window send.
+    src.snapshot.header = header("none", "");
+    rec.calls.clear();
+    ui.type_and_enter("First message", view, src, rec);
+    CHECK(rec.calls == std::vector<std::string>{"send First message"});
+
     // The snapshot is the view's only input; the view changed none of it.
     CHECK(src.snapshot.items.size() == 5);
     CHECK(src.snapshot.items[1].answer.empty());
@@ -199,31 +255,70 @@ TEST_CASE("chat view: a window without the app's parts reads none of their data 
     Ui ui;
     SnapshotSource src;
     src.snapshot = conversation();
+    src.snapshot.header = header("ready", "Allow all");
     Recorder rec;
     ChatView view(ChatAppParts::none());
-    for (ChatState s : {ChatState::no_agent, ChatState::ready, ChatState::running}) {
-        src.chat_state = s;
+    for (const char* s : {"no_agent", "ready", "running"}) {
+        src.snapshot.header.state = s;
         ui.frame(view, src, rec);
         ui.frame(view, src, rec);
     }
+    src.snapshot.header.state = "ready";
+    const ChatPaneLayout lay = ui.layout(view, src);
+    // The banner of Allow all shows, without its End; the mode's frame opens
+    // no menu; Shift-Tab cycles no mode; the picker's place is the input's.
+    REQUIRE_FALSE(lay.banner.empty());
+    ui.click(Ui::middle(lay.banner_end), view, src, rec);
+    ui.click(Ui::middle(lay.permission), view, src, rec);
+    CHECK_FALSE(Ui::popup_open());
+    ui.shift_tab(view, src, rec);
     view.open_picker();
     ui.frame(view, src, rec);
+    CHECK_FALSE(Ui::popup_open());
     CHECK(src.app_reads == 0);
     CHECK(rec.calls.empty());
-
-    // The layout gives the input the picker's room.
-    const ChatLayoutMetrics m = ChatLayoutMetrics::for_text_scale(1.0f);
-    const ChatMeasure measure = [](const std::string& t, ChatFont) { return 8.0f * (float)t.size(); };
+    CHECK(lay.picker.empty());
+    CHECK(lay.input.x == doctest::Approx(lay.input_row.x + 1.5f * ui.m.gap));
     const ChatPaneInput in = chat_pane_input(src, src.header(), ChatAppParts::none(), "", {0, 0, Ui::kW, Ui::kH});
-    CHECK_FALSE(in.picker_shown);
     CHECK(in.header_actions.empty());
     CHECK(in.faults == 0);
-    const ChatPaneLayout lay = layout_chat_pane(in, m, measure);
-    CHECK(lay.picker.empty());
-    CHECK(lay.input.x == doctest::Approx(lay.input_row.x + 1.5f * m.gap));
+    CHECK_FALSE(in.picker_shown);
 
-    // The app's window reads them.
+    // The app's window reads them, and the same clicks and keys act.
     ChatView app_view;
     ui.frame(app_view, src, rec);
     CHECK(src.app_reads > 0);
+    const ChatPaneLayout app = ui.layout(app_view, src);
+    ui.click(Ui::middle(app.banner_end), app_view, src, rec);
+    ui.shift_tab(app_view, src, rec);
+    ui.click(Ui::middle(app.permission), app_view, src, rec);
+    CHECK(Ui::popup_open());
+    CHECK(rec.calls == std::vector<std::string>{"set_allow_all off", "cycle_permission_mode"});
+}
+
+TEST_CASE("chat view: a new conversation forgets the items shown in full, and keeps the input's text") {
+    Ui ui;
+    SnapshotSource src;
+    src.snapshot.header = header("ready");
+    ChatItem t = item(ChatItem::Kind::thought, 1);
+    t.text = "First line\nSecond line\nThird line";
+    ChatItem a = item(ChatItem::Kind::approval, 2);
+    a.command = "panel.create";
+    a.approval = "ap-1";
+    src.snapshot.items = {t, a};
+    Recorder rec;
+    ChatView view;
+    view.set_text("a draft");
+    ui.frame(view, src, rec);
+    const ChatPaneLayout lay = ui.layout(view, src);
+    // The thought shown in full moves the approval's row down, so a click
+    // where the row was reaches no row.
+    ui.click(ui.row(lay, 0), view, src, rec);
+    ui.click(ui.row(lay, 1), view, src, rec);
+    CHECK(rec.calls.empty());
+    // A new conversation, whose serials start again: the thought is one line again.
+    view.forget_conversation();
+    ui.click(ui.row(lay, 1), view, src, rec);
+    CHECK(rec.calls == std::vector<std::string>{"show_approval ap-1"});
+    CHECK(view.text() == "a draft");
 }

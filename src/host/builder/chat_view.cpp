@@ -6,7 +6,7 @@
 #include "builder/side_chat_internal.h"
 #include "builder/chat_markdown.h"
 #include "builder/diff_card.h"
-#include "builder/widget_surface.h"
+#include "builder/widget_rect.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
@@ -34,21 +34,6 @@ using side_chat_detail::trimmed;
 using side_chat_detail::upper;
 
 // ---- names --------------------------------------------------------------------------------
-
-const char* chat_state_name(ChatState state) {
-    switch (state) {
-        case ChatState::no_agent: return "no_agent";
-        case ChatState::idle: return "idle";
-        case ChatState::starting: return "starting";
-        case ChatState::ready: return "ready";
-        case ChatState::running: return "running";
-        case ChatState::cancelling: return "cancelling";
-        case ChatState::needs_login: return "needs_login";
-        case ChatState::exited: return "exited";
-        case ChatState::failed: return "failed";
-    }
-    return "?";
-}
 
 const char* chat_action_label(ChatAction action) {
     switch (action) {
@@ -225,11 +210,15 @@ void ChatView::forget_gone(const std::vector<ChatItem>& items) {
     for (auto it = expanded_.begin(); it != expanded_.end();) it = kept(*it) ? std::next(it) : expanded_.erase(it);
 }
 
-void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatViewSource& src, ChatViewActions& actions) {
-    const float s = L.text_scale;
-    const ChatLayoutMetrics m = ChatLayoutMetrics::for_text_scale(s);
-    const float tracking = std::round(L.small_size * 0.08f);
-    const ChatMeasure measure = [&L, tracking](const std::string& t, ChatFont font) {
+void ChatView::forget_conversation() {
+    expanded_.clear();
+    markdown_.clear();
+    group_open_.clear();
+}
+
+ChatMeasure chat_view_measure(const BlueprintLook& look) {
+    const float tracking = std::round(look.small_size * 0.08f);
+    return [L = look, tracking](const std::string& t, ChatFont font) {
         switch (font) {
             case ChatFont::label: return extent(L.ui, L.ui_size, t).x;
             case ChatFont::key:
@@ -238,6 +227,13 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
         }
         return 0.0f;
     };
+}
+
+void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatViewSource& src, ChatViewActions& actions) {
+    const float s = L.text_scale;
+    const ChatLayoutMetrics m = ChatLayoutMetrics::for_text_scale(s);
+    const float tracking = std::round(L.small_size * 0.08f);
+    const ChatMeasure measure = chat_view_measure(L);
     const WidgetRect P{pane_rect.Min.x, pane_rect.Min.y, pane_rect.GetWidth(), pane_rect.GetHeight()};
     if (P.empty()) return;
     const ChatHeader head = src.header();
@@ -361,12 +357,12 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
         if (ImGui::BeginChild("##chat.conversation", conv.GetSize(), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
             ImDrawList* cdl = ImGui::GetWindowDrawList();
             const bool at_bottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
-            const float pad = m.pad + std::round(2.0f * s);
+            const float pad = m.item_inset;
             const float x_left = ImGui::GetCursorScreenPos().x + pad;
             const float w_full = std::max(40.0f, ImGui::GetContentRegionAvail().x - 2.0f * pad);
             float x0 = x_left, w = w_full;   // a group's members are drawn indented
-            const float line = std::round(22.0f * s);
-            const float gap = std::round(8.0f * s);
+            const float line = m.item_line;
+            const float gap = m.item_gap;
             // Bold is the text face drawn twice, the second a little to the right.
             const float bold_dx = std::max(0.5f, std::round(1.2f * s) * 0.5f);
             // The agent's text as chat_markdown.h lays it out: code on the

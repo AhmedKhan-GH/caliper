@@ -279,8 +279,9 @@ nlohmann::json chat_opening_block();
 
 // ---- the conversation ---------------------------------------------------------------------
 
-// The states, the actions, the words of a tool's status, the label of a
-// permission request and the rows of the conversation are in chat_view.h.
+// The actions, the words of a tool's status, the label of a permission
+// request and the rows of the conversation are in chat_view.h; the states are
+// in chat_conversation.h.
 
 // The stop reason of a turn in a word: DONE, STOPPED, DECLINED, LIMIT, or
 // FAILED for a turn that ended in an error.
