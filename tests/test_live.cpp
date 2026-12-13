@@ -1064,6 +1064,36 @@ TEST_CASE("live/points: (N,3) + labels through a segment; two claims until the s
         caliper_live_segment_abandon(seg, 0);
         caliper_live_segment_abandon(seg, 1);
         caliper_live_segment_abandon(seg, 2);
+        // A snapshot that the view does not adopt (a paused display, a failed apply): unclaim()
+        // returns to the shown slot. The slot also stays in viewer_prev_slot, because the client
+        // reads viewer_reading_slot first and must find the slot in one of the two words.
+        const uint32_t shown = snap.slot;
+        const int unadopted = caliper_live_segment_acquire(seg, &busy);
+        REQUIRE(unadopted >= 0);
+        REQUIRE(unadopted != (int)shown);
+        write_slot(unadopted, 0.25f);
+        REQUIRE(caliper_live_segment_publish(seg, unadopted, &p) == 1);
+        caliper_live::Snapshot other;
+        REQUIRE(src->take(key, snap.seq, &other));
+        CHECK(other.slot == (uint32_t)unadopted);
+        src->unclaim(key);
+        caliper_live_segment_claims(seg, &r, &pr);
+        CHECK(r == shown);
+        CHECK(pr == shown);
+        // The client gets only the slot that is neither shown nor published.
+        CHECK(caliper_live_segment_acquire(seg, &busy) == 3 - (int)shown - unadopted);
+        CHECK(caliper_live_segment_acquire(seg, &busy) == -1);
+        caliper_live_segment_abandon(seg, 3 - (int)shown - unadopted);
+        // The next take claims the published slot again, and the release then frees the shown one.
+        REQUIRE(src->take(key, snap.seq, &other));
+        CHECK(other.slot == (uint32_t)unadopted);
+        src->release_prev(key);
+        caliper_live_segment_claims(seg, &r, &pr);
+        CHECK(r == (uint32_t)unadopted);
+        CHECK(pr == CALIPER_LIVE_SLOT_NONE);
+        caliper_live_segment_abandon(seg, 0);
+        caliper_live_segment_abandon(seg, 1);
+        caliper_live_segment_abandon(seg, 2);
         src.reset();                          // detaching releases both claims
         caliper_live_segment_claims(seg, &r, &pr);
         CHECK(r == CALIPER_LIVE_SLOT_NONE);

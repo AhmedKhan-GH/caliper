@@ -18,6 +18,8 @@ namespace caliper_host { struct LoadSurface; }
 
 namespace caliper_ui {
 
+class UiPieceInput;
+
 struct UiLookColors {
     ImFont* ui_font = nullptr;
     ImFont* mono_font = nullptr;
@@ -285,7 +287,8 @@ public:
         ImVec2 content_min,
         ImVec2 content_max,
         const UiFrameInput& input,
-        const UiLookColors& look);
+        const UiLookColors& look,
+        bool stock_plot_selection = false);
 
     // Forgets every kept and candidate frame: the input of the panel was replaced, for example by
     // another run. The next frame starts from the loading surface.
@@ -296,8 +299,10 @@ public:
     std::size_t collect_garbage();
     std::size_t current_memory_bytes() const;
     std::size_t peak_memory_bytes() const;
+    const UiPieceInput& piece_input() const;
 
 private:
+    friend class UiPieceContextScope;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

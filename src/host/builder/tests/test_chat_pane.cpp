@@ -31,6 +31,7 @@
 #include <future>
 #include <sstream>
 #include <thread>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_host;
 namespace fs = std::filesystem;
@@ -110,7 +111,7 @@ struct App {
     }
     ~App() { app.close(); }
     bool run(ChatPane& pane, const std::function<bool()>& until, int ms = 20000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
         while (std::chrono::steady_clock::now() < end) {
             app.frame();
             pane.frame(app);

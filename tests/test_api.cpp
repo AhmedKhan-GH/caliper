@@ -37,6 +37,7 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
+#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -688,7 +689,7 @@ api_sock send_command(uint16_t port, const std::string& name, const std::string&
 
 // Hang guard: stops a stuck test, not a speed bar.
 bool wait_for(const std::function<bool()>& done, int ms = 3000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (done()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1895,7 +1896,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     REQUIRE_MESSAGE(launched.status == 200, launched.body);
     CHECK(parse_json(launched.body).find("id")->as_string() == "ai.caliperapp.hello-world");
     auto poll_until = [&](const auto& done) {
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);  // hang guard
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(30));  // hang guard
         do {
             if (done()) return true;
             p.read_some(20);

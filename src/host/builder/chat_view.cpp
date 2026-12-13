@@ -1,9 +1,12 @@
-// side_chat_draw.cpp: SideChat::draw() and its ImGui rendering helpers in the
-// house style (side_chat.h).
-#include "builder/side_chat.h"
+// chat_view.cpp: the side chat's view (chat_view.h): ChatView::draw() and its
+// ImGui rendering helpers in the house style, the names it shares with the
+// state machine, and the rows of the conversation. No AcpClient, process or
+// thread code: the view reads a ChatViewSource and acts through ChatViewActions.
+#include "builder/chat_view.h"
 #include "builder/side_chat_internal.h"
 #include "builder/chat_markdown.h"
-#include "builder/widget_surface.h"
+#include "builder/diff_card.h"
+#include "builder/widget_rect.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "ui/sternbild_theme.h"
@@ -19,6 +22,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -27,6 +32,53 @@ namespace caliper_host {
 using side_chat_detail::split_lines;
 using side_chat_detail::trimmed;
 using side_chat_detail::upper;
+
+// ---- names --------------------------------------------------------------------------------
+
+const char* chat_action_label(ChatAction action) {
+    switch (action) {
+        case ChatAction::send: return "Send";
+        case ChatAction::cancel: return "Cancel";
+        case ChatAction::restart: return "Restart";
+        case ChatAction::custom: return "Custom command";
+        case ChatAction::use_ollama: return "Use Ollama";
+        case ChatAction::clear: return "Clear";
+    }
+    return "";
+}
+
+const char* chat_action_key(ChatAction action) { return action == ChatAction::send ? "\xE2\x8F\x8E" : ""; }   // ⏎
+
+ChatAction chat_input_action(ChatState state) {
+    return state == ChatState::running || state == ChatState::cancelling ? ChatAction::cancel : ChatAction::send;
+}
+
+std::string chat_tool_status_word(const std::string& status) {
+    if (status == "in_progress") return "running";
+    if (status == "completed") return "done";
+    if (status == "failed") return "failed";
+    if (status == "cancelled") return "stopped";
+    return status.empty() ? std::string("pending") : status;
+}
+
+bool chat_mode_skips_permission(const std::string& mode) {
+    return mode == "bypassPermissions" || mode == "yolo" || mode == "agent-full-access";
+}
+
+std::string chat_permission_label(const ChatItem& item) {
+    if (!item.tool.title.empty()) return item.tool.title;
+    if (!item.diff_path.empty()) return item.diff_path;
+    return "Tool call";
+}
+
+// ---- the source's and the actions' defaults -----------------------------------------------
+
+const std::vector<caliper_builder::Error>& ChatViewSource::faults() const {
+    static const std::vector<caliper_builder::Error> none;
+    return none;
+}
+
+caliper_builder::Error ChatViewActions::set_custom_agent(const std::string&, const std::string&) { return {}; }
 
 // ---- the ImGui side -----------------------------------------------------------------------
 
@@ -133,11 +185,40 @@ void status_mark(ImDrawList* dl, const BlueprintLook& L, ImVec2 c, const std::st
 
 }  // namespace
 
-void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
-    const float s = L.text_scale;
-    const ChatLayoutMetrics m = ChatLayoutMetrics::for_text_scale(s);
-    const float tracking = std::round(L.small_size * 0.08f);
-    const ChatMeasure measure = [&L, tracking](const std::string& t, ChatFont font) {
+void ChatView::act(ChatAction action, ChatViewActions& actions) {
+    switch (action) {
+        case ChatAction::send: send(actions); break;
+        case ChatAction::cancel: actions.cancel(); break;
+        case ChatAction::restart: actions.restart(); break;
+        case ChatAction::custom: custom_open_ = true; break;
+        case ChatAction::use_ollama: actions.use_ollama(); break;
+        case ChatAction::clear: actions.clear_draft(); break;
+    }
+}
+
+void ChatView::send(ChatViewActions& actions) {
+    if (actions.send(text_)) text_.clear();
+}
+
+void ChatView::forget_gone(const std::vector<ChatItem>& items) {
+    auto kept = [&items](std::uint64_t serial) {
+        const auto it = std::lower_bound(items.begin(), items.end(), serial,
+                                         [](const ChatItem& item, std::uint64_t s) { return item.serial < s; });
+        return it != items.end() && it->serial == serial;
+    };
+    for (auto it = markdown_.begin(); it != markdown_.end();) it = kept(it->first) ? std::next(it) : markdown_.erase(it);
+    for (auto it = expanded_.begin(); it != expanded_.end();) it = kept(*it) ? std::next(it) : expanded_.erase(it);
+}
+
+void ChatView::forget_conversation() {
+    expanded_.clear();
+    markdown_.clear();
+    group_open_.clear();
+}
+
+ChatMeasure chat_view_measure(const BlueprintLook& look) {
+    const float tracking = std::round(look.small_size * 0.08f);
+    return [L = look, tracking](const std::string& t, ChatFont font) {
         switch (font) {
             case ChatFont::label: return extent(L.ui, L.ui_size, t).x;
             case ChatFont::key:
@@ -146,10 +227,22 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         }
         return 0.0f;
     };
+}
+
+void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatViewSource& src, ChatViewActions& actions) {
+    const float s = L.text_scale;
+    const ChatLayoutMetrics m = ChatLayoutMetrics::for_text_scale(s);
+    const float tracking = std::round(L.small_size * 0.08f);
+    const ChatMeasure measure = chat_view_measure(L);
     const WidgetRect P{pane_rect.Min.x, pane_rect.Min.y, pane_rect.GetWidth(), pane_rect.GetHeight()};
     if (P.empty()) return;
-    const ChatPaneInput in = chat_pane_input(*this, P);
+    const ChatHeader head = src.header();
+    const ChatPaneInput in = chat_pane_input(src, head, parts_, text_, P);
     const ChatPaneLayout lay = layout_chat_pane(in, m, measure);
+    if (src.trim_stamp() != trim_seen_) {
+        trim_seen_ = src.trim_stamp();
+        forget_gone(src.items());
+    }
     auto rr = [](const WidgetRect& r) { return ImRect(v2(r.x, r.y), v2(r.right(), r.bottom())); };
     const float ui_h = extent(L.ui, L.ui_size, "Ag").y;
     const float small_h = extent(L.ui, L.small_size, "Ag").y;
@@ -169,20 +262,26 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         draw_tag(dl, L, v2(lay.title.x, lay.title.y), lay.title.h, L.text, upper(in.title));
         if (!lay.permission.empty()) {
             // Caliper's mode for the agent, framed; bronze while it lets
-            // commands run without a card. A click opens its menu.
+            // commands run without a card. A click opens its menu, in a
+            // window that has the modes.
             const ImRect pr = rr(lay.permission);
-            ImGui::SetCursorScreenPos(pr.Min);
-            if (ImGui::InvisibleButton("##chat.permission", pr.GetSize())) mode_menu_open_ = true;
-            const bool hov = ImGui::IsItemHovered();
+            bool hov = false;
+            if (parts_.modes) {
+                ImGui::SetCursorScreenPos(pr.Min);
+                if (ImGui::InvisibleButton("##chat.permission", pr.GetSize())) mode_menu_open_ = true;
+                hov = ImGui::IsItemHovered();
+            }
             const bool loose = in.permission == "Allow all" || in.permission == "Accept edits";
             if (hov) dl->AddRectFilled(pr.Min, pr.Max, L.plate_hover);
             dl->AddRect(pr.Min, pr.Max, in.permission == "Allow all" ? L.accent : L.rule, 0.0f, 0, 1.0f);
             draw_str(dl, L.ui, L.ui_size, v2(pr.Min.x + m.button_pad, pr.Min.y + (pr.GetHeight() - ui_h) * 0.5f),
                      loose ? L.accent : L.text, in.permission);
-            // The menu's mark, ▾ as the picker's.
-            const float t = std::round(3.0f * s);
-            const ImVec2 c = v2(std::round(pr.Max.x - m.button_pad * 0.5f - t), std::round(pr.GetCenter().y));
-            dl->AddTriangleFilled(v2(c.x - t, c.y - t * 0.5f), v2(c.x + t, c.y - t * 0.5f), v2(c.x, c.y + t * 0.6f), L.faint);
+            if (parts_.modes) {
+                // The menu's mark, ▾ as the picker's.
+                const float t = std::round(3.0f * s);
+                const ImVec2 c = v2(std::round(pr.Max.x - m.button_pad * 0.5f - t), std::round(pr.GetCenter().y));
+                dl->AddTriangleFilled(v2(c.x - t, c.y - t * 0.5f), v2(c.x + t, c.y - t * 0.5f), v2(c.x, c.y + t * 0.6f), L.faint);
+            }
         }
         if (!lay.agent.empty())
             draw_str(dl, L.ui, L.ui_size, v2(lay.agent.x, lay.agent.y + (lay.agent.h - ui_h) * 0.5f), L.secondary, in.agent);
@@ -199,14 +298,15 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                  in.version);
         if (!lay.mode.empty())   // the agent's mode, in bronze when it skips the agent's permission prompts
             draw_str(dl, L.mono, L.mono_size, v2(lay.mode.x, lay.mode.y + (lay.mode.h - mono_h) * 0.5f),
-                     mode_skips_permission() ? L.accent : L.faint, in.mode);
+                     chat_mode_skips_permission(head.agent_mode) ? L.accent : L.faint, in.mode);
         if (!lay.tag.empty()) {
-            const bool live = state_ == ChatState::running && !stalled_;
-            const bool alarm = state_ == ChatState::exited || state_ == ChatState::failed ||
-                               state_ == ChatState::needs_login || stalled_;
+            const ChatState state = src.state();
+            const bool live = state == ChatState::running && !head.stalled;
+            const bool alarm = state == ChatState::exited || state == ChatState::failed ||
+                               state == ChatState::needs_login || head.stalled;
             float x = lay.tag.x;
             const float half = std::round(3.5f * s);
-            if (live || state_ == ChatState::starting) {
+            if (live || state == ChatState::starting) {
                 sternbild::diamond(dl, v2(x + half, lay.tag.y + lay.tag.h * 0.5f), half, L.accent, live);
             }
             x += m.picker_mark;
@@ -226,7 +326,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
             const std::string id = std::string("##chat.header.") + chat_action_label(a);
             if (house_button(id.c_str(), rr(lay.header_buttons[i]), chat_action_label(a), chat_action_key(a), false,
                              lay.keys, L))
-                act(a);
+                act(a, actions);
         }
     }
 
@@ -238,11 +338,12 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         dl->AddRectFilled(v2(b.Min.x, b.Max.y - 1.0f), b.Max, L.accent);
         const float x = b.Min.x + m.pad + draw_tag(dl, L, v2(b.Min.x + m.pad, b.Min.y), b.GetHeight(), L.accent, "ALLOW ALL") +
                         2.0f * m.gap;
-        const std::string note = permission_note();
+        const std::string note = parts_.modes ? src.permission_note() : std::string();
         const std::string what = fit(L.ui, L.ui_size, note.empty() ? std::string("Saved, on until you end it") : note,
                                      lay.banner_end.x - m.gap - x);
         draw_str(dl, L.ui, L.ui_size, v2(x, b.Min.y + (b.GetHeight() - ui_h) * 0.5f), L.secondary, what);
-        if (house_button("##chat.allow_all.end", rr(lay.banner_end), "End", "", false, false, L)) set_allow_all(false);
+        if (parts_.modes && house_button("##chat.allow_all.end", rr(lay.banner_end), "End", "", false, false, L))
+            actions.set_allow_all(false);
     }
 
     // ---- the conversation
@@ -256,12 +357,12 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         if (ImGui::BeginChild("##chat.conversation", conv.GetSize(), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
             ImDrawList* cdl = ImGui::GetWindowDrawList();
             const bool at_bottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
-            const float pad = m.pad + std::round(2.0f * s);
+            const float pad = m.item_inset;
             const float x_left = ImGui::GetCursorScreenPos().x + pad;
             const float w_full = std::max(40.0f, ImGui::GetContentRegionAvail().x - 2.0f * pad);
             float x0 = x_left, w = w_full;   // a group's members are drawn indented
-            const float line = std::round(22.0f * s);
-            const float gap = std::round(8.0f * s);
+            const float line = m.item_line;
+            const float gap = m.item_gap;
             // Bold is the text face drawn twice, the second a little to the right.
             const float bold_dx = std::max(0.5f, std::round(1.2f * s) * 0.5f);
             // The agent's text as chat_markdown.h lays it out: code on the
@@ -295,10 +396,11 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                 ImGui::Dummy(v2(1.0f, gap));
             };
 
-            if (state_ == ChatState::no_agent) {
+            if (parts_.agents && src.state() == ChatState::no_agent) {
                 // No agent found: the agents as nouns, and one action.
+                const ChatAgentChoice choice = src.agents();
                 place(line, [&](ImVec2 p) { draw_tag(cdl, L, p, line, L.faint, "AGENTS"); });
-                for (const ChatAgent& a : agents_) {
+                for (const ChatAgentChoice::Agent& a : choice.agents) {
                     if (a.custom) continue;
                     // The name and whether it was found, as the picker shows them; never a command line.
                     place(line, [&](ImVec2 p) {
@@ -312,13 +414,13 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                 const float bw = std::ceil(2.0f * m.button_pad + extent(L.ui, L.ui_size, chat_action_label(ChatAction::custom)).x +
                                            std::round(8.0f * s));
                 const ImVec2 p = v2(x0, ImGui::GetCursorScreenPos().y + gap);
-                if (has_ollama_offer()) {
+                if (choice.ollama_offer) {
                     const float ow = std::ceil(2.0f * m.button_pad +
                                                extent(L.ui, L.ui_size, chat_action_label(ChatAction::use_ollama)).x +
                                                std::round(8.0f * s));
                     if (house_button("##chat.ollama.use", ImRect(p, v2(p.x + ow, p.y + m.button)),
                                      chat_action_label(ChatAction::use_ollama), "", true, true, L))
-                        use_ollama();
+                        actions.use_ollama();
                     const ImVec2 p2 = v2(p.x + ow + gap, p.y);
                     if (house_button("##chat.custom.open", ImRect(p2, v2(p2.x + bw, p2.y + m.button)),
                                      chat_action_label(ChatAction::custom), "", false, true, L))
@@ -332,9 +434,12 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                 ImGui::Dummy(v2(w, m.button + gap));
             }
 
-            const int undo_turn_number = undoable_turn();
+            // The items as the source has them now: an action below reads
+            // them again through the same reference.
+            const std::vector<ChatItem>& items = src.items();
+            const int undo_turn_number = parts_.undo ? src.undoable_turn() : 0;
             auto draw_item = [&](size_t idx) {
-                ChatItem& it = items_[idx];
+                const ChatItem& it = items[idx];
                 ImGui::PushID((int)idx);
                 switch (it.kind) {
                     case ChatItem::Kind::person: {
@@ -364,7 +469,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                             place(m.button, [&](ImVec2 p) {
                                 const float width = std::ceil(2.0f * m.button_pad + extent(L.ui, L.ui_size, "Undo").x);
                                 if (house_button("##turn.undo", ImRect(v2(p.x + w - width, p.y), v2(p.x + w, p.y + m.button)),
-                                                 "Undo", "", false, false, L)) undo_turn(it.turn);
+                                                 "Undo", "", false, false, L)) actions.undo_turn(it.turn);
                             });
                         }
                         break;
@@ -396,13 +501,14 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                     }
                     case ChatItem::Kind::thought: {
                         const float bx = sternbild::text_tracked_width(L.ui, L.small_size, "THOUGHT", tracking) + gap;
-                        const float th = it.expanded ? extent(L.ui, L.small_size, trimmed(it.text), w).y : 0.0f;
+                        const float th = expanded_.count(it.serial) ? extent(L.ui, L.small_size, trimmed(it.text), w).y : 0.0f;
                         place(line + th, [&](ImVec2 p) {
                             ImGui::SetCursorScreenPos(p);
-                            if (ImGui::InvisibleButton("##thought", v2(w, line))) it.expanded = !it.expanded;
+                            if (ImGui::InvisibleButton("##thought", v2(w, line)) && !expanded_.erase(it.serial))
+                                expanded_.insert(it.serial);
                             const bool hov = ImGui::IsItemHovered();
                             draw_tag(cdl, L, p, line, hov ? L.secondary : L.faint, "THOUGHT");
-                            if (!it.expanded)
+                            if (!expanded_.count(it.serial))
                                 draw_str(cdl, L.ui, L.small_size, v2(p.x + bx, p.y + (line - small_h) * 0.5f), L.faint,
                                      fit(L.ui, L.small_size, first_line(it.text), w - bx));
                             else
@@ -460,7 +566,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                         // for a file that is not a blueprint, and the agent's options.
                         const bool open = it.answer.empty();
                         const std::string label = chat_permission_label(it);
-                        const bool compact = !it.compact.empty() && !it.expanded;
+                        const bool compact = !it.compact.empty() && !expanded_.count(it.serial);
                         std::string full;
                         int full_lines = 0;
                         if (open && !compact && !it.diff.empty())
@@ -535,7 +641,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                                 const std::string bid = "##perm." + std::to_string(o);
                                 if (house_button(bid.c_str(), ImRect(v2(bx, y), v2(bx + bw, y + m.button)), name, "", primary,
                                                  false, L))
-                                    answer_permission(it.permission, opt.id);
+                                    actions.answer(it.serial, opt.id);
                                 bx += bw + m.gap;
                             }
                             // Diff: the full unified diff in place of the compact one.
@@ -543,8 +649,10 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                                 const float dw = std::ceil(2.0f * m.button_pad + extent(L.ui, L.ui_size, "Diff").x + std::round(8.0f * s));
                                 const ImRect db(v2(ix + iw - dw, y), v2(ix + iw, y + m.button));
                                 if (db.Min.x >= bx) {
-                                    if (house_button("##perm.diff", db, "Diff", "", false, false, L)) it.expanded = !it.expanded;
-                                    if (it.expanded) cdl->AddRect(db.Min, db.Max, L.accent, 0.0f, 0, 1.0f);
+                                    if (house_button("##perm.diff", db, "Diff", "", false, false, L) &&
+                                        !expanded_.erase(it.serial))
+                                        expanded_.insert(it.serial);
+                                    if (expanded_.count(it.serial)) cdl->AddRect(db.Min, db.Max, L.accent, 0.0f, 0, 1.0f);
                                 }
                             }
                         });
@@ -555,7 +663,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                         place(line, [&](ImVec2 p) {
                             const bool waiting = it.answer.empty();
                             ImGui::SetCursorScreenPos(p);
-                            if (ImGui::InvisibleButton("##approval", v2(w, line)) && hooks_.show_approval) hooks_.show_approval(it.approval);
+                            if (ImGui::InvisibleButton("##approval", v2(w, line))) actions.show_approval(it.approval);
                             const bool hov = ImGui::IsItemHovered();
                             if (hov && waiting) cdl->AddRectFilled(p, v2(p.x + w, p.y + line), L.plate_hover);
                             const float tw = draw_tag(cdl, L, p, line, waiting ? L.accent : L.faint, "APPROVAL");
@@ -635,7 +743,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                 ImGui::PopID();
             };
             // The rows: the items, with runs of one command folded into a group.
-            for (const ChatRow& row : chat_rows(items_, group_open_)) {
+            for (const ChatRow& row : chat_rows(items, group_open_)) {
                 if (row.kind != ChatRow::Kind::group) {
                     draw_item(row.item);
                     continue;
@@ -679,10 +787,10 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                 }
                 ImGui::PopID();
             }
-            if (follow_ || items_.size() != drawn_items_) {
+            if (follow_ || items.size() != drawn_items_) {
                 if (at_bottom || follow_) ImGui::SetScrollHereY(1.0f);
             }
-            drawn_items_ = items_.size();
+            drawn_items_ = items.size();
             follow_ = at_bottom;
         }
         ImGui::EndChild();
@@ -704,30 +812,31 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
                  "+" + std::to_string(in.chips.size() - (size_t)lay.chips_shown));
         }
         if (house_button("##chat.clear", rr(lay.clear), chat_action_label(ChatAction::clear), "", false, false, L))
-            clear_draft();
+            actions.clear_draft();
     }
 
     // ---- the input row
     {
         const ImRect row = rr(lay.input_row);
-        const bool usable = state_ != ChatState::no_agent;
+        const bool usable = src.state() != ChatState::no_agent;
         dl->AddRectFilled(row.Min, row.Max, L.deep);
         const ImGuiID input_id = ImGui::GetID("##chat.input");
         const bool typing = ImGui::GetActiveID() == input_id;
         dl->AddRect(row.Min, row.Max, typing ? L.accent : L.rule, 0.0f, 0, 1.0f);
 
-        // The picker: the agent's name and its ▾ mark.
-        const ImRect pk = rr(lay.picker);
-        ImGui::SetCursorScreenPos(pk.Min);
-        if (ImGui::InvisibleButton("##chat.picker", pk.GetSize())) picker_open_ = true;
-        if (ImGui::IsItemHovered()) dl->AddRectFilled(pk.Min, pk.Max, L.plate_hover);
-        dl->AddRect(pk.Min, pk.Max, L.rule, 0.0f, 0, 1.0f);
-        float px = pk.Min.x + m.button_pad;
-        if (lay.picker_label) {
-            draw_str(dl, L.ui, L.ui_size, v2(px, pk.Min.y + (pk.GetHeight() - ui_h) * 0.5f), usable ? L.text : L.faint, in.picker);
-            px += extent(L.ui, L.ui_size, in.picker).x + std::round(4.0f * s);
-        }
-        {
+        // The picker: the agent's name and its ▾ mark, in a window that has the agent choice.
+        if (parts_.agents) {
+            const ImRect pk = rr(lay.picker);
+            ImGui::SetCursorScreenPos(pk.Min);
+            if (ImGui::InvisibleButton("##chat.picker", pk.GetSize())) picker_open_ = true;
+            if (ImGui::IsItemHovered()) dl->AddRectFilled(pk.Min, pk.Max, L.plate_hover);
+            dl->AddRect(pk.Min, pk.Max, L.rule, 0.0f, 0, 1.0f);
+            float px = pk.Min.x + m.button_pad;
+            if (lay.picker_label) {
+                draw_str(dl, L.ui, L.ui_size, v2(px, pk.Min.y + (pk.GetHeight() - ui_h) * 0.5f), usable ? L.text : L.faint,
+                         in.picker);
+                px += extent(L.ui, L.ui_size, in.picker).x + std::round(4.0f * s);
+            }
             const float t = std::round(3.5f * s);
             const ImVec2 c = v2(std::round(px + t + 1.0f), std::round(pk.GetCenter().y));
             dl->AddTriangleFilled(v2(c.x - t, c.y - t * 0.5f), v2(c.x + t, c.y - t * 0.5f), v2(c.x, c.y + t * 0.6f), L.secondary);
@@ -747,8 +856,8 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         ImGui::PushFont(L.ui, L.ui_size);
         // Shift-Tab while the input has the keyboard cycles Caliper's mode,
         // and the keyboard stays in the input.
-        if (input_active_ && ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Tab)) {
-            cycle_permission_mode();
+        if (parts_.modes && input_active_ && ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Tab)) {
+            actions.cycle_permission_mode();
             focus_input_ = true;
         }
         if (focus_input_ && usable) {
@@ -771,21 +880,23 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         ImGui::PopStyleColor(5);
         if (!usable) ImGui::EndDisabled();
         if (entered && usable) {
-            send();
+            send(actions);
             focus_input_ = true;
         }
 
         const ChatAction a = in.input_action;
         bool enabled = usable;
-        if (a == ChatAction::send) enabled = usable && (!trimmed(text_).empty() || !draft_.blocks.empty()) &&
-                                             state_ != ChatState::starting;
+        if (a == ChatAction::send)
+            enabled = usable && (!trimmed(text_).empty() || (parts_.draft && src.draft_blocks())) &&
+                      src.state() != ChatState::starting;
         if (house_button("##chat.send", rr(lay.send), chat_action_label(a), chat_action_key(a), a == ChatAction::send,
                          lay.keys, L, enabled))
-            act(a);
+            act(a, actions);
     }
     dl->PopClipRect();
 
     // ---- Caliper's mode menu: the three modes, and Allow all under a rule
+    // (only the mode's button opens it, in a window that has the modes)
     if (mode_menu_open_) {
         ImGui::OpenPopup("##chat.modes");
         mode_menu_open_ = false;
@@ -797,14 +908,13 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
     if (ImGui::BeginPopup("##chat.modes")) {
         ImGui::PushFont(L.ui, L.ui_size);
         const float cw = std::round(240.0f * s), lh = std::round(22.0f * s);
-        const std::string now = permission_word();
+        const std::string now = src.header().caliper_mode;
         const char* names[] = {"ask", "accept_edits", "read_only"};
         const char* words[] = {"Ask", "Accept edits", "Read only"};
         for (int i = 0; i < 3; ++i) {
             const ImVec2 p = ImGui::GetCursorScreenPos();
-            if (ImGui::Selectable((std::string("##mode.") + names[i]).c_str(), now == words[i], 0, v2(cw, lh)) &&
-                hooks_.set_permission_mode)
-                hooks_.set_permission_mode(names[i]);
+            if (ImGui::Selectable((std::string("##mode.") + names[i]).c_str(), now == words[i], 0, v2(cw, lh)))
+                actions.set_permission_mode(names[i]);
             draw_str(ImGui::GetWindowDrawList(), L.ui, L.ui_size, v2(p.x + std::round(4.0f * s), p.y + (lh - ui_h) * 0.5f),
                      now == words[i] ? L.accent : L.text, words[i]);
         }
@@ -815,7 +925,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         {
             const ImVec2 p = ImGui::GetCursorScreenPos();
             const bool on = now == "Allow all";
-            if (ImGui::Selectable("##mode.allow_all", on, 0, v2(cw, lh))) set_allow_all(!on);
+            if (ImGui::Selectable("##mode.allow_all", on, 0, v2(cw, lh))) actions.set_allow_all(!on);
             draw_str(ImGui::GetWindowDrawList(), L.ui, L.ui_size, v2(p.x + std::round(4.0f * s), p.y + (lh - ui_h) * 0.5f),
                      L.accent, on ? "End Allow all" : "Allow all");
         }
@@ -826,6 +936,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
     ImGui::PopStyleVar();
 
     // ---- the picker's list: the agents found, the others in the faint tone, and the custom command
+    // (only the picker opens it, in a window that has the agent choice)
     if (picker_open_) {
         ImGui::OpenPopup("##chat.agents");
         picker_open_ = false;
@@ -838,12 +949,18 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
     if (ImGui::BeginPopup("##chat.agents")) {
         ImGui::PushFont(L.ui, L.ui_size);
         const float cw = std::round(260.0f * s);
-        for (const ChatAgent& ag : agents_) {
+        // Read again after each action, as the rows below show its effect.
+        ChatAgentChoice choice = src.agents();
+        for (size_t i = 0; i < choice.agents.size(); ++i) {
+            const ChatAgentChoice::Agent ag = choice.agents[i];
             ImGui::PushID(ag.id.c_str());
-            const bool chosen = ag.found && ag.id == options_.settings.agent;
+            const bool chosen = ag.found && ag.id == choice.chosen;
             const ImVec2 p = ImGui::GetCursorScreenPos();
             if (!ag.found) ImGui::BeginDisabled();
-            if (ImGui::Selectable("##agent", chosen, 0, v2(cw, std::round(22.0f * s)))) choose_agent(ag.id);
+            if (ImGui::Selectable("##agent", chosen, 0, v2(cw, std::round(22.0f * s)))) {
+                actions.choose_agent(ag.id);
+                choice = src.agents();
+            }
             if (!ag.found) ImGui::EndDisabled();
             ImDrawList* pdl = ImGui::GetWindowDrawList();
             const float lh = std::round(22.0f * s);
@@ -858,21 +975,24 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         ImGui::Dummy(v2(1.0f, std::round(4.0f * s)));
         ImGui::GetWindowDrawList()->AddRectFilled(ImGui::GetCursorScreenPos(), v2(ImGui::GetCursorScreenPos().x + cw, ImGui::GetCursorScreenPos().y + 1.0f), L.rule_faint);
         ImGui::Dummy(v2(1.0f, std::round(4.0f * s)));
-        if (has_ollama_offer()) {
-            const bool already = std::any_of(agents_.begin(), agents_.end(), [](const ChatAgent& a) { return a.id == "ollama"; });
-            if (!already && ImGui::Selectable(chat_action_label(ChatAction::use_ollama), false, 0, v2(cw, std::round(22.0f * s))))
-                use_ollama();
+        if (choice.ollama_offer) {
+            const bool already = std::any_of(choice.agents.begin(), choice.agents.end(),
+                                             [](const ChatAgentChoice::Agent& a) { return a.id == "ollama"; });
+            if (!already && ImGui::Selectable(chat_action_label(ChatAction::use_ollama), false, 0, v2(cw, std::round(22.0f * s)))) {
+                actions.use_ollama();
+                choice = src.agents();
+            }
         }
         if (ImGui::Selectable(chat_action_label(ChatAction::custom), false, 0, v2(cw, std::round(22.0f * s)))) custom_open_ = true;
         // Local model: the chosen agent's mark, a box filled in bronze while it
         // is set; the popup stays open so that the mark shows.
         {
-            const bool can = agent() != nullptr, on = local_model();
+            const bool can = choice.has_agent, on = choice.local_model;
             const float lh = std::round(22.0f * s);
             const ImVec2 p = ImGui::GetCursorScreenPos();
             if (!can) ImGui::BeginDisabled();
             if (ImGui::Selectable("##chat.local_model", false, ImGuiSelectableFlags_NoAutoClosePopups, v2(cw, lh)))
-                set_local_model(!on);
+                actions.set_local_model(!on);
             if (!can) ImGui::EndDisabled();
             ImDrawList* pdl = ImGui::GetWindowDrawList();
             const float side = std::round(11.0f * s);
@@ -890,12 +1010,15 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
     }
 
     // ---- the custom command: a name and one command line
-    if (custom_open_) {
+    if (custom_open_ && parts_.agents) {
         ImGui::OpenPopup("##chat.custom");
-        if (custom_line_.empty()) custom_line_ = options_.settings.custom_command;
-        if (custom_name_.empty()) custom_name_ = options_.settings.custom_name;
-        custom_open_ = false;
+        if (custom_line_.empty() || custom_name_.empty()) {
+            const ChatAgentChoice choice = src.agents();
+            if (custom_line_.empty()) custom_line_ = choice.custom_command;
+            if (custom_name_.empty()) custom_name_ = choice.custom_name;
+        }
     }
+    custom_open_ = false;
     ImGui::SetNextWindowPos(v2(pane_rect.Min.x + m.pad, lay.input_row.y - m.gap), ImGuiCond_Always, v2(0.0f, 1.0f));
     if (ImGui::BeginPopup("##chat.custom")) {
         ImGui::PushFont(L.ui, L.ui_size);
@@ -913,7 +1036,7 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
         ImGui::PopItemWidth();
         if (!custom_error_.ok()) ImGui::TextColored(sternbild::to_vec4(L.faint), "%s", custom_error_.code.c_str());
         if (sternbild::primary_button("Save") || done) {
-            custom_error_ = set_custom_agent(custom_name_, custom_line_);
+            custom_error_ = actions.set_custom_agent(custom_name_, custom_line_);
             if (custom_error_.ok()) ImGui::CloseCurrentPopup();
         }
         ImGui::PopFont();
@@ -921,17 +1044,18 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
     }
 
     // ---- the diagnostics: the protocol faults, out of the conversation
-    if (diagnostics_open_ && !faults_.empty()) {
+    if (parts_.faults && diagnostics_open_ && !src.faults().empty()) {
+        const std::vector<caliper_builder::Error>& faults = src.faults();
         ImGui::SetNextWindowPos(v2(lay.faults.right(), lay.header.bottom() + 2.0f), ImGuiCond_Always, v2(1.0f, 0.0f));
         ImGui::SetNextWindowSize(v2(std::min(P.w - 2.0f * m.pad, std::round(420.0f * s)), 0.0f));
         if (ImGui::Begin("##chat.diagnostics", &diagnostics_open_,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::PushFont(L.mono, L.mono_size);
-            const size_t from = faults_.size() > 12 ? faults_.size() - 12 : 0;
-            for (size_t i = from; i < faults_.size(); ++i) {
-                ImGui::TextColored(sternbild::to_vec4(L.secondary), "%s", faults_[i].code.c_str());
+            const size_t from = faults.size() > 12 ? faults.size() - 12 : 0;
+            for (size_t i = from; i < faults.size(); ++i) {
+                ImGui::TextColored(sternbild::to_vec4(L.secondary), "%s", faults[i].code.c_str());
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextColored(sternbild::to_vec4(L.faint), "%s", faults_[i].message.c_str());
+                ImGui::TextColored(sternbild::to_vec4(L.faint), "%s", faults[i].message.c_str());
                 ImGui::PopTextWrapPos();
             }
             ImGui::PopFont();
@@ -941,6 +1065,98 @@ void SideChat::draw(const ImRect& pane_rect, const BlueprintLook& L) {
     ImGui::PopStyleColor(2);
     ImGui::PopStyleVar();
     ImGui::PopID();
+}
+
+// ---- the rows -----------------------------------------------------------------------------
+
+std::vector<ChatRow> chat_rows(const std::vector<ChatItem>& items, const std::map<std::string, bool>& open) {
+    std::vector<ChatRow> out;
+    auto key_of = [](const ChatItem& it) { return it.command.empty() ? it.tool.title : it.command; };
+    size_t i = 0;
+    while (i < items.size()) {
+        const ChatItem& it = items[i];
+        if (it.kind == ChatItem::Kind::approval && it.answer.empty()) {
+            ChatRow r;
+            r.kind = ChatRow::Kind::waiting_approval;
+            r.item = i++;
+            out.push_back(std::move(r));
+            continue;
+        }
+        if (it.kind != ChatItem::Kind::tool) {
+            ChatRow r;
+            r.item = i++;
+            out.push_back(std::move(r));
+            continue;
+        }
+        // A run of calls of one command and the decided approvals of that command.
+        const std::string key = key_of(it);
+        ChatRow g;
+        g.kind = ChatRow::Kind::group;
+        g.key = it.tool.id;
+        g.command = key;
+        g.caliper = !it.command.empty();
+        std::vector<size_t> waiting;   // waiting approvals and APPLIED rows, shown after the group
+        std::map<std::string, int> outcomes;   // a decided approval's answer, counted
+        bool failed = false, running = false, pending = false, stopped = false;
+        size_t j = i;
+        for (; j < items.size(); ++j) {
+            const ChatItem& m = items[j];
+            if (m.kind == ChatItem::Kind::tool && key_of(m) == key) {
+                g.members.push_back(j);
+                ++g.count;
+                const std::string& st = m.tool.status;
+                failed = failed || st == "failed";
+                stopped = stopped || st == "cancelled";
+                running = running || st == "in_progress";
+                pending = pending || st.empty() || st == "pending";
+            } else if (m.kind == ChatItem::Kind::applied && g.caliper && m.command == key) {
+                waiting.push_back(j);   // its own row, with Undo, after the group
+            } else if (m.kind == ChatItem::Kind::approval && g.caliper && m.command == key) {
+                if (m.answer.empty()) {
+                    waiting.push_back(j);
+                } else {
+                    g.members.push_back(j);
+                    ++outcomes[m.answer];
+                }
+            } else {
+                break;
+            }
+        }
+        const bool approvals = !outcomes.empty();
+        if (g.count == 1 && !approvals) {
+            // A lone call: a plain row, as before.
+            ChatRow r;
+            r.item = i;
+            out.push_back(std::move(r));
+        } else {
+            // "approved" when every approval was given; otherwise each outcome with its count.
+            std::string a;
+            const int approved = outcomes.count("approved") ? outcomes["approved"] : 0;
+            for (const char* o : {"denied", "timed out", "failed", "decided"})
+                if (outcomes.count(o)) a += (a.empty() ? "" : " \xC2\xB7 ") + std::to_string(outcomes[o]) + " " + o;
+            if (approved) a += a.empty() ? std::string("approved") : " \xC2\xB7 " + std::to_string(approved) + " approved";
+            g.approvals = a;
+            const bool refused = outcomes.count("denied") || outcomes.count("timed out") || outcomes.count("failed");
+            g.mark = failed ? "failed" : stopped ? "cancelled" : running ? "in_progress" : pending ? "pending" : "completed";
+            g.status = chat_tool_status_word(g.mark);
+            g.alert = failed || refused;
+            const auto o = open.find(g.key);
+            g.expanded = o != open.end() ? o->second : g.alert;
+            out.push_back(std::move(g));
+        }
+        for (size_t w : waiting) {
+            ChatRow r;
+            r.kind = items[w].kind == ChatItem::Kind::applied ? ChatRow::Kind::item : ChatRow::Kind::waiting_approval;
+            r.item = w;
+            out.push_back(std::move(r));
+        }
+        i = j;
+    }
+    return out;
+}
+
+std::string chat_group_summary(const ChatRow& row) {
+    return row.approvals.empty() ? row.status : row.approvals + " \xC2\xB7 " + row.status;
 }
 
 }  // namespace caliper_host

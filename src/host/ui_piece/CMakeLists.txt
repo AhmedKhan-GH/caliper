@@ -81,6 +81,9 @@ if(TARGET caliper::ui_stack)
         ui_imgui.cpp
         ui_imgui_widgets.cpp
         ui_imgui_graphics.cpp
+        ui_piece_fonts.cpp
+        ui_piece_input.cpp
+        ui_piece_replay.cpp
     )
     target_link_libraries(caliper_ui_imgui PUBLIC
         caliper_ui_vm
@@ -120,6 +123,9 @@ elseif(TARGET caliper_view_layer)
         ui_imgui.cpp
         ui_imgui_widgets.cpp
         ui_imgui_graphics.cpp
+        ui_piece_fonts.cpp
+        ui_piece_input.cpp
+        ui_piece_replay.cpp
     )
     target_link_libraries(caliper_ui_imgui PUBLIC
         caliper_ui_vm

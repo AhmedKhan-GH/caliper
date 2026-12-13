@@ -55,6 +55,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../../../tests/test_wait.h"
 
 namespace cb = caliper_builder;
 namespace cr = caliper_runner;
@@ -1432,7 +1433,7 @@ TEST_CASE("runner: native inference keeps prompts out of arguments and excludes 
     }
     const auto wait_for_output = [&](const std::string& id) {
         // Hang guard: stops a stuck inference probe, not a speed bar.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(15));
         do {
             if (runner.wait_for([&](const auto&) {
                     const auto output = read_file(w.ws + "/runs/" + id + "/output.log");

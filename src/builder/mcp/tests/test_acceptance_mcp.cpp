@@ -26,6 +26,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_builder;
 using caliper_builder::mcp::test::McpChild;
@@ -56,7 +57,7 @@ struct Host {
 
     // The next approval the host asks for: {"approval", "name", "origin", "args"}.
     json next_approval(int timeout_ms = 20000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
         for (;;) {
             const auto eol = pending.find('\n');
             if (eol != std::string::npos) {

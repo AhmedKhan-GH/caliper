@@ -22,6 +22,7 @@
 #include <thread>
 
 #include "helpers.h"
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -61,7 +62,7 @@ struct Fixture {
 #ifndef _WIN32
 // Reads one line of a child's standard output.
 std::string read_line(acp::Process& p, std::string& pending, int timeout_ms) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
     for (;;) {
         const auto eol = pending.find('\n');
         if (eol != std::string::npos) {

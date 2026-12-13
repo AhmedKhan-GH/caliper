@@ -1,8 +1,10 @@
 #include "blueprint_runtime/blueprint_live_host.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/component_kit.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include "blueprint_test_canvas.h"
+#include "../../../../tests/ui_piece/test_tooltip_output.h"
 
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/blueprint/validate.h>
@@ -21,6 +23,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cb = caliper_builder;
@@ -330,9 +333,13 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     const caliper_host::BlueprintLook look;
     const ImRect row(0, 0, 400, 30);
 
-    const auto tooltip_active = [] {
+    const auto tooltip_state = [] {
+        auto* host = caliper_host::last_drawn_component_host();
+        REQUIRE(host != nullptr);
+        caliper_ui::UiPieceContextScope piece(*host);
         ImGuiWindow* w = ImGui::FindWindowByName("##Tooltip_00");
-        return w != nullptr && w->Active;
+        const bool active = w != nullptr && w->Active;
+        return std::pair{active, active && !w->Hidden && !w->DrawList->IdxBuffer.empty()};
     };
 
     blueprint::Control detached;
@@ -342,14 +349,18 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     detached.title = "An Extremely Long Slider Title That Exceeds Thirty Five Percent Of The Row Width";
 
     auto hover = [&](float x) {
-        bool shown = false;
+        std::pair<bool, bool> tooltip;
         ImGui::GetIO().AddMousePosEvent(x, 15);
         ui.frame([&] { caliper_host::draw_blueprint_control(detached, row, look, host); });
         ui.frame([&] {
             caliper_host::draw_blueprint_control(detached, row, look, host);
-            shown = tooltip_active();
+            tooltip = tooltip_state();
         });
-        return shown;
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        const bool replayed = std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+        CHECK(replayed == tooltip.second);
+        CHECK(replayed);
+        return tooltip.first;
     };
 
     // Hover over truncated title on left -> full-title tooltip.
@@ -364,14 +375,18 @@ TEST_CASE("component kit: slider shows tooltips for truncated titles and disable
     short_ctrl.bind = "value";
     short_ctrl.title = "Gain";
     auto hover_short = [&](float x) {
-        bool shown = false;
+        std::pair<bool, bool> tooltip;
         ImGui::GetIO().AddMousePosEvent(x, 15);
         ui.frame([&] { caliper_host::draw_blueprint_control(short_ctrl, row, look, host); });
         ui.frame([&] {
             caliper_host::draw_blueprint_control(short_ctrl, row, look, host);
-            shown = tooltip_active();
+            tooltip = tooltip_state();
         });
-        return shown;
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        const bool replayed = std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints);
+        CHECK(replayed == tooltip.second);
+        CHECK_FALSE(replayed);
+        return tooltip.first;
     };
     CHECK_FALSE(hover_short(12));
 }
@@ -494,8 +509,9 @@ TEST_CASE("component kit: stock series preserves sixty-four full-length lines") 
 }
 
 TEST_CASE("component kit: stock plots dispatch shift selections and clear clicks") {
-    for (const auto primitive : {blueprint::Primitive::series, blueprint::Primitive::points}) {
+    const auto verify = [](blueprint::Primitive primitive, bool expand_on_click) {
         CAPTURE(static_cast<int>(primitive));
+        CAPTURE(expand_on_click);
         HeadlessUi ui;
         caliper_host::BlueprintPanelView view;
         caliper_host::BlueprintSelection selection;
@@ -515,8 +531,10 @@ TEST_CASE("component kit: stock plots dispatch shift selections and clear clicks
             view.data.points.x = {0, 1, 2};
             view.data.points.y = {0, 1, 2};
         }
+        float panel_width = expand_on_click ? 480.0f : 640.0f;
+        ImRect content;
         auto draw = [&] {
-            caliper_host::draw_blueprint_panel(view, ImRect(0, 0, 640, 200), look, textures);
+            content = caliper_host::draw_blueprint_panel(view, ImRect(0, 0, panel_width, 200), look, textures).content;
             const auto output = caliper_host::last_drawn_component_output();
             REQUIRE(output.has_value());
             REQUIRE_MESSAGE(output->error.ok(), output->error.message);
@@ -541,11 +559,23 @@ TEST_CASE("component kit: stock plots dispatch shift selections and clear clicks
         if (primitive == blueprint::Primitive::points) CHECK(selection.y1 > selection.y0);
         // A separate shift-click clears the selection through the same dispatcher.
         for (int i = 0; i < 25; ++i) ui.frame(draw);
+        const ImVec2 expanded_point(550, 130);
+        if (expand_on_click) {
+            REQUIRE_FALSE(content.Contains(expanded_point));
+            io.AddMousePosEvent(expanded_point.x, expanded_point.y);
+            ui.frame(draw);
+            panel_width = 640.0f;
+        }
         io.AddMouseButtonEvent(0, true);
         ui.frame(draw);
+        if (expand_on_click) REQUIRE(content.Contains(expanded_point));
         io.AddMouseButtonEvent(0, false);
         ui.frame(draw);
         CHECK(selection.empty());
+    };
+    for (const auto primitive : {blueprint::Primitive::series, blueprint::Primitive::points}) {
+        verify(primitive, false);
+        verify(primitive, true);
     }
 }
 
@@ -572,9 +602,16 @@ TEST_CASE("component kit: heatmap and image child windows keep cell tooltips") {
         ImGui::GetIO().AddMousePosEvent(320, 80);
         ui.frame(draw);
         ui.frame(draw);
-        auto* tooltip = ImGui::FindWindowByName("##Tooltip_00");
-        REQUIRE(tooltip != nullptr);
-        CHECK(tooltip->Active);
+        {
+            auto* host = caliper_host::last_drawn_component_host();
+            REQUIRE(host != nullptr);
+            caliper_ui::UiPieceContextScope piece(*host);
+            auto* tooltip = ImGui::FindWindowByName("##Tooltip_00");
+            REQUIRE(tooltip != nullptr);
+            CHECK(tooltip->Active);
+        }
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        CHECK(std::any_of(lists.begin(), lists.end(), caliper_test::tooltip_paints));
     }
 }
 
