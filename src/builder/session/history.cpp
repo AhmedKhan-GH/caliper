@@ -1166,7 +1166,7 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
         else impl_->newest.erase(old);
     }
     // Keeps one value of the series at its step in every ring, as append() keeps a value.
-    const auto keep = [&](std::int64_t step, float sample) {
+    const auto keep = [&](std::int64_t step, float sample, bool trims) {
         for (Impl::Ring* rp : targets) {
             TensorResult one = TensorData::allocate(DType::f32, {});
             if (one.error) continue;
@@ -1187,7 +1187,7 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
             if (old != rp->values.end()) rp->bytes -= old->second.nbytes();
             rp->bytes += kept.nbytes();
             rp->values[step] = std::move(kept);
-            if (!resized) impl_->trim(*rp);
+            if (trims && !resized) impl_->trim(*rp);
         }
         if (resized) {
             impl_->apply_budget();
@@ -1197,7 +1197,7 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
     };
     for (const auto& [step, sample] : corrections.values) {
         if (sample) {
-            keep(step, *sample);
+            keep(step, *sample, true);
             continue;
         }
         for (Impl::Ring* rp : targets)
@@ -1209,7 +1209,9 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
     }
     // Each appended value in the order of its index: a stamp below the newest step of the
     // series starts a new epoch, and then the value is kept. One call under the lock, so that
-    // an epoch of another thread comes before all of the values or after all of them.
+    // an epoch of another thread comes before all of the values or after all of them. The
+    // rings are cut to their depth after the last value: a restart in the tail first erases
+    // the steps after it, so the cut does not take the older steps that the new run shares.
     const std::size_t count = std::min(tail.size(), tail_values.size());
     for (std::size_t i = 0; i < count; ++i) {
         if (tail[i] == absent) continue;
@@ -1219,8 +1221,9 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
             out.restarts.push_back(i);
         }
         impl_->newest[catalog_id] = tail[i];
-        keep(tail[i], tail_values[i]);
+        keep(tail[i], tail_values[i], false);
     }
+    for (Impl::Ring* rp : targets) impl_->trim(*rp);
     if (resized) impl_->apply_budget();
     if (!corrections.values.empty() || count != 0) {
         impl_->fit_inactive();

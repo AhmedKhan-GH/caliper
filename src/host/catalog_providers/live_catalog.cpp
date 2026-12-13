@@ -910,7 +910,9 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
             epoch = events.epoch;
             t.history_epoch = epoch;   // its own new epoch is not another source's
         }
-        const std::size_t from = track_series(t, *f, look, epoch_start);
+        // series_events() kept what this update changed, so the refill only checks the rings.
+        const std::size_t changed = track_series(t, *f, look, epoch_start);
+        const std::size_t from = look.unchanged ? changed : t.steps.size();
         // The refill of rings that lack steps of the content. A new epoch on the receive thread
         // since then makes the call write nothing, and the next look takes what the track saw
         // as values of the epoch before. The appended values are kept already.

@@ -214,8 +214,8 @@ public:
     // Drops older kept steps and resource versions when OS memory pressure
     // reaches warning or critical, keeping the cursor step (when held) and
     // the latest step per ring.
-    // Until resume_after_pressure(), sync_series() adds arriving values but
-    // does not refill what the pressure dropped.
+    // Until resume_after_pressure(), sync_series() does not refill what the
+    // pressure dropped. series_events() still keeps the values that arrive.
     void shrink_for_pressure();
     // The pressure returned to normal: the next sync_series() refills each ring.
     void resume_after_pressure();

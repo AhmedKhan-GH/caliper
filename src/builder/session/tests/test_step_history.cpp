@@ -974,33 +974,48 @@ TEST_CASE("the events of a series report an epoch that began after the caller's 
 }
 
 // The receive thread can begin a new epoch (a snapshot of another view that goes back) at any
-// point of the frame thread's update of a series. In each order the values that the series
-// appended are kept, as when one call appended them.
+// point of the frame thread's update of a series. In each order the result is the result of
+// one call that appends the values, with the epoch before the call or after it.
 TEST_CASE("an epoch of another view at any point of a series update keeps the appended values") {
     const std::string blueprint = std::string(kHead) + kSeriesBlueprint +
                                   "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n";
     const std::vector<std::int64_t> content{98, 99, 100, 101, 102};
     const std::vector<float> values{980, 990, 1000, 1010, 1020};
-    for (const int when : {0, 1, 2}) {
-        CAPTURE(when);
-        StepHistory h;
-        h.configure(parse(blueprint), "race");
-        h.append("live:other", 200, filled({1}, 200));
-        h.series_events("live:loss", 4, {}, {98, 99, 100}, {980, 990, 1000}, h.epoch());
-        h.sync_series("live:loss", 4, {98, 99, 100}, {980, 990, 1000}, 0, h.epoch());
-        // The other view forks the run at step 150, above every step of the series.
-        const auto fork = [&] { h.append("live:other", 150, filled({1}, 150)); };
-        const std::uint64_t looked = h.epoch();
-        if (when == 0) fork();   // before the events of the update
-        const SeriesEvents events = h.series_events("live:loss", 4, {}, {101, 102}, {1010, 1020}, looked);
-        CHECK(events.foreign == (when == 0));
-        CHECK(events.restarts.empty());
-        if (when == 1) fork();   // between the events and the refill
-        const SeriesSync kept = h.sync_series("live:loss", 4, content, values, 3, events.epoch);
-        CHECK(kept.skipped == (when == 1));
-        if (when == 2) fork();   // after the update
-        CHECK(steps_of(h, "loss") == content);
-        CHECK(h.at("loss", 102)->second.element(0) == 1020);
-        CHECK(h.cursor().latest == 150);
+    // A fork above every step of the series erases nothing of it. A fork at step 99 erases the
+    // steps after it: the appended values stay only when the fork came before them.
+    for (const std::int64_t fork_step : {std::int64_t(150), std::int64_t(99)}) {
+        for (const int when : {0, 1, 2}) {
+            CAPTURE(fork_step);
+            CAPTURE(when);
+            StepHistory h;
+            h.configure(parse(blueprint), "race");
+            h.append("live:other", 200, filled({1}, 200));
+            h.series_events("live:loss", 4, {}, {98, 99, 100}, {980, 990, 1000}, h.epoch());
+            h.sync_series("live:loss", 4, {98, 99, 100}, {980, 990, 1000}, 0, h.epoch());
+            const auto fork = [&] { h.append("live:other", fork_step, filled({1}, float(fork_step))); };
+            const std::uint64_t looked = h.epoch();
+            if (when == 0) fork();   // before the events of the update
+            const SeriesEvents events = h.series_events("live:loss", 4, {}, {101, 102}, {1010, 1020}, looked);
+            CHECK(events.foreign == (when == 0));
+            CHECK(events.restarts.empty());
+            if (when == 1) fork();   // between the events and the refill
+            // The catalog's content after the events: the appended values alone when the fork
+            // came first, as its track then drops what it saw before.
+            const SeriesSync kept = when == 0 ? h.sync_series("live:loss", 4, {101, 102}, {1010, 1020}, 2, events.epoch)
+                                              : h.sync_series("live:loss", 4, content, values, 5, events.epoch);
+            CHECK(kept.skipped == (when == 1));
+            if (when == 2) fork();   // after the update
+            if (fork_step == 150) {
+                CHECK(steps_of(h, "loss") == content);
+                CHECK(h.at("loss", 102)->second.element(0) == 1020);
+                CHECK(h.cursor().latest == 150);
+            } else if (when == 0) {
+                CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{98, 99, 101, 102});
+                CHECK(h.cursor().latest == 102);
+            } else {
+                CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{98, 99});
+                CHECK(h.cursor().latest == 99);
+            }
+        }
     }
 }
