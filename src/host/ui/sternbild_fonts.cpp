@@ -33,7 +33,7 @@ constexpr const char* k_ui_file      = "IBMPlexSansCondensed-Regular.ttf";
 constexpr const char* k_mono_file    = "SourceCodePro-Regular.ttf";
 constexpr const char* k_display_file = "CaliperDisplay-Regular.otf";
 
-Fonts g_fonts;
+thread_local Fonts g_fonts;
 
 struct DisplayKerning {
     std::unordered_map<uint32_t, uint16_t> cp_to_gid;
@@ -56,7 +56,7 @@ struct DisplayKerning {
     }
 };
 
-DisplayKerning g_display_kern;
+thread_local DisplayKerning g_display_kern;
 
 struct SfntReader {
     const unsigned char* p = nullptr;
@@ -437,7 +437,7 @@ DisplayKerning parse_display_kerning(const unsigned char* p, size_t n) {
 
 // Every directory default_font_paths() tried when none held the UI face, so the
 // not-found message can name the whole search rather than an empty path.
-std::string g_searched;
+thread_local std::string g_searched;
 
 bool is_file(const fs::path& path) {
     std::error_code ec;
@@ -706,6 +706,11 @@ bool load_fonts_from_memory(const void* ui_ttf, size_t ui_size, const void* mono
     g_fonts.mono = add(mono_ttf, mono_size, k_mono_file, font_size::mono);
     if (g_fonts.ui) io.FontDefault = g_fonts.ui;
     return g_fonts.ok();
+}
+
+void release_fonts() {
+    g_fonts = {};
+    g_display_kern.clear();
 }
 
 const Fonts& fonts() { return g_fonts; }

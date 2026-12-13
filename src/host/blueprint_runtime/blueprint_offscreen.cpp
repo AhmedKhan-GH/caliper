@@ -55,7 +55,7 @@ namespace blueprint = caliper_builder::blueprint;
 namespace {
 // The canvas whose atlas sternbild::fonts() points into, when one loaded the
 // house faces itself.
-BlueprintOffscreen* g_font_owner = nullptr;
+thread_local BlueprintOffscreen* g_font_owner = nullptr;
 }  // namespace
 
 // The caller's contexts, put back on destruction.
@@ -184,6 +184,7 @@ BlueprintOffscreen::~BlueprintOffscreen() {
     renderer_.reset();
     if (implot3d_) ImPlot3D::DestroyContext(implot3d_);
     if (implot_) ImPlot::DestroyContext(implot_);
+    if (owns_fonts_) sternbild::release_fonts();
     ImGui::DestroyContext(imgui_);
     // A context of the caller's that was current is put back by `saved`;
     // ours must not be.
