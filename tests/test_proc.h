@@ -20,11 +20,14 @@ extern char** environ;
 struct Proc {
     pid_t pid = -1;
     int out = -1;
+    // Keep both ends on request to withhold EOF and check for unread input.
+    int input_reader = -1;
+    int input_writer = -1;
     std::string text;
     int status = -1;
 
     bool start(const std::string& exe, const std::vector<std::string>& args, const std::vector<std::string>& env_add,
-               const std::optional<std::string>& input = std::nullopt) {
+               const std::optional<std::string>& input = std::nullopt, bool keep_input_open = false) {
         int in[2];
         if (input) {
             if (::pipe(in) != 0) return false;
@@ -32,7 +35,8 @@ struct Proc {
             const bool ready = input->empty() ||
                 (::fcntl(in[1], F_SETFL, O_NONBLOCK) == 0 &&
                  ::write(in[1], input->data(), input->size()) == static_cast<ssize_t>(input->size()));
-            ::close(in[1]);
+            if (ready && keep_input_open) input_writer = in[1];
+            else ::close(in[1]);
             if (!ready) {
                 ::close(in[0]);
                 return false;
@@ -51,6 +55,7 @@ struct Proc {
         if (input) {
             posix_spawn_file_actions_adddup2(&fa, in[0], STDIN_FILENO);
             if (in[0] != STDIN_FILENO) posix_spawn_file_actions_addclose(&fa, in[0]);
+            if (input_writer >= 0) posix_spawn_file_actions_addclose(&fa, input_writer);
         }
         std::vector<std::string> argv_s = {exe};
         argv_s.insert(argv_s.end(), args.begin(), args.end());
@@ -75,7 +80,8 @@ struct Proc {
         envp.push_back(nullptr);
         const int rc = posix_spawn(&pid, exe.c_str(), &fa, nullptr, argv.data(), envp.data());
         posix_spawn_file_actions_destroy(&fa);
-        if (input) ::close(in[0]);
+        if (input && keep_input_open) input_reader = in[0];
+        else if (input) ::close(in[0]);
         ::close(fds[1]);
         out = fds[0];
         ::fcntl(out, F_SETFL, ::fcntl(out, F_GETFL) | O_NONBLOCK);
@@ -117,6 +123,8 @@ struct Proc {
             ::waitpid(pid, &status, 0);
         }
         if (out >= 0) ::close(out);
+        if (input_reader >= 0) ::close(input_reader);
+        if (input_writer >= 0) ::close(input_writer);
     }
 };
 

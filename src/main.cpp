@@ -3488,6 +3488,7 @@ int main(int argc, char** argv) {
 
 #ifndef _WIN32
     if (cl.url == "-") {
+#ifdef __APPLE__
         if (::isatty(STDIN_FILENO)) {
             std::fputs("caliper: --url - needs a pipe or redirected stdin\n", stderr);
             return 2;
@@ -3504,7 +3505,6 @@ int main(int argc, char** argv) {
             std::any_of(line.begin() + first, line.begin() + last + 1,
                         [](unsigned char c) { return c < ' ' || c > '~'; }))
             return invalid_link();
-#ifdef __APPLE__
         caliper_live::StreamUrl link;
         std::string error;
         // The validator can quote parts of invalid input. Keep its error private.
