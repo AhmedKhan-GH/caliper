@@ -279,25 +279,28 @@ public:
     // from before a new epoch must not put them back: the caller compares this
     // number with the one of its last look.
     std::uint64_t epoch() const;
-    // The events of one update of a stamped live series, before its content is
-    // synchronized. The corrections replace or erase kept steps without a new
-    // epoch. Then each stamp of `tail` (the values appended since the last
-    // update, in the order of their indices; INT64_MIN entries are skipped) is
-    // compared with the newest step of the series: a stamp below it starts a
-    // new epoch, as append() describes. This is the one rule for a run that
-    // restarts within an attachment. `seen_epoch` is epoch() as the caller read
-    // it before it looked at the series.
+    // The events of one update of a stamped live series. The corrections
+    // replace or erase kept steps without a new epoch. Then each value that the
+    // series appended since the last update (`tail` holds the stamps and
+    // `tail_values` the values, in the order of their indices; INT64_MIN
+    // stamps are skipped) is compared with the newest step of the series: a
+    // stamp below it starts a new epoch, as append() describes, and the value
+    // is kept at its step. This is the one rule for a run that restarts within
+    // an attachment. The call holds the lock for all of the values, so a new
+    // epoch of another thread comes before all of them or after all of them.
+    // `seen_epoch` is epoch() as the caller read it before it looked at the series.
     SeriesEvents series_events(const std::string& catalog_id, std::uint32_t kind,
                                const SeriesCorrections& corrections, const std::vector<std::int64_t>& tail,
-                               std::uint64_t seen_epoch);
+                               const std::vector<float>& tail_values, std::uint64_t seen_epoch);
     // Gives each ring over a stamped live series (the raw ring and each source
     // that states `history`) the series' content: `steps` ascending without
     // repeats, one value for each step of the current epoch. Entries from
     // `changed_from` on are new or changed since the last call. A ring that
     // already holds the entries before `changed_from` receives the rest. Any
     // other ring (a new or deeper ring, a ring after memory pressure) receives
-    // all of the content. The call erases nothing: series_events() erases the
-    // steps that a correction or a new epoch takes away. `changed_from` ==
+    // all of the content. The call erases nothing: series_events() keeps each
+    // appended value and erases the steps that a correction or a new epoch
+    // takes away, so this call only refills. `changed_from` ==
     // steps.size() only checks the rings, at the cost of a few lookups.
     // `seen_epoch` is epoch() as the caller read it when it made the content:
     // when a new epoch began since (the receive thread can begin one), the

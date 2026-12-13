@@ -810,6 +810,13 @@ namespace {
 
 const char* kSeriesBlueprint = "[[source]]\nid = \"loss\"\ncatalog = \"live:loss\"\nhistory = 65536\n";
 
+// One value for each stamp of a tail: ten times the step.
+std::vector<float> values_for(const std::vector<std::int64_t>& tail) {
+    std::vector<float> out;
+    for (const std::int64_t step : tail) out.push_back(float(step) * 10);
+    return out;
+}
+
 std::vector<std::int64_t> steps_of(const StepHistory& h, const std::string& source) {
     std::vector<std::int64_t> out;
     for (const auto& [step, value] : h.window(source, std::numeric_limits<std::int64_t>::min() + 1,
@@ -853,32 +860,32 @@ TEST_CASE("an appended series value below the newest step of the series starts a
     h.configure(parse(std::string(kHead) + kSeriesBlueprint +
                       "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
                 "rewound");
-    CHECK(h.series_events("live:other", 4, {}, {0, 9}, h.epoch()).restarts.empty());
+    CHECK(h.series_events("live:other", 4, {}, {0, 9}, values_for({0, 9}), h.epoch()).restarts.empty());
     h.sync_series("live:other", 4, {0, 9}, {1, 2}, 0, h.epoch());
-    CHECK(h.series_events("live:loss", 4, {}, {0, 5}, h.epoch()).restarts.empty());
+    CHECK(h.series_events("live:loss", 4, {}, {0, 5}, values_for({0, 5}), h.epoch()).restarts.empty());
     h.sync_series("live:loss", 4, {0, 5}, {10, 15}, 0, h.epoch());
-    const SeriesEvents events = h.series_events("live:loss", 4, {}, {7, 1, 2}, h.epoch());
+    const SeriesEvents events = h.series_events("live:loss", 4, {}, {7, 1, 2}, values_for({7, 1, 2}), h.epoch());
     CHECK(events.restarts == std::vector<std::size_t>{1});
     CHECK(events.epoch == h.epoch());
     h.sync_series("live:loss", 4, {1, 2}, {31, 32}, 0, events.epoch);
     CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2});
     CHECK(steps_of(h, "other") == std::vector<std::int64_t>{0});
     // The epoch lowered the newest step of every series: step 2 of the other series is no restart.
-    CHECK(h.series_events("live:other", 4, {}, {2}, h.epoch()).restarts.empty());
+    CHECK(h.series_events("live:other", 4, {}, {2}, values_for({2}), h.epoch()).restarts.empty());
 }
 
 TEST_CASE("the corrections of a series replace and erase kept steps without a new epoch") {
     StepHistory h;
     h.configure(parse(std::string(kHead) + kSeriesBlueprint), "events");
-    h.series_events("live:loss", 4, {}, {0, 1, 4}, h.epoch());
+    h.series_events("live:loss", 4, {}, {0, 1, 4}, values_for({0, 1, 4}), h.epoch());
     h.sync_series("live:loss", 4, {0, 1, 4}, {10, 11, 14}, 0, h.epoch());
     // The value at step 4 moves to step 2: step 4 goes, and the next value at step 3 is no restart.
     SeriesCorrections moved;
     moved.values = {{4, std::nullopt}, {2, 14.0f}};
     moved.previous_last = 4;
     moved.last = 2;
-    CHECK(h.series_events("live:loss", 4, moved, {3}, h.epoch()).restarts.empty());
-    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2});
+    CHECK(h.series_events("live:loss", 4, moved, {3}, values_for({3}), h.epoch()).restarts.empty());
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3});
     CHECK(h.at("loss", 2)->second.element(0) == 14);
 }
 
@@ -956,12 +963,44 @@ TEST_CASE("the events of a series report an epoch that began after the caller's 
     h.configure(parse(std::string(kHead) + kSeriesBlueprint +
                       "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
                 "foreign");
-    CHECK_FALSE(h.series_events("live:loss", 4, {}, {0, 1}, h.epoch()).foreign);
+    CHECK_FALSE(h.series_events("live:loss", 4, {}, {0, 1}, values_for({0, 1}), h.epoch()).foreign);
     const std::uint64_t seen = h.epoch();
     h.append("live:other", 7, filled({1}, 7));
     h.append("live:other", 2, filled({1}, 2));
-    const SeriesEvents events = h.series_events("live:loss", 4, {}, {2, 3}, seen);
+    const SeriesEvents events = h.series_events("live:loss", 4, {}, {2, 3}, values_for({2, 3}), seen);
     CHECK(events.foreign);
     CHECK(events.restarts.empty());
     CHECK(events.epoch == h.epoch());
+}
+
+// The receive thread can begin a new epoch (a snapshot of another view that goes back) at any
+// point of the frame thread's update of a series. In each order the values that the series
+// appended are kept, as when one call appended them.
+TEST_CASE("an epoch of another view at any point of a series update keeps the appended values") {
+    const std::string blueprint = std::string(kHead) + kSeriesBlueprint +
+                                  "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n";
+    const std::vector<std::int64_t> content{98, 99, 100, 101, 102};
+    const std::vector<float> values{980, 990, 1000, 1010, 1020};
+    for (const int when : {0, 1, 2}) {
+        CAPTURE(when);
+        StepHistory h;
+        h.configure(parse(blueprint), "race");
+        h.append("live:other", 200, filled({1}, 200));
+        h.series_events("live:loss", 4, {}, {98, 99, 100}, {980, 990, 1000}, h.epoch());
+        h.sync_series("live:loss", 4, {98, 99, 100}, {980, 990, 1000}, 0, h.epoch());
+        // The other view forks the run at step 150, above every step of the series.
+        const auto fork = [&] { h.append("live:other", 150, filled({1}, 150)); };
+        const std::uint64_t looked = h.epoch();
+        if (when == 0) fork();   // before the events of the update
+        const SeriesEvents events = h.series_events("live:loss", 4, {}, {101, 102}, {1010, 1020}, looked);
+        CHECK(events.foreign == (when == 0));
+        CHECK(events.restarts.empty());
+        if (when == 1) fork();   // between the events and the refill
+        const SeriesSync kept = h.sync_series("live:loss", 4, content, values, 3, events.epoch);
+        CHECK(kept.skipped == (when == 1));
+        if (when == 2) fork();   // after the update
+        CHECK(steps_of(h, "loss") == content);
+        CHECK(h.at("loss", 102)->second.element(0) == 1020);
+        CHECK(h.cursor().latest == 150);
+    }
 }

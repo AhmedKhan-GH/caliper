@@ -835,6 +835,7 @@ LiveCatalog::SeriesLook LiveCatalog::look_series(SeriesTrack& t, const ViewFrame
         }
     }
     look.tail.assign(stamps + (look.appended - first), stamps + (total - first));
+    look.tail_values.assign(data + (look.appended - first), data + (total - first));
     return look;
 }
 
@@ -899,41 +900,20 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
         const SeriesLook look = look_series(t, *f, epoch);
         std::uint64_t epoch_start = t.epoch_start;
         if (!look.unchanged) {
-            // The step history decides whether an appended value restarts the run.
+            // The step history keeps the appended values and decides whether one restarts the run.
             const caliper_builder::SeriesEvents events =
-                options_.history->series_events(id, f->kind, look.corrections, look.tail, epoch);
+                options_.history->series_events(id, f->kind, look.corrections, look.tail, look.tail_values, epoch);
             // An epoch that the receive thread began since the look: what the track saw
             // before this update is of the epoch before.
             if (events.foreign) epoch_start = look.appended;
+            if (!events.restarts.empty()) epoch_start = look.appended + events.restarts.back();
             epoch = events.epoch;
             t.history_epoch = epoch;   // its own new epoch is not another source's
-            if (!events.restarts.empty()) {
-                epoch_start = look.appended + events.restarts.back();
-                // The appended values from before the restart whose steps are not above a
-                // later restart stay kept, as when each value arrives in its turn. The later
-                // value of a step wins.
-                const float* data = reinterpret_cast<const float*>(f->data);
-                std::map<std::int64_t, float> before_restart;
-                std::int64_t limit = INT64_MAX;
-                std::size_t next = events.restarts.size();
-                for (std::size_t i = events.restarts.back(); i-- > 0;) {
-                    while (next > 0 && events.restarts[next - 1] > i) limit = std::min(limit, look.tail[events.restarts[--next]]);
-                    const std::int64_t stamp = look.tail[i];
-                    if (stamp != INT64_MIN && stamp <= limit)
-                        before_restart.try_emplace(stamp, data[look.appended + i - look.first]);
-                }
-                std::vector<std::int64_t> old_steps;
-                std::vector<float> old_values;
-                for (const auto& [step, value] : before_restart) {
-                    old_steps.push_back(step);
-                    old_values.push_back(value);
-                }
-                options_.history->sync_series(id, f->kind, old_steps, old_values, 0, epoch);
-            }
         }
         const std::size_t from = track_series(t, *f, look, epoch_start);
-        // A new epoch on the receive thread since then makes the call write nothing, and the
-        // next look takes what the track saw as values of the epoch before.
+        // The refill of rings that lack steps of the content. A new epoch on the receive thread
+        // since then makes the call write nothing, and the next look takes what the track saw
+        // as values of the epoch before. The appended values are kept already.
         const caliper_builder::SeriesSync kept =
             options_.history->sync_series(id, f->kind, t.steps, t.content, from, epoch);
         if (kept.skipped) return;
