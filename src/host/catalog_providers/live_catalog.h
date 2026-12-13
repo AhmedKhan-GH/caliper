@@ -54,6 +54,7 @@
 
 #include <caliper_builder/catalog/catalog.h>
 #include <caliper_builder/loaders/tensor.h>
+#include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
 
 #include <cstdint>
@@ -69,7 +70,6 @@
 struct CaliperCore;
 namespace caliper_builder {
 class EventSink;
-class StepHistory;
 }  // namespace caliper_builder
 namespace caliper_live { class Attachment; struct Snapshot; }
 
@@ -201,6 +201,50 @@ public:
                LivePublicationState state = {});
 
 private:
+    // What the frame thread knows of one stamped series (design: the display ring is the only
+    // record of a scalar series, and the step history is reconciled with it each frame).
+    struct SeriesTrack {
+        bool seen = false;
+        std::uint64_t updates = 0;             // ViewFrame::updates at the last look
+        std::uint64_t first = 0, total = 0;    // the window [first, total) at the last look
+        std::vector<float> values;             // its values and stamps, for the comparison
+        std::vector<std::int64_t> stamps;
+        // The index where the current epoch of the run began for this series. The step
+        // history decides it (StepHistory::series_events()): an appended value whose stamp is
+        // below the newest step of the series moves it there, and a new epoch of another
+        // source moves it past the values that the track saw.
+        std::uint64_t epoch_start = 0;
+        std::uint64_t history_epoch = 0;       // StepHistory::epoch() at the last look
+        // Values of the epoch left the view before the track saw them, so no source has them.
+        bool lost = false;
+        std::optional<std::int64_t> lost_before;   // the first step that the track saw then
+        // The content the history must hold: one value for each step of the epoch, the one of
+        // the highest index, by ascending step, with that index.
+        std::vector<std::int64_t> steps;
+        std::vector<float> content;
+        std::vector<std::uint64_t> index;
+        bool ordered = true;                   // `index` ascends too, so an append extends the content
+    };
+    // What one look at a series view found, between the two calls into the step history.
+    struct SeriesLook {
+        std::size_t count = 0;
+        std::uint64_t first = 0, total = 0;
+        bool unchanged = false;        // the same update as at the last look
+        bool fresh = false;            // the first look, or the indices of the series went back
+        bool rewritten = false;        // a value or stamp that the track saw changed
+        std::uint64_t appended = 0;    // the first index that the track did not see
+        caliper_builder::SeriesCorrections corrections;
+        std::vector<std::int64_t> tail;   // the stamps of [appended, total)
+    };
+    // Compares the frame with what the track saw. `history_epoch`: StepHistory::epoch() now.
+    // When a new epoch began since the last look, the values that the track saw belong to the
+    // epoch before.
+    static SeriesLook look_series(SeriesTrack& track, const ViewFrame& frame, std::uint64_t history_epoch);
+    // Brings the track's content up to the frame, with the epoch's start that the step history
+    // gave, and returns the position from which entries are new or changed.
+    static std::size_t track_series(SeriesTrack& track, const ViewFrame& frame, const SeriesLook& look,
+                                    std::uint64_t epoch_start);
+    static void rebuild_series(SeriesTrack& track, const ViewFrame& frame);
     struct View {
         std::string name;
         std::uint32_t kind = 0;
@@ -220,12 +264,12 @@ private:
         // frame thread only
         std::uint64_t updates_seen = 0;
         std::uint64_t copied_updates = 0;
-        std::uint64_t kept_series_total = 0;
-        std::shared_ptr<const std::vector<std::int64_t>> kept_series_steps;
+        std::shared_ptr<SeriesTrack> series;   // a stamped series' record for the step history
         std::uint64_t copied_at = 0;
         std::deque<std::uint64_t> arrivals;
         std::optional<std::int64_t> step;   // of the newest snapshot
         std::string note;                   // ViewFrame::note, as a warning of the entry
+        std::string history_note;           // why the step history lacks steps of the series, as a warning
     };
     static ViewCopy copy_of(const View& v);
     // Why a read of `id` (view `name`) finds no copy in `view` (null: no such view); "" when it has one.
@@ -241,18 +285,13 @@ private:
     class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
-    struct SeriesUpdate {
-        std::uint64_t first;
-        std::size_t offset;
-        std::uint64_t previous_total;
-        caliper_builder::TensorData previous_values;
-        std::shared_ptr<const std::vector<std::int64_t>> previous_steps;
-    };
     // Appends the copies of the views whose steps the history keeps, at
-    // their steps, outside the catalog's lock.
-    void keep_steps(const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
-                    const std::map<std::string, std::int64_t>& steps,
-                    const std::map<std::string, SeriesUpdate>& series_updates);
+    // their steps, and reconciles the stamped series, outside the catalog's lock.
+    // Returns the history note of each series in `series`.
+    std::map<std::string, std::string> keep_steps(
+        const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
+        const std::map<std::string, std::int64_t>& steps,
+        const std::vector<std::pair<const ViewFrame*, std::shared_ptr<SeriesTrack>>>& series);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;
