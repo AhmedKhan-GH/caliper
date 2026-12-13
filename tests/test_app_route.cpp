@@ -372,7 +372,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
 }
 
 TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its blueprint edits are reviewed whatever the "
-          "request claims, and the person's token is on the start line only") {
+          "request claims, and the person's token from --api-token-file is in no file Caliper writes and not in its output") {
     const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
     if (!exe || !*exe) {
         MESSAGE("CALIPER_TEST_CALIPER_EXE is not set: run the ctest entry caliper_app_route");
@@ -406,9 +406,8 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
     const std::string file_token = api["token"].get<std::string>();
-    // The person's token is in no file Caliper writes and not in its output.
+    // The person's token is in no file Caliper writes.
     CHECK(file_token != person);
-    CHECK(p.text.find(person) == std::string::npos);
     for (const auto& e : fs::recursive_directory_iterator(data)) {
         if (!e.is_regular_file()) continue;
         std::ifstream in(e.path(), std::ios::binary);
@@ -436,6 +435,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     CHECK_MESSAGE(p.wait(30000) == 0, p.text);
     CHECK(count_in(p.text, "panel.create (mcp) denied") == 2);
     CHECK(p.text.find("[session] command panel.create (api)") != std::string::npos);
+    CHECK(p.text.find(person) == std::string::npos);   // nor in its whole output, to the exit
 }
 
 TEST_CASE("app route: caliper shot draws a workspace's blueprint-based instrument on the blueprint page, built by a command script") {

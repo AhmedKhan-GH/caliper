@@ -329,10 +329,8 @@ class App:
         if renderer and renderer.group(1).lower() != "metal":
             raise Skip(f"the renderer is {renderer.group(1)}, not Metal")
         log = self.log_path.read_text(errors="replace")
-        if f"with the session token from {self.token_file}" not in log:
+        if f"with the session token from {os.path.abspath(self.token_file)}" not in log:
             raise Fail(f"caliper ({self.label}) does not name its token file {self.token_file}")
-        if self.token in log:
-            raise Fail(f"caliper ({self.label}) printed the session token into its log")
         self.base = m.group(1)
 
     def wait_for_ui(self, marker: Path, what: str) -> None:
@@ -373,6 +371,9 @@ class App:
         if code != 0:
             raise Fail(f"caliper ({self.label}) exited with {code} after SIGTERM")
         self.clean_descendants(self.budget.timeout(f"clean up caliper ({self.label}) descendants"))
+        # The whole log, to the exit, never holds the session token.
+        if self.token in self.log_path.read_text(errors="replace"):
+            raise Fail(f"caliper ({self.label}) printed the session token into its log")
         return code
 
 

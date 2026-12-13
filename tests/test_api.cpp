@@ -1820,13 +1820,8 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     const auto build_dir = fs::path(exe).parent_path();
     const auto fixtures = t.str("fixtures");
     fs::copy(build_dir / "test-instruments", fixtures, fs::copy_options::recursive);
-    // The person's session token, from a file only its owner can read.
-    const std::string token_file = t.str("api-token");
-    const std::string person = caliper_net::random_token();
-    std::ofstream(token_file) << person << "\n";
-    fs::permissions(token_file, fs::perms::owner_read | fs::perms::owner_write);
     REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--instruments", fixtures,
-                          "--api", "--api-port", "0", "--api-token-file", token_file},
+                          "--api", "--api-port", "0"},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_THROWING_WHERE=frame"}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
@@ -1916,8 +1911,12 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     CHECK(page != landing);
 
     // The stream's handshake on the protocol's path, with the person's token
-    // from the token file and with the API file's, which watches it.
-    CHECK(p.text.find("with the session token from " + token_file) != std::string::npos);
+    // from the start line and with the API file's, which watches it.
+    const std::string mark = "with the session token ";
+    const size_t ts = p.text.find(mark) + mark.size();
+    const std::string person = p.text.substr(ts, p.text.find(' ', ts) - ts);
+    CHECK(caliper_net::valid_token(person));
+    CHECK(person != token);
     std::string role, why;
     REQUIRE_MESSAGE(viewer_handshake("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person, &role, &why),
                     why);
@@ -1966,6 +1965,75 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     CHECK_FALSE(fs::exists(fs::path(data) / "imgui.ini"));
     CHECK(open_socket(port) == (api_sock)-1);
     CHECK(p.text.find("the window became visible") == std::string::npos);
-    CHECK(p.text.find(person) == std::string::npos);   // the app's output never holds the person's token
+    // Without --api-token-file, the token that the app made is on its start
+    // line once, and nowhere else in its standard output and error.
+    CHECK(p.text.find(person, p.text.find(person) + 1) == std::string::npos);
+}
+
+// A relative --api-token-file names a file in the folder that the command
+// started in. The bundled app (Caliper.app, which every macOS build
+// assembles) moves into Contents/Resources when GLFW starts
+// (GLFW_COCOA_CHDIR_RESOURCES), before Caliper API reads the file, so the
+// command line makes the file absolute first.
+TEST_CASE("api: the hidden app serves with a relative --api-token-file from another working folder") {
+    const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
+    if (!exe || !*exe) {
+        MESSAGE("CALIPER_TEST_CALIPER_EXE is not set: run the ctest entry caliper_cli_app_hidden");
+        return;
+    }
+#ifdef __APPLE__
+    const fs::path app = fs::path(exe).parent_path() / "Caliper.app" / "Contents" / "MacOS" / "caliper";
+#else
+    const fs::path app = exe;
+#endif
+    REQUIRE_MESSAGE(fs::exists(app), app.string());
+    TempDir t("app-token-file");
+    const std::string data = t.str("data");
+    fs::create_directories(t.str("user-instruments"));
+    const std::string person = caliper_net::random_token();
+    std::ofstream(t.str("api-token")) << person << "\n";
+    fs::permissions(t.str("api-token"), fs::perms::owner_read | fs::perms::owner_write);
+    // The app starts in the test's folder, the only folder that holds "api-token".
+    const fs::path here = fs::current_path();
+    fs::current_path(t.path);
+    Proc p;
+    const bool started =
+        p.start(app.string(), {"--hidden", "--api", "--api-port", "0", "--api-token-file", "api-token"},
+                {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
+                 "CALIPER_WINDOW_SIZE=640x400"});
+    fs::current_path(here);
+    REQUIRE(started);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
+    while (p.text.find("[api] Caliper API on ") == std::string::npos &&
+           p.text.find("[api] not started") == std::string::npos && std::chrono::steady_clock::now() < deadline &&
+           p.pid > 0) {
+        p.read_some(20);
+        if (::waitpid(p.pid, &p.status, WNOHANG) == p.pid) p.pid = -1;
+    }
+    p.read_some(50);
+    REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
+    if (p.text.find("[renderer] metal") == std::string::npos) {
+        const char* require = std::getenv("CALIPER_REQUIRE_GPU");
+        REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
+        MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
+        return;
+    }
+    // The start line names the file by its absolute path from the starting
+    // folder, as the operating system reports that folder.
+    const std::string file = (fs::canonical(t.path) / "api-token").lexically_normal().string();
+    CHECK_MESSAGE(p.text.find("with the session token from " + file + " (agents read ") != std::string::npos, p.text);
+    const std::string api_file = (fs::path(data) / "api.json").string();
+    REQUIRE(fs::exists(api_file));
+    std::ifstream af(api_file);
+    const Json api = parse_json(std::string((std::istreambuf_iterator<char>(af)), std::istreambuf_iterator<char>()));
+    uint64_t port64 = 0;
+    REQUIRE(api.find("port")->get_u64(&port64));
+    const uint16_t port = (uint16_t)port64;
+    CHECK(http(port, "GET", "/v0/info", bearer(person)).status == 200);   // the file's token is the session token
+
+    REQUIRE(p.pid > 0);
+    ::kill(p.pid, SIGTERM);
+    CHECK_MESSAGE(p.wait(20000) == 0, p.text);   // hang guard
+    CHECK(p.text.find(person) == std::string::npos);   // never in its standard output or error
 }
 #endif
