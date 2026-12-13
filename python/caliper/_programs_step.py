@@ -524,7 +524,7 @@ def _refresh(p: _Program):
     inputs = [(var, src) for var, src in p.inputs if src] if p.kind == "piece" else p.inputs
     tensors = _mod._resolve_inputs(inputs)
     _mod._input_device(tensors)
-    if p.kind == "piece":
+    if p.kind == "piece" and tensors:
         _mod._check_tensor_inputs(p, tensors)
     keys = {var: _mod._storage_key(tensor) for var, tensor in tensors.items()}
     if p.handle is None:
