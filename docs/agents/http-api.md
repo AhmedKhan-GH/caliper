@@ -22,7 +22,7 @@ Frame capture works in the app window on Metal and in windowless mode, `caliper 
 
 ## Startup
 
-`--api` enables Caliper API for the app, `caliper dev`, and `caliper shot`. The environment variable `CALIPER_API=1` does the same. `--api-port <n>` sets the port, from 0 to 65535, and requires `--api`. Without it, the HTTP interface listens on port 7341, and 0 selects any free port. [Caliper CLI](../reference/cli.md#caliper-api) lists the options.
+`--api` enables Caliper API for the app, `caliper dev`, and `caliper shot`. The environment variable `CALIPER_API=1` does the same. `--api-port <n>` sets the port, from 0 to 65535, and requires `--api`. Without it, the HTTP interface listens on port 7341, and 0 selects any free port. `--api-token-file <file>` gives the app your session token in a file ([Token File](#token-file)). [Caliper CLI](../reference/cli.md#caliper-api) lists the options.
 
 ```sh
 caliper --api
@@ -37,7 +37,7 @@ When the HTTP interface listens, the process prints the address and **your sessi
 [api] Instruments in a browser at http://127.0.0.1:7341/v0/blueprint?token=<viewer token>&instrument=<id>
 ```
 
-The session token on the first line is yours. Commands sent with it run as origin `api` without review, and on the stream it may control a run when the app allows control. The app writes this token to no file. A program that must act without review reads it from this line, for example through `CALIPER_API_TOKEN` in [Worked Examples](#worked-examples). The second line gives the link for the [blueprint page](#get-v0blueprint) with the viewer token, which opens that page alone.
+The session token on the first line is yours. Commands sent with it run as origin `api` without review, and on the stream it may control a run when the app allows control. The app writes this token to no file. A program that must act without review reads it from this line, or from your token file, for example through `CALIPER_API_TOKEN` in [Worked Examples](#worked-examples). The second line gives the link for the [blueprint page](#get-v0blueprint) with the viewer token, which opens that page alone.
 
 **Commands sent with the token in `api.json` require review.** An outside agent reads `api.json` through [Caliper MCP](mcp-server.md) (`caliper-mcp`) or directly. Its token runs commands as origin `mcp`. Each change to the open blueprint waits for your review in the app, and each command that deletes or overwrites saved data waits for your approval ([Command Origin](#command-origin)).
 
@@ -53,11 +53,30 @@ The connection file is `api.json` in the app-data folder ([Folders and Environme
 | `stream_url` | `ws://127.0.0.1:<port>/v3/stream`, without the token |
 | `blueprint_url` | `http://127.0.0.1:<port>/v0/blueprint?token=<viewer token>`, the blueprint page. Add `&instrument=<id>` to open a saved instrument |
 
-Every token is fresh for each run. Each token has 32 characters from `A-Z`, `a-z`, `0-9`, `_`, and `-`, built from 24 random bytes. If the port is busy, the app starts without the HTTP interface and reports the failure on standard error and in Activity, while `caliper shot` exits with 1. While the HTTP interface runs, the status bar on every page shows its address, such as `api 127.0.0.1:7341`.
+Every token that the app makes is fresh for each run. Each such token has 32 characters from `A-Z`, `a-z`, `0-9`, `_`, and `-`, built from 24 random bytes. A session token from your [token file](#token-file) is the token that you wrote. If the port is busy, the app starts without the HTTP interface and reports the failure on standard error and in Activity, while `caliper shot` exits with 1. While the HTTP interface runs, the status bar on every page shows its address, such as `api 127.0.0.1:7341`.
+
+### Token File
+
+Without `--api-token-file`, the app makes a new session token for each run and prints it on the start line. Thus the token goes into each log that keeps the output of the app. To keep the token out of the output, give it to the app in a file with `--api-token-file <file>`. The first line of the file holds the token, which has 22 to 128 characters of `A-Z`, `a-z`, `0-9`, `_`, and `-`. On macOS and Linux, the file must not be readable or writable by other users (`chmod 600`). These are the rules of `caliper serve --token-file` ([`caliper serve`](../reference/shot-and-serve-commands.md#caliper-serve)).
+
+```sh
+(umask 077 && python3 -c "import secrets; print(secrets.token_urlsafe(16))" > api-token)
+caliper --api --api-token-file api-token
+```
+
+A relative `<file>` starts from the working folder of the command. The app reads the token at startup and never prints it. The start line names the file by its absolute path instead:
+
+```text
+[api] Caliper API on http://127.0.0.1:7341/v0 with the session token from <file> (agents read <API file>, whose commands are reviewed)
+```
+
+The option requires `--api`. If the file is missing, holds no valid token, or other users can read it, the app starts without the HTTP interface. It then writes the reason to standard error and to Activity, as for a busy port, and `caliper shot` exits with 1. The app still makes a new viewer token for the second line in each run.
+
+Do not give the same file to `--api-token-file` and to `caliper serve --token-file`. `caliper serve` prints its token on its `viewers` line and writes it to `hub.json`, which producers read.
 
 ### App Startup
 
-Two features in the app start Caliper API when the app started without `--api`. The first is the [Side Chat](side-chat.md). The second is ⌘O Open in browser on the blueprint page ([Builder Pane](../builder/builder-pane.md#browser-preview)), which opens a saved instrument in Caliper Web. In both cases, the HTTP interface follows `--api` rules, and no setting changes its address or port. The app reports startup in Activity and on standard error without printing a token. An HTTP interface started with `--api` stays untouched, and neither feature starts a second server or stops it.
+Two features in the app start Caliper API when the app started without `--api`. The first is the [Side Chat](side-chat.md). The second is ⌘O Open in browser on the blueprint page ([Builder Pane](../builder/builder-pane.md#browser-preview)), which opens a saved instrument in Caliper Web. In both cases, the HTTP interface follows `--api` rules, and no setting changes its address or port. The app reports startup in Activity and on standard error. On standard output, it prints the start line of `--api`. An HTTP interface started with `--api` stays untouched, and neither feature starts a second server or stops it.
 
 **Side chat startup.** The side chat starts the HTTP interface on your first message. The chat agent does not read `api.json`. Each agent session receives its own connection file, `api-agent-<pid>-<n>.json` in the app-data folder, with identical keys and mode 0600. Its token runs commands as origin `agent`, thus blueprint edits wait for your review. The app revokes that token and removes the file when the session ends. The Caliper AI sidecar receives its own connection file in the same way. When the chat agent ends, the side chat stops the HTTP interface it started and removes the connection file. If Open in browser issued a link from that instance, the HTTP interface stays active until the app quits.
 
@@ -92,7 +111,7 @@ A request sends its token in an `Authorization: Bearer <token>` header. A `GET` 
 
 The HTTP interface serves no arbitrary file named by a request. It serves the built-in blueprint page and the three fixed view files, and it runs no arbitrary code. Command layer operations edit blueprints, loaders, and sources as data. Any command that deletes or overwrites saved data, or runs a Python loader, waits for approval in the app. Only you decide an approval in the app, or in your [browser session](#browser-session) with `approval.decide` for run starts from that page. Every other token is refused `approval.decide`, and `run.fork` refuses until the Training Debugger arrives.
 
-Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and the `X-Caliper-Group`, `X-Caliper-Turn`, and `X-Caliper-Preview` headers. No other header reaches the command layer or journal, and the server never logs a token. Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only the MCP connection stays open after its response.
+Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and the `X-Caliper-Group`, `X-Caliper-Turn`, and `X-Caliper-Preview` headers. No other header reaches the command layer or journal. The server logs no token, and the start line shows your session token only when the app made it ([Token File](#token-file)). Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only the MCP connection stays open after its response.
 
 **Viewer token.** A request with the viewer token may only call `GET /v0/blueprint`, `GET` the three view files, and `POST /v0/commands/{name}` for the three read commands of the page: `blueprint.get`, `instrument.list`, and `panel.data`. The HTTP interface refuses every other route with 403, stream routes included. Its commands run from origin `viewer`, and the server refuses any `X-Caliper-Origin` other than `viewer` with 400. The command layer runs only read-only commands from that origin and refuses others with `command.not_allowed`.
 
@@ -133,7 +152,7 @@ The origin of a command decides what the app reviews. The server derives origin 
 
 | Token | Location | Origin | Review | Stream Access |
 |---|---|---|---|---|
-| Your session token | Start line only | `api` | None for blueprint edits. Destructive commands answer `command.needs_approval` at once | Watches, streams runs in, and controls runs when allowed |
+| Your session token | Start line, or your [token file](#token-file) | `api` | None for blueprint edits. Destructive commands answer `command.needs_approval` at once | Watches, streams runs in, and controls runs when allowed |
 | Token in `api.json` | `api.json` | `mcp` | Blueprint edits wait for review, and destructive commands wait for approval | Watches only |
 | Agent session token | `api-agent-<pid>-<n>.json` | `agent` | Same as `mcp` | Watches only |
 | Viewer token | Blueprint page link | `viewer` | Reads only | Refused |
@@ -400,7 +419,7 @@ The HTTP interface answers errors with a JSON object `{"error": "<what went wron
 
 ## Worked Examples
 
-These calls use your session token in `CALIPER_API_TOKEN` and run without review:
+These calls use your session token in `CALIPER_API_TOKEN` and run without review. With a [token file](#token-file), read the token from that file, for example `export CALIPER_API_TOKEN="$(head -n 1 api-token)"`.
 
 ```sh
 export CALIPER_API_TOKEN=<the session token from the start line>

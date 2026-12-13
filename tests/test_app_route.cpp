@@ -32,6 +32,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string>
@@ -98,15 +99,17 @@ Http http(uint16_t port, const std::string& method, const std::string& target, c
     return out;
 }
 
-// The person's own token, from the app's start line: it is in no file.
-std::string start_line_token(const std::string& text) {
-    const std::string mark = "with the session token ";
-    const size_t at = text.find(mark);
-    if (at == std::string::npos) return {};
-    const size_t s = at + mark.size();
-    size_t e = s;
-    while (e < text.size() && (std::isalnum((unsigned char)text[e]) || text[e] == '_' || text[e] == '-')) ++e;
-    return text.substr(s, e - s);
+// The person's own session token, written to `path` with mode 0600 for
+// --api-token-file: 32 characters of base64url, as caliper_net::random_token()
+// makes them. The app never prints it and writes it to no file.
+std::string write_token_file(const std::string& path) {
+    static const char kBase64Url[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::random_device rd;
+    std::string token;
+    for (int i = 0; i < 32; i++) token += kBase64Url[rd() % 64];
+    std::ofstream(path) << token << "\n";
+    fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
+    return token;
 }
 
 // POST /v0/commands/{name} with `token`, whose origin the command runs from;
@@ -230,8 +233,9 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     write_attention(ws + "/data/attn.safetensors");
     fs::create_directories(t.str("user-instruments"));
 
+    const std::string token = write_token_file(t.str("api-token"));
     Proc p;
-    REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--workspace", ws},
+    REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--api-token-file", t.str("api-token"), "--workspace", ws},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=800x500"}));
     REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
@@ -247,10 +251,8 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     const json api = json::parse(std::ifstream(data + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
-    // The person's own scripting takes the token of the start line, whose
+    // The person's own scripting takes the token of the token file, whose
     // commands are not reviewed; the API file's is an outside agent's.
-    const std::string token = start_line_token(p.text);
-    REQUIRE(token.size() >= 22);
     REQUIRE(api["token"].get<std::string>() != token);
 
     // The command table, and the landing screen as the frame shows it.
@@ -370,7 +372,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
 }
 
 TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its blueprint edits are reviewed whatever the "
-          "request claims, and the person's token is on the start line only") {
+          "request claims, and the person's token from --api-token-file is in no file Caliper writes and not in its output") {
     const char* exe = std::getenv("CALIPER_TEST_CALIPER_EXE");
     if (!exe || !*exe) {
         MESSAGE("CALIPER_TEST_CALIPER_EXE is not set: run the ctest entry caliper_app_route");
@@ -387,8 +389,9 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
         std::ofstream d(t.str("decisions.txt"));
         d << "deny panel.create mcp\ndeny panel.create mcp\n";
     }
+    const std::string person = write_token_file(t.str("api-token"));
     Proc p;
-    REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--workspace", ws},
+    REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--api-token-file", t.str("api-token"), "--workspace", ws},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_TEST_APPROVALS=" + t.str("decisions.txt")}));
     REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
@@ -402,9 +405,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     const json api = json::parse(std::ifstream(data + "/api.json"), nullptr, false);
     REQUIRE(api.is_object());
     const uint16_t port = api["port"].get<uint16_t>();
-    const std::string person = start_line_token(p.text);
     const std::string file_token = api["token"].get<std::string>();
-    REQUIRE(person.size() >= 22);
     // The person's token is in no file Caliper writes.
     CHECK(file_token != person);
     for (const auto& e : fs::recursive_directory_iterator(data)) {
@@ -434,6 +435,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     CHECK_MESSAGE(p.wait(30000) == 0, p.text);
     CHECK(count_in(p.text, "panel.create (mcp) denied") == 2);
     CHECK(p.text.find("[session] command panel.create (api)") != std::string::npos);
+    CHECK(p.text.find(person) == std::string::npos);   // nor in its whole output, to the exit
 }
 
 TEST_CASE("app route: caliper shot draws a workspace's blueprint-based instrument on the blueprint page, built by a command script") {

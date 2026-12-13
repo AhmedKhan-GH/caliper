@@ -127,7 +127,7 @@ The `caliper` executable reads these. The first six are development hooks.
 
 On Linux and macOS, Caliper App reads `HOME` (on Windows, `USERPROFILE`) to shorten paths in the Event Log and find the app-data folder.
 
-Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](../agents/http-api.md#worked-examples) use this name for your session token. Copy the token from the startup line of Caliper App into your shell to run script commands without review. Caliper never writes that token to a file.
+Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](../agents/http-api.md#worked-examples) use this name for your session token. Copy the token from the startup line of Caliper App into your shell, or read it from the file that you gave with `--api-token-file`, to run script commands without review ([Token File](../agents/http-api.md#token-file)). Caliper never writes that token to a file.
 
 ## Renderer Variables
 
