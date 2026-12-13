@@ -271,6 +271,7 @@ end
 local labels_loaded = false
 local cached_labels: { number } = table.create(MAX_DIGITS, 0)
 local last_logits_step = -1
+local cached_probe_label = ""
 local cached_n = 0
 local cached_probs: { number } = table.create(MAX_DIGITS * 10, 0.0)
 local cached_clogits: { number } = table.create(MAX_DIGITS * 10, 0.0)
@@ -1010,6 +1011,8 @@ return {
 				have_frame = true
 				data_ver += 1
 				last_logits_step = shown
+				-- Only the tensor stamp identifies the probe. The cache key can fall back to the cursor.
+				cached_probe_label = if probe_step ~= nil then "Probe " .. tostring(probe_step) else "Probe —"
 				frame_loaded = true
 			end
 		end
@@ -1098,16 +1101,39 @@ return {
 		local toolbar_h = (if compact then 3 else 2) * (frame_h + gap) + handle_text_h + gap
 		local menu_only = panel_h < toolbar_h + plot_span or toolbar_w < toggles_w
 		if menu_only then
-			-- A short wide panel has room for the view menu beside the plot.
-			local menu_w = ui.text_width("View") + 2 * frame_h
-			local beside = toolbar_w >= menu_w + theme.space_2 + panel_h
-			if toolbar_w >= menu_w and panel_h >= frame_h and (beside or panel_h >= frame_h + gap + plot_span) then
-				ui.set_next_width(menu_w)
-				local action, changed = ui.combo("##axes_view", 1, {
+			-- The cloud can still show an earlier probe while the cursor advances.
+			local waiting = "Waiting for probe batch"
+			local probe = if cached_n > 0 then cached_probe_label else "Waiting"
+			local accuracy = string.format("acc %.1f%%", cached_acc * 100.0)
+			local summary = if cached_n > 0 then probe .. "  " .. accuracy else waiting
+			-- Put controls beside the plot only in the space beyond its shorter dimension.
+			local menu_w = math.ceil(ui.text_width("View")) + 2 * frame_h
+			local side_w = toolbar_w - panel_h - theme.space_2
+			local above_h = panel_h - plot_span - gap
+			local menu = toolbar_w >= menu_w and panel_h >= frame_h and (side_w >= menu_w or above_h >= frame_h)
+			local beside = if menu then side_w >= menu_w else above_h < line_h
+			local room_w = if beside then side_w else toolbar_w
+			local room_h = if beside then panel_h else above_h
+			local stack = menu and room_h >= frame_h + gap + line_h
+				and (beside or room_w < menu_w * 2 + theme.space_2)
+			local offset = if menu and not stack then menu_w + theme.space_2 else 0
+			-- Keep the column width independent of the current step and accuracy.
+			local width = room_w - offset
+			if beside then
+				local summary_w = math.ceil(ui.text_width(waiting))
+				width = if stack or width < summary_w then math.min(width, menu_w) else summary_w
+			end
+			local label = if math.ceil(ui.text_width(summary)) <= width then summary
+				elseif math.ceil(ui.text_width(probe)) <= width then probe else nil
+			if menu then
+				local actions = {
 					"View", if tour_on then "Stop Tour" else TOUR_LABEL,
 					if tour_on or full_view then "Detail View" else "Full View",
 					"Reset Axes", if use_logits then "Probabilities" else "Logits",
-				})
+				}
+				if label ~= summary then table.insert(actions, summary) end
+				ui.set_next_width(menu_w)
+				local action, changed = ui.combo("##axes_view", 1, actions)
 				if changed then
 					if action == 2 then
 						tour_on = not tour_on
@@ -1123,7 +1149,21 @@ return {
 						state.set("projection_space", if use_logits then "logits" else "probs")
 					end
 				end
-				if beside then ui.same_line(0, theme.space_2) end
+			end
+			local show_line = room_h >= line_h and width >= math.ceil(ui.text_width("Probe 0"))
+			if show_line and label then
+				if menu and not stack then ui.same_line(0, theme.space_2) end
+				ui.text(label)
+				if stack and beside and cached_n > 0 and panel_h >= frame_h + 2 * (gap + line_h)
+					and math.ceil(ui.text_width(accuracy)) <= width then
+					ui.text(accuracy)
+				end
+			elseif show_line and (stack or not menu) then
+				ui.dummy(1, line_h)
+			end
+			if beside and (menu or show_line) then
+				local used_w = if show_line then offset + width else menu_w
+				ui.set_cursor_pos(x + used_w + theme.space_2, y)
 			end
 		else
 			ui.row(function()
