@@ -916,25 +916,46 @@ public:
                 }
 #if CALIPER_WITH_BUILDER
                 LandingScreen::RunPreview run_preview;
+                // Detach leaves the last run selected in the workspace history. A newer
+                // entry can belong to a different run, even with the same script.
+                std::string retained_run;
+                if (!ctx.live && !starting_demo && !demo_runs_cache_.empty()) {
+                    if (auto* session = session_->session()) retained_run = session->history().run();
+                }
                 const auto newest = std::find_if(demo_runs_cache_.rbegin(), demo_runs_cache_.rend(), [&](const auto& run) {
-                    return run.managed && (!live_.attached() || run.id == live_managed_run_);
+                    if (!run.managed) return false;
+                    if (ctx.live) return run.id == live_managed_run_;
+                    return retained_run.empty() || run.id == retained_run;
                 });
                 const caliper_builder::RunEntry* workspace_run = starting_demo ? &*latest_demo_run
                     : newest == demo_runs_cache_.rend() ? nullptr : &*newest;
                 if (workspace_run || ctx.live) {
+                    const bool terminal = workspace_run && (workspace_run->state == "finished" ||
+                        workspace_run->state == "failed" || workspace_run->state == "stopped" ||
+                        workspace_run->state == "exited");
                     if (workspace_run) {
+                        run_preview.id = workspace_run->id;
                         run_preview.script = workspace_run->script;
                         run_preview.state = workspace_run->state;
                         run_preview.step = workspace_run->step;
                         run_preview.workspace = project_name();
-                        run_preview.instrument = home_instrument_title_;
-                        ctx.reopen_run_workspace = [this] { show_open_workspace(); };
+                        run_preview.detached = !ctx.live && workspace_run->state != "starting";
+                        // A detached workspace can still show the selected run's retained views.
+                        if (ctx.live || starting_demo || (terminal && workspace_run->id == retained_run)) {
+                            if (!run_preview.detached) run_preview.instrument = home_instrument_title_;
+                            ctx.reopen_run_workspace = [this] { show_open_workspace(); };
+                        } else if (workspace_run->state == "running" || workspace_run->state == "paused") {
+                            // Only a click requests the switch. The normal runner frame opens the live page.
+                            ctx.connect_run = [this, id = workspace_run->id] {
+                                if (!runner_ || live_.attached()) return;
+                                caliper_builder::Error error;
+                                if (!runner_->control_of(id, &error)) landing_.log("attach failed", id, error.message);
+                            };
+                        }
                     } else {
                         run_preview.script = live_.status().script;
                     }
                     if (const auto* current = caliper_host::LoadingRun::readout()) {
-                        const bool terminal = run_preview.state == "finished" || run_preview.state == "failed" ||
-                                              run_preview.state == "stopped";
                         if (!terminal || current->state != "exited")
                             run_preview.state = current->state;
                         if (current->step && *current->step >= 0)

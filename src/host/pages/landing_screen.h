@@ -79,6 +79,8 @@ public:
             double value = 0.0;
             std::optional<std::uint64_t> step;
         };
+        std::string id;
+        bool detached = false;
         std::string script;
         std::string state;
         std::string workspace;
@@ -150,6 +152,7 @@ public:
         std::function<void()> show_live;
         const RunPreview* run_preview = nullptr;
         std::function<void()> reopen_run_workspace;
+        std::function<void()> connect_run;
         // A blueprint-based instrument's facts for the Inspector, from its blueprint
         // file. Null, or false, leaves the rows that need them out.
         std::function<bool(const caliper_host::InstrumentEntry&, BlueprintInstrumentFacts*)> blueprint_facts;
@@ -355,7 +358,7 @@ private:
     LiveSession live_;               // ... and is this, for the command bar
     std::function<void()> show_live_;
     bool pending_show_live_ = false; // F5 / Live page: the live page after the frame
-    bool pending_reopen_run_ = false;
+    bool pending_run_action_ = false;
     std::string command_;            // command-line text (searches projects, filters demos and instruments)
     unsigned int command_id_ = 0;    // the command line's ImGuiID, for its edit state
     bool focus_command_ = false;     // ⌘K / Ctrl+K: focus the command line

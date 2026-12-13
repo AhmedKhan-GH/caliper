@@ -937,9 +937,10 @@ void LandingScreen::draw(const Context& ctx) {
         pending_show_live_ = false;
         if (has_live_ && show_live_) show_live_();
     }
-    if (pending_reopen_run_) {
-        pending_reopen_run_ = false;
-        if (ctx.reopen_run_workspace) ctx.reopen_run_workspace();
+    if (pending_run_action_) {
+        pending_run_action_ = false;
+        if (ctx.connect_run) ctx.connect_run();
+        else if (ctx.reopen_run_workspace) ctx.reopen_run_workspace();
     }
     if (!pending_open_project_.empty()) {
         const std::string folder = std::move(pending_open_project_);
@@ -1540,16 +1541,17 @@ void LandingScreen::draw_run_preview(const Context& ctx) {
     const bool active = run.state == "starting" || run.state == "running" || run.state == "pausing" ||
                         run.state == "paused" || run.state == "stepping" || run.state == "connected" ||
                         run.state == "attached";
-    section_heading(active ? "Current Run" : "Recent Run", nullptr);
+    section_heading(active && !run.detached ? "Current Run" : "Recent Run", nullptr);
     ImFont* ui = sternbild::fonts().ui;
     std::string name = run.workspace;
     if (!run.script.empty() && run.script != run.workspace) {
         if (!name.empty()) name += " / ";
         name += run.script;
     }
+    if (run.detached) name += " (" + run.id + ")";
     if (!name.empty()) cell_wrapped(name.c_str(), ui, font_size::ui, col::parchment);
     if (!run.state.empty()) {
-        const std::string status = title_case_word(run.state);
+        const std::string status = title_case_word(run.state) + (run.detached ? " (detached)" : "");
         cell_wrapped(status.c_str(), ui, font_size::ui, active ? col::live_mark : col::secondary);
     }
     if (run.step) {
@@ -1567,14 +1569,17 @@ void LandingScreen::draw_run_preview(const Context& ctx) {
     sample(run.accuracy, "Batch accuracy %.1f%%", 100.0);
     sample(run.loss, "Batch loss %.4g", 1.0);
 
-    if (ctx.reopen_run_workspace) {
+    if (ctx.connect_run || ctx.reopen_run_workspace) {
         if (!run.instrument.empty()) cell_wrapped(run.instrument.c_str(), ui, font_size::ui, col::parchment);
         const char* label = run.instrument.empty() ? "Reopen Workspace" : "Reopen Instrument";
+        if (ctx.connect_run) label = "Connect to Run";
+        ImGui::PushID(run.id.c_str());
         if (sternbild::key_button("", label)) {
-            pending_reopen_run_ = true;
+            pending_run_action_ = true;
             enter_requested_ = enter_from_command_ = false;
         }
-        remember_item("home:reopen-run");
+        remember_item(ctx.connect_run ? "home:connect-run" : "home:reopen-run");
+        ImGui::PopID();
     } else if (has_live_) {
         if (sternbild::key_button("F5", "Live Page")) {
             pending_show_live_ = true;

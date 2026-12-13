@@ -40,7 +40,7 @@ Home shows one question for each instrument. The instrument shows its question a
 - **Spatial Robustness**. Which shifts and rotations change the prediction?
 - **Stroke Evidence**. How does each layer of the model respond to a digit?
 
-Select **Home** or press `Esc`, then select **Projects**. **Current Run** shows the run status, checkpoint, and available batch metrics. Select **Reopen Instrument** to return to the same run.
+Select **Home** or press `Esc`, then select **Projects**. **Current Run** shows the run status, checkpoint, and available batch metrics. Select **Reopen Instrument** to return to the attached run. If you detach during training, **Recent Run** shows the run ID and detached status. Select **Connect to Run** to open its **Live Page**. Then return to **Home** and select **Reopen Instrument**.
 
 The instrument's run bar shows the checkpoint as **Step**. **Batch Accuracy** and **Loss** show their sample steps when they differ from the checkpoint. Class-Axis Projection shows the test probe step, which can also differ from the cursor step.
 
