@@ -54,6 +54,18 @@ When the requested steps need more than the budget, the app shortens the largest
 
 Over `caliper.serve()`, each value of a live series carries the step at which the script logged it. A source over a live series that states `history` keeps each value at its own step. For an unstamped series, that source keeps the newest value at the arrival step. A window over that source then gives the values with their steps. A series without `history` keeps nothing in step history, and the series panel draws its ring as before.
 
+## Series History
+
+A chart over a stamped series shows the recorded values from the first step of the run when its instrument opens at the start of the run, during training or after the run ends. The live view of a series holds its newest 65,536 values with their steps, and `history` is at most 65,536 steps. In each frame, Caliper makes the kept steps of each source over the series equal to the values that the view holds. A source that opens late, a source whose `history` grows and a source after a memory-pressure warning thus receive every held value at its step, and the new values follow. When the script corrects an earlier value, the kept step changes with it.
+
+The chart shows fewer steps in three cases. In each case the catalog entry of the series (`catalog.describe`) has a warning that gives the cause:
+
+- The series has more than 65,536 values in the run, or the sender no longer retains its first values. The history then begins at the oldest value that the view holds.
+- The history budget gives the source fewer steps than the series has. The source keeps the newest steps.
+- The system reports memory pressure. The source keeps the values that arrive, and Caliper restores the other steps when the pressure ends.
+
+An unstamped series keeps only the values that arrive while a source with `history` reads it, and its catalog entry says so. An instrument that the workspace does not hold, opened after the run detaches, reads the 64 newest steps of the series.
+
 ## Window Step
 
 The step `window` stacks the kept steps of another source. It is the first step of a source and reads the kept steps of the source that `from` names. That source must keep all of its steps, or the validator gives `blueprint.no_history`.
