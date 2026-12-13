@@ -66,6 +66,13 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y ninja-build
           fi
+      - name: Set up Java 21 for Closure Compiler
+        if: runner.os == 'Linux'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          architecture: ${{ runner.arch }}
       - id: pin
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
       # The emsdk checkout at the tag of the pinned release, with that release
