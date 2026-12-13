@@ -5,6 +5,7 @@
 // identical camera math, GPU batching, [draw] program hosting, and picking.
 
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_piece_render_owner.h"
 
 #include <cstdint>
 #include <functional>
@@ -28,7 +29,7 @@ namespace caliper_live_views {
 
 class SceneView;
 
-class UiSceneHost final : public caliper_ui::UiSceneProvider {
+class UiSceneHost final : public caliper_ui::UiSceneProvider, public caliper_ui::UiPieceProjectionSource {
 public:
     struct BorrowedScene {
         SceneView* view = nullptr;
@@ -159,6 +160,7 @@ public:
     void abort_viewport() override;
 
 private:
+    std::unique_ptr<const caliper_ui::UiPieceProjection> piece_projection() const override;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

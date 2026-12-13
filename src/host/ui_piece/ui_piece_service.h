@@ -61,6 +61,8 @@ public:
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
 
 private:
+    void refresh_projection(Renderer& renderer);
+    std::unique_ptr<const UiPieceProjection> projection_;
     void request(Request work);
     ImTextureData* bind(Renderer& renderer, ImTextureData* texture);
     struct Loan {

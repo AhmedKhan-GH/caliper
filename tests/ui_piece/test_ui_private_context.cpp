@@ -5,6 +5,7 @@
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_piece_input.h"
+#include "ui_piece/ui_piece_render_owner.h"
 #include "ui_piece/ui_piece_replay.h"
 
 #include <imgui_internal.h>
@@ -2431,6 +2432,91 @@ TEST_CASE("ui_piece: simultaneous cold contexts draw text and plots") {
     CHECK(second.get());
 }
 
+// Use the GPU scene fixture's hang guard, independent of the frame clock.
+template<class Draw, class Ready>
+static auto draw_live_until(const Draw& draw, const Ready& ready) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto output = draw();
+    while (!ready(output) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        output = draw();
+    }
+    REQUIRE(ready(output));
+    return output;
+}
+
+TEST_CASE("ui_piece: live coordinate reads use the current viewport projection") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct Projection final : UiPieceProjection {
+        explicit Projection(float origin) : offset(origin) {}
+        float offset;
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+            return {float(x) + offset, float(y)};
+        }
+        std::tuple<double, double, double> pixels_to_world(float x, float y, double z) const override {
+            return {x - offset, y, z};
+        }
+    };
+    struct Scene final : UiSceneProvider, UiPieceProjectionSource {
+        bool owned = false;
+        float offset = 0;
+        BeginResult begin_viewport(std::string_view, std::string_view id, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            owned = id == "owned";
+            offset = 10;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override { offset = 20; }
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::unique_ptr<const UiPieceProjection> piece_projection() const override {
+            if (!owned) return {};
+            return std::make_unique<Projection>(offset);
+        }
+        std::pair<float, float> world_to_pixels(double, double, double) const override {
+            CHECK_FALSE(owned);
+            return {31, 2};
+        }
+        std::tuple<double, double, double> pixels_to_world(float, float, double z) const override {
+            CHECK_FALSE(owned);
+            return {1, 2, z};
+        }
+        UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } scene;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    host.set_piece("projection", "projection", R"luau(
+return { draw = function(_ctx: UiContext)
+    if scene.begin("owned", 120, 60) then
+        local x = scene.world_to_pixels(1, 2)
+        scene.points("anchor", {xs = {1}, ys = {2}})
+        local px, py = scene.world_to_pixels(1, 2)
+        local wx, wy, wz = scene.pixels_to_world(px, py, 3)
+        scene.finish()
+        if x == 11 and px == 21 and wx == 1 and wy == 2 and wz == 3 then state.set("updated", true) end
+    end
+    if scene.begin("borrowed", 120, 60) then
+        local x, y = scene.world_to_pixels(1, 2)
+        local wx = scene.pixels_to_world(x, y, 3)
+        scene.finish()
+        if x == 31 and wx == 1 then state.set("direct", true) end
+    end
+end }
+)luau");
+    UiFrameInput input;
+    const auto out = draw_live_until([&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto output = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(output.error.ok(), output.error.message);
+        return output;
+    }, [](const auto& output) { return output.published; });
+    CHECK(wrote(out, "updated"));
+    CHECK(wrote(out, "direct"));
+}
+
 TEST_CASE("ui_piece: native Stop retains output and Restart starts a new VM") {
     using namespace caliper_ui;
     PanelSurface surface;
@@ -2485,18 +2571,7 @@ end }
         CHECK_FALSE(wrote(output, "uncommitted"));
         return output;
     };
-    // Use the GPU scene fixture's hang guard, independent of the frame clock.
-    const auto draw_until = [&](const auto& ready) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        auto output = draw();
-        while (!ready(output) && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            output = draw();
-        }
-        REQUIRE(ready(output));
-        return output;
-    };
-    const auto first = draw_until([](const auto& out) { return out.published; });
+    const auto first = draw_live_until(draw, [](const auto& out) { return out.published; });
     CHECK(wrote(first, "fresh"));
     const auto widget_point = [](const auto& out, std::string_view label) {
         const auto item = std::find_if(out.widgets.begin(), out.widgets.end(),
@@ -2517,12 +2592,12 @@ end }
         draw();
         draw(true);
         draw();
-        draw_until([](const auto&) { return popup_clip().GetHeight() > 0; });
+        draw_live_until(draw, [](const auto&) { return popup_clip().GetHeight() > 0; });
         popup_open = true;
         input.states["loop_with_popup"] = true;
     }
 
-    const auto held = draw_until([&](const auto& out) {
+    const auto held = draw_live_until(draw, [&](const auto& out) {
         return out.running && began.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     });
     CHECK(began.get() == std::this_thread::get_id());
@@ -2544,7 +2619,7 @@ end }
     pointer = widget_point(stopped, "Restart");
     CHECK_FALSE(draw(true).stopped);
     draw();
-    const auto fresh = draw_until([](const auto& out) { return out.published; });
+    const auto fresh = draw_live_until(draw, [](const auto& out) { return out.published; });
     CHECK(wrote(fresh, "fresh"));
     CHECK_FALSE(fresh.stopped);
     CHECK(drew_color(0xFF228844u));

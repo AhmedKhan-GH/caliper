@@ -125,41 +125,67 @@ UiSceneProvider::ResolvedTexture UiPieceService::resolve_source_texture(
     return out;
 }
 
+// Return the transform with the existing reply. Staging geometry can change
+// scene bounds, and a gesture can restore the camera from before a drag.
+void UiPieceService::refresh_projection(Renderer& renderer) {
+    const auto* source = dynamic_cast<const UiPieceProjectionSource*>(renderer.scene);
+    projection_ = source && !stop ? source->piece_projection() : nullptr;
+}
+
 UiSceneProvider::BeginResult UiPieceService::begin_viewport(std::string_view panel, std::string_view id,
     ImVec2 min, ImVec2 max, const UiSceneOpts& opts, const UiCanvasInput& input, const UiLookColors& look) {
     BeginResult out;
     panel_.clear();
+    projection_.reset();
     request([&](Renderer& r) {
         r.scene->set_next_suppress_left_drag(suppress_);
         if (!stop) out = r.scene->begin_viewport(panel, id, min, max, opts, input, look);
+        if (out.ok) refresh_projection(r);
     });
     return out;
 }
 
 void UiPieceService::stage_points(std::string_view id, const UiScenePoints& points) {
-    request([&](Renderer& r) { r.scene->stage_points(id, points); });
+    request([&](Renderer& r) {
+        r.scene->stage_points(id, points);
+        refresh_projection(r);
+    });
 }
 void UiPieceService::stage_lines(std::string_view id, const UiSceneLines& lines) {
-    request([&](Renderer& r) { r.scene->stage_lines(id, lines); });
+    request([&](Renderer& r) {
+        r.scene->stage_lines(id, lines);
+        refresh_projection(r);
+    });
 }
 void UiPieceService::stage_points_source(std::string_view id, const UiSceneSourcePoints& points) {
-    request([&](Renderer& r) { r.scene->stage_points_source(id, points); });
+    request([&](Renderer& r) {
+        r.scene->stage_points_source(id, points);
+        refresh_projection(r);
+    });
 }
 void UiPieceService::stage_lines_source(std::string_view id, const UiSceneSourceLines& lines) {
-    request([&](Renderer& r) { r.scene->stage_lines_source(id, lines); });
+    request([&](Renderer& r) {
+        r.scene->stage_lines_source(id, lines);
+        refresh_projection(r);
+    });
 }
 std::pair<float, float> UiPieceService::world_to_pixels(double x, double y, double z) const {
+    if (projection_) return projection_->world_to_pixels(x, y, z);
     std::pair<float, float> out;
     const_cast<UiPieceService*>(this)->request([&](Renderer& r) { out = r.scene->world_to_pixels(x, y, z); });
     return out;
 }
 std::tuple<double, double, double> UiPieceService::pixels_to_world(float x, float y, double z) const {
+    if (projection_) return projection_->pixels_to_world(x, y, z);
     std::tuple<double, double, double> out;
     const_cast<UiPieceService*>(this)->request([&](Renderer& r) { out = r.scene->pixels_to_world(x, y, z); });
     return out;
 }
 void UiPieceService::suppress_left_drag_camera() {
-    request([](Renderer& r) { r.scene->suppress_left_drag_camera(); });
+    request([&](Renderer& r) {
+        r.scene->suppress_left_drag_camera();
+        refresh_projection(r);
+    });
 }
 void UiPieceService::stage_region_gesture(const UiRegionGesture& gesture) {
     request([&](Renderer& r) { r.scene->stage_region_gesture(gesture); });
@@ -175,6 +201,7 @@ void UiPieceService::pre_render_writes_ex(std::string_view panel, const std::vec
 }
 
 UiSceneInput UiPieceService::finish_viewport(ImDrawList* list) {
+    projection_.reset();
     UiSceneInput out;
     request([&](Renderer& r) {
         // Preview and drawing must use the same display-owned evaluator.
@@ -191,6 +218,7 @@ UiSceneInput UiPieceService::finish_viewport(ImDrawList* list) {
 }
 
 void UiPieceService::abort_viewport() {
+    projection_.reset();
     request([](Renderer& r) { r.scene->abort_viewport(); });
 }
 
