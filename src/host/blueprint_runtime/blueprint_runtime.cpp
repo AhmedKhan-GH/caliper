@@ -3701,7 +3701,6 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     if (ui_states_->live) {
         for (auto& [id, host] : ui_states_->hosts) {
             if (!host || !host->control_press()) continue;
-            ui_states_->provider(id).retire_piece();
             ui_states_->last_hovered.erase(id);
             ui_states_->key_spaces.clear_stale_implicit_hovers([&](const auto& owner) { return owner != id; });
             ui_states_->last_interacted_ui_panel.clear();

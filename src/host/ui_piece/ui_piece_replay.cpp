@@ -631,8 +631,12 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
     return true;
 }
 
+bool UiPieceReplay::retainable() const {
+    return data_ && data_->retainable_body;
+}
+
 bool UiPieceReplay::cacheable() const {
-    return data_ && data_->retainable_body && data_->has_body_commands;
+    return retainable() && data_->has_body_commands;
 }
 
 bool UiPieceReplay::belongs_to(const ImGuiContext* context) const {

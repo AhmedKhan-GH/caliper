@@ -85,11 +85,6 @@ if(TARGET caliper::ui_stack)
         ui_piece_input.cpp
         ui_piece_replay.cpp
     )
-    if(NOT EMSCRIPTEN)
-        find_package(Threads REQUIRED)
-        target_sources(caliper_ui_imgui PRIVATE ui_piece_service.cpp ui_piece_live.cpp)
-        target_link_libraries(caliper_ui_imgui PRIVATE Threads::Threads)
-    endif()
     target_link_libraries(caliper_ui_imgui PUBLIC
         caliper_ui_vm
         caliper_ui_vector
@@ -143,4 +138,10 @@ elseif(TARGET caliper_view_layer)
         CXX_STANDARD_REQUIRED ON
         POSITION_INDEPENDENT_CODE ON
     )
+endif()
+
+if(TARGET caliper_ui_imgui AND NOT EMSCRIPTEN)
+    find_package(Threads REQUIRED)
+    target_sources(caliper_ui_imgui PRIVATE ui_piece_service.cpp ui_piece_live.cpp)
+    target_link_libraries(caliper_ui_imgui PRIVATE Threads::Threads)
 endif()

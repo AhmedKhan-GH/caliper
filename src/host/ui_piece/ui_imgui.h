@@ -265,6 +265,7 @@ public:
     virtual UiSceneInput finish_viewport(ImDrawList* dl) = 0;
     virtual std::shared_ptr<const void> take_viewport_texture_lease() { return {}; }
     virtual void abort_viewport() = 0;
+    virtual void retire_piece() {}
 };
 
 class UiPanelHost {

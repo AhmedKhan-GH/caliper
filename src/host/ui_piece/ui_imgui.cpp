@@ -2264,7 +2264,11 @@ UiPanelHost::~UiPanelHost() = default;
 
 void UiPanelHost::set_scene_provider(UiSceneProvider* provider) {
 #ifndef __EMSCRIPTEN__
-    if (impl_->live) impl_->live->set_provider(provider);
+    if (impl_->live && impl_->scene_provider != provider) {
+        const bool replace = impl_->scene_provider && impl_->has_piece && !impl_->live->stopped;
+        impl_->live->set_provider(provider);
+        if (replace) impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
+    }
 #endif
     impl_->scene_provider = provider;
 }

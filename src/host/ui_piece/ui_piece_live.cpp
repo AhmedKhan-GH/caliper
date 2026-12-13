@@ -199,7 +199,11 @@ struct UiLivePanel::Generation {
 UiLivePanel::~UiLivePanel() { cancel(); }
 
 void UiLivePanel::set_provider(UiSceneProvider* provider) {
-    if (provider_ && provider_ != provider) clear();
+    if (provider_ && provider_ != provider) {
+        const bool was_stopped = stopped;
+        clear();
+        stopped = was_stopped;
+    }
     provider_ = provider;
 }
 
@@ -212,6 +216,7 @@ void UiLivePanel::cancel() {
         worker_->service.cancel();
         if (mask_open_) provider_->abort_viewport();
         finish_masks(false);
+        if (provider_) provider_->retire_piece();
         retire(std::move(thread_));
         worker_.reset();
     }
@@ -259,8 +264,9 @@ void UiLivePanel::load(const std::string& id, const std::string& source, const U
 }
 
 bool UiLivePanel::busy() const {
-    return worker_ && (worker_->phase == Generation::Loading || worker_->phase == Generation::Drawing ||
-                       candidate_.pixels.valid());
+    if (!worker_) return false;
+    const auto phase = worker_->phase.load();
+    return phase == Generation::Loading || phase == Generation::Drawing || candidate_.pixels.valid();
 }
 
 void UiLivePanel::dispatch(const UiPieceContextScope& parent, const ImGuiViewport& viewport, const ImRect& clip,
@@ -543,6 +549,9 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             finish_masks(true);
             shown_ = std::move(candidate_);
             candidate_ = {};
+            std::vector<UiPieceOverlay> overlays;
+            if (shown_.pixels.recorded_popup(min, surface, overlays) == UiPiecePopup::Clipped)
+                input_.discard_hits();
             if (shown_.dismissal != input_.dismissal()) shown_.pixels.dismiss_overlays();
             out = std::move(shown_.output);
             shown_.output.widgets = out.widgets;
@@ -562,7 +571,7 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
         out.widgets = shown_.output.widgets;
         out.shown_step = shown_.output.shown_step;
         out.loading = !stopped && (!shown_.pixels.valid() || !out.source_gate.complete() || out.held_mark);
-        out.empty_state = out.source_gate.unavailable;
+        out.empty_state = !stopped && out.source_gate.unavailable;
         out.stopped = stopped;
         out.running = busy() && display.FrameCount > start_frame_;
         if (out.running) out.elapsed_ms = std::chrono::duration<double, std::milli>(UiClock::now() - start_).count();
@@ -573,13 +582,14 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             out.kept_last_good_frame = !out.published;
             if (!stopped) {
                 project(shown_.pixels, true);
-                if (out.published) input_.finish(display, *generation->context->imgui);
+                if (out.published)
+                    input_.finish(display, *generation->context->imgui, shown_.dismissal == input_.dismissal());
             }
         } else {
             input_.release();
         }
     }
-    if (out.published && !shown_.pixels.cacheable()) shown_.pixels.clear();
+    if (out.published && !shown_.pixels.retainable()) shown_.pixels.clear();
     if (out.slow_frame) draw_ui_slow_frame_mark(min, max, out.frame_ms, look, anchor->DrawList);
 
     // A fresh submission uses the latest display snapshot. Do not post a
@@ -617,7 +627,16 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
                                    out.kept_last_good_frame);
     } else if (out.empty_state) draw_ui_loading_state(min, max, out.source_gate, look);
     if (!hidden && (out.running || out.stopped)) {
-        control(min, max, look, out);
+        // Blueprint panels put the title at the top of the parent child.
+        // A hidden strip or a clipped title falls back to the visible body.
+        const auto& panel = *ImGui::GetCurrentWindow();
+        auto bounds = clip;
+        if (input.held_mark_in_chrome && min.y - panel.Pos.y >= ImGui::GetFrameHeight()) {
+            ImRect strip(panel.Pos, ImVec2(panel.Pos.x + panel.Size.x, min.y));
+            strip.ClipWith(panel.OuterRectClipped);
+            if (strip.GetHeight() >= ImGui::GetFrameHeight()) bounds = strip;
+        }
+        control(bounds.Min, bounds.Max, look, out);
         out.held_mark |= out.running;
     } else control_frame_ = -1;
     return out;

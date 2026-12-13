@@ -83,7 +83,7 @@ public:
     void reset();
     // Each live piece can suspend a viewport between renderer requests.
     std::unique_ptr<UiSceneHost> make_piece_host() const;
-    void retire_piece();
+    void retire_piece() override;
 
 
     // Returns the SceneView for an active (panel_id, viewport_id) pair, or nullptr.
