@@ -25,10 +25,15 @@ using namespace caliper_live;
 
 #ifdef __linux__
 static bool fail_reservation = false;
+enum class Interrupt { None, BeforeControl, AfterView };
+static Interrupt interrupt = Interrupt::None;
 extern "C" int __real_posix_fallocate(int, off_t, off_t);
 extern "C" int __wrap_posix_fallocate(int fd, off_t offset, off_t len) {
     if (std::exchange(fail_reservation, false)) return ENOSPC;
-    return __real_posix_fallocate(fd, offset, len);
+    if (interrupt == Interrupt::BeforeControl) raise(SIGKILL);
+    const int result = __real_posix_fallocate(fd, offset, len);
+    if (!result && interrupt == Interrupt::AfterView) raise(SIGKILL);
+    return result;
 }
 #endif
 
@@ -130,6 +135,17 @@ int producer(const char* root, const char* token) {
     char command;
     if (!transfer(STDOUT_FILENO, &reply, true)) return 1;
     while (transfer(STDIN_FILENO, &command, false)) {
+#ifdef __linux__
+        if (command == 'f') {
+            const pid_t worker = fork();
+            if (worker < 0) return 1;
+            if (worker > 0) _exit(0);
+            // Keep the inherited descriptors open until the test releases us.
+            if (!transfer(STDOUT_FILENO, &reply, true)) _exit(1);
+            transfer(STDIN_FILENO, &command, false);
+            _exit(0);
+        }
+#endif
         if (command == 'q') return caliper_live_client_attached(client.get()) ? 1 : 0;
         if (command == 'p' && (!caliper_live_client_attached(client.get()) || !publish(view, 22))) return 1;
         if (command == 'r') {
@@ -477,6 +493,75 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
 }
 
 #ifdef __linux__
+TEST_CASE("live/posix: producer death during Linux allocation leaves no orphan") {
+    Session test;
+    Interrupt point = Interrupt::None;
+    SUBCASE("before control backing") { point = Interrupt::BeforeControl; }
+    SUBCASE("after view backing") { point = Interrupt::AfterView; }
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (!pid) {
+        if (point == Interrupt::BeforeControl) interrupt = point;
+        auto client = open_client(test.root.c_str(), test.token.c_str());
+        if (!client) _exit(1);
+        interrupt = point;
+        auto d = points(2);
+        caliper_live_client_add_view(client.get(), &d);
+        _exit(1);
+    }
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFSIGNALED(status));
+    REQUIRE(WTERMSIG(status) == SIGKILL);
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+    auto next = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(next);
+    auto d = points(2);
+    REQUIRE(caliper_live_client_add_view(next.get(), &d));
+}
+
+TEST_CASE("live/posix: a fork worker cannot pin a dead session or an unfinished view") {
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    child.send('f');
+    child.expect_reply();
+    REQUIRE(child.finish() == 0);
+
+    // Reproduce the instant after link and before the row and record commit.
+    SessionFile record;
+    REQUIRE(read_session_file(path, &record));
+    record.views.clear();
+    record.segments.resize(1);
+    REQUIRE(write_session_file(path, record, nullptr));
+    const int fd = shm_open(ctl_name(test.token).c_str(), O_RDWR, 0);
+    REQUIRE(fd >= 0);
+    const bool inherited = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+    CHECK(inherited);
+    void* p = mmap(nullptr, ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    REQUIRE(p != MAP_FAILED);
+    auto mapping = own_mapping(p, ctl_bytes());
+    auto* ctl = static_cast<CaliperLiveControl*>(p);
+    ctl->generation |= 1;
+    ctl->views[0].state = CALIPER_LIVE_ENTRY_FREE;
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
+    auto next = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(next);
+    auto d = points(2);
+    REQUIRE(caliper_live_client_add_view(next.get(), &d));
+    child.send('q');
+    char byte;
+    CHECK(read(child.fd, &byte, 1) == 0);
+}
+
 TEST_CASE("live/posix: proc stat identity and allocation refusal") {
     const auto stat = "32 (train ) ( test\n) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 253 24";
     CHECK(proc_stat_start_ticks(stat) == 253);

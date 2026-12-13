@@ -45,42 +45,51 @@ template <typename R> R fail(R r, std::string why) {
     return r;
 }
 
-// Create a new object. Linux reserves tmpfs backing before any writer can
-// touch it. ftruncate alone can leave writes subject to SIGBUS at capacity.
-std::shared_ptr<void> create_shm(const std::string& name, uint64_t len, int* error,
-                                 int* owner_fd = nullptr) {
-    if (!mapping_length_ok(len)) { *error = EOVERFLOW; return {}; }
-    const int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (fd < 0) { *error = errno; return {}; }
-    *error = 0;
+// On Linux, allocate in the POSIX shm directory without a name. linkat
+// publishes a complete object exclusively. Death before that point leaves
+// no name, even before the first allocation or with an inherited descriptor.
+struct NewShm {
+    int fd = -1;
+    NewShm() = default;
+    NewShm(const NewShm&) = delete;
+    NewShm& operator=(const NewShm&) = delete;
+    ~NewShm() { if (fd >= 0) close(fd); }
+
 #ifdef __linux__
-    if (owner_fd) {
-        int rc;
-        do { rc = flock(fd, LOCK_EX); } while (rc < 0 && errno == EINTR);
-        if (rc < 0) *error = errno;
+    int publish(const std::string& name) const {
+        // Follow our own descriptor so an unprivileged writer can link O_TMPFILE.
+        const auto source = "/proc/self/fd/" + std::to_string(fd);
+        return linkat(AT_FDCWD, source.c_str(), AT_FDCWD, ("/dev/shm" + name).c_str(),
+                      AT_SYMLINK_FOLLOW) == 0 ? 0 : errno;
     }
-    if (!*error) *error = posix_fallocate(fd, 0, (off_t)len);
+#endif
+
+    std::shared_ptr<void> create(const std::string& name, uint64_t len, int* error) {
+        if (!mapping_length_ok(len)) { *error = EOVERFLOW; return {}; }
+#ifdef __linux__
+        (void)name;
+        fd = open("/dev/shm", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
 #else
-    (void)owner_fd;
-    if (ftruncate(fd, (off_t)len) != 0) *error = errno;
+        fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
 #endif
-    if (!*error) {
-        void* base = mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (base != MAP_FAILED) {
-            auto mapping = own_mapping(base, (size_t)len);
+        if (fd < 0) { *error = errno; return {}; }
 #ifdef __linux__
-            if (owner_fd) *owner_fd = fd;
-            else
+        // ftruncate alone can leave writes subject to SIGBUS at capacity.
+        *error = posix_fallocate(fd, 0, (off_t)len);
+#else
+        *error = ftruncate(fd, (off_t)len) == 0 ? 0 : errno;
 #endif
-                close(fd);
-            return mapping;
+        if (!*error) {
+            void* base = mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (base != MAP_FAILED) return own_mapping(base, (size_t)len);
+            *error = errno;
         }
-        *error = errno;
+#ifdef __APPLE__
+        shm_unlink(name.c_str());
+#endif
+        return {};
     }
-    shm_unlink(name.c_str());
-    close(fd);
-    return {};
-}
+};
 
 // Session-file paths held by open clients of THIS process: a second concurrent
 // client (tests) gets "<pid>-<token>.json" instead of clobbering "<pid>.json".
@@ -191,18 +200,19 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     auto owner = std::make_unique<CaliperLiveClient>();
     owner->session = session;
     owner->ctl_shm = ctl_shm;
-    owner->control = create_shm(ctl_shm, len, &err_no, &owner->ctl_fd);
-    if (!owner->control && err_no == EEXIST) {
-        if (reclaim_shm_session(session))
-            owner->control = create_shm(ctl_shm, len, &err_no, &owner->ctl_fd);
-        if (!owner->control && err_no == EEXIST)
-            return fail<CaliperLiveClient*>(nullptr, "live_client_open: session '" + session + "' is in use");
-    }
+    NewShm control;
+    owner->control = control.create(ctl_shm, len, &err_no);
+#ifdef __APPLE__
+    if (!owner->control && err_no == EEXIST && reclaim_shm_session(session))
+        owner->control = control.create(ctl_shm, len, &err_no);
+    if (!owner->control && err_no == EEXIST)
+        return fail<CaliperLiveClient*>(nullptr, "live_client_open: session '" + session + "' is in use");
+#endif
     if (!owner->control)
         return fail<CaliperLiveClient*>(nullptr, "live_client_open: cannot allocate shm '" + ctl_shm +
                                                      "': " + std::strerror(err_no));
 
-    auto* c = owner.release();
+    auto* c = owner.get();
     c->ctl = static_cast<CaliperLiveControl*>(c->control.get());
     std::memset(c->ctl, 0, (size_t)len);
     CaliperLiveControl* ctl = c->ctl;
@@ -217,9 +227,23 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     store_release(&ctl->state, (uint32_t)CALIPER_LIVE_SESSION_OPEN);
     store_release(&ctl->magic, (uint64_t)CALIPER_LIVE_CTL_MAGIC);   // last: "initialised"
 
-#ifdef __APPLE__
+#ifdef __linux__
+    // Install the producer lock before any process can open the name.
+    if (flock(control.fd, LOCK_EX | LOCK_NB) != 0)
+        return fail<CaliperLiveClient*>(nullptr, std::string("live_client_open: flock: ") + std::strerror(errno));
+    err_no = control.publish(ctl_shm);
+    if (err_no == EEXIST && reclaim_shm_session(session)) err_no = control.publish(ctl_shm);
+    if (err_no == EEXIST)
+        return fail<CaliperLiveClient*>(nullptr, "live_client_open: session '" + session + "' is in use");
+    if (err_no)
+        return fail<CaliperLiveClient*>(nullptr, "live_client_open: cannot publish shm '" + ctl_shm +
+                                                     "': " + std::strerror(err_no));
+    c->ctl_fd = control.fd;
+    control.fd = -1;
+#else
     c->device = retain_metal_device(desc->mtl_device);
 #endif
+    owner.release();
 
     if (!(cflags & CALIPER_LIVE_CLIENT_NO_SESSION_FILE)) {
         const std::string dir = sessions_dir(data_root(droot));
@@ -357,11 +381,12 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     s->name = shm;
     s->view_name = name;
     int err_no = 0;
-    s->mapping = create_shm(shm, L.segment_bytes, &err_no);
+    NewShm view;
+    s->mapping = view.create(shm, L.segment_bytes, &err_no);
 #ifdef __APPLE__
     if (!s->mapping && err_no == EEXIST) {   // leaked by a crashed owner of this session
         shm_unlink(shm.c_str());
-        s->mapping = create_shm(shm, L.segment_bytes, &err_no);
+        s->mapping = view.create(shm, L.segment_bytes, &err_no);
     }
 #endif
     if (!s->mapping) return vfail("cannot allocate shm '" + shm + "': " + std::strerror(err_no));
@@ -418,6 +443,16 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     e.aux_count = aux_count;
     std::snprintf(e.name, sizeof e.name, "%s", d->name);
     std::snprintf(e.segment, sizeof e.segment, "%s", shm.c_str());
+#ifdef __linux__
+    // A dead writer can leave an odd generation. Put the identity in the
+    // row before the name exists. Readers see the row only after table_end.
+    err_no = view.publish(shm);
+    if (err_no) {
+        e = {};
+        c->table_end();
+        return vfail("cannot publish shm '" + shm + "': " + std::strerror(err_no));
+    }
+#endif
     e.state = CALIPER_LIVE_ENTRY_ACTIVE;
     c->table_end();
 

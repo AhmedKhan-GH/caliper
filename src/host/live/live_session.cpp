@@ -419,13 +419,17 @@ CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
         const uint64_t hb = load_acquire(&c->viewer_heartbeat_ns);
         const uint64_t now = now_ns();
         r.heartbeat_age_ns = hb == 0 ? UINT64_MAX : (now > hb ? now - hb : 0);
+        // An interrupted add can leave the name in a free row under an odd
+        // generation. Include it for cleanup, never in the live view count.
+        const bool editing = load_acquire(&c->generation) & 1;
         for (const auto& e : c->views) {
-            if (e.state != CALIPER_LIVE_ENTRY_ACTIVE) continue;
+            if (e.state != CALIPER_LIVE_ENTRY_ACTIVE && !editing) continue;
             const std::string name = cstr(e.segment, sizeof e.segment);
-            if (e.view_id > 0 && e.view_id <= kMaxViewId && name == seg_name(session, e.view_id))
+            if (e.view_id > 0 && e.view_id <= kMaxViewId && name == seg_name(session, e.view_id)) {
                 r.segments.push_back(name);
+                if (e.state == CALIPER_LIVE_ENTRY_ACTIVE) ++r.views;
+            }
         }
-        r.views = (int32_t)r.segments.size();
     }
     munmap(p, (size_t)len);
     return r;
@@ -540,7 +544,11 @@ bool control_is_current(const std::string& session, const struct stat& identity,
 
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const std::string name = ctl_name(session);
+#ifdef __linux__
+    const int fd = shm_open(name.c_str(), O_RDWR, 0);
+#else
     const int fd = shm_open(name.c_str(), O_RDONLY, 0);
+#endif
     if (fd < 0) {
         if (errno != ENOENT) return false;
         // Older Darwin listers removed the control first. Finish only the
@@ -554,9 +562,12 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     struct stat st{};
     if (fstat(fd, &st) != 0 || st.st_uid != getuid()) { close(fd); return false; }
 #ifdef __linux__
-    // Serialize reclaimers on the original inode. A live replacement can
-    // own the lock while its predecessor's record still needs removal.
-    const bool locked = flock(fd, LOCK_EX | LOCK_NB) == 0;
+    // A fork child can still hold the dead producer's flock. Serialize
+    // reclaimers independently on this inode, including within one process.
+    struct flock lock{};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    if (fcntl(fd, F_OFD_SETLK, &lock) != 0) { close(fd); return false; }
 #endif
     const CtlPeek ctl = peek_ctl(fd, st, session);
     if (stale && ctl.ok && (ctl.client_pid != stale->pid || ctl.start_ms != stale->start_unix_ms)) {
@@ -570,7 +581,9 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0) ||
                              st.st_size == 0 || short_control;
 #else
-    const bool reclaimable = locked && (dead || (ctl.inspected && ctl.magic == 0));
+    // A name without a complete control has no proof of ownership.
+    // With a reused PID, a live producer lock still takes precedence.
+    const bool reclaimable = dead && (!pid_alive(ctl.client_pid) || flock(fd, LOCK_EX | LOCK_NB) == 0);
 #endif
     if (!reclaimable || !control_is_current(session, st, ctl)) { close(fd); return false; }
 

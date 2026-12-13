@@ -216,7 +216,9 @@ Slot retention duration depends on how each view kind consumes payload memory.
 The live shared-memory protocol is version 2 in `include/caliper/live.h`, and embed typed views are version 1.3 in `include/caliper/live_views.h`. Shared structs are append-only, and readers reject mismatched magic, mismatched protocol version, or smaller `struct_size`. Dtype codes match `CaliperDType` in `sdk/include/caliper/tensor.h`.
 
 The session client and reader share one POSIX implementation on macOS and Linux.
-On Linux, the client reserves the backing for each mapping before it writes to the mapping or adds it to discovery.
+On Linux, the client reserves space in an unnamed file in `/dev/shm` before the first write.
+It initializes the header before it links the file to the POSIX name.
+The client records each view name in the control table before the link. Readers see the row only after the client completes the table update.
 The Linux client gives callers the CPU address through `host_ptr`.
 On macOS, each Metal buffer keeps its mapping until the last reference to the buffer ends.
 
