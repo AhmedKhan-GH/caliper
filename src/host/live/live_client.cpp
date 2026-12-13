@@ -56,12 +56,18 @@ struct NewShm {
     ~NewShm() { if (fd >= 0) close(fd); }
 
 #ifdef __linux__
+    std::string proc_path() const { return "/proc/self/fd/" + std::to_string(fd); }
+
     int publish(const std::string& name) const {
         // Follow our own descriptor so an unprivileged writer can link O_TMPFILE.
-        const auto source = "/proc/self/fd/" + std::to_string(fd);
-        return linkat(AT_FDCWD, source.c_str(), AT_FDCWD, ("/dev/shm" + name).c_str(),
+        return linkat(AT_FDCWD, proc_path().c_str(), AT_FDCWD, ("/dev/shm" + name).c_str(),
                       AT_SYMLINK_FOLLOW) == 0 ? 0 : errno;
     }
+
+    // A second open file description of the same object, for the producer
+    // lock. The mapping comes from the first, and a fork child keeps mappings.
+    // A lock needs no access mode, and a umask can leave the owner write access alone.
+    int lock_description() const { return open(proc_path().c_str(), O_WRONLY | O_CLOEXEC); }
 #endif
 
     std::shared_ptr<void> create(const std::string& name, uint64_t len, int* error) {
@@ -146,9 +152,26 @@ struct CaliperLiveClient {
     CaliperLiveControl*  ctl = nullptr;
     std::shared_ptr<void> control;
     std::shared_ptr<void> device;
-    int                   ctl_fd = -1;      // Linux owner lock, held until unlink
+    int                   ctl_fd = -1;      // Linux producer lock, held until unlink
     CaliperLiveSegment*  rows[CALIPER_LIVE_MAX_VIEWS] = {};
     uint64_t             next_view_id = 1;
+
+    // A fork child keeps this object but does not own the session. On Linux
+    // the fork handler also takes the producer lock descriptor from the child.
+    bool owner() const {
+#ifdef __linux__
+        if (ctl_fd < 0) return false;
+#endif
+        return ctl->client_pid == getpid();
+    }
+
+#ifdef __linux__
+    CaliperLiveClient() { ForkClosed::add(&ctl_fd); }
+    ~CaliperLiveClient() {
+        ForkClosed::remove(&ctl_fd);
+        if (ctl_fd >= 0) close(ctl_fd);
+    }
+#endif
 
     // Seqlock writer over ctl->views[] (the viewer retries a torn read).
     void table_begin() {
@@ -202,6 +225,12 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     auto owner = std::make_unique<CaliperLiveClient>();
     owner->session = session;
     owner->ctl_shm = ctl_shm;
+#ifdef __linux__
+    // Remove a dead session of this token before the new control reserves
+    // pages. On a full volume the dead session can hold the only free pages.
+    if (!reclaim_shm_session(session))
+        return fail<CaliperLiveClient*>(nullptr, "live_client_open: session '" + session + "' is in use");
+#endif
     NewShm control;
     owner->control = control.create(ctl_shm, len, &err_no);
 #ifdef __APPLE__
@@ -231,8 +260,10 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
 
 #ifdef __linux__
     // Install the producer lock before any process can open the name.
-    if (flock(control.fd, LOCK_EX | LOCK_NB) != 0)
-        return fail<CaliperLiveClient*>(nullptr, std::string("live_client_open: flock: ") + std::strerror(errno));
+    c->ctl_fd = control.lock_description();
+    if (c->ctl_fd < 0 || flock(c->ctl_fd, LOCK_EX | LOCK_NB) != 0)
+        return fail<CaliperLiveClient*>(nullptr, std::string("live_client_open: producer lock: ") +
+                                                     std::strerror(errno));
     err_no = control.publish(ctl_shm);
     if (err_no == EEXIST && reclaim_shm_session(session)) err_no = control.publish(ctl_shm);
     if (err_no == EEXIST)
@@ -240,8 +271,6 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     if (err_no)
         return fail<CaliperLiveClient*>(nullptr, "live_client_open: cannot publish shm '" + ctl_shm +
                                                      "': " + std::strerror(err_no));
-    c->ctl_fd = control.fd;
-    control.fd = -1;
 #else
     c->device = retain_metal_device(desc->mtl_device);
 #endif
@@ -316,7 +345,7 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     using R = CaliperLiveSegment*;
     using D = CaliperLiveViewDesc;
     if (!c) return fail<R>(nullptr, "live_add_view: null client");
-    if (c->ctl->client_pid != getpid()) return fail<R>(nullptr, "live_add_view: inherited client");
+    if (!c->owner()) return fail<R>(nullptr, "live_add_view: inherited client");
     if (!d || d->struct_size < sizeof(D))
         return fail<R>(nullptr, "live_add_view: null/short CaliperLiveViewDesc");
     if (!d->name || !d->name[0] || std::strlen(d->name) >= CALIPER_LIVE_NAME_MAX)
@@ -370,30 +399,43 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
         if (!c->rows[i] && row < 0) row = i;
     }
     if (row < 0) return vfail("the session already has 64 views");
-    if (c->next_view_id > kMaxViewId) return vfail("view id space exhausted for this session");
 
     uint64_t payload = dtype_bytes(d->dtype);
     for (int i = 0; i < d->ndim; ++i) payload *= (uint64_t)d->shape[i];
     const uint64_t aux = (uint64_t)aux_count * sizeof(float);
     const Layout L = make_layout(payload, aux, slots);
     if (!L.segment_bytes) return vfail("view layout is too large");
-    const uint64_t id = c->next_view_id++;
-    const std::string shm = seg_name(c->session, id);
+    // A name collision gives no right to the object under that name. When the
+    // client cannot prove that the object is a dead view of this session, the
+    // object stays and the view takes the next id. The table carries the name.
+    uint64_t id = 0;
+    std::string shm;
+    auto next_name = [&] {
+        if (c->next_view_id > kMaxViewId) return false;
+        id = c->next_view_id++;
+        shm = seg_name(c->session, id);
+        return true;
+    };
+    const char* const exhausted = "view id space exhausted for this session";
 
     auto s = std::make_unique<CaliperLiveSegment>();
-    s->name = shm;
     s->view_name = name;
     int err_no = 0;
     NewShm view;
-    s->mapping = view.create(shm, L.segment_bytes, &err_no);
 #ifdef __APPLE__
-    if (!s->mapping && err_no == EEXIST && reclaim_orphan_view(c->session, shm))
+    do {
+        if (!next_name()) return vfail(exhausted);
         s->mapping = view.create(shm, L.segment_bytes, &err_no);
+        if (!s->mapping && err_no == EEXIST && reclaim_orphan_view(c->session, shm))
+            s->mapping = view.create(shm, L.segment_bytes, &err_no);
+    } while (!s->mapping && err_no == EEXIST);
 #else
+    if (c->next_view_id > kMaxViewId) return vfail(exhausted);
+    s->mapping = view.create(shm, L.segment_bytes, &err_no);
     if (s->mapping && fstat(view.fd, &s->identity) != 0)
         return vfail(std::string("fstat(view): ") + std::strerror(errno));
 #endif
-    if (!s->mapping) return vfail("cannot allocate shm '" + shm + "': " + std::strerror(err_no));
+    if (!s->mapping) return vfail(std::string("cannot allocate shm: ") + std::strerror(err_no));
 
     s->layout = L;
     s->kind = d->kind;
@@ -439,18 +481,31 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     e.ndim = (uint32_t)d->ndim;
     e.slot_count = slots;
     for (int i = 0; i < 4; ++i) e.shape[i] = i < d->ndim ? d->shape[i] : 0;
+#ifdef __APPLE__
     e.view_id = id;
+    std::snprintf(e.segment, sizeof e.segment, "%s", shm.c_str());
+#endif
     e.slot_bytes = L.payload_bytes;
     e.stats_bytes = L.stats_bytes;
     e.segment_bytes = L.segment_bytes;
     e.aux_bytes = L.aux_bytes;
     e.aux_count = aux_count;
     std::snprintf(e.name, sizeof e.name, "%s", d->name);
-    std::snprintf(e.segment, sizeof e.segment, "%s", shm.c_str());
 #ifdef __linux__
     // A dead writer can leave an odd generation. Put the identity in the
-    // row before the name exists. Readers see the row only after table_end.
-    err_no = view.publish(shm);
+    // header and the row before the name exists. Readers see the row only
+    // after table_end.
+    do {
+        if (!next_name()) {
+            e = {};
+            c->table_end();
+            return vfail(exhausted);
+        }
+        h->view_id = id;
+        e.view_id = id;
+        std::snprintf(e.segment, sizeof e.segment, "%s", shm.c_str());
+        err_no = view.publish(shm);
+    } while (err_no == EEXIST);
     if (err_no) {
         e = {};
         c->table_end();
@@ -460,6 +515,7 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     e.state = CALIPER_LIVE_ENTRY_ACTIVE;
     c->table_end();
 
+    s->name = shm;
     s->table_index = row;
     c->rows[row] = s.release();
     c->write_file();
@@ -486,7 +542,7 @@ static void release_row(CaliperLiveClient* c, int row) {
 
 int caliper_live_client_remove_view(CaliperLiveClient* c, CaliperLiveSegment* s) {
     if (!c || !s) return fail(0, "live_remove_view: null client/segment");
-    if (c->ctl->client_pid != getpid()) return fail(0, "live_remove_view: inherited client");
+    if (!c->owner()) return fail(0, "live_remove_view: inherited client");
     const int row = s->table_index;
     if (row < 0 || row >= CALIPER_LIVE_MAX_VIEWS || c->rows[row] != s)
         return fail(0, "live_remove_view: segment is not in this session");
@@ -505,7 +561,7 @@ void caliper_live_client_close(CaliperLiveClient* c) {
     if (!c) return;
     // A fork worker owns only its local references. Its parent or a
     // replacement can still use the names when the worker exits.
-    if (c->ctl->client_pid == getpid()) {
+    if (c->owner()) {
         store_release(&c->ctl->state, (uint32_t)CALIPER_LIVE_SESSION_CLOSED);
         bool complete = true;
         c->table_begin();
@@ -529,7 +585,6 @@ void caliper_live_client_close(CaliperLiveClient* c) {
     }
     for (int i = 0; i < CALIPER_LIVE_MAX_VIEWS; ++i) release_row(c, i);
     if (c->file_fd >= 0) close(c->file_fd);
-    if (c->ctl_fd >= 0) close(c->ctl_fd);
     delete c;
 }
 

@@ -19,6 +19,7 @@
 #include <crt_externs.h>
 #else
 #include <sys/prctl.h>
+#include <sys/syscall.h>
 #endif
 
 using namespace caliper_live;
@@ -136,8 +137,10 @@ int producer(const char* root, const char* token) {
     if (!transfer(STDOUT_FILENO, &reply, true)) return 1;
     while (transfer(STDIN_FILENO, &command, false)) {
 #ifdef __linux__
-        if (command == 'f') {
-            const pid_t worker = fork();
+        if (command == 'f' || command == 'c') {
+            // 'c' makes a child without the fork handlers, so it keeps the
+            // producer's open file descriptions and their locks.
+            const pid_t worker = command == 'f' ? fork() : (pid_t)syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
             if (worker < 0) return 1;
             if (worker > 0) _exit(0);
             // Keep the inherited descriptors open until the test releases us.
@@ -427,15 +430,30 @@ TEST_CASE("live/posix: a name collision does not confer view ownership") {
     Session test;
     auto client = open_client(test.root.c_str(), test.token.c_str());
     REQUIRE(client);
+    // An empty object under the first view name. On Apple this is also what a
+    // producer leaves when it dies between shm_open and ftruncate.
     const auto name = seg_name(test.token, 1);
     const int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
     REQUIRE(fd >= 0);
     auto d = points(2);
-    CHECK_FALSE(caliper_live_client_add_view(client.get(), &d));
+    auto* view = caliper_live_client_add_view(client.get(), &d);
+    REQUIRE_MESSAGE(view, caliper_live_last_error());
+    CHECK(info(view).segment_name == seg_name(test.token, 2));
+    struct stat st{};
+    REQUIRE(fstat(fd, &st) == 0);
+    CHECK(st.st_size == 0);
+    // Close removes the client's view and leaves the other object.
+    client.reset();
+    CHECK(shm_exists(name));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+    // The token stays usable while the other object exists.
+    client = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(client);
+    REQUIRE(caliper_live_client_add_view(client.get(), &d));
     CHECK(shm_exists(name));
     CHECK(shm_unlink(name.c_str()) == 0);
     close(fd);
-    REQUIRE(caliper_live_client_add_view(client.get(), &d));
 }
 
 TEST_CASE("live/posix: close removes only its own write-only record") {
@@ -538,7 +556,37 @@ TEST_CASE("live/posix: producer death during Linux allocation leaves no orphan")
     REQUIRE(caliper_live_client_add_view(next.get(), &d));
 }
 
-TEST_CASE("live/posix: a fork worker cannot pin a dead session or an unfinished view") {
+namespace {
+
+struct MappedControl {
+    explicit MappedControl(const std::string& token) {
+        fd = shm_open(ctl_name(token).c_str(), O_RDWR, 0);
+        REQUIRE(fd >= 0);
+        void* p = mmap(nullptr, ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        REQUIRE(p != MAP_FAILED);
+        mapping = own_mapping(p, ctl_bytes());
+        ctl = static_cast<CaliperLiveControl*>(p);
+    }
+    ~MappedControl() { close(fd); }
+    int fd = -1;
+    std::shared_ptr<void> mapping;
+    CaliperLiveControl* ctl = nullptr;
+};
+
+// A PID that no process has: what a producer's PID is in another PID namespace.
+int32_t absent_pid() {
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (!pid) _exit(0);
+    REQUIRE(waitpid(pid, nullptr, 0) == pid);
+    REQUIRE(kill(pid, 0) < 0);
+    REQUIRE(errno == ESRCH);
+    return pid;
+}
+
+}  // namespace
+
+TEST_CASE("live/posix: a fork worker does not keep the producer lock") {
     Session test;
     Producer child(test);
     child.expect_reply();
@@ -547,33 +595,25 @@ TEST_CASE("live/posix: a fork worker cannot pin a dead session or an unfinished 
     child.expect_reply();
     REQUIRE(child.finish() == 0);
 
-    // Reproduce the instant after link and before the row and record commit.
-    SessionFile record;
-    REQUIRE(read_session_file(path, &record));
-    record.views.clear();
-    record.segments.resize(1);
-    REQUIRE(write_session_file(path, record, nullptr));
-    const int fd = shm_open(ctl_name(test.token).c_str(), O_RDWR, 0);
-    REQUIRE(fd >= 0);
-    const bool inherited = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
-    CHECK(inherited);
-    // A competing cleanup must leave the record available for a retry.
-    struct flock lock{};
-    lock.l_type = F_WRLCK;
-    lock.l_whence = SEEK_SET;
-    REQUIRE(fcntl(fd, F_OFD_SETLK, &lock) == 0);
-    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
-    CHECK(std::filesystem::exists(path));
-    CHECK(shm_exists(ctl_name(test.token)));
-    lock.l_type = F_UNLCK;
-    REQUIRE(fcntl(fd, F_OFD_SETLK, &lock) == 0);
-    void* p = mmap(nullptr, ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    close(fd);
-    REQUIRE(p != MAP_FAILED);
-    auto mapping = own_mapping(p, ctl_bytes());
-    auto* ctl = static_cast<CaliperLiveControl*>(p);
-    ctl->generation |= 1;
-    ctl->views[0].state = CALIPER_LIVE_ENTRY_FREE;
+    {
+        MappedControl control(test.token);
+        // The worker runs, but the fork handler closed its lock descriptor.
+        CHECK_FALSE(producer_lock_held(control.fd));
+        // A competing cleanup must leave the record available for a retry.
+        REQUIRE(ofd_try_lock(control.fd, kReclaimLockByte));
+        CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+        CHECK(std::filesystem::exists(path));
+        CHECK(shm_exists(ctl_name(test.token)));
+        CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
+        // Reproduce the instant after link and before the row and record commit.
+        SessionFile record;
+        REQUIRE(read_session_file(path, &record));
+        record.views.clear();
+        record.segments.resize(1);
+        REQUIRE(write_session_file(path, record, nullptr));
+        control.ctl->generation |= 1;
+        control.ctl->views[0].state = CALIPER_LIVE_ENTRY_FREE;
+    }
     CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
     CHECK_FALSE(std::filesystem::exists(path));
     CHECK_FALSE(shm_exists(ctl_name(test.token)));
@@ -583,11 +623,211 @@ TEST_CASE("live/posix: a fork worker cannot pin a dead session or an unfinished 
     REQUIRE(next);
     auto d = points(2);
     REQUIRE(caliper_live_client_add_view(next.get(), &d));
+    // The worker closes its inherited client. The replacement keeps its names.
     child.send('q');
     char byte;
     CHECK(read(child.fd, &byte, 1) == 0);
     CHECK(shm_exists(ctl_name(test.token)));
     CHECK(shm_exists(seg_name(test.token, 1)));
+}
+
+TEST_CASE("live/posix: a held producer lock protects the session without a visible PID") {
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    const auto control_name = ctl_name(test.token);
+    CaliperLiveSessionInfo found{};
+    found.struct_size = sizeof found;
+
+    SUBCASE("the producer runs and its PID has no process here") {
+        // Two PID namespaces can share a user and /dev/shm. Give the control
+        // and the record a PID that kill() reports as ESRCH in this process.
+        const int32_t hidden = absent_pid();
+        MappedControl control(test.token);
+        control.ctl->client_pid = hidden;
+        SessionFile record;
+        REQUIRE(read_session_file(path, &record));
+        record.pid = hidden;
+        REQUIRE(write_session_file(path, record, nullptr));
+
+        REQUIRE(caliper_live_list_sessions_in(test.root.c_str(), &found, 1) == 1);
+        CHECK(found.alive == 1);
+        CHECK(found.view_count == 2);
+        CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
+        CHECK(std::string(caliper_live_last_error()).find("in use") != std::string::npos);
+        CHECK(reclaim_shm_session(test.token) == false);
+        CHECK(std::filesystem::exists(path));
+        CHECK(shm_exists(control_name));
+        CHECK(shm_exists(seg_name(test.token, 1)));
+        CHECK(shm_exists(seg_name(test.token, 2)));
+        auto reader = open_reader(test, nullptr);
+        CHECK(reader->producer_alive());
+        // The producer still serves its session.
+        reader->heartbeat();
+        child.send('p');
+        child.expect_reply();
+
+        // The view headers hold the producer's own PID. Restore the pair
+        // so that the cleanup below can match the views to the control.
+        control.ctl->client_pid = child.pid;
+        record.pid = child.pid;
+        REQUIRE(write_session_file(path, record, nullptr));
+        REQUIRE(kill(child.pid, SIGKILL) == 0);
+        REQUIRE(child.finish() >= 0);
+        CHECK_FALSE(reader->producer_alive());
+        CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+        CHECK_FALSE(std::filesystem::exists(path));
+        CHECK_FALSE(shm_exists(control_name));
+        CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+    }
+
+    SUBCASE("the producer is dead and a child without fork handlers holds its lock") {
+        child.send('c');
+        child.expect_reply();
+        REQUIRE(child.finish() == 0);
+        {
+            MappedControl control(test.token);
+            CHECK(producer_lock_held(control.fd));
+        }
+        // The lock has a holder, so no PID result permits the cleanup.
+        REQUIRE(caliper_live_list_sessions_in(test.root.c_str(), &found, 1) == 1);
+        CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
+        CHECK(std::filesystem::exists(path));
+        CHECK(shm_exists(control_name));
+        CHECK(shm_exists(seg_name(test.token, 1)));
+        // The session becomes reclaimable when the last holder exits.
+        shutdown(child.fd, SHUT_RDWR);
+        while (producer_lock_held(MappedControl(test.token).fd)) sched_yield();
+        CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+        CHECK_FALSE(std::filesystem::exists(path));
+        CHECK_FALSE(shm_exists(control_name));
+        CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+        CHECK(open_client(test.root.c_str(), test.token.c_str()));
+    }
+}
+
+TEST_CASE("live/posix: the reader lock admits one reader without a heartbeat") {
+    Session test;
+    auto client = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(client);
+    auto first = open_reader(test, nullptr);
+    std::string error;
+    CHECK_FALSE(open_shm_source(test.token, nullptr, &error, nullptr));
+    CHECK(error.find("one viewer per session") != std::string::npos);
+    // A fork child of the reader holds no lock and returns no claims.
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (!pid) {
+        first.reset();
+        _exit(0);
+    }
+    REQUIRE(waitpid(pid, nullptr, 0) == pid);
+    CHECK_FALSE(open_shm_source(test.token, nullptr, &error, nullptr));
+    first.reset();
+    CHECK(open_shm_source(test.token, nullptr, &error, nullptr));
+}
+
+TEST_CASE("live/posix: cleanup leaves an object that the dead producer did not link") {
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    REQUIRE(kill(child.pid, SIGKILL) == 0);
+    REQUIRE(child.finish() >= 0);
+    // The producer died after a collision on its first view name: the row has
+    // the name under an odd generation, and the object belongs to another.
+    const auto other = seg_name(test.token, 1);
+    REQUIRE(shm_unlink(other.c_str()) == 0);
+    const int fd = shm_open(other.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    REQUIRE(fd >= 0);
+    close(fd);
+    {
+        MappedControl control(test.token);
+        control.ctl->generation |= 1;
+        control.ctl->views[0].state = CALIPER_LIVE_ENTRY_FREE;
+    }
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
+    CHECK(shm_exists(other));
+    CHECK(open_client(test.root.c_str(), test.token.c_str()));
+    CHECK(shm_unlink(other.c_str()) == 0);
+}
+
+TEST_CASE("live/posix: the session directory lock needs no read access and no fork child keeps it") {
+    Session test;
+    const auto dir = sessions_dir(test.root);
+    REQUIRE(ensure_dir(dir));
+    const auto path = dir + "/record.json";
+    {
+        auto held = std::make_unique<SessionDirectoryLock>(path);
+        REQUIRE(*held);
+        CHECK_FALSE((bool)SessionDirectoryLock(path, false));
+        int release[2], ready[2];
+        REQUIRE(pipe(release) == 0);
+        REQUIRE(pipe(ready) == 0);
+        const pid_t pid = fork();
+        REQUIRE(pid >= 0);
+        if (!pid) {
+            char byte = '!';
+            close(release[1]);
+            // fork returned, so the child's fork handler has run.
+            if (write(ready[1], &byte, 1) != 1 || read(release[0], &byte, 1) != 0) _exit(1);
+            _exit(0);
+        }
+        close(release[0]);
+        char byte = 0;
+        REQUIRE(read(ready[0], &byte, 1) == 1);
+        close(ready[0]);
+        close(ready[1]);
+        held.reset();
+        // The child still runs. A lock that it kept would refuse this attempt.
+        CHECK((bool)SessionDirectoryLock(path, false));
+        close(release[1]);
+        REQUIRE(waitpid(pid, nullptr, 0) == pid);
+    }
+    if (geteuid() != 0) {
+        // Write and search permission let the owner replace a known file.
+        REQUIRE(chmod(dir.c_str(), S_IWUSR | S_IXUSR) == 0);
+        auto client = open_client(test.root.c_str(), test.token.c_str());
+        CHECK_MESSAGE(client, caliper_live_last_error());
+        auto d = points(2);
+        if (client) CHECK(caliper_live_client_add_view(client.get(), &d));
+        client.reset();
+        REQUIRE(chmod(dir.c_str(), S_IRWXU) == 0);
+        CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    }
+}
+
+TEST_CASE("live/posix: a dead session of the token goes before the new control reserves pages") {
+    Session test;
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (!pid) {
+        CaliperLiveClientDesc desc{};
+        desc.struct_size = sizeof desc;
+        desc.session = test.token.c_str();
+        desc.flags = CALIPER_LIVE_CLIENT_NO_SESSION_FILE;
+        auto* client = caliper_live_client_open(&desc);
+        auto d = points(2);
+        if (client && caliper_live_client_add_view(client, &d)) raise(SIGKILL);
+        _exit(1);
+    }
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFSIGNALED(status));
+    REQUIRE(shm_exists(ctl_name(test.token)));
+    REQUIRE(shm_exists(seg_name(test.token, 1)));
+    // The volume refuses the new control. The dead session has no record, so
+    // this open is the only route that can release its pages.
+    fail_reservation = true;
+    CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
+    CHECK(std::string(caliper_live_last_error()).find(std::strerror(ENOSPC)) != std::string::npos);
+    CHECK_FALSE(shm_exists(ctl_name(test.token)));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+    CHECK(open_client(test.root.c_str(), test.token.c_str()));
 }
 
 TEST_CASE("live/posix: proc stat identity and allocation refusal") {
@@ -636,6 +876,14 @@ REGISTER_LISTENER("caliper_case_counter", 0, caliper_test::CaseCounter);
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     if (argc == 4 && std::strcmp(argv[1], "--produce") == 0) return producer(argv[2], argv[3]);
+    if (argc == 4 && std::strcmp(argv[1], "--reclaim") == 0) {
+        // For a run in another PID namespace: list, then try to take the token.
+        const int listed = caliper_live_list_sessions_in(argv[2], nullptr, 0);
+        const bool opened = (bool)open_client(argv[2], argv[3]);
+        std::printf("listed=%d opened=%d control=%d view=%d\n", listed, (int)opened,
+                    (int)shm_exists(ctl_name(argv[3])), (int)shm_exists(seg_name(argv[3], 1)));
+        return 0;
+    }
     test_program = argv[0];
     doctest::Context context(argc, argv);
     const int result = context.run();

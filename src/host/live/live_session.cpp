@@ -13,7 +13,9 @@
 // buffer retires.
 //
 // DISCOVERY reads <root>/live/*.json (written by live_client.cpp). A file whose
-// pid is gone, or runs with another start time (pid reuse), is stale: the
+// producer is gone is stale. On Linux the producer lock on the control decides
+// that (live_shm.h). On Apple, and for a file without a control, the pid and
+// its start time decide (pid reuse). For a stale file, the
 // names it lists under its own "/<token>-" prefix (plus the active rows of its
 // control table) are unlinked and the file is removed. A token another live
 // client has since re-opened is left alone (only the stale file goes).
@@ -29,6 +31,7 @@
 #include <cerrno>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <dirent.h>
@@ -73,18 +76,27 @@ std::string cstr(const char* p, size_t cap) { return std::string(p, strnlen(p, c
 
 class ShmSource final : public Source {
 public:
-    ShmSource(std::string session, std::shared_ptr<void> control, std::shared_ptr<void> device)
+    // lock_fd holds the Linux reader lock on the control. It is -1 on Apple.
+    ShmSource(std::string session, std::shared_ptr<void> control, std::shared_ptr<void> device,
+              int lock_fd)
         : session_(std::move(session)), control_(std::move(control)),
-          ctl_(static_cast<CaliperLiveControl*>(control_.get())), device_(std::move(device)) {
+          ctl_(static_cast<CaliperLiveControl*>(control_.get())), device_(std::move(device)),
+          lock_fd_(lock_fd) {
         pid_ = ctl_->client_pid;
         script_ = cstr(ctl_->script, sizeof ctl_->script);
         start_ms_ = ctl_->start_unix_ms;
 #ifdef __linux__
-        proc_start_ = proc_start_us(pid_);
+        ForkClosed::add(&lock_fd_);
 #endif
     }
 
     ~ShmSource() override {
+#ifdef __linux__
+        ForkClosed::remove(&lock_fd_);
+        // A fork child has no reader lock. The claims belong to its parent.
+        if (lock_fd_ < 0) return;
+        const LockFd unlock_last(lock_fd_);
+#endif
         // Give the producer every slot back and stop the heartbeat at once: its
         // attached() turns false now, not a window later.
         for (auto& m : maps_) {
@@ -104,12 +116,11 @@ public:
 
     bool producer_alive() override {
         if (load_acquire(&ctl_->state) == CALIPER_LIVE_SESSION_CLOSED) return false;
-        if (!pid_alive(pid_)) return false;
 #ifdef __linux__
-        const uint64_t identity = proc_start_ ? proc_start_us(pid_) : 0;
-        return !identity || identity == proc_start_;
+        // The producer lock is valid in every PID namespace. A PID is not.
+        return lock_fd_ >= 0 && producer_lock_held(lock_fd_);
 #else
-        return true;
+        return pid_alive(pid_);
 #endif
     }
 
@@ -375,9 +386,7 @@ private:
     CaliperLiveControl* ctl_ = nullptr;
     std::shared_ptr<void> device_;
     int32_t             pid_ = 0;
-#ifdef __linux__
-    uint64_t            proc_start_ = 0;
-#endif
+    int                 lock_fd_ = -1;
     uint64_t            gen_seen_ = UINT64_MAX;
     std::vector<Mapped> maps_;
 };
@@ -456,7 +465,7 @@ bool same_process(const SessionFile& f) {
 }
 
 void reclaim(const std::string& path, const SessionFile& f, const struct stat& identity) {
-    const SessionDirectoryLock lock(path);
+    const SessionDirectoryLock lock(path, /*wait=*/false);
     if (!lock || !session_file_matches(path, identity)) return;
     if (reclaim_shm_session(f.session, &f) && session_file_matches(path, identity))
         unlink(path.c_str());
@@ -468,17 +477,36 @@ void remove_stale_temp(const std::string& path, const std::string& name, size_t 
     int32_t writer = 0;
     const auto parsed = std::from_chars(first, last, writer);
     if (parsed.ec != std::errc{} || parsed.ptr != last || writer <= 0) return;
-    const SessionDirectoryLock lock(path);
+    const SessionDirectoryLock lock(path, /*wait=*/false);
     struct stat st{};
+#ifdef __linux__
+    // Each Linux writer holds the directory lock from open to rename. A
+    // temporary file that exists while this lock is held has no writer.
+    const bool abandoned = true;
+#else
+    const bool abandoned = !pid_alive(writer);
+#endif
     if (lock && lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == getuid() &&
-        !pid_alive(writer) && session_file_matches(path, st))
+        abandoned && session_file_matches(path, st))
         unlink(path.c_str());
 }
 
 // An old record can outlive its control or name a view that another writer owns.
 // Check the view itself before unlink, including when a previous cleanup stopped.
+//
+// With a control (ctl), the caller has proof that the control's producer is
+// dead. On Linux a producer links only complete objects, and the control
+// outlives its views. An object that is not a complete view of that producer is
+// thus not its property: it stays, and it does not hold the cleanup back.
+// On Apple a name exists before its content, so an unproven object stops the
+// cleanup and the control stays for a later attempt.
 bool reclaim_view(const std::string& session, const std::string& name, int32_t pid,
                   const CtlPeek* ctl) {
+#ifdef __linux__
+    const bool foreign = ctl != nullptr;   // the result for an object that is not the producer's
+#else
+    const bool foreign = false;
+#endif
     const std::string prefix = seg_prefix(session) + "v";
     if (name.compare(0, prefix.size(), prefix) != 0) return true;
     uint64_t id = 0;
@@ -488,17 +516,20 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
         name != seg_name(session, id)) return true;
 
     const int fd = shm_open(name.c_str(), O_RDONLY, 0);
-    if (fd < 0) return errno == ENOENT;
+    if (fd < 0) return errno == ENOENT || (foreign && errno == EACCES);
     struct stat st{};
-    if (fstat(fd, &st) != 0 || st.st_uid != getuid() ||
-        st.st_size < (off_t)sizeof(CaliperLiveSegmentHeader) || !shm_size_ok(st, st.st_size)) {
+    if (fstat(fd, &st) != 0) { close(fd); return false; }
+    if (st.st_uid != getuid() || st.st_size < (off_t)sizeof(CaliperLiveSegmentHeader) ||
+        !shm_size_ok(st, st.st_size)) {
         close(fd);
-        return false;
+        return foreign;
     }
     void* p = mmap(nullptr, sizeof(CaliperLiveSegmentHeader), PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (p == MAP_FAILED) return false;
     const auto* h = static_cast<const CaliperLiveSegmentHeader*>(p);
+    // The comparison of two stored PIDs needs no process lookup. Only Apple
+    // passes pid 0, and Apple has one PID namespace.
     const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && h->version == CALIPER_LIVE_PROTOCOL_VERSION &&
                        h->struct_size >= sizeof(*h) && h->segment_bytes == (uint64_t)st.st_size &&
                        h->view_id == id && h->writer_pid > 0 &&
@@ -506,7 +537,7 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
     // A legacy Darwin record can pair an empty control with an empty view.
     const bool empty = ctl && !ctl->magic && !h->magic && !h->writer_pid && !h->view_id;
     auto mapping = own_mapping(p, sizeof(*h));
-    if (!owned && !empty) return false;
+    if (!owned && !empty) return foreign;
 
     if (!ctl) {
         const int current = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
@@ -519,6 +550,10 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
     return shm_unlink(name.c_str()) == 0 || errno == ENOENT;
 #endif
 }
+
+#ifdef __linux__
+enum class ControlOwner { Unknown, Alive, Dead };
+#endif
 
 bool control_is_current(const std::string& session, const struct stat& identity,
                         const CtlPeek& before) {
@@ -551,13 +586,72 @@ bool reclaim_orphan_view(const std::string& session, const std::string& name) {
 }
 #endif
 
+#ifdef __linux__
+static ControlOwner control_owner(const SessionFile& record) {
+    const int fd = shm_open(ctl_name(record.session).c_str(), O_RDONLY, 0);
+    if (fd < 0) return ControlOwner::Unknown;
+    struct stat st{};
+    ControlOwner owner = ControlOwner::Unknown;
+    if (fstat(fd, &st) == 0 && st.st_uid == getuid()) {
+        const CtlPeek ctl = peek_ctl(fd, st, record.session);
+        if (ctl.ok && ctl.client_pid == record.pid && ctl.start_ms == record.start_unix_ms)
+            owner = producer_lock_held(fd) ? ControlOwner::Alive : ControlOwner::Dead;
+    }
+    close(fd);
+    return owner;
+}
+
+// The Linux rule has two parts. The object must be a complete control of this
+// session, and its producer lock must be free. No PID takes part: a PID from
+// another namespace can be absent here while its process runs.
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const std::string name = ctl_name(session);
-#ifdef __linux__
     const int fd = shm_open(name.c_str(), O_RDWR, 0);
+    const int open_error = errno;
+    const LockFd control(fd);
+    if (fd < 0) {
+        if (open_error != ENOENT) return false;
+        // The control went without its views only if another program removed
+        // it. Finish the views that still identify the writer of this record.
+        if (stale) {
+            for (const auto& segment : stale->segments)
+                if (!reclaim_view(session, segment, stale->pid, nullptr)) return false;
+        }
+        return true;
+    }
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_uid != getuid()) return false;
+    // One process reclaims at a time, including two threads of one process.
+    if (!ofd_try_lock(fd, kReclaimLockByte)) return false;
+    // The producer writes these identity fields once, before the name exists.
+    const CtlPeek identity = peek_ctl(fd, st, session);
+    if (stale && identity.ok &&
+        (identity.client_pid != stale->pid || identity.start_ms != stale->start_unix_ms))
+        return true;   // Only the obsolete record belongs to this cleanup.
+    // A name without a complete control has no proof of ownership.
+    if (!identity.ok) return false;
+    // The lock is the proof of life. It stays with this descriptor until the
+    // name has gone, so the table below cannot change.
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) return false;
+    const CtlPeek ctl = peek_ctl(fd, st, session);
+    if (!ctl.ok || !control_is_current(session, st, ctl)) return false;
+
+    bool complete = true;
+    std::vector<std::string> names = ctl.segments;
+    if (stale) names.insert(names.end(), stale->segments.begin(), stale->segments.end());
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    for (const auto& segment : names)
+        if (!reclaim_view(session, segment, ctl.client_pid, &ctl)) complete = false;
+    // Keep the control and record for a later attempt on any incomplete step.
+    return complete && unlink_owned_shm(name, st);
+}
 #else
+// Darwin has one PID namespace and no file locks on POSIX shared memory, so
+// the PID in the control is the proof of life there.
+bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
+    const std::string name = ctl_name(session);
     const int fd = shm_open(name.c_str(), O_RDONLY, 0);
-#endif
     if (fd < 0) {
         if (errno != ENOENT) return false;
         // Older Darwin listers removed the control first. Finish only the
@@ -570,30 +664,16 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     }
     struct stat st{};
     if (fstat(fd, &st) != 0 || st.st_uid != getuid()) { close(fd); return false; }
-#ifdef __linux__
-    // A fork child can still hold the dead producer's flock. Serialize
-    // reclaimers independently on this inode, including within one process.
-    struct flock lock{};
-    lock.l_type = F_WRLCK;
-    lock.l_whence = SEEK_SET;
-    if (fcntl(fd, F_OFD_SETLK, &lock) != 0) { close(fd); return false; }
-#endif
     const CtlPeek ctl = peek_ctl(fd, st, session);
     if (stale && ctl.ok && (ctl.client_pid != stale->pid || ctl.start_ms != stale->start_unix_ms)) {
         close(fd);
         return true;   // Only the obsolete record belongs to this cleanup.
     }
     const bool dead = ctl.ok && (stale || !pid_alive(ctl.client_pid));
-#ifdef __APPLE__
     const bool short_control = stale && st.st_size >= 0 &&
                                (uint64_t)st.st_size < sizeof(CaliperLiveControl);
     const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0) ||
                              st.st_size == 0 || short_control;
-#else
-    // A name without a complete control has no proof of ownership.
-    // With a reused PID, a live producer lock still takes precedence.
-    const bool reclaimable = dead && (!pid_alive(ctl.client_pid) || flock(fd, LOCK_EX | LOCK_NB) == 0);
-#endif
     if (!reclaimable || !control_is_current(session, st, ctl)) { close(fd); return false; }
 
     bool complete = true;
@@ -609,6 +689,7 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     close(fd);
     return complete;
 }
+#endif
 
 std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_device,
                                         std::string* err, OpenFail* fail) {
@@ -657,6 +738,17 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
     void* p = mmap(nullptr, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     const int map_error = errno;
     close(fd);
+#ifdef __linux__
+    // The reader lock has an open file description of its own, which no
+    // mapping comes from. A fork child inherits mappings and their references.
+    LockFd reader(shm_open(name.c_str(), O_RDWR, 0));
+    struct stat locked{};
+    if (reader.fd < 0 || fstat(reader.fd, &locked) != 0 || !same_file(st, locked)) {
+        if (p != MAP_FAILED) munmap(p, (size_t)len);
+        *err = "session '" + session + "': control changed during open";
+        return nullptr;
+    }
+#endif
     if (p == MAP_FAILED) {
         *err = std::string("mmap(control): ") + std::strerror(map_error);
         return nullptr;
@@ -680,19 +772,31 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
         why = "control layout mismatch";
     } else {
         // One viewer per session: the claims are single-reader words.
+#ifdef __linux__
+        // The reader lock admits one reader, and the kernel releases it when
+        // that reader dies. The heartbeat reports demand only.
+        if (!ofd_try_lock(reader.fd, kReaderLockByte))
+            why = "session has a reader (one viewer per session)";
+#else
         const int32_t vp = load_acquire(&ctl->viewer_pid);
         const uint64_t hb = load_acquire(&ctl->viewer_heartbeat_ns);
         const uint64_t now = now_ns();
         if (vp > 0 && vp != (int32_t)getpid() && pid_alive(vp) && hb &&
             (now < hb || now - hb < CALIPER_LIVE_ATTACH_WINDOW_NS))
             why = "session is being viewed by pid " + std::to_string(vp) + " (one viewer per session)";
+#endif
     }
     if (!why.empty()) {
         *err = "session '" + session + "': " + why;
         return nullptr;
     }
     f = OpenFail::None;
-    return std::make_unique<ShmSource>(session, std::move(control), std::move(device));
+#ifdef __linux__
+    const int lock_fd = std::exchange(reader.fd, -1);
+#else
+    const int lock_fd = -1;
+#endif
+    return std::make_unique<ShmSource>(session, std::move(control), std::move(device), lock_fd);
 }
 
 bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std::string* err) {
@@ -718,7 +822,14 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
         SessionFile f;
         struct stat identity{};
         if (!read_session_file(path, &f, &identity)) continue;
-        if (!same_process(f)) {
+        bool live = same_process(f);
+#ifdef __linux__
+        // The producer lock overrules the PID in both directions. The PID
+        // decides only when no control of this record exists.
+        const ControlOwner owner = control_owner(f);
+        if (owner != ControlOwner::Unknown) live = owner == ControlOwner::Alive;
+#endif
+        if (!live) {
             reclaim(path, f, identity);
             continue;
         }

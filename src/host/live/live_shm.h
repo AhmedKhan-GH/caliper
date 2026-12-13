@@ -22,6 +22,7 @@
 #include <cstring>
 #include <memory>
 #include <limits>
+#include <mutex>
 #include <string_view>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@
 #ifdef __APPLE__
 #include <libproc.h>
 #elif defined(__linux__)
+#include <pthread.h>
 #include <sys/file.h>
 #endif
 #include <signal.h>
@@ -477,27 +479,117 @@ inline bool read_session_file(const std::string& path, SessionFile* f, struct st
     return ok && JsonReader(s).parse(f) && f->pid > 0 && valid_session(f->session.c_str());
 }
 
-// Serialize Linux session file replacement with cleanup of a stale record.
-// The directory already exists. The lock needs no extra file or protocol field.
+#ifdef __linux__
+// --- Linux ownership locks ------------------------------------------------------
+// A Linux producer proves that it is alive with a lock, never with its PID. A
+// PID has no meaning in another PID namespace, but a lock belongs to the inode
+// and every process that can open the name sees it. See
+// docs/development/platform-and-memory.md, "Session Ownership on Linux".
+//
+//   flock(LOCK_EX) on the control    the producer, from before the name exists
+//                                    until after it unlinks the name
+//   F_OFD_SETLK on control byte 0    one process that reclaims a dead session
+//   F_OFD_SETLK on control byte 1    the one reader of the session
+//
+// All three belong to an open file description. The kernel releases them when
+// the last reference to that description goes, which includes process death.
+// A shared mapping is also a reference, and a fork child inherits mappings.
+// Each lock thus uses a description of its own that no mapping comes from.
+constexpr off_t kReclaimLockByte = 0;
+constexpr off_t kReaderLockByte = 1;
+
+inline bool ofd_try_lock(int fd, off_t byte) {
+    struct flock lock{};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    lock.l_start = byte;
+    lock.l_len = 1;
+    return fcntl(fd, F_OFD_SETLK, &lock) == 0;
+}
+
+// True when another open file description holds the producer lock. The probe
+// takes a shared lock for an instant when the producer has gone.
+inline bool producer_lock_held(int fd) {
+    if (flock(fd, LOCK_SH | LOCK_NB) == 0) {
+        flock(fd, LOCK_UN);
+        return false;
+    }
+    return errno == EWOULDBLOCK;
+}
+
+// A fork child shares the parent's open file descriptions, and thus its locks.
+// O_CLOEXEC releases them on exec. For a child that does not exec, the fork
+// handler closes each registered descriptor in the child and stores -1 in its
+// variable. The parent's description, and thus its lock, stays in place.
+class ForkClosed {
+public:
+    static void add(int* fd) {
+        static std::once_flag once;
+        std::call_once(once, [] { pthread_atfork(prepare, parent, child); });
+        std::lock_guard<std::mutex> lk(mu());
+        fds().push_back(fd);
+    }
+    static void remove(int* fd) {
+        std::lock_guard<std::mutex> lk(mu());
+        auto& v = fds();
+        for (size_t i = 0; i < v.size(); ++i)
+            if (v[i] == fd) { v[i] = v.back(); v.pop_back(); break; }
+    }
+
+private:
+    static std::mutex& mu() { static std::mutex m; return m; }
+    static std::vector<int*>& fds() { static std::vector<int*> v; return v; }
+    static void prepare() { mu().lock(); }
+    static void parent() { mu().unlock(); }
+    static void child() {
+        for (int* fd : fds())
+            if (*fd >= 0) { close(*fd); *fd = -1; }
+        mu().unlock();
+    }
+};
+
+// A descriptor that holds a lock, for the time of one scope.
+struct LockFd {
+    int fd;
+    explicit LockFd(int f) : fd(f) { ForkClosed::add(&fd); }
+    LockFd(const LockFd&) = delete;
+    LockFd& operator=(const LockFd&) = delete;
+    ~LockFd() {
+        ForkClosed::remove(&fd);
+        if (fd >= 0) close(fd);
+    }
+};
+#endif
+
+// Serialize Linux session file replacement with cleanup of a stale record. The
+// lock is on <dir>/.lock, which needs only the write and search permission that
+// the session file itself needs. A writer waits for the lock. The lister does
+// not wait, because it runs on the viewer's frame thread and can try again.
 class SessionDirectoryLock {
 public:
-    explicit SessionDirectoryLock(const std::string& path) {
+    explicit SessionDirectoryLock(const std::string& path, bool wait = true) {
 #ifdef __linux__
         const size_t slash = path.rfind('/');
         const std::string dir = slash == std::string::npos ? "." : path.substr(0, slash ? slash : 1);
-        fd_ = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        // A lock needs no access mode. Write access lets NFS emulate the lock,
+        // and read access is the alternative when a umask removed write access.
+        const std::string file = dir + "/.lock";
+        fd_ = open(file.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd_ < 0 && errno == EACCES) fd_ = open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (fd_ >= 0) {
+            ForkClosed::add(&fd_);
             int rc;
-            do { rc = flock(fd_, LOCK_EX); } while (rc < 0 && errno == EINTR);
-            if (rc < 0) { const int error = errno; close(fd_); fd_ = -1; errno = error; }
+            do { rc = flock(fd_, wait ? LOCK_EX : LOCK_EX | LOCK_NB); } while (rc < 0 && errno == EINTR);
+            if (rc < 0) { const int error = errno; release(); errno = error; }
         }
 #else
         (void)path;
+        (void)wait;
 #endif
     }
     SessionDirectoryLock(const SessionDirectoryLock&) = delete;
     SessionDirectoryLock& operator=(const SessionDirectoryLock&) = delete;
-    ~SessionDirectoryLock() { if (fd_ >= 0) close(fd_); }
+    ~SessionDirectoryLock() { release(); }
     explicit operator bool() const {
 #ifdef __linux__
         return fd_ >= 0;
@@ -507,6 +599,13 @@ public:
     }
 
 private:
+    void release() {
+#ifdef __linux__
+        ForkClosed::remove(&fd_);
+        if (fd_ >= 0) close(fd_);
+        fd_ = -1;
+#endif
+    }
     int fd_ = -1;
 };
 

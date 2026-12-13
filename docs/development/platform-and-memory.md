@@ -171,9 +171,21 @@ The client writes the file atomically on open and on each view change, and remov
 
 The client creates page-aligned POSIX shared-memory segments with mode `0600` (same-user access only, as [Live Streaming](../python/live-streaming.md#security) states). The control segment `/<session>-ctl` stores a session header and up to 64 view rows guarded by a `generation` seqlock. The client writes `magic` last so a value of `0` signals startup in progress.
 
-Each view owns one segment `/<session>-v<id>` that starts with a header page of atomic sync words. Three slots follow that header, or 1 ring slot for a series. Each slot holds a payload, an optional auxiliary region, and a 256-byte stats region. The client removes its segment names on close. If a client dies, the next session list checks the owner of each view before it removes the name. If cleanup fails, the session file stays available for the next attempt. The viewer only maps segments, and every shared struct carries `magic`, `version`, and `struct_size` so incompatible readers refuse it safely.
+Each view owns one segment `/<session>-v<id>` that starts with a header page of atomic sync words. Three slots follow that header, or 1 ring slot for a series. Each slot holds a payload, an optional auxiliary region, and a 256-byte stats region. The client removes its segment names on close. If a client dies, the next session list checks the owner of each view before it removes the name (see [Session Ownership on Linux](#session-ownership-on-linux)). If cleanup fails, the session file stays available for the next attempt. The viewer only maps segments, and every shared struct carries `magic`, `version`, and `struct_size` so incompatible readers refuse it safely.
 
 Each payload starts on a page boundary. The client aligns the auxiliary and stats regions to 256 bytes. A v2 reader accepts any `float` alignment for these regions if they fit in the segment and do not overlap.
+
+### Session Ownership on Linux
+
+On Linux, a lock proves that a producer is alive. A PID does not, because two PID namespaces can share one user and one `/dev/shm`, and a process in one namespace cannot see a PID from the other. The producer takes an exclusive `flock` on the control segment before it links the name, and it holds the lock until it unlinks the name. The kernel releases the lock when the producer dies. Cleanup removes a session only when the control is complete and its producer lock is free. No PID result overrides a lock that has a holder.
+
+A lock belongs to an open file description, and a fork child shares the descriptions of its parent. A shared mapping also holds a reference to its description. Thus each lock uses a description of its own that no mapping comes from. A fork handler closes the lock descriptor in each fork child, and `O_CLOEXEC` closes it on `exec`. A child that some other mechanism creates can keep the lock. Then the session counts as alive until that child exits.
+
+A view has no lock. The control outlives its views, and the client links only complete objects, so the control vouches for each view that its table names. Cleanup leaves an object that is not a complete view of the dead producer. When a view name is already in use, the client leaves that object in place and gives the new view the next id.
+
+The reader takes an `F_OFD_SETLK` lock on byte 1 of the control segment for as long as it is attached. This lock admits one reader, and the heartbeat reports only demand. One cleanup at a time holds the same type of lock on byte 0. Session file replacement and stale file removal take an exclusive `flock` on `<data_root>/live/.lock`. The client waits for this lock, but the session list does not wait.
+
+macOS has one PID namespace and no file locks on POSIX shared memory. There, the PID in the control and the heartbeat keep their functions.
 
 ### Protocol Constants and Shared Structs
 
