@@ -8,7 +8,7 @@ The image baseline comes from commit `dd90f140`. The original renderer at `55bb4
 
 The profile `profiles/metal-paravirtual-24H232` preserves original renderer images from the Metal adapter `Apple Paravirtual device` on macOS build `24H232`. The helper selects the profile before it reads any pixels. It requires the exact adapter name and build `24H232` or `24H241` (macOS 15.8.3). Other environments use the base references. Metadata and comparison tolerances stay the same.
 
-In nightly run `49046068377`, macOS job `150863657833` used the base images on build `24H241`. All nine pixel difference counts matched the counts between the profile and base images. For all seven failures, the first reported pair of pixel values also matched. Both suites still need a hosted run with this profile on `24H241`.
+In nightly run `49046068377`, macOS job `150863657833` used the base images on build `24H241`. All nine pixel difference counts matched the counts between the profile and base images. For all seven failures, the first reported pair of pixel values also matched.
 
 The helper reads the case list in `provenance.json`. Each listed case requires its profile PNG, and a missing file fails the test. The test reports the selected profile and image path. An unlisted case uses its base reference.
 
