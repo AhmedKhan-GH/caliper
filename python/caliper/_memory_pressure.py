@@ -158,7 +158,8 @@ def macos_vm_pressure_level() -> PressureLevel:
 # systemd-oomd v255 uses PSI full avg10 > 60% for at least 30 monotonic seconds.
 # https://www.freedesktop.org/software/systemd/man/255/oomd.conf.html
 # https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L66-L100
-# https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L368-L374
+# https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L549
+# https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L579
 # Keep the start time across delayed observations above the limit.
 _PSI_FULL_LIMIT = 60.0
 _PSI_FULL_DURATION = 30.0

@@ -193,13 +193,19 @@ copies = [
 
 [limit.os_memory_pressure_monitor]
 summary = "Operating system memory-pressure monitor that drives cache shrink and critical job refusal."
-source = "Uses macOS dispatch pressure events, Linux PSI and cgroup events, and Windows low-memory notifications."
+source = "Uses macOS dispatch pressure events, Linux PSI and cgroup events, and Windows low-memory notifications. On Linux, critical pressure follows the systemd-oomd 255 defaults: PSI full avg10 above 60 percent for 30 seconds. The 10 second period of avg10 limits the interval that two readings can join, and Caliper Py samples every 0.5 seconds."
 status = "active"
 class = "memory_budget"
 derive = { rule = "memory_pressure" }
 env = "CALIPER_MEMORY_PRESSURE_OVERRIDE"
 copies = [
     { file = "src/host/memory_pressure.h", pattern = 'std::getenv\(caliper_env::kMemoryPressureOverride\)' },
+    { file = "src/host/memory_pressure.h", pattern = 'kLinuxPsiLimit = 60\.0;' },
+    { file = "src/host/memory_pressure.h", pattern = 'kLinuxPsiDuration = 30\.0;' },
+    { file = "src/host/memory_pressure.h", pattern = 'kLinuxPsiAverageWindow = 10\.0;' },
+    { file = "python/caliper/_memory_pressure.py", pattern = '^_PSI_FULL_LIMIT = 60\.0$' },
+    { file = "python/caliper/_memory_pressure.py", pattern = '^_PSI_FULL_DURATION = 30\.0$' },
+    { file = "python/caliper/_memory_pressure.py", pattern = '^_PSI_POLL_INTERVAL = 0\.5$' },
     { file = "python/caliper/_memory_pressure.py", pattern = 'ENV_PRESSURE_OVERRIDE = CALIPER_MEMORY_PRESSURE_OVERRIDE\b' },
 ]
 

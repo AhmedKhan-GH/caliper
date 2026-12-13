@@ -298,12 +298,14 @@ namespace pressure_detail {
 // systemd-oomd v255 uses PSI full avg10 > 60% for at least 30 monotonic seconds.
 // https://www.freedesktop.org/software/systemd/man/255/oomd.conf.html
 // https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L66-L100
-// https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L368-L374
+// https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L549
+// https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L579
 // Keep the start time across delayed observations above the limit.
 inline constexpr double kLinuxPsiLimit = 60.0;
 inline constexpr double kLinuxPsiDuration = 30.0;
-// `avg10` is the mean of the last 10 seconds, so one reading accounts for
-// that window and for no earlier time.
+// The kernel computes `avg10` as a moving average with a period of 10
+// seconds. Two readings that are further apart than this period do not show
+// the pressure between them.
 inline constexpr double kLinuxPsiAverageWindow = 10.0;
 
 inline double linux_monotonic_seconds() {
