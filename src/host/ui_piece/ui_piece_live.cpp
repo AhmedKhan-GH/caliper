@@ -72,6 +72,7 @@ void record_output(UiPanelDrawOutput& out, UiFrameResult&& result) {
     out.canvas_primitives_drawn = result.canvas_primitives_drawn;
     out.scene_views_drawn = result.scene_views_drawn;
     out.anim_settled = result.anim_settled;
+    out.frame_ms = result.frame_ms;
     out.slow_frame = result.slow_frame;
     out.guard_usage = std::move(result.guard_usage);
     out.missing_sources = std::move(result.missing_sources);
@@ -369,8 +370,6 @@ void UiLivePanel::receive(ImGuiContext& display, UiPanelDrawOutput& out) {
     auto& result = job.output;
     auto& input = job.input;
     job.phase = Generation::Idle;
-    result.frame_ms = std::chrono::duration<double, std::milli>(UiClock::now() - start_).count();
-    result.slow_frame |= limits_.quality_frame_ms > 0 && result.frame_ms > limits_.quality_frame_ms;
     current_memory_bytes = result.memory_bytes;
     peak_memory_bytes = std::max(peak_memory_bytes, result.peak_memory_bytes);
     if (provider_) {

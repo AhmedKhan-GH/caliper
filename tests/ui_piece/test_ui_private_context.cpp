@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "caliper_codes.gen.h"
+#include "test_clock.h"
 #include "test_tooltip_output.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
@@ -2443,6 +2444,42 @@ static auto draw_live_until(const Draw& draw, const Ready& ready) {
     }
     REQUIRE(ready(output));
     return output;
+}
+
+TEST_CASE("ui_piece: late collection preserves live frame quality") {
+    using namespace caliper_ui;
+    // CTest fixes the worker clock. Only the display clock advances after completion.
+    ScopedUiClock display_clock;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    UiFrameLimits limits;
+    REQUIRE(limits.quality_frame_ms > 0);
+    host.set_piece("quality", "quality", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Simple frame") end }
+)luau", limits);
+    UiFrameInput input;
+    UiLookColors look;
+    look.plate = 0xFF12AB34u;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, look);
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto check_frame = [&] {
+        const auto out = draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        CHECK(out.frame_ms == 0.0);
+        CHECK_FALSE(out.slow_frame);
+        CHECK_FALSE(drew_color(look.plate));
+    };
+    check_frame();
+    REQUIRE_FALSE(draw().published);
+    draw_live_until([&] { return host.busy(); }, [](bool busy) { return !busy; });
+    const auto budget = std::chrono::duration<double, std::milli>(limits.quality_frame_ms);
+    display_clock.time += std::chrono::duration_cast<UiClock::Clock::duration>(budget) + UiClock::Clock::duration{1};
+    check_frame();
 }
 
 TEST_CASE("ui_piece: live coordinate reads use the current viewport projection") {
