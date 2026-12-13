@@ -11,6 +11,7 @@
 #include <thread>
 
 #include <unistd.h>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_builder::acp;
 using caliper_builder::Error;
@@ -35,7 +36,7 @@ std::filesystem::path tmp_dir(const std::string& name) {
 // Hang guard: timeout_ms stops a stuck child read, not a speed bar.
 std::string read_first_line(Process& p, int timeout_ms = 3000) {
     std::string out;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
     char c = 0;
     while (std::chrono::steady_clock::now() < deadline) {
         std::size_t got = 0;

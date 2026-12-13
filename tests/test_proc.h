@@ -13,6 +13,7 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "test_wait.h"
 extern char** environ;
 
 struct Proc {
@@ -69,14 +70,14 @@ struct Proc {
     }
     // Hang guard: stops a stuck test, not a speed bar.
     bool read_until(const std::string& needle, int ms) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
         while (text.find(needle) == std::string::npos && std::chrono::steady_clock::now() < end) read_some(20);
         return text.find(needle) != std::string::npos;
     }
     // Hang guard: stops a stuck test, not a speed bar.
     // The exit code, or -1 when it did not exit within `ms` (then it is killed).
     int wait(int ms) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
         while (std::chrono::steady_clock::now() < end) {
             read_some(10);
             if (::waitpid(pid, &status, WNOHANG) == pid) {

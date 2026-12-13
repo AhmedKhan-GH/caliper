@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../../../../tests/test_wait.h"
 
 namespace caliper_builder::mcp::test {
 
@@ -74,7 +75,10 @@ public:
 
     // The next message, or null when none comes in time or stdout ends.
     // Hang guard: timeout_ms stops a stuck read, not a speed bar.
-    json next(int timeout_ms) {
+    json next(int timeout_ms) { return next_within(caliper_test::scaled_wait(timeout_ms)); }
+
+    // next() with a bound that is already scaled (the time that await() has left).
+    json next_within(int timeout_ms) {
         const auto end = McpClock::now() + std::chrono::milliseconds(timeout_ms);
         for (;;) {
             const auto nl = buf_.find('\n');
@@ -101,11 +105,11 @@ public:
     // The response with this id; other messages are kept in `notes`.
     // Hang guard: timeout_ms stops a stuck response wait, not a speed bar.
     json await(const json& id, int timeout_ms = 20000) {
-        const auto end = McpClock::now() + std::chrono::milliseconds(timeout_ms);
+        const auto end = McpClock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
         for (;;) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - McpClock::now()).count();
             REQUIRE_MESSAGE(left > 0, "no response with id " << id.dump());
-            json m = next(int(left));
+            json m = next_within(int(left));
             REQUIRE_MESSAGE(!m.is_null(), "stdout ended before the response with id " << id.dump());
             if (m.contains("id") && m["id"] == id && !m.contains("method")) return m;
             notes.push_back(std::move(m));
@@ -128,11 +132,11 @@ public:
     // Hang guard: timeout_ms stops a stuck child exit, not a speed bar.
     ExitStatus finish(int timeout_ms = 10000) {
         proc_->close_stdin();
-        const auto end = McpClock::now() + std::chrono::milliseconds(timeout_ms);
+        const auto end = McpClock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
         for (;;) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - McpClock::now()).count();
             if (left <= 0) break;
-            json m = next(int(left));
+            json m = next_within(int(left));
             if (m.is_null()) break;
             notes.push_back(std::move(m));
         }

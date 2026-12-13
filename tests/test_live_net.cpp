@@ -61,6 +61,7 @@
 #include <thread>
 #include <variant>
 #include <vector>
+#include "test_wait.h"
 
 extern "C" id MTLCreateSystemDefaultDevice();
 
@@ -650,7 +651,7 @@ std::vector<uint8_t> map_ref(const std::vector<float>& v, int W, int H, int32_t 
 
 // Waits until `done` holds without polling the core, so nothing is drawn meanwhile.
 bool wait_until(const std::function<bool()>& done, int ms = 10000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (done()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -723,7 +724,7 @@ private:
 
 // Polls and draws until `done` holds (the producer runs on its own thread).
 bool poll_until(CaliperCore* core, const std::function<bool()>& done, int ms = 5000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         caliper_core_live_poll(core);
         caliper_core_frame(core);

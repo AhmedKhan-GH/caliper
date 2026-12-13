@@ -55,6 +55,7 @@
 #include <future>
 #include <thread>
 #include <vector>
+#include "test_wait.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -228,7 +229,7 @@ std::string start_producer(Proc& p, const Env& env, const std::string& stream_di
 
 // The input script's end: "[ui] done" or "[ui] stopped: ...". False after `ms`.
 bool script_ended(Proc& app, int ms) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (app.text.find("[ui] done") != std::string::npos || app.text.find("[ui] stopped") != std::string::npos)
             return true;
@@ -280,7 +281,7 @@ bool has_metal(Proc& app) {
 // Waits until `pred` holds, reading the app's output meanwhile.
 template <typename F>
 bool eventually(Proc& app, F pred, int ms = 20000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (pred()) return true;
         app.read_some(50);

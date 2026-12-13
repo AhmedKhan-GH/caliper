@@ -57,6 +57,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "test_wait.h"
 
 namespace fs = std::filesystem;
 namespace cb = caliper_builder;
@@ -1977,7 +1978,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     const int port = api["port"].get<int>();
     const std::string token = api["token"].get<std::string>();
     json instrument_rows = json::array();
-    const auto active_deadline = std::chrono::steady_clock::now() + 20s;  // hang guard
+    const auto active_deadline = std::chrono::steady_clock::now() + caliper_test::scaled_wait(20s);  // hang guard
     bool active = false;
     do {
         cb::mcp::HttpRequest request;
