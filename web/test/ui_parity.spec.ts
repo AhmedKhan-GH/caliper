@@ -28,9 +28,10 @@ import zlib from 'node:zlib';
 import {
   PIECE_UI_TYPE_ERROR,
   PROGRAM_UI_ERROR,
+  PROGRAM_UI_OVER_LIMITS,
   PROGRAM_UI_OVER_MEMORY,
 } from '../src/codes.gen.js';
-import { f64, mockApp, openBlueprint, ORIGIN, ready, settled, TOKEN, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
+import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 
@@ -1108,11 +1109,8 @@ end }
     expect(pageErrors).toEqual([]);
   });
 
-  test('a Luau draw longer than 100 ms keeps drawing with the slow-frame mark and no error card', async ({ page }, info) => {
-    // Founder decision of 6 December 2026: no time or step limit interrupts a UI piece.
-    // 200,000,000 Luau safepoints per frame, far past the removed 16,000,000-step guard.
-    // The measured frame must take at least three times the removed 100 ms limit, or the test
-    // proves nothing and fails.
+  test('the synchronous browser draw retains its step guard', async ({ page }, info) => {
+    // Use a finite loop above the guard so a regression still returns control to the page.
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
       appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
@@ -1124,22 +1122,20 @@ end }
     page.on('pageerror', (e) => pageErrors.push(e.message));
     page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
 
-    const source = '--!strict\nlocal frames = 0\nlocal function draw(_ctx: UiContext): ()\n' +
+    const source = '--!strict\nlocal function draw(_ctx: UiContext): ()\n' +
       '    local acc = 0\n    for _i = 1, 200000000 do\n        acc += 1\n    end\n' +
-      '    frames += 1\n    state.set("frames", frames)\n    ui.text("Slow " .. tostring(acc))\nend\n' +
+      '    ui.text("Result " .. tostring(acc))\nend\n' +
       'return { draw = draw }\n';
-    const mock = standaloneUiMock('slow_luau', 'panel', 'Slow Luau', source, { frames: 0 }, false);
+    const mock = standaloneUiMock('slow_luau', 'panel', 'Bounded Luau', source, {}, false);
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 800, height: 600 });
-    // openBlueprint fixes the UI clock for stable captures; this test measures real frame time.
-    await page.goto(`${ORIGIN}/v0/blueprint?token=${TOKEN}&instrument=slow_luau`);
-
-    const stats = await waitUiStats(page, 'panel', { minFrames: 2, expectErrorCard: false }, consoleLines);
-    expect(stats.errorCard).toBe(false);
-    expect(stats.state).toBe('ready');
-    expect(Number(stats.frameMs), 'frame too short to prove the removal').toBeGreaterThanOrEqual(3 * 100);
-    expect(stats.slowFrame).toBe(true);
-    expect(Number(stats.stateValues?.frames)).toBeGreaterThanOrEqual(2);
+    await openBlueprint(page, 'slow_luau');
+    const stats = await waitUiStats(page, 'panel', {
+      minFrames: 1,
+      expectErrorCard: true,
+      expectCodes: [PROGRAM_UI_OVER_LIMITS],
+    }, consoleLines);
+    expect(stats.message).toContain('step limit');
     expect(pageErrors).toEqual([]);
   });
 
