@@ -5,7 +5,8 @@ from contextlib import ExitStack
 from time import perf_counter
 
 from . import _controls
-from ._codes_gen import PROGRAM_DEVICE_LOST, PROGRAM_PASS_FAILED, PROGRAM_UNAVAILABLE, PROGRAM_UNKNOWN_INPUT
+from ._codes_gen import (PROGRAM_DEVICE_LOST, PROGRAM_IMPORT_REFUSED, PROGRAM_PASS_FAILED,
+                         PROGRAM_UNAVAILABLE)
 from ._programs_types import _STOP_TEXT, _Import, _Program, _Refused, _Waiting
 
 
@@ -261,7 +262,7 @@ def _at_step(step: int, *, control_work: bool = False, capture: bool = False) ->
     _mod._notify(items)
 
 
-def _run_programs(due, step, now, immediate, changed):
+def _run_programs(due, step, now, immediate, changed, *, can_run=None):
     """Run the selected programs under the program lock and collect their output for publication."""
     from . import _programs as _mod
 
@@ -274,7 +275,7 @@ def _run_programs(due, step, now, immediate, changed):
         for p in due:
             before = p.state
             try:
-                _refresh(p)
+                tensors = _refresh(p)
             except _Waiting:
                 continue
             except _Refused as r:
@@ -286,9 +287,19 @@ def _run_programs(due, step, now, immediate, changed):
             if p.last_step is None and _mod._load_log.enabled:
                 _mod._load_log.record("run.warmup", p.id, p.trace_warm_ns, step)
             every = 1 if immediate else _mod._CAD.period(_mod._program_every(p))
-            p.last_attempt = int(step)
-            p.output_valid = False
-            res = _mod._STATE["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
+            try:
+                guard = _synchronize_cuda_inputs(tensors)
+                if can_run is not None and not can_run():
+                    break
+                p.last_attempt = int(step)
+                p.output_valid = False
+                res = _mod._STATE["rt"].run([p.handle], int(step), _mod._clock() - p.t0, every)
+                _check_cuda_inputs(guard)
+            except _Refused as r:
+                p.output_valid = False
+                p.state, p.error, p.warning = "refused", r.error, None
+                changed.append(p)
+                continue
             if res.get("ran"):
                 p.output_valid = True
                 p.runs += 1                  # a compile again starts a new native count
@@ -428,7 +439,8 @@ class PausedPrograms:
                     continue
                 if p in due:
                     self.tried.add(p)
-                    ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed)
+                    ran, outputs = _run_programs([p], self.step, _mod._clock(), True, changed,
+                                                 can_run=controls.can_run_paused)
                     self.ran.update(ran)
                     for q in ran:
                         if _mod._update_program_rate(q):
@@ -473,29 +485,64 @@ class PausedPrograms:
 
 
 
-def _refresh(p: _Program) -> None:
-    """Compile a waiting program. When an input's storage changed, bind the new import without a
-    compile if its element count and type are the same, else compile the program again."""
+def _tensor_version(tensor):
+    try:
+        return tensor._version
+    except RuntimeError:  # PyTorch inference tensors do not keep a version counter.
+        return None
+
+
+def _check_cuda_inputs(guard):
+    """Refuse a CUDA writer that changes an input during the excluded read interval."""
     from . import _programs as _mod
 
+    for tensor, key, version in guard:
+        if _mod._storage_key(tensor) != key or (version is not None and _tensor_version(tensor) != version):
+            raise _Refused(PROGRAM_IMPORT_REFUSED,
+                           "A CUDA input changed during the producer read. Its writer must wait for the checkpoint.")
+
+
+def _synchronize_cuda_inputs(tensors):
+    """Complete every writer stream after resolution and retain those exact input views."""
+    from . import _programs as _mod
+
+    device = _mod._input_device(tensors)
+    if device is None:
+        return ()
+    import torch
+
+    guard = [(tensor, _mod._storage_key(tensor), _tensor_version(tensor)) for tensor in tensors.values()]
+    torch.cuda.synchronize(device)
+    _check_cuda_inputs(guard)
+    return guard
+
+
+def _refresh(p: _Program):
+    """Validate every current view and retain it through the next native run."""
+    from . import _programs as _mod
+
+    inputs = [(var, src) for var, src in p.inputs if src] if p.kind == "piece" else p.inputs
+    tensors = _mod._resolve_inputs(inputs)
+    _mod._input_device(tensors)
+    if p.kind == "piece":
+        _mod._check_tensor_inputs(p, tensors)
+    keys = {var: _mod._storage_key(tensor) for var, tensor in tensors.items()}
     if p.handle is None:
-        _mod._compile(p)
-        return
+        _mod._compile(p, tensors=tensors)
+        return tensors
     moved = False
-    for var, src in p.inputs:
+    for var, tensor in tensors.items():
         im = p.bound.get(var)
         if im is None:
             continue
-        t = _mod._resolve(src[len("live:"):])
-        if t is None:
-            raise _Refused(PROGRAM_UNKNOWN_INPUT, f"The script no longer has the tensor {im.name}.")
-        if _mod._storage_key(t) != im.key:
+        if keys[var] != im.key:
             moved = True
-            if not _rebind(p, var, t, im):
-                _mod._compile(p)
+            if not _rebind(p, var, tensor, im):
+                _mod._compile(p, tensors=tensors)
                 break
     if moved:
         _mod._release_unused()
+    return tensors
 
 
 def _rebind(p: _Program, var: str, t, im: _Import) -> bool:

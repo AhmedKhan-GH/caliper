@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import ctypes
 import gc
 import struct
+import sys
 import weakref
 
 import pytest
@@ -14,6 +15,24 @@ from caliper import _programs as P
 from caliper._adapter import TORCH
 from caliper._watch import WatchHandle
 from caliper.interp import _publish
+
+
+@pytest.fixture(params=[
+    pytest.param("mps", marks=pytest.mark.skipif(
+        not torch.backends.mps.is_available(), reason="needs a Mac MPS device")),
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        sys.platform != "linux" or not torch.cuda.is_available(), reason="needs a Linux CUDA device")),
+])
+def native_device(request):
+    from caliper import _producer
+    assert _producer.ABI_VERSION == P.PRODUCER_ABI
+    return torch.device(request.param)
+
+
+def device_tensor(value, device):
+    if device.type == "cuda":
+        return P._cuda_empty(tuple(value.shape), dtype=value.dtype, device=device).copy_(value)
+    return value.to(device)
 
 
 @pytest.fixture(autouse=True)
@@ -130,6 +149,9 @@ def test_public_inference_watch_clears_publications_and_capture_hooks():
 
 @contextmanager
 def autorelease_pool():
+    if sys.platform != "darwin":
+        yield
+        return
     objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
     objc.objc_autoreleasePoolPush.restype = ctypes.c_void_p
     objc.objc_autoreleasePoolPop.argtypes = [ctypes.c_void_p]
@@ -178,15 +200,15 @@ def derive_pass(step):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="the producer runtime requires MPS")
-def test_named_tensor_reaches_real_derive_and_rebinds_without_cpu_copy(monkeypatch):
+def test_named_tensor_reaches_real_derive_and_rebinds_without_cpu_copy(monkeypatch, native_device):
     # An available device must load the real backend. A missing module fails this test.
     from caliper import _producer
-    assert _producer.ABI_VERSION >= 3
+    assert _producer.ABI_VERSION == P.PRODUCER_ABI
     model = torch.nn.Linear(2, 2)
     handle = attach(model)
-    tensor = torch.arange(1, 5, dtype=torch.float32, device="mps")
-    counts = torch.tensor([2, 0, 0, 0], dtype=torch.int32, device="mps")
+    storage = device_tensor(torch.arange(-3, 5, dtype=torch.float32), native_device)
+    tensor = storage[4:]  # A nonzero 16-byte offset, with a four-element logical range.
+    counts = device_tensor(torch.tensor([2, 0, 0, 0], dtype=torch.int32), native_device)
     def forbidden(*args, **kwargs):
         raise AssertionError("input publication must not copy to CPU")
     with monkeypatch.context() as patch:
@@ -202,7 +224,7 @@ def test_named_tensor_reaches_real_derive_and_rebinds_without_cpu_copy(monkeypat
         program = P._PROGS["published_values"]
         compiled = program.handle
         original_import = program.bound["payload"].handle
-        replacement = tensor + 10
+        replacement = device_tensor(tensor + 10, native_device)
         interp.publish("trace.node_f", replacement)
         assert derive_pass(1) == (24.0, 26.0, 28.0, 30.0)
         assert program.handle == compiled

@@ -7,6 +7,7 @@ optimizer)`` runs in its own process with the shared-memory session off.
 """
 from __future__ import annotations
 
+import gc
 import math
 import os
 import re
@@ -27,6 +28,68 @@ try:
 except ImportError:
     NATIVE = False
 needs_device = pytest.mark.skipif(not (MPS and NATIVE), reason="needs MPS and caliper._producer")
+
+NATIVE_DEVICES = [
+    pytest.param("mps", marks=pytest.mark.skipif(not MPS, reason="needs a Mac MPS device")),
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        sys.platform != "linux" or not torch.cuda.is_available(), reason="needs a Linux CUDA device")),
+]
+
+
+@pytest.fixture(params=NATIVE_DEVICES)
+def native_device(request):
+    # A supported GPU must load the installed native module. Its absence is a failure.
+    from caliper import _producer
+    assert _producer.ABI_VERSION == P.PRODUCER_ABI
+    return torch.device(request.param)
+
+
+def _native_tensor(value, device):
+    value = torch.as_tensor(value)
+    if device.type == "cuda":
+        return P._cuda_empty(tuple(value.shape), dtype=value.dtype, device=device).copy_(value)
+    return value.to(device)
+
+
+@pytest.fixture
+def native_run(native_device, monkeypatch):
+    shown = []
+    monkeypatch.setattr(caliper, "show", lambda tensor, name="tensor", **kw: shown.append(tensor))
+    monkeypatch.setattr(caliper, "remove", lambda name: None)
+    model = torch.nn.Module()
+    model.register_buffer("payload", _native_tensor(torch.arange(16, dtype=torch.float32), native_device))
+    P.attach(model, None)
+    yield model, shown
+    P.detach()
+    runtime = P._STATE["rt"]
+    if runtime is not None:
+        runtime.close()
+    P._STATE["rt"] = None
+    shown.clear()
+    P.listeners.clear()
+    P._CAD.reset()
+    if native_device.type == "cuda":
+        from caliper import _producer
+        gc.collect()
+        _producer.collect_cuda()
+
+
+COPY_TENSOR = """@group(0) @binding(0) var<storage, read> payload: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(16)
+fn copy_values(@builtin(global_invocation_id) id: vec3<u32>) {
+    out[id.x] = payload[id.x];
+}
+"""
+
+
+def _install_copy():
+    declaration = {"inputs": [{"var": "payload", "source": "live:payload"}],
+                   "output": {"kind": "tensor", "shape": [16]}}
+    installed = P.install("copy_values", declaration, COPY_TENSOR)
+    assert installed["state"] == "compiled", installed
+    return P._PROGS["copy_values"]
+
 
 # One point for each row of w: x the row, y the row's norm, z the step of the frame uniform.
 ROW_NORMS = """struct CaliperFrame { step: u32, pass_index: u32, max_count: u32, width: u32,
@@ -1511,3 +1574,143 @@ def test_a_tensor_output_is_shown_in_its_shape(monkeypatch, fake_rt):
     P._publish(P._PROGS["t"], {"out": torch.arange(6.0), "count": 6})
     name, t = shown[-1]
     assert name == "program.t" and t.shape == (2, 3) and t[1, 2] == 5
+
+
+@pytest.mark.gpu
+def test_native_contiguous_reshape_rebinds_and_square_transpose_is_refused(native_run):
+    model, shown = native_run
+    model.payload = model.payload.reshape(2, 8)
+    program = _install_copy()
+    P.at_step(0, capture=True)
+    first = program.bound["payload"]
+    counting = P._STATE["rt"] = _Counting(P._STATE["rt"])
+    model.payload = model.payload.reshape(4, 4)
+    assert model.payload.data_ptr() == first.key[0]
+    P.at_step(1, capture=True)
+    assert program.state == "running", program.error
+    assert counting.programs == 0 and counting.rebinds == 1
+    assert program.bound["payload"].key != first.key
+    torch.testing.assert_close(shown[-1].cpu(), torch.arange(16, dtype=torch.float32))
+    runs = program.runs
+    model.payload = model.payload.T
+    assert model.payload.shape == (4, 4) and not model.payload.is_contiguous()
+    P.at_step(2, capture=True)
+    assert program.state == "refused" and program.error["code"] == "program.import_refused"
+    assert program.runs == runs
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+@pytest.mark.parametrize("paused", [False, True], ids=["normal", "paused"])
+def test_cuda_writer_stream_finishes_after_refresh_on_first_use_rebind_and_cache_reuse(
+        native_run, monkeypatch, paused):
+    from types import SimpleNamespace
+
+    model, shown = native_run
+    program = _install_copy()
+    stream = torch.cuda.Stream(device=model.payload.device)
+    written = torch.cuda.Event()
+    trace = []
+    value = [1.0]
+    resolve = P._resolve
+    synchronize = torch.cuda.synchronize
+    runtime = P._STATE["rt"]
+
+    def resolve_after_framework_wait(name):
+        tensor = resolve(name)
+        if name == "payload":
+            with torch.cuda.stream(stream):
+                tensor.fill_(value[0])
+                written.record()
+            trace.append("resolved")
+        return tensor
+
+    def synchronize_inputs(device=None):
+        synchronize(device)
+        trace.append("synchronized")
+
+    class CheckedRuntime:
+        def __getattr__(self, name):
+            return getattr(runtime, name)
+
+        def run(self, *args):
+            assert "resolved" in trace
+            assert trace[-1] == "synchronized", trace
+            assert written.query(), "native dispatch preceded the CUDA writer event"
+            return runtime.run(*args)
+
+    monkeypatch.setattr(P, "_resolve", resolve_after_framework_wait)
+    monkeypatch.setattr(torch.cuda, "synchronize", synchronize_inputs)
+    P._STATE["rt"] = CheckedRuntime()
+    controls = SimpleNamespace(wait_paused_fence=lambda event: True, can_run_paused=lambda: True)
+    handles = []
+    for step in range(3):
+        if step == 1:
+            model.payload = _native_tensor(torch.zeros(16), model.payload.device)
+        value[0] = float(1 + 4 * step)
+        trace.clear()
+        if paused:
+            P.PausedPrograms(step).service(controls)
+        else:
+            P.at_step(step, capture=True)
+        assert program.state == "running", program.error
+        handles.append(program.bound["payload"].handle)
+        torch.testing.assert_close(shown[-1].cpu(), torch.full((16,), value[0]))
+    assert handles[0] != handles[1] and handles[1] == handles[2]
+    assert program.runs == 3
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+def test_cuda_pause_cancellation_after_input_completion_withholds_dispatch(native_run, monkeypatch):
+    from types import SimpleNamespace
+
+    _model, shown = native_run
+    program = _install_copy()
+    cancelled = [False]
+    synchronize = torch.cuda.synchronize
+
+    def cancel_after_completion(device=None):
+        synchronize(device)
+        cancelled[0] = True
+
+    monkeypatch.setattr(torch.cuda, "synchronize", cancel_after_completion)
+    controls = SimpleNamespace(wait_paused_fence=lambda event: True,
+                               can_run_paused=lambda: not cancelled[0])
+    P.PausedPrograms(0).service(controls)
+    assert cancelled[0]
+    assert program.runs == 0 and not shown
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+def test_cuda_outputs_keep_their_values_after_next_pass_removal_and_runtime_close(native_run):
+    model, shown = native_run
+    _install_copy()
+    P.at_step(0, capture=True)
+    first = shown[-1]
+    model.payload.fill_(7)
+    P.at_step(1, capture=True)
+    second = shown[-1]
+    assert first.device.type == second.device.type == "cuda"
+    assert first.data_ptr() != second.data_ptr()
+    torch.testing.assert_close(first.cpu(), torch.arange(16, dtype=torch.float32))
+    torch.testing.assert_close(second.cpu(), torch.full((16,), 7.0))
+    P.remove("copy_values")
+    torch.testing.assert_close(first.square().cpu(), torch.arange(16, dtype=torch.float32).square())
+    P._STATE["rt"].close()
+    torch.testing.assert_close(second.square().cpu(), torch.full((16,), 49.0))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+def test_ordinary_cuda_allocation_is_refused_without_a_payload_copy(native_run):
+    model, shown = native_run
+    model.payload = torch.arange(16, dtype=torch.float32, device="cuda")
+    declaration = {"inputs": [{"var": "payload", "source": "live:payload"}],
+                   "output": {"kind": "tensor", "shape": [16]}}
+    installed = P.install("ordinary", declaration, COPY_TENSOR)
+    assert installed["state"] == "refused", installed
+    assert installed["error"]["code"] == "program.import_refused"
+    P.at_step(0, capture=True)
+    assert not shown and installed["runs"] == 0

@@ -119,6 +119,7 @@ from ._programs_pieces import (
     _all_busy,
     _backlog,
     _check_piece,
+    _check_tensor_inputs,
     _chunks,
     _compile_piece,
     _controls_ports,
@@ -293,6 +294,7 @@ def _detach_locked():
     _release_unused()
     _STATE["model"] = None
     _STATE["optimizer"] = None
+    _collect_cuda()
 
 
 def _drop_act_hooks() -> None:
@@ -369,30 +371,82 @@ def _keep_act(mname, out, epoch) -> None:
 
 
 def _storage_key(t):
-    return (t.untyped_storage().data_ptr(), t.storage_offset(), t.numel(), t.dtype, str(t.device))
+    """Identify the complete view, and validate a CUDA owner before cache reuse."""
+    device = str(t.device)
+    kind = device.split(":")[0]
+    if kind in ("mps", "cuda") and not t.is_contiguous():
+        raise _Refused(PROGRAM_IMPORT_REFUSED, "The tensor is not contiguous, and the producer never copies an input.")
+    generation = 0
+    if kind == "cuda":
+        try:
+            generation = _producer_module().cuda_generation(t)
+        except RuntimeError as e:
+            raise _refusal(e) from e
+    return (t.untyped_storage().data_ptr(), t.storage_offset(), t.numel(), t.dtype, device,
+            tuple(t.shape), tuple(t.stride()), generation)
 
 
 # ---- the native runtime -------------------------------------------------------------------------
+def _producer_module():
+    if _STATE["mod"] is None:
+        try:
+            from . import _producer
+        except ImportError as e:
+            raise _Refused(PROGRAM_UNAVAILABLE,
+                           f"The producer runtime caliper._producer cannot load here: {e}") from e
+        have = getattr(_producer, "ABI_VERSION", None)
+        if have != PRODUCER_ABI:
+            raise _Refused(PROGRAM_UNAVAILABLE,
+                           f"The producer runtime caliper._producer has ABI {have}, and this caliper library "
+                           f"needs ABI {PRODUCER_ABI}: its native modules come from another build. Install "
+                           "caliper again, or build its native modules from this source.")
+        _STATE["mod"] = _producer
+    return _STATE["mod"]
+
+
 def _runtime():
     if _STATE["rt"] is None:
-        if _STATE["mod"] is None:
-            try:
-                from . import _producer
-            except ImportError as e:
-                raise _Refused(PROGRAM_UNAVAILABLE,
-                               f"The producer runtime caliper._producer cannot load here: {e}") from e
-            have = getattr(_producer, "ABI_VERSION", None)
-            if have != PRODUCER_ABI:
-                raise _Refused(PROGRAM_UNAVAILABLE,
-                               f"The producer runtime caliper._producer has ABI {have}, and this caliper library "
-                               f"needs ABI {PRODUCER_ABI}: its native modules come from another build. Install "
-                               "caliper again, or build its native modules from this source.")
-            _STATE["mod"] = _producer
         try:
-            _STATE["rt"] = _STATE["mod"].Runtime()
+            _STATE["rt"] = _producer_module().Runtime()
         except RuntimeError as e:
             raise _refusal(e) from e
     return _STATE["rt"]
+
+
+def _cuda_empty(shape, *, dtype, device):
+    """Allocate a CUDA tensor with storage that the Linux producer can import in place."""
+    import torch
+
+    device = torch.device(device)
+    if device.type != "cuda":
+        raise ValueError("the producer CUDA allocator needs a CUDA device")
+    index = torch.cuda.current_device() if device.index is None else device.index
+    try:
+        capsule = _producer_module().cuda_empty(list(shape), str(dtype).removeprefix("torch."), index)
+        return torch.utils.dlpack.from_dlpack(capsule)
+    except RuntimeError as e:
+        raise _refusal(e) from e
+
+
+def _collect_cuda():
+    """Drain retired CUDA owners on the thread that made them."""
+    module = _STATE["mod"]
+    collect = getattr(module, "collect_cuda", None)
+    if collect is not None:
+        try:
+            collect()
+        except RuntimeError as e:
+            # The native owner retains pages when CUDA cannot confirm completion.
+            _warn_once(("cuda.cleanup",), f"caliper: CUDA storage cleanup failed: {e}")
+
+
+def _input_device(tensors):
+    """Require one device for all CUDA inputs of one native pass."""
+    devices = {str(t.device) for t in tensors.values()}
+    cuda = [device for device in devices if device.split(":")[0] == "cuda"]
+    if cuda and len(devices) != 1:
+        raise _Refused(PROGRAM_IMPORT_REFUSED, "The producer needs every input on the same CUDA device.")
+    return cuda[0] if cuda else None
 
 
 def _refusal(e) -> _Refused:
@@ -404,14 +458,13 @@ def _refusal(e) -> _Refused:
 
 def _import(name: str, t) -> _Import:
     """The import of tensor ``t`` under ``name``, made again when its storage changed."""
+    if str(t.device).split(":")[0] not in ("mps", "cuda"):
+        raise _Refused(PROGRAM_IMPORT_REFUSED,
+                       f"The tensor {name} is on {t.device}. The producer needs MPS or compatible CUDA storage.")
     key = _storage_key(t)
     im = _IMPORTS.get(name)
     if im is not None and im.key == key:
         return im
-    if str(t.device).split(":")[0] != "mps":
-        raise _Refused(PROGRAM_IMPORT_REFUSED,
-                       f"The tensor {name} is on {t.device}; the producer runtime reads MPS tensors in "
-                       "place only.")
     rt = _runtime()
     try:
         cap = _torch_adapter().export(t)
@@ -494,12 +547,13 @@ def _resolve_inputs(inputs):
 
 
 @_load_log.timed("run.compile")
-def _compile(p: _Program) -> None:
+def _compile(p: _Program, tensors=None):
     """Import the inputs and compile the program; raises _Refused or _Waiting."""
     if p.kind == "piece":
-        _compile_piece(p)
-        return
-    tensors = _resolve_inputs(p.inputs)
+        return _compile_piece(p, tensors=tensors)
+    if tensors is None:
+        tensors = _resolve_inputs(p.inputs)
+    _input_device(tensors)
     bound = {}
     for var, src in p.inputs:
         name = src[len("live:"):]
@@ -533,6 +587,7 @@ def _compile(p: _Program) -> None:
         p.state = "compiled"
     if p.error is None or p.error.get("code") != PROGRAM_PASS_FAILED:
         p.error = None
+    return tensors
 
 
 def _set_active() -> None:
@@ -748,6 +803,7 @@ def _stop_all(code: str, message: str) -> list:
     _STATE["rt"] = None
     if rt is not None:
         rt.close()
+    _collect_cuda()
     return changed
 
 
@@ -765,6 +821,7 @@ def _recover_lost(message: str) -> list:
     _LIVE.clear()
     if rt is not None:
         rt.close()
+    _collect_cuda()
     for p in live:
         p.output_valid = False
         p.params_dirty = True

@@ -3,7 +3,7 @@
 A piece's instance runs several compute passes at the pass steps of the shared cadence and sends
 each published resource as one RESOURCE message (type 0x0082) to the viewers that announced
 ``resources``, after the draw half (PROGRAM with the sections ``common``, ``derive`` and ``draw``). The checks of a
-manifest run anywhere. The passes need an MPS device and the native module: the arcs piece of
+manifest run anywhere. The passes need MPS or Linux CUDA and the native module: the arcs piece of
 the plan reads two fixed attention tensors of a small model, in place, and its arcs, scores and
 labels are compared with a reference on the CPU. The senders' test runs both servers with a
 viewer that keeps each raw frame.
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import sys
 import threading
 import time
 
@@ -31,7 +32,33 @@ try:
     NATIVE = int(getattr(_producer, "ABI_VERSION", 0)) >= 3
 except ImportError:
     NATIVE = False
-needs_device = pytest.mark.skipif(not (MPS and NATIVE), reason="needs MPS and caliper._producer 3")
+CUDA = sys.platform == "linux" and torch.cuda.is_available()
+needs_device = pytest.mark.skipif(not (MPS or CUDA), reason="needs MPS or Linux CUDA")
+needs_mps = pytest.mark.skipif(not (MPS and NATIVE), reason="needs MPS and caliper._producer")
+
+
+@pytest.fixture(params=[
+    pytest.param("mps", marks=pytest.mark.skipif(not MPS, reason="needs a Mac MPS device")),
+    pytest.param("cuda", marks=pytest.mark.skipif(not CUDA, reason="needs a Linux CUDA device")),
+])
+def device(request):
+    from caliper import _producer
+    assert _producer.ABI_VERSION == P.PRODUCER_ABI
+    return torch.device(request.param)
+
+
+def _device_tensor(value, target):
+    target = torch.device(target)
+    if target.type == "cuda":
+        return P._cuda_empty(tuple(value.shape), dtype=value.dtype, device=target).copy_(value)
+    return value.to(target)
+
+
+def _arc_model(target):
+    model = ArcModel().to(target)
+    if torch.device(target).type == "cuda":
+        model.attn0 = _device_tensor(model.attn0, target)
+    return model
 
 L, H, T, P_LEN, S = 2, 4, 32, 12, 4
 
@@ -156,7 +183,10 @@ class ArcModel(torch.nn.Module):
         self.weights = torch.nn.Identity()
 
     def forward(self, x):
-        w1 = self.weights(self.a1 * 1.0)
+        value = self.a1 * 1.0
+        if value.device.type == "cuda":
+            value = _device_tensor(value, value.device)
+        w1 = self.weights(value)
         return self.lin(x).relu().square().mean() + 0.0 * w1.sum()
 
 
@@ -190,12 +220,12 @@ def _train(model, opt, steps, first=0):
 
 
 @pytest.fixture
-def attached(monkeypatch):
-    """The arc model on MPS attached to the facade, and a controls port that keeps the posts."""
+def attached(monkeypatch, device):
+    """The arc model on a supported device, and a controls port that keeps the posts."""
     ctl = FakeControls()
     monkeypatch.setattr(P, "_controls_ports", lambda: [ctl])
     torch.manual_seed(0)
-    model = ArcModel().to("mps")
+    model = _arc_model(device)
     opt = torch.optim.SGD(model.parameters(), lr=0.01)
     P.attach(model, opt)
     yield model, opt, ctl
@@ -418,7 +448,7 @@ def test_a_relay_frame_carries_common_derive_and_draw_in_order():
     assert [s.name for s in f.sections] == [w.SECTION_COMMON, w.SECTION_DRAW]
 
 
-# ---- the passes on the MPS device ----------------------------------------------------------------
+# ---- the passes on supported devices ----------------------------------------------------------------
 def _resources(ctl, name):
     return [f for _l, f, _c in ctl.posts if f.type == P.RESOURCE_TYPE and f.meta["resource"] == name]
 
@@ -528,9 +558,11 @@ def test_u8_and_u16_tensors_bind_in_place_and_a_texture_and_narrow_buffer_carry_
     checked accessors; an r8unorm texture's version carries the size that the derive half set and its
     format, and a u16 buffer its elements, in the RESOURCE frames."""
     model, opt, ctl = attached
-    # Made on the CPU, because MPS has no arange of u16, and moved to the device as a training tensor is.
-    model.register_buffer("depth16", torch.arange(1000, 1015, dtype=torch.int32).to(torch.uint16).reshape(3, 5).to("mps"))
-    model.register_buffer("grey8", torch.arange(1, 7, dtype=torch.uint8).reshape(2, 3).to("mps"))
+    # CPU construction also covers MPS, which has no u16 arange.
+    model.register_buffer("depth16", _device_tensor(
+        torch.arange(1000, 1015, dtype=torch.int32).to(torch.uint16).reshape(3, 5), model.attn0.device))
+    model.register_buffer("grey8", _device_tensor(
+        torch.arange(1, 7, dtype=torch.uint8).reshape(2, 3), model.attn0.device))
     pin = {"name": "typed", "version": 1, "hash": "sha256:" + "0" * 64, "from": "workspace"}
     item = P.install_piece("typed", piece=pin, manifest=TYPED, bind={"depth": "live:depth16", "grey": "live:grey8"},
                            params={}, panel=None, segments=[], common="", derive=TYPED_DERIVE, draw="")
@@ -557,7 +589,7 @@ def test_u8_and_u16_tensors_bind_in_place_and_a_texture_and_narrow_buffer_carry_
     finally:
         P.remove("typed")
     # A tensor of a dtype that the input does not name is refused with piece.bad_binding.
-    model.register_buffer("depth32", torch.zeros(3, 5, dtype=torch.int32, device="mps"))
+    model.register_buffer("depth32", _device_tensor(torch.zeros(3, 5, dtype=torch.int32), model.attn0.device))
     item = P.install_piece("typed2", piece=pin, manifest=TYPED, bind={"depth": "live:depth32", "grey": "live:grey8"},
                            params={}, panel=None, segments=[], common="", derive=TYPED_DERIVE, draw="")
     try:
@@ -601,6 +633,38 @@ def test_an_optional_tensor_input_left_unbound_reads_as_empty_and_a_required_one
 
 
 @needs_device
+def test_derive_shapes_follow_a_contiguous_reshape_and_refuse_a_square_transpose(attached):
+    model, _opt, ctl = attached
+    model.register_buffer("extra", _device_tensor(
+        torch.arange(16, dtype=torch.int32).reshape(2, 8), model.attn0.device))
+    pin = {"name": "look", "version": 1, "hash": "sha256:" + "0" * 64, "from": "workspace"}
+    item = P.install_piece("look", piece=pin, manifest=LOOK,
+                           bind={"attn0": "live:attn0", "extra": "live:extra"}, params={},
+                           panel=None, segments=[], common="", derive=LOOK_DERIVE, draw="")
+    assert item["state"] == "compiled", item
+    program = P._PROGS["look"]
+    compiled = program.handle
+    P.at_step(0, capture=True)
+    first_import = program.bound["extra"].handle
+    first = _resources(ctl, "shape")[-1]
+    shape = np.frombuffer(bytes(first.section(w.SECTION_RESOURCE).data), np.uint32).reshape(3, 4)
+    assert shape[0].tolist() == [1, 1, 2, 8]
+    model.extra = model.extra.reshape(4, 4)
+    P.at_step(1, capture=True)
+    assert program.state == "running", program.error
+    assert program.handle == compiled and program.bound["extra"].handle != first_import
+    second = _resources(ctl, "shape")[-1]
+    shape = np.frombuffer(bytes(second.section(w.SECTION_RESOURCE).data), np.uint32).reshape(3, 4)
+    assert shape[0].tolist() == [1, 1, 4, 4]
+    assert shape[2].tolist() == [5, 1, 0, 0]
+    runs = program.runs
+    model.extra = model.extra.T
+    P.at_step(2, capture=True)
+    assert program.state == "refused" and program.error["code"] == "program.import_refused"
+    assert program.runs == runs
+
+
+@needs_device
 def test_a_piece_that_publishes_64_mib_every_pass_keeps_its_overhead_share(attached):
     """The piece writes a 64 MiB buffer (4,194,304 vec4<u32>) on each pass and sends it in eight
     parts while the viewer drains its queue. The test checks the reassembled data and measures and
@@ -636,7 +700,7 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     item = P.install_piece("big_words", piece=dict(PIN, name="big_words"), manifest=big,
                            bind={"t": "live:attn0"}, derive=derive)
     assert item["state"] in ("compiled", "waiting"), item["error"]
-    x = torch.randn(256, 64, device="mps")
+    x = torch.randn(256, 64, device=model.attn0.device)
     steps = 12000                                    # long enough for the cadence to settle: a step takes ~0.15 ms
     for i in range(steps):
         loss = model(x)
@@ -780,7 +844,7 @@ async def _collect(url, caps, until, timeout=60.0):  # hang guard: stops a stuck
     return frames
 
 
-@needs_device
+@needs_mps
 def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_resources(
         server, watching, monkeypatch):
     monkeypatch.setattr(P, "SHARE", 0.5)            # a pass every few steps: a short run suffices
