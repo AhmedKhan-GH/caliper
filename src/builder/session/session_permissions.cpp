@@ -4,6 +4,10 @@
 #include "session_internal.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <unordered_set>
 #include <utility>
 
 namespace caliper_builder {
@@ -209,6 +213,15 @@ Session::Impl::FileStamp Session::Impl::file_stamp() const {
     return agent_permissions_stamp(options.permissions_file);
 }
 
+namespace {
+// A serial that no session of this process gave before, so that a reader
+// that keeps the notice of one session never takes it for another's.
+std::uint64_t next_notice_serial() {
+    static std::atomic<std::uint64_t> last{0};
+    return ++last;
+}
+}  // namespace
+
 // The first read, at open: the stamp before the read, kept only when the
 // file could be read, so that an edit during the read or an unreadable file
 // is read again at the next check.
@@ -216,10 +229,11 @@ void Session::Impl::load_perms() {
     const FileStamp before = file_stamp();
     AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
     if (r.readable) stamp = before;
-    // What the app applies at open is what the person knows, also for a file
-    // with errors (no rules, no mode looser than Ask), so that the fix of an
-    // outside writer later shows its rules and modes.
-    see_file(r.file);
+    // What the app applies at open is the start of the notice, also for a
+    // file with errors (no rules, no mode looser than Ask), so that the fix
+    // of an outside writer later shows its rules and modes.
+    seen = r.file;
+    outside_serial = next_notice_serial();
     perms = r.file;
     saved = std::move(r.file);
     perm_errors = r.errors;
@@ -269,30 +283,40 @@ bool Session::Impl::reload_if_changed() {
     return changed;
 }
 
-// What the file holds now: the read at open, which is also what the person
-// knows, and each later read with no errors, at a reload or at the start of a
-// save. A later read with errors grants nothing and moves neither.
+// A read of the file with no errors after open, at a reload or at the start
+// of a save: what changed since the last one joins the notice, so that a
+// change that another writer undoes before the person acts still shows. A
+// read with errors grants nothing and moves neither.
 void Session::Impl::see_file(const AgentPermissionsFile& file) {
-    if (!seen_set) {
-        known = file;
-        seen_set = true;
-    }
+    const AgentPermissionsChange next = agent_permissions_change(seen, file);
     seen = file;
-    outside = agent_permissions_change(known, seen);
+    if (next.empty()) return;
+    auto join = [](auto& into, const auto& item) {
+        if (std::find(into.begin(), into.end(), item) == into.end()) into.push_back(item);
+    };
+    for (const AgentPermissionsChange::Mode& m : next.modes) join(outside.modes, m);
+    for (const AgentRule& r : next.added) join(outside.added, r);
+    for (const AgentRule& r : next.removed) join(outside.removed, r);
+    outside_serial = next_notice_serial();
 }
 
-// A save wrote `written`: the person's own choices in it (the pending modes
-// and rules, before the save clears them) are known to the person, and
-// `written` is what the file holds.
+// A save wrote `written`: the lines of the items that the person chose in
+// this app (the pending modes and rules, before the save clears them) leave
+// the notice, and `written` is what the file holds.
 void Session::Impl::know_own_save(const AgentPermissionsFile& written) {
-    if (pending_chat) known.chat = perms.chat;
-    if (pending_mcp) known.mcp = perms.mcp;
-    for (const AgentRule& r : pending_added)
-        if (std::find(known.rules.begin(), known.rules.end(), r) == known.rules.end()) known.rules.push_back(r);
-    for (const AgentRule& r : pending_revoked)
-        known.rules.erase(std::remove(known.rules.begin(), known.rules.end(), r), known.rules.end());
+    auto drop_modes = [&](AgentPrincipal who) {
+        outside.modes.erase(std::remove_if(outside.modes.begin(), outside.modes.end(),
+                                           [&](const AgentPermissionsChange::Mode& m) { return m.who == who; }),
+                            outside.modes.end());
+    };
+    if (pending_chat) drop_modes(AgentPrincipal::chat);
+    if (pending_mcp) drop_modes(AgentPrincipal::mcp);
+    for (const std::vector<AgentRule>* own : {&pending_added, &pending_revoked})
+        for (const AgentRule& r : *own)
+            for (std::vector<AgentRule>* lines : {&outside.added, &outside.removed})
+                lines->erase(std::remove(lines->begin(), lines->end(), r), lines->end());
     seen = written;
-    outside = agent_permissions_change(known, seen);
+    outside_serial = next_notice_serial();
 }
 
 Error Session::Impl::failed_save(Error e) {
@@ -518,8 +542,9 @@ void Session::end_chat_session() {
 bool Session::approval_offers_rules(const CommandInvocation& parked) const {
     const AgentPrincipal who = agent_principal(parked);
     // rule_command_allowed() refuses the commands whose card is bound to
-    // content and the start or fork of a managed run; a Python loader is
-    // known only at decision time.
+    // content and those that can run Python code (rule_runs_code()), the
+    // loader commands included; the check of a Python loader at decision time
+    // below stays as a second guard.
     if (who == AgentPrincipal::none || !rule_command_allowed(permission_rule_key(parked))) return false;
     if (impl_->python_pending(Impl::invocation_key(parked))) return false;
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
@@ -604,13 +629,36 @@ bool Session::refresh_permissions() {
 
 AgentPermissionsChange Session::permission_change() const {
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
-    return impl_->outside;
+    AgentPermissionsChange out = impl_->outside;
+    const AgentPermissionsFile& file = impl_->seen;
+    for (const AgentPermissionsChange::Mode& m : out.modes)
+        out.modes_held.push_back((m.who == AgentPrincipal::mcp ? file.mcp : file.chat) == m.after);
+    if (!out.added.empty()) {
+        // An agent id holds no newline (valid_rule_agent()), so the pair is one key.
+        std::unordered_set<std::string> held;
+        for (const AgentRule& r : file.rules) held.insert(r.agent + '\n' + r.command);
+        for (const AgentRule& r : out.added) out.added_held.push_back(held.count(r.agent + '\n' + r.command) > 0);
+    }
+    return out;
+}
+
+std::uint64_t Session::permission_change_serial() const {
+    std::lock_guard<std::mutex> lock(impl_->perm_mutex);
+    return impl_->outside_serial;
 }
 
 void Session::dismiss_permission_change() {
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
-    impl_->known = impl_->seen;
     impl_->outside = {};
+    impl_->outside_serial = next_notice_serial();
+}
+
+PermissionCodeRules Session::permission_code_rules() const {
+    std::lock_guard<std::mutex> lock(impl_->perm_mutex);
+    PermissionCodeRules out;
+    for (const AgentRule& r : impl_->perms.rules)
+        if (rule_runs_code(r.command) && out.count++ == 0) out.first = r;
+    return out;
 }
 
 }  // namespace caliper_builder

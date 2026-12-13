@@ -365,13 +365,14 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
                      (folded ? ": " + changes(lay.notice_hidden) : std::string()));
         if (house_button("##chat.notice.dismiss", rr(lay.notice_dismiss), "Dismiss", "", false, false, L))
             actions.dismiss_permission_notice();
-        for (size_t i = 0; i < lay.notice_lines.size() && i < in.notice.size(); ++i) {
+        const ChatNoticeLines& notice = *in.notice;
+        for (size_t i = 0; i < lay.notice_lines.size() && i < notice.size(); ++i) {
             const WidgetRect& row = lay.notice_lines[i];
             const WidgetRect& btn = lay.notice_buttons[i];
-            text_row(row.y, x0, btn.empty() ? row.right() - m.pad : btn.x, L.text, in.notice[i].first);
+            text_row(row.y, x0, btn.empty() ? row.right() - m.pad : btn.x, L.text, notice[i].first);
             const std::string id = "##chat.notice." + std::to_string(i);
-            if (!btn.empty() && house_button(id.c_str(), rr(btn), in.notice[i].second, "", false, false, L))
-                actions.permission_notice_act(i, in.notice[i].first);
+            if (!btn.empty() && house_button(id.c_str(), rr(btn), notice[i].second, "", false, false, L))
+                actions.permission_notice_act(i, notice[i].first);
         }
         if (!lay.notice_more.empty())
             text_row(lay.notice_more.y, x0, lay.notice_more.right() - m.pad, L.faint,

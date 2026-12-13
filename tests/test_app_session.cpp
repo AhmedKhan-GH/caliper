@@ -2746,11 +2746,12 @@ TEST_CASE("app session: the notice names what another writer changed in agent-pe
                                              {"agent": "claude", "command": "loader.run"}]})");
     CHECK(s.refresh_permissions());
     CHECK(s.permission_errors().count == 0);
-    const std::string code_line = "Not applied: Always allow loader.run for claude, which can run Python";
+    const std::string code_line =
+        "Rule error: Always allow loader.run for claude never applies, because it can run Python";
     CHECK(caliper_host::permission_notice(s) == Notice{{code_line, "Revoke"}});
     CHECK(caliper_host::permission_save_note(s) ==
-          "The agent permissions file has a rule that does not apply: loader.run for claude. Python loaders and run "
-          "starts always ask on their cards, and the other rules apply.");
+          "A rule of the agent permissions file has an error: Always allow loader.run for claude never applies, "
+          "because no rule lets a Python loader or a run start run without a card. The other rules apply.");
     CHECK(caliper_host::permission_notice_act(s, 0, code_line));
     CHECK(file_rules() == std::vector<cb::AgentRule>{{"claude", "panel.patch"}});
     CHECK(caliper_host::permission_save_note(s).empty());
@@ -2758,10 +2759,19 @@ TEST_CASE("app session: the notice names what another writer changed in agent-pe
     write_by_hand(R"({"version": 1, "modes": {"mcp": "allow_all"},
                       "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
     CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"MCP clients: Allow all, was Ask", "End"},
+                                                       {"Always allow panel.patch for opencode", "Revoke"},
+                                                       {"Removed: Always allow panel.patch for claude", ""}});
+    // A change that the writer undoes before the person acts still shows,
+    // with no End once the file no longer holds Allow all.
+    write_by_hand(R"({"version": 1, "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
     const Notice before = caliper_host::permission_notice(s);
-    CHECK(before == Notice{{"MCP clients: Allow all, was Ask", "End"},
+    CHECK(before == Notice{{"MCP clients: Allow all, was Ask", ""},
+                           {"MCP clients: Ask, was Allow all", ""},
                            {"Always allow panel.patch for opencode", "Revoke"},
                            {"Removed: Always allow panel.patch for claude", ""}});
+    CHECK_FALSE(caliper_host::permission_notice_act(s, 0, "MCP clients: Allow all, was Ask"));
     write_by_hand(R"({"version": 1, "extra": 1})");
     CHECK(s.refresh_permissions());
     CHECK(caliper_host::permission_notice(s) == before);

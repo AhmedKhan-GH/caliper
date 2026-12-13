@@ -453,11 +453,13 @@ std::string permission_save_note(const caliper_builder::Session& s);
 // line for each mode that changed ("Side chat: Allow all, was Ask"), then
 // each rule added ("Always allow blueprint.edit for opencode"), then each
 // rule removed, each with the word of its button: "End" for a mode that
-// became Allow all, "Revoke" for an added rule, "" for the rest. An added
-// rule for a command that can run Python code says that it does not apply.
+// became Allow all, "Revoke" for an added rule, "" for the rest and for a
+// line that the file no longer holds. An added rule for a command that can
+// run Python code says that it never applies.
 std::vector<std::pair<std::string, std::string>> permission_notice(const caliper_builder::Session& s);
 // What the button of the notice's line `line`, shown with the text `text`,
-// does: End sets that mode to Ask, as the Allow all banner's End does, and
+// does: End sets that mode to Ask, or never looser than the mode in use, as
+// the Allow all banner's End does, and
 // Revoke removes the rule from the file, as Settings' Revoke does (a failed
 // save then shows in Settings' note). False for a line without a button, a
 // line that no longer has that text, and an End whose save failed.

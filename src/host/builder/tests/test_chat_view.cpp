@@ -23,7 +23,8 @@ namespace {
 // name, and the app's data, whose reads it counts.
 struct SnapshotSource : ChatViewSource {
     ChatSnapshot snapshot;
-    std::vector<std::pair<std::string, std::string>> notice;
+    ChatNoticeLines notice;
+    std::vector<std::string> chips;
     mutable int app_reads = 0;
     ChatHeader header() const override { return snapshot.header; }
     ChatState state() const override {
@@ -35,11 +36,11 @@ struct SnapshotSource : ChatViewSource {
     std::uint64_t trim_stamp() const override { return snapshot.trim_stamp; }
     std::vector<ChatAction> header_actions() const override { return ++app_reads, std::vector<ChatAction>{}; }
     std::string permission_note() const override { return ++app_reads, std::string(); }
-    std::vector<std::pair<std::string, std::string>> permission_notice() const override {
-        return ++app_reads, notice;
+    std::shared_ptr<const ChatNoticeLines> permission_notice() const override {
+        return ++app_reads, std::make_shared<const ChatNoticeLines>(notice);
     }
     int undoable_turn() const override { return ++app_reads, 0; }
-    std::vector<std::string> draft_chips() const override { return ++app_reads, std::vector<std::string>{}; }
+    std::vector<std::string> draft_chips() const override { return ++app_reads, chips; }
     bool draft_blocks() const override { return ++app_reads, false; }
     const std::vector<caliper_builder::Error>& faults() const override {
         ++app_reads;
@@ -334,15 +335,27 @@ TEST_CASE("chat view: the permissions file's notice shows each line with its but
     src.app_reads = 0;
     CHECK(ui.layout(bare, src).notice.empty());
     CHECK(src.app_reads == 0);
-    // In a shorter pane the lines past what fits fold into one row, and the
-    // conversation keeps a row; with no room for a line, the heading alone
-    // gives the number and nothing lies under the input's row.
+    // In a shorter pane, under Allow all's banner and above a draft's chips,
+    // the lines past what fits fold into one row and the conversation keeps a
+    // row; with no room for a line, the heading alone gives the number; with
+    // no room for the heading, the notice waits. It never reaches the chips.
     src.notice.assign(40, {"Always allow panel.patch for opencode", "Revoke"});
-    bool folded_row = false, heading_only = false;
-    for (float h = 100; h <= Ui::kH; h += 10) {
+    src.chips = {"panel loss"};
+    src.snapshot.header = header("running", "Allow all");
+    bool folded_row = false, heading_only = false, left_out = false;
+    for (float h = 100; h <= Ui::kH; h += 5) {
         CAPTURE(h);
-        const ChatPaneInput in = chat_pane_input(src, src.header(), ChatAppParts{}, "", {0, 0, Ui::kW, h});
+        const ChatPaneInput in = chat_pane_input(src, src.header(), ChatAppParts{}, "two\nlines", {0, 0, Ui::kW, h});
         const ChatPaneLayout l = layout_chat_pane(in, ui.m, chat_view_measure(ui.look));
+        REQUIRE_FALSE(l.banner.empty());
+        REQUIRE_FALSE(l.chips.empty());
+        if (l.notice.empty()) {
+            left_out = true;
+            CHECK(l.notice_lines.empty());
+            continue;
+        }
+        CHECK(l.notice.y == doctest::Approx(l.banner.bottom()));
+        CHECK(l.notice.bottom() <= l.chips.y - ui.m.gap + 0.01f);
         CHECK(l.notice_lines.size() + (size_t)l.notice_hidden == 40);
         if (l.notice_more.empty()) {
             heading_only = true;
@@ -356,6 +369,7 @@ TEST_CASE("chat view: the permissions file's notice shows each line with its but
     }
     CHECK(folded_row);
     CHECK(heading_only);
+    CHECK(left_out);
 }
 
 TEST_CASE("chat view: a new conversation forgets the items shown in full, and keeps the input's text") {

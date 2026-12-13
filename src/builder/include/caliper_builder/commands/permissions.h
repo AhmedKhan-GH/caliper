@@ -39,12 +39,12 @@
 // blueprint with unsaved changes), since the card shows what is lost. A command
 // that deletes or overwrites saved work keeps its card under Allow all by
 // binding its approval to that content in the session, as instrument.save does. A rule
-// never covers running Python code (a Python loader, a managed run's start or
-// fork), which only a card or Allow all lets run; and Read only beats every
-// rule. Nothing an agent sends sets a mode or a rule: there is no command for
-// them, and only the app's UI calls the session's functions that change them.
-// No rule covers the nine commands whose card never offers one
-// (rule_command_allowed()).
+// never covers a command that can run Python code (the loader commands that
+// run a loader, a managed run's start or fork: rule_runs_code()), which only a
+// card or Allow all lets run; and Read only beats every rule. Nothing an agent
+// sends sets a mode or a rule: there is no command for them, and only the
+// app's UI calls the session's functions that change them. No rule covers the
+// twelve commands whose card never offers one (rule_command_allowed()).
 //
 // The saved file (agent-permissions.json in the app-data folder) is a
 // supported settings file: the person may also write it by hand or from a
@@ -190,14 +190,19 @@ std::string agent_permissions_text(const AgentPermissionsFile& file);
 // What differs from one content of the permissions file to another: the
 // modes that changed, the side chat's first, and the rules that `after`
 // holds and `before` does not (added) or the other way round (removed),
-// each in its file's order.
+// each in its file's order. The session collects such changes over time
+// (Session::permission_change()).
 struct AgentPermissionsChange {
     struct Mode {
         AgentPrincipal who = AgentPrincipal::chat;
         AgentMode before = AgentMode::ask, after = AgentMode::ask;
+        bool operator==(const Mode& o) const { return who == o.who && before == o.before && after == o.after; }
     };
     std::vector<Mode> modes;
     std::vector<AgentRule> added, removed;
+    // Set by Session::permission_change() only: for each mode and each added
+    // rule, whether the file as last read still holds it.
+    std::vector<bool> modes_held, added_held;
     bool empty() const { return modes.empty() && added.empty() && removed.empty(); }
 };
 AgentPermissionsChange agent_permissions_change(const AgentPermissionsFile& before, const AgentPermissionsFile& after);

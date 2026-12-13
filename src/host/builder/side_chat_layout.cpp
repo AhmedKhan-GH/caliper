@@ -205,16 +205,17 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     }
     // The permissions file's notice: its heading row with Dismiss, then one
     // row for each line while the conversation keeps one row; the rest fold
-    // into a last row, or into the heading when no line has room.
-    if (!in.notice.empty()) {
+    // into a last row, or into the heading when no line has room. With no
+    // room for the heading above the input, the notice waits for the pane to grow.
+    if (in.notice && !in.notice->empty() && bottom - top >= m.row) {
         out.notice_dismiss = row_button("Dismiss", top);
         const int room = std::max(0, (int)std::floor((bottom - top) / m.row) - 2);
-        const int n = (int)in.notice.size();
+        const int n = (int)in.notice->size();
         const int shown = n <= room ? n : std::max(0, room - 1);
         float y = top + m.row;
         for (int i = 0; i < shown; ++i, y += m.row) {
             out.notice_lines.push_back({P.x, y, P.w, m.row});
-            const std::string& word = in.notice[(size_t)i].second;
+            const std::string& word = (*in.notice)[(size_t)i].second;
             out.notice_buttons.push_back(word.empty() ? WidgetRect{} : row_button(word, y));
         }
         if (shown < n) {
