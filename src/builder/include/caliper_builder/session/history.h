@@ -181,6 +181,9 @@ struct SeriesEvents {
     std::vector<std::size_t> restarts;
     // StepHistory::epoch() after the call.
     std::uint64_t epoch = 0;
+    // Another source began a new epoch after the caller read `seen_epoch`: the values that
+    // the caller saw before this update belong to the epoch before.
+    bool foreign = false;
 };
 
 // What sync_series() reports of one stamped live series.
@@ -282,22 +285,23 @@ public:
     // update, in the order of their indices; INT64_MIN entries are skipped) is
     // compared with the newest step of the series: a stamp below it starts a
     // new epoch, as append() describes. This is the one rule for a run that
-    // restarts within an attachment.
+    // restarts within an attachment. `seen_epoch` is epoch() as the caller read
+    // it before it looked at the series.
     SeriesEvents series_events(const std::string& catalog_id, std::uint32_t kind,
-                               const SeriesCorrections& corrections, const std::vector<std::int64_t>& tail);
-    // Makes each ring over a stamped live series (the raw ring and each source that
-    // states `history`) hold the series' content: `steps` ascending without
+                               const SeriesCorrections& corrections, const std::vector<std::int64_t>& tail,
+                               std::uint64_t seen_epoch);
+    // Gives each ring over a stamped live series (the raw ring and each source
+    // that states `history`) the series' content: `steps` ascending without
     // repeats, one value for each step of the current epoch. Entries from
     // `changed_from` on are new or changed since the last call. A ring that
     // already holds the entries before `changed_from` receives the rest. Any
-    // other ring (a new or deeper ring, a ring after memory pressure, a
-    // correction) is merged with all of the content: each step is set, and
-    // each kept step from the first step of the content on that the content
-    // lacks is erased. Older kept steps stay. `changed_from` == steps.size()
-    // only checks the rings, at the cost of a few lookups. `seen_epoch` is
-    // epoch() as the caller read it when it made the content: when a new epoch
-    // began since (the receive thread can begin one), the content can hold
-    // values of the epoch before, so nothing is written.
+    // other ring (a new or deeper ring, a ring after memory pressure) receives
+    // all of the content. The call erases nothing: series_events() erases the
+    // steps that a correction or a new epoch takes away. `changed_from` ==
+    // steps.size() only checks the rings, at the cost of a few lookups.
+    // `seen_epoch` is epoch() as the caller read it when it made the content:
+    // when a new epoch began since (the receive thread can begin one), the
+    // content can hold values of the epoch before, so nothing is written.
     SeriesSync sync_series(const std::string& catalog_id, std::uint32_t kind,
                            const std::vector<std::int64_t>& steps, const std::vector<float>& values,
                            std::size_t changed_from, std::uint64_t seen_epoch);

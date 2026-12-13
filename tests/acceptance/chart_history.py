@@ -10,8 +10,8 @@ live (docs/builder/time-cursor.md, Series History).
    the depth of one robustness source is lowered and raised, and Class Separation opens for
    the first time. Both instruments are read at the pause, and again after the run finishes,
    live and at a held cursor.
-2. Run 2: the stock run of demo.toml trains to its end with neither instrument open. Both
-   open for the first time after the run.
+2. Run 2: a run of the length and probe interval of demo.toml trains to its end with neither
+   instrument open. Both open for the first time after the run.
 """
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ CHILD_EXIT_WAIT_S = 10.0  # The same child shutdown guard as demo_run_again.py.
 LONG_RUN_STEPS = 4400
 LONG_RUN_PROBE_EVERY = 10  # The default of mnist.py.
 PAUSE_AFTER_STEP = LONG_RUN_STEPS // 2
-# Run 2 is the stock run of examples/mnist/demo.toml.
+# Run 2 has the steps and the probe interval of examples/mnist/demo.toml.
 STOCK_RUN_STEPS = 400
 STOCK_RUN_PROBE_EVERY = 2
 # The wait for a run to train to a step or to its end: the guard of the Class Separation CTest entry.

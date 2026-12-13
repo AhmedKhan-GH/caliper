@@ -848,67 +848,48 @@ TEST_CASE("a source bound after the series arrived receives every step at the ne
     CHECK(h.window("loss", 0, 400).size() == 401);
 }
 
-TEST_CASE("a corrected series replaces and erases steps without a new epoch") {
-    StepHistory h;
-    h.configure(parse(std::string(kHead) + kSeriesBlueprint +
-                      "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
-                "corrected");
-    h.sync_series("live:other", 4, {0, 9}, {1, 2}, 0, h.epoch());
-    h.sync_series("live:loss", 4, {0, 1, 2, 3, 4}, {10, 11, 12, 13, 14}, 0, h.epoch());
-    // The value at step 4 moves to step 1, and a value at step 2 follows.
-    h.sync_series("live:loss", 4, {0, 1, 2, 3}, {10, 14, 12, 13}, 0, h.epoch());
-    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3});
-    CHECK(h.at("loss", 1)->second.element(0) == 14);
-    h.sync_series("live:loss", 4, {0, 1, 2, 3}, {10, 14, 15, 13}, 0, h.epoch());
-    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3});
-    CHECK(h.at("loss", 2)->second.element(0) == 15);
-    CHECK(h.at("loss", 3)->second.element(0) == 13);
-    // The other source keeps its later step, and the cursor's newest step stays.
-    CHECK(steps_of(h, "other") == std::vector<std::int64_t>{0, 9});
-    CHECK(h.cursor().latest == 9);
-}
-
 TEST_CASE("an appended series value below the newest step of the series starts a new epoch for every source") {
     StepHistory h;
     h.configure(parse(std::string(kHead) + kSeriesBlueprint +
                       "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
                 "rewound");
-    CHECK(h.series_events("live:other", 4, {}, {0, 9}).restarts.empty());
+    CHECK(h.series_events("live:other", 4, {}, {0, 9}, h.epoch()).restarts.empty());
     h.sync_series("live:other", 4, {0, 9}, {1, 2}, 0, h.epoch());
-    CHECK(h.series_events("live:loss", 4, {}, {0, 5}).restarts.empty());
+    CHECK(h.series_events("live:loss", 4, {}, {0, 5}, h.epoch()).restarts.empty());
     h.sync_series("live:loss", 4, {0, 5}, {10, 15}, 0, h.epoch());
-    const SeriesEvents events = h.series_events("live:loss", 4, {}, {7, 1, 2});
+    const SeriesEvents events = h.series_events("live:loss", 4, {}, {7, 1, 2}, h.epoch());
     CHECK(events.restarts == std::vector<std::size_t>{1});
     CHECK(events.epoch == h.epoch());
     h.sync_series("live:loss", 4, {1, 2}, {31, 32}, 0, events.epoch);
     CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2});
     CHECK(steps_of(h, "other") == std::vector<std::int64_t>{0});
     // The epoch lowered the newest step of every series: step 2 of the other series is no restart.
-    CHECK(h.series_events("live:other", 4, {}, {2}).restarts.empty());
+    CHECK(h.series_events("live:other", 4, {}, {2}, h.epoch()).restarts.empty());
 }
 
 TEST_CASE("the corrections of a series replace and erase kept steps without a new epoch") {
     StepHistory h;
     h.configure(parse(std::string(kHead) + kSeriesBlueprint), "events");
-    h.series_events("live:loss", 4, {}, {0, 1, 4});
+    h.series_events("live:loss", 4, {}, {0, 1, 4}, h.epoch());
     h.sync_series("live:loss", 4, {0, 1, 4}, {10, 11, 14}, 0, h.epoch());
     // The value at step 4 moves to step 2: step 4 goes, and the next value at step 3 is no restart.
     SeriesCorrections moved;
     moved.values = {{4, std::nullopt}, {2, 14.0f}};
     moved.previous_last = 4;
     moved.last = 2;
-    CHECK(h.series_events("live:loss", 4, moved, {3}).restarts.empty());
+    CHECK(h.series_events("live:loss", 4, moved, {3}, h.epoch()).restarts.empty());
     CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2});
     CHECK(h.at("loss", 2)->second.element(0) == 14);
 }
 
-TEST_CASE("a content that begins later keeps the older steps and erases the steps it lacks") {
+TEST_CASE("a content that begins later keeps the steps that the rings hold") {
     StepHistory h;
     h.configure(parse(std::string(kHead) + kSeriesBlueprint), "attached_again");
     h.sync_series("live:loss", 4, {0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 5}, 0, h.epoch());
-    // Another attachment holds only the steps from 3 on, and step 4 is gone from it.
+    // Another attachment holds only the steps from 3 on, without step 4. The call erases nothing:
+    // only a correction or a new epoch takes a kept step away.
     h.sync_series("live:loss", 4, {3, 5, 6}, {30, 50, 60}, 0, h.epoch());
-    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3, 5, 6});
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6});
     CHECK(h.at("loss", 3)->second.element(0) == 30);
 }
 

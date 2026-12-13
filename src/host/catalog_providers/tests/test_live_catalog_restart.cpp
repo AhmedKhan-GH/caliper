@@ -1,8 +1,8 @@
 // A run that restarts within one attachment, a correction and a series view that the sender
 // makes again: the kept steps of each sequence are those of the rule that decides a restart,
-// StepHistory's newest step of each series with new_epoch(). The sequences come from the four
-// review rounds of the scalar chart history, and each expected state is the state that the
-// code before that change left (issue #370 lists the sequences whose state is not the wanted one).
+// StepHistory's newest step of each series with new_epoch(). Each expected state is the state
+// that the tail append of stamped series left before the per-frame reconcile replaced it
+// (issue #370 lists the sequences whose state is not the wanted one).
 #include <doctest/doctest.h>
 
 #include "catalog_providers/live_catalog.h"
@@ -11,6 +11,7 @@
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/session/history.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,7 +42,15 @@ struct Restart {
         std::vector<std::int64_t> stamps;
         std::vector<float> values;
         std::uint64_t total = 0;
+        std::optional<std::int64_t> histogram_step;   // a histogram view with this step stamp instead
     };
+    static Series histogram(const std::string& name, std::int64_t step) {
+        Series s;
+        s.name = name;
+        s.values = {1, 2};
+        s.histogram_step = step;
+        return s;
+    }
     std::vector<std::vector<float>> held;
     void frame(std::vector<Series> list) {
         ++updates;
@@ -54,6 +63,18 @@ struct Restart {
             held.push_back(s.values);
             LiveCatalog::ViewFrame f;
             f.name = s.name;
+            if (s.histogram_step) {
+                f.kind = CALIPER_LIVE_KIND_HISTOGRAM;
+                f.updates = updates;
+                f.has_payload = true;
+                f.dtype = DType::f32;
+                f.shape = {static_cast<std::int64_t>(held.back().size())};
+                f.data = reinterpret_cast<const std::uint8_t*>(held.back().data());
+                f.payload_bytes = held.back().size() * 4;
+                f.step = s.histogram_step;
+                frames.push_back(std::move(f));
+                continue;
+            }
             f.kind = CALIPER_LIVE_KIND_SERIES;
             f.updates = updates;
             f.has_payload = !s.stamps.empty();
@@ -209,4 +230,38 @@ TEST_CASE("first look: the view already holds a restart") {
     r.frame({{"act", {0, 1, 2, 3, 4, 5, 2, 3}, {0, 1, 2, 3, 4, 5, 20, 30}}});
     r.frame({{"act", {0, 1, 2, 3, 4, 5, 2, 3}, {0, 1, 2, 3, 4, 5, 20, 30}}});
     EXPECT_STATE(r, "act: 0=0 1=1 2=20 3=30 | quiet: | latest 3");
+}
+
+TEST_CASE("restart: the last values of the run before arrive in the frame of the restart") {
+    Restart r;
+    r.frame({{"act", {0, 1, 2, 3}}});
+    r.frame({{"act", {0, 1, 2, 3, 4, 5, 6, 5, 6}}});
+    r.frame({{"act", {0, 1, 2, 3, 4, 5, 6, 5, 6}}});
+    EXPECT_STATE(r, "act: 0=0 1=1 2=2 3=3 4=4 5=7 6=8 | quiet: | latest 6");
+}
+
+TEST_CASE("restart: a histogram view before the series in the frame goes back first") {
+    Restart r;
+    r.frame({Restart::histogram("hist", 100), {"act", {99, 100}}});
+    r.frame({Restart::histogram("hist", 50), {"act", {99, 100, 51, 52}}});
+    r.frame({Restart::histogram("hist", 50), {"act", {99, 100, 51, 52}}});
+    EXPECT_STATE(r, "act: 51=2 52=3 | quiet: | latest 52");
+}
+
+TEST_CASE("correction: a stamp of the new run moves below other kept steps") {
+    Restart r;
+    r.frame({{"act", {0, 1, 2, 3, 4, 5}}});
+    r.frame({{"act", {0, 1, 2, 3, 4, 5, 3, 4}, {0, 1, 2, 3, 4, 5, 30, 40}}});
+    r.frame({{"act", {0, 1, 2, 3, 4, 5, 3, 1}, {0, 1, 2, 3, 4, 5, 30, 40}}});
+    r.frame({{"act", {0, 1, 2, 3, 4, 5, 3, 1}, {0, 1, 2, 3, 4, 5, 30, 40}}});
+    EXPECT_STATE(r, "act: 0=0 1=40 2=2 3=30 4=4 | quiet: | latest 4");
+}
+
+TEST_CASE("correction: a stamp moves below a step that left the view") {
+    Restart r;
+    r.frame({{"act", {0, 1, 2, 3}, {0, 1, 2, 3}, 4}});
+    r.frame({{"act", {4, 5, 6, 7}, {4, 5, 6, 7}, 8}});
+    r.frame({{"act", {4, 5, 6, 2}, {4, 5, 6, 7}, 8}});
+    r.frame({{"act", {4, 5, 6, 2}, {4, 5, 6, 7}, 8}});
+    EXPECT_STATE(r, "act: 0=0 1=1 2=7 3=3 4=4 5=5 6=6 | quiet: | latest 7");
 }

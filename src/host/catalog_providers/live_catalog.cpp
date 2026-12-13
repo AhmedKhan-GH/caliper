@@ -892,8 +892,7 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
     std::map<std::string, std::string> notes;
     if (!options_.history || (steps.empty() && series.empty())) return notes;
     const caliper_builder::CursorState before = options_.history->cursor();
-    for (const auto& [f, track] : series) {
-        SeriesTrack& t = *track;
+    const auto keep_series = [&](const ViewFrame* f, SeriesTrack& t) {
         const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
         std::uint64_t epoch = options_.history->epoch();
         const SeriesLook look = look_series(t, *f, epoch);
@@ -901,33 +900,34 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
         if (!look.unchanged) {
             // The step history decides whether an appended value restarts the run.
             const caliper_builder::SeriesEvents events =
-                options_.history->series_events(id, f->kind, look.corrections, look.tail);
+                options_.history->series_events(id, f->kind, look.corrections, look.tail, epoch);
+            // An epoch that the receive thread began since the look: what the track saw
+            // before this update is of the epoch before.
+            if (events.foreign) epoch_start = look.appended;
             epoch = events.epoch;
             t.history_epoch = epoch;   // its own new epoch is not another source's
             if (!events.restarts.empty()) {
                 epoch_start = look.appended + events.restarts.back();
-                if (look.fresh) {
-                    // The first look at a view that holds a restart: the values from before it
-                    // whose steps are not above a later restart stay kept, as when each value
-                    // arrives in its turn. The later value of a step wins.
-                    const float* data = reinterpret_cast<const float*>(f->data);
-                    std::map<std::int64_t, float> before_restart;
-                    std::int64_t limit = INT64_MAX;
-                    std::size_t next = events.restarts.size();
-                    for (std::size_t i = events.restarts.back(); i-- > 0;) {
-                        while (next > 0 && events.restarts[next - 1] > i) limit = std::min(limit, look.tail[events.restarts[--next]]);
-                        const std::int64_t stamp = look.tail[i];
-                        if (stamp != INT64_MIN && stamp <= limit)
-                            before_restart.try_emplace(stamp, data[look.appended + i - look.first]);
-                    }
-                    std::vector<std::int64_t> old_steps;
-                    std::vector<float> old_values;
-                    for (const auto& [step, value] : before_restart) {
-                        old_steps.push_back(step);
-                        old_values.push_back(value);
-                    }
-                    options_.history->sync_series(id, f->kind, old_steps, old_values, 0, epoch);
+                // The appended values from before the restart whose steps are not above a
+                // later restart stay kept, as when each value arrives in its turn. The later
+                // value of a step wins.
+                const float* data = reinterpret_cast<const float*>(f->data);
+                std::map<std::int64_t, float> before_restart;
+                std::int64_t limit = INT64_MAX;
+                std::size_t next = events.restarts.size();
+                for (std::size_t i = events.restarts.back(); i-- > 0;) {
+                    while (next > 0 && events.restarts[next - 1] > i) limit = std::min(limit, look.tail[events.restarts[--next]]);
+                    const std::int64_t stamp = look.tail[i];
+                    if (stamp != INT64_MIN && stamp <= limit)
+                        before_restart.try_emplace(stamp, data[look.appended + i - look.first]);
                 }
+                std::vector<std::int64_t> old_steps;
+                std::vector<float> old_values;
+                for (const auto& [step, value] : before_restart) {
+                    old_steps.push_back(step);
+                    old_values.push_back(value);
+                }
+                options_.history->sync_series(id, f->kind, old_steps, old_values, 0, epoch);
             }
         }
         const std::size_t from = track_series(t, *f, look, epoch_start);
@@ -935,8 +935,8 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
         // next look takes what the track saw as values of the epoch before.
         const caliper_builder::SeriesSync kept =
             options_.history->sync_series(id, f->kind, t.steps, t.content, from, epoch);
+        if (kept.skipped) return;
         std::string& note = notes[f->name];
-        if (kept.skipped) continue;
         if (kept.suspended) {
             note = "The history is unavailable while the system is under memory pressure. The series shows the "
                    "values that arrive.";
@@ -949,12 +949,22 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
                    " is unavailable, because the stream holds only the newest " + std::to_string(t.total - t.first) +
                    " values of the series.";
         }
-    }
-    for (const auto& [f, tensor] : made) {
-        const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
-        const auto step = steps.find(f->name);
-        if (step == steps.end()) continue;
-        options_.history->append_view(id, step->second, tensor, f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
+    };
+    // The views in the order of the frame, as each decides a restart for those after it.
+    // Both lists are in that order and point into the frame's list of views.
+    auto s = series.begin();
+    auto m = made.begin();
+    while (s != series.end() || m != made.end()) {
+        if (m == made.end() || (s != series.end() && s->first <= m->first)) {
+            keep_series(s->first, *s->second);
+            ++s;
+            continue;
+        }
+        const ViewFrame* f = m->first;
+        if (const auto step = steps.find(f->name); step != steps.end())
+            options_.history->append_view(caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name),
+                                          step->second, m->second, f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
+        ++m;
     }
     // A held cursor that fell out of every source moved to the first kept
     // step: one `cursor` event says so (design/instrument-interface.md,

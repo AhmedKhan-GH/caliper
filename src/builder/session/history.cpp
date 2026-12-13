@@ -777,11 +777,6 @@ struct StepHistory::Impl {
         play = 0;
     }
 
-    // A new epoch at `step`: every source forgets its kept steps after
-    // `step`, which belong to the run before the restart, and keeps the
-    // steps up to it, which a fork shares with the run it came from. Each
-    // view's newest step drops to `step`, so that the other views of the new
-    // run continue in this epoch; a cursor held after `step` goes live.
     // The raw ring of a stamped live series, made when absent, with the depth that the
     // project and the open blueprint ask now; true when a depth grew.
     bool series_raw_ring(const std::string& catalog_id, std::uint32_t kind) {
@@ -810,6 +805,11 @@ struct StepHistory::Impl {
         return true;
     }
 
+    // A new epoch at `step`: every source forgets its kept steps after
+    // `step`, which belong to the run before the restart, and keeps the
+    // steps up to it, which a fork shares with the run it came from. Each
+    // view's newest step drops to `step`, so that the other views of the new
+    // run continue in this epoch; a cursor held after `step` goes live.
     void new_epoch(std::int64_t step) {
         ++epochs;
         for (auto& [id, r] : rings)
@@ -1145,11 +1145,13 @@ std::uint64_t StepHistory::epoch() const {
 }
 
 SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint32_t kind,
-                                        const SeriesCorrections& corrections, const std::vector<std::int64_t>& tail) {
+                                        const SeriesCorrections& corrections, const std::vector<std::int64_t>& tail,
+                                        std::uint64_t seen_epoch) {
     constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
     SeriesEvents out;
     std::lock_guard<std::mutex> lock(impl_->mutex);
     out.epoch = impl_->epochs;
+    out.foreign = impl_->epochs != seen_epoch;
     bool resized = impl_->series_raw_ring(catalog_id, kind);
     std::vector<Impl::Ring*> targets;
     for (auto& [id, r] : impl_->rings)
@@ -1239,12 +1241,13 @@ SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t
     };
     // Whether the ring holds the first `count` entries. The ring's steps of the
     // epoch come from this function, which never leaves a hole between two of
-    // them, so the two ends and the number of steps decide it.
+    // them, so the two ends and the number of steps decide it. A ring can hold
+    // other steps too (older ones, and steps of the run before a restart).
     const auto complete = [&](const Impl::Ring& r, std::size_t count) {
         if (r.sync_failed) return true;
         const std::size_t from = kept_from(r, count);
         if (from == count) return true;
-        return !r.values.empty() && r.values.rbegin()->first == steps[count - 1] && r.values.size() >= count - from &&
+        return r.values.size() >= count - from && r.values.count(steps[count - 1]) != 0 &&
                r.values.count(steps[from]) != 0;
     };
     bool touched = false;
@@ -1296,19 +1299,7 @@ SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t
             impl_->trim(r);
             continue;
         }
-        const std::size_t from = kept_from(r, n);
-        std::size_t i = from;
-        for (auto it = r.values.lower_bound(steps[0]); it != r.values.end();) {
-            while (i < n && steps[i] < it->first) ++i;
-            if (i < n && steps[i] == it->first) {
-                ++it;
-                continue;
-            }
-            r.bytes -= it->second.nbytes();
-            it = r.values.erase(it);
-            touched = true;
-        }
-        for (i = from; i < n; ++i) set(r, i);
+        for (std::size_t i = kept_from(r, n); i < n; ++i) set(r, i);
         impl_->trim(r);
     }
     if (resized) impl_->apply_budget();
