@@ -231,7 +231,7 @@ Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH
 cmake --preset release
 cmake --build cmake-build-release --target mnist_train
 
-# Serve the bundled browser viewer and wait for a subscriber
+# Serve the bundled web assets and wait for a viewer to attach
 ./cmake-build-release/examples/mnist/mnist_train --mode app --assets python/caliper/_web
 
 # Render live views in a native macOS window or an offscreen PNG with Caliper::Embed

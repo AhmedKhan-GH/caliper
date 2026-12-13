@@ -278,7 +278,8 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
             elif lab.device.type == "cpu":
                 lab = _upload(lab, z.device)
             else:
-                raise ValueError(f"points: labels on {lab.device} but points on {source_device}")
+                points_device = z.device if lab.device == source_device else source_device
+                raise ValueError(f"points: labels on {lab.device} but points on {points_device}")
     if classes is not None:
         classes = int(classes)
         if classes < 1:
