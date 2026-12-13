@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <system_error>
 
@@ -28,7 +29,22 @@ namespace caliper_builder {
 namespace {
 
 using nlohmann::json;
+using nlohmann::ordered_json;
 namespace fs = std::filesystem;
+
+#ifndef _WIN32
+void stamp_of(const struct stat& st, AgentPermissionsStamp& out) {
+    out.exists = true;
+    out.size = static_cast<long long>(st.st_size);
+    out.dev = static_cast<unsigned long long>(st.st_dev);
+    out.ino = static_cast<unsigned long long>(st.st_ino);
+#ifdef __APPLE__
+    out.mtime_ns = static_cast<long long>(st.st_mtimespec.tv_sec) * 1000000000LL + st.st_mtimespec.tv_nsec;
+#else
+    out.mtime_ns = static_cast<long long>(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
+}
+#endif
 
 constexpr std::size_t kMaxFileBytes = std::size_t(1) << 20;  // far more than any person's rules
 constexpr std::size_t kMaxRules = 4096;
@@ -58,6 +74,16 @@ bool valid_target_name(std::string_view command, std::string_view name) {
         if (b < 0x20 || b == 0x7f) return false;
     }
     return true;
+}
+
+// The commands whose card never offers a rule: those whose card is bound to
+// the content it shows, and the start or fork of a managed run, which runs
+// Python code (Session::approval_offers_rules()).
+bool never_a_rule(std::string_view command) {
+    static constexpr std::string_view kNever[] = {"instrument.copy", "instrument.rename", "instrument.remove",
+                                                  "instrument.save", "blueprint.new",     "blueprint.open",
+                                                  "instrument.open", "run.start",         "run.fork"};
+    return std::find(std::begin(kNever), std::end(kNever), command) != std::end(kNever);
 }
 
 }  // namespace
@@ -177,6 +203,7 @@ bool rule_command_allowed(std::string_view command) {
     const std::string_view name = command.substr(0, colon);
     if (colon != std::string_view::npos && (!rule_takes_target(name) || !valid_target_name(name, command.substr(colon + 1))))
         return false;
+    if (never_a_rule(name)) return false;
     const CommandDescriptor* d = find_command_descriptor(name);
     return d && d->agents && d->effect != CommandEffect::read;
 }
@@ -197,6 +224,7 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
     auto give_up = [&](std::string why) {
         out.file = {};
         out.problems.push_back(std::move(why));
+        out.errors = out.problems.size();
         return out;
     };
     auto unreadable = [&]() {
@@ -221,39 +249,37 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
     if (!f) return unreadable();
     std::stringstream ss;
     ss << f.rdbuf();
-    const json j = json::parse(ss.str(), nullptr, false);
+    // Parsed in the order of the file, so that the errors are reported in it.
+    const ordered_json j = ordered_json::parse(ss.str(), nullptr, false);
     if (j.is_discarded() || !j.is_object()) return give_up("The agent permissions file is not a JSON object, so it grants nothing.");
     const auto version = j.find("version");
     if (version == j.end() || !version->is_number_integer() || version->get<long long>() != 1)
         return give_up("The agent permissions file is not version 1, so it grants nothing.");
-    for (const auto& item : j.items())
-        if (item.key() != "version" && item.key() != "modes" && item.key() != "rules")
-            out.problems.push_back("Ignored the unknown field " + item.key() + ".");
-    if (const auto modes = j.find("modes"); modes != j.end()) {
-        if (!modes->is_object()) {
+    auto read_modes = [&](const ordered_json& modes) {
+        if (!modes.is_object()) {
             out.problems.push_back("Ignored modes, which is not an object.");
-        } else {
-            for (const auto& item : modes->items()) {
-                const bool known = item.key() == "chat" || item.key() == "mcp";
-                const auto mode = item.value().is_string() ? agent_mode_from_name(item.value().get<std::string>())
-                                                           : std::nullopt;
-                if (!known) {
-                    out.problems.push_back("Ignored the mode of " + item.key() + ", which is neither chat nor mcp.");
-                } else if (!mode) {
-                    out.problems.push_back("Ignored the mode of " + item.key() +
-                                           ", which is not ask, accept_edits, read_only or allow_all.");
-                } else {
-                    (item.key() == "chat" ? out.file.chat : out.file.mcp) = *mode;
-                }
+            return;
+        }
+        for (const auto& item : modes.items()) {
+            const bool known = item.key() == "chat" || item.key() == "mcp";
+            const auto mode = item.value().is_string() ? agent_mode_from_name(item.value().get<std::string>())
+                                                       : std::nullopt;
+            if (!known) {
+                out.problems.push_back("Ignored the mode of " + item.key() + ", which is neither chat nor mcp.");
+            } else if (!mode) {
+                out.problems.push_back("Ignored the mode of " + item.key() +
+                                       ", which is not ask, accept_edits, read_only or allow_all.");
+            } else {
+                (item.key() == "chat" ? out.file.chat : out.file.mcp) = *mode;
             }
         }
-    }
-    if (const auto rules = j.find("rules"); rules != j.end()) {
-        if (!rules->is_array()) {
+    };
+    auto read_rules = [&](const ordered_json& rules) {
+        if (!rules.is_array()) {
             out.problems.push_back("Ignored rules, which is not a list.");
         } else {
             std::size_t index = 0;
-            for (const auto& r : *rules) {
+            for (const auto& r : rules) {
                 const std::string where = "rules[" + std::to_string(index++) + "]";
                 if (out.file.rules.size() >= kMaxRules) {
                     out.problems.push_back("Ignored the rules after " + std::to_string(kMaxRules) + ".");
@@ -283,17 +309,50 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
                     out.file.rules.push_back(std::move(rule));
             }
         }
+    };
+    for (const auto& item : j.items()) {
+        if (item.key() == "version") continue;
+        if (item.key() == "modes") read_modes(item.value());
+        else if (item.key() == "rules") read_rules(item.value());
+        else out.problems.push_back("Ignored the unknown field " + item.key() + ".");
     }
-    // Allow all only from a file read without a problem: an unknown field, a
-    // value of the wrong type or a rule ignored leaves that mode at Ask.
+    // A file with an error grants nothing: a mode looser than Ask reads as
+    // Ask, and no rule of it applies. Read only stays, because it only
+    // restricts. The sentences for what the errors stopped come last.
+    out.errors = out.problems.size();
     if (!out.problems.empty()) {
         for (AgentMode* m : {&out.file.chat, &out.file.mcp}) {
-            if (*m != AgentMode::allow_all) continue;
+            if (*m != AgentMode::allow_all && *m != AgentMode::accept_edits) continue;
+            out.problems.push_back(std::string("Ignored ") + agent_mode_label(*m) + " of " +
+                                   (m == &out.file.chat ? "chat" : "mcp") +
+                                   ", which applies only from a file without errors.");
             *m = AgentMode::ask;
-            out.problems.push_back(std::string("Ignored Allow all of ") + (m == &out.file.chat ? "chat" : "mcp") +
-                                   ", which is read only from a file without problems.");
+        }
+        if (const std::size_t n = out.file.rules.size(); n > 0) {
+            out.problems.push_back("Ignored the other " + std::to_string(n) +
+                                   (n == 1 ? " rule, which applies" : " rules, which apply") +
+                                   " only from a file without errors.");
+            out.file.rules.clear();
         }
     }
+    return out;
+}
+
+AgentPermissionsStamp agent_permissions_stamp(const std::string& path) {
+    AgentPermissionsStamp out;
+#ifndef _WIN32
+    struct stat st {};
+    if (::stat(fs::u8path(path).c_str(), &st) != 0) return out;
+    stamp_of(st, out);
+#else
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    out.exists = fs::exists(p, ec);
+    if (out.exists) {
+        out.size = static_cast<long long>(fs::file_size(p, ec));
+        out.mtime_ns = static_cast<long long>(fs::last_write_time(p, ec).time_since_epoch().count());
+    }
+#endif
     return out;
 }
 
@@ -306,7 +365,8 @@ std::string agent_permissions_text(const AgentPermissionsFile& file) {
     return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
 }
 
-Error write_agent_permissions(const std::string& path, const AgentPermissionsFile& file) {
+Error write_agent_permissions(const std::string& path, const AgentPermissionsFile& file,
+                              AgentPermissionsStamp* written) {
     const std::string text = agent_permissions_text(file);
     const fs::path p = fs::u8path(path);
     std::error_code ec;
@@ -337,6 +397,9 @@ Error write_agent_permissions(const std::string& path, const AgentPermissionsFil
         done += static_cast<std::size_t>(n);
     }
     ::fchmod(fd, 0600);
+    // The rename keeps the file's identity, size and modification time.
+    AgentPermissionsStamp stamp;
+    if (struct stat st {}; ::fstat(fd, &st) == 0) stamp_of(st, stamp);
     if (::close(fd) != 0) return failed("the temporary file cannot be closed");
 #else
     {
@@ -347,6 +410,11 @@ Error write_agent_permissions(const std::string& path, const AgentPermissionsFil
 #endif
     fs::rename(tmp, p, ec);
     if (ec) return failed(ec.message());
+#ifndef _WIN32
+    if (written) *written = stamp;
+#else
+    if (written) *written = agent_permissions_stamp(path);
+#endif
     return {};
 }
 
