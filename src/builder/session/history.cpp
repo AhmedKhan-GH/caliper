@@ -1146,7 +1146,7 @@ std::uint64_t StepHistory::epoch() const {
 
 SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint32_t kind,
                                         const SeriesCorrections& corrections, const std::vector<std::int64_t>& tail,
-                                        std::uint64_t seen_epoch) {
+                                        const std::vector<float>& tail_values, std::uint64_t seen_epoch) {
     constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
     SeriesEvents out;
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -1165,19 +1165,12 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
         if (corrections.last) old->second = *corrections.last;
         else impl_->newest.erase(old);
     }
-    for (const auto& [step, sample] : corrections.values) {
+    // Keeps one value of the series at its step in every ring, as append() keeps a value.
+    const auto keep = [&](std::int64_t step, float sample, bool trims) {
         for (Impl::Ring* rp : targets) {
-            const auto old = rp->values.find(step);
-            if (!sample) {
-                if (old != rp->values.end()) {
-                    rp->bytes -= old->second.nbytes();
-                    rp->values.erase(old);
-                }
-                continue;
-            }
             TensorResult one = TensorData::allocate(DType::f32, {});
             if (one.error) continue;
-            *reinterpret_cast<float*>(one.tensor.mutable_data()) = *sample;
+            *reinterpret_cast<float*>(one.tensor.mutable_data()) = sample;
             TensorData kept = std::move(one.tensor);
             if (!rp->steps.empty()) {
                 TensorResult t = apply_transforms(kept, rp->steps);
@@ -1190,14 +1183,37 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
                 rp->step_bytes = kept.nbytes();
                 resized = true;
             }
+            const auto old = rp->values.find(step);
             if (old != rp->values.end()) rp->bytes -= old->second.nbytes();
             rp->bytes += kept.nbytes();
             rp->values[step] = std::move(kept);
-            impl_->trim(*rp);
+            if (trims && !resized) impl_->trim(*rp);
+        }
+        if (resized) {
+            impl_->apply_budget();
+            resized = false;
         }
         impl_->cursor.latest = std::max(impl_->cursor.latest, step);
+    };
+    for (const auto& [step, sample] : corrections.values) {
+        if (sample) {
+            keep(step, *sample, true);
+            continue;
+        }
+        for (Impl::Ring* rp : targets)
+            if (const auto old = rp->values.find(step); old != rp->values.end()) {
+                rp->bytes -= old->second.nbytes();
+                rp->values.erase(old);
+            }
+        impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     }
-    for (std::size_t i = 0; i < tail.size(); ++i) {
+    // Each appended value in the order of its index: a stamp below the newest step of the
+    // series starts a new epoch, and then the value is kept. One call under the lock, so that
+    // an epoch of another thread comes before all of the values or after all of them. The
+    // rings are cut to their depth after the last value: a restart in the tail first erases
+    // the steps after it, so the cut does not take the older steps that the new run shares.
+    const std::size_t count = std::min(tail.size(), tail_values.size());
+    for (std::size_t i = 0; i < count; ++i) {
         if (tail[i] == absent) continue;
         const auto seen = impl_->newest.find(catalog_id);
         if (seen != impl_->newest.end() && tail[i] < seen->second) {
@@ -1205,9 +1221,11 @@ SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint
             out.restarts.push_back(i);
         }
         impl_->newest[catalog_id] = tail[i];
+        keep(tail[i], tail_values[i], false);
     }
+    for (Impl::Ring* rp : targets) impl_->trim(*rp);
     if (resized) impl_->apply_budget();
-    if (!corrections.values.empty() || !out.restarts.empty()) {
+    if (!corrections.values.empty() || count != 0) {
         impl_->fit_inactive();
         impl_->bounds();
     }

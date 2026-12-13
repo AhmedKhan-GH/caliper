@@ -235,6 +235,7 @@ private:
         std::uint64_t appended = 0;    // the first index that the track did not see
         caliper_builder::SeriesCorrections corrections;
         std::vector<std::int64_t> tail;   // the stamps of [appended, total)
+        std::vector<float> tail_values;   // and their values
     };
     // Compares the frame with what the track saw. `history_epoch`: StepHistory::epoch() now.
     // When a new epoch began since the last look, the values that the track saw belong to the
