@@ -1816,6 +1816,58 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         CHECK(why.find(p.token) == std::string::npos);
         CHECK(log.has(why));
     }
+    SUBCASE("control refusals and action results omit private links from the run bar and its log") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS};
+        p.welcome_control = true;
+        p.script31 = true;
+        p.defer_controls = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(rc != nullptr);
+        REQUIRE(poll_until(core, [&] { return rc->have(); }));
+        REQUIRE(rc->pause());
+        REQUIRE(rc->step(1));
+        REQUIRE(rc->run("save"));
+        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 3; }); }));
+        p.call([](FakeProducer& f) {
+            wire::ControlReply pause;
+            pause.request_id = f.controls_in[0].request_id;
+            pause.op = CALIPER_NET_OP_PAUSE;
+            pause.status = CALIPER_NET_STATUS_ERROR;
+            pause.error = Json::object();
+            pause.error.set("code", CALIPER_NET_ERR_FORBIDDEN);
+            pause.error.set("message", "cannot pause " + f.url());
+            f.send(pause);
+
+            wire::Error step;
+            step.in_reply_to = CALIPER_NET_MSG_CONTROL;
+            step.request_id = f.controls_in[1].request_id;
+            step.code = f.token;
+            step.message = "cannot step " + f.url();
+            f.send(step);
+
+            wire::ControlReply save;
+            save.request_id = f.controls_in[2].request_id;
+            save.op = CALIPER_NET_OP_RUN;
+            save.status = CALIPER_NET_STATUS_OK;
+            save.message = "saved from /v3/stream?token=another-synthetic-marker";
+            f.send(save);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->action_result("save") != nullptr; }));
+        CHECK(rc->counts().refused == 2);
+        CHECK(rc->notice().text == "step: refused");
+        CHECK_FALSE(rc->action_result("save")->error);
+        CHECK(rc->action_result("save")->text == "done");
+        const auto lines = rc->take_log();   // The App writes these lines to stderr.
+        CHECK(std::count(lines.begin(), lines.end(), "refused pause: forbidden") == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "refused step: refused") == 1);
+        for (const auto& line : lines) {
+            CHECK(line.find(p.token) == std::string::npos);
+            CHECK(line.find("?token=") == std::string::npos);
+        }
+    }
     SUBCASE("the requested session is absent and the server quotes it in an error") {
         const std::string missing = "private-missing-run";
         p.start();

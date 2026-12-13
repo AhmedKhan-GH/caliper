@@ -702,6 +702,12 @@ private:
     }
 
     void push_reply(ControlReply r) {
+        // RunControls logs both CONTROL_REPLY and ERROR, including action results.
+        // A malformed reply can also supply an arbitrary operation name.
+        if (contains_token(r.op)) r.op.clear();
+        if (contains_token(r.name)) r.name.clear();
+        if (contains_token(r.message)) r.message.clear();
+        filter_error(r.error_code, r.error_message);
         std::lock_guard<std::mutex> g(mu_);
         r.controls_version = controls_.version;
         if (replies_.size() >= kMaxReplies) replies_.pop_front();
@@ -805,7 +811,14 @@ private:
 
     // ---- the network thread ---------------------------------------------------------------------
     bool contains_token(const std::string& text) const {
-        return text.find(url_.token) != std::string::npos;
+        return text.find(url_.token) != std::string::npos ||
+               text.find("?" CALIPER_NET_TOKEN_PARAM "=") != std::string::npos ||
+               text.find("&" CALIPER_NET_TOKEN_PARAM "=") != std::string::npos;
+    }
+
+    void filter_error(std::string& code, std::string& message) const {
+        if (contains_token(code)) code = "refused";
+        if (contains_token(message)) message.clear();
     }
 
     void set_problem(const std::string& p) {
@@ -1226,6 +1239,7 @@ private:
         out.truncated = s.truncated;
         out.details = s.details;
         out.details_error = s.details_error.value_or("");
+        if (contains_token(out.details_error)) out.details_error = "the producer reported an error";
         std::lock_guard<std::mutex> g(mu_);
         if (selections_.size() >= CALIPER_NET_MAX_ITEM_SPACES && !selections_.count(s.space)) return;
         out.seq = ++sel_version_;
@@ -1467,6 +1481,7 @@ private:
             a.request_id = e.request_id;
             a.error_code = e.code.empty() ? std::string(CALIPER_NET_ERR_BAD_REQUEST) : e.code;
             a.error_message = e.message;
+            filter_error(a.error_code, a.error_message);
             push_program_answer(std::move(a));
             return;
         }
