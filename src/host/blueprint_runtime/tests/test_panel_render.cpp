@@ -1786,7 +1786,7 @@ return {draw = function(_ctx: UiContext) ui.text("Frame") end}
 )luau");
         const json r = ok(s, "blueprint.check", {{"text", bp}, {"width", 640}, {"height", 480}});
         INFO("host_slow=", r.dump());
-        CHECK(r["ok"] == false);
+        CHECK(r["ok"] == true);
         CHECK(r["runtime_errors"].empty());
         bool found_slow_lint = false;
         for (const auto& l : r["lint"]) {
