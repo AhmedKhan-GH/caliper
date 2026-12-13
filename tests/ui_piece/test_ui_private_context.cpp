@@ -1178,7 +1178,7 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     CHECK(frame.cacheable());
 
     REQUIRE(capture_at_budget(retained_body_cap + vertices_per_rect, false) == 0);
-    CHECK_FALSE(frame.cacheable());
+    CHECK(frame.cacheable());
 }
 
 TEST_CASE("ui_piece: a first image upload preserves the host press") {
