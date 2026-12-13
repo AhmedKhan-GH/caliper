@@ -83,7 +83,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN)
                 target_sources(caliper_producer_tests PRIVATE tests/test_producer_vulkan.cpp)
                 target_link_libraries(caliper_producer_tests PRIVATE volk::volk ${CMAKE_DL_LIBS})
                 set_tests_properties(caliper_producer_tests PROPERTIES RESOURCE_LOCK gpu
-                    ENVIRONMENT "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+                    ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
             endif()
             add_test(NAME caliper_gfx_vulkan_tests COMMAND caliper_gfx_vulkan_tests)
             set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES LABELS gfx RESOURCE_LOCK gpu
