@@ -1,14 +1,120 @@
 name: Nightly Tests
 on:
+  schedule:
+    - cron: '23 9 * * *'
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: {}
+concurrency:
+  group: nightly-tests-${{ github.ref }}
+  queue: max
 jobs:
+  guard:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      unchanged: ${{ steps.compare.outputs.unchanged }}
+    steps:
+      - name: Compare the default branch with the latest successful scheduled run
+        id: compare
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          # GitHub schedules this workflow only on the default branch.
+          if ! previous=$(gh api --method GET "$repo/actions/workflows/nightly.yml/runs" \
+              -f "branch=$GITHUB_REF_NAME" -f event=schedule -f status=success -F per_page=1 \
+              --jq '.workflow_runs[0].head_sha // empty') ||
+             ! head=$(gh api "$repo/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha'); then
+            echo '::warning::Could not check the nightly history or branch head. Run the tests.'
+            exit 0
+          fi
+
+          # A queued run uses its original commit. A guard-only success must also refer to a tested commit.
+          if [[ "$head" == "$previous" && "$head" == "$GITHUB_SHA" ]]; then
+            echo 'unchanged=true' >> "$GITHUB_OUTPUT"
+          fi
+
   native:
+    needs: guard
+    if: ${{ !cancelled() && needs.guard.outputs.unchanged != 'true' }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/build.yml
     with:
       nightly: true
   browser:
+    needs: guard
+    if: ${{ !cancelled() && needs.guard.outputs.unchanged != 'true' }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/web.yml
     with:
       nightly: true
+
+  report:
+    name: Report nightly failure
+    needs: [guard, native, browser]
+    if: >-
+      ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Publish the nightly issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # Actions expressions ignore case, but branch names are case-sensitive.
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || exit 0
+
+          repo="repos/$GITHUB_REPOSITORY"
+          run="$repo/actions/runs/$GITHUB_RUN_ID"
+          night=$(gh api "$run" --jq '.created_at[0:10]')
+          title="Nightly Tests Failure for $night"
+          marker="<!-- nightly-tests:$night -->"
+          attempt_marker="<!-- nightly-attempt:$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT -->"
+          link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+
+          # Keep the latest result for each job, including jobs retained from a partial rerun.
+          jobs=$(
+            for ((attempt = 1; attempt <= GITHUB_RUN_ATTEMPT; attempt++)); do
+              gh api --paginate "$run/attempts/$attempt/jobs?per_page=100" || exit 1
+            done | jq -rs '
+              reduce .[].jobs[] as $job ({}; .[$job.name] = $job.conclusion)
+              | to_entries[] | select(.key != "Report nightly failure")
+              | select(.value == "failure" or .value == "timed_out" or .value == "cancelled")
+              | "- <code>\(.key | @html)</code> (\(.value))"'
+          )
+          entry=$(printf '%s\n\n[Workflow run, attempt %s](%s)\n\n%s\n' "$attempt_marker" "$GITHUB_RUN_ATTEMPT" "$link" \
+            "${jobs:-GitHub did not list any failed jobs. See the workflow run for details.}")
+
+          # Use the original run date and include closed issues so a rerun updates the same report.
+          issue=$(gh api --paginate --slurp --method GET "$repo/issues" -f state=all \
+            -f 'creator=github-actions[bot]' -f "since=${night}T00:00:00Z" -F per_page=100 | \
+            jq -c --arg marker "$marker" '
+              first(.[][] | select(.pull_request == null and ((.body // "") | startswith($marker)))) // empty')
+          label=$(gh api --paginate "$repo/labels?per_page=100" --jq '.[] | select(.name == "nightly") | .name')
+          if [[ -z "$label" ]]; then
+            gh api --method POST "$repo/labels" -f name=nightly -f color=d73a4a --silent ||
+              gh api "$repo/labels/nightly" --silent
+          fi
+
+          if [[ -n "$issue" ]]; then
+            number=$(jq -r '.number' <<< "$issue")
+            body=$(jq -r --arg marker "$attempt_marker" --arg entry "$entry" '
+              .body | if contains($marker) then . else . + "\n\n" + $entry end' <<< "$issue")
+            gh api --method PATCH "$repo/issues/$number" -f "body=$body" --jq '.html_url'
+            gh api --method POST "$repo/issues/$number/labels" -f 'labels[]=nightly' --silent
+          else
+            body=$(printf '%s\n\n%s' "$marker" "$entry")
+            gh api --method POST "$repo/issues" -f "title=$title" -f "body=$body" \
+              -f 'labels[]=nightly' --jq '.html_url'
+          fi
