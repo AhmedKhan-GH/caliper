@@ -241,6 +241,18 @@ bool track_gesture(View& v, ImVec2 mouse, bool may_select, bool camera = false) 
         g.selecting = may_select && g.shift && g.button == 0;
         g.rect = g.alt;
     }
+    // Shift bypasses the camera. Use its remapped ImGui origin until a selection drag starts.
+    if (camera && g.down && g.selecting && !g.moved) {
+        const ImVec2 origin = io.MouseClickedPos[g.button];
+        if ((io.MouseDown[g.button] || io.MouseReleased[g.button]) && ImGui::IsMousePosValid(&origin)) {
+            g.x0 = origin.x;
+            g.y0 = origin.y;
+            if (g.lasso.size() == 2) {
+                g.lasso[0] = g.x0;
+                g.lasso[1] = g.y0;
+            }
+        }
+    }
     if (g.down && !(camera && !g.selecting) && !g.moved && std::hypot(mouse.x - g.x0, mouse.y - g.y0) > kClickSlop)
         g.moved = true;
     if (g.down && ImGui::IsItemDeactivated()) {
@@ -1125,7 +1137,8 @@ void draw_points(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
             }
             if (!g.moved) {   // the point under the press, with the camera of the press
                 uint64_t stride = 1;
-                const Pick pk = pick_point(v, mvp, p0, avail, ImVec2(g.x0, g.y0), half_px, att_ref, 8.0f, &stride);
+                const ImVec2 origin = g.selecting ? ImVec2(g.x0, g.y0) : ImVec2(g.press.x0, g.press.y0);
+                const Pick pk = pick_point(v, mvp, p0, avail, origin, half_px, att_ref, 8.0f, &stride);
                 if (pk.idx >= 0) emit(S, v, "pick", point_detail(v, pk.idx));
             }
         }
@@ -1479,7 +1492,7 @@ void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
         } else if (!g.moved && g.button == 0) {
             if (g.selecting && sc->clear_selection()) emit(S, v, "select", "{}");
             if (!g.selecting) {   // the item under the press, with the camera of the press
-                const ImVec2 t = target_px(g.x0, g.y0);
+                const ImVec2 t = target_px(g.press.x0, g.press.y0);
                 std::string why;
                 v.scene_click = sc->request_pick(t.x, t.y, &why);
             }
