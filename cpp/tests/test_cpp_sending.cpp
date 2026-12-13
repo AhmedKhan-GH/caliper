@@ -657,9 +657,26 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         return std::string("done-2");
     });
 
+    std::mutex sel_mu;
     std::vector<int64_t> last_sel;
+    // The session sends SELECTION before it calls on_select on its own thread.
+    // Wait for the callback with the hang guard of the test viewer.
+    auto selected = [&](const std::vector<int64_t>& want) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lk(sel_mu);
+                if (last_sel == want) return true;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
     caliper::ItemSpaceOptions sp_opts;
-    sp_opts.on_select = [&](const std::vector<int64_t>& ids) { last_sel = ids; };
+    sp_opts.on_select = [&](const std::vector<int64_t>& ids) {
+        std::lock_guard<std::mutex> lk(sel_mu);
+        last_sel = ids;
+    };
     auto sp = sess.items("batch", sp_opts);
     caliper::SeriesOptions loss_opts;
     loss_opts.items = "batch";
@@ -805,7 +822,7 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
             &sm, [](const wire::Selection& s) { return s.space == "batch" && s.items.size() == 2; }));
         CHECK(caliper_test::json_i64_vec(sm.items) == std::vector<int64_t>{2, 7});
         CHECK(sp.selection() == std::vector<int64_t>{2, 7});
-        CHECK(last_sel == std::vector<int64_t>{2, 7});
+        CHECK(selected({2, 7}));
 
         sp.select({4, 9});
         wire::Selection sm2;
