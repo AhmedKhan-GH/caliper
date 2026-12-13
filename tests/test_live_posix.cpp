@@ -375,6 +375,21 @@ TEST_CASE("live/posix: owner death unlinks names and keeps a reader's mapping") 
     CHECK_FALSE(shm_exists(ctl_name(test.token)));
 }
 
+TEST_CASE("live/posix: close removes only its own write-only record") {
+    Session test;
+    REQUIRE(ensure_dir(sessions_dir(test.root)));
+    const mode_t saved = umask(S_IRUSR);
+    auto client = open_client(test.root.c_str(), test.token.c_str());
+    umask(saved);
+    REQUIRE(client);
+    const std::string path = caliper_live_client_session_file(client.get());
+    struct stat st{};
+    REQUIRE(lstat(path.c_str(), &st) == 0);
+    CHECK((st.st_mode & 0777) == S_IWUSR);
+    client.reset();
+    CHECK_FALSE(std::filesystem::exists(path));
+}
+
 TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
     auto device = reader_device();
 #ifdef __APPLE__

@@ -130,6 +130,7 @@ struct CaliperLiveClient {
     std::string          session;
     std::string          ctl_shm;
     std::string          file;               // session file path, "" without one
+    int                  file_fd = -1;       // last successful session file replacement
     SessionFile          meta;               // what the file says (views/segments refreshed)
     CaliperLiveControl*  ctl = nullptr;
     std::shared_ptr<void> control;
@@ -160,7 +161,7 @@ struct CaliperLiveClient {
             meta.views.push_back(s->view_name);
             meta.segments.push_back(s->name);
         }
-        write_session_file(file, meta, nullptr);
+        write_session_file(file, meta, nullptr, &file_fd);
     }
 };
 
@@ -247,7 +248,7 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
         f.start_unix_ms = ctl->start_unix_ms;
         f.segments.assign(1, ctl_shm);
         std::string why;
-        if (!write_session_file(c->file, f, &why)) {
+        if (!write_session_file(c->file, f, &why, &c->file_fd)) {
             caliper_live_client_close(c);
             return fail<CaliperLiveClient*>(nullptr, "live_client_open: " + why);
         }
@@ -455,7 +456,10 @@ void caliper_live_client_close(CaliperLiveClient* c) {
     if (!c) return;
     // The file goes first: a lister never sees a closing session as live.
     if (!c->file.empty()) {
-        remove_session_file(c->file, c->meta);
+        if (c->file_fd >= 0) {
+            remove_session_file(c->file, c->meta, c->file_fd);
+            close(c->file_fd);
+        }
         std::lock_guard<std::mutex> lk(files_mu());
         files_open().erase(c->file);
     }

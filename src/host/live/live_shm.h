@@ -515,15 +515,18 @@ inline bool session_file_matches(const std::string& path, const struct stat& ide
     return lstat(path.c_str(), &now) == 0 && same_file(now, identity);
 }
 
-inline void remove_session_file(const std::string& path, const SessionFile& owner) {
+inline void remove_session_file(const std::string& path, const SessionFile& owner, int published_fd) {
     const SessionDirectoryLock lock(path);
-    if (!lock) return;
-    SessionFile f;
     struct stat identity{};
-    if (read_session_file(path, &f, &identity) && f.pid == owner.pid && f.session == owner.session &&
-        f.start_unix_ms == owner.start_unix_ms && f.proc_start_us == owner.proc_start_us &&
-        f.boot == owner.boot && session_file_matches(path, identity))
-        unlink(path.c_str());
+    if (!lock || fstat(published_fd, &identity) != 0 || identity.st_uid != getuid()) return;
+    // The descriptor pins the last inode we published even if umask removed read permission.
+    if (identity.st_mode & S_IRUSR) {
+        SessionFile f;
+        if (!read_session_file(path, &f) || f.pid != owner.pid || f.session != owner.session ||
+            f.start_unix_ms != owner.start_unix_ms || f.proc_start_us != owner.proc_start_us ||
+            f.boot != owner.boot) return;
+    }
+    if (session_file_matches(path, identity)) unlink(path.c_str());
 }
 
 // The client and the lister use the same control ownership checks.
@@ -531,7 +534,8 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale = 
 
 // Atomic replace: write <path>.tmp.<pid>, fsync-free (a viewer only needs a
 // complete file, not a durable one), rename over <path>. 0600.
-inline bool write_session_file(const std::string& path, const SessionFile& f, std::string* why) {
+inline bool write_session_file(const std::string& path, const SessionFile& f, std::string* why,
+                               int* published_fd = nullptr) {
     const SessionDirectoryLock lock(path);
     if (!lock) { if (why) *why = std::string("lock(session directory): ") + std::strerror(errno); return false; }
     const std::string tmp = path + ".tmp." + std::to_string((int)getpid());
@@ -552,11 +556,17 @@ inline bool write_session_file(const std::string& path, const SessionFile& f, st
         p += w;
         left -= (size_t)w;
     }
-    close(fd);
     if (rename(tmp.c_str(), path.c_str()) != 0) {
         if (why) *why = std::string("rename(session file): ") + std::strerror(errno);
+        close(fd);
         unlink(tmp.c_str());
         return false;
+    }
+    if (published_fd) {
+        if (*published_fd >= 0) close(*published_fd);
+        *published_fd = fd;
+    } else {
+        close(fd);
     }
     return true;
 }
