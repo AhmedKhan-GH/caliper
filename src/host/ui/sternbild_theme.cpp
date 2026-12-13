@@ -289,6 +289,44 @@ void reason_tooltip(const char* reason) {
 
 // ---- Style --------------------------------------------------------------------
 
+float DesktopZoom::factor() const {
+    return std::pow(1.2f, 0.5f * half_steps);
+}
+
+int DesktopZoom::percent() const {
+    return static_cast<int>(std::round(100.0f * factor()));
+}
+
+ImVec2 DesktopZoom::apply(ImGuiIO& io) const {
+    // ImGui lays out windows on integral coordinates. Keep the full drawable
+    // extent on each axis, even when a zoom level divides the window unevenly.
+    const float zoom = factor();
+    auto axis = [zoom](float& size, float& density) {
+        const float points = size;
+        const float pixels = std::round(points * density);
+        if (pixels <= 0.0f) {
+            size = 0.0f;
+            density = 1.0f;
+            return 1.0f;
+        }
+        size = std::max(1.0f, std::round(points / zoom));
+        density = pixels / size;
+        // Metal and Vulkan truncate this product to an integer.
+        if (size * density < pixels) density = std::nextafter(density, FLT_MAX);
+        return size / points;
+    };
+    ImVec2 units;
+    units.x = axis(io.DisplaySize.x, io.DisplayFramebufferScale.x);
+    units.y = axis(io.DisplaySize.y, io.DisplayFramebufferScale.y);
+
+    // Begin() sets the density of the current face. Draw lists also measure
+    // and draw other faces directly, before their first PushFont().
+    if ((io.BackendFlags & ImGuiBackendFlags_RendererHasTextures) && io.DisplayFramebufferScale.x > 0.0f)
+        for (ImFont* face : io.Fonts->Fonts)
+            face->CurrentRasterizerDensity = io.DisplayFramebufferScale.x;
+    return units;
+}
+
 void apply_style() {
     ImGuiStyle& st = ImGui::GetStyle();
 
@@ -416,25 +454,29 @@ void apply_style() {
 
 // ---- Draw-list primitives -----------------------------------------------------
 
-// A 1 px tall rectangle covers exactly one pixel row with no AA fringe at any
-// integer framebuffer scale. (Since 1.92.8 AddLine/AddLineH add the 0.5
-// offset themselves, so adding it here as well would straddle two rows.)
+// Keep the same pixel count at every position along a fractional grid.
+static float snap_pixel(float point, float density) {
+    return std::round(point * density) / density;
+}
+
 void rule_h(ImDrawList* dl, float x0, float x1, float y, ImU32 c) {
     x0 = ImFloor(x0);
     x1 = ImFloor(x1);
-    y = ImFloor(y);
+    const float density = ImMax(1.0f, ImGui::GetIO().DisplayFramebufferScale.y);
+    y = snap_pixel(ImFloor(y), density);
     if (x1 < x0)
         ImSwap(x0, x1);
-    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + 1.0f), c);
+    dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + std::round(density) / density), c);
 }
 
 void rule_v(ImDrawList* dl, float x, float y0, float y1, ImU32 c) {
-    x = ImFloor(x);
+    const float density = ImMax(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
+    x = snap_pixel(ImFloor(x), density);
     y0 = ImFloor(y0);
     y1 = ImFloor(y1);
     if (y1 < y0)
         ImSwap(y0, y1);
-    dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + 1.0f, y1), c);
+    dl->AddRectFilled(ImVec2(x, y0), ImVec2(x + std::round(density) / density, y1), c);
 }
 
 void open_star(ImDrawList* dl, ImVec2 centre, float tip_radius, ImU32 fill, ImU32 halo) {
@@ -544,8 +586,8 @@ void text_kerned(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 c,
     // the run's origin as AddText does, then place each glyph on the device
     // pixel grid (the rasteriser density: 2 on Retina).
     const float density = ImMax(font->CurrentRasterizerDensity, 1.0f);
-    const float x0 = ImFloor(pos.x);
-    const float y = ImFloor(pos.y);
+    const float x0 = snap_pixel(ImFloor(pos.x), density);
+    const float y = snap_pixel(ImFloor(pos.y), ImMax(ImGui::GetIO().DisplayFramebufferScale.y, 1.0f));
     const ImDrawListFlags saved = dl->Flags;
     dl->Flags |= ImDrawListFlags_TextNoPixelSnap;
     float pen = 0.0f;
@@ -560,7 +602,7 @@ void text_kerned(ImDrawList* dl, ImFont* font, float size, ImVec2 pos, ImU32 c,
             break;
         if (has_prev && use_display_kern)
             pen += display_kern(prev_cp, cp) * size;
-        const float x = x0 + ImFloor(pen * density + 0.5f) / density;
+        const float x = x0 + snap_pixel(pen, density);
         dl->AddText(font, size, ImVec2(x, y), c, s, s + n);
         pen += baked->GetCharAdvance(static_cast<ImWchar>(cp)) * scale + tracking_px;
         prev_cp = cp;

@@ -102,6 +102,22 @@ constexpr float key_button  = tokens::app::key_button;    // key_button height: 
 constexpr float tracking    = tokens::tracking::ui_label; // em tracking for uppercase labels
 }  // namespace metric
 
+// The desktop uses half levels of VS Code's 1.2^level scale. One full
+// level on either side of the default spans the original size to 144%.
+// The app owns this choice. Other ImGui contexts keep their own metrics.
+struct DesktopZoom {
+    static constexpr int minimum = 0;
+    static constexpr int default_steps = 2;
+    static constexpr int maximum = 4;
+    int half_steps = default_steps;
+
+    float factor() const;
+    int percent() const;
+    // Call once per frame after the platform supplies fresh window metrics,
+    // before ImGui consumes input. Returns logical units per window point.
+    ImVec2 apply(ImGuiIO& io) const;
+};
+
 // ---- Style ------------------------------------------------------------------
 // Applies the house palette and square geometry to the current ImGui context.
 // Sets FramePadding and ItemSpacing from the metrics above. Call once after
@@ -109,8 +125,7 @@ constexpr float tracking    = tokens::tracking::ui_label; // em tracking for upp
 void apply_style();
 
 // ---- Draw-list primitives (screen coordinates) -----------------------------
-// Rules fill exactly one pixel row/column as a 1 px filled rect (no AA
-// fringe at any framebuffer scale); callers pass integral coordinates.
+// Rules cover one logical pixel, snapped to whole device pixels.
 void rule_h(ImDrawList* dl, float x0, float x1, float y, ImU32 c = col::rule);
 void rule_v(ImDrawList* dl, float x, float y0, float y1, ImU32 c = col::rule);
 
