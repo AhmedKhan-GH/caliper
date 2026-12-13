@@ -598,6 +598,7 @@ struct UiSceneHost::Impl {
     std::set<caliper_draw::DrawFeed*> frame_feeds;
     std::set<std::string> frame_panels;
     bool borrowed_entities = false;
+    bool piece = false;
     BackendOpener opener;
     float pixel_scale = 1.0f;
     DrawFeedResolver draw_feed_resolver;
@@ -897,6 +898,17 @@ struct UiSceneHost::Impl {
             active.view->set_draw_feed(active.prev_draw_feed);
         }
         active.saved_borrowed_state = false;
+    }
+
+    SceneView* active_view() {
+        if (!piece || !active.borrowed) return active.view;
+        // A borrowed panel can disappear while the VM is suspended.
+        SceneView* current = nullptr;
+        if (!active.opts.panel.empty() && panel_scene_resolver)
+            current = panel_scene_resolver(active.opts.panel).view;
+        else if (!active.opts.live_scene.empty() && live_scene_resolver)
+            current = live_scene_resolver(active.opts.live_scene);
+        return current == active.view ? current : nullptr;
     }
 
     void evict_stale_viewports(int cur_frame, const ViewportKey& keep_key) {
@@ -1994,7 +2006,27 @@ void UiSceneHost::set_key_spaces(const std::map<std::string, caliper_ui::UiKeySp
 #endif
 }
 
+std::unique_ptr<UiSceneHost> UiSceneHost::make_piece_host() const {
+    auto host = std::make_unique<UiSceneHost>();
+    host->impl_->piece = true;
+    host->set_backend_opener(impl_->opener);
+    host->set_draw_feed_resolver(impl_->draw_feed_resolver);
+    host->set_panel_scene_resolver(impl_->panel_scene_resolver);
+    host->set_live_scene_resolver(impl_->live_scene_resolver);
+    return host;
+}
+
 void UiSceneHost::reset() {
+    retire_piece();
+    impl_->release_all_source_textures();
+}
+
+void UiSceneHost::retire_piece() {
+    // Cached image leases can still belong to the last complete body.
+    // Camera gestures, readbacks and staged marks belong to the old VM.
+    impl_->cpu_highlights.clear();
+    impl_->key_spaces = nullptr;
+    impl_->mask_frame_active = false;
     impl_->restore_borrowed_view();
     impl_->active = Impl::ActiveViewport{};
     impl_->next_suppress_left_drag = false;
@@ -2003,7 +2035,7 @@ void UiSceneHost::reset() {
 #if defined(CALIPER_HAVE_DRAW)
     impl_->masks.reset();
 #endif
-    impl_->release_all_source_textures();
+    begin_panel_frame();
 }
 
 void UiSceneHost::track_key_highlight(std::string_view space, const caliper_ui::UiPickKey& key,
@@ -2150,6 +2182,11 @@ std::vector<caliper::BoundSource> UiSceneHost::panel_sources(std::string_view pa
 }
 
 std::vector<caliper::BoundSource> UiSceneHost::frame_sources() const {
+    if (impl_->piece && impl_->retained_sources) {
+        auto states = impl_->retained_sources->states;
+        states.insert(states.end(), impl_->frame_sources.begin(), impl_->frame_sources.end());
+        return states;
+    }
     return impl_->retained_sources ? impl_->retained_sources->states : impl_->frame_sources;
 }
 
@@ -2165,8 +2202,8 @@ std::vector<caliper::BoundSource> UiSceneHost::current_sources(std::shared_ptr<c
 }
 
 std::shared_ptr<const caliper_ui::UiSceneProvider::SourceSnapshot> UiSceneHost::snapshot_sources(std::string_view panel) const {
-    if (impl_->retained_sources) return impl_->retained_sources;
     if (impl_->borrowed_entities) return {};
+    if (impl_->retained_sources) return impl_->retained_sources;
     auto out = std::make_shared<Impl::Sources>();
     out->states = impl_->frame_sources;
     out->panels = impl_->frame_panels;
@@ -2286,6 +2323,17 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     }
 
     if (base_feed && impl_->retained_sources) {
+        if (impl_->piece && !opts.panel.empty() && !impl_->retained_sources->panels.count(opts.panel)) {
+            // A script can name another panel for the first time in begin_viewport.
+            auto sources = std::make_shared<Impl::Sources>(*impl_->retained_sources);
+            sources->panels.insert(opts.panel);
+            if (auto feed = base_feed->snapshot()) {
+                const auto states = feed->sources();
+                sources->states.insert(sources->states.end(), states.begin(), states.end());
+                sources->feeds.emplace(base_feed, std::move(feed));
+            }
+            impl_->retained_sources = std::move(sources);
+        }
         const auto found = impl_->retained_sources->feeds.find(base_feed);
         base_feed = found != impl_->retained_sources->feeds.end() ? found->second.get() : nullptr;
     }
@@ -2465,6 +2513,7 @@ caliper_ui::UiSceneProvider::BeginResult UiSceneHost::begin_viewport(
     res.input.canvas = canvas_input;
     res.input.pick = vp.frame_click_pick;
     res.input.hover_pick = vp.hover_pick;
+    if (impl_->piece) impl_->restore_borrowed_view();
     return res;
 }
 
@@ -3826,7 +3875,7 @@ UiSceneHost::ResolvedTexture UiSceneHost::resolve_source_texture(
 }
 
 std::pair<float, float> UiSceneHost::world_to_pixels(double x, double y, double z) const {
-    if (!impl_->active.open || !impl_->active.view)
+    if (!impl_->active.open || !impl_->active_view())
         return {0.0f, 0.0f};
     return impl_->project_world_to_pixels(
         *impl_->active.view,
@@ -3841,7 +3890,7 @@ std::pair<float, float> UiSceneHost::world_to_pixels(double x, double y, double 
 }
 
 std::tuple<double, double, double> UiSceneHost::pixels_to_world(float px, float py, double z) const {
-    if (!impl_->active.open || !impl_->active.view)
+    if (!impl_->active.open || !impl_->active_view())
         return {0.0, 0.0, z};
     return impl_->unproject_pixels_to_world(
         *impl_->active.view,
@@ -3874,7 +3923,7 @@ void UiSceneHost::suppress_left_drag_camera() {
     Impl::ViewportEntry& vp = *impl_->active.entry;
     vp.gesture_captured_this_frame = true;
     if (vp.drag_down && vp.drag_button == 0) {
-        if (impl_->active.view && vp.press.down) {
+        if (impl_->active_view() && vp.press.down) {
             const float rect_h = std::max(1.0f, impl_->active.rmax.y - impl_->active.rmin.y);
             ScenePress press_view{*impl_->active.view, rect_h, false};
             press_view.restore(vp.press.base);
@@ -3919,7 +3968,15 @@ caliper_ui::UiSceneInput UiSceneHost::finish_viewport(ImDrawList* dl) {
         return out;
 
     Impl::ViewportEntry& vp = *impl_->active.entry;
-    SceneView* view = impl_->active.view;
+    SceneView* view = impl_->active_view();
+    auto& active = impl_->active;
+    if (view && impl_->piece && active.borrowed) {
+        active.saved_borrowed_state = true;
+        active.prev_scale_bar = view->scale_bar_on();
+        active.prev_draw_feed = view->draw_feed();
+        view->set_scale_bar(active.opts.scale_bar.value_or(false));
+        view->set_draw_feed(active.feed);
+    }
     const ImVec2 p0 = impl_->active.rmin;
     const ImVec2 p1 = impl_->active.rmax;
     const float rect_w = std::max(1.0f, p1.x - p0.x);

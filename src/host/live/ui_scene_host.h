@@ -81,6 +81,10 @@ public:
     // Releases all owned SceneView GPU resources. Must be called BEFORE the
     // underlying caliper_gfx::Backend is destroyed.
     void reset();
+    // Each live piece can suspend a viewport between renderer requests.
+    std::unique_ptr<UiSceneHost> make_piece_host() const;
+    void retire_piece();
+
 
     // Returns the SceneView for an active (panel_id, viewport_id) pair, or nullptr.
     SceneView* viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;

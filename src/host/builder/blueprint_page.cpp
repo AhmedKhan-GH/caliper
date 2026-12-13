@@ -230,7 +230,7 @@ std::string folder_name(const std::string& path) {
 
 struct BlueprintPage::Impl {
     std::unique_ptr<BlueprintTextures> textures = std::make_unique<BlueprintTextures>();
-    std::unique_ptr<BlueprintRuntime> runtime = std::make_unique<BlueprintRuntime>(*textures);
+    std::unique_ptr<BlueprintRuntime> runtime = std::make_unique<BlueprintRuntime>(*textures, /*live_pieces=*/true);
     std::unique_ptr<PageSource> source;
     cb::Session* bound = nullptr;   // the session `source` reads
 
@@ -1172,6 +1172,18 @@ struct BlueprintPage::Impl {
                 }
             }
             if (loading.gate() && !loading.gate()->complete()) runtime->collect_loading_sources();
+            // A project cover hides the body. Its foreground Stop or Restart
+            // control still owns the same rectangle as on an open page.
+            if (runtime->page_covered() || page_cover) {
+                for (const auto& panel : runtime->layout().panels) {
+                    const auto output = runtime->ui_panel_output(panel.id);
+                    if (!output || (!output->running && !output->stopped) || output->widgets.empty()) continue;
+                    const auto& control = output->widgets.back();
+                    const auto& r = control.rect;
+                    items["ui:" + panel.id + ":" + control.label] =
+                        ImRect(ImVec2(r[0], r[1]), ImVec2(r[0] + r[2], r[1] + r[3]));
+                }
+            }
             // The draw may open the page (no visible data panel is Loading) or start a new scope.
             const bool opening_project = recovering && app->worker_busy();
             if (!building() && (runtime->page_covered() || opening_project)) {
