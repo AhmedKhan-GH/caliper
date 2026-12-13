@@ -65,13 +65,20 @@ struct ChatItem {
     std::vector<WidgetDiffLine> compact;
     std::string approval;  // approval: its id
     std::uint64_t seq = 0; // applied: the journal seq of the command that ran without a card
-    bool expanded = false; // thought: shown in full; permission: the full diff instead of the compact one
 };
 
 // "person", "agent", "thought", "tool", "plan", "permission", "approval",
 // "stop", "notice", "applied"; false for another name.
 const char* chat_item_kind_name(ChatItem::Kind kind);
 bool chat_item_kind_from_name(const std::string& name, ChatItem::Kind* out);
+
+// The chat's state, and its name in the header ("no_agent", "idle", ...).
+enum class ChatState { no_agent, idle, starting, ready, running, cancelling, needs_login, exited, failed };
+const char* chat_state_name(ChatState state);
+// The state of a header's name. "none", the name before the chat is made, is
+// idle: a window may send then, as chat.send makes the chat and starts its
+// agent. False for another name.
+bool chat_state_from_name(const std::string& name, ChatState* out);
 
 // What the pane's header shows of the chat.
 struct ChatHeader {
@@ -96,6 +103,7 @@ struct ChatSnapshot {
     ChatHeader header;
     std::uint64_t stamp = 0;       // the stamp of the newest change
     std::vector<ChatItem> items;   // in the conversation's order, which is the order of their serials
+    std::uint64_t trim_stamp = 0;  // the stamp of the last drop of the oldest items, 0 for none
 };
 
 // The JSON forms of chat.get. An item leaves out each field that is empty or
@@ -105,11 +113,12 @@ nlohmann::json chat_item_to_json(const ChatItem& item);
 bool chat_item_from_json(const nlohmann::json& j, ChatItem* out, std::string* why = nullptr);
 nlohmann::json chat_header_to_json(const ChatHeader& header);
 bool chat_header_from_json(const nlohmann::json& j, ChatHeader* out, std::string* why = nullptr);
-// {"header", "stamp", "items"}.
+// {"header", "stamp", "trim_stamp", "items"}.
 nlohmann::json chat_snapshot_to_json(const ChatSnapshot& snapshot);
 bool chat_snapshot_from_json(const nlohmann::json& j, ChatSnapshot* out, std::string* why = nullptr);
 
-// One page of chat.get: {"header", "stamp", "items", "more", "reset"}. The
+// One page of chat.get: {"header", "stamp", "trim_stamp", "items", "more",
+// "reset"}, with `trimmed` as its trim_stamp. The
 // items are those of `items` with a stamp after `since`, in stamp order, as
 // many as fit in `max_bytes` of JSON and at least one; `more` says that others
 // wait, and the next page starts after the stamp of the last item. A `since`

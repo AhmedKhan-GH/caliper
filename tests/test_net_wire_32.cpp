@@ -32,6 +32,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "test_wait.h"
 
 using namespace caliper_net;
 using namespace caliper_net::wire;
@@ -1596,7 +1597,7 @@ struct World {
     std::vector<std::unique_ptr<Peer>> peers;
     // Hang guard: stops a stuck test, not a speed bar.
     bool until(const std::function<bool()>& done, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
         while (std::chrono::steady_clock::now() < end) {
             for (auto& p : peers) p->poll();
             if (done()) return true;

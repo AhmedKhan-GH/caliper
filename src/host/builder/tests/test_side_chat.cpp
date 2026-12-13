@@ -17,6 +17,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_host;
 namespace acp = caliper_builder::acp;
@@ -56,7 +57,7 @@ struct Fixture {
 };
 
 bool pump_until(SideChat& chat, const std::function<bool()>& cond, int ms = 20000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         chat.update();
         if (cond()) return true;
@@ -932,12 +933,13 @@ TEST_CASE("side chat data: the conversation round-trips through chat.get's JSON 
     }
     CHECK(newest == chat.stamp());
 
-    const ChatSnapshot snapshot{chat.header(), chat.stamp(), chat.items()};
+    const ChatSnapshot snapshot{chat.header(), chat.stamp(), chat.items(), 9};
     const json j = chat_snapshot_to_json(snapshot);
     ChatSnapshot back;
     std::string why;
     REQUIRE_MESSAGE(chat_snapshot_from_json(j, &back, &why), why);
     CHECK(chat_snapshot_to_json(back) == j);
+    CHECK(back.trim_stamp == 9);
     CHECK(back.header.state == "running");
     CHECK(back.header.agent == "Stub agent");
     CHECK(back.header.agent_mode == "plan");
@@ -1037,6 +1039,22 @@ TEST_CASE("side chat data: a change of the header alone takes a stamp that the e
     CHECK(chat.stamp() == stamp + 1);
 }
 
+TEST_CASE("side chat data: a state's name in the header reads back as the state, and none as idle") {
+    for (ChatState s : {ChatState::no_agent, ChatState::idle, ChatState::starting, ChatState::ready, ChatState::running,
+                        ChatState::cancelling, ChatState::needs_login, ChatState::exited, ChatState::failed}) {
+        ChatState back = s == ChatState::idle ? ChatState::failed : ChatState::idle;
+        REQUIRE(chat_state_from_name(chat_state_name(s), &back));
+        CHECK(back == s);
+    }
+    // Before the chat is made: a window may send, as chat.send makes the chat.
+    ChatState none = ChatState::no_agent;
+    REQUIRE(chat_state_from_name(ChatHeader{}.state, &none));
+    CHECK(none == ChatState::idle);
+    ChatState other = ChatState::ready;
+    CHECK_FALSE(chat_state_from_name("stopped", &other));
+    CHECK(other == ChatState::ready);
+}
+
 TEST_CASE("side chat data: a page of chat.get holds what changed after a stamp, and a trim resets the reader") {
     Fixture f("chat-page");
     SideChat chat(f.options());
@@ -1047,6 +1065,7 @@ TEST_CASE("side chat data: a page of chat.get holds what changed after a stamp, 
     CHECK(all["items"].size() == 5);
     CHECK(all["more"] == false);
     CHECK(all["reset"] == false);
+    CHECK(all["trim_stamp"] == 0);
     // After the third item's stamp: the last two, oldest change first.
     const std::uint64_t third = chat.items()[2].stamp;
     const json later = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), third, std::size_t(1) << 20);
@@ -1082,6 +1101,7 @@ TEST_CASE("side chat data: a page of chat.get holds what changed after a stamp, 
         ++pages;
         const json r = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), since, tenth);
         CHECK(r["reset"] == first);
+        CHECK(r["trim_stamp"] == chat.trim_stamp());
         first = false;
         for (const json& it : r["items"]) CHECK(seen.insert(it["serial"].get<std::uint64_t>()).second);
         if (!r["more"].get<bool>()) break;

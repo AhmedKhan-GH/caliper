@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "../../tests/test_wait.h"
 
 namespace caliper_test {
 
@@ -62,7 +63,7 @@ public:
     bool connect(const std::string& ws_url, int timeout_ms = 5000, wire::Welcome* out_welcome = nullptr) {
         std::string err;
         if (!client_->connect(ws_url, &err)) return false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
         bool sent_hello = false;
         while (std::chrono::steady_clock::now() < deadline) {
             auto evs = client_->poll(20);
@@ -139,7 +140,7 @@ public:
     template <typename MsgT>
     bool wait_for(MsgT* out, std::function<bool(const MsgT&)> pred = nullptr, int timeout_ms = 5000,
                   std::shared_ptr<const caliper_net::Bytes>* keep_raw = nullptr) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
         for (;;) {
             for (auto it = inbox_.begin(); it != inbox_.end(); ++it) {
                 if (auto* p = std::get_if<MsgT>(&it->msg)) {
@@ -157,7 +158,7 @@ public:
     }
 
     bool wait_for_any(ReceivedFrame* out, int timeout_ms = 5000) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
         for (;;) {
             if (!inbox_.empty()) {
                 if (out) *out = std::move(inbox_.front());
