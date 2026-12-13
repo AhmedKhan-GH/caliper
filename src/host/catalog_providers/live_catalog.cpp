@@ -824,9 +824,10 @@ LiveCatalog::SeriesLook LiveCatalog::look_series(SeriesTrack& t, const ViewFrame
                 if (was != absent) corrected.try_emplace(was);
                 if (now != absent) corrected.try_emplace(now);
             }
+            // A rewrite of values without stamps corrects no step and moves no boundary.
             for (const std::int64_t was : t.stamps)
-                if (was != absent) look.corrections.previous_last = was;
-            for (std::uint64_t i = first; i < look.appended; ++i) {
+                if (!corrected.empty() && was != absent) look.corrections.previous_last = was;
+            for (std::uint64_t i = first; !corrected.empty() && i < look.appended; ++i) {
                 const std::int64_t now = stamps[i - first];
                 if (now != absent) look.corrections.last = now;
                 if (const auto it = corrected.find(now); it != corrected.end()) it->second = data[i - first];

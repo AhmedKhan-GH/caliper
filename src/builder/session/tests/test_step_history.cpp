@@ -950,3 +950,18 @@ TEST_CASE("a content made before another source began a new epoch is not written
     CHECK(kept.skipped);
     CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0});
 }
+
+TEST_CASE("the events of a series report an epoch that began after the caller's look") {
+    StepHistory h;
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint +
+                      "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
+                "foreign");
+    CHECK_FALSE(h.series_events("live:loss", 4, {}, {0, 1}, h.epoch()).foreign);
+    const std::uint64_t seen = h.epoch();
+    h.append("live:other", 7, filled({1}, 7));
+    h.append("live:other", 2, filled({1}, 2));
+    const SeriesEvents events = h.series_events("live:loss", 4, {}, {2, 3}, seen);
+    CHECK(events.foreign);
+    CHECK(events.restarts.empty());
+    CHECK(events.epoch == h.epoch());
+}

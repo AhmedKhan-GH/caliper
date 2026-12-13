@@ -36,7 +36,7 @@ struct Restart {
         o.history = &history;
         return o;
     }
-    // One frame of a stamped series: its values are 100 * update + index unless given.
+    // One frame of a stamped series: its values are their indices in the view unless given.
     struct Series {
         std::string name;
         std::vector<std::int64_t> stamps;
@@ -264,4 +264,12 @@ TEST_CASE("correction: a stamp moves below a step that left the view") {
     r.frame({{"act", {4, 5, 6, 2}, {4, 5, 6, 7}, 8}});
     r.frame({{"act", {4, 5, 6, 2}, {4, 5, 6, 7}, 8}});
     EXPECT_STATE(r, "act: 0=0 1=1 2=7 3=3 4=4 5=5 6=6 | quiet: | latest 7");
+}
+
+TEST_CASE("correction: only values without a stamp are rewritten before a restart") {
+    Restart r;
+    r.frame({{"act", {10, INT64_MIN, INT64_MIN, INT64_MIN}, {1, 2, 3, 4}, 4}});
+    r.frame({{"act", {INT64_MIN, INT64_MIN, INT64_MIN, INT64_MIN}, {2, 9, 4, 5}, 5}});
+    r.frame({{"act", {INT64_MIN, INT64_MIN, INT64_MIN, 5}, {9, 4, 5, 6}, 6}});
+    EXPECT_STATE(r, "act: 5=6 | quiet: | latest 5");
 }
