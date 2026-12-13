@@ -1889,6 +1889,65 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
             CHECK(line.find("?token=") == std::string::npos);
         }
     }
+    SUBCASE("text controls keep their values while the App omits private log text") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_TEXT_PARAMS};
+        p.welcome_control = true;
+        p.defer_controls = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(rc != nullptr);
+        const std::string current = "run-" + p.token;
+        const std::string pending = "next&token=another-synthetic-marker";
+        p.call([&](FakeProducer& f) {
+            wire::Controls c;
+            c.run.set("state", CALIPER_NET_RUN_RUNNING);
+            Json param = Json::object();
+            param.set("name", "prompt");
+            param.set("type", CALIPER_NET_PARAM_TEXT);
+            param.set("value", current);
+            param.set("pending", pending);
+            c.params.push(param);
+            param.set("name", "caption");
+            param.set("value", "ordinary text");
+            param.set("pending", "next caption");
+            c.params.push(param);
+            f.send(c);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->have(); }));
+        REQUIRE(rc->state().params.size() == 2);
+        CHECK(rc->state().params.front().value == Json(current));
+        CHECK(rc->state().params.front().pending == Json(pending));
+        REQUIRE(rc->set("prompt", Json("new text")));
+        REQUIRE(rc->set("caption", Json("new caption")));
+        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 2; }); }));
+        p.call([](FakeProducer& f) {
+            for (const auto& request : f.controls_in) {
+                wire::ControlReply reply;
+                reply.request_id = request.request_id;
+                reply.op = request.op;
+                reply.status = CALIPER_NET_STATUS_OK;
+                reply.value = request.name == "prompt" ? Json(f.url()) : request.value;
+                f.send(reply);
+            }
+        });
+        REQUIRE(poll_until(core, [&] { return rc->counts().replies == 2; }));
+        CHECK(rc->shown_value(rc->state().params.front()) == Json(p.url()));
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        auto lines = rc->take_log();
+        for (auto& line : lines) line = net->display_text(line, "control update (private)");
+        CHECK(std::count(lines.begin(), lines.end(), "control update (private)") == 3);
+        CHECK(std::count(lines.begin(), lines.end(), "param caption = ordinary text") == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "param caption pending next caption") == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "set caption = new caption") == 1);
+        for (const auto& line : lines) {
+            CHECK(line.find(p.token) == std::string::npos);
+            CHECK(line.find("token=") == std::string::npos);
+        }
+    }
     SUBCASE("the requested session is absent and the server quotes it in an error") {
         const std::string missing = "private-missing-run";
         p.start();

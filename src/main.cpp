@@ -2851,7 +2851,9 @@ private:
     void note_control_lines() {
         caliper_live::RunControls* rc = live_.controls();
         if (!rc) return;
-        for (const std::string& line : rc->take_log()) caliper_host::StderrLine() << "[live] " << line;
+        // A completed line can include a current, pending or accepted text value.
+        for (const std::string& line : rc->take_log())
+            caliper_host::StderrLine() << "[live] " << live_display_text(line, "control update (private)");
     }
 
     // The UI drivers' presses as the platform delivers them (CALIPER_TEST_UI's and
