@@ -156,25 +156,31 @@ The rename of a save, by the app or by this script, replaces a symbolic link at 
 
 ### Reload
 
-The app reloads the file when it changes on disk, with no restart. Before each agent command that the modes govern, the app compares the size, modification time and identity of the file with the last read. The app also makes this check once per frame. Thus settings, the chat header, the Allow all banner and the status bar show the change at once. A reload applies a change in both directions: a new rule or a looser mode applies, and a removed rule or a stricter mode applies.
+The app reloads the file when it changes on disk, with no restart. Before each governed agent command, the app compares the size, modification time, identity, permission bits and owner of the file with the last read. The app also makes this check once per frame. Thus settings, the chat header, the Allow all banner and the status bar show the change at once. A reload applies a change in both directions: a new rule or a looser mode applies, and a removed rule or a stricter mode applies.
 
-After a reload that changes the modes, the rules or the errors, the app writes one line to standard error and to the activity log. The line starts with `agent-permissions.json reloaded`, then it names Allow all when Allow all is on and the number of errors when the file has errors. A mode that you chose in the app and that the app could not save stays in effect after a reload. The rules for this session also stay.
+When a reload changes the modes, the rules or the errors, the app writes a line to standard error and an activity log entry. The line starts with `[session] agent-permissions.json reloaded`, then it names Allow all when Allow all is on and the number of errors when the file has errors. A mode that you chose in the app and that the app could not save stays in effect after a reload. The rules for this session also stay.
 
 Each save of the app reads the file again under its lock before the app writes it, thus your edit stays in the file. An editor takes no lock. Thus an edit that an editor saves while the app writes the file can be lost. A script that takes the lock, as in the example, prevents this loss. When an editor saves the file in place, the app can read a partial file. The app then shows an error, and it reads the complete file at the next change.
 
 ### Invalid File
 
-A file with an error grants nothing. No rule from it applies, and Accept edits and Allow all read as Ask. Read only still applies, because it only restricts. The file has an error in each of these cases:
+A file with an error grants nothing. No rule from it applies, and Accept edits and Allow all read as Ask. The app cannot use the file at all in these cases, and it then applies the defaults, Ask and no rules:
 
-- It is larger than 1 MiB, another user owns it, or other users or the group can write it.
-- It is not a JSON object, or its `version` is not the integer 1.
-- It has a field other than `version`, `modes` and `rules`, or a mode key or a mode value that the table does not list.
-- A rule has other fields than `agent` and `command`, an agent that is not an agent id, or a command that no rule covers.
-- A rule of `run.set_param`, `run.action`, `intervene.set` or `intervene.clear` has no target, or the file has more than 4096 rules.
+- The app cannot read the file, or the file is larger than 1 MiB.
+- Another user owns the file, or other users or the group can write it.
+- The file is not a JSON object, or its `version` is not the integer 1.
 
-Settings show the number of errors and the first error under Permissions. When you fix an error, the reload shows the next error at once. A file that the app cannot read gives the defaults, Ask and no rules, until the next read succeeds.
+In the other cases of an error, Read only in the file still applies, because it only restricts. These cases are:
 
-The app does not write over a file with errors, thus the file keeps your text. When you choose a mode or Always allow, the save fails with the message "The agent permissions could not be saved: the file has errors. Fix them, then choose again." A mode other than Allow all applies in the app at once. Allow all and an Always allow rule apply only after a successful save. The card then stays open, and you can choose Allow once or Allow always for this session.
+- The file has a field other than `version`, `modes` and `rules`.
+- `modes` is not an object, or it has a key or a value that the table does not list.
+- `rules` is not a list, or it holds more than 4096 rules.
+- A rule is not an object with exactly the two string fields `agent` and `command`, or its agent is not an agent id.
+- A rule names a command that no rule covers, or a rule of `run.set_param`, `run.action`, `intervene.set` or `intervene.clear` has no target.
+
+Settings show the number of errors and the first error under Permissions. An error names a key of the file only when the key is a valid agent id. When you fix an error, the reload shows the next error at once. After a read fails, the app reads the file again at the next check.
+
+The app does not write over a file with errors, thus the file keeps your text. When you choose a mode or Always allow, the save fails with the message "The agent permissions could not be saved: the file has errors. Fix them, then choose again." A mode other than Allow all applies in the app at once. Allow all and an Always allow rule apply only after a successful save. The card then stays open, and you can choose Allow once or Allow always for this session. When you fix the file, the reload removes the message.
 
 ### Rule Coverage
 
