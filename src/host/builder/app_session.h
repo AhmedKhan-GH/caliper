@@ -441,10 +441,28 @@ void gate_command_script(AppSession::Options* o, bool scripts_allowed, std::stri
 std::string allow_all_status(const caliper_builder::Session& s);
 // The Permissions section's note, "" when the file has no errors and holds
 // what the session holds. While the file has errors: their count and the
-// first (Session::permission_errors()). After a failed save: why. While a
+// first (Session::permission_errors()). While it holds rules for commands
+// that can run Python code (rule_runs_code()): their count and the first,
+// which do not apply. After a failed save: why. While a
 // mode in use differs from the file's: which mode the file still holds and
 // returns at the next launch. After either, that choosing the mode again
 // saves it.
 std::string permission_save_note(const caliper_builder::Session& s);
+// The side chat's notice of a change that another writer made to
+// agent-permissions.json (Session::permission_change()), empty for none: one
+// line for each mode that changed ("Side chat: Allow all, was Ask"), then
+// each rule added ("Always allow blueprint.edit for opencode"), then each
+// rule removed, each with the word of its button: "End" for a mode that
+// became Allow all, "Revoke" for an added rule, "" for the rest and for a
+// line that the file no longer holds. An added rule for a command that can
+// run Python code says that it never applies.
+std::vector<std::pair<std::string, std::string>> permission_notice(const caliper_builder::Session& s);
+// What the button of the notice's line `line`, shown with the text `text`,
+// does: End sets that mode to Ask, or never looser than the mode in use, as
+// the Allow all banner's End does, and
+// Revoke removes the rule from the file, as Settings' Revoke does (a failed
+// save then shows in Settings' note). False for a line without a button, a
+// line that no longer has that text, and an End whose save failed.
+bool permission_notice_act(caliper_builder::Session& s, std::size_t line, const std::string& text);
 
 }  // namespace caliper_host

@@ -13,6 +13,7 @@
 #include <iterator>
 #include <sstream>
 #include <system_error>
+#include <unordered_set>
 
 #ifdef _WIN32
 #include <process.h>
@@ -77,17 +78,23 @@ bool valid_target_name(std::string_view command, std::string_view name) {
     return true;
 }
 
-// The commands whose card never offers a rule: those whose card is bound to
-// the content it shows, and the start or fork of a managed run, which runs
-// Python code (Session::approval_offers_rules()).
+// The commands whose card is bound to the content it shows: no card of
+// theirs offers a rule (Session::approval_offers_rules()), and a rule for one
+// is an error of the file.
 bool never_a_rule(std::string_view command) {
     static constexpr std::string_view kNever[] = {"instrument.copy", "instrument.rename", "instrument.remove",
                                                   "instrument.save", "blueprint.new",     "blueprint.open",
-                                                  "instrument.open", "run.start",         "run.fork"};
+                                                  "instrument.open"};
     return std::find(std::begin(kNever), std::end(kNever), command) != std::end(kNever);
 }
 
 }  // namespace
+
+bool rule_runs_code(std::string_view command) {
+    static constexpr std::string_view kCode[] = {"loader.run", "loader.create", "loader.update", "run.start",
+                                                 "run.fork"};
+    return std::find(std::begin(kCode), std::end(kCode), command) != std::end(kCode);
+}
 
 const char* agent_mode_name(AgentMode mode) {
     switch (mode) {
@@ -204,7 +211,7 @@ bool rule_command_allowed(std::string_view command) {
     const std::string_view name = command.substr(0, colon);
     if (colon != std::string_view::npos && (!rule_takes_target(name) || !valid_target_name(name, command.substr(colon + 1))))
         return false;
-    if (never_a_rule(name)) return false;
+    if (never_a_rule(name) || rule_runs_code(name)) return false;
     const CommandDescriptor* d = find_command_descriptor(name);
     return d && d->agents && d->effect != CommandEffect::read;
 }
@@ -310,6 +317,13 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
                     fault("Ignored " + where + ", whose agent is not an agent id.");
                     continue;
                 }
+                // A rule for a command that can run Python code stays in the
+                // file, so that a save keeps it, and never applies.
+                if (rule_runs_code(rule.command)) {
+                    if (std::find(out.file.rules.begin(), out.file.rules.end(), rule) == out.file.rules.end())
+                        out.file.rules.push_back(std::move(rule));
+                    continue;
+                }
                 if (!rule_command_allowed(rule.command)) {
                     fault("Ignored " + where + ", whose command is not one an agent may be allowed.");
                     continue;
@@ -384,6 +398,24 @@ std::string agent_permissions_text(const AgentPermissionsFile& file) {
                     {"modes", {{"chat", agent_mode_name(file.chat)}, {"mcp", agent_mode_name(file.mcp)}}},
                     {"rules", rules}};
     return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+}
+
+AgentPermissionsChange agent_permissions_change(const AgentPermissionsFile& before, const AgentPermissionsFile& after) {
+    AgentPermissionsChange out;
+    if (before.chat != after.chat) out.modes.push_back({AgentPrincipal::chat, before.chat, after.chat});
+    if (before.mcp != after.mcp) out.modes.push_back({AgentPrincipal::mcp, before.mcp, after.mcp});
+    // An agent id holds no newline (valid_rule_agent()), so the pair is one key.
+    auto missing = [](const std::vector<AgentRule>& from, const std::vector<AgentRule>& in) {
+        std::unordered_set<std::string> held;
+        for (const AgentRule& r : in) held.insert(r.agent + '\n' + r.command);
+        std::vector<AgentRule> out;
+        for (const AgentRule& r : from)
+            if (!held.count(r.agent + '\n' + r.command)) out.push_back(r);
+        return out;
+    };
+    out.added = missing(after.rules, before.rules);
+    out.removed = missing(before.rules, after.rules);
+    return out;
 }
 
 Error write_agent_permissions(const std::string& path, const AgentPermissionsFile& file,

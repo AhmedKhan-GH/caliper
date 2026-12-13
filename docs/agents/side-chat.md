@@ -93,7 +93,7 @@ A command that runs without a card because of a mode or rule appears as an APPLI
 
 Settings (⌘,) configure the saved mode of the side chat and of Caliper MCP clients, Allow all included. They list saved rules under Permissions, each with Revoke. The modes and rules live in `agent-permissions.json` in the app-data folder, readable and writable only by you. You can also write this file by hand or from a script, as [Permissions File](#permissions-file) describes. No command, endpoint, Model Context Protocol tool, environment variable, command-line flag, or blueprint sets a mode or a rule.
 
-An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. The app reloads the file when it changes, thus an edit by such an agent applies at its next command, not at the next launch. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper AI in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
+An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. The app reloads the file when it changes, thus an edit by such an agent applies at its next command, not at the next launch. The side chat then shows a notice that names each change, with Revoke for each added rule, as [Change Notice](#change-notice) describes. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper AI in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
 
 ## Permissions File
 
@@ -107,7 +107,7 @@ An agent with its own file access can edit `agent-permissions.json`, thus the fi
 | `modes` | object | No | The keys `chat` and `mcp`, with the values `ask`, `accept_edits`, `read_only` or `allow_all`. An absent key means `ask`. |
 | `rules` | list | No | Objects with exactly the two fields `agent` and `command`. |
 | `rules[].agent` | string | Yes | `mcp` for Caliper MCP and the other clients of Caliper API, or a side chat agent id: `claude`, `codex`, `antigravity`, `opencode`, `ollama` or `custom`. An agent id has 1 to 64 characters of `a-z`, `0-9`, `_` and `-`. |
-| `rules[].command` | string | Yes | A command name from [Caliper MCP Commands](../reference/mcp-commands.md) that a rule can cover. `run.set_param`, `run.action`, `intervene.set` and `intervene.clear` take a target after a colon, such as `run.set_param:lr`. |
+| `rules[].command` | string | Yes | A command name from [Caliper MCP Commands](../reference/mcp-commands.md) that a rule can cover. `run.set_param`, `run.action`, `intervene.set` and `intervene.clear` take a target after a colon, such as `run.set_param:lr`. A rule for `instrument.copy`, `instrument.rename`, `instrument.remove`, `instrument.save`, `blueprint.new`, `blueprint.open` or `instrument.open` is an error. A rule for `loader.run`, `loader.create`, `loader.update`, `run.start` or `run.fork` is an error of that rule only. It never applies, and the other rules apply, as [Rule Coverage](#rule-coverage) describes. |
 
 A file larger than 1 MiB or with more than 4096 rules has an error. [Input Safety Limits](../reference/limits.md#input-safety-limits) lists both limits.
 
@@ -162,6 +162,16 @@ When a reload changes the modes, the rules or the errors, the app writes a line 
 
 Each save of the app reads the file again under its lock before the app writes it, thus your edit stays in the file. An editor takes no lock. Thus an edit that an editor saves while the app writes the file can be lost. A script that takes the lock, as in the example, prevents this loss. When an editor saves the file in place, the app can read a partial file. The app then shows an error, and it reads the complete file at the next change.
 
+### Change Notice
+
+When a reload finds a change that this app did not save, the side chat shows a notice under its header. The change can come from another Caliper App, a script, an agent with file access or your own edit. The notice names each mode that changed, each rule that the file added and each rule that the file removed. A change that you make in this app, with a card, a menu or settings, shows no notice. An edit that the app reads at the start of its own save also shows in the notice.
+
+Each added rule has Revoke, which removes the rule from the file, as Revoke in settings does. The notice shows an added rule that never applies as a rule error. A mode that changed to Allow all has End, which sets Ask, as the End of the Allow all banner does. Dismiss closes the notice and keeps the file as it is. A file with errors grants nothing and does not change the notice.
+
+The notice stays until you act on each line or choose Dismiss. A change that the app read and that the writer then undoes before you act stays, and a second line shows the undo. End and Revoke show only on a line that the file still holds. The notice lasts while the workspace stays open. When the app opens a workspace, it reads the file as it is, and the notice starts empty.
+
+When the lines do not fit in the pane, the last line gives the number of the other changes. When no line fits, the heading gives this number.
+
 ### Invalid File
 
 A file with an error grants nothing. No rule from it applies, and Accept edits and Allow all read as Ask. The app cannot use the file at all in these cases, and it then applies the defaults, Ask and no rules:
@@ -176,7 +186,8 @@ In the other cases of an error, Read only in the file still applies, because it 
 - `modes` is not an object, or it has a key or a value that the table does not list.
 - `rules` is not a list, or it holds more than 4096 rules.
 - A rule is not an object with exactly the two string fields `agent` and `command`, or its agent is not an agent id.
-- A rule names a command that no rule covers, or a rule of `run.set_param`, `run.action`, `intervene.set` or `intervene.clear` has no target.
+- A rule names a command that no rule covers. A rule for one of the five commands that can run Python code is an error of that rule only, as [Rule Coverage](#rule-coverage) describes.
+- A rule of `run.set_param`, `run.action`, `intervene.set` or `intervene.clear` has no target.
 
 Settings show the number of errors and the first error under Permissions. An error names a key of the file only when the key is a valid agent id. When you fix an error, the reload shows the next error at once. After a read fails, the app reads the file again at the next check.
 
@@ -184,7 +195,11 @@ The app does not write over a file with errors, thus the file keeps your text. W
 
 ### Rule Coverage
 
-A rule in the file covers the same agents and commands as Always allow on a card. A rule lets one agent run one command without a card. The command must be open to agents, and it must change something, because a read never asks. The commands `instrument.copy`, `instrument.rename`, `instrument.remove`, `instrument.save`, `blueprint.new`, `blueprint.open` and `instrument.open` bind their card to the content that it shows. The commands `run.start` and `run.fork` start Python code. No rule covers these nine commands, and a rule for one of them is an error. A rule never covers a Python loader, because the app decides at each command whether the command runs one. Read only beats every rule, and a card that shows data loss asks in every mode.
+A rule in the file covers the same agents and commands as Always allow on a card. A rule lets one agent run one command without a card. The command must be open to agents, and it must change something, because a read never asks. The commands `instrument.copy`, `instrument.rename`, `instrument.remove`, `instrument.save`, `blueprint.new`, `blueprint.open` and `instrument.open` bind their card to the content that it shows. No rule covers these seven commands, and a rule for one of them is an error. Read only beats every rule, and a card that shows data loss asks in every mode.
+
+No rule lets a Python loader or a run start run without a card. The commands `loader.run`, `loader.create` and `loader.update` can run the script of a Python loader. The commands `run.start` and `run.fork` start a managed run. No rule covers these five commands, and no card of theirs offers a rule. A rule for one of them in the file is an error of that rule only. The rule never applies, also for a loader that runs no Python, but the other rules of the file apply.
+
+The app keeps such a rule in the file when it saves. Settings show the number of such rules and the first under Permissions, and each rule has Revoke. Allow all still runs these commands without a card, and Read only still refuses them.
 
 ### User-Level File
 

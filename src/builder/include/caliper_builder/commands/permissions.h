@@ -39,12 +39,12 @@
 // blueprint with unsaved changes), since the card shows what is lost. A command
 // that deletes or overwrites saved work keeps its card under Allow all by
 // binding its approval to that content in the session, as instrument.save does. A rule
-// never covers running Python code (a Python loader, a managed run's start or
-// fork), which only a card or Allow all lets run; and Read only beats every
-// rule. Nothing an agent sends sets a mode or a rule: there is no command for
-// them, and only the app's UI calls the session's functions that change them.
-// No rule covers the nine commands whose card never offers one
-// (rule_command_allowed()).
+// never covers a command that can run Python code (the loader commands that
+// run a loader, a managed run's start or fork: rule_runs_code()), which only a
+// card or Allow all lets run; and Read only beats every rule. Nothing an agent
+// sends sets a mode or a rule: there is no command for them, and only the
+// app's UI calls the session's functions that change them. No rule covers the
+// twelve commands whose card never offers one (rule_command_allowed()).
 //
 // The saved file (agent-permissions.json in the app-data folder) is a
 // supported settings file: the person may also write it by hand or from a
@@ -143,17 +143,23 @@ std::string permission_rule_key(const CommandInvocation& invocation);
 // for a chat agent ("claude", "custom").
 bool valid_rule_agent(std::string_view agent);
 // A command an agent may be allowed always: in the table, open to agents,
-// one that changes something, and none of the nine whose card never offers a
-// rule. Those are the commands whose card is bound to the content it shows
-// (instrument.copy, instrument.rename, instrument.remove, instrument.save,
-// blueprint.new, blueprint.open, instrument.open) and the start or fork of a
-// managed run, which runs Python code (run.start, run.fork). A rule key with
+// one that changes something, and none of the twelve whose card never offers
+// a rule. Those are the seven commands whose card is bound to the content it
+// shows (instrument.copy, instrument.rename, instrument.remove,
+// instrument.save, blueprint.new, blueprint.open, instrument.open) and the
+// five of rule_runs_code(). A rule key with
 // a target passes when the command takes one (run.set_param, run.action,
 // intervene.set, intervene.clear) and the target is a valid name (1 to 63
 // bytes, or 1 to 255 for a point, no control characters). The bare name of
 // such a command passes too, as the check of a card's command; the saved file
 // reports a rule of it as an error, because it would allow no target.
 bool rule_command_allowed(std::string_view command);
+// The commands that can run Python code: loader.run, loader.create and
+// loader.update, which run a Python loader's script, and run.start and
+// run.fork, which start a managed run. Python loaders and run starts stay on
+// their cards: no rule applies to these commands. The file may hold a rule
+// for one, which is no error of the file, thus its other rules apply.
+bool rule_runs_code(std::string_view command);
 
 struct AgentPermissionsFile {
     AgentMode chat = AgentMode::ask;
@@ -180,6 +186,26 @@ AgentPermissionsRead read_agent_permissions(const std::string& path);
 AgentPermissionsRead read_agent_permissions(const std::string& path, long owner);
 // The file's JSON text.
 std::string agent_permissions_text(const AgentPermissionsFile& file);
+
+// What differs from one content of the permissions file to another: the
+// modes that changed, the side chat's first, and the rules that `after`
+// holds and `before` does not (added) or the other way round (removed),
+// each in its file's order. The session collects such changes over time
+// (Session::permission_change()).
+struct AgentPermissionsChange {
+    struct Mode {
+        AgentPrincipal who = AgentPrincipal::chat;
+        AgentMode before = AgentMode::ask, after = AgentMode::ask;
+        bool operator==(const Mode& o) const { return who == o.who && before == o.before && after == o.after; }
+    };
+    std::vector<Mode> modes;
+    std::vector<AgentRule> added, removed;
+    // Set by Session::permission_change() only: for each mode and each added
+    // rule, whether the file as last read still holds it, and has no errors.
+    std::vector<bool> modes_held, added_held;
+    bool empty() const { return modes.empty() && added.empty() && removed.empty(); }
+};
+AgentPermissionsChange agent_permissions_change(const AgentPermissionsFile& before, const AgentPermissionsFile& after);
 
 // The size, modification time, identity (device and inode), permission bits
 // and owner of the permissions file, so that a change on disk, a chmod or a

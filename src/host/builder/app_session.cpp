@@ -1589,6 +1589,42 @@ std::shared_ptr<caliper_api::CommandGateway> AppSession::command_gateway() {
     return std::make_shared<AppGateway>(im.gateway);
 }
 
+namespace {
+
+// The words of a rule, as the notice and the Settings note name it.
+std::string rule_words(const caliper_builder::AgentRule& r) {
+    return r.command + " for " + (r.agent == "mcp" ? std::string("MCP clients") : r.agent);
+}
+
+// The notice's lines from one change, in the order of
+// permission_notice(): the modes, the rules added, the rules removed. End
+// and Revoke show only on a line that the file still holds.
+std::vector<std::pair<std::string, std::string>> notice_lines(const caliper_builder::AgentPermissionsChange& c) {
+    namespace cb = caliper_builder;
+    auto who = [](cb::AgentPrincipal p) { return p == cb::AgentPrincipal::mcp ? "MCP clients" : "Side chat"; };
+    std::vector<std::pair<std::string, std::string>> out;
+    for (std::size_t i = 0; i < c.modes.size(); ++i) {
+        const cb::AgentPermissionsChange::Mode& m = c.modes[i];
+        const bool held = i < c.modes_held.size() && c.modes_held[i];
+        out.emplace_back(std::string(who(m.who)) + ": " + cb::agent_mode_label(m.after) + ", was " +
+                             cb::agent_mode_label(m.before),
+                         held && m.after == cb::AgentMode::allow_all ? "End" : "");
+    }
+    for (std::size_t i = 0; i < c.added.size(); ++i) {
+        const cb::AgentRule& r = c.added[i];
+        const bool held = i < c.added_held.size() && c.added_held[i];
+        out.emplace_back(cb::rule_runs_code(r.command)
+                             ? "Rule error: Always allow " + rule_words(r) + " never applies, because it " +
+                                   (r.command.rfind("run.", 0) == 0 ? "starts a run" : "can run Python")
+                             : "Always allow " + rule_words(r),
+                         held ? "Revoke" : "");
+    }
+    for (const cb::AgentRule& r : c.removed) out.emplace_back("Removed: Always allow " + rule_words(r), "");
+    return out;
+}
+
+}  // namespace
+
 std::string allow_all_status(const caliper_builder::Session& s) {
     namespace cb = caliper_builder;
     std::vector<std::string> on, kept;
@@ -1614,6 +1650,16 @@ std::string permission_save_note(const caliper_builder::Session& s) {
                  ", so it grants nothing until you fix them. First error: " + e.first;
         if (errors.back() != '.') errors += '.';
     }
+    // Rules that the file holds for a command that can run Python code: no
+    // error of the file, but none of them applies (permissions.h).
+    if (const cb::PermissionCodeRules code = s.permission_code_rules(); code.count > 0)
+        errors += std::string(errors.empty() ? "" : " ") +
+                  (code.count == 1 ? std::string("A rule of the agent permissions file has an error: ")
+                                   : std::to_string(code.count) +
+                                         " rules of the agent permissions file have an error. First: ") +
+                  "Always allow " + rule_words(code.first) +
+                  " never applies, because no rule lets a Python loader or a run start run without a card. The "
+                  "other rules apply.";
     std::string save = s.permission_save_error();
     if (!save.empty() && save.back() != '.') save += '.';
     // A mode in use that the file does not hold: after a failed save, and
@@ -1631,6 +1677,28 @@ std::string permission_save_note(const caliper_builder::Session& s) {
         if (!part.empty()) out += (out.empty() ? "" : " ") + part;
     if (!save.empty() || !kept.empty()) out += " Choose the mode again to save it.";
     return out;
+}
+
+std::vector<std::pair<std::string, std::string>> permission_notice(const caliper_builder::Session& s) {
+    return notice_lines(s.permission_change());
+}
+
+bool permission_notice_act(caliper_builder::Session& s, std::size_t line, const std::string& text) {
+    namespace cb = caliper_builder;
+    // The line is read again from the same change that the act uses, so that
+    // a reload since the person's click never makes the button act on another line.
+    const cb::AgentPermissionsChange c = s.permission_change();
+    const std::vector<std::pair<std::string, std::string>> lines = notice_lines(c);
+    if (line >= lines.size() || lines[line].first != text || lines[line].second.empty()) return false;
+    if (line < c.modes.size()) {
+        // As the banner's End: Ask, or after a failed save the mode in use
+        // saved again, never a looser one.
+        const cb::AgentPrincipal who = c.modes[line].who;
+        const cb::AgentMode now = s.agent_mode(who);
+        return s.set_agent_mode(who, now == cb::AgentMode::allow_all ? cb::AgentMode::ask : now).ok();
+    }
+    line -= c.modes.size();
+    return line < c.added.size() && s.revoke_agent_rule(c.added[line]);
 }
 
 #else  // !CALIPER_WITH_BUILDER

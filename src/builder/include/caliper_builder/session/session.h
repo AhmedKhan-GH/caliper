@@ -309,6 +309,13 @@ struct PermissionErrors {
     std::string first;  // "" without errors
 };
 
+// The rules of the permissions file for commands that can run Python code,
+// which never apply (rule_runs_code()): how many, and the first.
+struct PermissionCodeRules {
+    std::size_t count = 0;
+    AgentRule first;
+};
+
 // The open blueprint as the app reads it.
 struct OpenBlueprint {
     blueprint::Blueprint blueprint;
@@ -470,6 +477,23 @@ public:
     // another thread holds the permissions, it returns false and the next
     // call checks again. The app calls it once per frame.
     bool refresh_permissions();
+    // What other writers changed in the permissions file since the
+    // workspace opened, and the person has not dismissed: another app, a
+    // script, an agent with file access or a hand edit. Each change from one
+    // read with no errors to the next joins it, so that a change undone
+    // before the person acts still shows; a file with errors changes nothing
+    // here. A line leaves only when the person saves that item in this app
+    // (a Revoke of the rule, a new choice of the mode) or dismisses the
+    // notice. modes_held and added_held say which lines the file still
+    // holds. Empty when there is nothing to show.
+    AgentPermissionsChange permission_change() const;
+    // Changes each time permission_change() may give another value, so that
+    // the app reads the change again only then.
+    std::uint64_t permission_change_serial() const;
+    // The person has seen the changes: the notice empties.
+    void dismiss_permission_change();
+    // The rules that the file holds for commands that can run Python code.
+    PermissionCodeRules permission_code_rules() const;
 
     // The open blueprint, or nothing.
     std::optional<OpenBlueprint> open_blueprint() const;

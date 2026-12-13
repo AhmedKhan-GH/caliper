@@ -346,6 +346,39 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
             actions.set_allow_all(false);
     }
 
+    // ---- the permissions file's notice: what another writer changed, until the person acts
+    if (!lay.notice.empty()) {
+        const ImRect b = rr(lay.notice);
+        dl->AddRectFilled(b.Min, b.Max, L.deep);
+        dl->AddRectFilled(v2(b.Min.x, b.Min.y), v2(b.Min.x + std::round(3.0f * s), b.Max.y), L.accent);
+        dl->AddRectFilled(v2(b.Min.x, b.Max.y - 1.0f), b.Max, L.accent);
+        auto text_row = [&](float y, float x, float right, ImU32 ink, const std::string& text) {
+            draw_str(dl, L.ui, L.ui_size, v2(x, y + (m.row - ui_h) * 0.5f), ink,
+                     fit(L.ui, L.ui_size, text, right - m.gap - x));
+        };
+        const float x0 = b.Min.x + m.pad;
+        const float x = x0 + draw_tag(dl, L, v2(x0, b.Min.y), m.row, L.accent, "PERMISSIONS") + 2.0f * m.gap;
+        auto changes = [](int n) { return std::to_string(n) + (n == 1 ? " change" : " changes"); };
+        const bool folded = lay.notice_hidden > 0 && lay.notice_more.empty();
+        text_row(b.Min.y, x, lay.notice_dismiss.x, L.secondary,
+                 std::string("agent-permissions.json changed outside this app") +
+                     (folded ? ": " + changes(lay.notice_hidden) : std::string()));
+        if (house_button("##chat.notice.dismiss", rr(lay.notice_dismiss), "Dismiss", "", false, false, L))
+            actions.dismiss_permission_notice();
+        const ChatNoticeLines& notice = *in.notice;
+        for (size_t i = 0; i < lay.notice_lines.size() && i < notice.size(); ++i) {
+            const WidgetRect& row = lay.notice_lines[i];
+            const WidgetRect& btn = lay.notice_buttons[i];
+            text_row(row.y, x0, btn.empty() ? row.right() - m.pad : btn.x, L.text, notice[i].first);
+            const std::string id = "##chat.notice." + std::to_string(i);
+            if (!btn.empty() && house_button(id.c_str(), rr(btn), notice[i].second, "", false, false, L))
+                actions.permission_notice_act(i, notice[i].first);
+        }
+        if (!lay.notice_more.empty())
+            text_row(lay.notice_more.y, x0, lay.notice_more.right() - m.pad, L.faint,
+                     std::to_string(lay.notice_hidden) + " more" + (lay.notice_hidden == 1 ? " change" : " changes"));
+    }
+
     // ---- the conversation
     const ImRect conv = rr(lay.conversation);
     if (conv.GetHeight() > 1.0f && conv.GetWidth() > 1.0f) {

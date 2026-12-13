@@ -703,6 +703,33 @@ TEST_CASE("a rule added by hand and a rule from a card at the same time both sta
     CHECK(read_agent_permissions(f.perms).file.rules == std::vector<AgentRule>{hand, card});
     // The app's own write is no change on disk.
     CHECK_FALSE(f.s->refresh_permissions());
+    // The change notice names the rule added by hand, which the save read,
+    // and not the person's own Always allow.
+    const AgentPermissionsChange change = f.s->permission_change();
+    CHECK(change.added == std::vector<AgentRule>{hand});
+    CHECK(change.removed.empty());
+    CHECK(change.modes.empty());
+}
+
+TEST_CASE("a rule in the file for a command that can run Python code never applies, and the file's other rules do") {
+    Fixture f("modes-code-rule");
+    const AgentRule code{"claude", "loader.run"}, patch{"claude", "panel.patch"};
+    edit_by_hand(f.perms, R"({"version": 1, "rules": [{"agent": "claude", "command": "loader.run"},
+                                                     {"agent": "claude", "command": "panel.patch"}]})");
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->permission_errors().count == 0);
+    CHECK(f.s->saved_agent_rules() == std::vector<AgentRule>{code, patch});
+    REQUIRE(chat(*f.s, "panel.patch", retitle("By rule")).ok);
+    CHECK(f.last_event().allowed_by == "saved_rule");
+    // The fixture's loader reads a CSV file and runs no Python, but the rule
+    // still does not apply, and the card offers no rule.
+    REQUIRE(chat(*f.s, "loader.run", {{"id", f.loader()}}).error.code == "command.needs_approval");
+    const PendingApproval p = f.s->registry().pending_approvals().at(0);
+    CHECK_FALSE(f.s->approval_offers_rules(p.invocation));
+    f.s->registry().cancel_pending();
+    // A save of the app keeps the rule in the file.
+    REQUIRE(f.s->set_agent_mode(AgentPrincipal::chat, AgentMode::read_only).ok());
+    CHECK(read_agent_permissions(f.perms).file.rules == std::vector<AgentRule>{code, patch});
 }
 
 TEST_CASE("every command gated by session permissions names approval or refusal in its brief") {
