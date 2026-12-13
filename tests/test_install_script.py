@@ -165,6 +165,9 @@ def _create_mock_uv(path: Path) -> None:
         '    cat > "$venv_dir/bin/python" <<\'PYEOF\'\n'
         "#!/bin/sh\n"
         'printf "Python 3.12.0 (mock)\\n"\n'
+        'printf "%s %s\\n" "$0" "$*"\n'
+        'printf "PYDIR=%s|CACHEDIR=%s\\n" "${UV_PYTHON_INSTALL_DIR:-}" "${UV_CACHE_DIR:-}"\n'
+        'test -z "$(ls -A "$TMPDIR")"\n'
         "PYEOF\n"
         '    chmod 0755 "$venv_dir/bin/python"\n'
         "    ;;\n"
@@ -209,6 +212,7 @@ def _create_mock_uv(path: Path) -> None:
         "          ;;\n"
         "        *)\n"
         '          [ -f "$1" ] || exit 5\n'
+        '          [ "${UV_MOCK_FAIL_WHEEL:-0}" != "1" ] || exit 8\n'
         "          shift\n"
         "          ;;\n"
         "      esac\n"
@@ -374,12 +378,16 @@ class InstallScriptTest(unittest.TestCase):
         uv_log = self.root / "linux-uv.log"
         env = self._base_env(home, uv_log=uv_log, extra={"PATH": f"{fake_bin}:{MINIMAL_PATH}"})
 
-        proc = self._run_install(["--linux-producer", "--prefix", str(prefix)], env, script_path=script)
+        args = ["--linux-producer", "--prefix", str(prefix)]
+        demo = [*args, "--demos", "mnist"]
+        env.update(UV_PYTHON_INSTALL_DIR=str(home / "python"), UV_CACHE_DIR=str(home / "cache"))
+        proc = self._run_install(demo, env, script_path=script)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         runtime = prefix / "share" / "caliper"
         python = runtime / "venv" / "bin" / "python"
         self.assertTrue(os.access(python, os.X_OK))
-        self.assertIn(str(python), proc.stdout)
+        self.assertIn(f"{python} -I -m caliper.examples.mnist --mode app --device cuda", proc.stdout)
+        self.assertIn(f"PYDIR={env['UV_PYTHON_INSTALL_DIR']}|CACHEDIR={env['UV_CACHE_DIR']}", proc.stdout)
         venv, build, cuda, install = uv_log.read_text(encoding="utf-8").splitlines()
         self.assertIn("ARGS=venv --managed-python --python 3.12", venv)
         self.assertIn(f"PYDIR={runtime / 'python'}", venv)
@@ -392,6 +400,18 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn("caliper-0.1.0-cp312-cp312-linux_aarch64.whl", install)
         self.assertFalse((prefix / "Applications").exists())
         self.assertFalse((home / ".zprofile").exists())
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+
+        install_only = self._run_install(args, env, script_path=script)
+        self.assertEqual(install_only.returncode, 0, install_only.stderr)
+        self.assertIn(str(prefix.resolve() / "share/caliper/venv/bin/python"), install_only.stdout)
+        self.assertNotIn("Python 3.12.0 (mock)", install_only.stdout)
+
+        # A failed wheel update must not start the previously installed demo.
+        env["UV_MOCK_FAIL_WHEEL"] = "1"
+        failed = self._run_install(demo, env, script_path=script)
+        self.assertEqual(failed.returncode, 8, failed.stderr)
+        self.assertNotIn("Python 3.12.0 (mock)", failed.stdout)
         self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
 
     def test_checksum_verification_and_dist_dir_install(self) -> None:

@@ -68,30 +68,34 @@ sh /Applications/Caliper.app/Contents/Resources/install.sh --runtime-only --demo
 
 On an NVIDIA DGX Spark, use DGX OS with its CUDA toolkit and driver. Install `uv`, Rust, and the build packages in [Linux Training Build](../development/setup-and-build.md#linux-training-build). Use a Caliper source checkout that contains this installer. On a fresh checkout, run `./init-submodules.sh` to prepare the submodules. The installer needs access to the build sources, Python package indexes, and the `uv` Python downloads.
 
-From the prepared checkout, run one command. Use a prefix that you own and reserve for this producer.
+In a private terminal on the Spark, change to the prepared checkout. Use a prefix that you own and reserve for this producer. Run this command to install Caliper Py and start MNIST on the GPU. Keep the output in this terminal because it includes a private stream link.
 
 ```sh
-sh scripts/install.sh --linux-producer --prefix "$HOME/.local/caliper-producer"
+sh scripts/install.sh --linux-producer --prefix "$HOME/.local/caliper-producer" --demos mnist
 ```
 
-The installer builds the Caliper Py wheel with `caliper._netio`. It installs the wheel and the CUDA 13.2 builds of Torch 2.15.0 and TorchVision 0.29.1 in a private Python 3.12 environment. The example uses Caliper Py to send views to the Mac. Caliper C++ and a Linux viewer are unnecessary. The wheel includes Caliper Web's JavaScript bundles. Caliper Web uses its TypeScript views when the optional WebAssembly files are absent.
+The installer builds the Caliper Py wheel with `caliper._netio`. It installs the wheel and the CUDA 13.2 builds of Torch 2.15.0 and TorchVision 0.29.1 in a private Python 3.12 environment. On Linux, `--demos mnist` starts the producer only after installation succeeds. For installation alone, omit `--demos mnist`.
+
+The example uses Caliper Py to send views to the Mac. Caliper C++ and a Linux viewer are unnecessary. The wheel includes Caliper Web's JavaScript bundles. Caliper Web uses its TypeScript views when the optional WebAssembly files are absent.
 
 ### CUDA MNIST Producer
 
-In a private terminal on the Spark, use the installed Python interpreter. The first run downloads the MNIST data if the cache is empty.
+The example downloads the MNIST data if the cache is empty. After it prints the link, it waits up to 120 seconds for a viewer. Training starts when a viewer connects.
 
-```sh
-"$HOME/.local/caliper-producer/share/caliper/venv/bin/python" \
-  -m caliper.examples.mnist --mode app --device cuda
-```
-
-The example prints a private stream link and waits for a viewer. Find the port in the link. In a Mac terminal, replace both instances of `8765` with that port and replace `ssh.example.invalid` with your SSH host.
+Find the port in the link. In a Mac terminal, replace both instances of `8765` with that port and replace `ssh.example.invalid` with your SSH host.
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 ssh.example.invalid
 ```
 
-Keep the tunnel open. In Caliper App on the Mac, press **F4**, paste the stream link, and select **Attach link**. To use Caliper Web, open the same link in a browser on the Mac. Keep the link out of shell commands and shared logs. See [Network Streams](../python/stream-links.md#stream-attachment).
+Keep the tunnel open. In Caliper App on the Mac, press **F4**, paste the stream link, and select **Attach link**. To use Caliper Web, open the same link in a browser on the Mac. Keep the link out of shell commands and logs. See [Network Streams](../python/stream-links.md#stream-attachment).
+
+To start another run without installation, use the private interpreter in the Spark terminal. Use the new link and its port for the next connection.
+
+```sh
+"$HOME/.local/caliper-producer/share/caliper/venv/bin/python" \
+  -I -m caliper.examples.mnist --mode app --device cuda
+```
 
 ## Feature Setup
 

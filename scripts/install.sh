@@ -3,7 +3,7 @@
 # Usage:
 #   curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
 #   sh install.sh [options]
-#   sh scripts/install.sh --linux-producer --prefix <dir>
+#   sh scripts/install.sh --linux-producer --prefix <dir> [--demos mnist]
 set -eu
 
 RELEASE_BASE_URL="${CALIPER_RELEASE_BASE_URL:-https://github.com/AhmedKhan-GH/caliper/releases/latest/download}"
@@ -42,7 +42,9 @@ Caliper Py CUDA producer on Linux aarch64 from a prepared source checkout.
 
 Usage:
   install.sh [options]
-  sh scripts/install.sh --linux-producer --prefix <dir>
+  sh scripts/install.sh --linux-producer --prefix <dir> [--demos mnist]
+
+On Linux, add --demos mnist to start CUDA MNIST after installation.
 
 Options:
   --from <path>        Install from a local release directory, .tar.gz archive,
@@ -911,8 +913,12 @@ install_linux_producer() {
   if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "aarch64" ]; then
     die "--linux-producer requires Linux aarch64"
   fi
+  if [ "$#" -eq 4 ] && [ "$3" = "--demos" ] && [ "$4" = "mnist" ]; then
+    DEMOS=mnist
+    set -- "$1" "$2"
+  fi
   if [ "$#" -ne 2 ] || [ "$1" != "--prefix" ] || [ -z "$2" ]; then
-    die "usage: sh scripts/install.sh --linux-producer --prefix <dir>"
+    die "usage: sh scripts/install.sh --linux-producer --prefix <dir> [--demos mnist]"
   fi
 
   _lp_checkout="$(normalize_path "$(dirname "$SCRIPT_ORIGIN")/..")"
@@ -927,8 +933,18 @@ install_linux_producer() {
   RUNTIME_DIR="$PREFIX/share/caliper"
   _lp_python="$RUNTIME_DIR/venv/bin/python"
 
-  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/caliper-install.XXXXXX")"
+  install_linux_wheel
+  log "installed CUDA producer. Python interpreter: $_lp_python"
+  if [ "$DEMOS" = "mnist" ]; then
+    exec "$_lp_python" -I -m caliper.examples.mnist --mode app --device cuda
+  fi
+}
+
+# Keep the uv environment and temporary files local to the installation.
+install_linux_wheel() (
+  trap cleanup EXIT
   trap 'exit 1' INT TERM
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/caliper-install.XXXXXX")"
   UV_PYTHON_INSTALL_DIR="$RUNTIME_DIR/python"
   UV_CACHE_DIR="$TMP_DIR/uv-cache"
   export UV_PYTHON_INSTALL_DIR UV_CACHE_DIR
@@ -953,8 +969,7 @@ install_linux_producer() {
   log "installing Caliper Py"
   "$UV_EXE" pip install --python "$_lp_python" --compile-bytecode --link-mode copy \
     --reinstall-package caliper "$1"
-  log "installed CUDA producer. Python interpreter: $_lp_python"
-}
+)
 
 do_install() {
   stage_app_bundle
