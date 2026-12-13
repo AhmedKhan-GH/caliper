@@ -1,6 +1,7 @@
 """Tests for scripts/sanitizer_expectations.py."""
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,9 +18,9 @@ import sanitizer_expectations as se  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 EXPECTATIONS = """# comment
-tsan | app_hidden | tests/test_api.cpp:1915 | api: hidden app restart | 409 == 200 | restart returns 409
-asan,tsan | big_suite | tests/test_net_ws.cpp:1049 | net/ws: read budget | REQUIRE( reset ) | time bound
-tsan | bp_session | tests/test_blueprint_instrument_session.cpp:45 | a demo update preserves the local piece version and the hash pin of a saved copy | piece.update: piece.ui_type_error | type check failed in fixture
+app_hidden | api: hidden app restart | 409 == 200 | restart returns 409
+big_suite | net/ws: read budget | REQUIRE( reset ) | time bound
+bp_session | a demo update preserves the local piece version and the hash pin of a saved copy | piece.update: piece.ui_type_error | type check failed in fixture
 """
 
 JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
@@ -208,27 +209,61 @@ class SanitizerExpectationsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "e.txt").write_text(EXPECTATIONS, encoding="utf-8")
             Path(tmp, "j.xml").write_text(junit, encoding="utf-8")
-            entries = se.read_expectations(Path(tmp, "e.txt"), sanitizer)
+            # main passes an empty list under tsan, because the list applies to asan only.
+            entries = se.read_expectations(Path(tmp, "e.txt")) if sanitizer == "asan" else []
             _, _, skipped_names, failures, outputs = se.read_results(Path(tmp, "j.xml"))
-            return se.judge(failures, entries, outputs=outputs, skipped_names=skipped_names)
+            return se.judge(sanitizer, failures, entries, outputs=outputs, skipped_names=skipped_names)
 
-    def test_only_listed_failures_at_listed_locations_are_accepted(self):
-        accepted, rejected = self.run_judge("tsan", JUNIT)
+    @staticmethod
+    def case_xml(source: str, name: str) -> str:
+        start = source.index(f'  <testcase name="{name}"')
+        return source[start : source.index("</testcase>\n", start) + len("</testcase>\n")]
+
+    @staticmethod
+    def suite_xml(*cases: str) -> str:
+        return '<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name="(empty)">\n' + "".join(cases) + "</testsuite>\n"
+
+    def run_main(self, args: list[str], junit: str, reports: dict[str, str] | None = None):
+        """Run main() on a JUnit text and return (exit code, stdout, job summary)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            e_path, j_path, s_path = Path(tmp, "e.txt"), Path(tmp, "j.xml"), Path(tmp, "s.md")
+            r_dir = Path(tmp, "reports")
+            r_dir.mkdir()
+            for fn, text in (reports or {}).items():
+                (r_dir / fn).write_text(text, encoding="utf-8")
+            e_path.write_text(EXPECTATIONS, encoding="utf-8")
+            j_path.write_text(junit, encoding="utf-8")
+            s_path.write_text("", encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(s_path)}), redirect_stdout(buf):
+                rc = se.main([args[0], str(e_path), str(j_path), "--reports-dir", str(r_dir), *args[1:]])
+            return rc, buf.getvalue(), s_path.read_text(encoding="utf-8")
+
+    def test_only_listed_failures_are_accepted_under_asan(self):
+        accepted, annotated, rejected = self.run_judge("asan", JUNIT)
         self.assertEqual([t for t, _ in accepted], ["app_hidden"])
+        self.assertEqual(annotated, [])
         self.assertEqual({t for t, _ in rejected}, {"big_suite", "other"})
         self.assertIn("tests/test_net_hub.cpp:77", dict(rejected)["big_suite"])
 
-    def test_an_entry_applies_only_to_its_sanitizers(self):
-        _, rejected = self.run_judge("asan", JUNIT)
-        self.assertIn("app_hidden", dict(rejected))
+    def test_tsan_ignores_the_list_and_annotates_every_plain_failure(self):
+        accepted, annotated, rejected = self.run_judge("tsan", JUNIT)
+        self.assertEqual(accepted, [])
+        self.assertEqual([t for t, _ in annotated], ["app_hidden", "big_suite"])
+        self.assertEqual({t for t, _ in rejected}, {"other"})
+        file, line, test_case, first = annotated[0][1][0]
+        self.assertEqual((file, line, test_case), ("../tests/test_api.cpp", "1915", "api: hidden app restart"))
+        self.assertIn("FATAL ERROR: REQUIRE( restart.status == 200 )", first)
 
     def test_a_crash_of_a_listed_test_fails(self):
         junit = JUNIT.replace(
             '<testcase name="app_hidden" classname="app_hidden" time="3.1" status="fail">\n    <failure message="Failed"/>',
             '<testcase name="app_hidden" classname="app_hidden" time="3.1" status="fail">\n    <failure message="Subprocess aborted"/>',
         )
-        _, rejected = self.run_judge("tsan", junit)
-        self.assertIn("Subprocess aborted", dict(rejected)["app_hidden"])
+        for sanitizer in ("asan", "tsan"):
+            _, annotated, rejected = self.run_judge(sanitizer, junit)
+            self.assertNotIn("app_hidden", dict(annotated))
+            self.assertIn("Subprocess aborted", dict(rejected)["app_hidden"])
 
     def test_shared_helper_assertion_requires_case_diagnostic_and_no_exception(self):
         good_junit = """<?xml version="1.0" encoding="UTF-8"?>
@@ -254,12 +289,12 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
   </testcase>
 </testsuite>
 """
-        accepted, rejected = self.run_judge("tsan", good_junit)
+        accepted, _, rejected = self.run_judge("asan", good_junit)
         self.assertEqual([t for t, _ in accepted], ["bp_session"])
         self.assertEqual(rejected, [])
 
         wrong_diag = good_junit.replace("piece.ui_type_error", "piece.invalid_schema")
-        accepted, rejected = self.run_judge("tsan", wrong_diag)
+        accepted, _, rejected = self.run_judge("asan", wrong_diag)
         self.assertEqual(accepted, [])
         self.assertIn("bp_session", dict(rejected))
 
@@ -267,7 +302,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
             "a demo update preserves the local piece version and the hash pin of a saved copy",
             "instrument.save writes what the loader lists, validates and reads back",
         )
-        accepted, rejected = self.run_judge("tsan", wrong_case)
+        accepted, _, rejected = self.run_judge("asan", wrong_case)
         self.assertEqual(accepted, [])
         self.assertIn("bp_session", dict(rejected))
 
@@ -275,7 +310,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
             "\n===============================================================================\n[doctest] test cases:",
             '\n/work/tests/test_blueprint_instrument_session.cpp:230: FATAL ERROR: REQUIRE( x ) THREW exception: "unknown exception"\n===============================================================================\n[doctest] test cases:',
         )
-        accepted, rejected = self.run_judge("tsan", with_exception)
+        accepted, _, rejected = self.run_judge("asan", with_exception)
         self.assertEqual(accepted, [])
         self.assertIn("THREW exception:", dict(rejected)["bp_session"])
 
@@ -310,7 +345,7 @@ FOOTER
         crashed = listed_base.replace("EXTRA_LINE", "FATAL ERROR: test case CRASHED: SIGSEGV").replace(
             "FOOTER", default_footer
         )
-        accepted, rejected = self.run_judge("tsan", crashed)
+        accepted, _, rejected = self.run_judge("asan", crashed)
         self.assertEqual(accepted, [])
         self.assertIn("app_hidden", dict(rejected))
 
@@ -318,7 +353,7 @@ FOOTER
             "EXTRA_LINE",
             "ERROR: test case expected to fail did not fail as expected",
         ).replace("FOOTER", default_footer)
-        accepted, rejected = self.run_judge("tsan", did_not_fail)
+        accepted, _, rejected = self.run_judge("asan", did_not_fail)
         self.assertEqual(accepted, [])
         self.assertIn("un-prefixed doctest error", dict(rejected)["app_hidden"])
 
@@ -329,7 +364,7 @@ FOOTER
             "[doctest] assertions: 10 |  9 passed |  1 failed |\n"
             "[doctest] Status: FAILURE!",
         )
-        accepted, rejected = self.run_judge("tsan", extra_failed_case)
+        accepted, _, rejected = self.run_judge("asan", extra_failed_case)
         self.assertEqual(accepted, [])
         self.assertIn("failed test cases", dict(rejected)["app_hidden"])
 
@@ -340,7 +375,7 @@ FOOTER
             "[doctest] assertions: 10 |  8 passed |  2 failed |\n"
             "[doctest] Status: FAILURE!",
         )
-        accepted, rejected = self.run_judge("tsan", extra_failed_assertion)
+        accepted, _, rejected = self.run_judge("asan", extra_failed_assertion)
         self.assertEqual(accepted, [])
         self.assertIn("failed assertions", dict(rejected)["app_hidden"])
 
@@ -395,7 +430,7 @@ FOOTER</system-out>
             "[doctest] Status: FAILURE!\n",
         )
         for footer in incomplete_footers:
-            accepted, rejected = self.run_judge("tsan", base_template.replace("FOOTER", footer))
+            accepted, _, rejected = self.run_judge("asan", base_template.replace("FOOTER", footer))
             self.assertEqual(accepted, [])
             self.assertIn("missing [doctest] summary footer", dict(rejected)["app_hidden"])
 
@@ -419,7 +454,7 @@ FOOTER</system-out>
                 "[doctest] Status: FAILURE!",
                 marker,
             )
-            accepted, rejected = self.run_judge("tsan", tail_truncated)
+            accepted, _, rejected = self.run_judge("asan", tail_truncated)
             self.assertEqual(accepted, [])
             self.assertIn(se.CTEST_TRUNCATION_MARKER, dict(rejected)["app_hidden"])
 
@@ -427,7 +462,7 @@ FOOTER</system-out>
                 "  values: REQUIRE( 409 == 200 )\n",
                 f"  values: REQUIRE( 409 == 200 )\n{marker}\n",
             )
-            accepted, rejected = self.run_judge("tsan", middle_truncated)
+            accepted, _, rejected = self.run_judge("asan", middle_truncated)
             self.assertEqual(accepted, [])
             self.assertIn(se.CTEST_TRUNCATION_MARKER, dict(rejected)["app_hidden"])
 
@@ -443,7 +478,7 @@ FOOTER</system-out>
   </testcase>
 </testsuite>
 """
-        accepted, rejected = self.run_judge("asan", passing_truncated)
+        accepted, _, rejected = self.run_judge("asan", passing_truncated)
         self.assertEqual(accepted, [])
         self.assertEqual(dict(rejected)["caliper_tests"], "passed with truncated CTest output")
         with tempfile.TemporaryDirectory() as tmp:
@@ -465,20 +500,20 @@ FOOTER</system-out>
             e_path.write_text(EXPECTATIONS, encoding="utf-8")
             j_path.write_text(gpu_truncated, encoding="utf-8")
             _, ran, skipped, failures, outputs = se.read_results(j_path)
-            gpu_errors = se.check_gpu_coverage(ran, skipped, outputs)
+            gpu_errors = se.check_gpu_coverage(ran, skipped, outputs, "all")
             self.assertTrue(
                 any("caliper_gfx_tests had truncated CTest output" in err for err in gpu_errors),
                 gpu_errors,
             )
-            _, rejected = se.judge(failures, [], outputs=outputs)
+            _, _, rejected = se.judge("asan", failures, [], outputs=outputs)
             self.assertEqual(dict(rejected)["caliper_gfx_tests"], "passed with truncated CTest output")
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(io.StringIO()):
-                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+                self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu", "all"]), 1)
 
     def test_multi_assertion_single_case_listed_failure_requires_exact_counts(self):
         multi_expectations = """# two assertions in one test case
-tsan | multi_suite | tests/test_multi.cpp:42 | multi: dual check | CHECK( 0 == 1 ) | first known check
-tsan | multi_suite | tests/test_multi.cpp:48 | multi: dual check | second detail line | second known check
+multi_suite | multi: dual check | CHECK( 0 == 1 ) | first known check
+multi_suite | multi: dual check | second detail line | second known check
 """
         multi_junit_template = """<?xml version="1.0" encoding="UTF-8"?>
 <testsuite name="(empty)" tests="1" failures="1" disabled="0" skipped="0" hostname="" time="1.5" timestamp="2026-12-09T00:00:00">
@@ -513,7 +548,7 @@ TEST CASE:  multi: dual check
             e_path = Path(tmp, "e.txt")
             j_path = Path(tmp, "j.xml")
             e_path.write_text(multi_expectations, encoding="utf-8")
-            entries = se.read_expectations(e_path, "tsan")
+            entries = se.read_expectations(e_path)
 
             # Exact match: 1 failed test case and 2 failed assertions.
             j_path.write_text(
@@ -521,7 +556,7 @@ TEST CASE:  multi: dual check
                 encoding="utf-8",
             )
             _, _, _, failures, outputs = se.read_results(j_path)
-            accepted, rejected = se.judge(failures, entries, outputs=outputs)
+            accepted, _, rejected = se.judge("asan", failures, entries, outputs=outputs)
             self.assertEqual(rejected, [])
             self.assertEqual([t for t, _ in accepted], ["multi_suite"])
             self.assertEqual(len(accepted[0][1]), 2)
@@ -533,7 +568,7 @@ TEST CASE:  multi: dual check
                     encoding="utf-8",
                 )
                 _, _, _, failures, outputs = se.read_results(j_path)
-                accepted, rejected = se.judge(failures, entries, outputs=outputs)
+                accepted, _, rejected = se.judge("asan", failures, entries, outputs=outputs)
                 self.assertEqual(accepted, [])
                 self.assertIn("failed assertions", dict(rejected)["multi_suite"])
 
@@ -544,27 +579,23 @@ TEST CASE:  multi: dual check
                     encoding="utf-8",
                 )
                 _, _, _, failures, outputs = se.read_results(j_path)
-                accepted, rejected = se.judge(failures, entries, outputs=outputs)
+                accepted, _, rejected = se.judge("asan", failures, entries, outputs=outputs)
                 self.assertEqual(accepted, [])
                 self.assertIn("failed test cases", dict(rejected)["multi_suite"])
 
     def test_repo_expectations_file_parses_cleanly_without_obsolete_entries(self):
         repo_exp = REPO_ROOT / "tools" / "sanitizer-expectations.txt"
-        asan_entries = se.read_expectations(repo_exp, "asan")
-        tsan_entries = se.read_expectations(repo_exp, "tsan")
-        all_entries = asan_entries + tsan_entries
-        all_tests = {e.test for e in all_entries}
+        entries = se.read_expectations(repo_exp)
+        self.assertTrue(entries)
+        all_tests = {e.test for e in entries}
         self.assertNotIn("caliper_app_session_hidden", all_tests)
         self.assertNotIn("caliper_blueprint_instrument_session", all_tests)
         self.assertNotIn("caliper_cli_app_hidden", all_tests)
-        for entry in all_entries:
-            rel_file, _, line_str = entry.location.rpartition(":")
-            target = REPO_ROOT / rel_file
-            self.assertTrue(target.is_file(), f"expectations file references missing source {rel_file}")
-            line_num = int(line_str)
-            total_lines = len(target.read_text(encoding="utf-8").splitlines())
-            self.assertGreaterEqual(line_num, 1)
-            self.assertLessEqual(line_num, total_lines, f"{entry.location} exceeds {total_lines} lines")
+        # The file:line field is gone: no field of any entry is a source location.
+        location = re.compile(r"\S+\.(?:cpp|h|hpp|mm|cc):\d+")
+        for entry in entries:
+            for field in (entry.test, entry.test_case, entry.diagnostic):
+                self.assertIsNone(location.fullmatch(field), f"{field} looks like a file:line field")
 
     def test_missing_required_evidence_fails(self):
         green_junit = '<?xml version="1.0"?><testsuite tests="1"><testcase name="good" status="run"><system-out>ok</system-out></testcase></testsuite>'
@@ -731,10 +762,10 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                     summary_text = s_path.read_text(encoding="utf-8")
                     self.assertIn("#### CTest Exit Status Errors", summary_text)
                     self.assertNotIn("No test failed.", summary_text)
-                    self.assertIn(f"ctest exited with status {bad_rc} without any accepted listed failure", summary_text)
+                    self.assertIn(f"ctest exited with status {bad_rc} without any accepted or annotated plain failure", summary_text)
                     self.assertIn("::error title=CTest exit status::", buf.getvalue())
 
-                # Listed accepted failure (app_hidden under tsan) passes with --ctest-exit-code 8.
+                # Listed accepted failure (app_hidden under asan) passes with --ctest-exit-code 8.
                 accepted_only_junit = (
                     '<?xml version="1.0" encoding="UTF-8"?>\n'
                     f"<testsuite tests=\"2\" failures=\"1\">\n{passing_case}\n{accepted_app_hidden}\n</testsuite>\n"
@@ -742,7 +773,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                 j_path.write_text(accepted_only_junit, encoding="utf-8")
                 s_path.write_text("", encoding="utf-8")
                 with redirect_stdout(io.StringIO()):
-                    self.assertEqual(se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]), 0)
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", "8"]), 0)
 
                 # Real-CTest-shaped launch and fixture failures always fail, alone or alongside accepted failures,
                 # and even when the failed-to-launch test name is listed in EXPECTATIONS.
@@ -771,26 +802,26 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                                 f"{label} with empty accepted (rc={exit_code}) must fail",
                             )
 
-                    # (b) Co-located with accepted listed failure (app_hidden under tsan).
+                    # (b) Co-located with accepted listed failure (app_hidden under asan).
                     j_path.write_text(
                         f'<?xml version="1.0"?><testsuite tests="3" failures="1">\n{passing_case}\n{accepted_app_hidden}\n  {frag.format(name="broken_suite")}\n</testsuite>\n',
                         encoding="utf-8",
                     )
                     with redirect_stdout(io.StringIO()):
                         self.assertEqual(
-                            se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
+                            se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
                             1,
                             f"{label} alongside accepted failure must fail",
                         )
 
-                    # (c) Listed test name itself (app_hidden under tsan) failing to launch, both alone and with bp_session.
+                    # (c) Listed test name itself (app_hidden under asan) failing to launch, both alone and with bp_session.
                     j_path.write_text(
                         f'<?xml version="1.0"?><testsuite tests="2" failures="0">\n{passing_case}\n  {frag.format(name="app_hidden")}\n</testsuite>\n',
                         encoding="utf-8",
                     )
                     with redirect_stdout(io.StringIO()):
                         self.assertEqual(
-                            se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
+                            se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
                             1,
                             f"listed test app_hidden failing via {label} must fail",
                         )
@@ -801,7 +832,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                     )
                     with redirect_stdout(io.StringIO()):
                         self.assertEqual(
-                            se.main(["tsan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
+                            se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", "8"]),
                             1,
                             f"listed test app_hidden failing via {label} with accepted bp_session must fail",
                         )
@@ -856,7 +887,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                     _, _, skipped_names, failures, outputs = se.read_results(j_path)
                     self.assertIn("skip_case", skipped_names, shape_name)
                     self.assertEqual(failures, {}, shape_name)
-                    _, rejected = se.judge(failures, [], outputs=outputs, skipped_names=skipped_names)
+                    _, _, rejected = se.judge("asan", failures, [], outputs=outputs, skipped_names=skipped_names)
                     self.assertEqual(dict(rejected).get("skip_case"), expected_reason, shape_name)
                     with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), redirect_stdout(io.StringIO()):
                         rc = se.main(["asan", str(e_path), str(j_path), "--ctest-exit-code", "0"])
@@ -979,7 +1010,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    rc = se.main(["asan", str(e_path), str(j_path), "--require-gpu"])
+                    rc = se.main(["asan", str(e_path), str(j_path), "--require-gpu", "all"])
                 self.assertEqual(rc, 0)
 
                 for skip_status in ("notrun", "disabled"):
@@ -989,12 +1020,12 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                     )
                     j_path.write_text(skipped_one, encoding="utf-8")
                     with redirect_stdout(io.StringIO()):
-                        self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+                        self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu", "all"]), 1)
 
                 no_metal_device = GPU_PASS_JUNIT.replace("gfx ok", "SKIP: no Metal device")
                 j_path.write_text(no_metal_device, encoding="utf-8")
                 with redirect_stdout(io.StringIO()):
-                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu"]), 1)
+                    self.assertEqual(se.main(["asan", str(e_path), str(j_path), "--require-gpu", "all"]), 1)
 
                 # Removing Metal evidence from ANY ONE required shard fails even when the other 4
                 # shards keep theirs and an extra non-required test logs "[renderer] metal".
@@ -1022,7 +1053,7 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                     j_path.write_text(mutated, encoding="utf-8")
                     with redirect_stdout(io.StringIO()):
                         self.assertEqual(
-                            se.main(["asan", str(e_path), str(j_path), "--require-gpu"]),
+                            se.main(["asan", str(e_path), str(j_path), "--require-gpu", "all"]),
                             1,
                             f"missing Metal marker in {suite_name} should fail --require-gpu",
                         )
@@ -1301,6 +1332,129 @@ TEST CASE:  a demo update preserves the local piece version and the hash pin of 
                                 f"variant {idx} {pos} {base_name} was swallowed",
                             )
                             report_file.unlink()
+
+    def test_asan_matches_by_test_case_and_diagnostic_when_the_line_moves(self):
+        moved = JUNIT.replace("test_api.cpp:1915", "test_api.cpp:2200")
+        accepted, _, rejected = self.run_judge("asan", moved)
+        self.assertEqual([t for t, _ in accepted], ["app_hidden"])
+        self.assertNotIn("app_hidden", dict(rejected))
+
+    def test_asan_rejects_the_same_test_case_with_another_diagnostic(self):
+        changed = JUNIT.replace("409 == 200", "500 == 200")
+        accepted, _, rejected = self.run_judge("asan", changed)
+        self.assertEqual(accepted, [])
+        self.assertIn("diagnostic mismatch", dict(rejected)["app_hidden"])
+
+    def test_tsan_annotates_a_plain_failure_of_an_unlisted_test_and_passes(self):
+        unlisted = self.suite_xml(self.case_xml(JUNIT, "app_hidden").replace("app_hidden", "unlisted_suite"))
+        _, annotated, rejected = self.run_judge("tsan", unlisted)
+        self.assertEqual([t for t, _ in annotated], ["unlisted_suite"])
+        self.assertEqual(rejected, [])
+        rc, out, summary = self.run_main(["tsan", "--ctest-exit-code", "8"], unlisted)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.count("::warning title=tsan assertion failure without a sanitizer finding::"), 1)
+        self.assertNotIn("::error", out)
+        self.assertIn("#### Assertion Failures Without a Sanitizer Finding", summary)
+        self.assertNotIn("No test failed.", summary)
+
+    def test_tsan_rejects_a_test_that_did_not_start_beside_an_annotated_failure(self):
+        notrun = (
+            '  <testcase name="missing_exe" classname="missing_exe" time="0" status="notrun">\n'
+            '    <skipped message="Failed to start"/>\n    <system-out></system-out>\n  </testcase>\n'
+        )
+        xml = self.suite_xml(self.case_xml(JUNIT, "app_hidden"), notrun)
+        _, annotated, rejected = self.run_judge("tsan", xml)
+        self.assertEqual([t for t, _ in annotated], ["app_hidden"])
+        self.assertEqual([t for t, _ in rejected], ["missing_exe"])
+        rc, _, _ = self.run_main(["tsan", "--ctest-exit-code", "8"], xml)
+        self.assertEqual(rc, 1)
+
+    def test_tsan_rejects_an_inline_report_in_a_failing_test(self):
+        inline = self.case_xml(JUNIT, "app_hidden").replace(
+            "[doctest] test cases:", "WARNING: ThreadSanitizer: data race (pid=1)\n[doctest] test cases:"
+        )
+        _, annotated, rejected = self.run_judge("tsan", self.suite_xml(inline))
+        self.assertEqual(annotated, [])
+        self.assertIn("ThreadSanitizer", dict(rejected)["app_hidden"])
+        rc, _, _ = self.run_main(["tsan", "--ctest-exit-code", "8"], self.suite_xml(inline))
+        self.assertEqual(rc, 1)
+
+    def test_an_annotated_failure_excuses_only_the_tests_failed_exit_status(self):
+        plain = self.suite_xml(self.case_xml(JUNIT, "app_hidden"))
+        self.assertEqual(self.run_main(["tsan", "--ctest-exit-code", "8"], plain)[0], 0)
+        rc, out, _ = self.run_main(["tsan", "--ctest-exit-code", "1"], plain)
+        self.assertEqual(rc, 1)
+        self.assertIn("::error title=CTest exit status::", out)
+
+    def test_tsan_rejects_timeouts_crashes_and_exceptions(self):
+        case = self.case_xml(JUNIT, "app_hidden")
+        threw = case.replace(
+            "  values: REQUIRE( 409 == 200 )\n",
+            '  values: REQUIRE( 409 == 200 )\n../tests/test_api.cpp:1920: FATAL ERROR: REQUIRE( x ) THREW exception: "boom"\n',
+        )
+        variants = {
+            "Timeout": case.replace('message="Failed"', 'message="Timeout"'),
+            "SEGFAULT": case.replace('message="Failed"', 'message="SEGFAULT"'),
+            "THREW exception:": threw,
+        }
+        for expected, xml in variants.items():
+            _, annotated, rejected = self.run_judge("tsan", self.suite_xml(xml))
+            self.assertEqual(annotated, [], expected)
+            self.assertIn(expected, dict(rejected)["app_hidden"])
+            rc, _, _ = self.run_main(["tsan", "--ctest-exit-code", "8"], self.suite_xml(xml))
+            self.assertEqual(rc, 1, expected)
+
+    def test_tsan_plain_failure_with_a_report_file_fails_the_job(self):
+        junit = self.suite_xml(self.case_xml(JUNIT, "app_hidden"))
+        race = (
+            "==================\n"
+            "WARNING: ThreadSanitizer: data race (pid=200)\n"
+            "    #0 0x100 in worker tests/test_live_net.cpp:2091\n"
+            "SUMMARY: ThreadSanitizer: data race tests/test_live_net.cpp:2091 in worker\n"
+            "==================\n"
+        )
+        rc, out, _ = self.run_main(["tsan", "--ctest-exit-code", "8"], junit, reports={"tsan.200": race})
+        self.assertEqual(rc, 1)
+        self.assertIn("::error title=Unexpected sanitizer report::tsan.200", out)
+        self.assertIn("app_hidden: plain failure in a suite with a sanitizer report", out)
+        self.assertNotIn("without a sanitizer finding", out)
+
+    def test_a_line_with_another_field_count_or_an_empty_field_is_rejected(self):
+        bad_lines = (
+            "tsan | app_hidden | tests/test_api.cpp:1915 | api: hidden app restart | 409 == 200 | restart returns 409",
+            "app_hidden | api: hidden app restart | 409 == 200",
+            "app_hidden | api: hidden app restart | | no diagnostic",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "e.txt")
+            for line in bad_lines:
+                path.write_text(f"# comment\n{line}\n", encoding="utf-8")
+                with self.assertRaises(SystemExit, msg=line):
+                    se.read_expectations(path)
+
+    def test_require_gpu_checks_only_the_suites_of_its_shard(self):
+        blueprint = ("caliper_blueprint_runtime_gpu", "caliper_blueprint_runtime_gpu_gallery", "caliper_blueprint_runtime_gpu_exemplars")
+        other = ("caliper_gfx_tests", "caliper_shader_tests")
+        self.assertEqual(se.GPU_SHARD_SUITES["blueprint"], blueprint)
+        self.assertEqual(se.GPU_SHARD_SUITES["other"], other)
+        self.assertEqual(se.GPU_SHARD_SUITES["all"], other + blueprint)
+        only_blueprint = self.suite_xml(*(self.case_xml(GPU_PASS_JUNIT, n) for n in blueprint))
+        only_other = self.suite_xml(*(self.case_xml(GPU_PASS_JUNIT, n) for n in other))
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "blueprint"], only_blueprint)[0], 0)
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "other"], only_other)[0], 0)
+        # A shard needs every one of its suites, and the all shard needs both halves.
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "all"], only_blueprint)[0], 1)
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "all"], only_other)[0], 1)
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "all"], GPU_PASS_JUNIT)[0], 0)
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "blueprint"], only_other)[0], 1)
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "other"], only_blueprint)[0], 1)
+        no_evidence = only_blueprint.replace("[blueprint] renderer: metal", "none")
+        no_evidence = no_evidence.replace("[embed] renderer: metal", "none")
+        rc, out, _ = self.run_main(["asan", "--require-gpu", "blueprint"], no_evidence)
+        self.assertEqual(rc, 1)
+        self.assertIn("lacked native Metal execution evidence", out)
+        one_missing = only_other.replace("compute pipelines", "none")
+        self.assertEqual(self.run_main(["asan", "--require-gpu", "other"], one_missing)[0], 1)
 
     def test_classify_paths(self):
         self.assertFalse(
