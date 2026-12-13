@@ -243,7 +243,9 @@ bool chat_snapshot_from_json(const json& j, ChatSnapshot* out, std::string* why)
 
 json chat_page(const ChatHeader& header, const std::vector<ChatItem>& items, std::uint64_t stamp,
                std::uint64_t trimmed, std::uint64_t since, std::size_t max_bytes) {
-    const bool reset = since < trimmed;
+    // A since newer than the conversation comes from another conversation,
+    // such as one before a new chat counted from 0 again.
+    const bool reset = since < trimmed || since > stamp;
     if (reset) since = 0;
     std::vector<const ChatItem*> changed;
     for (const ChatItem& it : items)

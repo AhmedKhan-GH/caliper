@@ -107,13 +107,13 @@ Ask in chat in the Caliper AI prompt on the blueprint page opens the side chat w
 
 ## Conversation Commands
 
-Caliper API gives the side chat conversation to a second window, such as a chat pane of Caliper Web. Four commands read the conversation and act on it as the pane does. Only your own UI in the app sends them, with the origin `ui`. The app refuses them for every other origin. Caliper MCP and Caliper AI do not offer them as tools. Thus an agent cannot write to its own conversation or answer its own permission request.
+Four commands read the side chat conversation and act on it as the pane does. Only your own UI in the desktop application sends them, with the origin `ui`. The app refuses them for every other origin. Caliper MCP and Caliper AI do not offer them as tools. Thus an agent cannot write to its own conversation or answer its own permission request.
 
 | Command | Action |
 |---|---|
 | `chat.get` | Returns the header and the items that changed after a stamp |
 | `chat.send` | Sends a message, as Enter in the input does |
-| `chat.cancel` | Stops the running turn, as Cancel does |
+| `chat.cancel` | Stops the turn that runs, as Cancel does |
 | `chat.answer` | Answers a permission request of the agent with one of its options |
 
 Each change of an item takes the next value of one counter, the change stamp, and the item keeps the stamp of its last change. A reader keeps the `stamp` of its last result and sends it as `since` in the next call. The result then holds only the items that changed, in the order of their changes. The `serial` of an item gives its place in the conversation. When `more` is true, the next call starts after the stamp of the last item. A page holds at most the JSON of a `data.query` page (8 MiB), and at least one item.
@@ -124,4 +124,4 @@ The conversation keeps 4,000 items and drops the oldest items when it is full. A
 
 `chat.answer` names the permission request by the `serial` of its item and the option by its `id`. A request that you answered or that the agent withdrew is closed. The app refuses an answer to a closed request with `acp.unknown_permission`, and the message names the outcome. These commands do not choose the agent, restart it, clear the draft, undo a turn or change a mode. Those actions stay in the pane.
 
-The event `chat` of `events.wait` marks a change of the conversation ([Events](run-control-and-events.md#events)). It holds the state and the stamp, never the text, because every origin that reads events can read it. The app adds at most one `chat` event in a frame: when an item appears, when the status of an item changes, or when the state changes. A text that only grows adds no event, thus a long reply does not push other events out of the ring. A window that shows the text while it grows reads `chat.get` with its stamp.
+The event `chat` of `events.wait` marks a change of the conversation ([Events](run-control-and-events.md#events)). It holds the state and the stamp, never the text, because every origin that reads events can read it. The app adds at most one `chat` event in a frame: when an item appears, when the status of an item changes, or when the header changes. A change of the header, such as the state, the stalled flag or a mode, also takes a stamp. A text that only grows adds no event, thus a long reply does not push other events out of the ring. A reader that shows the text while it grows calls `chat.get` with its stamp.

@@ -464,7 +464,8 @@ public:
     // change, the last trim of the oldest items (0 for none), and the newest
     // change that the app's chat event reports: an item added, the status of
     // an item changed (a tool call's status, the answer of a permission or an
-    // approval, an Undo), but not a text or a content that grew.
+    // approval, an Undo), or the header changed, which update() finds and
+    // stamps, but not a text or a content that grew.
     std::uint64_t stamp() const { return stamp_; }
     std::uint64_t trim_stamp() const { return trimmed_; }
     std::uint64_t event_stamp() const { return event_stamp_; }
@@ -537,6 +538,7 @@ private:
     bool offer_restart_ = false;   // a cancel the agent never answered
     std::vector<ChatItem> items_;
     std::uint64_t stamp_ = 0, trimmed_ = 0, event_stamp_ = 0;
+    ChatHeader stamped_header_;   // the header as of its last stamp
     int turn_ = 0;
     std::string text_;
     ChatDraft draft_;

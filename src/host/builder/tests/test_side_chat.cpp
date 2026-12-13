@@ -1005,7 +1005,36 @@ TEST_CASE("side chat data: a text that grows takes stamps, but only a new item, 
     CHECK(chat.cancel() == ChatState::cancelling);
     REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
     CHECK(chat.event_stamp() > event_stamp);
-    CHECK(chat.event_stamp() == chat.items().back().stamp);
+    CHECK(chat.event_stamp() >= chat.items().back().stamp);
+}
+
+TEST_CASE("side chat data: a change of the header alone takes a stamp that the event reports") {
+    Fixture f("chat-header-stamp");
+    bool live = false;
+    SideChat::Hooks h;
+    h.live_attached = [&] { return live; };
+    SideChat chat(f.options(), h);
+    REQUIRE(chat.set_local_model(true));
+    chat.update();
+    const std::uint64_t stamp = chat.stamp();
+    const size_t items = chat.items().size();
+    CHECK(chat.header().note.empty());
+    // A live run attaches: the GPU note appears in the header, and no item changes.
+    live = true;
+    chat.update();
+    CHECK(chat.header().note == "Shared GPU");
+    CHECK(chat.items().size() == items);
+    CHECK(chat.stamp() == stamp + 1);
+    CHECK(chat.event_stamp() == chat.stamp());
+    // A reader of the old stamp gets the new header and no item.
+    const json page = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), stamp, std::size_t(1) << 20);
+    CHECK(page["header"]["note"] == "Shared GPU");
+    CHECK(page["stamp"] == chat.stamp());
+    CHECK(page["items"].empty());
+    CHECK(page["reset"] == false);
+    // Nothing changed: no new stamp.
+    chat.update();
+    CHECK(chat.stamp() == stamp + 1);
 }
 
 TEST_CASE("side chat data: a page of chat.get holds what changed after a stamp, and a trim resets the reader") {
@@ -1028,19 +1057,30 @@ TEST_CASE("side chat data: a page of chat.get holds what changed after a stamp, 
     const json one = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), 0, 1);
     CHECK(one["items"].size() == 1);
     CHECK(one["more"] == true);
+    // A stamp newer than the conversation's comes from another conversation,
+    // such as one before a new chat counted from 0 again: every item, with reset.
+    const json other = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), chat.stamp() + 7,
+                                 std::size_t(1) << 20);
+    CHECK(other["reset"] == true);
+    CHECK(other["items"].size() == 5);
 
     // The conversation drops its oldest items at its limit (kMaxItems,
     // side_chat.cpp; registry/limits.toml side_chat_items_ring): a reader
-    // from before the drop starts again with reset, and its pages, one item
-    // each, end with every item of the conversation once.
+    // from before the drop starts again with reset, and its pages, each a
+    // tenth of the conversation's JSON, end with every item of it once.
     const std::uint64_t before = chat.stamp();
     for (int i = 0; i < 4000; ++i) chat.note("API", "more");
     REQUIRE(chat.trim_stamp() > before);
+    std::size_t bytes = 0;
+    for (const ChatItem& it : chat.items()) bytes += chat_item_to_json(it).dump().size() + 1;
+    const std::size_t tenth = bytes / 10;
     std::set<std::uint64_t> seen;
     std::uint64_t since = before;
     bool first = true;
+    size_t pages = 0;
     for (size_t page = 0; page <= chat.items().size(); ++page) {
-        const json r = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), since, 1);
+        ++pages;
+        const json r = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), since, tenth);
         CHECK(r["reset"] == first);
         first = false;
         for (const json& it : r["items"]) CHECK(seen.insert(it["serial"].get<std::uint64_t>()).second);
@@ -1048,11 +1088,23 @@ TEST_CASE("side chat data: a page of chat.get holds what changed after a stamp, 
         since = r["items"].back()["stamp"].get<std::uint64_t>();
     }
     CHECK(seen.size() == chat.items().size());
+    CHECK(pages > 1);
+    CHECK(pages <= 11);   // ten tenths, and a last item that may not fit in them
     CHECK(chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), chat.stamp(), 1)["items"].empty());
 }
 
 TEST_CASE("side chat: the results of send, send_message, cancel and the answer of a permission request") {
     Fixture f("chat-results");
+    // No agent: refused, and nothing is added.
+    {
+        SideChat::Options none = f.options();
+        none.settings.custom_command.clear();
+        none.settings.agent.clear();
+        SideChat lone(none);
+        REQUIRE(lone.state() == ChatState::no_agent);
+        CHECK(lone.send_message("hi").code == "chat.no_agent");
+        CHECK(lone.items().empty());
+    }
     SideChat chat(f.options());
     // Nothing to send.
     CHECK(chat.send_message("   ").code == "command.invalid_args");

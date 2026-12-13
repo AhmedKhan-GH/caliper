@@ -278,7 +278,8 @@ struct ChatPane::Impl final : caliper_builder::ChatControl {
     }
 
     // One chat event after the frame's update, when an item appeared, the
-    // status of an item changed or the state changed. A text that only grew
+    // status of an item changed or the header changed (the state among it;
+    // SideChat::update() stamps a header change). A text that only grew
     // adds none, so that a streamed reply does not push other kinds out of
     // the ring; a window that shows it reads chat.get with its stamp.
     void emit_event() {

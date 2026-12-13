@@ -307,6 +307,7 @@ SideChat::SideChat(Options options, Hooks hooks) : options_(std::move(options)),
         if (chosen) options_.settings.agent = chosen->id;
     }
     state_ = chosen ? ChatState::idle : ChatState::no_agent;
+    stamped_header_ = header();
 }
 
 SideChat::~SideChat() {
@@ -864,6 +865,14 @@ void SideChat::update() {
         for (int n = 0; n < 1024 && client_ && client_->poll(&e); ++n) on_event(e);
     }
     mirror_approvals();
+    // A change of the header alone (the state, the stalled flag, a mode, the
+    // GPU note, the agent) takes a stamp, so that a reader of chat.get and
+    // the chat event see it.
+    ChatHeader now = header();
+    if (now != stamped_header_) {
+        stamped_header_ = std::move(now);
+        event_stamp_ = ++stamp_;
+    }
 }
 
 void SideChat::on_event(const acp::AcpEvent& e) {

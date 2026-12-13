@@ -553,7 +553,7 @@ TEST_CASE("chat pane: answer_permission answers an open agent permission request
 // The pane is the session's chat control (chat_control.h): the commands of a
 // second window read and act on the same conversation from the origin ui,
 // and one chat event marks each frame in which an item appeared, a status
-// changed or the state changed.
+// changed or the header changed.
 TEST_CASE("chat pane: the chat commands read and act on the pane's conversation, and the chat event marks its changes") {
     const fs::path dir = fresh("chat-pane-commands");
     fs::create_directories(dir / "empty");

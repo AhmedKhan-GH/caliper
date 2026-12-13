@@ -13,7 +13,8 @@
 // one. When the conversation drops its oldest items, the drop takes a stamp
 // too (the trim stamp), and every item that stays takes a newer one. A reader
 // whose stamp is older than the trim gets the whole conversation again,
-// marked reset, because it cannot know which items went.
+// marked reset, because it cannot know which items went. A change of the
+// header takes a stamp of its own, which no item keeps.
 //
 // Not in the data: the state of one window's view (a thought or a diff shown
 // in full, the scroll, the menus, the input's text and its draft), and what
@@ -84,6 +85,12 @@ struct ChatHeader {
     std::string caliper_mode;      // Caliper's mode for the agent ("Ask", "Accept edits", ...), or ""
 };
 
+inline bool operator==(const ChatHeader& a, const ChatHeader& b) {
+    return a.state == b.state && a.agent == b.agent && a.version == b.version && a.agent_mode == b.agent_mode &&
+           a.tag == b.tag && a.stalled == b.stalled && a.note == b.note && a.caliper_mode == b.caliper_mode;
+}
+inline bool operator!=(const ChatHeader& a, const ChatHeader& b) { return !(a == b); }
+
 // The conversation as a second window keeps it.
 struct ChatSnapshot {
     ChatHeader header;
@@ -106,8 +113,9 @@ bool chat_snapshot_from_json(const nlohmann::json& j, ChatSnapshot* out, std::st
 // items are those of `items` with a stamp after `since`, in stamp order, as
 // many as fit in `max_bytes` of JSON and at least one; `more` says that others
 // wait, and the next page starts after the stamp of the last item. A `since`
-// older than `trimmed` (the trim stamp) gives every item, from the oldest
-// change, with `reset` true.
+// older than `trimmed` (the trim stamp), or newer than `stamp` (a stamp of
+// another conversation), gives every item, from the oldest change, with
+// `reset` true.
 nlohmann::json chat_page(const ChatHeader& header, const std::vector<ChatItem>& items, std::uint64_t stamp,
                          std::uint64_t trimmed, std::uint64_t since, std::size_t max_bytes);
 

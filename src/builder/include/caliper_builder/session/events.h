@@ -20,7 +20,7 @@
 //   cursor    the time cursor went live or held, played, moved or was clamped
 //             (design/instrument-interface.md, Events)
 //   chat      an item of the side chat's conversation appeared or changed its
-//             status, or the chat's state changed; at most one in a frame,
+//             status, or the chat's header changed; at most one in a frame,
 //             with the state and the stamp only (the app's chat pane)
 // Hovers never enter the ring.
 //
