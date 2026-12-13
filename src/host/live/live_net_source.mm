@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include "thread_safety.h"
 #include "../../builder/load_log.h"
 #include "live/live_net_source.h"
 #include "live/live_series_ring.h"
@@ -653,10 +654,11 @@ public:
     }
 
     // ---- NetSource ------------------------------------------------------------------------
-    Ready wait_ready(int timeout_ms, std::string* err) override {
+    // The body holds mu_ through std::unique_lock for the wait, which the analysis does not follow.
+    Ready wait_ready(int timeout_ms, std::string* err) override CALIPER_NO_THREAD_SAFETY_ANALYSIS {
         std::unique_lock<std::mutex> g(mu_);
         cv_.wait_for(g, std::chrono::milliseconds(std::max(0, timeout_ms)),
-                     [&] { return ever_attached_ || failed_; });
+                     [&]() CALIPER_REQUIRES(mu_) { return ever_attached_ || failed_; });
         if (ever_attached_) return Ready::Attached;
         if (failed_) {
             if (err) *err = problem_;
@@ -690,8 +692,8 @@ private:
         return true;
     }
 
-    // Who may control (wire protocol 3.1, "Who may control"); mu_ held.
-    ControlAccess access_locked() const {
+    // Who may control (wire protocol 3.1, "Who may control").
+    ControlAccess access_locked() const CALIPER_REQUIRES(mu_) {
         if (failed_ || !connected_ || !attached_) return {false, "not attached to a session"};
         if (ended_) return {false, "the session has ended"};
         if (!server_controls_) return {false, "the server takes no controls (Caliper Net wire protocol 3.0)"};
@@ -1824,38 +1826,41 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_;
     // Guarded by mu_.
-    std::vector<std::shared_ptr<NetView>> views_;
-    uint64_t views_gen_ = 0;
-    std::string label_, script_, problem_;
-    uint64_t start_ms_ = 0;
-    int32_t pid_ = 0;
-    bool connected_ = false, attached_ = false, ever_attached_ = false, ended_ = false, failed_ = false;
+    std::vector<std::shared_ptr<NetView>> views_ CALIPER_GUARDED_BY(mu_);
+    uint64_t views_gen_ CALIPER_GUARDED_BY(mu_) = 0;
+    std::string label_ CALIPER_GUARDED_BY(mu_), script_ CALIPER_GUARDED_BY(mu_), problem_ CALIPER_GUARDED_BY(mu_);
+    uint64_t start_ms_ CALIPER_GUARDED_BY(mu_) = 0;
+    int32_t pid_ CALIPER_GUARDED_BY(mu_) = 0;
+    bool connected_ CALIPER_GUARDED_BY(mu_) = false, attached_ CALIPER_GUARDED_BY(mu_) = false,
+         ever_attached_ CALIPER_GUARDED_BY(mu_) = false, ended_ CALIPER_GUARDED_BY(mu_) = false,
+         failed_ CALIPER_GUARDED_BY(mu_) = false;
     // 3.1, guarded by mu_.
-    bool server_controls_ = false, welcome_control_ = false, have_controls_ = false;
+    bool server_controls_ CALIPER_GUARDED_BY(mu_) = false, welcome_control_ CALIPER_GUARDED_BY(mu_) = false,
+         have_controls_ CALIPER_GUARDED_BY(mu_) = false;
     bool server_selection_ = false;   // network thread only after WELCOME
-    std::vector<std::string> session_caps_;
+    std::vector<std::string> session_caps_ CALIPER_GUARDED_BY(mu_);
     // 3.2 draft, GPU programs; guarded by mu_.
-    bool server_programs_ = false, program_fresh_ = false;
-    uint64_t program_epoch_ = 0;
-    std::string program_session_;
-    std::deque<ProgramAnswer> program_answers_;
+    bool server_programs_ CALIPER_GUARDED_BY(mu_) = false, program_fresh_ CALIPER_GUARDED_BY(mu_) = false;
+    uint64_t program_epoch_ CALIPER_GUARDED_BY(mu_) = 0;
+    std::string program_session_ CALIPER_GUARDED_BY(mu_);
+    std::deque<ProgramAnswer> program_answers_ CALIPER_GUARDED_BY(mu_);
     // 3.2 draft, resources; guarded by mu_: the server announced `resources`, and the newest
     // received version of each "<program>/<resource>" with the order in which it began to wait.
-    bool server_resources_ = false;
-    std::map<std::string, std::pair<uint64_t, ReceivedResource>> resources_;
-    uint64_t resource_order_ = 0;
+    bool server_resources_ CALIPER_GUARDED_BY(mu_) = false;
+    std::map<std::string, std::pair<uint64_t, ReceivedResource>> resources_ CALIPER_GUARDED_BY(mu_);
+    uint64_t resource_order_ CALIPER_GUARDED_BY(mu_) = 0;
     wire::SplitResources resource_parts_;   // versions in parts being put together (network thread)
     ScenePieceInbox scene_inbox_;           // scene programs' versions until their update (network thread)
     std::atomic<uint64_t> resource_parts_refused_{0};
-    Controls controls_;
-    std::deque<ControlReply> replies_;
-    std::map<std::string, LinkedSelection> selections_;
-    uint64_t sel_version_ = 0;
-    std::vector<ItemAxis> item_axes_;
-    std::map<std::string, std::string> cadences_;   // 3.2 draft: view name -> its cadence (JSON)
+    Controls controls_ CALIPER_GUARDED_BY(mu_);
+    std::deque<ControlReply> replies_ CALIPER_GUARDED_BY(mu_);
+    std::map<std::string, LinkedSelection> selections_ CALIPER_GUARDED_BY(mu_);
+    uint64_t sel_version_ CALIPER_GUARDED_BY(mu_) = 0;
+    std::vector<ItemAxis> item_axes_ CALIPER_GUARDED_BY(mu_);
+    std::map<std::string, std::string> cadences_ CALIPER_GUARDED_BY(mu_);   // 3.2 draft: view name -> its cadence (JSON)
     // The frame thread's requests for the network thread.
     std::mutex out_mu_;
-    std::deque<Outgoing> outbox_;
+    std::deque<Outgoing> outbox_ CALIPER_GUARDED_BY(out_mu_);
     std::atomic<uint32_t> next_control_id_{1};
 
     // Frame thread only.
