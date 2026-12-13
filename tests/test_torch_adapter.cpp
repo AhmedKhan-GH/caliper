@@ -38,6 +38,7 @@ static bool cuda_ok() {
 #include <c10/cuda/CUDAStream.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 
@@ -316,6 +317,38 @@ TEST_CASE("exportable pool: allocations are pool-backed, registry-resolvable, "
         "CUDA machine but the exportable-pool branch is compiled out");
 #endif
 }
+
+#if CALIPER_EXPORTABLE_POOL_CUDA && __has_include(<ATen/cuda/MemPool.h>)
+TEST_CASE("exportable pool: repeated allocation scopes release their Torch references") {
+    if (!cuda_ok()) CALIPER_SKIP_NO_CUDA();
+    namespace allocator = c10::cuda::CUDACachingAllocator;
+    const c10::DeviceIndex device = 0;
+    const auto options = torch::TensorOptions().device(torch::Device(torch::kCUDA, device));
+    c10::MempoolId_t id{};
+    {
+        caliper::adapters::ExportablePool pool(device);
+        REQUIRE(pool.ok());
+        for (int i = 0; i < 2; ++i) {
+            at::Tensor tensor;
+            {
+                auto scope = pool.use();
+                tensor = torch::empty({17, 9}, options);
+            }
+            const auto hit = pool.registry().find(tensor.data_ptr(), tensor.nbytes());
+            REQUIRE(hit.has_value());
+            const auto segments = allocator::snapshot().segments;
+            const auto segment = std::find_if(segments.begin(), segments.end(),
+                [&](const auto& entry) { return entry.address == hit->base; });
+            REQUIRE(segment != segments.end());
+            id = segment->owner_private_pool_id;
+            CHECK(allocator::getPoolUseCount(device, id) == 1);
+        }
+    }
+    const auto segments = allocator::snapshot().segments;
+    CHECK(std::none_of(segments.begin(), segments.end(),
+        [&](const auto& segment) { return segment.owner_private_pool_id == id; }));
+}
+#endif
 
 TEST_CASE("mps exportable pool: storage_ref extracts (buffer, size, offset) "
           "from tensor storage" * doctest::skip(!torch::mps::is_available())) {

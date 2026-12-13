@@ -4,7 +4,7 @@ kind: concept
 
 # Native Modules
 
-Caliper Py contains four optional C++ and nanobind extensions that handle rendering, shared memory, GIL-free network I/O, and GPU compute inside the training process. Pure Python modules sit above these extensions, and `import caliper` loads none of them until a script uses the matching feature.
+On macOS, Caliper Py contains four native extensions for rendering, shared memory, network I/O, and GPU compute. On Linux, the [training wheel](../development/setup-and-build.md#linux-training-build) contains the network extension `caliper._netio`. Each extension loads when a script uses its feature.
 
 ```mermaid
 flowchart TB
@@ -50,7 +50,7 @@ Each capsule retains a reference to its `CaliperLiveSegment` inside its DLPack d
 
 `caliper._netio` implements the GIL-free sender and receiver for the Caliper Net wire protocol behind `caliper.serve()` and `caliper.connect()`. It exports `Server` and `set_watch_capabilities` to `python/caliper/_net_native.py`. One C++ network thread handles TCP connections, HTTP static assets, WebSocket upgrades, handshakes, and ping timers. The same thread runs latest-wins snapshot queues, coalesced series deltas, binary frames, and outbound hub connections (`connect_upstream()`).
 
-Keeping network framing out of Python avoids GIL contention with the training loop. The Python training thread reduces due snapshots on the device and queues non-blocking pinned host copies. A lightweight Python pump thread waits in `Server.control()` with the GIL released, polls `torch.mps.Event.query()` when copies wait, and passes completed bytes to `publish()` or `series_append()`. Those calls copy payload bytes with the GIL released so pinned host buffers return to the pool right away.
+The native sender frames data outside Python to avoid GIL contention with the training loop. For MPS, the Python training thread reduces due snapshots on the device and queues non-blocking copies to pinned host buffers. For CUDA, the snapshot plan copies tensors to the CPU. The pump thread waits in `Server.control()` with the GIL released. It polls `torch.mps.Event.query()` for pending MPS copies and passes completed bytes to `publish()` or `series_append()`.
 
 When `caliper._netio` is not built or when `CALIPER_NETIO=0` is set, `caliper.serve()` automatically falls back to the pure-Python `websockets` transport in `python/caliper/_net.py` and prints a one-time notice to standard error. `caliper.connect()` requires `_netio` and raises `RuntimeError` when the native module is absent.
 

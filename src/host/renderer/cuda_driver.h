@@ -10,6 +10,7 @@
 // The typedefs below mirror cuda.h's stable driver ABI (v1 structs, _v2 entry
 // points where those are the current exported symbols). Only what we use.
 
+#include <cstddef>
 #include <cstdint>
 
 namespace caliper_host {
@@ -93,23 +94,23 @@ struct Api {
     CUresult (*cuDeviceGetCount)(int* count);
     CUresult (*cuDeviceGetName)(char* name, int len, CUdevice dev);
     CUresult (*cuDeviceGetUuid)(CUuuid* uuid, CUdevice dev);
-    CUresult (*cuDeviceTotalMem)(size_t* bytes, CUdevice dev);        // _v2
-    CUresult (*cuMemGetInfo)(size_t* free, size_t* total);            // _v2
+    CUresult (*cuDeviceTotalMem)(std::size_t* bytes, CUdevice dev);        // _v2
+    CUresult (*cuMemGetInfo)(std::size_t* free, std::size_t* total);            // _v2
     CUresult (*cuDevicePrimaryCtxRetain)(CUcontext* ctx, CUdevice dev);
     CUresult (*cuDevicePrimaryCtxRelease)(CUdevice dev);              // _v2
     CUresult (*cuCtxSetCurrent)(CUcontext ctx);
     CUresult (*cuCtxSynchronize)();
-    CUresult (*cuMemcpyDtoD)(CUdeviceptr dst, CUdeviceptr src, size_t bytes); // _v2
+    CUresult (*cuMemcpyDtoD)(CUdeviceptr dst, CUdeviceptr src, std::size_t bytes); // _v2
     // Owning allocation's [base, base+size) for a device pointer — lets the
     // renderer bound a tensor's byte extent against real memory before the
     // copy (finding-#1 parity with Metal's src.length check).
-    CUresult (*cuMemGetAddressRange)(CUdeviceptr* base, size_t* size,
+    CUresult (*cuMemGetAddressRange)(CUdeviceptr* base, std::size_t* size,
                                      CUdeviceptr dptr);                       // _v2
     // Plain device alloc / host->device copy / free. Used only by the renderer's
     // hardware self-test (CALIPER_VULKAN_SELFTEST) to stage a known source
     // tensor; the production interop path never allocates device memory itself.
-    CUresult (*cuMemAlloc)(CUdeviceptr* dptr, size_t bytes);                  // _v2
-    CUresult (*cuMemcpyHtoD)(CUdeviceptr dst, const void* src, size_t bytes); // _v2
+    CUresult (*cuMemAlloc)(CUdeviceptr* dptr, std::size_t bytes);                  // _v2
+    CUresult (*cuMemcpyHtoD)(CUdeviceptr dst, const void* src, std::size_t bytes); // _v2
     CUresult (*cuMemFree)(CUdeviceptr dptr);                                  // _v2
     CUresult (*cuImportExternalMemory)(CUexternalMemory* out,
                                        const ExternalMemoryHandleDesc* desc);
@@ -120,7 +121,7 @@ struct Api {
     // V4 semaphore pipelining: stream-ordered copy + GPU-side signal so the
     // handoff needs no CPU synchronize (vulkan_renderer.cpp).
     CUresult (*cuMemcpyDtoDAsync)(CUdeviceptr dst, CUdeviceptr src,
-                                  size_t bytes, CUstream stream);             // _v2
+                                  std::size_t bytes, CUstream stream);             // _v2
     CUresult (*cuImportExternalSemaphore)(CUexternalSemaphore* out,
                                           const ExternalSemaphoreHandleDesc* desc);
     CUresult (*cuSignalExternalSemaphoresAsync)(
@@ -185,24 +186,24 @@ struct MemAccessDesc {
 
 // The nine VMM entry points (none have _v2 exports). All null until load.
 struct VmmApi {
-    CUresult (*cuMemGetAllocationGranularity)(size_t* granularity,
+    CUresult (*cuMemGetAllocationGranularity)(std::size_t* granularity,
                                               const MemAllocationProp* prop,
                                               unsigned int option);
-    CUresult (*cuMemCreate)(CUmemGenericAllocationHandle* handle, size_t size,
+    CUresult (*cuMemCreate)(CUmemGenericAllocationHandle* handle, std::size_t size,
                             const MemAllocationProp* prop, unsigned long long flags);
-    CUresult (*cuMemAddressReserve)(CUdeviceptr* ptr, size_t size, size_t alignment,
+    CUresult (*cuMemAddressReserve)(CUdeviceptr* ptr, std::size_t size, std::size_t alignment,
                                     CUdeviceptr addr, unsigned long long flags);
-    CUresult (*cuMemMap)(CUdeviceptr ptr, size_t size, size_t offset,
+    CUresult (*cuMemMap)(CUdeviceptr ptr, std::size_t size, std::size_t offset,
                          CUmemGenericAllocationHandle handle, unsigned long long flags);
-    CUresult (*cuMemSetAccess)(CUdeviceptr ptr, size_t size,
-                               const MemAccessDesc* desc, size_t count);
+    CUresult (*cuMemSetAccess)(CUdeviceptr ptr, std::size_t size,
+                               const MemAccessDesc* desc, std::size_t count);
     CUresult (*cuMemExportToShareableHandle)(void* shareableHandle,
                                              CUmemGenericAllocationHandle handle,
                                              unsigned int handleType,
                                              unsigned long long flags);
-    CUresult (*cuMemUnmap)(CUdeviceptr ptr, size_t size);
+    CUresult (*cuMemUnmap)(CUdeviceptr ptr, std::size_t size);
     CUresult (*cuMemRelease)(CUmemGenericAllocationHandle handle);
-    CUresult (*cuMemAddressFree)(CUdeviceptr ptr, size_t size);
+    CUresult (*cuMemAddressFree)(CUdeviceptr ptr, std::size_t size);
 };
 
 // Resolves the optional table on first call; cached. nullptr when the driver
@@ -229,9 +230,9 @@ constexpr unsigned kResourceTypeArray      = 0x00;  // CU_RESOURCE_TYPE_ARRAY
 
 // CUDA_ARRAY3D_DESCRIPTOR (cuda.h).
 struct Array3dDescriptor {
-    size_t       Width;
-    size_t       Height;
-    size_t       Depth;
+    std::size_t       Width;
+    std::size_t       Height;
+    std::size_t       Depth;
     unsigned int Format;               // CUarray_format
     unsigned int NumChannels;
     unsigned int Flags;

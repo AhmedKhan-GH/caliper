@@ -358,7 +358,8 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
          dims=None, data_view=None, items=None, _raw: bool = False):
     """Show or update view `name` with tensor `t` as a heatmap or an RGBA image.
 
-    The call returns at once. With `dims` or `data_view`, the view shows a data view of `t`
+    When a snapshot is due, the Python snapshot plan copies a CUDA tensor to the CPU.
+    This copy can delay the call. With `dims` or `data_view`, the view shows a data view of `t`
     instead of the layouts below ([Data Views](data-view-calls.md#data-views)).
 
     | Input | Shown as |
@@ -432,8 +433,9 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
            vmax=None, rate=None, *, dims=None, data_view=None, items=None):
     """Show or update view `name` as a scatter of the points `z`.
 
-    `z` is `(N, 2)` (pan and zoom) or `(N, 3)` (orbit). Any dtype is cast to float32 on its device,
-    and N must be at least 1. The bounding box for auto-fit is computed on the device. With `dims`
+    `z` is `(N, 2)` (pan and zoom) or `(N, 3)` (orbit). N must be at least 1.
+    The snapshot plan casts the data to float32 and computes the bounding box for auto-fit.
+    For CUDA points, the plan first copies the data to the CPU. With `dims`
     or `data_view`, `z` is a source of data views and `labels` follows its kept dimension. Above
     the point budget, points and labels are sampled with a stride. See
     [Data Views](data-view-calls.md#data-views).
@@ -442,9 +444,11 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
         z (torch.Tensor): The points, `(N, 2)` or `(N, 3)`. With `dims`, one more leading
             dimension per name.
         labels (torch.Tensor | None): Per-point labels or values, shape `(N,)`, on the device of `z`
-            or on the CPU. CPU labels for MPS points are copied to the device without waiting for
-            its queue, from a private copy. The caller may reuse its tensor at once. Nothing is
-            copied the other way. `None` draws one flat color.
+            or on the CPU, also with `dims` or `data_view`. CPU labels for MPS points are copied
+            to the device without waiting for its queue, from a private copy. The caller may reuse
+            its CPU tensor at once.
+            The snapshot plan copies labels on the same CUDA device to the CPU with the points.
+            `None` draws one flat color.
         name (str): View id. The same name updates the view in place.
         classes (int | None): K categorical labels 0..K-1, drawn with a fixed 16-color palette
             (label L gets color L mod 16). Needs `labels`.
@@ -956,10 +960,20 @@ def _dv_show_plan(t, cm, vmin, vmax, extra):
 
 
 def _dv_points_plan(z, labels, classes, cm, extra):
+    import numpy as np
+    import torch
+
     vmin, vmax, name, dims, dv = extra
     e, x = _dataview.REGISTRY.for_call(name, "points", dims, dv, z)
+    source_device = None
+    if labels is not None:
+        if isinstance(z, torch.Tensor):
+            source_device = z.device
+        elif isinstance(z, np.ndarray):
+            source_device = x.device
     return _dv_call_plan(_dataview.DataCall(e, name, x, {"labels": labels, "classes": classes,
-                                                          "cmap": cm, "vmin": vmin, "vmax": vmax}))
+                                                          "cmap": cm, "vmin": vmin, "vmax": vmax,
+                                                          "source_device": source_device}))
 
 
 def _dv_hist_plan(t, bins, name, dims, dv):
@@ -1630,8 +1644,10 @@ def serve(port: int = 0, *, control: bool = True):
 
     The server is one more route. Every view call is offered to it. A view takes a snapshot for
     it only while a viewer subscribes to that view, once for each data view that its
-    subscriptions ask for. The snapshots are computed on the device and copied into pinned host
-    memory without waiting, so the call still returns at once.
+    subscriptions ask for. For MPS tensors, the route computes the snapshot on the device and
+    queues a non-blocking copy into pinned host memory. For CUDA tensors, the Python snapshot
+    plan copies the tensor to the CPU before it prepares the snapshot. This copy can delay the
+    view call.
 
     Args:
         port (int): TCP port on 127.0.0.1. 0 lets the system choose a free port.

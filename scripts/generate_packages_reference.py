@@ -967,21 +967,19 @@ def render_markdown(parsed: dict) -> str:
     scripts_entries = ", ".join(
         "%s (%s)" % (md_code(cmd), md_code(target)) for cmd, target in sorted(py["scripts"].items())
     )
+    py_interfaces = (
+        "Linux (`caliper._netio`), "
+        "macOS (`caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, `caliper-viewer`)"
+    )
     if scripts_entries:
         scripts_sentence = (
             "The `[project.scripts]` table exposes %s, which runs with the `%s[agent]` extra."
             % (scripts_entries, py_name)
         )
         script_names = ", ".join(md_code(cmd) for cmd in sorted(py["scripts"]))
-        py_interfaces = (
-            "`caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, `caliper-viewer`, %s"
-            % script_names
-        )
+        py_interfaces += ", %s (both platforms)" % script_names
     else:
         scripts_sentence = "The package declares no console entry points in `[project.scripts]`."
-        py_interfaces = (
-            "`caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, `caliper-viewer`"
-        )
 
     lines: list[str] = [
         "<!-- Generated at MkDocs build time by scripts/generate_packages_reference.py. -->",
@@ -1001,7 +999,10 @@ def render_markdown(parsed: dict) -> str:
         "",
         "The **`caliper` Python Package** (%s %s, Python %s) ships `caliper`, `caliper.agent`, `caliper.examples`, and `caliper.interp` from `pyproject.toml`."
         % (md_code(py_name), md_code(py_ver), md_code(py_req)),
-        "The wheel bundles four native extensions (`caliper._native`, `caliper._live`, `caliper._netio`, and `caliper._producer`), the `caliper-viewer` executable, and the WebAssembly views.",
+        "The Linux wheel includes `caliper._netio` as its only native extension.",
+        "The macOS wheel includes `caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, and `caliper/bin/caliper-viewer`.",
+        "Both wheels include the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files.",
+        "Both wheels include the WebAssembly views when those files are present at build time.",
         scripts_sentence,
         "See [Caliper Py Reference](../python/caliper-lib-api.md) for Python view calls and [Caliper Viewer](../python/viewer.md) for `caliper-viewer` options.",
         "",
@@ -1009,8 +1010,9 @@ def render_markdown(parsed: dict) -> str:
         % (md_code(web_name), md_code(web_ver)),
         "When a browser provides WebGPU, those elements render with `caliper-views.wasm`, compiled with Emscripten %s from `web/wasm/emscripten-version.txt`."
         % md_code(emsdk_ver),
-        "**Caliper C++** ships the `Caliper` CMake package (%s, `--component cpp`) with `Caliper::Caliper` and `Caliper::Embed`, alongside the standalone `caliper-embed` C view library (`include/caliper/embed.h`)."
+        "**Caliper C++** ships the `Caliper` CMake package (%s, `--component cpp`) with the `Caliper::Caliper` sending library."
         % md_code(cpp_ver),
+        "On macOS and Windows, that package can also include `Caliper::Embed`. Both platforms also offer the standalone `caliper-embed` C view library (`include/caliper/embed.h`).",
         "**Caliper SDK** (`caliper-sdk`) installs `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, the fixture host, and the pinned UI stack for out-of-tree C++ instruments.",
         "See [Caliper JS Elements](../web/browser-elements.md), [Caliper C++](../cpp/index.md), [Program Embedding](../cpp/program-embedding.md), and [Caliper SDK Package](../instruments/sdk-package.md) for integration details.",
         "",
@@ -1021,11 +1023,11 @@ def render_markdown(parsed: dict) -> str:
         "| Deliverable | Package or Artifact | Version or Pin | Primary Interface |",
         "|---|---|---|---|",
         "| Caliper App | `caliper`, `caliper-mcp` | Repository C++ core | Desktop UI, [Caliper CLI](cli.md), [MCP Command Reference](mcp-commands.md) |",
-        "| Python Package | %s | %s (Python %s) | %s |"
+        "| Python Package | %s wheels (Linux and macOS) | %s (Python %s) | %s |"
         % (md_code(py_name), md_code(py_ver), md_code(py_req), py_interfaces),
         "| Caliper JS | %s, `caliper-views.wasm` | %s (Emscripten %s) | `<caliper-view>`, `<caliper-controls>`, `<caliper-replay>` |"
         % (md_code(web_name), md_code(web_ver), md_code(emsdk_ver)),
-        "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`) | %s (`Caliper`), ABI v2 (`caliper-embed`) | `Caliper::Caliper`, `Caliper::Embed`, `caliper::embed` (`include/caliper/embed.h`) |"
+        "| Caliper C++ | `Caliper` (`libcaliper_cpp`, `--component cpp`), `caliper-embed` (`libcaliper_embed`, `--component embed`, macOS and Windows) | %s (`Caliper`), ABI v2 (`caliper-embed`) | `Caliper::Caliper`, optional `Caliper::Embed` (macOS and Windows), `caliper::embed` (`include/caliper/embed.h`) |"
         % md_code(cpp_ver),
         "| Caliper SDK | `caliper-sdk` | CMake package `caliper::sdk` | `sdk/include/caliper/abi.h`, `sdk/include/caliper/caliper.hpp`, `caliper_add_instrument()`, pinned UI stack |",
         "",

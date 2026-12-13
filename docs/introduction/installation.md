@@ -7,9 +7,9 @@ kind: procedure
 This page covers packaged installation on Apple Silicon macOS, optional Python features, demo setup, removal, and source builds for contributors and Windows users. Caliper includes two main parts:
 
 1. **Caliper App** provides the native desktop application and **Caliper CLI**, which also serves **Caliper Web** through `caliper serve`.
-2. **Caliper Py** (`caliper`) provides the package that user scripts import to publish live tensors without a training stall.
+2. User scripts import **Caliper Py** (`caliper`) to publish live tensors. When Caliper Py prepares a CUDA snapshot, the training thread can wait for copies to the CPU.
 
-Every `caliper` subcommand runs through the app executable. The Caliper Py wheel installs `caliper`, **Caliper Viewer** (`caliper-viewer`), and **Caliper AI** (`caliper-agent`).
+Every `caliper` subcommand runs through the app executable. The Caliper Py wheel installs the `caliper` Python package and **Caliper AI** (`caliper-agent`). The macOS wheel also includes **Caliper Viewer** (`caliper-viewer`). The Linux aarch64 training wheel includes the native network module `caliper._netio`.
 
 ## Packaged Install
 
@@ -234,7 +234,7 @@ cmake --install cmake-build-release --prefix "$HOME/caliper-sdk" --component sdk
 
 ### Caliper Py
 
-Caliper Py builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The first build compiles `libcaliper` and DuckDB into `build/<wheel-tag>`, and later builds reuse that build tree.
+Caliper Py builds from the repository root through `scikit-build-core` and `nanobind`. Activate a Python 3.12 or later virtual environment before you build or install. The macOS wheel builds `libcaliper` and DuckDB. The Linux wheel builds the native network sender. Both builds reuse the build directory at `build/<wheel-tag>`. For CUDA training on DGX Spark, see [Linux Training Build](../development/setup-and-build.md#linux-training-build).
 
 To include prebuilt WebAssembly views for Caliper JS without Emscripten, run `scripts/fetch_wasm.py` before you build the wheel. That script uses only the Python standard library and copies three WebAssembly files into `python/caliper/_web/`.
 
@@ -281,7 +281,7 @@ caliper info
 "$(caliper setup --python)" -c "import caliper; print(caliper.__version__)"
 ```
 
-Verify a source build from the repository root before you run an example:
+From the repository root, run these commands to verify a source build of Caliper App.
 
 ```sh
 ./cmake-build-release/caliper info
@@ -289,6 +289,14 @@ python -c "import caliper; print(caliper.__version__)"
 ```
 
 `caliper info` prints the Caliper App version, Instrument ABI epoch, Caliper SDK version, UI-stack hash, and available host services. The Python check prints the installed package version (`0.1.0`) and opens neither a window nor a GPU context.
+
+For the Linux training build, activate the environment with the installed wheel. From outside the checkout, check that the package and native network module import successfully.
+
+```sh
+python -c "import caliper, caliper._netio; print(caliper.__version__)"
+```
+
+Use [Linux Training Build](../development/setup-and-build.md#linux-training-build) to check the installed C++ library and run the CUDA trainers with a subscriber.
 
 For the complete generated catalog of shipped deliverables and pinned dependency versions, see [Packages and Dependencies](../reference/packages-and-dependencies.md).
 
