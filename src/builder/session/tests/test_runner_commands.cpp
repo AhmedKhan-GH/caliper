@@ -2,12 +2,14 @@
 // design/hosted-runs.md): run.list, run.start, run.fork, run.stop and run.logs
 // over a fake ModelRunner, the checks of the script, the id and the
 // parameters, the card that a start and a fork show in every mode with no
-// rule, and the argument `run` of the run commands of M1. Every result passes
-// its schema (open_session checks results).
+// rule, and the argument `run` of the run commands of M1, and the origins that
+// may send the side chat's commands. Every result passes its schema
+// (open_session checks results).
 #include "helpers.h"
 
 #include <caliper_builder/commands/journal.h>
 #include <caliper_builder/commands/permissions.h>
+#include <caliper_builder/session/chat_control.h>
 #include <caliper_builder/session/events.h>
 #include <caliper_builder/session/runner_commands.h>
 #include <caliper_builder/session/session.h>
@@ -317,6 +319,89 @@ TEST_CASE("runner commands: approval.decide approves or denies a start's card, f
     CHECK(denied->error.code == "command.denied");
     // A card already decided, or none, is not decided again.
     CHECK(send(*f.s, "approval.decide", approve, CommandOrigin::ui, "").error.code == "command.unknown_approval");
+}
+
+// The side chat's commands are the person's own, as approval.decide is
+// (chat_control.h): only the origin ui reaches the app's chat control. The
+// agent's own chat token, a UI piece (origin agent, client piece), outside
+// agents, a program with the api token, the builder and the viewer link are
+// refused before the control is asked.
+TEST_CASE("runner commands: the side chat's commands run from origin ui only, through the app's chat control") {
+    Fixture f("runner_chat");
+    struct FakeChat final : ChatControl {
+        std::vector<std::string> calls;
+        json read(std::uint64_t since, std::size_t max_bytes) override {
+            calls.push_back("read " + std::to_string(since) + " " + std::to_string(max_bytes));
+            return {{"header", {{"state", "ready"}, {"agent", "Stub"}, {"version", ""}, {"agent_mode", ""}, {"tag", ""},
+                                {"stalled", false}, {"note", ""}, {"caliper_mode", "Ask"}}},
+                    {"stamp", 3},
+                    {"items", json::array({{{"serial", 1}, {"stamp", 3}, {"turn", 1}, {"kind", "person"}, {"text", "hi"}}})},
+                    {"more", false},
+                    {"reset", false}};
+        }
+        Error send(const std::string& text, std::string* state) override {
+            calls.push_back("send " + text);
+            *state = "running";
+            return {};
+        }
+        std::string cancel() override {
+            calls.push_back("cancel");
+            return "cancelling";
+        }
+        Error answer(std::uint64_t item, const std::string& option, std::string* answer) override {
+            calls.push_back("answer " + std::to_string(item) + " " + option);
+            if (option != "allow") return Error(caliper_codes::kAcpUnknownOption, "No such option.");
+            *answer = "Allow";
+            return {};
+        }
+    };
+    const std::vector<std::pair<std::string, json>> commands = {
+        {"chat.get", {{"since", 2}}}, {"chat.send", {{"text", "hi"}}}, {"chat.cancel", json::object()},
+        {"chat.answer", {{"item", 4}, {"option", "allow"}}}};
+    // Without the app's control the commands have nothing to act on.
+    for (const auto& [name, args] : commands)
+        CHECK(send(*f.s, name, args, CommandOrigin::ui, "").error.code == "command.not_available");
+
+    FakeChat chat;
+    f.s->set_chat_control(&chat);
+    const std::vector<std::pair<CommandOrigin, std::string>> others = {
+        {CommandOrigin::agent, "chat"}, {CommandOrigin::agent, "piece"}, {CommandOrigin::mcp, ""},
+        {CommandOrigin::api, ""},       {CommandOrigin::builder, ""},    {CommandOrigin::viewer, ""}};
+    for (const auto& [origin, client] : others)
+        for (const auto& [name, args] : commands) {
+            CAPTURE(command_origin_name(origin));
+            CAPTURE(client);
+            CAPTURE(name);
+            const CommandResult r = send(*f.s, name, args, origin, client);
+            CHECK(r.error.code == "command.not_allowed");
+            CHECK(r.error.where == "origin");
+        }
+    CHECK(chat.calls.empty());
+
+    // From the person's own UI the arguments reach the control, and each
+    // result passes its schema (open_session checks results).
+    CommandResult r = send(*f.s, "chat.get", {{"since", 2}}, CommandOrigin::ui, "");
+    REQUIRE(r.ok);
+    CHECK(r.result["items"][0]["text"] == "hi");
+    r = send(*f.s, "chat.send", {{"text", "hi"}}, CommandOrigin::ui, "");
+    REQUIRE(r.ok);
+    CHECK(r.result == json{{"state", "running"}});
+    r = send(*f.s, "chat.cancel", json::object(), CommandOrigin::ui, "");
+    CHECK(r.result == json{{"state", "cancelling"}});
+    r = send(*f.s, "chat.answer", {{"item", 4}, {"option", "allow"}}, CommandOrigin::ui, "");
+    CHECK(r.result == json{{"item", 4}, {"answer", "Allow"}});
+    r = send(*f.s, "chat.answer", {{"item", 4}, {"option", "never"}}, CommandOrigin::ui, "");
+    CHECK(r.error.code == "acp.unknown_option");
+    CHECK(r.error.where == "args.option");
+    REQUIRE(chat.calls.size() == 5);
+    CHECK(chat.calls[0].rfind("read 2 ", 0) == 0);   // a page bounded in bytes
+    CHECK(chat.calls[1] == "send hi");
+    CHECK(chat.calls[2] == "cancel");
+    CHECK(chat.calls[3] == "answer 4 allow");
+    // A message left empty is refused by its schema before the control is asked.
+    CHECK(send(*f.s, "chat.send", {{"text", ""}}, CommandOrigin::ui, "").error.code == "command.invalid_args");
+    CHECK(chat.calls.size() == 5);
+    f.s->set_chat_control(nullptr);
 }
 
 // The browser page (origin ui, client browser) decides only the card of a run

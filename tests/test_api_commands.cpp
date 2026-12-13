@@ -336,7 +336,7 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
         CHECK(names_of(t.value()) == expected);
         CHECK(names_of(t.value()).count("history.undo") == 0);
         CHECK(names_of(t.value()).count("history.redo") == 0);
-        CHECK(names_of(t.value()).size() == all.size() - 3);   // not history.undo, history.redo, approval.decide
+        CHECK(names_of(t.value()).size() == all.size() - 7);   // not history.undo, history.redo, approval.decide, chat.*
     }
 
     // A read.

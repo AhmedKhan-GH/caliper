@@ -104,3 +104,24 @@ While a training run streams into the app (the app attaches to a live session) a
 ## Ask in Chat Action
 
 Ask in chat in the Caliper AI prompt on the blueprint page opens the side chat with a draft. The draft holds your request in the input and, above it, one chip for each context block. The blocks hold the blueprint fragment of the target, its sources, the panel render, the widget conversation, the preview diff marked as not applied, and the target ids. The app sends nothing until you submit the draft, and Clear drops the context. The app sends the blocks as embedded resources if the chat agent accepts them and as text if not. A handoff in the app omits the panel render.
+
+## Conversation Commands
+
+Four commands read the side chat conversation and act on it as the pane does. Only your own UI in the desktop application sends them, with the origin `ui`. The app refuses them for every other origin. Caliper MCP and Caliper AI do not offer them as tools. Thus an agent cannot write to its own conversation or answer its own permission request.
+
+| Command | Action |
+|---|---|
+| `chat.get` | Returns the header and the items that changed after a stamp |
+| `chat.send` | Sends a message, as Enter in the input does |
+| `chat.cancel` | Stops the turn that runs, as Cancel does |
+| `chat.answer` | Answers a permission request of the agent with one of its options |
+
+Each change of an item takes the next value of one counter, the change stamp, and the item keeps the stamp of its last change. A reader keeps the `stamp` of its last result and sends it as `since` in the next call. The result then holds only the items that changed, in the order of their changes. The `serial` of an item gives its place in the conversation. When `more` is true, the next call starts after the stamp of the last item. A page holds at most the JSON of a `data.query` page (8 MiB), and at least one item.
+
+The conversation keeps 4,000 items and drops the oldest items when it is full. A reader with a stamp from before the drop gets the full conversation again with `reset` true, and replaces the items that it holds. The header of each result holds the state of the chat, the agent name, its version, its mode and its state tag. It also holds the stalled flag, the GPU note and the app mode for the agent. The state is `none` before the app makes the chat.
+
+`chat.send` follows the rule of one turn at a time. During a turn, or while a message waits for the agent to start, the app refuses it with `acp.turn_active`. Without an agent the app refuses it with `chat.no_agent`. A message makes the chat when it does not exist, but it does not open the pane. The text and the draft in the input of the pane stay as they are. If the agent cannot start, the conversation shows a FAILED row, and the result has the state `failed`.
+
+`chat.answer` names the permission request by the `serial` of its item and the option by its `id`. A request that you answered or that the agent withdrew is closed. The app refuses an answer to a closed request with `acp.unknown_permission`, and the message names the outcome. These commands do not choose the agent, restart it, clear the draft, undo a turn or change a mode. Those actions stay in the pane.
+
+The event `chat` of `events.wait` marks a change of the conversation ([Events](run-control-and-events.md#events)). It holds the state and the stamp, never the text, because every origin that reads events can read it. The app adds at most one `chat` event in a frame: when an item appears, when the status of an item changes, or when the header changes. A change of the header, such as the state, the stalled flag or a mode, also takes a stamp. A text that only grows adds no event, thus a long reply does not push other events out of the ring. A reader that shows the text while it grows calls `chat.get` with its stamp.

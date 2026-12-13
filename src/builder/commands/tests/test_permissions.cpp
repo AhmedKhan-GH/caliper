@@ -83,6 +83,16 @@ TEST_CASE("every command of the table says what it does, and the classes agree w
     for (const char* name : {"run.start", "run.fork", "run.stop"}) CHECK(cmd(name).effect == CommandEffect::run);
     for (const char* name : {"run.list", "run.logs", "run.eval"}) CHECK(cmd(name).effect == CommandEffect::read);
     CHECK(cmd("events.wait").effect == CommandEffect::read);
+    // The side chat's conversation (docs/agents/side-chat.md): the read, and
+    // the message, the cancel and the answer, which change the app's state.
+    // They are the person's own: no agent is shown them.
+    CHECK(cmd("chat.get").effect == CommandEffect::read);
+    for (const char* name : {"chat.send", "chat.cancel", "chat.answer"}) CHECK(cmd(name).effect == CommandEffect::change);
+    for (const char* name : {"chat.get", "chat.send", "chat.cancel", "chat.answer"}) {
+        CHECK_FALSE(cmd(name).agents);
+        CHECK(cmd(name).frame_thread);
+        CHECK_FALSE(cmd(name).mutates);
+    }
     // design/instrument-interface.md, Commands: the edits are edits of the open blueprint, and the
     // commands that set state, a control, a pick, the cursor or the camera change the session.
     for (const char* name : {"state.create", "state.patch", "state.remove", "entity.set", "entity.remove",
