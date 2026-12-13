@@ -82,6 +82,8 @@
 #include <utility>
 #include <vector>
 
+namespace sternbild { struct DesktopZoom; }
+
 namespace caliper_host {
 
 struct BlueprintLook;
@@ -403,6 +405,8 @@ public:
         // Demo catalog JSON override; empty uses CALIPER_DEMO_CATALOG / bundled
         // demos.json / compiled-in catalog when setup/demos are active.
         std::string demo_catalog_path;
+        // The desktop owns and saves the zoom level. Offscreen tools omit it.
+        sternbild::DesktopZoom* zoom = nullptr;
     };
 
     AgentSettings();
