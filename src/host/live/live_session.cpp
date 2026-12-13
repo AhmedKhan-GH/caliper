@@ -690,8 +690,7 @@ namespace {
 // One stream file read by the rules of list_streams; false when it is not
 // listed. *reclaim is set when the file is stale (its process has gone, or
 // the pid was reused) and may be removed.
-bool read_stream_file(const std::string& path, const std::string& host, SessionEntry* e,
-                      bool* reclaim, struct stat* identity) {
+bool read_stream_file(const std::string& path, const std::string& host, SessionEntry* e, bool* reclaim) {
     *reclaim = false;
     constexpr off_t kMaxBytes = 64 * 1024;
     // A regular file of this user that no one else can read: the stream URL in
@@ -745,9 +744,7 @@ bool read_stream_file(const std::string& path, const std::string& host, SessionE
     // reused by a later process makes the file stale).
     const uint64_t start_ms = u64("start_unix_ms");
     const uint64_t proc_us = proc_start_unix_us((int32_t)pid);
-    if (!pid_alive((int32_t)pid) || (start_ms && proc_us > 1000000ull &&
-                                    (proc_us - 1000001ull) / 1000ull >= start_ms)) {
-        *identity = st;
+    if (!pid_alive((int32_t)pid) || (proc_us && start_ms && proc_us > start_ms * 1000ull + 1000000ull)) {
         *reclaim = true;
         return false;
     }
@@ -789,15 +786,16 @@ bool list_streams(const std::string& root, std::vector<SessionEntry>* out, std::
         const std::string path = dir + "/" + n;
         const size_t tmp = n.find(".json.tmp.");
         if (tmp != std::string::npos) {   // an interrupted atomic write
-            remove_stale_temp(path, n, tmp + 10);
+            const int32_t writer = (int32_t)std::atoi(n.c_str() + tmp + 10);
+            struct stat st{};
+            if (!pid_alive(writer) && lstat(path.c_str(), &st) == 0 && st.st_uid == getuid()) unlink(path.c_str());
             continue;
         }
         if (n.size() < 6 || n.compare(n.size() - 5, 5, ".json") != 0) continue;
         SessionEntry e;
         bool reclaim = false;
-        struct stat identity{};
-        if (read_stream_file(path, host, &e, &reclaim, &identity)) out->push_back(std::move(e));
-        else if (reclaim && session_file_matches(path, identity)) unlink(path.c_str());
+        if (read_stream_file(path, host, &e, &reclaim)) out->push_back(std::move(e));
+        else if (reclaim) unlink(path.c_str());
     }
     std::sort(out->begin(), out->end(), [](const SessionEntry& a, const SessionEntry& b) {
         return a.start_unix_ms != b.start_unix_ms ? a.start_unix_ms > b.start_unix_ms : a.pid > b.pid;
