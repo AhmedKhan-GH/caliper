@@ -219,7 +219,7 @@ class OfferingsRegistryTest(unittest.TestCase):
         index_text = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
         self.assertIn(
             "| Offerings | [`registry/offerings.toml`]"
-            "(https://github.com/AhmedKhan-GH/caliper/blob/main/registry/offerings.toml) |",
+            "(https://github.com/sternbild-org/caliper/blob/main/registry/offerings.toml) |",
             index_text,
         )
         self.assertIn(

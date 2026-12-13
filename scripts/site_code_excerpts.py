@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = "https://github.com/AhmedKhan-GH/caliper"
+REPO = "https://github.com/sternbild-org/caliper"
 PAGE = Path(__file__).resolve().parents[1] / "site/index.html"
 
 # name -> panels: (title, path, [(first, last) line ranges], identifiers drawn in the accent)
