@@ -108,6 +108,9 @@ public:
     }
 
     void geometry_changed(InputQueue& out) {
+        // Zoom puts the pre-event position on the new grid. Replay motion
+        // from there so a later move cannot change an earlier press.
+        pointer_ = ImGui::GetIO().MousePosPrev;
         buttons_ = 0;
         focused_ = false;
         out.geometry_changed();
