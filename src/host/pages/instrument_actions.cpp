@@ -357,7 +357,7 @@ void InstrumentActions::draw(AppSession& app) {
     const bool saves_open = *action_ == Action::save || *action_ == Action::save_copy;
     const bool replaced = saves_open && !published_ && app.documents_opened() != save_documents_;
     ImGui::BeginDisabled(request_.has_value());
-    const bool cancel_button = sternbild::key_button("esc", "Cancel");
+    const bool cancel_button = sternbild::key_button("Esc", "Cancel");
     const bool cancel = !request_ && (cancel_button || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || replaced);
     ImGui::EndDisabled();
     if (!cancel && !applied && ready && submit) apply(app);

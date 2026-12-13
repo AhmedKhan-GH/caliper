@@ -11,6 +11,7 @@
 #include "ui/sternbild_theme.h"
 
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -435,7 +436,13 @@ TEST_CASE("landing screen: with no recent projects Projects is one sentence, New
     f.recent.clear();
     f.ctx.recent_revision = 2;
     f.ctx.open_project.clear();
-    auto draw = [&] { f.draw(); };
+    float open_width = 0.0f;
+    auto draw = [&] {
+        f.draw();
+        ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui);
+        open_width = std::ceil(ImGui::CalcTextSize("Open Project").x + 2.0f * sternbild::tokens::space::s2);
+        ImGui::PopFont();
+    };
     for (int i = 0; i < 3; ++i) ui.frame(draw);
     CHECK(f.landing.recent_rows().empty());
     float r[4] = {};
@@ -446,6 +453,7 @@ TEST_CASE("landing screen: with no recent projects Projects is one sentence, New
     CHECK_FALSE(f.rect("button:open-project", r));
     CHECK_FALSE(f.rect("button:attach-session", r));
     REQUIRE(f.rect("empty:open-project", r));
+    CHECK(r[2] == open_width);
     ui.click_center(r, draw);
     ui.frame(draw);
     CHECK(f.rect("folder-dialog", r));   // no native chooser in this test: the in-app dialog

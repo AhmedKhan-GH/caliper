@@ -285,7 +285,7 @@ public:
                 const char* waiting = "Waiting for the running command";
                 ImGui::TextUnformatted(waiting);
                 ImGui::Dummy(ImVec2(std::max(360.0f, ImGui::CalcTextSize(waiting).x), sternbild::metric::pad));
-                if (sternbild::key_button("esc", "Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                if (sternbild::key_button("Esc", "Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
                     answer("cancel");
                 if (sternbild::fonts().ui) ImGui::PopFont();
                 ImGui::EndPopup();
@@ -298,9 +298,9 @@ public:
             ImGui::Dummy(ImVec2(std::max(360.0f, ImGui::CalcTextSize(question.c_str()).x), sternbild::metric::pad));
             const bool asking = state_ == State::asking;
             ImGui::BeginDisabled(!asking);
-            if (sternbild::primary_button(original_id_.empty() ? "Save" : "Save as Copy", ImVec2(0.0f, 24.0f), "\xe2\x8f\x8e")) answer("save");   // ⏎
+            if (sternbild::primary_button(original_id_.empty() ? "Save" : "Save as Copy", ImVec2(0.0f, 24.0f), "Enter")) answer("save");
             ImGui::SameLine(0.0f, sternbild::metric::gap);
-            if (sternbild::key_button("esc", "Cancel")) answer("cancel");
+            if (sternbild::key_button("Esc", "Cancel")) answer("cancel");
             ImGui::SameLine(0.0f, sternbild::metric::gap);
             if (sternbild::word_button("Don't Save")) answer("dont-save");
             ImGui::EndDisabled();

@@ -388,7 +388,6 @@ private:
     std::string pending_open_project_;     // a folder to open as the workspace after the frame
     std::string pending_remove_recent_;    // a folder to take off the recent list after the frame
     std::string pending_show_in_finder_;   // a folder to show in Finder after the frame
-    float empty_actions_w_ = 0.0f;         // the empty list's two buttons, measured last frame
     std::string inspector_requires_text_;
     struct Rect4 { float v[4] = {0, 0, 0, 0}; };
     std::map<std::string, Rect4> item_rects_;
@@ -417,8 +416,6 @@ private:
     bool open_dialog_ = false;       // F2 / Open Project: the folder dialog opens after the frame
     int last_frame_ = -1;            // ImGui frame of the previous draw()
     int select_step_ = 0;            // ↑ ↓ buttons: rows to move this frame
-    float command_right_w_ = 0.0f;   // right-aligned block, measured last frame
-    float updown_w_ = 0.0f;          // command-bar ↑ ↓ buttons + gap, when drawn
     float project_buttons_w_ = 0.0f; // Projects' three buttons, measured last frame
     float content_rect_[4] = {0, 0, 0, 0};   // the area right of the rail, for the folder dialog
     bool event_log_open_ = false;    // the Event Log window shows

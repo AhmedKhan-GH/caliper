@@ -85,7 +85,7 @@ namespace tokens = sternbild::tokens;
 // module merges Apple Symbols behind the UI and mono faces, so ⌘ and ⏎ render;
 // elsewhere they would be missing-glyph boxes, so the ASCII form is compiled
 // in. Even on macOS a symbol is only used when the mono face (the face
-// key buttons draw keys in) really carries it, in case Apple Symbols was absent.
+// application uses for icons) carries it, in case Apple Symbols was absent.
 // Strings are UTF-8 byte escapes so no compiler code page can mangle them.
 struct KeyCap {
     const char* symbol;   // UTF-8
@@ -95,7 +95,6 @@ struct KeyCap {
 constexpr KeyCap kKeyUp      = {"\xe2\x86\x91", "UP", 0x2191};                 // ↑
 constexpr KeyCap kKeyDown    = {"\xe2\x86\x93", "DN", 0x2193};                 // ↓
 #ifdef __APPLE__
-constexpr KeyCap kKeyEnter   = {"\xe2\x8f\x8e", "ENTER", 0x23ce};              // ⏎
 constexpr KeyCap kKeyCommand = {"\xe2\x8c\x98K", "Cmd K", 0x2318};             // ⌘K
 constexpr KeyCap kKeyPane[4] = {{"\xe2\x8c\x98" "1", "Cmd 1", 0x2318},         // ⌘1
                                 {"\xe2\x8c\x98" "2", "Cmd 2", 0x2318},
@@ -104,14 +103,13 @@ constexpr KeyCap kKeyPane[4] = {{"\xe2\x8c\x98" "1", "Cmd 1", 0x2318},         /
 constexpr KeyCap kKeyRestart = {"\xe2\x8c\x98R", "Cmd R", 0x2318};             // ⌘R
 constexpr KeyCap kKeyAgent   = {"\xe2\x8c\x98,", "Cmd ,", 0x2318};             // ⌘,
 #else
-constexpr KeyCap kKeyEnter   = {"ENTER", "ENTER", 0};
 constexpr KeyCap kKeyCommand = {"Ctrl K", "Ctrl K", 0};
 constexpr KeyCap kKeyRestart = {"Ctrl R", "Ctrl R", 0};
 constexpr KeyCap kKeyAgent   = {"Ctrl ,", "Ctrl ,", 0};
 constexpr KeyCap kKeyPane[4] = {{"Ctrl 1", "Ctrl 1", 0}, {"Ctrl 2", "Ctrl 2", 0},
                                 {"Ctrl 3", "Ctrl 3", 0}, {"Ctrl 4", "Ctrl 4", 0}};
 #endif
-constexpr KeyCap kKeyEscape  = {"esc", "esc", 0};
+constexpr KeyCap kKeyEscape  = {"Esc", "Esc", 0};
 // The command-line prompt (teal light, as the site draws its carets), not a
 // key, but kept here with the other glyphs.
 constexpr const char* kPrompt = "\xe2\x80\xba";                               // ›
@@ -986,9 +984,8 @@ void LandingScreen::log(std::string event, std::string object,
 // Command bar of key buttons (Bloomberg command line and function keys): the
 // line searches or filters the shown section's list as you type and Enter
 // opens its selected row, and each
-// action that drives it is a button holding its key, so nothing has to be
-// remembered (recognition over recall) and no label repeats a button. The
-// bar holds the actions; the status bar holds only facts about the machine.
+// action has a named button. Its tooltip shows the key. The status bar
+// holds facts about the machine.
 void LandingScreen::draw_command_bar() {
     ImFont* mono = sternbild::fonts().mono;
 
@@ -1032,7 +1029,33 @@ void LandingScreen::draw_command_bar() {
     static const char* const hints[4] = {"Search Projects", "Filter Demos", "Filter Instruments", "Command"};
     const float command_room = ImGui::GetContentRegionAvail().x;
     const bool compact = command_room < 52.0f * ImGui::GetFontSize();
-    ImGui::SetNextItemWidth(std::clamp(command_room * (compact ? 0.45f : 0.4f), 1.0f, 320.0f));
+    ImGui::PopFont();
+    const char* live_label = "Live Page";
+#if CALIPER_WITH_BUILDER
+    if (const auto* run = caliper_host::LoadingRun::readout(); run && run->awaiting_attachment)
+        live_label = "Previous Session";
+#endif
+    using sternbild::key_button_width;
+    const float actions_w = key_button_width("Command") + metric::pad + key_button_width("Clear") +
+                            (agent_settings_ ? metric::pad + key_button_width("Agent") : 0.0f) +
+                            (has_live_ ? metric::gap + key_button_width(live_label) : 0.0f);
+    constexpr float mark_w = 8.0f;
+    const char* script = live_.script.empty() || live_.script == live_.session ? "Live session" : live_.script.c_str();
+    const bool long_name = ImGui::CalcTextSize(script).x > command_room * 0.15f;
+    const char* script_label = long_name ? "Live session" : script;
+    const float session_w = has_live_ && !compact
+                                ? mark_w + 2.0f * metric::pad + ImGui::CalcTextSize(script_label).x +
+                                      (live_.ended ? metric::pad + ImGui::CalcTextSize("Session ended").x : 0.0f)
+                                : 0.0f;
+    const int jobs = compact ? 0 : running_jobs();
+    char job_label[48] = {};
+    if (jobs > 0) std::snprintf(job_label, sizeof job_label, jobs == 1 ? "%d job running" : "%d jobs running", jobs);
+    const float jobs_w = jobs > 0 ? mark_w + metric::pad + ImGui::CalcTextSize(job_label).x + metric::gap : 0.0f;
+    const float base_w = actions_w + session_w + jobs_w;
+    const float field_room = std::max(1.0f, command_room - metric::gap - base_w);
+    ImGui::PushFont(mono, font_size::mono);
+    ImGui::SetNextItemWidth(std::clamp(command_room * (compact ? 0.45f : 0.4f),
+                                      1.0f, std::min(320.0f, field_room)));
     // One focus mark only: the teal rule under the line, not ImGui's nav
     // rectangle that ⌘K's keyboard focus would draw around it.
     ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
@@ -1068,30 +1091,22 @@ void LandingScreen::draw_command_bar() {
         command_.clear();
     }
 
-    // Right-aligned: the live-run indicator (SPEC §6.5, reduced) and the
-    // command line's key buttons, each doing exactly what its key does.
-    // ImGui has no right-to-left flow and the theme's widths are its own, so
-    // the block is placed by its width last frame. The ↑ ↓ pair joins only
-    // when it fits; a click on a row selects it all the same.
+    // Place the named actions at the right. The arrows join when they fit.
     ImGui::SameLine(0.0f, metric::gap);
     const float avail = ImGui::GetContentRegionAvail().x;
-    const bool updown_fits =
-        command_right_w_ > 0.0f && avail >= command_right_w_ + updown_w_;
-    {
-        const float block_w = command_right_w_ + (updown_fits ? updown_w_ : 0.0f);
-        if (command_right_w_ > 0.0f && avail > block_w)
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
-    }
-    const float right_x0 = ImGui::GetCursorScreenPos().x;
+    const float arrows_w = metric::pad * 1.5f + key_button_width(key(kKeyUp), true) +
+                           key_button_width(key(kKeyDown), true);
+    const bool updown_fits = avail >= base_w + arrows_w;
+    const float block_w = base_w + (updown_fits ? arrows_w : 0.0f);
+    if (avail > block_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
     const auto live_color = [](float alpha) {
         return ImAlphaBlendColors(col::selection_surface, sternbild::with_alpha(col::live_mark, (int)(255.0f * alpha)));
     };
     // The attached live session (it stays attached while the landing shows):
     // The filled diamond marks a live script. The outline marks an ended one.
-    // In the compact bar, the F5 button retains access to the Live Page.
     if (has_live_) {
         if (!compact) {
-            ImGui::Dummy(ImVec2(8.0f, ImGui::GetFrameHeight()));
+            ImGui::Dummy(ImVec2(mark_w, ImGui::GetFrameHeight()));
             const ImVec2 mn = ImGui::GetItemRectMin();
             const ImVec2 mx = ImGui::GetItemRectMax();
             const float phase = (float)std::fmod(ImGui::GetTime(), 2.4) / 2.4f;
@@ -1100,11 +1115,9 @@ void LandingScreen::draw_command_bar() {
                                ImVec2(std::floor((mn.x + mx.x) * 0.5f), std::floor((mn.y + mx.y) * 0.5f)), 4.0f,
                                live_.ended ? col::parchment : live_color(alpha), !live_.ended);
             ImGui::SameLine(0.0f, metric::pad);
-            const char* script = live_.script.empty() || live_.script == live_.session ? "Live session" : live_.script.c_str();
-            const bool long_name = ImGui::CalcTextSize(script).x > command_room * 0.15f;
             ImGui::AlignTextToFramePadding();
             ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
-            ImGui::TextUnformatted(long_name ? "Live session" : script);
+            ImGui::TextUnformatted(script_label);
             ImGui::PopStyleColor();
             if (long_name) ImGui::SetItemTooltip("%s", script);
             if (live_.ended) {
@@ -1114,20 +1127,14 @@ void LandingScreen::draw_command_bar() {
             }
             ImGui::SameLine(0.0f, metric::pad);
         }
-        const char* label = "Live Page";
-#if CALIPER_WITH_BUILDER
-        if (const auto* run = caliper_host::LoadingRun::readout(); run && run->awaiting_attachment)
-            label = "Previous Session";
-#endif
-        if (sternbild::key_button("F5", compact ? nullptr : label)) pending_show_live_ = true;
-        if (compact) ImGui::SetItemTooltip("%s", label);
+        if (sternbild::key_button("F5", live_label)) pending_show_live_ = true;
         ImGui::SameLine(0.0f, metric::gap);
     }
-    if (const int jobs = running_jobs(); jobs > 0 && !compact) {
+    if (jobs > 0) {
         // The live diamond, filled while work runs. Its opacity breathes
         // 100% -> 45% -> 100% over 2.4 s (SPEC §6.5), so liveness reads
         // before the count is read.
-        ImGui::Dummy(ImVec2(8.0f, ImGui::GetFrameHeight()));
+        ImGui::Dummy(ImVec2(mark_w, ImGui::GetFrameHeight()));
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();
         const float phase = (float)std::fmod(ImGui::GetTime(), 2.4) / 2.4f;
@@ -1139,23 +1146,16 @@ void LandingScreen::draw_command_bar() {
                            live_color(alpha),
                            true);
         ImGui::SameLine(0.0f, metric::pad);
-        char text[48];
-        std::snprintf(text, sizeof text, jobs == 1 ? "%d job running"
-                                                   : "%d jobs running", jobs);
         ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
-        ImGui::TextUnformatted(text);
+        ImGui::TextUnformatted(job_label);
         ImGui::PopStyleColor();
         ImGui::SameLine(0.0f, metric::gap);
     }
     // ⌘K: focus the command line (applied next frame, like the chord).
-    if (sternbild::key_button(key(kKeyCommand), compact ? nullptr : "Command")) focus_command_ = true;
-    if (compact) ImGui::SetItemTooltip("Command");
+    if (sternbild::key_button(key(kKeyCommand), "Command")) focus_command_ = true;
     // ↑ ↓: move the selection of the shown list one row, as the arrows do.
-    // Drawn when they fit, and once at start-up so their width is known.
-    const bool updown_drawn = updown_fits || updown_w_ == 0.0f;
-    if (updown_drawn) {
-        const float x = ImGui::GetItemRectMax().x;
+    if (updown_fits) {
         const bool any = section_ == Section::projects      ? !recent_shown_.empty()
                          : section_ == Section::demos       ? !demo_row_ids_.empty()
                          : section_ == Section::instruments ? !instrument_rows_.empty()
@@ -1167,23 +1167,18 @@ void LandingScreen::draw_command_bar() {
         ImGui::SameLine(0.0f, metric::pad * 0.5f);
         if (sternbild::key_button(key(kKeyDown), nullptr, any, none)) select_step_ += 1;
         if (any) ImGui::SetItemTooltip("Next item");
-        updown_w_ = ImGui::GetItemRectMax().x - x;   // gap included
     }
     // esc: clear the filter, as Esc does from the line. With no filter there
     // is nothing to clear, and it says so.
     ImGui::SameLine(0.0f, metric::pad);
-    if (sternbild::key_button(key(kKeyEscape), compact ? nullptr : "Clear", !command_.empty(),
+    if (sternbild::key_button(key(kKeyEscape), "Clear", !command_.empty(),
                               "no filter to clear"))
         command_.clear();
-    if (compact && !command_.empty()) ImGui::SetItemTooltip("Clear");
     // ⌘, Agent: the widget agent's settings, the landing's way in to them.
     if (agent_settings_) {
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button(key(kKeyAgent), compact ? nullptr : "Agent")) agent_settings_();
-        if (compact) ImGui::SetItemTooltip("Agent");
+        if (sternbild::key_button(key(kKeyAgent), "Agent")) agent_settings_();
     }
-    command_right_w_ = ImGui::GetItemRectMax().x - right_x0 -
-                       (updown_drawn ? updown_w_ : 0.0f);
 
     sternbild::command_bar_end();
 }
@@ -1446,7 +1441,6 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
     y += compact ? metric::pad : tokens::space::s8;
 
     ImFont* ui = sternbild::fonts().ui;
-    ImFont* mono = sternbild::fonts().mono;
     for (int i = 0; i < 4; ++i) {
         const bool selected = (int)section_ == i;
         const ImVec2 mn(x0, std::floor(y));
@@ -1464,12 +1458,7 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         dl->AddText(ImVec2(mn.x + tokens::space::s4, std::floor(mn.y + (kRailRow - th) * 0.5f)),
                     selected || hovered ? col::parchment : col::secondary, kSectionNames[i]);
         ImGui::PopFont();
-        ImGui::PushFont(mono, font_size::ui_small);
-        const char* k = key(kKeyPane[i]);
-        const ImVec2 ks = ImGui::CalcTextSize(k);
-        dl->AddText(ImVec2(std::floor(mx.x - tokens::space::s4 - ks.x), std::floor(mn.y + (kRailRow - ks.y) * 0.5f)),
-                    selected ? col::parchment : col::secondary, k);
-        ImGui::PopFont();
+        sternbild::item_help(key(kKeyPane[i]));
         y += kRailRow;
     }
 }
@@ -1591,7 +1580,7 @@ void LandingScreen::draw_run_preview(const Context& ctx) {
 }
 
 // The empty list (Xcode: "No Recent Projects"): one sentence, then New Project
-// (the screen's one bronze button) and F2 Open Project beside it, as the empty
+// (the screen's one bronze button) and Open Project beside it, as the empty
 // JetBrains Welcome screen offers New Project and Open, in the middle of the
 // section.
 void LandingScreen::draw_no_projects(const Context& ctx) {
@@ -1608,17 +1597,14 @@ void LandingScreen::draw_no_projects(const Context& ctx) {
     ImGui::TextUnformatted(sentence);
     ImGui::PopStyleColor();
     remember_rect("empty:sentence");
-    // The pair is centred by its width last frame (ImGui has no centred flow).
-    const float pair_w = empty_actions_w_ > 0.0f ? empty_actions_w_ : button.x;
+    const float pair_w = button.x + metric::pad + sternbild::key_button_width("Open Project");
     ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + (avail.x - pair_w) * 0.5f), top + text.y + metric::gap));
-    const float x0 = ImGui::GetCursorScreenPos().x;
     if (sternbild::solid_button("New Project")) new_project_open_ = true;
     remember_rect("empty:new-project");
     ImGui::SameLine(0.0f, metric::pad);
     if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
         open_dialog_ = true;
     remember_rect("empty:open-project");
-    empty_actions_w_ = ImGui::GetItemRectMax().x - x0;
     ImGui::PopFont();
 }
 
@@ -1647,21 +1633,26 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
                                         (recent_.size() == 1 ? " project" : " projects");
     if (overview) {
         section_heading("Recent Projects", nullptr);
-        auto action = [&](const char* label, const char* id, bool& pending, bool enabled, bool first = false) {
+        auto action = [&](const char* label, const char* id, bool& pending, const char* shortcut,
+                          const char* disabled_reason, bool first = false) {
             const float width = ImGui::CalcTextSize(label).x + 2.0f * ImGui::GetStyle().FramePadding.x;
             if (!first && ImGui::GetItemRectMax().x + metric::gap + width <= text_x1)
                 ImGui::SameLine(0.0f, metric::gap);
-            ImGui::BeginDisabled(!enabled);
+            ImGui::BeginDisabled(disabled_reason != nullptr);
             if (ImGui::Button(label)) {
                 pending = true;
                 enter_requested_ = enter_from_command_ = false;
             }
             remember_item(id);
             ImGui::EndDisabled();
+            sternbild::item_help(disabled_reason ? nullptr : shortcut, disabled_reason);
         };
-        action("New Project", recent_.empty() ? "empty:new-project" : "button:new-project", new_project_open_, true, true);
-        action("F2  Open Project", recent_.empty() ? "empty:open-project" : "button:open-project", open_dialog_, (bool)ctx.open_project_folder);
-        action("F4  Attach Session", "button:attach-session", open_sessions_, ctx.sessions && ctx.attach);
+        action("New Project", recent_.empty() ? "empty:new-project" : "button:new-project",
+               new_project_open_, nullptr, nullptr, true);
+        action("Open Project", recent_.empty() ? "empty:open-project" : "button:open-project",
+               open_dialog_, "F2", ctx.open_project_folder ? nullptr : "projects are not available in this build");
+        action("Attach Session", "button:attach-session", open_sessions_, "F4",
+               ctx.sessions && ctx.attach ? nullptr : "live sessions are not available in this build");
         ImGui::Spacing();
     } else {
         section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
@@ -1984,7 +1975,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!can);
     // The attached session's row opens its page, as F5 Live page does.
-    if (sternbild::primary_button(cur_attached ? "Live page" : "Attach", ImVec2(0.0f, kPlate), key(kKeyEnter)))
+    if (sternbild::primary_button(cur_attached ? "Live Page" : "Attach", ImVec2(0.0f, kPlate), "Enter"))
         attach = true;
     remember_rect("session:attach");
     ImGui::EndDisabled();
@@ -2272,8 +2263,8 @@ void LandingScreen::draw_inspector(const Context& ctx) {
     draw_launch_footer(sel_instrument_, ctx);
 }
 
-// The one ⏎ Launch (or Open, for a saved instrument) plate, its key inside it,
-// since Enter on the list or the command line does the same. Disabled when the
+// The Launch plate (Open for a saved instrument). Enter on the list or
+// command line does the same. The action is disabled when the
 // row cannot launch, with the reason beside it in faint (honesty: a disabled
 // control says why); one line, cut with an ellipsis, since the STATUS row
 // carries the full text. A quarantined instrument says instead what brings it
@@ -2288,7 +2279,7 @@ void LandingScreen::draw_launch_footer(int index, const Context& ctx) {
     const bool ready = launchable(e) && !saved_unavailable(ctx, e);
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!ready);
-    if (sternbild::primary_button(saved ? "Open" : "Launch", ImVec2(0.0f, kPlate), key(kKeyEnter)))
+    if (sternbild::primary_button(saved ? "Open" : "Launch", ImVec2(0.0f, kPlate), "Enter"))
         pending_launch_ = index;
     remember_rect("inspector:primary");
     ImGui::EndDisabled();
@@ -2464,7 +2455,7 @@ void LandingScreen::draw_demo_action(const DemoEntry& entry, const Context& ctx,
     const BuiltInDemo& demo = entry.demo;
     std::string label = featured ? "Launch " + demo.title : "Launch";
     std::string note;
-    const char* shortcut = featured ? nullptr : key(kKeyEnter);
+    const char* shortcut = featured ? nullptr : "Enter";
     bool enabled = demo.launchable && static_cast<bool>(ctx.launch_demo);
     const bool has_missing = !entry.missing_features.empty();
     const bool ready = enabled && entry.installing_feature.empty() && !entry.checking &&
@@ -2565,13 +2556,13 @@ void LandingScreen::draw_new_project(const Context& ctx) {
     ImGui::Dummy(ImVec2(0.0f, metric::pad));
     const bool ready = !new_name_.empty() && !new_location_.empty() && ctx.new_project;
     ImGui::BeginDisabled(!ready);
-    const bool create = sternbild::primary_button("Create") ||
+    const bool create = sternbild::primary_button("Create", ImVec2(0, 0), dialog ? nullptr : "Enter") ||
                         (!dialog && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
                                      ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)));
     remember_rect("new-project:create");
     ImGui::EndDisabled();
     ImGui::SameLine(0.0f, metric::gap);
-    const bool cancel = sternbild::key_button("esc", "Cancel") || (!dialog && ImGui::IsKeyPressed(ImGuiKey_Escape, false));
+    const bool cancel = sternbild::key_button("Esc", "Cancel") || (!dialog && ImGui::IsKeyPressed(ImGuiKey_Escape, false));
     remember_rect("new-project:cancel");
     bool done = cancel;
     if (!cancel && create && ready) {

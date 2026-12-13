@@ -9,8 +9,6 @@
 //   - Fitts's law: the type is small, but hit targets are the full row or
 //     plate height, never just the glyphs.
 //   - honest disabled actions: a disabled control states why it is disabled.
-//   - recognition over recall: a button holds the key that runs the same
-//     action ("⏎ Launch"), so no label beside it repeats the action.
 //   - command bar and status bar strips (Bloomberg command line, VS Code).
 //   - booktabs tables with a sticky header (spreadsheets, W&B run tables).
 // ============================================================================
@@ -38,8 +36,7 @@ constexpr float half_floor(float v) {
 // Metrics the app draws that the design tokens do not cover. Each one is
 // Caliper's own constant; a token that names the same metric replaces it here.
 // The 4 px spacing scale of the tokens has no 6 px step. Caliper keeps this
-// metric: the gap of a key to its action, the side padding of cells and frames,
-// the inner item spacing and the vertical window padding.
+// metric for cell and frame padding, item spacing and window padding.
 constexpr float kTightGap = 6.0f;
 constexpr float kPlateHeight = 24.0f;  // primary_button default height
 constexpr float kChevronW    = 8.0f;   // sort chevron: two 45° strokes,
@@ -52,7 +49,6 @@ constexpr ImVec2 kFramePadding(kTightGap, half_floor(metric::pane_header - font_
 constexpr float kPlatePadX     = tokens::space::s3;            // primary_button label inset
 constexpr float kFocusOffset   = tokens::app::focus_offset;    // keyboard focus outline, outside the plate
 constexpr float kKeyPadX       = tokens::space::s2;            // key_button content inset
-constexpr float kKeyGap        = kTightGap;                    // a button's key to its action
 constexpr float kChevronGap    = tokens::space::s1;            // header label to its sort chevron
 constexpr float kReasonGap     = tokens::space::s3;            // disabled action to its reason
 constexpr float kStripPadX     = tokens::space::s3;            // command bar / status bar side inset
@@ -210,56 +206,8 @@ void strip_rule(bool bottom) {
     dl->PopClipRect();
 }
 
-// A key and its action on one line (key_button, primary_button): the key in
-// mono at the small size, then the action in the UI face at `action_size`.
-// `height` is the action's line, the taller of the two.
-struct KeyRun {
-    float key_w = 0.0f;
-    float action_w = 0.0f;
-    float width = 0.0f;
-    float height = 0.0f;
-};
-
-KeyRun measure_key_run(const char* key, const char* action, const char* action_end,
-                       float action_size) {
-    KeyRun run;
-    if (key && key[0] != '\0') {
-        ImGui::PushFont(fonts().mono, font_size::ui_small);
-        run.key_w = ImGui::CalcTextSize(key).x;
-        ImGui::PopFont();
-    }
-    ImGui::PushFont(fonts().ui, action_size);
-    run.height = ImGui::GetFontSize();
-    if (action && action != action_end && action[0] != '\0')
-        run.action_w = ImGui::CalcTextSize(action, action_end, false).x;
-    ImGui::PopFont();
-    const float gap = run.key_w > 0.0f && run.action_w > 0.0f ? kKeyGap : 0.0f;
-    run.width = run.key_w + gap + run.action_w;
-    return run;
-}
-
-// Draws a measured run with `pos` at the top left of the action's line. The
-// key is set on the action's baseline (mono and UI have different ascents),
-// so keys stay level across a row of buttons with or without an action.
-void draw_key_run(ImDrawList* dl, ImVec2 pos, const KeyRun& run, const char* key,
-                  const char* action, const char* action_end, float action_size,
-                  ImU32 key_ink, ImU32 action_ink) {
-    float x = pos.x;
-    if (run.key_w > 0.0f) {
-        const float nudge = baseline_of(fonts().ui, action_size) -
-                            baseline_of(fonts().mono, font_size::ui_small);
-        ImGui::PushFont(fonts().mono, font_size::ui_small);
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(x, pos.y + nudge),
-                    key_ink, key);
-        ImGui::PopFont();
-        x += run.key_w + (run.action_w > 0.0f ? kKeyGap : 0.0f);
-    }
-    if (run.action_w > 0.0f) {
-        ImGui::PushFont(fonts().ui, action_size);
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(x, pos.y),
-                    action_ink, action, action_end);
-        ImGui::PopFont();
-    }
+float key_plate_width(float text_width) {
+    return ImCeil(text_width + 2.0f * kKeyPadX);
 }
 
 // A square 1 px outline just inside `bb`, drawn as four rules.
@@ -270,20 +218,21 @@ void box(ImDrawList* dl, const ImRect& bb, ImU32 c) {
     rule_v(dl, bb.Max.x - 1.0f, bb.Min.y + 1.0f, bb.Max.y - 1.0f, c);
 }
 
-// Honest disabled action: why the last item cannot run, in a tooltip on
-// hover (ImGui's tooltip hover allows disabled items).
-void reason_tooltip(const char* reason) {
-    if (!reason || reason[0] == '\0' || !ImGui::BeginItemTooltip())
+}  // namespace
+
+void item_help(const char* shortcut, const char* detail) {
+    const bool has_shortcut = shortcut && shortcut[0];
+    const bool has_detail = detail && detail[0];
+    if ((!has_shortcut && !has_detail) || !ImGui::BeginItemTooltip())
         return;
     ImGui::PushFont(fonts().ui, font_size::ui);
     ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
-    ImGui::TextUnformatted(reason);
+    if (has_detail) ImGui::TextUnformatted(detail);
+    if (has_shortcut) ImGui::TextUnformatted(shortcut);
     ImGui::PopStyleColor();
     ImGui::PopFont();
     ImGui::EndTooltip();
 }
-
-}  // namespace
 
 // ---- Colour -------------------------------------------------------------------
 
@@ -666,8 +615,14 @@ void label(const char* text, ImU32 colour) {
     text_run(fonts().ui, font_size::ui_small, upper, colour, metric::tracking);
 }
 
-bool key_button(const char* key, const char* action, bool enabled,
-                const char* disabled_reason) {
+float key_button_width(const char* label, bool icon) {
+    ImGui::PushFont(icon ? fonts().mono : fonts().ui, icon ? font_size::ui_small : font_size::ui);
+    const float width = key_plate_width(ImGui::CalcTextSize(label, nullptr, true).x);
+    ImGui::PopFont();
+    return width;
+}
+
+bool key_button(const char* key, const char* action, bool enabled, const char* detail) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems)
         return false;
@@ -677,9 +632,18 @@ bool key_button(const char* key, const char* action, bool enabled,
     ImGui::PushID(key);
     const ImGuiID id = ImGui::GetID(action ? action : "");
     ImGui::PopID();
-    const KeyRun run = measure_key_run(key, action, nullptr, font_size::ui);
-    const ImVec2 size(ImCeil(run.width + 2.0f * kKeyPadX), metric::key_button);
-    const float text_y = ImFloor((size.y - run.height) * 0.5f);
+    const bool named = action && action[0];
+    const char* label = named ? action : key;
+    const char* label_end = ImGui::FindRenderedTextEnd(label);
+    ImGui::PushFont(fonts().ui, font_size::ui);
+    const float line_height = ImGui::GetFontSize();
+    if (!named) {
+        ImGui::PopFont();
+        ImGui::PushFont(fonts().mono, font_size::ui_small);
+    }
+    const float width = key_plate_width(ImGui::CalcTextSize(label, label_end).x);
+    const ImVec2 size(width, metric::key_button);
+    const float text_y = ImFloor((size.y - line_height) * 0.5f);
 
     // On the line's text baseline, as word_button does: in a strip or a menu
     // bar (AlignTextToFramePadding) the plate drops so its words sit level
@@ -694,30 +658,27 @@ bool key_button(const char* key, const char* action, bool enabled,
     ImGui::BeginDisabled(!enabled);
     bool pressed = false;
     const bool visible = ImGui::ItemAdd(bb, id);
+    const bool disabled = visible && (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
     if (visible) {
         bool hovered = false;
         bool held = false;
         pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
-        const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
 
         // Give disabled buttons a known background for the faint label.
         ImU32 outline = styled(col::rule);
         ImU32 fill = 0;
-        ImU32 key_ink = styled(col::secondary);
-        ImU32 action_ink = styled(col::parchment);
+        ImU32 ink = styled(named ? col::parchment : col::secondary);
         if (disabled) {
             outline = col::rule_faint;
             fill = col::plate;
-            key_ink = col::faint;
-            action_ink = col::faint;
+            ink = col::faint;
         } else if (held && hovered) {
             fill = styled(col::parchment);
             outline = fill;
-            key_ink = styled(col::deep);
-            action_ink = key_ink;
+            ink = styled(col::deep);
         } else if (hovered) {
             fill = styled(col::plate_hover);
-            key_ink = styled(accent().key);
+            if (!named) ink = styled(accent().key);
         }
         ImDrawList* dl = window->DrawList;
         if (fill != 0)
@@ -730,16 +691,15 @@ bool key_button(const char* key, const char* action, bool enabled,
             box(dl, ImRect(ImVec2(bb.Min.x - d.x, bb.Min.y - d.y), ImVec2(bb.Max.x + d.x, bb.Max.y + d.y)),
                 styled(accent().focus));
         }
-        const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f),
-                              pos.y + text_y);
-        draw_key_run(dl, text_pos, run, key, action, nullptr, font_size::ui, key_ink,
-                     action_ink);
+        const float nudge = named ? 0.0f : baseline_of(fonts().ui, font_size::ui) -
+                                          baseline_of(fonts().mono, font_size::ui_small);
+        dl->AddText(ImVec2(pos.x + kKeyPadX, pos.y + text_y + nudge), ink, label, label_end);
     }
     ImGui::EndDisabled();
 
     // After EndDisabled, so the tooltip itself is not drawn at disabled alpha.
-    if (visible && !enabled)
-        reason_tooltip(disabled_reason);
+    ImGui::PopFont();
+    if (visible) item_help(named && !disabled ? key : nullptr, detail);
     return pressed;
 }
 
@@ -830,7 +790,7 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
     }
 }
 
-bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
+bool primary_button(const char* label, ImVec2 size_arg, const char* shortcut) {
     ImGuiWindow* window = ImGui::GetCurrentWindow();
     if (window->SkipItems)
         return false;
@@ -839,13 +799,13 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
     ImGui::PushFont(fonts().ui, font_size::ui);
     const ImGuiID id = window->GetID(label);
     const char* label_end = ImGui::FindRenderedTextEnd(label);
-    const KeyRun run = measure_key_run(key, label, label_end, font_size::ui);
+    const ImVec2 text = ImGui::CalcTextSize(label, label_end);
     const ImVec2 size(
-        size_arg.x > 0.0f ? size_arg.x : ImCeil(run.width + 2.0f * kPlatePadX),
+        size_arg.x > 0.0f ? size_arg.x : ImCeil(text.x + 2.0f * kPlatePadX),
         size_arg.y > 0.0f ? size_arg.y : kPlateHeight);
     const ImVec2 pos = ImFloor(window->DC.CursorPos);
     const ImRect bb(pos, ImVec2(pos.x + size.x, pos.y + size.y));
-    const float text_y = ImFloor((size.y - run.height) * 0.5f);
+    const float text_y = ImFloor((size.y - text.y) * 0.5f);
 
     // Fitts: the whole plate is the target. Reporting the label's offset as
     // the text baseline lets text on the same line sit level with the label.
@@ -872,9 +832,10 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
                     styled(accent().focus), 0.0f, 0, tokens::rule::width);
     }
 
-    const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f), pos.y + text_y);
-    draw_key_run(dl, text_pos, run, key, label, label_end, font_size::ui, colors.ink, colors.ink);
+    const ImVec2 text_pos(pos.x + ImFloor((size.x - text.x) * 0.5f), pos.y + text_y);
+    dl->AddText(text_pos, colors.ink, label, label_end);
     ImGui::PopFont();
+    if (!disabled) item_help(shortcut);
     return pressed;
 }
 

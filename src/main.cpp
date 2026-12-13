@@ -3384,13 +3384,13 @@ private:
             if (!fired && glfwGetTime() - page_t0 >= std::atof(ha)) go_back = fired = true;
         }
 
-        // Page bar: esc Home, ⌘D Detach, the script, then its state. The live
+        // Page bar: Home, Detach, the script, then its state. The live
         // diamond is filled and breathes while the script runs and is
         // outlined once it has gone (SPEC §6.5); SESSION ENDED is in capitals,
         // in parchment, as the jobs tray writes FAILED (bronze stays for focus
         // and selection).
         if (caliper_host::begin_page_bar()) {
-            if (sternbild::key_button("esc", "Home")) go_back = true;
+            if (sternbild::key_button("Esc", "Home")) go_back = true;
 #ifdef __APPLE__
             if (sternbild::key_button("\xe2\x8c\x98" "D", "Detach")) detach = true;   // ⌘D
 #else

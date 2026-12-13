@@ -861,12 +861,10 @@ struct BlueprintPage::Impl {
     // `command_key`: the page bar's ⌘K Command was clicked this frame.
     bool draw_bars(const char* renderer_name, JobsTray* tray, bool* command_key) {
         bool home = false;
-        // The page bar, as the instrument page's: Home as a key button holding
-        // its key, then the blueprint's title where an instrument's name goes, the
-        // page's command input while it is open, and at the right end ⌘K
-        // Command, the same control as the landing screen's command bar.
+        // The page bar shows Home, the blueprint title and the open command field.
+        // Command stays at the right end.
         if (begin_page_bar()) {
-            if (sternbild::key_button("esc", "Home")) home = true;
+            if (sternbild::key_button("Esc", "Home")) home = true;
             ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
             ImGui::TextUnformatted(has_blueprint ? title.c_str() : project_name.c_str());
@@ -877,33 +875,26 @@ struct BlueprintPage::Impl {
 #else
             const char* key = "Ctrl K";
 #endif
-            const float w = ImGui::CalcTextSize(key).x + ImGui::CalcTextSize("Command").x + 32.0f;
-            // ⌘O Open in browser, ⌘L Chat, then ⌘K Command at the right end.
-            const float cw = chat ? ChatPane::toggle_width() + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float w = sternbild::key_button_width("Command");
+            const float cw = chat ? ChatPane::toggle_width() + gap : 0.0f;
 #ifdef __APPLE__
             const char* okey = "\xe2\x8c\x98O";   // ⌘O
 #else
             const char* okey = "Ctrl O";
 #endif
             const bool browser = open_in_browser && has_blueprint;
-            const float bw = browser ? ImGui::CalcTextSize(okey).x + ImGui::CalcTextSize(kBrowserLabel).x + 32.0f +
-                                           ImGui::GetStyle().ItemSpacing.x
-                                     : 0.0f;
-            // F3 New Instrument, first of the keys at the right end.
+            const float bw = browser ? sternbild::key_button_width(kBrowserLabel) + gap : 0.0f;
             const bool make = new_instrument && !from_file;
-            const float nw = make ? ImGui::CalcTextSize("F3").x + ImGui::CalcTextSize(kNewInstrumentLabel).x + 32.0f +
-                                        ImGui::GetStyle().ItemSpacing.x
-                                  : 0.0f;
+            const float nw = make ? sternbild::key_button_width(kNewInstrumentLabel) + gap : 0.0f;
             // Completed-run Run Again action, modeled on the GitHub Actions workflow run header
             // Re-run action: absent while a run is live and placed at the leading position of the
             // top-right header action group once the built-in demo run reaches an ended state.
             const bool show_run_again = run_again && has_blueprint && !from_file;
-            const float rw = show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x +
-                                                  ImGui::GetStyle().ItemSpacing.x
-                                            : 0.0f;
+            const float rw = show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x + gap : 0.0f;
             const float right = ImGui::GetWindowContentRegionMax().x - w - cw - bw - nw - rw - sternbild::metric::pad;
             // The builder's items after the title, in the room the right end
-            // leaves (only ⌘B Build when it is short); none for a foreign
+            // leaves (only Build when it is short); none for a foreign
             // instrument's file, which the builder does not edit.
             if (builder && has_blueprint && !from_file) {
                 ImGui::Separator();
@@ -925,15 +916,13 @@ struct BlueprintPage::Impl {
             browser_rect[2] = browser_rect[3] = 0.0f;
             if (browser) {
                 const std::string off = browser_disabled();
-                if (sternbild::key_button(okey, kBrowserLabel, off.empty(), off.c_str())) open_browser();
+                // Explain a refusal or which version opens in the same tooltip.
+                const char* note = dirty ? kBrowserNote : nullptr;
+                if (!browser_why.empty()) note = browser_why.c_str();
+                if (!off.empty()) note = off.c_str();
+                if (sternbild::key_button(okey, kBrowserLabel, off.empty(), note)) open_browser();
                 const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
                 browser_rect[0] = a.x, browser_rect[1] = a.y, browser_rect[2] = b.x - a.x, browser_rect[3] = b.y - a.y;
-                // Why the last try did not reach the browser, or, with unsaved
-                // changes, that the browser shows the saved instrument.
-                if (off.empty() && ImGui::IsItemHovered()) {
-                    if (!browser_why.empty()) ImGui::SetTooltip("%s", browser_why.c_str());
-                    else if (dirty) ImGui::SetTooltip("%s", kBrowserNote);
-                }
             }
             if (chat) chat->draw_toggle();
             if (sternbild::key_button(key, "Command")) *command_key = true;
