@@ -32,7 +32,7 @@ ctest --test-dir cmake-build-release -LE '^(nightly|manual)$' --output-on-failur
 ctest --test-dir cmake-build-release -L '^nightly$' --output-on-failure --no-tests=error
 ```
 
-Playwright uses the `@nightly` tag for the same separation. Add `--grep-invert @nightly` for the merge lane or `--grep @nightly` for the nightly lane. Both lanes use headless Chromium with the `swiftshader` and `canvas2d` projects. The `views` job uses `ubuntu-24.04-arm` in the merge lane and `macos-15` in the nightly lane.
+Playwright uses the `@nightly` tag for the same separation. Add `--grep-invert @nightly` for the merge lane or `--grep @nightly` for the nightly lane. Both lanes use headless Chromium with the `swiftshader` and `canvas2d` projects. The `views` job uses `ubuntu-24.04` in the merge lane and `macos-15` in the nightly lane.
 
 Both lanes supply native interpretation fixtures. Layout, hover, and selection checks remain in the merge lane. The nightly parity job supplies native captures and requires each comparison to run. It also runs the memory soak on the machine’s GPU.
 

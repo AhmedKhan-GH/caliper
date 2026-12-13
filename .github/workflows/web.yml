@@ -43,7 +43,7 @@ jobs:
   # job below packs. The files are not checked in.
   views:
     if: ${{ github.event.pull_request.draft != true }}
-    runs-on: ${{ inputs.nightly && 'macos-15' || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ inputs.nightly && 'macos-15' || 'ubuntu-24.04' }}
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 60
     env:
