@@ -232,13 +232,14 @@ private:
         id<MTLBuffer> buffer = nil;   // its deallocator unmaps [base, base+len)
     };
 
-    // Back to the claims before the last take(): the old current claim is what
-    // the view still shows.
+    // Back to the claim before the last take(): the old current claim is what the view still shows.
+    // The client reads viewer_reading_slot before viewer_prev_slot (live_client.mm). Thus the slot
+    // goes back to viewer_reading_slot while viewer_prev_slot still holds it, and the client finds
+    // it in one of the two words at each moment. The next take() stores the same slot there again,
+    // and release_prev() clears it.
     void restore(Mapped& m) {
         store_seqcst(&m.hdr->viewer_reading_slot, m.prev);
-        store_seqcst(&m.hdr->viewer_prev_slot, CALIPER_LIVE_SLOT_NONE);
         m.cur = m.prev;
-        m.prev = CALIPER_LIVE_SLOT_NONE;
     }
 
     void fill(const Mapped& m, uint32_t s, const CaliperLiveSlotMeta& meta, Snapshot* out) {

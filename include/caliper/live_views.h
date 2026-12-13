@@ -88,8 +88,9 @@ enum {
  * shared-storage memory that the CPU can read too. The view layer reads series and histogram
  * values and hover values from that CPU side. It refuses a METAL payload whose contents the CPU
  * cannot see, such as a private torch buffer, for series and histogram views. For a heatmap, such
- * a payload still draws but loses its hover values. A heatmap hover reads the slot after its claim
- * ended, so it may show a value of a newer snapshot of the same view. This is a display aid only.
+ * a payload still draws but loses its hover values. A heatmap or image hover reads the payload
+ * that the view shows. An attached session keeps its claim on that payload. With a transport that
+ * frees the payload earlier, the hover may show a value of a newer snapshot.
  * The core copies a CPU payload at apply for hover, because the caller may free its bytes on
  * return. An f32 payload of any kind and every METAL payload need a `data_offset` that is a
  * multiple of 4.
@@ -243,9 +244,13 @@ int  caliper_core_live_view_values(CaliperCore* core, const char* name, float* o
 /**
  * Freeze or resume the display of every typed view of this core. One flag serves the whole core.
  * While it is set, each apply still runs every gate and then the core accepts and drops the
- * snapshot, which adds to `dropped`. A first apply while paused creates an empty view. Claims keep
- * progressing, so training is never slowed. Each typed window shows a Pause and Resume button for
- * this flag.
+ * snapshot, which adds to `dropped`. A first apply while paused creates an empty view. A heatmap,
+ * image or points view still reads the payload that it shows. An attached session
+ * (`caliper_core_live_attach`, `caliper_core_live_attach_url`) still takes the newest snapshot at
+ * each poll, and training is never slowed. The session keeps its claim on the payload that the
+ * view shows. A transport that frees that payload earlier lets the hover show values of a newer
+ * snapshot (see `CaliperLiveSnapshot`). Each typed window shows a Pause and Resume button for this
+ * flag.
  */
 void caliper_core_live_set_paused(CaliperCore* core, int paused);
 /** Return 1 when the display is paused, otherwise 0. */
