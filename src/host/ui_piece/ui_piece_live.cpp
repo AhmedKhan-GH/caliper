@@ -576,6 +576,16 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             uploads_ = {};
             images_.promote_pending();
             finish_masks(true);
+            // Keep display edits made after dispatch. A private scan overlays
+            // its staged keys, so those inputs do not represent display values.
+            auto& writes = candidate_.output.state_writes;
+            writes.erase(std::remove_if(writes.begin(), writes.end(), [&](const UiStateWrite& write) {
+                if (scan_.contains(write.id)) return false;
+                const auto before = source.states.find(write.id);
+                const auto now = input.states.find(write.id);
+                if (before == source.states.end()) return now != input.states.end();
+                return now == input.states.end() || *before != *now;
+            }), writes.end());
             shown_ = std::move(candidate_);
             candidate_ = {};
             std::vector<UiPieceOverlay> overlays;
