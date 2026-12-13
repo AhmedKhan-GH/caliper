@@ -13,11 +13,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -2390,4 +2394,194 @@ end }
     CHECK(scroll->Scroll.y == 0.0f);
     CHECK_FALSE(wrote(draw(true, true), "clicked"));
     CHECK(wrote(draw(false, true), "clicked"));
+}
+
+TEST_CASE("ui_piece: simultaneous cold contexts draw text and plots") {
+    std::promise<void> start;
+    const auto go = start.get_future().share();
+    const auto draw = [&](std::promise<void>& ready) {
+        ready.set_value();
+        go.wait();
+        PanelSurface surface(false);
+        surface.begin({3, 3}, false);
+        ImGui::TextUnformatted("Cold fallback atlas");
+        constexpr double samples[] = {0.0, 1.0};
+        const bool plot = ImPlot::BeginPlot("Two axes", {180, 110});
+        if (plot) {
+            ImPlot::PlotScatter("Points", samples, samples, 2);
+            ImPlot::EndPlot();
+        }
+        const bool plot3d = ImPlot3D::BeginPlot("Three axes", {180, 110});
+        if (plot3d) {
+            ImPlot3D::PlotScatter("Points", samples, samples, samples, 2);
+            ImPlot3D::EndPlot();
+        }
+        surface.end();
+        return plot && plot3d && ImGui::GetDrawData()->TotalVtxCount > 0;
+    };
+
+    std::promise<void> first_ready, second_ready;
+    auto first = std::async(std::launch::async, [&] { return draw(first_ready); });
+    auto second = std::async(std::launch::async, [&] { return draw(second_ready); });
+    first_ready.get_future().wait();
+    second_ready.get_future().wait();
+    start.set_value();
+    CHECK(first.get());
+    CHECK(second.get());
+}
+
+TEST_CASE("ui_piece: native Stop retains output and Restart starts a new VM") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct LoopScene final : UiSceneProvider {
+        std::promise<std::thread::id> began;
+        std::atomic<unsigned> calls{0};
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            if (calls.fetch_add(1) == 0)
+                began.set_value(std::this_thread::get_id());
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    auto began = provider.began.get_future();
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&provider);
+    host.set_piece("live_stop", "live_stop", R"luau(
+local first = true
+return { draw = function(_ctx: UiContext)
+    ui.combo("Mode", 1, {"One", "Two", "Three"})
+    if ui.button("Loop", 120, 36) or state.get("loop_with_popup") then
+        state.set("uncommitted", true)
+        if scene.begin("attempt", 120, 60) then scene.finish() end
+        while true do end
+    end
+    if first then
+        state.set("fresh", true)
+        first = false
+    end
+    canvas.begin("mark", 60, 40)
+    canvas.rect_filled(0, 0, 50, 30, 0xFF228844)
+    canvas.finish()
+end }
+)luau");
+
+    UiFrameInput input;
+    ImVec2 pointer{3, 3};
+    const auto draw = [&](bool down = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        host.control_press();
+        auto output = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(output.error.ok(), output.error.message);
+        CHECK_FALSE(wrote(output, "uncommitted"));
+        return output;
+    };
+    // Use the GPU scene fixture's hang guard, independent of the frame clock.
+    const auto draw_until = [&](const auto& ready) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto output = draw();
+        while (!ready(output) && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            output = draw();
+        }
+        REQUIRE(ready(output));
+        return output;
+    };
+    const auto first = draw_until([](const auto& out) { return out.published; });
+    CHECK(wrote(first, "fresh"));
+    const auto widget_point = [](const auto& out, std::string_view label) {
+        const auto item = std::find_if(out.widgets.begin(), out.widgets.end(),
+            [&](const auto& widget) { return widget.label == label; });
+        REQUIRE(item != out.widgets.end());
+        const auto& rect = item->rect;
+        return ImVec2{rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    };
+    bool popup_open = false;
+    SUBCASE("a short press and release reaches the live widget in order") {
+        pointer = widget_point(first, "Loop");
+        draw();
+        draw(true);
+        draw();
+    }
+    SUBCASE("the held popup keeps its pixels and yields to Stop") {
+        pointer = widget_point(first, "Mode");
+        draw();
+        draw(true);
+        draw();
+        draw_until([](const auto&) { return popup_clip().GetHeight() > 0; });
+        popup_open = true;
+        input.states["loop_with_popup"] = true;
+    }
+
+    const auto held = draw_until([&](const auto& out) {
+        return out.running && began.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+    CHECK(began.get() == std::this_thread::get_id());
+    CHECK(held.kept_last_good_frame);
+    CHECK(drew_color(0xFF228844u));
+    if (popup_open)
+        CHECK(popup_clip().GetHeight() > 0);
+
+    pointer = widget_point(held, "Stop");
+    const auto stopped = draw(true);
+    REQUIRE(stopped.stopped);
+    CHECK(stopped.kept_last_good_frame);
+    CHECK(stopped.state_writes.empty());
+    CHECK(drew_color(0xFF228844u));
+    CHECK(popup_clip().GetHeight() == 0);
+    draw();
+
+    input.states.erase("loop_with_popup");
+    pointer = widget_point(stopped, "Restart");
+    CHECK_FALSE(draw(true).stopped);
+    draw();
+    const auto fresh = draw_until([](const auto& out) { return out.published; });
+    CHECK(wrote(fresh, "fresh"));
+    CHECK_FALSE(fresh.stopped);
+    CHECK(drew_color(0xFF228844u));
+    CHECK(provider.calls.load() == 1);
+}
+
+TEST_CASE("ui_piece: native Stop reaches the first-load cover") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host{caliper_ui::UiPanelHost::Mode::Live};
+    host.set_piece("first_load", "first_load", R"luau(
+while true do end
+return { draw = function(_ctx: UiContext) ui.text("Unreachable") end }
+)luau");
+    caliper_ui::UiFrameInput input;
+    input.held_mark_in_chrome = false;
+    ImVec2 pointer{3, 3};
+    const auto draw = [&](bool down = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        host.control_press();
+        const auto out = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        CHECK_MESSAGE(out.error.ok(), out.error.message);
+        CHECK_FALSE(out.published);
+        CHECK_FALSE(out.kept_last_good_frame);
+        return out;
+    };
+    draw();
+    const auto held = draw();
+    REQUIRE(held.running);
+    REQUIRE(held.loading);
+    const auto stop = std::find_if(held.widgets.begin(), held.widgets.end(),
+        [](const auto& widget) { return widget.label == "Stop"; });
+    REQUIRE(stop != held.widgets.end());
+    const auto& rect = stop->rect;
+    pointer = {rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    const auto stopped = draw(true);
+    CHECK(stopped.stopped);
+    CHECK_FALSE(stopped.running);
+    CHECK_FALSE(stopped.loading);
 }

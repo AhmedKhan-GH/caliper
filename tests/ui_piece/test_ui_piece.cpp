@@ -16,6 +16,7 @@
 #include <implot_internal.h>
 
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -10039,4 +10041,75 @@ TEST_CASE("mnist_transform_probe v8: live training step increments never abort a
         }
     }
     CHECK(epoch_reset_done);
+}
+
+TEST_CASE("ui_piece: synchronous callers bound module and draw loops") {
+    constexpr auto loop = R"luau(
+local function loop(): ()
+    while true do end
+end
+)luau";
+    caliper_ui::UiVm vm;
+    SUBCASE("module load") {
+        const std::string source = std::string(loop) + R"luau(
+pcall(loop)
+return { draw = function(_ctx: UiContext) end }
+)luau";
+        CHECK_FALSE(vm.load(source));
+        CHECK(vm.diagnostic().code == caliper_codes::kProgramUiOverLimits);
+    }
+    SUBCASE("draw") {
+        const std::string source = std::string(loop) + R"luau(
+return { draw = function(_ctx: UiContext)
+    state.set("uncommitted", true)
+    pcall(loop)
+end }
+)luau";
+        REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);
+        RecordingBackend backend;
+        const auto result = vm.frame({}, backend);
+        CHECK(result.error.code == caliper_codes::kProgramUiOverLimits);
+        CHECK(result.state_writes.empty());
+    }
+}
+
+TEST_CASE("ui_piece: native Stop reaches a protected comparator and discards writes") {
+    constexpr auto source = R"luau(
+return { draw = function(_ctx: UiContext)
+    state.set("uncommitted", true)
+    pcall(function()
+        table.sort({3, 1, 2}, function(_a, _b): boolean
+            ui.text("Comparator")
+            while true do end
+            return false
+        end)
+    end)
+    state.set("caught", true)
+end }
+)luau";
+    struct ComparatorBackend final : RecordingBackend {
+        std::promise<void> entered;
+
+        void text(std::string_view, bool, bool) override { entered.set_value(); }
+    } backend;
+    std::atomic_bool stop{false};
+    auto entered = backend.entered.get_future();
+    auto work = std::async(std::launch::async, [&] {
+        caliper_ui::UiVm vm{stop};
+        if (!vm.load(source)) {
+            caliper_ui::UiFrameResult result;
+            result.error = vm.diagnostic();
+            return result;
+        }
+        return vm.frame({}, backend);
+    });
+
+    const auto comparator = entered.wait_for(std::chrono::seconds(10));
+    stop.store(true);
+    const auto result = work.get();
+    REQUIRE_MESSAGE(comparator == std::future_status::ready, result.error.message);
+    CHECK(result.error.code == caliper_codes::kProgramUiError);
+    CHECK(result.error.message == "UI piece stopped.");
+    CHECK(result.state_writes.empty());
+    CHECK(result.commands.empty());
 }
