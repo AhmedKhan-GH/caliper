@@ -12,6 +12,8 @@ on:
             'python/tests/test_assets.py', 'python/tests/test_wasm_scripts.py',
             'scripts/build_wasm.py', 'scripts/fetch_wasm.py', 'scripts/wasm_views.py',
             'scripts/build_web.py', 'pyproject.toml', 'tests/shaders/**', '.github/workflows/web.yml']
+  merge_group:
+    types: [checks_requested]
   pull_request:
     # A draft pull request starts no job (each job checks the draft flag), and marking it ready starts them.
     types: [opened, synchronize, reopened, ready_for_review]
@@ -188,7 +190,7 @@ jobs:
   # pull request.
   wheel:
     needs: views
-    if: github.event_name != 'pull_request' && !inputs.nightly
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && !inputs.nightly
     runs-on: macos-15
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 120

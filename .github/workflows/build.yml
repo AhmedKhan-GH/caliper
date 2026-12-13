@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
                    '.github/workflows/pages.yml']
+  merge_group:
+    types: [checks_requested]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -80,7 +82,7 @@ jobs:
   # skips its later steps when that step fails.
   #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
-  #   - windows:            ready code pull requests, pushes to main, manual dispatches, and nightly runs.
+  #   - windows:            ready code pull requests, merge groups, pushes to main, manual dispatches, and nightly runs.
   macos-build:
     # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
     # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
@@ -1170,7 +1172,8 @@ jobs:
     if: >-
       ${{ github.event.pull_request.draft != true &&
           ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.native != 'true')) ||
-           (!cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push' ||
+           (!cancelled() && (github.event_name == 'merge_group' ||
+                            github.event_name == 'pull_request' || github.event_name == 'push' ||
                             github.event_name == 'workflow_dispatch' || inputs.nightly))) }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
     # "USE_CUDA is ON but no CUDA toolkit found"), libtorch comes as the CPU
