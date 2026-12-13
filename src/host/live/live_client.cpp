@@ -152,7 +152,9 @@ struct CaliperLiveClient {
     CaliperLiveControl*  ctl = nullptr;
     std::shared_ptr<void> control;
     std::shared_ptr<void> device;
-    int                   ctl_fd = -1;      // Linux producer lock, held until unlink
+#ifdef __linux__
+    LockFd                ctl_lock;         // producer lock, held until unlink
+#endif
     CaliperLiveSegment*  rows[CALIPER_LIVE_MAX_VIEWS] = {};
     uint64_t             next_view_id = 1;
 
@@ -160,18 +162,10 @@ struct CaliperLiveClient {
     // the fork handler also takes the producer lock descriptor from the child.
     bool owner() const {
 #ifdef __linux__
-        if (ctl_fd < 0) return false;
+        if (ctl_lock.get() < 0) return false;
 #endif
         return ctl->client_pid == getpid();
     }
-
-#ifdef __linux__
-    CaliperLiveClient() { ForkClosed::add(&ctl_fd); }
-    ~CaliperLiveClient() {
-        ForkClosed::remove(&ctl_fd);
-        if (ctl_fd >= 0) close(ctl_fd);
-    }
-#endif
 
     // Seqlock writer over ctl->views[] (the viewer retries a torn read).
     void table_begin() {
@@ -260,8 +254,8 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
 
 #ifdef __linux__
     // Install the producer lock before any process can open the name.
-    ForkClosed::open(&c->ctl_fd, [&] { return control.lock_description(); });
-    if (c->ctl_fd < 0 || flock(c->ctl_fd, LOCK_EX | LOCK_NB) != 0)
+    c->ctl_lock.open([&] { return control.lock_description(); });
+    if (c->ctl_lock.get() < 0 || flock(c->ctl_lock.get(), LOCK_EX | LOCK_NB) != 0)
         return fail<CaliperLiveClient*>(nullptr, std::string("live_client_open: producer lock: ") +
                                                      std::strerror(errno));
     err_no = control.publish(ctl_shm);
@@ -573,7 +567,7 @@ void caliper_live_client_close(CaliperLiveClient* c) {
         c->table_end();
 #ifdef __linux__
         struct stat identity{};
-        complete = complete && fstat(c->ctl_fd, &identity) == 0 && unlink_owned_shm(c->ctl_shm, identity);
+        complete = complete && fstat(c->ctl_lock.get(), &identity) == 0 && unlink_owned_shm(c->ctl_shm, identity);
 #else
         complete = complete && (shm_unlink(c->ctl_shm.c_str()) == 0 || errno == ENOENT);
 #endif

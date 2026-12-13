@@ -519,70 +519,79 @@ inline bool producer_lock_held(int fd) {
 }
 
 // A fork child shares the parent's open file descriptions, and thus its locks.
-// O_CLOEXEC releases them on exec. For a child that does not exec, the fork
-// handler closes each registered descriptor in the child and stores -1 in its
-// variable. The parent's description, and thus its lock, stays in place.
+// O_CLOEXEC releases them on exec. For a child that does not exec, a fork
+// handler closes each lock descriptor in the child. The parent's description,
+// and thus its lock, stays in place.
 //
-// fork() in another thread must not fall between the open of a descriptor and
-// its registration. A variable is thus registered first, while it holds -1.
-// open() and move() then change it under the mutex that the fork handler takes,
-// so each fork sees a lock descriptor only in a registered variable.
-class ForkClosed {
+// LockFd is the only holder of a lock descriptor. Its registry has one mutex,
+// and the fork prepare handler holds that mutex across the fork. Each open,
+// transfer and close changes the descriptor and the registry inside one hold
+// of the mutex. A fork in another thread thus sees each lock descriptor either
+// registered or closed, and the child handler closes all that it sees.
+class LockFd {
 public:
-    static void add(int* fd) {
+    LockFd() {
         static std::once_flag once;
         std::call_once(once, [] { pthread_atfork(prepare, parent, child); });
         std::lock_guard<std::mutex> lk(mu());
-        fds().push_back(fd);
+        all().push_back(this);
     }
-    static void remove(int* fd) {
-        std::lock_guard<std::mutex> lk(mu());
-        auto& v = fds();
-        for (size_t i = 0; i < v.size(); ++i)
-            if (v[i] == fd) { v[i] = v.back(); v.pop_back(); break; }
-    }
-    // Store the result of opener() in a registered variable. errno is that of opener().
-    template <typename Opener> static void open(int* fd, Opener&& opener) {
-        int error;
-        {
-            std::lock_guard<std::mutex> lk(mu());
-            *fd = opener();
-            error = errno;
-        }
-        errno = error;
-    }
-    // Move a descriptor between two registered variables.
-    static void move(int* from, int* to) {
-        std::lock_guard<std::mutex> lk(mu());
-        *to = std::exchange(*from, -1);
-    }
-
-private:
-    static std::mutex& mu() { static std::mutex m; return m; }
-    static std::vector<int*>& fds() { static std::vector<int*> v; return v; }
-    static void prepare() { mu().lock(); }
-    static void parent() { mu().unlock(); }
-    static void child() {
-        for (int* fd : fds())
-            if (*fd >= 0) { close(*fd); *fd = -1; }
-        mu().unlock();
-    }
-};
-
-// A descriptor that holds a lock, for the time of one scope.
-struct LockFd {
-    int fd = -1;
-    LockFd() { ForkClosed::add(&fd); }
-    template <typename Opener> explicit LockFd(Opener&& opener) {
-        ForkClosed::add(&fd);
-        ForkClosed::open(&fd, opener);
-    }
+    template <typename Opener> explicit LockFd(Opener&& opener) : LockFd() { open(opener); }
     LockFd(const LockFd&) = delete;
     LockFd& operator=(const LockFd&) = delete;
     ~LockFd() {
-        ForkClosed::remove(&fd);
-        if (fd >= 0) close(fd);
+        std::lock_guard<std::mutex> lk(mu());
+        shut();
+        auto& v = all();
+        for (size_t i = 0; i < v.size(); ++i)
+            if (v[i] == this) { v[i] = v.back(); v.pop_back(); break; }
     }
+
+    int get() const { return fd_; }
+    // Hold the result of opener(). errno is that of opener().
+    template <typename Opener> void open(Opener&& opener) {
+        int error;
+        {
+            std::lock_guard<std::mutex> lk(mu());
+            shut();
+            const int fd = opener();
+            error = errno;
+            if (window()) window()();
+            fd_ = fd;
+        }
+        errno = error;
+    }
+    void take(LockFd& from) {
+        std::lock_guard<std::mutex> lk(mu());
+        shut();
+        fd_ = std::exchange(from.fd_, -1);
+    }
+    void close() {
+        std::lock_guard<std::mutex> lk(mu());
+        shut();
+    }
+
+    // For the test only: a function that runs inside the open interval and
+    // inside the close interval, while the registry mutex is held.
+    static void (*&window())() { static void (*hook)() = nullptr; return hook; }
+
+private:
+    void shut() {
+        if (fd_ < 0) return;
+        if (window()) window()();
+        ::close(fd_);
+        fd_ = -1;
+    }
+    static std::mutex& mu() { static std::mutex m; return m; }
+    static std::vector<LockFd*>& all() { static std::vector<LockFd*> v; return v; }
+    static void prepare() { mu().lock(); }
+    static void parent() { mu().unlock(); }
+    static void child() {
+        for (LockFd* lock : all())
+            if (lock->fd_ >= 0) { ::close(lock->fd_); lock->fd_ = -1; }
+        mu().unlock();
+    }
+    int fd_ = -1;
 };
 #endif
 
@@ -599,17 +608,14 @@ public:
         // A lock needs no access mode. Write access lets NFS emulate the lock,
         // and read access is the alternative when a umask removed write access.
         const std::string file = dir + "/.lock";
-        ForkClosed::add(&fd_);
-        ForkClosed::open(&fd_, [&] {
+        lock_.open([&] {
             const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
             return fd < 0 && errno == EACCES ? open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC) : fd;
         });
-        if (fd_ < 0) { const int error = errno; release(); errno = error; }
-        if (fd_ >= 0) {
-            int rc;
-            do { rc = flock(fd_, wait ? LOCK_EX : LOCK_EX | LOCK_NB); } while (rc < 0 && errno == EINTR);
-            if (rc < 0) { const int error = errno; release(); errno = error; }
-        }
+        if (lock_.get() < 0) return;
+        int rc;
+        do { rc = flock(lock_.get(), wait ? LOCK_EX : LOCK_EX | LOCK_NB); } while (rc < 0 && errno == EINTR);
+        if (rc < 0) { const int error = errno; lock_.close(); errno = error; }
 #else
         (void)path;
         (void)wait;
@@ -617,24 +623,18 @@ public:
     }
     SessionDirectoryLock(const SessionDirectoryLock&) = delete;
     SessionDirectoryLock& operator=(const SessionDirectoryLock&) = delete;
-    ~SessionDirectoryLock() { release(); }
     explicit operator bool() const {
 #ifdef __linux__
-        return fd_ >= 0;
+        return lock_.get() >= 0;
 #else
         return true;
 #endif
     }
 
 private:
-    void release() {
 #ifdef __linux__
-        ForkClosed::remove(&fd_);
-        if (fd_ >= 0) close(fd_);
-        fd_ = -1;
+    LockFd lock_;
 #endif
-    }
-    int fd_ = -1;
 };
 
 inline bool session_file_matches(const std::string& path, const struct stat& identity) {

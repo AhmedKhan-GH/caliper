@@ -76,30 +76,24 @@ std::string cstr(const char* p, size_t cap) { return std::string(p, strnlen(p, c
 
 class ShmSource final : public Source {
 public:
-    // lock_fd is a registered variable with the Linux reader lock on the
-    // control. The source takes the descriptor. It is null on Apple.
-    ShmSource(std::string session, std::shared_ptr<void> control, std::shared_ptr<void> device,
-              int* lock_fd)
+    ShmSource(std::string session, std::shared_ptr<void> control, std::shared_ptr<void> device)
         : session_(std::move(session)), control_(std::move(control)),
           ctl_(static_cast<CaliperLiveControl*>(control_.get())), device_(std::move(device)) {
         pid_ = ctl_->client_pid;
         script_ = cstr(ctl_->script, sizeof ctl_->script);
         start_ms_ = ctl_->start_unix_ms;
-#ifdef __linux__
-        ForkClosed::add(&lock_fd_);
-        ForkClosed::move(lock_fd, &lock_fd_);
-#else
-        (void)lock_fd;
-#endif
     }
+
+#ifdef __linux__
+    // Take the reader lock on the control from the open call.
+    void adopt(LockFd& reader) { lock_.take(reader); }
+#endif
 
     ~ShmSource() override {
 #ifdef __linux__
-        LockFd unlock_last;
-        ForkClosed::move(&lock_fd_, &unlock_last.fd);
-        ForkClosed::remove(&lock_fd_);
         // A fork child has no reader lock. The claims belong to its parent.
-        if (unlock_last.fd < 0) return;
+        // The lock goes with lock_, after the claims below.
+        if (lock_.get() < 0) return;
 #endif
         // Give the producer every slot back and stop the heartbeat at once: its
         // attached() turns false now, not a window later.
@@ -122,7 +116,7 @@ public:
         if (load_acquire(&ctl_->state) == CALIPER_LIVE_SESSION_CLOSED) return false;
 #ifdef __linux__
         // The producer lock is valid in every PID namespace. A PID is not.
-        return lock_fd_ >= 0 && producer_lock_held(lock_fd_);
+        return lock_.get() >= 0 && producer_lock_held(lock_.get());
 #else
         return pid_alive(pid_);
 #endif
@@ -390,7 +384,9 @@ private:
     CaliperLiveControl* ctl_ = nullptr;
     std::shared_ptr<void> device_;
     int32_t             pid_ = 0;
-    int                 lock_fd_ = -1;
+#ifdef __linux__
+    LockFd              lock_;
+#endif
     uint64_t            gen_seen_ = UINT64_MAX;
     std::vector<Mapped> maps_;
 };
@@ -612,7 +608,7 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const std::string name = ctl_name(session);
     const LockFd control([&] { return shm_open(name.c_str(), O_RDWR, 0); });
     const int open_error = errno;
-    const int fd = control.fd;
+    const int fd = control.get();
     if (fd < 0) {
         if (open_error != ENOENT) return false;
         // The control went without its views only if another program removed
@@ -758,7 +754,7 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
     // mapping comes from. A fork child inherits mappings and their references.
     LockFd reader([&] { return shm_open(name.c_str(), O_RDWR, 0); });
     struct stat locked{};
-    if (reader.fd < 0 || fstat(reader.fd, &locked) != 0 || !same_file(st, locked)) {
+    if (reader.get() < 0 || fstat(reader.get(), &locked) != 0 || !same_file(st, locked)) {
         if (p != MAP_FAILED) munmap(p, (size_t)len);
         *err = "session '" + session + "': control changed during open";
         return nullptr;
@@ -790,7 +786,7 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
 #ifdef __linux__
         // The reader lock admits one reader, and the kernel releases it when
         // that reader dies. The heartbeat reports demand only.
-        if (!ofd_try_lock(reader.fd, kReaderLockByte))
+        if (!ofd_try_lock(reader.get(), kReaderLockByte))
             why = "session has a reader (one viewer per session)";
 #else
         const int32_t vp = load_acquire(&ctl->viewer_pid);
@@ -806,12 +802,11 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
         return nullptr;
     }
     f = OpenFail::None;
+    auto source = std::make_unique<ShmSource>(session, std::move(control), std::move(device));
 #ifdef __linux__
-    int* const lock_fd = &reader.fd;
-#else
-    int* const lock_fd = nullptr;
+    source->adopt(reader);
 #endif
-    return std::make_unique<ShmSource>(session, std::move(control), std::move(device), lock_fd);
+    return source;
 }
 
 bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std::string* err) {

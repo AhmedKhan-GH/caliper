@@ -7,6 +7,7 @@
 #include "live/live_source.h"
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <thread>
@@ -757,6 +758,80 @@ TEST_CASE("live/posix: cleanup leaves an object that the dead producer did not l
     CHECK(shm_unlink(other.c_str()) == 0);
 }
 
+namespace {
+
+// A fork from another thread, started while this thread is inside the open
+// interval or the close interval of a lock descriptor. The window function
+// returns when the fork has finished or when the fork thread sleeps. With the
+// registry mutex around the interval, the fork thread sleeps on that mutex in
+// its prepare handler. Without it, the fork finishes inside the interval and
+// the child keeps the lock.
+std::atomic<bool> fork_entered{false}, fork_returned{false};
+std::atomic<pid_t> fork_tid{0}, fork_child{-1};
+std::thread fork_thread;
+int fork_ready[2], fork_release[2];
+
+char thread_state(pid_t tid) {
+    char path[64], text[512];
+    std::snprintf(path, sizeof path, "/proc/self/task/%d/stat", (int)tid);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const ssize_t n = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    text[n] = '\0';
+    const char* end = std::strrchr(text, ')');
+    return end && end[1] == ' ' ? end[2] : 0;
+}
+
+void fork_in_window() {
+    LockFd::window() = nullptr;   // one fork for one interval
+    fork_thread = std::thread([] {
+        fork_tid = (pid_t)syscall(SYS_gettid);
+        const pid_t pid = fork();
+        if (!pid) {
+            char byte = '!';
+            close(fork_release[1]);
+            if (write(fork_ready[1], &byte, 1) != 1 || read(fork_release[0], &byte, 1) != 0) _exit(1);
+            _exit(0);
+        }
+        fork_child = pid;
+        fork_returned = true;
+    });
+    while (!fork_returned && !(fork_entered && thread_state(fork_tid) == 'S')) sched_yield();
+}
+
+void fork_in_lock_window(const std::string& dir, const std::string& path, bool at_open) {
+    // This prepare handler runs before the registry's, which was registered first.
+    static const int registered = pthread_atfork([] { fork_entered = true; }, nullptr, nullptr);
+    REQUIRE(registered == 0);
+    fork_entered = fork_returned = false;
+    fork_child = -1;
+    REQUIRE(pipe(fork_ready) == 0);
+    REQUIRE(pipe(fork_release) == 0);
+    auto opener = [&] { return open((dir + "/.lock").c_str(), O_WRONLY | O_CLOEXEC); };
+    {
+        if (at_open) LockFd::window() = fork_in_window;
+        LockFd lock(opener);
+        REQUIRE(lock.get() >= 0);
+        REQUIRE(flock(lock.get(), LOCK_EX | LOCK_NB) == 0);
+        if (!at_open) LockFd::window() = fork_in_window;
+    }
+    fork_thread.join();
+    REQUIRE(fork_child > 0);
+    close(fork_release[0]);
+    char byte = 0;
+    REQUIRE(read(fork_ready[0], &byte, 1) == 1);
+    // The child runs and holds no reference to the locked description.
+    CHECK((bool)SessionDirectoryLock(path, false));
+    close(fork_release[1]);
+    close(fork_ready[0]);
+    close(fork_ready[1]);
+    REQUIRE(waitpid(fork_child, nullptr, 0) == fork_child);
+}
+
+}  // namespace
+
 TEST_CASE("live/posix: the session directory lock needs no read access and no fork child keeps it") {
     Session test;
     const auto dir = sessions_dir(test.root);
@@ -789,41 +864,8 @@ TEST_CASE("live/posix: the session directory lock needs no read access and no fo
         close(release[1]);
         REQUIRE(waitpid(pid, nullptr, 0) == pid);
     }
-    {
-        // Another thread forks between the open of a lock descriptor and the
-        // return of the opener. The fork must wait for the registration.
-        int ready[2], release[2];
-        REQUIRE(pipe(ready) == 0);
-        REQUIRE(pipe(release) == 0);
-        pid_t pid = -1;
-        std::thread forker;
-        LockFd lock([&] {
-            const int fd = open((dir + "/.lock").c_str(), O_WRONLY | O_CLOEXEC);
-            forker = std::thread([&] {
-                pid = fork();
-                if (pid) return;
-                char byte = '!';
-                close(release[1]);
-                if (write(ready[1], &byte, 1) != 1 || read(release[0], &byte, 1) != 0) _exit(1);
-                _exit(0);
-            });
-            return fd;
-        });
-        REQUIRE(lock.fd >= 0);
-        REQUIRE(flock(lock.fd, LOCK_EX | LOCK_NB) == 0);
-        forker.join();
-        REQUIRE(pid > 0);
-        close(release[0]);
-        char byte = 0;
-        REQUIRE(read(ready[0], &byte, 1) == 1);
-        close(std::exchange(lock.fd, -1));
-        // The child runs and holds no reference to the locked description.
-        CHECK((bool)SessionDirectoryLock(path, false));
-        close(release[1]);
-        close(ready[0]);
-        close(ready[1]);
-        REQUIRE(waitpid(pid, nullptr, 0) == pid);
-    }
+    SUBCASE("a fork inside the open interval") { fork_in_lock_window(dir, path, true); }
+    SUBCASE("a fork inside the close interval") { fork_in_lock_window(dir, path, false); }
     if (geteuid() != 0) {
         // Write and search permission let the owner replace a known file.
         REQUIRE(chmod(dir.c_str(), S_IWUSR | S_IXUSR) == 0);
