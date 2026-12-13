@@ -95,6 +95,7 @@ struct ChatSnapshot {
     ChatHeader header;
     std::uint64_t stamp = 0;       // the stamp of the newest change
     std::vector<ChatItem> items;   // in the conversation's order, which is the order of their serials
+    std::uint64_t trim_stamp = 0;  // the stamp of the last drop of the oldest items, 0 for none
 };
 
 // The JSON forms of chat.get. An item leaves out each field that is empty or
@@ -104,11 +105,12 @@ nlohmann::json chat_item_to_json(const ChatItem& item);
 bool chat_item_from_json(const nlohmann::json& j, ChatItem* out, std::string* why = nullptr);
 nlohmann::json chat_header_to_json(const ChatHeader& header);
 bool chat_header_from_json(const nlohmann::json& j, ChatHeader* out, std::string* why = nullptr);
-// {"header", "stamp", "items"}.
+// {"header", "stamp", "trim_stamp", "items"}.
 nlohmann::json chat_snapshot_to_json(const ChatSnapshot& snapshot);
 bool chat_snapshot_from_json(const nlohmann::json& j, ChatSnapshot* out, std::string* why = nullptr);
 
-// One page of chat.get: {"header", "stamp", "items", "more", "reset"}. The
+// One page of chat.get: {"header", "stamp", "trim_stamp", "items", "more",
+// "reset"}, with `trimmed` as its trim_stamp. The
 // items are those of `items` with a stamp after `since`, in stamp order, as
 // many as fit in `max_bytes` of JSON and at least one; `more` says that others
 // wait, and the next page starts after the stamp of the last item. A `since`
