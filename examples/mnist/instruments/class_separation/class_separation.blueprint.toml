@@ -143,7 +143,7 @@ bind = "run:pause"
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:21a5c160523c249fc5f2ce8a7c121e9415d835eea8ecdafd38f16300f77ccd3f", name = "mnist_class_axes", version = 6 }
+piece = { from = "workspace", hash = "sha256:25fdfce48d957f60c0e0f837adac1df0db948a52a63caa6bad1f9abcfb24cd5d", name = "mnist_class_axes", version = 6 }
 panel = "class_projection"
 
 [[program]]

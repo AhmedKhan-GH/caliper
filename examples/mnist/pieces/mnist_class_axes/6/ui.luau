@@ -250,7 +250,22 @@ local class_filter = 1
 local show_trail = false
 local show_centroids = true
 local full_view = false
-local tour_was_on = false
+local dragged_axis: number? = nil
+local amplify_on_release = false
+
+-- Keep the starting detail scale unless a transformed handle needs more space.
+-- The capture basis fixes the scale until release. Probe values never set the camera.
+local function projection_scale(w: number, h: number, pad: number, use_logits: boolean): number
+	local radius = if use_logits then (if full_view then LOGIT_FULL_RADIUS else LOGIT_DETAIL_RADIUS)
+		else (if full_view then 1.0 else R_EQ)
+	local rx, ry = radius, radius
+	local axes = if dragged_axis ~= nil then basis_before_drag else basis
+	for c = 1, 10 do
+		rx = math.max(rx, math.abs(axes[c][1]))
+		ry = math.max(ry, math.abs(axes[c][2]))
+	end
+	return math.min((w * 0.5 - pad) / rx, (h * 0.5 - pad) / ry)
+end
 
 -- Preallocated module-local caches (zero GC churn on steady frames)
 local labels_loaded = false
@@ -1047,157 +1062,216 @@ return {
 			last_traj_sel = sel_idx
 		end
 
-		local toolbar_w = ui.avail_size()
+		local toolbar_w, panel_h = ui.avail_size()
+		if toolbar_w <= 0 or panel_h <= 0 then return end
+		local handle_text_w, handle_text_h = canvas.text_size("0", { mono = true })
+		local handle_r = math.max(10.5, handle_text_h * 0.5 + theme.space_1)
+		local handle_margin = handle_r + 2.5 + 1.25
+		local edge_pad = math.max(16.0, handle_margin + theme.space_1)
+		-- Adjacent handles on the starting decagon need one diameter between centers.
+		local plot_span = 2 * (edge_pad + handle_r / math.sin(math.pi / #DIGIT_LABELS))
+
+		local function reset_axes()
+			basis = make_initial_basis()
+			basis_ver += 1
+			dragged_axis = nil
+			full_view = false
+			state.set("grand_tour_rotation", false)
+			tour_on = false
+		end
+
+		local frame_h = ui.frame_height()
+		local line_h = ui.text_line_height()
+		-- Measure the host's vertical item spacing without reserving another row.
+		local x, y = ui.cursor_pos()
+		ui.spacing()
+		local _, after_gap = ui.cursor_pos()
+		ui.set_cursor_pos(x, y)
+		local gap = after_gap - y
+		local toggles_w = ui.text_width("TrailCentroids" .. TOUR_LABEL .. "Reset Axes")
+			+ 3 * frame_h + 7 * theme.space_2
 		local control_labels = "ProbabilitiesLogitsAllErrorsTrailCentroids" .. TOUR_LABEL .. "Reset Axes"
 		-- Each segment has 20 logical pixels of padding. Three checkboxes use a frame square.
 		local compact = toolbar_w < ui.text_width(control_labels)
-			+ 20 * (#SPACE_ITEMS + #FILTER_ITEMS) + 3 * ui.frame_height() + 9 * theme.gap
-		ui.row(function()
-			local next_space, space_changed = ui.segmented("##space", space_idx, SPACE_ITEMS)
-			if space_changed then
-				state.set("projection_space", if next_space == 2 then "logits" else "probs")
-				use_logits = next_space == 2
-			end
-
-			local next_filter, filter_changed = ui.segmented("##filter", filter_mode, FILTER_ITEMS)
-			if filter_changed then
-				filter_mode = next_filter
-			end
-		end)
-		if not compact then ui.same_line() end
-
-		ui.row(function()
-			local next_trail, trail_changed = ui.checkbox("Trail", show_trail)
-			if trail_changed then
-				show_trail = next_trail
-				if show_trail then
-					cached_traj_steps = 0
+			+ 20 * (#SPACE_ITEMS + #FILTER_ITEMS) + 3 * frame_h + 9 * theme.gap
+		-- Controls, one mono probe line and the class row. Narrow panels split the controls.
+		local toolbar_h = (if compact then 3 else 2) * (frame_h + gap) + handle_text_h + gap
+		local menu_only = panel_h < toolbar_h + plot_span or toolbar_w < toggles_w
+		if menu_only then
+			-- A short wide panel has room for the view menu beside the plot.
+			local menu_w = ui.text_width("View") + 2 * frame_h
+			local beside = toolbar_w >= menu_w + theme.space_2 + panel_h
+			if toolbar_w >= menu_w and panel_h >= frame_h and (beside or panel_h >= frame_h + gap + plot_span) then
+				ui.set_next_width(menu_w)
+				local action, changed = ui.combo("##axes_view", 1, {
+					"View", if tour_on then "Stop Tour" else TOUR_LABEL,
+					if tour_on or full_view then "Detail View" else "Full View",
+					"Reset Axes", if use_logits then "Probabilities" else "Logits",
+				})
+				if changed then
+					if action == 2 then
+						tour_on = not tour_on
+						state.set("grand_tour_rotation", tour_on)
+					elseif action == 3 then
+						full_view = not (tour_on or full_view)
+						if tour_on then state.set("grand_tour_rotation", false) end
+						tour_on = false
+					elseif action == 4 then
+						reset_axes()
+					elseif action == 5 then
+						use_logits = not use_logits
+						state.set("projection_space", if use_logits then "logits" else "probs")
+					end
 				end
+				if beside then ui.same_line(0, theme.space_2) end
 			end
+		else
+			ui.row(function()
+				local next_space, space_changed = ui.segmented("##space", space_idx, SPACE_ITEMS)
+				if space_changed then
+					state.set("projection_space", if next_space == 2 then "logits" else "probs")
+					use_logits = next_space == 2
+				end
 
-			local next_cent, cent_changed = ui.checkbox("Centroids", show_centroids)
-			if cent_changed then
-				show_centroids = next_cent
-			end
-
-			local next_tour, tour_changed = ui.checkbox(TOUR_LABEL, tour_on)
-			if tour_changed then
-				state.set("grand_tour_rotation", next_tour)
-				tour_on = next_tour
-			end
-
-			if ui.small_button("Reset Axes") then
-				basis = make_initial_basis()
-				basis_ver += 1
-				full_view = false
-				-- The projection is the start basis in this frame, and the tour stops.
-				state.set("grand_tour_rotation", false)
-				tour_on = false
-			end
-		end)
-
-		if tour_on and not tour_was_on then full_view = true end
-		tour_was_on = tour_on
-		ui.text_mono(if cached_n > 0
-			then string.format("step %d  acc %.1f%%  err %d/%d", last_logits_step, cached_acc * 100.0, cached_error_count, cached_n)
-			else "Waiting for probe batch")
-
-		ui.row(function()
-			ui.text_muted("Class")
-			local next_cls, cls_changed
-			local class_strip_w = ui.text_width("ClassAll0123456789Full View")
-				+ 20 * #CLASS_SEG_ITEMS + ui.frame_height() + 5 * theme.gap
-			if toolbar_w < class_strip_w then
-				ui.set_next_width(ui.text_width("All") + 2 * ui.frame_height())
-				next_cls, cls_changed = ui.combo("##cls_seg", class_filter, CLASS_SEG_ITEMS)
-			else
-				next_cls, cls_changed = ui.segmented("##cls_seg", class_filter, CLASS_SEG_ITEMS)
-			end
-			if cls_changed then
-				class_filter = next_cls
-			end
-
-			ui.disabled(tour_on, function()
-				local next_full, full_changed = ui.checkbox("Full View", full_view)
-				if full_changed then full_view = next_full end
+				local next_filter, filter_changed = ui.segmented("##filter", filter_mode, FILTER_ITEMS)
+				if filter_changed then
+					filter_mode = next_filter
+				end
 			end)
-		end)
-		ui.row(function()
-			if cur_info.has_history and #cur_info.steps > 1 then
-				local steps = cur_info.steps
-				local step_count = #steps
-				local active_pos = step_count
-				local best_dist = math.huge
-				for k = 1, step_count do
-					local d = math.abs(steps[k] - cur_info.step)
-					if d < best_dist then
-						best_dist = d
-						active_pos = k
+			if not compact then ui.same_line() end
+
+			ui.row(function()
+				local next_trail, trail_changed = ui.checkbox("Trail", show_trail)
+				if trail_changed then
+					show_trail = next_trail
+					if show_trail then
+						cached_traj_steps = 0
 					end
 				end
 
-				ui.text_muted("Step")
-				if ui.small_button("<##step_prev") then
-					cursor.step(-1)
-				end
-				if ui.small_button(">##step_next") then
-					cursor.step(1)
+				local next_cent, cent_changed = ui.checkbox("Centroids", show_centroids)
+				if cent_changed then
+					show_centroids = next_cent
 				end
 
-				if compact then
-					local controls_w = ui.text_width("Step<>Live") + 2 * ui.frame_height() + 5 * theme.gap
-					ui.set_next_width(math.max(ui.frame_height(), toolbar_w - controls_w))
+				local next_tour, tour_changed = ui.checkbox(TOUR_LABEL, tour_on)
+				if tour_changed then
+					state.set("grand_tour_rotation", next_tour)
+					tour_on = next_tour
 				end
-				local next_pos, changed = ui.slider_int("##step", active_pos, 1, step_count, { format = tostring(cur_info.step) })
-				if changed then cursor.set(steps[next_pos]) end
-				if not cur_info.live and ui.small_button("Live") then cursor.follow() end
-			else
-				ui.dummy(1, ui.frame_height())
-			end
-		end)
 
-		-- Fixed rows keep the camera at the same scale when the caption or step history changes.
-		ui.row(function()
-			if cached_n == 0 then
-				ui.dummy(1, ui.text_line_height())
-			elseif ui.text_width(cached_caption_line1) > toolbar_w then
-				ui.text(string.match(cached_caption_line1, "^[^|]+") or cached_caption_line1)
-				ui.tooltip(cached_caption_line1)
-			else
-				ui.text(cached_caption_line1)
-			end
-		end)
-		local chosen_chip: OutlierChip? = nil
-		ui.row(function()
-			local chip_count = #cached_outlier_chips
-			if compact then
-				if cached_n == 0 then
-					ui.dummy(1, ui.frame_height())
+				if ui.small_button("Reset Axes") then
+					reset_axes()
+				end
+			end)
+
+			ui.text_mono(if cached_n > 0
+				then string.format("step %d  acc %.1f%%  err %d/%d", last_logits_step, cached_acc * 100.0, cached_error_count, cached_n)
+				else "Waiting for probe batch")
+
+			ui.row(function()
+				ui.text_muted("Class")
+				local next_cls, cls_changed
+				local class_strip_w = ui.text_width("ClassAll0123456789Full View")
+					+ 20 * #CLASS_SEG_ITEMS + ui.frame_height() + 5 * theme.gap
+				if toolbar_w < class_strip_w then
+					ui.set_next_width(ui.text_width("All") + 2 * ui.frame_height())
+					next_cls, cls_changed = ui.combo("##cls_seg", class_filter, CLASS_SEG_ITEMS)
 				else
-					local outliers = { string.format("Confused (%d)", cached_error_count) }
-					for _, chip in cached_outlier_chips do table.insert(outliers, chip.label) end
-					ui.disabled(chip_count == 0, function()
-						ui.set_next_width(ui.text_width("Confused (512)") + 2 * ui.frame_height())
-						local next_chip, changed = ui.combo("##confused", 1, outliers)
-						if changed and next_chip > 1 then chosen_chip = cached_outlier_chips[next_chip - 1] end
-					end)
+					next_cls, cls_changed = ui.segmented("##cls_seg", class_filter, CLASS_SEG_ITEMS)
 				end
-			elseif cached_n == 0 then
-				ui.dummy(1, ui.text_line_height())
-			else
-				ui.text_muted(string.format("Confused (%d):", cached_error_count))
-				for _, chip in cached_outlier_chips do
-					if ui.small_button(chip.label) then chosen_chip = chip end
+				if cls_changed then
+					class_filter = next_cls
 				end
-				if chip_count == 0 then ui.text_muted("None at this step") end
-			end
-		end)
-		if chosen_chip ~= nil then
-			state.set("selected_digit", chosen_chip.idx)
-			picks.select({ entity = "digits", index = chosen_chip.idx })
-		end
 
-		ui.separator()
+				ui.disabled(tour_on, function()
+					local next_full, full_changed = ui.checkbox("Full View", tour_on or full_view)
+					if full_changed then full_view = next_full end
+				end)
+			end)
+		end
+		if tour_on then full_view = true end
+
+		-- History, caption, confused digits and separator have fixed heights at each width.
+		local _, remaining_h = ui.avail_size()
+		local details_h = frame_h + line_h + (if compact then frame_h else line_h) + 4 * gap
+		if not menu_only and remaining_h >= plot_span + details_h then
+			ui.row(function()
+				if cur_info.has_history and #cur_info.steps > 1 then
+					local steps = cur_info.steps
+					local step_count = #steps
+					local active_pos = step_count
+					local best_dist = math.huge
+					for k = 1, step_count do
+						local d = math.abs(steps[k] - cur_info.step)
+						if d < best_dist then
+							best_dist = d
+							active_pos = k
+						end
+					end
+
+					ui.text_muted("Step")
+					if ui.small_button("<##step_prev") then
+						cursor.step(-1)
+					end
+					if ui.small_button(">##step_next") then
+						cursor.step(1)
+					end
+
+					if compact then
+						local controls_w = ui.text_width("Step<>Live") + 2 * ui.frame_height() + 5 * theme.gap
+						ui.set_next_width(math.max(ui.frame_height(), toolbar_w - controls_w))
+					end
+					local next_pos, changed = ui.slider_int("##step", active_pos, 1, step_count, { format = tostring(cur_info.step) })
+					if changed then cursor.set(steps[next_pos]) end
+					if not cur_info.live and ui.small_button("Live") then cursor.follow() end
+				else
+					ui.dummy(1, ui.frame_height())
+				end
+			end)
+
+			ui.row(function()
+				if cached_n == 0 then
+					ui.dummy(1, ui.text_line_height())
+				elseif ui.text_width(cached_caption_line1) > toolbar_w then
+					ui.text(string.match(cached_caption_line1, "^[^|]+") or cached_caption_line1)
+					ui.tooltip(cached_caption_line1)
+				else
+					ui.text(cached_caption_line1)
+				end
+			end)
+			local chosen_chip: OutlierChip? = nil
+			ui.row(function()
+				local chip_count = #cached_outlier_chips
+				if compact then
+					if cached_n == 0 then
+						ui.dummy(1, ui.frame_height())
+					else
+						local outliers = { string.format("Confused (%d)", cached_error_count) }
+						for _, chip in cached_outlier_chips do table.insert(outliers, chip.label) end
+						ui.disabled(chip_count == 0, function()
+							ui.set_next_width(ui.text_width("Confused (512)") + 2 * ui.frame_height())
+							local next_chip, changed = ui.combo("##confused", 1, outliers)
+							if changed and next_chip > 1 then chosen_chip = cached_outlier_chips[next_chip - 1] end
+						end)
+					end
+				elseif cached_n == 0 then
+					ui.dummy(1, ui.text_line_height())
+				else
+					ui.text_muted(string.format("Confused (%d):", cached_error_count))
+					for _, chip in cached_outlier_chips do
+						if ui.small_button(chip.label) then chosen_chip = chip end
+					end
+					if chip_count == 0 then ui.text_muted("None at this step") end
+				end
+			end)
+			if chosen_chip ~= nil then
+				state.set("selected_digit", chosen_chip.idx)
+				picks.select({ entity = "digits", index = chosen_chip.idx })
+			end
+
+			ui.separator()
+		end
 
 		local avail_w, avail_h = ui.avail_size()
 		local legend_items: { LegendItem } = {
@@ -1207,75 +1281,79 @@ return {
 			{ label = "Digit trajectory", color = theme.accent },
 			{ label = "Class axis", color = theme.series_color(5) },
 		}
-		local legend_width = 0
+		-- Use the actual space left by the widgets. Match the horizontal rows of legend.draw.
 		local _, legend_text_h = canvas.text_size("Ag", { size = theme.small_size })
+		local row_h = math.max(18, math.ceil(legend_text_h + 6))
+		local legend_h, row_w = row_h, 0
 		for _, item in legend_items do
-			local item_w = canvas.text_size(item.label, { size = theme.small_size })
-			legend_width += math.ceil(item_w + legend.DEFAULTS.swatch_size + 3 * theme.space_1 + 6) + theme.space_1
+			local text_w = canvas.text_size(item.label, { size = theme.small_size })
+			local chip_w = math.ceil(text_w + legend.DEFAULTS.swatch_size + 3 * theme.space_1 + 6)
+			if row_w > 0 and row_w + chip_w > avail_w then
+				legend_h += row_h + 4
+				row_w = 0
+			end
+			row_w += chip_w + theme.space_1
 		end
-		local legend_row_h = math.max(18, math.ceil(legend_text_h + 6))
-		local legend_h = if legend_width <= avail_w then legend_row_h else 2 * legend_row_h + 4
-		legend_h = math.min(legend_h, math.max(1, avail_h - theme.gap - 1))
-		local view_h = math.max(1, avail_h - legend_h - theme.gap)
+		local show_legend = avail_h >= plot_span + theme.gap + legend_h
+		local view_h = if show_legend then avail_h - legend_h - theme.gap else avail_h
+		if math.min(avail_w, view_h) <= 0 then return end
 
-		-- Use one scale for both axes. The start probability hull fits inside the circle of the ten handles.
-		-- Full View includes the unit circle and the largest stock logit radius in any orientation.
-		local extent = if use_logits then (if full_view then LOGIT_FULL_RADIUS else LOGIT_DETAIL_RADIUS)
-			else (if full_view then 1.0 else R_EQ)
-		local handle_text_w, handle_text_h = canvas.text_size("0", { mono = true })
-		local handle_r = math.max(10.5, handle_text_h * 0.5 + theme.space_1)
-		local handle_margin = handle_r + 2.5 + 1.25
-		local edge_pad = math.max(16.0, handle_margin + theme.space_1)
-		local half_px = view_h * 0.5
-		local extent_px = math.max(math.min(avail_w, view_h) * 0.5 - edge_pad, 1.0)
-		local pixels_per_unit = extent_px / extent
-		local half_world = half_px / pixels_per_unit
+		-- Scale the marks with the plot when even the unadorned panel is too small for labels.
+		local mark_scale = math.min(1, math.min(avail_w, view_h) / plot_span)
+		handle_r *= mark_scale
+		handle_margin *= mark_scale
+		edge_pad *= mark_scale
+		local pixels_per_unit = projection_scale(avail_w, view_h, edge_pad, use_logits)
 		if scene.begin("class_axes_scene", avail_w, view_h, {
 			camera = "pan_zoom",
 			interactive = true,
 			lock_view = true,
-			half_height = half_world,
+			half_height = view_h * 0.5 / pixels_per_unit,
 			center_x = 0.0,
 			center_y = 0.0,
 		}) then
 			local scene_rect = scene.rect()
-			local limit_x = math.max(0, scene_rect.w * 0.5 - handle_margin) / pixels_per_unit
-			local limit_y = math.max(0, scene_rect.h * 0.5 - handle_margin) / pixels_per_unit
 			local cur = scene.input()
-			local active_axis: number? = nil
+			-- Hit regions can overlap after rotation. Give capture to the closest handle.
 			local nearest_axis: number? = nil
-			local released_axis = false
-			for c = 1, 10 do
+			if cur.hovered then
+				local best = edge_pad * edge_pad
+				for c = 1, 10 do
+					local px, py = scene.world_to_pixels(basis[c][1], basis[c][2], 0)
+					local d2 = (px - cur.x)^2 + (py - cur.y)^2
+					if d2 <= best then
+						nearest_axis, best = c, d2
+					end
+				end
+			end
+			local gesture_axis = dragged_axis or nearest_axis
+			local amplify = false
+			if gesture_axis ~= nil then
+				local c = gesture_axis
 				local wx, wy, drag = canvas.drag("axis_" .. tostring(c), basis[c][1], basis[c][2], {
 					space = "world", radius = edge_pad,
 				})
-				if drag.hovered then nearest_axis = c end
-				if drag.active then active_axis = c end
-				if drag.released then released_axis = true end
+				dragged_axis = if drag.active then c else nil
 				if drag.started then
+					amplify_on_release = cur.double_clicked
 					for row = 1, 10 do basis_before_drag[row] = table.clone(basis[row]) end
 				end
 				if drag.cancelled then
 					for row = 1, 10 do basis[row] = table.clone(basis_before_drag[row]) end
 					basis_ver += 1
+				elseif amplify_on_release then
+					amplify = drag.released
 				elseif drag.changed then
+					local limit_x = (scene_rect.w * 0.5 - edge_pad) / pixels_per_unit
+					local limit_y = (scene_rect.h * 0.5 - edge_pad) / pixels_per_unit
 					local x = math.clamp(wx, -limit_x, limit_x)
 					local y = math.clamp(wy, -limit_y, limit_y)
 					if rotate_basis_for_drag(basis, c, x, y) then basis_ver += 1 end
 				end
-				if drag.hovered and cur.double_clicked then
-					local ax = basis[c]
-					local len = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
-					local ux = if len > 1e-4 then ax[1] / len else 1
-					local uy = if len > 1e-4 then ax[2] / len else 0
-					if rotate_basis_for_drag(basis, c, ux * 0.92, uy * 0.92) then
-						basis_ver += 1
-						full_view = true
-					end
-				end
 			end
+			local active_axis = dragged_axis
 			local tour_dt = ctx.dt
-			if tour_on and active_axis == nil and tour_dt == tour_dt and tour_dt > 0 then
+			if tour_on and active_axis == nil and not amplify and tour_dt == tour_dt and tour_dt > 0 then
 				local rate = if nearest_axis ~= nil then STEP_SIZE * HOVER_RATE else STEP_SIZE
 				tour_step(basis, tour_dt, rate)
 				basis_ver += 1
@@ -1283,8 +1361,6 @@ return {
 			for c = 1, 10 do
 				local x, y = basis[c][1], basis[c][2]
 				handle_px[c], handle_py[c] = scene.world_to_pixels(x, y, 0)
-				-- Keep the scale fixed during the drag. Reframe after release if a handle leaves the scene.
-				if released_axis and (math.abs(x) > limit_x or math.abs(y) > limit_y) then full_view = true end
 			end
 
 			if cached_n > 0 then
@@ -1326,7 +1402,7 @@ return {
 			if show_centroids and cached_n > 0 then
 				local xs, ys, colors = {}, {}, {}
 				-- Convert the diamond's existing pixel radius to world units.
-				local d = 5.5 / pixels_per_unit
+				local d = 5.5 * mark_scale / pixels_per_unit
 				for c = 1, 10 do
 					if cent_n[c] > 0 then
 						local x, y = cent_x[c], cent_y[c]
@@ -1346,7 +1422,7 @@ return {
 					xs = proj_xs,
 					ys = proj_ys,
 					colors = proj_colors,
-					size = POINT_SIZE,
+					size = POINT_SIZE * mark_scale,
 					key_space = "digits",
 					auto_highlight = false,
 				})
@@ -1358,7 +1434,7 @@ return {
 					xs = traj_xs,
 					ys = traj_ys,
 					colors = traj_colors,
-					width = 2.6,
+					width = 2.6 * mark_scale,
 					strip = true,
 				})
 			end
@@ -1372,38 +1448,43 @@ return {
 			if unit_r > 0 then
 				if unit_r <= math.min(ox, scene_rect.w - ox, oy, scene_rect.h - oy) then
 					canvas.circle(ox, oy, unit_r, unit_col, 1.0)
-					canvas.text(ox + theme.space_2, oy - unit_r + theme.space_2, "r=1.0", theme.faint, true)
+					if mark_scale == 1 then
+						canvas.text(ox + theme.space_2, oy - unit_r + theme.space_2, "r=1.0", theme.faint, true)
+					end
 				end
 				canvas.circle(ox, oy, R_EQ * unit_r, inner_col, 1.0)
 			end
-			canvas.line(ox - 5, oy, ox + 5, oy, unit_col, 1.0)
-			canvas.line(ox, oy - 5, ox, oy + 5, unit_col, 1.0)
+			local tick = 5 * mark_scale
+			canvas.line(ox - tick, oy, ox + tick, oy, unit_col, 1.0)
+			canvas.line(ox, oy - tick, ox, oy + tick, unit_col, 1.0)
 
 			-- Hollow error rings over misclassified test digits
 			local err_ring_col = theme.with_alpha(theme.text, 210)
 			for _, idx1 in proj_err_indices do
 				local ex, ey = scene.world_to_pixels(proj_xs[idx1], proj_ys[idx1], 0.0)
-				canvas.circle(ex, ey, 6.2, err_ring_col, 1.2)
+				canvas.circle(ex, ey, 6.2 * mark_scale, err_ring_col, 1.2 * mark_scale)
 			end
 
 			if show_trail and traj_visible and #traj_xs >= 2 then
 				local sx, sy = scene.world_to_pixels(traj_xs[1], traj_ys[1], 0.0)
-				canvas.circle_filled(sx, sy, 3.8, theme.with_alpha(theme.accent, 220))
-				canvas.circle(sx, sy, 5.8, theme.with_alpha(theme.text, 170), 1.0)
+				canvas.circle_filled(sx, sy, 3.8 * mark_scale, theme.with_alpha(theme.accent, 220))
+				canvas.circle(sx, sy, 5.8 * mark_scale, theme.with_alpha(theme.text, 170), 1.0)
 			end
 
 			local function draw_handle(c: number)
 				local hx, hy = handle_px[c], handle_py[c]
 				local is_drag = active_axis == c
 				local is_hov = nearest_axis == c
-				local r = handle_r + (if is_drag then 2.5 elseif is_hov then 1.3 else 0.0)
+				local r = handle_r + (if is_drag then 2.5 elseif is_hov then 1.3 else 0.0) * mark_scale
 				local fill_col = if is_drag then class_color(c - 1, 240) else theme.with_alpha(theme.plate, 242)
 				local ring_col = if is_drag then theme.text else class_color(c - 1, 250)
 				local txt_col = if is_drag then theme.ground else theme.text
 
 				canvas.circle_filled(hx, hy, r, fill_col)
-				canvas.circle(hx, hy, r, ring_col, if (is_drag or is_hov) then 2.5 else 1.8)
-				canvas.text(hx - handle_text_w * 0.5, hy - handle_text_h * 0.5, DIGIT_LABELS[c], txt_col, true)
+				canvas.circle(hx, hy, r, ring_col, (if is_drag or is_hov then 2.5 else 1.8) * mark_scale)
+				if handle_r * 2 >= handle_text_h + 2 * theme.rule_width then
+					canvas.text(hx - handle_text_w * 0.5, hy - handle_text_h * 0.5, DIGIT_LABELS[c], txt_col, true)
+				end
 			end
 
 			for c = 1, 10 do
@@ -1416,11 +1497,13 @@ return {
 			if sel_idx >= 0 and sel_idx < cached_n then
 				spx, spy = scene.world_to_pixels(proj_xs[sel_idx + 1], proj_ys[sel_idx + 1], 0.0)
 			end
-			if spx >= 0 and spx <= scene_rect.w and spy >= 0 and spy <= scene_rect.h then
-				canvas.circle_filled(spx, spy, POINT_SIZE * 0.5, proj_colors[sel_idx + 1])
-				canvas.circle(spx, spy, 10.0, theme.accent, 2.2)
-				canvas.circle(spx, spy, 12.5, theme.with_alpha(theme.text, 215), 1.0)
-
+			local selected_visible = spx >= 0 and spx <= scene_rect.w and spy >= 0 and spy <= scene_rect.h
+			if selected_visible then
+				canvas.circle_filled(spx, spy, POINT_SIZE * 0.5 * mark_scale, proj_colors[sel_idx + 1])
+				canvas.circle(spx, spy, 10.0 * mark_scale, theme.accent, 2.2 * mark_scale)
+				canvas.circle(spx, spy, 12.5 * mark_scale, theme.with_alpha(theme.text, 215), mark_scale)
+			end
+			if selected_visible and mark_scale == 1 then
 				local slbl = cached_labels[sel_idx + 1]
 				local spred = cached_preds[sel_idx + 1]
 				local tag = string.format("#%d T:%d P:%d", sel_idx, slbl, spred)
@@ -1504,7 +1587,17 @@ return {
 
 			local inp = scene.finish()
 
-			if active_axis == nil and nearest_axis == nil and inp.pick ~= nil and inp.pick.entity == "digits" and inp.pick.index ~= nil then
+			-- Apply the double-click and Full View together, after the host releases its grab offset.
+			if amplify and gesture_axis ~= nil then
+				local ax = basis[gesture_axis]
+				local len = math.sqrt(ax[1] * ax[1] + ax[2] * ax[2])
+				local ux = if len > 1e-4 then ax[1] / len else 1
+				local uy = if len > 1e-4 then ax[2] / len else 0
+				if rotate_basis_for_drag(basis, gesture_axis, ux * 0.92, uy * 0.92) then
+					basis_ver += 1
+					full_view = true
+				end
+			elseif gesture_axis == nil and inp.pick ~= nil and inp.pick.entity == "digits" and inp.pick.index ~= nil then
 				local picked = math.clamp(math.floor(inp.pick.index), 0, math.max(0, cached_n - 1))
 				state.set("selected_digit", picked)
 				picks.select({ entity = "digits", index = picked })
@@ -1534,7 +1627,9 @@ return {
 			end
 		end
 
-		local lrect = canvas.reserve("legend_bar", avail_w, legend_h)
-		legend.draw(lrect.x, lrect.y, lrect.w, legend_items, { max_height = legend_h })
+		if show_legend then
+			local lrect = canvas.reserve("legend_bar", avail_w, legend_h)
+			legend.draw(lrect.x, lrect.y, lrect.w, legend_items, { max_height = legend_h })
+		end
 	end,
 }
