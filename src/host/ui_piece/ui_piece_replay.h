@@ -28,11 +28,14 @@ public:
     bool belongs_to(const ImGuiContext* destination) const;
     bool cacheable() const;
     void dismiss_popups() { popups_dismissed_ = true; }
+    void dismiss_overlays() { popups_dismissed_ = overlays_dismissed_ = true; }
+    // Project a published frame without access to a busy private context.
+    UiPiecePopup recorded_popup(ImVec2 origin, const ImRect& clip, std::vector<UiPieceOverlay>& out) const;
     // Check whether this frame's destination atlas textures are ready.
     bool uploads_ready() const;
     void clear() {
         data_.reset();
-        popups_dismissed_ = false;
+        popups_dismissed_ = overlays_dismissed_ = false;
     }
 
     // Submit at the body anchor while the destination frame is open.
@@ -47,6 +50,7 @@ public:
 private:
     std::shared_ptr<const UiPieceReplayData> data_;
     bool popups_dismissed_ = false;
+    bool overlays_dismissed_ = false;
 };
 
 }  // namespace caliper_ui

@@ -137,6 +137,7 @@ struct Placement {
     ImRect body_clip;
     ImRect surface_clip;
     bool popups_dismissed;
+    bool overlays_dismissed;
 };
 
 struct ColorRefresh {
@@ -301,7 +302,8 @@ void compose_anchor(Destination& destination, ImDrawList& anchor, ImVector<ImDra
         const auto& placement = *static_cast<const Placement*>(cmd.UserCallbackData);
         ImDrawList* last_body = nullptr;
         for (const CapturedList& captured : placement.frame->lists) {
-            if (placement.popups_dismissed && captured.popup_owned)
+            if ((placement.popups_dismissed && captured.popup_owned) ||
+                (placement.overlays_dismissed && captured.layer != Layer::Body))
                 continue;
             ImDrawList* list = materialize(destination, placement, captured);
             if (list->CmdBuffer.empty())
@@ -666,14 +668,14 @@ bool UiPieceReplay::replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImR
     if (!data_->textures.empty())
         frame_textures().insert(data_->textures.begin(), data_->textures.end());
     destination->placements.push_back(std::make_unique<Placement>(
-        Placement{data_, content_origin, body_clip, surface_clip, popups_dismissed_}));
+        Placement{data_, content_origin, body_clip, surface_clip, popups_dismissed_, overlays_dismissed_}));
     anchor->DrawList->AddCallback(draw_anchor, destination->placements.back().get());
     return true;
 }
 
 void UiPieceReplay::collect_overlays(ImVec2 content_origin, const ImRect& surface_clip,
                                      std::vector<UiPieceOverlay>& out) const {
-    if (!data_ || data_->destination.expired())
+    if (!data_ || data_->destination.expired() || overlays_dismissed_)
         return;
     for (const CapturedList& list : data_->lists) {
         if (list.layer == Layer::Body || (popups_dismissed_ && list.popup_owned))
@@ -697,6 +699,14 @@ UiPiecePopup UiPieceReplay::project_popup(const ImGuiContext& piece, ImVec2 cont
         return popup_measuring(piece.OpenPopupStack.front()) ? UiPiecePopup::Measuring : UiPiecePopup::None;
     }
 
+    return recorded_popup(content_origin, surface_clip, out);
+}
+
+UiPiecePopup UiPieceReplay::recorded_popup(ImVec2 content_origin, const ImRect& surface_clip,
+                                           std::vector<UiPieceOverlay>& out) const {
+    if (!data_ || popups_dismissed_ || data_->popup_frame < 0)
+        return UiPiecePopup::None;
+    if (data_->measuring_popup) return UiPiecePopup::Measuring;
     bool visible = false;
     for (const auto& list : data_->lists) {
         if (list.layer != Layer::Popup)
