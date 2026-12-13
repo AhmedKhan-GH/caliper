@@ -215,6 +215,9 @@ private:
         std::uint64_t history_epoch = 0;       // StepHistory::epoch() at the last look
         // Values of the epoch left the view before the track saw them, so no source has them.
         bool lost = false;
+        // Another source began the epoch. The series joins it at its first stamp below the one
+        // before it, and until then its new values are taken as values of the epoch.
+        bool joining = false;
         // The content the history must hold: one value for each step of the epoch, the one of
         // the highest index, by ascending step, with that index.
         std::vector<std::int64_t> steps;
@@ -226,6 +229,8 @@ private:
     // entries are new or changed; *rewind: the step at which a new epoch began.
     // `history_epoch`: StepHistory::epoch() now. When another source began a new epoch since
     // the last look, the values that the track saw belong to the epoch before.
+    static void rebuild_series(SeriesTrack& track, const ViewFrame& frame);
+    static void join_epoch(SeriesTrack& track, const ViewFrame& frame, std::uint64_t from);
     static std::size_t track_series(SeriesTrack& track, const ViewFrame& frame, std::uint64_t history_epoch,
                                     std::optional<std::int64_t>* rewind);
     struct View {

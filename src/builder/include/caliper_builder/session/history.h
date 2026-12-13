@@ -269,7 +269,9 @@ public:
     // before it made the content: when a new epoch began since, the content
     // can hold values of the epoch before, so nothing is written and the
     // result is `stale`. `rewind`: the run restarted at that step, so a
-    // new epoch starts first, as append() describes.
+    // new epoch starts first, as append() describes. `provisional`: the
+    // content can still hold values of the epoch before, so it does not move
+    // the cursor's newest step.
     // How many new epochs began so far (append(), sync_series()). A series whose view still
     // holds values from before a new epoch must not put them back: the caller compares this
     // number with the one of its last look.
@@ -277,7 +279,7 @@ public:
     SeriesSync sync_series(const std::string& catalog_id, std::uint32_t kind,
                            const std::vector<std::int64_t>& steps, const std::vector<float>& values,
                            std::size_t changed_from, std::uint64_t seen_epoch,
-                           std::optional<std::int64_t> rewind = std::nullopt);
+                           std::optional<std::int64_t> rewind = std::nullopt, bool provisional = false);
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up

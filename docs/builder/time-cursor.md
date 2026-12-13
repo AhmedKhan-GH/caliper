@@ -56,15 +56,15 @@ Over `caliper.serve()`, each value of a live series carries the step at which th
 
 ## Series History
 
-A chart over a stamped series shows the recorded values from the first step of the run. This is true when its instrument opens at the start of the run, during training or after the run ends. The live view of a series holds its newest 65,536 values with their steps, and `history` is at most 65,536 steps. In each frame, Caliper gives each source over the series every value that the view holds, at its step. A source that opens late thus receives the full series, and the new values follow. The same applies to a source whose `history` grows and to a source after a memory-pressure warning. When the script corrects an earlier value, the kept step changes with it. Steps that left the view stay in the source up to its depth. After a run restarts on the same link, the values from before the restart do not come back.
+A chart over a stamped series shows the recorded values from the first step of the run. This is true when its instrument opens at the start of the run, during training or after the run ends. The live view of a series holds its newest 65,536 values with their steps, and `history` is at most 65,536 steps. In each frame, Caliper gives each source over the series every value that the view holds, at its step. A source that opens late thus receives the full series, and the new values follow. The same applies to a source whose `history` grows and to a source after memory pressure ends. When the script corrects an earlier value, the kept step changes with it. Steps that left the view stay in the source up to its depth. After a run restarts on the same link, the values from before the restart do not come back.
 
 The chart shows fewer steps in three cases. In each case the catalog entry of the series (`catalog.describe`) has a warning that gives the cause:
 
-- The series has more than 65,536 values in the run, or the sender no longer retains its first values. The history then begins at the oldest value that the view holds.
+- The first values of the run left the view before Caliper read them. This occurs when Caliper attaches after the sender dropped them, or after more than 65,536 values. The history then begins at the oldest value that the view holds.
 - The history budget gives the source fewer steps than the series has. The source keeps the newest steps.
 - The system reports memory pressure. The source keeps the values that arrive, and Caliper restores the other steps when the pressure ends.
 
-An unstamped series keeps only the values that arrive while a source with `history` reads it, and its catalog entry says so. An instrument that the workspace does not hold, opened after the run detaches, reads the 64 newest steps of the series.
+An unstamped series has no recorded steps. Caliper keeps its newest value at the step of the run at each arrival, and its catalog entry says so. An instrument that the workspace does not hold, opened after the run detaches, reads the 64 newest steps of the series.
 
 ## Window Step
 

@@ -1119,7 +1119,7 @@ std::uint64_t StepHistory::epoch() const {
 SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t kind,
                                     const std::vector<std::int64_t>& steps, const std::vector<float>& values,
                                     std::size_t changed_from, std::uint64_t seen_epoch,
-                                    std::optional<std::int64_t> rewind) {
+                                    std::optional<std::int64_t> rewind, bool provisional) {
     SeriesSync out;
     const std::size_t n = std::min(steps.size(), values.size());
     changed_from = std::min(changed_from, n);
@@ -1265,7 +1265,7 @@ SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t
     }
     if (!touched && !rewind) return out;
     impl_->newest[catalog_id] = steps[n - 1];
-    impl_->cursor.latest = std::max(impl_->cursor.latest, steps[n - 1]);
+    if (!provisional) impl_->cursor.latest = std::max(impl_->cursor.latest, steps[n - 1]);
     impl_->fit_inactive();
     impl_->bounds();
     return out;
