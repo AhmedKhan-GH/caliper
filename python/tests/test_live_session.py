@@ -602,10 +602,13 @@ def _finish(reader, expected):
 
 
 @pytest.mark.gpu
-def test_cuda_reader_claims_and_replacement(cuda_session, cuda_device, posix_exe):
+def test_cuda_reader_claims_and_replacement(cuda_session, cuda_device, posix_exe, monkeypatch):
     import caliper
 
     t = cuda_session
+    # The fixture polls only when it gets a command. Demand that does not
+    # depend on that timing keeps every publish below.
+    monkeypatch.setattr(t, "attached", lambda: True)
     with cuda_reader(posix_exe, t.session, t.session_file, cuda_device) as reader:
         reader_pid, request = reader
         first = _hold(reader, _publish_points(t, cuda_device, 4, 1))
@@ -645,7 +648,7 @@ def test_cuda_reader_claims_and_replacement(cuda_session, cuda_device, posix_exe
         current = t.segment("points")
         claimed = (current.published()[0], -1)
         assert current.claims() == claimed
-        assert request("detach") == ["detached"] and not t.attached()
+        assert request("detach") == ["detached"] and not t._client.attached()
         # The pending read keeps its claim and the reader lock after its source
         # goes. No reader of this or another process is admitted, and the
         # session list names the holder.
@@ -669,6 +672,7 @@ def _cuda_producer(pipe, ordinal):
 
     torch.cuda.set_device(ordinal)
     t = caliper.session(auto_launch=False)
+    t.attached = lambda: True  # the reader polls only on a command
     pipe.send((t.session, t.session_file))
     pipe.recv()
     pipe.send(_publish_points(t, torch.device("cuda", ordinal), 4, 51))

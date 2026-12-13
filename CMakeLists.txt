@@ -947,9 +947,14 @@ if(BUILD_TESTS)
             if(USE_CUDA AND CUDAToolkit_NVCC_EXECUTABLE AND TARGET CUDA::cudart)
                 # Only this test needs a kernel. The POSIX reader and wheel
                 # still build without the CUDA compiler, headers or runtime.
+                # The rule passes the configured CUDA flags and host compiler.
+                separate_arguments(_live_cuda_flags UNIX_COMMAND "${CMAKE_CUDA_FLAGS}")
+                if(CMAKE_CUDA_HOST_COMPILER)
+                    list(APPEND _live_cuda_flags -ccbin "${CMAKE_CUDA_HOST_COMPILER}")
+                endif()
                 set(_live_kernel "${CMAKE_CURRENT_BINARY_DIR}/live_cuda.o")
                 add_custom_command(OUTPUT "${_live_kernel}"
-                    COMMAND "${CUDAToolkit_NVCC_EXECUTABLE}" -c -Xcompiler=-fPIC
+                    COMMAND "${CUDAToolkit_NVCC_EXECUTABLE}" ${_live_cuda_flags} -c -Xcompiler=-fPIC
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_cuda.cu" -o "${_live_kernel}"
                     DEPENDS tests/live_cuda.cu VERBATIM)
                 target_sources(caliper_live_posix_tests PRIVATE "${_live_kernel}")
