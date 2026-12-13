@@ -3610,6 +3610,12 @@ UiCheckResult check_and_compile_ui_piece(
         options.retainFullTypeGraphs = false;
         options.runLintChecks = false;
 
+#ifndef __EMSCRIPTEN__
+        // Luau frontends share Unifiable counters during construction and type checks.
+        // Protect the frontend lifetime, then compile bytecode and run scripts independently.
+        static std::mutex analysis_mutex;
+        std::lock_guard analysis_lock(analysis_mutex);
+#endif
         Luau::Frontend frontend(Luau::SolverMode::New, &file_resolver, &config_resolver, options);
 
         Luau::unfreeze(frontend.globals.globalTypes);
