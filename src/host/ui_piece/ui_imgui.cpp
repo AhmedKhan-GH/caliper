@@ -3,7 +3,10 @@
 #include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui_internal.h"
-#include "ui_piece/ui_piece_fonts.h"
+#include "ui_piece/ui_piece_context.h"
+#ifndef __EMSCRIPTEN__
+#include "ui_piece/ui_piece_live.h"
+#endif
 #include "ui_piece/ui_piece_input.h"
 #include "ui_piece/ui_piece_render_owner.h"
 #include "ui_piece/ui_piece_replay.h"
@@ -2202,123 +2205,15 @@ PlotHistoryOwner destination_plot_history(ImGuiContext& destination) {
     return *owner;
 }
 
-struct PieceContext {
-    ImGuiContext* imgui = nullptr;
-    ImPlotContext* implot = nullptr;
-    UiPlot3DStore plots3d;
-    UiPieceFonts fonts;
-    std::weak_ptr<UiPlotAppearanceHistory> plot_history;
-    ImGuiID plot_body_id = 0;
-
-    ~PieceContext() {
-        if (!imgui) return;
-        UiPieceContextScope parent;
-        select();
-        ImPlot3D::DestroyContext(plots3d.context);
-        plots3d.context = nullptr;
-        ImPlot::DestroyContext(implot);
-        ImGui::DestroyContext(imgui);
-    }
-
-    void create() {
-        if (imgui) return;
-        UiPieceContextScope parent;
-        imgui = ImGui::CreateContext();
-        ImGui::SetCurrentContext(imgui);
-        implot = ImPlot::CreateContext();
-        plots3d.context = ImPlot3D::CreateContext();
-        imgui->IO.IniFilename = nullptr;
-        imgui->IO.LogFilename = nullptr;
-    }
-
-    void select() const {
-        ImGui::SetCurrentContext(imgui);
-        ImPlot::SetCurrentContext(implot);
-        ImPlot3D::SetCurrentContext(plots3d.context);
-    }
-
-    void bind_plot_history(const PlotHistoryOwner& history, ImGuiID body) {
-        if (plot_history.lock() == history && plot_body_id == body)
-            return;
-        // A different destination or body has its own plot identities.
-        ImPlot::BustPlotCache();
-        plot_history = history;
-        plot_body_id = body;
-    }
-
-    void prepare(const UiPieceContextScope& parent) {
-        ImGuiIO& io = imgui->IO;
-        const ImGuiIO& parent_io = parent.imgui->IO;
-        io.BackendFlags = ImGuiBackendFlags_RendererHasTextures |
-            (parent_io.BackendFlags & ImGuiBackendFlags_RendererHasVtxOffset);
-        io.ConfigInputTextCursorBlink = parent_io.ConfigInputTextCursorBlink;
-        io.ConfigInputTextEnterKeepActive = parent_io.ConfigInputTextEnterKeepActive;
-        io.ConfigErrorRecovery = parent_io.ConfigErrorRecovery;
-        io.ConfigErrorRecoveryEnableAssert = parent_io.ConfigErrorRecoveryEnableAssert;
-        io.ConfigErrorRecoveryEnableDebugLog = parent_io.ConfigErrorRecoveryEnableDebugLog;
-        io.ConfigErrorRecoveryEnableTooltip = parent_io.ConfigErrorRecoveryEnableTooltip;
-        imgui->ErrorCallback = parent.imgui->ErrorCallback;
-        imgui->ErrorCallbackUserData = parent.imgui->ErrorCallbackUserData;
-        io.MouseDoubleClickTime = parent_io.MouseDoubleClickTime;
-        io.MouseDoubleClickMaxDist = parent_io.MouseDoubleClickMaxDist;
-        io.MouseDragThreshold = parent_io.MouseDragThreshold;
-        io.KeyRepeatDelay = parent_io.KeyRepeatDelay;
-        io.KeyRepeatRate = parent_io.KeyRepeatRate;
-
-        const ImGuiPlatformIO& platform = parent.imgui->PlatformIO;
-        imgui->PlatformIO.Renderer_TextureMaxWidth = platform.Renderer_TextureMaxWidth;
-        imgui->PlatformIO.Renderer_TextureMaxHeight = platform.Renderer_TextureMaxHeight;
-        // These callbacks are only identifiers on the producing context.
-        // The compositor supplies the destination operations when it replays.
-        imgui->PlatformIO.DrawCallback_ResetRenderState = platform.DrawCallback_ResetRenderState;
-        imgui->PlatformIO.DrawCallback_SetSamplerNearest = platform.DrawCallback_SetSamplerNearest;
-        imgui->PlatformIO.DrawCallback_SetSamplerLinear = platform.DrawCallback_SetSamplerLinear;
-
-        if (parent.implot) {
-            auto& source = parent.implot->ColormapData;
-            auto& target = implot->ColormapData;
-            implot->Style = parent.implot->Style;
-            const auto colormap = implot->Style.Colormap;
-            const char* name = source.GetName(colormap);
-            int mapped = target.GetIndex(name);
-            if (mapped < 0)
-                mapped = target.Append(name, source.GetKeys(colormap), source.GetKeyCount(colormap), source.IsQual(colormap));
-            implot->Style.Colormap = mapped;
-            implot->InputMap = parent.implot->InputMap;
-        }
-        if (parent.implot3d) {
-            auto& source = parent.implot3d->ColormapData;
-            auto& target = plots3d.context->ColormapData;
-            auto& style = plots3d.context->Style;
-            style = parent.implot3d->Style;
-            const auto colormap = style.Colormap;
-            const char* name = source.GetName(colormap);
-            int mapped = target.GetIndex(name);
-            if (mapped < 0)
-                mapped = target.Append(name, source.GetKeys(colormap), source.GetKeyCount(colormap), source.IsQual(colormap));
-            style.Colormap = mapped;
-        }
-    }
-};
-
-constexpr ImGuiWindowFlags kPieceBodyFlags = ImGuiWindowFlags_NoBackground;
-
-void begin_piece_body(ImVec2 size, bool flush_padding, bool placeholder) {
-    const ImGuiWindowFlags scroll_flags = (flush_padding || placeholder)
-        ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, flush_padding ? ImVec2(0.0f, 0.0f) : ImVec2(10.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, flush_padding ? ImVec2(0.0f, 0.0f) : ImVec2(8.0f, 6.0f));
-    ImGui::BeginChild("##ui_piece_body", size,
-        flush_padding ? ImGuiChildFlags_None : ImGuiChildFlags_AlwaysUseWindowPadding,
-        kPieceBodyFlags | scroll_flags);
-}
-
 } // namespace
 
 struct UiPanelHost::Impl {
     PieceContext context;
     UiPieceInput input;
-    UiVm vm;
+    std::unique_ptr<UiVm> vm;
+#ifndef __EMSCRIPTEN__
+    std::unique_ptr<UiLivePanel> live;
+#endif
     UiImageTexturePool image_pool;
     UiPieceReplay last_good_frame;
     UiPieceReplay pending_frame;
@@ -2356,10 +2251,21 @@ void UiPieceContextScope::restore() const {
     ImPlot3D::SetCurrentContext(implot3d);
 }
 
-UiPanelHost::UiPanelHost() : impl_(std::make_unique<Impl>()) {}
+UiPanelHost::UiPanelHost(Mode mode) : impl_(std::make_unique<Impl>()) {
+#ifndef __EMSCRIPTEN__
+    if (mode == Mode::Live) {
+        impl_->live = std::make_unique<UiLivePanel>(impl_->input);
+        return;
+    }
+#endif
+    impl_->vm = std::make_unique<UiVm>();
+}
 UiPanelHost::~UiPanelHost() = default;
 
 void UiPanelHost::set_scene_provider(UiSceneProvider* provider) {
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) impl_->live->set_provider(provider);
+#endif
     impl_->scene_provider = provider;
 }
 
@@ -2397,10 +2303,19 @@ void UiPanelHost::set_piece(
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
     impl_->scan_writes.clear();
-    impl_->vm.load(impl_->source, impl_->limits, impl_->program_id);
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) {
+        impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
+        return;
+    }
+#endif
+    impl_->vm->load(impl_->source, impl_->limits, impl_->program_id);
 }
 
 void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) impl_->live->clear();
+#endif
     impl_->program_id = std::move(program_id);
     impl_->has_piece = false;
     impl_->refused = true;
@@ -2423,6 +2338,9 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
 }
 
 void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) impl_->live->clear();
+#endif
     impl_->program_id = info.program_id;
     impl_->has_piece = false;
     impl_->refused = true;
@@ -2471,8 +2389,16 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
-    if (!impl_->vm.ready()) {
-        UiDiagnostic diag = impl_->vm.diagnostic();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) {
+        control_press();
+        out = impl_->live->draw(content_min, content_max, input, look);
+        impl_->frames = out.frames;
+        return out;
+    }
+#endif
+    if (!impl_->vm->ready()) {
+        UiDiagnostic diag = impl_->vm->diagnostic();
         if (diag.ok()) {
             diag.code = caliper_codes::kProgramUiError;
             diag.message = "UI piece is not loaded.";
@@ -2480,7 +2406,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         draw_ui_error_card(content_min, content_max, diag, look);
         out.error = std::move(diag);
         out.error_card = true;
-        out.memory_bytes = impl_->vm.current_memory_bytes();
+        out.memory_bytes = impl_->vm->current_memory_bytes();
         return out;
     }
 
@@ -2932,11 +2858,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         backend_out->plot3d_store = &impl_->context.plots3d;
         backend_out->set_table_font(table_font ? table_font : ImGui::GetFont());
         if (impl_->scene_provider) {
-            const auto heap = impl_->vm.current_memory_bytes() + impl_->scene_provider->key_mask_memory();
+            const auto heap = impl_->vm->current_memory_bytes() + impl_->scene_provider->key_mask_memory();
             impl_->scene_provider->set_source_texture_budget(
                 impl_->limits.max_memory_bytes - std::min<std::uint64_t>(heap, impl_->limits.max_memory_bytes));
         }
-        res_out = impl_->vm.frame(*active_input, *backend_out);
+        res_out = impl_->vm->frame(*active_input, *backend_out);
         if (impl_->scene_provider) {
             const auto total_bytes = res_out.memory_bytes +
                 impl_->scene_provider->source_texture_memory(active_input->panel_id) +
@@ -2974,7 +2900,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         const bool allow_same_frame_retry =
             is_guard && !impl_->last_good_frame.valid() && !impl_->holding_last_good_frame;
 
-        if (allow_same_frame_retry && impl_->vm.collect_garbage_and_recover()) {
+        if (allow_same_frame_retry && impl_->vm->collect_garbage_and_recover()) {
             out.retried_after_gc = true;
             run_attempt(res, backend);
             if (res.ok()) {
@@ -2991,7 +2917,7 @@ UiPanelDrawOutput UiPanelHost::draw(
                                   .count();
 
     out.memory_bytes = res.memory_bytes;
-    out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm.peak_memory_bytes());
+    out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm->peak_memory_bytes());
     out.widgets_drawn = res.widgets_drawn;
     out.plot_points_drawn = res.plot_points_drawn;
     out.canvas_primitives_drawn = res.canvas_primitives_drawn;
@@ -3018,7 +2944,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             // next frame to retry after a full collection.
             impl_->image_pool.end_frame(/*keep_existing_pins=*/true, /*pin_used=*/false);
             impl_->holding_last_good_frame = true;
-            impl_->vm.collect_garbage_and_recover();
+            impl_->vm->collect_garbage_and_recover();
             out.kept_last_good_frame = true;
             out.error = std::move(res.error);
             out.error_card = false;
@@ -3202,7 +3128,34 @@ UiPanelDrawOutput UiPanelHost::draw(
     return out;
 }
 
+#ifndef __EMSCRIPTEN__
+void UiPanelHost::stop() {
+    if (impl_->live && impl_->has_piece) impl_->live->stop();
+}
+
+void UiPanelHost::restart() {
+    if (impl_->live && impl_->has_piece)
+        impl_->live->load(impl_->program_id, impl_->source, impl_->limits, true);
+}
+
+bool UiPanelHost::busy() const { return impl_->live && impl_->live->busy(); }
+bool UiPanelHost::stopped() const { return impl_->live && impl_->live->stopped; }
+
+bool UiPanelHost::control_press() {
+    if (!impl_->live || !impl_->has_piece || !impl_->live->pressed()) return false;
+    if (stopped()) restart();
+    else stop();
+    return true;
+}
+#endif
+
 void UiPanelHost::reset_frames() {
+#ifndef __EMSCRIPTEN__
+    if (impl_->live && impl_->has_piece) {
+        impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
+        return;
+    }
+#endif
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
@@ -3219,7 +3172,10 @@ void UiPanelHost::reset_frames() {
 }
 
 const UiDiagnostic& UiPanelHost::diagnostic() const {
-    return impl_->refused ? impl_->refusal : impl_->vm.diagnostic();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live && !impl_->refused) return impl_->live->diagnostic;
+#endif
+    return impl_->refused ? impl_->refusal : impl_->vm->diagnostic();
 }
 
 std::uint64_t UiPanelHost::frames_drawn() const {
@@ -3227,15 +3183,21 @@ std::uint64_t UiPanelHost::frames_drawn() const {
 }
 
 std::size_t UiPanelHost::collect_garbage() {
-    return impl_->vm.collect_garbage();
+    return impl_->vm ? impl_->vm->collect_garbage() : current_memory_bytes();
 }
 
 std::size_t UiPanelHost::current_memory_bytes() const {
-    return impl_->vm.current_memory_bytes();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) return impl_->live->current_memory_bytes;
+#endif
+    return impl_->vm->current_memory_bytes();
 }
 
 std::size_t UiPanelHost::peak_memory_bytes() const {
-    return impl_->vm.peak_memory_bytes();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) return impl_->live->peak_memory_bytes;
+#endif
+    return impl_->vm->peak_memory_bytes();
 }
 
 const UiPieceInput& UiPanelHost::piece_input() const {

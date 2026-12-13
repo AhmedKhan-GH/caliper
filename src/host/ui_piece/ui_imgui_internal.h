@@ -48,14 +48,14 @@ struct UiTextureRetirement;
 class UiImageTexturePool {
 public:
     UiImageTexturePool() = default;
-    ~UiImageTexturePool();
+    virtual ~UiImageTexturePool();
     UiImageTexturePool(const UiImageTexturePool&) = delete;
     UiImageTexturePool& operator=(const UiImageTexturePool&) = delete;
 
     void prepare(ImGuiContext* destination);
     void begin_frame();
-    ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
-    ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
+    virtual ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
+    virtual ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
     void end_frame(bool keep_existing_pins = false, bool pin_used = false);
     void unpin_all();
     void promote_pending();
@@ -63,8 +63,8 @@ public:
     bool uploads_ready() const;
     // Bytes of the pixel data of the textures that the current frame uses. Every place that marks a
     // texture as used in the frame adds to it, and begin_frame resets it.
-    std::size_t frame_bytes() const { return frame_bytes_; }
-    unsigned int source_texture_bank() const { return source_texture_bank_; }
+    virtual std::size_t frame_bytes() const { return frame_bytes_; }
+    virtual unsigned int source_texture_bank() const { return source_texture_bank_; }
     void retain_source_texture(std::shared_ptr<const void> lease);
     void clear();
 
