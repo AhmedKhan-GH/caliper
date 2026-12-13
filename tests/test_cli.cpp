@@ -1333,7 +1333,20 @@ TEST_CASE("cli: --url stdin keeps the input out of startup errors") {
     check({"--url=-"}, link + '\0' + "\n", 2, invalid);
     check({"--url=-"}, marker, 2, invalid);
     check({"--url", "-"}, "ws://127.0.0.1:8765/" + marker + "?token=" + marker + "\n", 2, invalid);
-    check({"--url", "-"}, link + "&session=" + marker + "\n", 2, invalid);
+    check({"--url", "-"}, link + "&session=bad/id\n", 2, invalid);
+
+    // A valid session ID can contain the token. Stop before window creation or attachment.
+    const auto check_valid = [&](const std::vector<std::string>& args, const std::string& session) {
+        Proc p;
+        REQUIRE(p.start(exe, args, {"CALIPER_DATA_DIR=" + data, "CALIPER_HIDDEN=1", "CALIPER_RENDERER=gl"},
+                        link + "&session=" + session + "\n"));
+        REQUIRE_MESSAGE(p.wait(5000) == 1, p.text);
+        CHECK_MESSAGE(p.text.find("CALIPER_RENDERER=gl") != std::string::npos, p.text);
+        CHECK(p.text.find(invalid) == std::string::npos);
+        CHECK(p.text.find(marker) == std::string::npos);
+    };
+    check_valid({"--url", "-"}, marker);
+    check_valid({"dev", t.path.string(), "--url=-"}, "run." + marker + "-1");
 #else
     const char* unsupported = "attaching to a stream from stdin requires macOS";
     check({"--url", "-"}, link + "\n", 1, unsupported, true);

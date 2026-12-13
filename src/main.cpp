@@ -3508,10 +3508,7 @@ int main(int argc, char** argv) {
         caliper_live::StreamUrl link;
         std::string error;
         // The validator can quote parts of invalid input. Keep its error private.
-        // A missing session diagnostic can also quote the requested session.
-        if (!caliper_live::parse_stream_url(line, &link, &error) ||
-            link.session.find(link.token) != std::string::npos)
-            return invalid_link();
+        if (!caliper_live::parse_stream_url(line, &link, &error)) return invalid_link();
         // Use the canonical URL so attach logs only a validated endpoint.
         cl.url = std::move(link.ws_url);
         if (!link.session.empty()) cl.url += "&session=" + link.session;
