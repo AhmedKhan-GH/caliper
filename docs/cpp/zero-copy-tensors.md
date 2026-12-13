@@ -49,7 +49,7 @@ Use plain heatmaps or named tiles that fit the data view budget. For example, th
 
 Images, indexing, reductions, adaptive pooling and histograms with one fixed bound use the host transform. A series uses the single CPU ring. A CUDA series value requires a host copy. GPU programs and the embedded display have separate paths.
 
-The host route applies without a local session, on a device without either attribute and in a session without a discovery file. That route copies the tensor on the caller thread, as on other platforms. A busy ring skips the CUDA snapshot, and the network route stays available. A raw CUDA pointer supplies no stream information. Generic views and older LibTorch versions without the capture query use the existing host callback.
+The host route applies without a local session, on a device without either attribute and in a session without a discovery file. That route copies the tensor on the caller thread, as on other platforms. A busy ring skips the CUDA snapshot and starts no GPU work. If the session has a network transport, that call copies the tensor on the caller thread for its network data. A raw CUDA pointer supplies no stream information. Generic views and older LibTorch versions without the capture query use the existing host callback.
 
 ## LibTorch Conversion
 

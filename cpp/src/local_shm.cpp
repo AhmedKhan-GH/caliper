@@ -557,16 +557,32 @@ void LocalShmClient::remove_view(const std::string& name) {
 #include "renderer/cuda_driver.h"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
-#include <deque>
-#include <thread>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
+#include <thread>
 
 namespace caliper::detail {
 
 namespace {
+
+// The time between two completion polls while a write is pending. It is the
+// interval of the Python publisher: the default of Publisher.__init__ in
+// python/caliper/_ring.py (0.002 s).
+constexpr std::chrono::milliseconds kCompletionPoll{2};
+
+// One segment generation of a CUDA view and its pending writes, oldest first.
+// Each entry holds one acquired slot, so the slot count bounds the list.
+struct Ring {
+    std::shared_ptr<CaliperLiveSegment> segment;
+    std::deque<std::shared_ptr<CudaReservation>> pending;
+    uint64_t epoch = 0;    // The current view epoch of the session.
+    bool current = true;   // False after removal, replacement or close.
+    bool listed = false;   // In Impl::busy.
+};
 
 struct View {
     CaliperLiveSegment* segment = nullptr;  // Borrowed from the client.
@@ -574,6 +590,7 @@ struct View {
     int ordinal = -1;
     std::vector<int64_t> shape;
     uint64_t total = 0;
+    std::shared_ptr<Ring> ring;  // Only for a CUDA view.
 };
 
 CaliperLivePublish metadata(const PreparedSnapshot& snap, uint64_t stamp_ns) {
@@ -592,62 +609,124 @@ CaliperLivePublish metadata(const PreparedSnapshot& snap, uint64_t stamp_ns) {
 
 }  // namespace
 
+// The reservation exists before the first kernel. The work keeps the inputs,
+// the frozen observations and the slot aliases until the device completes.
+struct CudaReservation {
+    std::weak_ptr<Ring> ring;
+    std::unique_ptr<CudaWrite> work;
+    CudaSlot dst;
+    CaliperLivePublish meta{};
+    int slot = -1;
+    uint64_t generation = 0;
+    uint64_t epoch = 0;
+    bool written = false;  // enqueue() returned or threw.
+    bool failed = false;   // enqueue() threw. The slot is never published.
+    Completion status = Completion::Pending;
+};
+
 struct LocalShmClient::Impl {
+    // Lock order: the session mutex, then this mutex. The worker takes only
+    // this mutex. No holder of either mutex waits for a stream or an event.
     mutable std::mutex mu;
     CaliperLiveClient* client = nullptr;
     std::map<std::string, View> views;
+    uint64_t generation = 0;  // open() and close() change it.
 
-    struct Pending {
-        std::unique_ptr<CudaWrite> work;
-        std::shared_ptr<CaliperLiveSegment> segment;
-        CaliperLivePublish meta{};
-        int slot = -1;
-    };
-    std::condition_variable wake;
-    std::deque<std::unique_ptr<Pending>> queue;
+    std::vector<std::shared_ptr<Ring>> busy;  // The rings with a pending write.
+    std::condition_variable wake;             // For the worker.
+    std::condition_variable idle;             // For shutdown: busy is empty.
     std::thread worker;
     bool stopping = false;
 
+    // Shutdown is the only blocking wait for the device. It holds no lock while
+    // the worker retires the last writes, as Publisher.stop() does in Python.
     ~Impl() {
         if (!worker.joinable()) return;
         {
-            std::lock_guard<std::mutex> lock(mu);
+            std::unique_lock<std::mutex> lock(mu);
+            idle.wait(lock, [&] { return busy.empty(); });
             stopping = true;
         }
         wake.notify_one();
         worker.join();
     }
 
-    // Keep submission order even when consecutive frames use different
-    // streams. No session lock is held during the event wait or tensor release.
-    void complete() {
-        for (;;) {
-            std::unique_ptr<Pending> p;
-            {
-                std::unique_lock<std::mutex> lock(mu);
-                wake.wait(lock, [&] { return stopping || !queue.empty(); });
-                if (queue.empty()) return;
-                p = std::move(queue.front());
-                queue.pop_front();
+    // Query, never wait. Retire the completed entries at the front of each
+    // ring in order. The newest of them is published when it did not fail and
+    // its generation and epoch are current. The others give their slots back.
+    // An entry of one ring never delays another ring.
+    void poll(std::vector<std::shared_ptr<CudaReservation>>& retired, std::vector<std::unique_ptr<CudaWrite>>& done) {
+        for (size_t r = 0; r < busy.size();) {
+            auto& ring = *busy[r];
+            auto* segment = ring.segment.get();
+            // Release the inputs of each completed write, also behind a held one.
+            for (auto& p : ring.pending) {
+                if (p->status != Completion::Pending || !p->written) continue;
+                p->status = p->work->query();
+                if (p->status == Completion::Unknown) {
+                    // No completion proof. The device can still use the inputs
+                    // and the slot, so neither returns, even at shutdown.
+                    (void)p->work.release();
+                    caliper_live_segment_retain(segment);
+                } else if (p->status != Completion::Pending) {
+                    done.push_back(std::move(p->work));
+                }
             }
-            const auto status = p->work->wait();
-            if (status == Completion::Unknown) {
-                // No completion proof. Never recycle this acquisition or unmap
-                // memory that the device can still access, even at shutdown.
-                p.release();
-                continue;
+            std::shared_ptr<CudaReservation> newest;
+            while (!ring.pending.empty() && ring.pending.front()->status != Completion::Pending) {
+                auto p = std::move(ring.pending.front());
+                ring.pending.pop_front();
+                const bool valid = p->status == Completion::Ready && !p->failed && ring.current &&
+                                   p->generation == generation && p->epoch == ring.epoch;
+                if (valid) {
+                    if (newest) caliper_live_segment_abandon(segment, newest->slot);
+                    newest = p;
+                } else if (p->status != Completion::Unknown) {
+                    caliper_live_segment_abandon(segment, p->slot);
+                }
+                retired.push_back(std::move(p));
             }
-            if (p->slot < 0) continue;
-            std::lock_guard<std::mutex> lock(mu);
-            // A2 rejects publication on a removed segment. A retained pointer
-            // identifies the exact generation, even after name or row reuse.
-            if (status != Completion::Ready ||
-                !caliper_live_segment_publish(p->segment.get(), p->slot, &p->meta))
-                caliper_live_segment_abandon(p->segment.get(), p->slot);
+            // A2 rejects publication on a removed segment.
+            if (newest && !caliper_live_segment_publish(segment, newest->slot, &newest->meta))
+                caliper_live_segment_abandon(segment, newest->slot);
+            if (ring.pending.empty()) {
+                ring.listed = false;
+                busy.erase(busy.begin() + static_cast<std::ptrdiff_t>(r));
+            } else {
+                ++r;
+            }
         }
     }
 
+    // The worker takes only this mutex. It destroys the retired entries and
+    // their tensors after it releases the mutex.
+    void complete() {
+        std::unique_lock<std::mutex> lock(mu);
+        for (;;) {
+            if (busy.empty()) {
+                idle.notify_all();
+                if (stopping) return;
+                wake.wait(lock);
+                continue;
+            }
+            std::vector<std::shared_ptr<CudaReservation>> retired;
+            std::vector<std::unique_ptr<CudaWrite>> done;
+            poll(retired, done);
+            lock.unlock();
+            done.clear();
+            retired.clear();
+            lock.lock();
+            if (!busy.empty()) wake.wait_for(lock, kCompletionPoll);
+        }
+    }
+
+    void retire(View& v) {
+        if (v.ring) v.ring->current = false;
+    }
+
     void clear() {
+        ++generation;
+        for (auto& [name, v] : views) retire(v);
         views.clear();
         caliper_live_client_close(client);
         client = nullptr;
@@ -674,10 +753,11 @@ struct LocalShmClient::Impl {
         }
         auto it = views.find(name);
         if (it != views.end()) {
-            const auto& v = it->second;
+            auto& v = it->second;
             if (v.ordinal == ordinal && v.info.kind == d.kind && v.shape == snap.shape &&
                 (v.info.aux_bytes != 0) == snap.has_aux)
                 return &it->second;
+            retire(v);
             caliper_live_client_remove_view(client, v.segment);
             views.erase(it);
         }
@@ -700,6 +780,11 @@ struct LocalShmClient::Impl {
             auto* base = static_cast<volatile uint8_t*>(v.info.host_ptr);
             for (auto off = v.info.slot_offset[0]; off < v.info.segment_bytes; off += caliper_live::page_size())
                 base[off] = 0;
+            // The ring keeps the mapping while a write is pending, also after
+            // the client removes the view or closes.
+            v.ring = std::make_shared<Ring>();
+            caliper_live_segment_retain(v.segment);
+            v.ring->segment.reset(v.segment, caliper_live_segment_release);
         }
         return &views.emplace(name, std::move(v)).first->second;
     }
@@ -710,55 +795,103 @@ bool LocalShmClient::cuda_ready(int ordinal) const {
     return impl_->cuda_ready(ordinal);
 }
 
-void LocalShmClient::submit(const std::string& name, const CudaPlan& plan, std::unique_ptr<CudaWrite> work,
-                            TensorView& cached, TensorView* aux, uint64_t stamp_ns) {
-    auto op = std::make_unique<Impl::Pending>();
-    op->work = std::move(work);
+CudaTicket LocalShmClient::reserve(const std::string& name, const CudaPlan& plan, int ordinal,
+                                   uint64_t stamp_ns, uint64_t epoch) {
+    CudaTicket ticket;
+    auto p = std::make_shared<CudaReservation>();
     std::lock_guard<std::mutex> lock(impl_->mu);
-    if (!impl_->worker.joinable()) impl_->worker = std::thread([this] { impl_->complete(); });
-    // Allocate the queue entry before acquiring or launching any work.
-    impl_->queue.push_back(std::move(op));
-    auto& p = *impl_->queue.back();
+    if (!impl_->cuda_ready(ordinal)) return ticket;
+    auto* v = impl_->view(name, plan.meta, ordinal);
+    if (!v) return ticket;
+    const auto& i = v->info;
+    // SegmentInfo comes from the checked, private A2 layout. Only the
+    // meaningful stats prefix becomes an alias.
+    if (plan.meta.stats.size() > i.stats_bytes / sizeof(float))
+        throw std::runtime_error("CUDA stats exceed the live slot");
+    auto& ring = *v->ring;
+    ring.epoch = epoch;
+    // Allocate the list entry and the worker before the slot is acquired.
+    ring.pending.emplace_back();
     try {
-        CudaSlot dst;
-        const int ordinal = cached.device.index;
-        if (impl_->cuda_ready(ordinal)) {
-            if (auto* v = impl_->view(name, plan.meta, ordinal)) {
-                const auto& i = v->info;
-                caliper_live_segment_retain(v->segment);
-                p.segment.reset(v->segment, caliper_live_segment_release);
-                p.meta = metadata(plan.meta, stamp_ns);
-                p.slot = caliper_live_segment_acquire(v->segment, nullptr);
-                if (p.slot >= 0) {
-                    // SegmentInfo comes from the checked, private A2 layout.
-                    // Only the meaningful stats prefix becomes an alias.
-                    if (plan.meta.stats.size() > i.stats_bytes / sizeof(float))
-                        throw std::runtime_error("CUDA stats exceed the live slot");
-                    const auto s = p.slot;
-                    auto* base = static_cast<uint8_t*>(i.host_ptr);
-                    dst = plan.slot;
-                    dst.mapping = p.segment;
-                    dst.payload = reinterpret_cast<float*>(base + i.slot_offset[s]);
-                    dst.values = static_cast<int64_t>(i.payload_bytes / sizeof(float));
-                    if (i.aux_bytes) dst.aux = reinterpret_cast<float*>(base + i.aux_offset[s]);
-                    dst.labels = static_cast<int64_t>(i.aux_bytes / sizeof(float));
-                    dst.stats = reinterpret_cast<float*>(base + i.stats_offset[s]);
-                    dst.ranges = p.meta.stats_count;
-                }
-            }
-        }
-        p.work->enqueue(p.slot >= 0 ? &dst : nullptr, cached, aux);
+        if (!ring.listed) impl_->busy.push_back(v->ring);
+        if (!impl_->worker.joinable()) impl_->worker = std::thread([impl = impl_.get()] { impl->complete(); });
     } catch (...) {
-        // Submission can throw after the first kernel but before event record.
-        auto failed = std::move(impl_->queue.back());
-        impl_->queue.pop_back();
-        if (failed->work->wait() == Completion::Unknown)
-            failed.release();
-        else if (failed->slot >= 0)
-            caliper_live_segment_abandon(failed->segment.get(), failed->slot);
+        ring.pending.pop_back();
+        if (!ring.listed && !impl_->busy.empty() && impl_->busy.back() == v->ring) impl_->busy.pop_back();
         throw;
     }
+    // A full ring counts one drop in the segment, as the Metal route does.
+    p->slot = caliper_live_segment_acquire(v->segment, nullptr);
+    if (p->slot < 0) {
+        ring.pending.pop_back();
+        if (!ring.listed) impl_->busy.pop_back();
+        return ticket;
+    }
+    ring.listed = true;
+    p->ring = v->ring;
+    p->meta = metadata(plan.meta, stamp_ns);
+    p->generation = impl_->generation;
+    p->epoch = epoch;
+    auto* base = static_cast<uint8_t*>(i.host_ptr);
+    p->dst = plan.slot;
+    p->dst.mapping = ring.segment;
+    p->dst.payload = reinterpret_cast<float*>(base + i.slot_offset[p->slot]);
+    p->dst.values = static_cast<int64_t>(i.payload_bytes / sizeof(float));
+    if (i.aux_bytes) p->dst.aux = reinterpret_cast<float*>(base + i.aux_offset[p->slot]);
+    p->dst.labels = static_cast<int64_t>(i.aux_bytes / sizeof(float));
+    p->dst.stats = reinterpret_cast<float*>(base + i.stats_offset[p->slot]);
+    p->dst.ranges = p->meta.stats_count;
+    ring.pending.back() = p;
     impl_->wake.notify_one();
+    ticket.client_ = this;
+    ticket.reservation_ = std::move(p);
+    return ticket;
+}
+
+void LocalShmClient::set_view_epoch(const std::string& name, uint64_t epoch) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    auto it = impl_->views.find(name);
+    if (it != impl_->views.end() && it->second.ring) it->second.ring->epoch = epoch;
+}
+
+CudaTicket::CudaTicket(CudaTicket&& other) noexcept
+    : client_(other.client_), reservation_(std::move(other.reservation_)) {}
+
+CudaTicket& CudaTicket::operator=(CudaTicket&& other) noexcept {
+    std::swap(client_, other.client_);
+    std::swap(reservation_, other.reservation_);
+    return *this;
+}
+
+// No device work started, so the slot returns at once.
+CudaTicket::~CudaTicket() {
+    if (!reservation_) return;
+    auto& impl = *client_->impl_;
+    std::lock_guard<std::mutex> lock(impl.mu);
+    auto ring = reservation_->ring.lock();
+    auto& list = ring->pending;
+    list.erase(std::find(list.begin(), list.end(), reservation_));
+    caliper_live_segment_abandon(ring->segment.get(), reservation_->slot);
+    // The worker removes an empty ring from its list at the next poll.
+}
+
+void CudaTicket::write(std::unique_ptr<CudaWrite> work, TensorView& cached, TensorView* aux) {
+    auto p = std::move(reservation_);
+    auto& impl = *client_->impl_;
+    // The worker does not query or destroy the work before enqueue() ends.
+    p->work = std::move(work);
+    try {
+        p->work->enqueue(p->dst, cached, aux);
+    } catch (...) {
+        // A kernel can already be in the queue. The worker gives the slot back
+        // when a query proves that the device completed the work.
+        std::lock_guard<std::mutex> lock(impl.mu);
+        p->failed = true;
+        p->written = true;
+        throw;
+    }
+    std::lock_guard<std::mutex> lock(impl.mu);
+    p->written = true;
 }
 
 LocalShmClient::LocalShmClient() : impl_(std::make_unique<Impl>()) {}
@@ -807,6 +940,7 @@ void LocalShmClient::remove_view(const std::string& name) {
     std::lock_guard<std::mutex> lk(impl_->mu);
     auto it = impl_->views.find(name);
     if (it == impl_->views.end()) return;
+    impl_->retire(it->second);
     caliper_live_client_remove_view(impl_->client, it->second.segment);
     impl_->views.erase(it);
 }

@@ -6,6 +6,7 @@
 #ifdef CALIPER_CPP_CUDA_READER
 #  include "caliper/live.h"
 #  include "renderer/cuda_driver.h"
+#  include <c10/cuda/CUDACachingAllocator.h>
 #  include <c10/cuda/CUDAStream.h>
 #  include <cuda_runtime_api.h>
 #  include <fstream>
@@ -654,8 +655,9 @@ namespace {
 struct Observation {
     std::atomic<int> host_reads{0};
     std::atomic<int> begins{0};
+    std::atomic<int> writes{0};
     std::array<uintptr_t, 3> addresses{};
-    bool fail_record = false;
+    bool fail = false;
 };
 
 // Observe the real adapter at its two boundaries. A CPU slot copier can
@@ -664,35 +666,36 @@ struct ObservedWrite final : caliper::detail::CudaWrite {
     std::unique_ptr<caliper::detail::CudaWrite> writer;
     std::shared_ptr<Observation> trace;
 
-    void enqueue(const caliper::detail::CudaSlot* dst, caliper::TensorView& input,
+    void enqueue(const caliper::detail::CudaSlot& dst, caliper::TensorView& input,
                  caliper::TensorView* aux) override {
+        ++trace->writes;
         writer->enqueue(dst, input, aux);
-        if (dst) {
-            auto& real = dynamic_cast<caliper::detail::TorchWrite&>(*writer);
-            // Simulate a failed record after a real enqueue. The writer must
-            // drain its actual stream and abandon this acquisition.
-            if (trace->fail_record) real.fence->recorded = false;
-            size_t i = 0;
-            for (const auto& t : {real.payload, real.labels, real.stats}) {
-                if (t.defined()) {
-                    REQUIRE(t.is_cuda());
-                    CHECK(t.get_device() == input.device.index);
-                    trace->addresses[i] = reinterpret_cast<uintptr_t>(t.data_ptr());
-                }
-                ++i;
+        auto& real = dynamic_cast<caliper::detail::TorchWrite&>(*writer);
+        size_t i = 0;
+        for (const auto& t : {real.payload, real.labels, real.stats}) {
+            if (t.defined()) {
+                REQUIRE(t.is_cuda());
+                CHECK(t.get_device() == input.device.index);
+                trace->addresses[i] = reinterpret_cast<uintptr_t>(t.data_ptr());
             }
+            ++i;
         }
         auto track = [&](caliper::TensorView& view) {
-            view.to_cpu = [read = view.to_cpu, log = trace] {
+            auto* observation = view.to_cpu.target<caliper::detail::CudaObservation>();
+            REQUIRE(observation);
+            observation->host = [read = observation->host, log = trace] {
                 ++log->host_reads;
                 return read();
             };
         };
         track(input);
         if (aux && aux->device.is_cuda()) track(*aux);
+        // Fail after the real kernels and their event. The session must give
+        // the slot back when the event completes, and never publish it.
+        if (trace->fail) throw std::runtime_error("injected failure after the slot write");
     }
 
-    caliper::detail::Completion wait() noexcept override { return writer->wait(); }
+    caliper::detail::Completion query() noexcept override { return writer->query(); }
 };
 
 caliper::TensorView observe(const torch::Tensor& x, const std::shared_ptr<Observation>& trace) {
@@ -834,6 +837,10 @@ TEST_CASE("CUDA views copy on the caller thread unless a supported local session
 namespace {
 
 using Floats = std::vector<float>;
+// The limit of each wait in these tests. It is the default wait of
+// TestViewer::wait_for in test_viewer_helper.h.
+constexpr std::chrono::milliseconds kWait{5000};
+
 struct Frame {
     uint64_t id, seq;
     unsigned slot;
@@ -919,8 +926,9 @@ struct Reader {
         REQUIRE(trace.host_reads.load() == 0);
         REQUIRE(trace.addresses[0] != 0);
         std::string response;
-        // The existing CTest timeout guards a producer that never publishes.
-        do { response = line(view); } while (response == "pending");
+        const auto deadline = std::chrono::steady_clock::now() + kWait;
+        do { response = line(view); } while (response == "pending" && std::chrono::steady_clock::now() < deadline);
+        REQUIRE(response != "pending");
         std::istringstream in(response);
         Frame frame{};
         frame.expected = {std::move(data), std::move(aux), std::move(stats)};
@@ -944,6 +952,14 @@ struct Reader {
             CHECK(backing(getpid(), trace.addresses[i]) == backing(pid, address));
         }
         return frame;
+    }
+
+    // The reply to a view request that must return no frame. A frame that
+    // arrived is released, so that the reader can end.
+    void expect(const std::string& view, const std::string& reply) {
+        const auto state = line(view);
+        CHECK(state == reply);
+        if (state.rfind("held", 0) == 0) line("finish");
     }
 
     void finish(const Frame& frame) {
@@ -976,6 +992,95 @@ struct WriterGate {
     ~WriterGate() { release.set_value(); }
 };
 
+// Declare the thread before the gate or the input that blocks it. The gate
+// then opens first when a check fails, and the thread can end.
+struct Joined {
+    std::thread thread;
+    ~Joined() {
+        if (thread.joinable()) thread.join();
+    }
+};
+
+// A generic device view whose host callback waits. The call that reads it
+// stays between two blocks of the session until finish().
+struct BlockedInput {
+    std::promise<void> entered, release;
+    std::future<void> reached = entered.get_future();
+    std::shared_future<void> released = release.get_future().share();
+    std::shared_ptr<Floats> values = std::make_shared<Floats>(4, 5.f);
+    std::thread call;
+    bool open = false;
+
+    caliper::TensorView view(int ordinal) {
+        caliper::TensorView tv;
+        tv.device = caliper::Device::cuda(ordinal);
+        tv.shape = {2, 2};
+        tv.to_cpu = [this] {
+            entered.set_value();
+            released.wait();
+            return caliper::TensorView::from_cpu(values->data(), caliper::DType::F32, {2, 2}, {}, values);
+        };
+        return tv;
+    }
+
+    void finish() {
+        if (!open) release.set_value();
+        open = true;
+        if (call.joinable()) call.join();
+    }
+
+    ~BlockedInput() { finish(); }
+};
+
+// Launch a kernel on the writer stream and throw before an event records it.
+// Only the stream can then prove that the kernel ended.
+struct FailedLaunch final : caliper::detail::CudaWrite {
+    FailedLaunch(c10::Stream writer, torch::Tensor target) : stream(writer), scratch(std::move(target)) {}
+    c10::Stream stream;
+    torch::Tensor scratch;
+
+    void enqueue(const caliper::detail::CudaSlot&, caliper::TensorView&, caliper::TensorView*) override {
+        c10::StreamGuard guard(stream);
+        scratch.fill_(1);
+        throw std::runtime_error("injected failure after the first kernel");
+    }
+
+    caliper::detail::Completion query() noexcept override {
+        try {
+            return stream.query() ? caliper::detail::Completion::Failed : caliper::detail::Completion::Pending;
+        } catch (...) {
+            return caliper::detail::Completion::Unknown;
+        }
+    }
+};
+
+// Index 0 of the allocator statistics is the aggregate of all pools.
+int64_t allocated_bytes(int ordinal) {
+    return c10::cuda::CUDACachingAllocator::getDeviceStats(ordinal).allocated_bytes[0].current;
+}
+
+// The device of a test that holds a stream, or -1 when the test cannot run.
+// Without the caching allocator, each LibTorch allocation or release can wait
+// for the whole device, and thus for the held stream.
+int held_stream_device() {
+    if (!torch::cuda::is_available() || caliper_test::force_no_gpu() ||
+        !caliper::detail::CaptureCheck<c10::Stream>::available) {
+        CALIPER_NOTE_NO_GPU("CUDA LibTorch with stream capture queries is unavailable");
+        return -1;
+    }
+    int ordinal = -1;
+    REQUIRE(cudaGetDevice(&ordinal) == cudaSuccess);
+    if (!caliper_host::cudadrv::query_device(ordinal).ats_access) {
+        CALIPER_NOTE_NO_GPU("the selected device lacks pageable access through host page tables");
+        return -1;
+    }
+    if (std::getenv("PYTORCH_NO_CUDA_MEMORY_CACHING")) {
+        MESSAGE("PYTORCH_NO_CUDA_MEMORY_CACHING is set, so this held-stream test does not run");
+        return -1;
+    }
+    return ordinal;
+}
+
 }  // namespace
 
 TEST_CASE("CUDA local producer writes mapped slots in order for the independent POSIX reader") {
@@ -1000,8 +1105,13 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
     plain.rate_hz = 0;
     auto emit = [&](float value, bool fail = false) {
         auto trace = std::make_shared<Observation>();
-        trace->fail_record = fail;
-        REQUIRE(session.show(observe(torch::full({2, 2}, value, device), trace), "heat", plain));
+        trace->fail = fail;
+        auto view = observe(torch::full({2, 2}, value, device), trace);
+        if (fail) {
+            CHECK_THROWS_AS(session.show(view, "heat", plain), std::runtime_error);
+        } else {
+            REQUIRE(session.show(view, "heat", plain));
+        }
         return trace;
     };
     // Warm the default stream allocator before a host function holds the
@@ -1030,7 +1140,10 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
         CHECK(first.slot != next.slot);
         auto third = emit(3);
         // Two claims and the third acquisition or publication fill the ring.
+        // The call starts no writer. Without a network transport it also
+        // reads nothing from the device.
         auto busy = emit(4);
+        CHECK(busy->writes.load() == 0);
         CHECK(busy->addresses[0] == 0);
         CHECK(busy->host_reads.load() == 0);
         reader.finish(first);
@@ -1042,6 +1155,8 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
 
         // A faster second stream cannot publish over an older pending write
         // and then have the stale write appear as the newest observation.
+        // Both writes retire together when the held stream completes. The
+        // newest is published and the older one gives its slot back.
         std::shared_ptr<Observation> latest;
         {
             WriterGate block(writer.stream());
@@ -1051,9 +1166,7 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
             c10::cuda::getDefaultCUDAStream(ordinal).synchronize();
             CHECK(reader.line("heat") == "pending");
         }
-        // Request only the frame after sequence 5, even if 5 is visible first.
-        auto newest = reader.hold("after 5 heat", 6, *latest, Floats(4, 8), {8, 8});
-        reader.finish(newest);
+        reader.finish(reader.hold("heat", 5, *latest, Floats(4, 8), {8, 8}));
         {
             WriterGate block(writer.stream());
             emit(9);
@@ -1128,5 +1241,308 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
         session.close_local();
     }
     reader.finish(last);
+}
+TEST_CASE("CUDA slot route keeps no work for a full ring and a held stream does not delay another view") {
+    const int ordinal = held_stream_device();
+    if (ordinal < 0) return;
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+    session.serve();  // A dropped call then takes the host route for its network data.
+    Reader reader;
+    reader.start(session, ordinal);
+    const auto device = torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kFloat);
+    const auto first = c10::cuda::getStreamFromPool(false, ordinal);
+    const auto second = c10::cuda::getStreamFromPool(false, ordinal);
+    REQUIRE(first != second);
+    caliper::ShowOptions plain;
+    plain.rate_hz = 0;
+    const auto ones = torch::full({2, 2}, 1.f, device), twos = torch::full({2, 2}, 2.f, device);
+    auto emit = [&](const torch::Tensor& x, const char* view) {
+        auto trace = std::make_shared<Observation>();
+        REQUIRE(session.show(observe(x, trace), view, plain));
+        return trace;
+    };
+    // Warm the allocator of each stream before a host function holds one.
+    {
+        c10::StreamGuard current(first.unwrap());
+        reader.finish(reader.hold("heat", 1, *emit(ones, "heat"), Floats(4, 1), {1, 1}));
+    }
+    c10::StreamGuard current(second.unwrap());
+    reader.finish(reader.hold("heat", 2, *emit(ones, "heat"), Floats(4, 1), {1, 1}));
+    reader.finish(reader.hold("other", 1, *emit(twos, "other"), Floats(4, 2), {2, 2}));
+
+    std::shared_ptr<Observation> accepted;
+    {
+        WriterGate block(first.stream());
+        {
+            c10::StreamGuard held(first.unwrap());
+            CHECK(emit(ones, "heat")->writes.load() == 1);
+        }
+        // The published slot, the held write and this write fill the ring.
+        accepted = emit(ones, "heat");
+        CHECK(accepted->writes.load() == 1);
+        const auto before = allocated_bytes(ordinal);
+        for (int i = 0; i <= CALIPER_LIVE_SLOTS; ++i) {
+            auto dropped = emit(ones, "heat");
+            CHECK(dropped->writes.load() == 0);
+            CHECK(dropped->addresses[0] == 0);
+            CHECK(dropped->host_reads.load() == 1);
+        }
+        // The worker can release a completed write in this interval, so the
+        // check is only that the dropped calls keep no device memory.
+        CHECK(allocated_bytes(ordinal) <= before);
+        // The other view completes on this stream while the first stream stays held.
+        reader.finish(reader.hold("other", 2, *emit(twos, "other"), Floats(4, 2), {2, 2}));
+        CHECK(reader.line("heat") == "pending");
+    }
+    reader.finish(reader.hold("heat", 3, *accepted, Floats(4, 1), {1, 1}));
+}
+
+TEST_CASE("CUDA slot write reads the original allocation after resize_() replaces the storage") {
+    const int ordinal = held_stream_device();
+    if (ordinal < 0) return;
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+    Reader reader;
+    reader.start(session, ordinal);
+    const auto device = torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kFloat);
+    const auto source = c10::cuda::getStreamFromPool(false, ordinal);
+    const auto writer = c10::cuda::getStreamFromPool(false, ordinal);
+    REQUIRE(source != writer);
+    caliper::ShowOptions plain;
+    plain.rate_hz = 0;
+    auto emit = [&](const torch::Tensor& x, const char* view) {
+        auto trace = std::make_shared<Observation>();
+        REQUIRE(session.show(observe(x, trace), view, plain));
+        return trace;
+    };
+    // Warm the allocator of the writer stream: the blocks of a view call and
+    // the block that resize_() takes.
+    {
+        c10::StreamGuard current(writer.unwrap());
+        reader.finish(reader.hold("warm", 1, *emit(torch::zeros({2, 4}, device), "warm"), Floats(8, 0), {0, 0}));
+        session.remove("warm");
+    }
+    // The source stream allocates the tensor. The writer stream reads it only
+    // after the fill completes.
+    torch::Tensor x;
+    {
+        c10::StreamGuard current(source.unwrap());
+        x = torch::full({2, 2}, 7.f, device);
+        source.synchronize();
+    }
+    const void* original = x.data_ptr();
+    std::shared_ptr<Observation> trace;
+    torch::Tensor reuse;
+    {
+        c10::StreamGuard current(writer.unwrap());
+        WriterGate block(writer.stream());
+        trace = emit(x, "heat");
+        // The grow-only resize takes a new allocation and frees the original
+        // one, which the queued slot write still reads.
+        x.resize_({2, 4});
+        REQUIRE(x.data_ptr() != original);
+        // The allocator must not give the original block to its own stream
+        // before the writer stream passes the slot write.
+        c10::StreamGuard other(source.unwrap());
+        reuse = torch::full({2, 2}, -1.f, device);
+        source.synchronize();
+        CHECK(reuse.data_ptr() != original);
+    }
+    reader.finish(reader.hold("heat", 1, *trace, Floats(4, 7), {7, 7}));
+}
+
+TEST_CASE("a call that waited outside the session lock does not publish after remove or reopen") {
+    const int ordinal = held_stream_device();
+    if (ordinal < 0) return;
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+    caliper::OfferSource grid;
+    grid.name = "a";
+    grid.sizes = {2, 2};
+    {
+        Reader reader;
+        reader.start(session, ordinal);
+        // update_source() waits in its host callback. The view is removed and
+        // offered again under the same name.
+        session.offer("grid", {grid});
+        BlockedInput input;
+        input.call = std::thread([&] { session.update_source("grid", "a", input.view(ordinal)); });
+        REQUIRE(input.reached.wait_for(kWait) == std::future_status::ready);
+        session.remove("grid");
+        session.offer("grid", {grid});
+        input.finish();
+        reader.expect("grid", "missing");
+
+        // show() waits for its host copy of an image on a held stream. The
+        // view is removed. The late call does not create it again.
+        const auto writer = c10::cuda::getStreamFromPool(false, ordinal);
+        caliper::ShowOptions plain;
+        plain.rate_hz = 0;
+        auto rgb = torch::zeros({4, 4, 3}, torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kUInt8));
+        REQUIRE(session.show(caliper::from_torch(rgb), "image", plain));
+        auto trace = std::make_shared<Observation>();
+        std::atomic<int> shown{-1};
+        Joined late;
+        {
+            WriterGate block(writer.stream());
+            late.thread = std::thread([&] {
+                c10::StreamGuard current(writer.unwrap());
+                shown = session.show(observe(rgb, trace), "image", plain) ? 1 : 0;
+            });
+            const auto deadline = std::chrono::steady_clock::now() + kWait;
+            while (trace->host_reads.load() == 0 && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::yield();
+            REQUIRE(trace->host_reads.load() == 1);
+            session.remove("image");
+        }
+        late.thread.join();
+        CHECK(shown.load() == 0);
+        reader.expect("image", "missing");
+    }
+
+    // update_source() waits again. The local session closes and opens. Neither
+    // the view nor the old data reaches the new session.
+    BlockedInput input;
+    input.call = std::thread([&] { session.update_source("grid", "a", input.view(ordinal)); });
+    REQUIRE(input.reached.wait_for(kWait) == std::future_status::ready);
+    session.close_local();
+    session.open_local(local);
+    Reader reader;
+    reader.start(session, ordinal);
+    input.finish();
+    reader.expect("grid", "missing");
+    // A new call writes the slot of the offered source in the new session.
+    auto fresh = std::make_shared<Observation>();
+    const auto device = torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kFloat);
+    session.update_source("grid", "a", observe(torch::full({2, 2}, 9.f, device), fresh));
+    reader.finish(reader.hold("grid", 1, *fresh, Floats(4, 9), {9, 9}));
+}
+
+TEST_CASE("a CUDA slot write that fails before its event never blocks close_local()") {
+    const int ordinal = held_stream_device();
+    if (ordinal < 0) return;
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+    Reader reader;
+    reader.start(session, ordinal);
+    const auto device = torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kFloat);
+    const auto writer = c10::cuda::getStreamFromPool(false, ordinal);
+    caliper::ShowOptions plain;
+    plain.rate_hz = 0;
+    auto x = torch::full({2, 2}, 1.f, device);
+    auto warm = std::make_shared<Observation>();
+    {
+        c10::StreamGuard current(writer.unwrap());
+        REQUIRE(session.show(observe(x, warm), "heat", plain));
+    }
+    reader.finish(reader.hold("heat", 1, *warm, Floats(4, 1), {1, 1}));
+
+    auto failing = caliper::from_torch(x);
+    auto* stage = failing.to_cpu.target<caliper::detail::CudaStage>();
+    REQUIRE(stage);
+    auto scratch = torch::zeros({2, 2}, device);
+    stage->begin = [&](const caliper::TensorView&, const caliper::TensorView*) {
+        return std::make_unique<FailedLaunch>(writer, scratch);
+    };
+    std::promise<bool> thrown;
+    std::promise<void> closed;
+    auto threw = thrown.get_future();
+    auto returned = closed.get_future();
+    Joined shower, closer;
+    {
+        WriterGate block(writer.stream());
+        shower.thread = std::thread([&] {
+            c10::StreamGuard current(writer.unwrap());
+            try {
+                session.show(failing, "heat", plain);
+                thrown.set_value(false);
+            } catch (const std::runtime_error&) {
+                thrown.set_value(true);
+            }
+        });
+        // The failed call returns to its caller while the stream is held.
+        CHECK(threw.wait_for(kWait) == std::future_status::ready);
+        CHECK(reader.line("heat") == "pending");
+        closer.thread = std::thread([&] {
+            session.close_local();
+            closed.set_value();
+        });
+        CHECK(returned.wait_for(kWait) == std::future_status::ready);
+    }
+    CHECK(threw.get());
+}
+
+TEST_CASE("the network pump defers an incomplete CUDA observation and close() does not wait for the stream") {
+    const int ordinal = held_stream_device();
+    if (ordinal < 0) return;
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+    session.serve();
+    const auto device = torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kFloat);
+    const auto writer = c10::cuda::getStreamFromPool(false, ordinal);
+    caliper::ShowOptions plain;
+    plain.rate_hz = 0;
+    c10::StreamGuard current(writer.unwrap());
+    // Warm the allocator of the writer stream before a host function holds it.
+    REQUIRE(session.show(caliper::from_torch(torch::zeros({2, 2}, device)), "warm", plain));
+    writer.synchronize();
+    session.remove("warm");
+    REQUIRE(session.show(caliper::from_torch(torch::full({2, 2}, 5.f)), "host", plain));
+
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect(session.stream_url()));
+    auto subscribe = [&](uint32_t id, const char* view) {
+        wire::Subscribe sub;
+        sub.request_id = sub.sub = id;
+        sub.view = view;
+        REQUIRE(viewer.send(sub));
+        wire::ViewReply reply;
+        REQUIRE(viewer.wait_for<wire::ViewReply>(&reply, [&](const auto& r) { return r.sub == id; }));
+        REQUIRE(reply.error.is_null());
+    };
+    auto received = [&](uint32_t id, float value) {
+        wire::Snapshot snap;
+        std::shared_ptr<const caliper_net::Bytes> raw;
+        if (!viewer.wait_for<wire::Snapshot>(&snap, [&](const auto& s) { return s.sub == id; }, 5000, &raw))
+            return false;
+        const Floats expected(4, value);
+        return snap.data.shape == std::vector<int64_t>{2, 2} &&
+               std::memcmp(snap.data.data, expected.data(), expected.size() * sizeof(float)) == 0;
+    };
+    std::promise<void> closed;
+    auto returned = closed.get_future();
+    Joined closer;
+    {
+        // The stream is held before the first call of the view.
+        WriterGate block(writer.stream());
+        REQUIRE(session.show(caliper::from_torch(torch::full({2, 2}, 3.f, device)), "heat", plain));
+        subscribe(1, "heat");
+        // The late subscriber waits for the device. The pump still handles the next control.
+        subscribe(2, "host");
+        CHECK(received(2, 5));
+    }
+    CHECK(received(1, 3));
+    {
+        WriterGate block(writer.stream());
+        REQUIRE(session.show(caliper::from_torch(torch::full({2, 2}, 4.f, device)), "late", plain));
+        subscribe(3, "late");
+        closer.thread = std::thread([&] {
+            session.close();
+            closed.set_value();
+        });
+        CHECK(returned.wait_for(kWait) == std::future_status::ready);
+    }
+    viewer.close();
 }
 #endif

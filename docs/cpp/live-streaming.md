@@ -38,7 +38,7 @@ An attached viewer writes a timestamp heartbeat into the shared control block on
 
 Use `Session::local_attached()` to check only the local heartbeat. A Linux reader retains exclusive access until it releases its last claim and disconnects. If the reader crashes, start a new session. A heartbeat timeout cannot release a slot that a GPU can still read.
 
-The calls `close_local()` and `close()` mark the session closed, unlink its segments and remove the discovery file. Existing reader mappings stay valid.
+The calls `close_local()` and `close()` mark the session closed, unlink its segments and remove the discovery file. Existing reader mappings stay valid. Neither call waits for the GPU. A view call that is in progress during `close_local()`, `open_local()`, `remove()` or a new `offer()` of its view publishes nothing after that call. Its data does not go to the new session or to the new view.
 
 ## Latest-Wins Rings
 
@@ -53,7 +53,11 @@ When a view call writes a local snapshot, the client selects a slot that is free
 
 If every slot is busy, the client increments its drop counter and returns immediately. As a result, a slow viewer drops intermediate frames and never stalls the producer loop.
 
-For [Linux CUDA snapshots](zero-copy-tensors.md#linux-cuda-snapshots), the sender records an event on the caller stream after the writes. A separate thread waits for events in submission order. The last snapshot needs no further call. Removal, replacement and close prevent publication from the old segment. The sender keeps the mapping until the GPU finishes. If both the event and the stream drain fail, it retains the acquisition until process exit.
+For [Linux CUDA snapshots](zero-copy-tensors.md#linux-cuda-snapshots), the sender reserves the slot before it starts GPU work. When no slot is free, the call starts no GPU work and keeps no data. The sender then records an event on the caller stream after the writes. It keeps the source tensor and its device copy until the event completes.
+
+A separate thread polls the events and never waits for one. For each view, it publishes the newest completed snapshot and gives back the slots of older ones. A snapshot of one view does not wait for another view. In one view, a snapshot waits for the earlier snapshots of that view. The last snapshot needs no further call. Removal, replacement and close prevent publication from the old segment. The sender keeps the mapping until the GPU finishes.
+
+When a write fails after its first GPU operation, the view call throws. The sender gives the slot back after the GPU completes that work, and it never publishes the slot. If no query can prove completion, the sender retains the slot until process exit. Only the destructor of the session waits for GPU work that is still in progress.
 
 ## Rate Limits and Non-Wait Behavior
 

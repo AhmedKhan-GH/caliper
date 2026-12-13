@@ -56,35 +56,57 @@ struct TorchInput {
     }
 };
 
-// Synchronize the recorded event once. The publication worker and a subscriber
-// can reach this fence concurrently. A failed drain leaves ownership unknown.
+// The completion proof of one write. The event covers every kernel of the
+// write. When no event exists, only the writer stream can prove that the
+// kernels ended. No member waits for the device.
 struct TorchFence {
     explicit TorchFence(c10::Stream stream) : writer(stream) {}
-    c10::Stream writer;
-    c10::Event event{c10::kCUDA};
-    bool recorded = false;
-    std::mutex mutex;
-    std::optional<Completion> result;
+    const c10::Stream writer;
 
-    Completion wait() noexcept {
+    // Record the event after the last kernel. With failed set, the work threw
+    // and the event covers the kernels that it launched before the throw.
+    void record(bool failed = false) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!result) {
-            if (recorded) {
-                try {
-                    event.synchronize();
-                    result = Completion::Ready;
-                    return *result;
-                } catch (...) {}
-            }
+        if (proof != Proof::None) return;
+        failure = failed;
+        try {
+            event.record(writer);
+            proof = Proof::Event;
+        } catch (...) {
+            failure = true;
+            proof = Proof::Stream;
+            if (!failed) throw;
+        }
+    }
+
+    Completion query() noexcept {
+        std::lock_guard<std::mutex> lock(mutex);
+        // A new CUDA event reports completion before its first record.
+        if (result != Completion::Pending || proof == Proof::None) return result;
+        if (proof == Proof::Event) {
             try {
-                writer.synchronize();
-                result = Completion::Failed;
+                if (!event.query()) return result;
+                return result = failure ? Completion::Failed : Completion::Ready;
             } catch (...) {
-                result = Completion::Unknown;
+                failure = true;
+                proof = Proof::Stream;
             }
         }
-        return *result;
+        try {
+            if (writer.query()) result = Completion::Failed;
+        } catch (...) {
+            result = Completion::Unknown;
+        }
+        return result;
     }
+
+private:
+    enum class Proof { None, Event, Stream };
+    std::mutex mutex;
+    c10::Event event{c10::kCUDA};
+    Proof proof = Proof::None;
+    bool failure = false;
+    Completion result = Completion::Pending;
 };
 
 struct TorchWrite final : CudaWrite {
@@ -196,35 +218,41 @@ struct TorchWrite final : CudaWrite {
         tv.owner = owner;
         tv.native_handle = owner->data_ptr();
         tv.strides.clear();
-        tv.to_cpu = [ready = fence, observation = TorchInput{copy, tv.dtype}] {
-            if (ready->wait() != Completion::Ready) throw std::runtime_error("CUDA observation failed");
-            return observation();
-        };
+        tv.to_cpu = CudaObservation{TorchInput{copy, tv.dtype}, [ready = fence] { return ready->query(); }};
     }
 
-    void enqueue(const CudaSlot* slot, TensorView& tv, TensorView* aux) override {
+    void enqueue(const CudaSlot& slot, TensorView& tv, TensorView* aux) override {
         at::DisableRecordFunctionGuard no_rf;
         at::NoGradGuard no_grad;
         c10::StreamGuard guard(fence->writer);
-        if (slot) {
-            payload = alias(*slot, slot->payload, slot->values);
-            stats = alias(*slot, slot->stats, slot->ranges);
+        try {
+            // The caller can replace the storage of an input after this call,
+            // for example with resize_(). The retained tensors then follow the
+            // new allocation. Tell the allocator that the writer stream reads
+            // the current allocation, so that no other stream reuses the block
+            // before the writer stream passes this point.
+            source.record_stream(fence->writer);
+            if (label_source.defined()) label_source.record_stream(fence->writer);
+            payload = alias(slot, slot.payload, slot.values);
+            stats = alias(slot, slot.stats, slot.ranges);
             auto x = source.to(at::kFloat);
-            switch (slot->kind) {
-                case CudaSlot::Kind::Heatmap: heatmap(*slot, x); break;
-                case CudaSlot::Kind::Points: points(*slot, x); break;
-                case CudaSlot::Kind::Histogram: histogram(*slot, x); break;
+            switch (slot.kind) {
+                case CudaSlot::Kind::Heatmap: heatmap(slot, x); break;
+                case CudaSlot::Kind::Points: points(slot, x); break;
+                case CudaSlot::Kind::Histogram: histogram(slot, x); break;
             }
+            // A later optimizer step can mutate the source. A late subscriber can
+            // select different axes, so keep the original observation on device.
+            freeze(source, saved, tv);
+            if (label_source.defined()) freeze(label_source, saved_labels, *aux);
+        } catch (...) {
+            fence->record(/*failed=*/true);
+            throw;
         }
-        // A later optimizer step can mutate the source. A late subscriber can
-        // select different axes, so keep the original observation on device.
-        freeze(source, saved, tv);
-        if (label_source.defined()) freeze(label_source, saved_labels, *aux);
-        fence->event.record(fence->writer);
-        fence->recorded = true;
+        fence->record();
     }
 
-    Completion wait() noexcept override { return fence->wait(); }
+    Completion query() noexcept override { return fence->query(); }
 };
 
 inline CudaStage torch_stage(const at::Tensor& t, DType dtype) {
