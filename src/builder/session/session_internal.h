@@ -174,6 +174,7 @@ struct Session::Impl {
     std::shared_ptr<EventRing> events = std::make_shared<EventRing>();
     std::atomic<RunControl*> run_control{nullptr};
     std::atomic<ModelRunner*> model_runner{nullptr};
+    std::atomic<ChatControl*> chat_control{nullptr};
     std::atomic<ProgramHost*> program_host{nullptr};
     std::atomic<DrawStatusHost*> draw_host{nullptr};
     // What the program host was last given (reconcile_hosts()).
@@ -309,6 +310,7 @@ struct Session::Impl {
     CommandOutput run_cmd(const CommandContext& ctx);
     CommandOutput runner_cmd(const CommandContext& ctx);
     CommandOutput events_wait(const CommandContext& ctx);
+    CommandOutput chat_cmd(const CommandContext& ctx);
     blueprint::Blueprint open_copy() const;
     CommandOutput piece_cmd(const CommandContext& ctx);
     CommandOutput piece_save(const CommandContext& ctx);
