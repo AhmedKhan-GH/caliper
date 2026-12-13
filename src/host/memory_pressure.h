@@ -129,6 +129,7 @@ struct LinuxPsiSample {
     std::optional<double> some_avg10;
     std::optional<double> full_avg10;
     std::optional<uint64_t> some_total;
+    std::optional<uint64_t> full_total;   // cumulative stall time in microseconds
 };
 
 struct LinuxCgroupMemoryEvents {
@@ -250,9 +251,10 @@ inline LinuxPsiSample parse_linux_psi_sample(std::string_view psi_text) {
                 double d = 0.0;
                 auto& avg10 = is_some ? s.some_avg10 : s.full_avg10;
                 avg10 = pressure_detail::parse_psi_percent(val, &d) ? std::optional{d} : std::nullopt;
-            } else if (is_some && key == "total") {
+            } else if (key == "total") {
                 uint64_t u = 0;
-                s.some_total = pressure_detail::parse_u64_sv(val, &u) ? std::optional{u} : std::nullopt;
+                auto& total = is_some ? s.some_total : s.full_total;
+                total = pressure_detail::parse_u64_sv(val, &u) ? std::optional{u} : std::nullopt;
             }
         }
     }
@@ -300,6 +302,9 @@ namespace pressure_detail {
 // Keep the start time across delayed observations above the limit.
 inline constexpr double kLinuxPsiLimit = 60.0;
 inline constexpr double kLinuxPsiDuration = 30.0;
+// `avg10` is the mean of the last 10 seconds, so one reading accounts for
+// that window and for no earlier time.
+inline constexpr double kLinuxPsiAverageWindow = 10.0;
 
 inline double linux_monotonic_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -336,8 +341,20 @@ public:
             last_.reset();
             return observed;
         }
+        // Two readings more than one window apart leave an interval that no
+        // reading saw. A caller without a monitor can read this seldom. The
+        // kernel's cumulative stall time gives the mean pressure of that
+        // interval. The timer continues only if that mean is above the limit.
+        const std::optional<uint64_t> total = observed.sample.full_total;
+        if (since_ && now - *last_ > kLinuxPsiAverageWindow) {
+            const bool sustained =
+                total && last_total_ && *total >= *last_total_ &&
+                static_cast<double>(*total - *last_total_) / 1e6 > (now - *last_) * kLinuxPsiLimit / 100.0;
+            if (!sustained) since_.reset();
+        }
         if (!since_) since_ = now;
         last_ = now;
+        last_total_ = total;
         observed.critical = now - *since_ >= kLinuxPsiDuration;
         return observed;
     }
@@ -348,6 +365,7 @@ private:
     std::mutex mu_;
     std::optional<double> since_;
     std::optional<double> last_;
+    std::optional<uint64_t> last_total_;
 };
 
 inline MemoryPressureLevel read_linux_memory_pressure(LinuxPsiSource& source) {

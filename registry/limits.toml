@@ -5378,13 +5378,14 @@ copies = [
 
 [limit.py_interp_memory_budget]
 summary = "Memory budget for interpretability jobs in Caliper Py."
-source = "Uses Metal recommendedMaxWorkingSetSize on MPS, device total memory on CUDA, and 80 percent of physical RAM on CPU with a 1 GiB fallback."
+source = "Uses Metal recommendedMaxWorkingSetSize on MPS, device total memory on CUDA with separate device memory, and 80 percent of physical RAM on CPU and on CUDA that shares physical memory with the CPU, with a 1 GiB fallback."
 status = "active"
 class = "memory_budget"
 floor = "1 GiB"
 derive = { rule = "gpu_working_set", share = 0.8 }
 env = ["CALIPER_INTERP_MEMORY_BUDGET", "CALIPER_GPU_MEMORY_BYTES", "CALIPER_MACHINE_RAM_BYTES"]
 copies = [
+    { file = "src/host/machine_budget.h", pattern = 'kSharedPoolBudgetRule\{\s*0\.80,\s*1ull << 30,\s*caliper_env::kInterpMemoryBudget' },
     { file = "python/caliper/_machine_budget.py", pattern = '^_HOST_HEADROOM_SHARE = 0\.80$' },
     { file = "python/caliper/_machine_budget.py", pattern = '^_FALLBACK_INTERP_FLOOR_BYTES = 1 << 30$' },
     { file = "python/caliper/_machine_budget.py", pattern = '^def interp_memory_budget_bytes\($' },

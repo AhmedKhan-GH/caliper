@@ -18,6 +18,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -210,17 +211,84 @@ TEST_CASE("machine_budget: CALIPER_MACHINE_RAM_BYTES and CALIPER_GPU_MEMORY_BYTE
     }
 }
 
-TEST_CASE("machine_budget: parse_cgroup_memory_max parses Linux cgroup v2 limits") {
-    CHECK(parse_cgroup_memory_max("max\n") == 0);
-    CHECK(parse_cgroup_memory_max("max") == 0);
-    CHECK(parse_cgroup_memory_max("  max \r\n") == 0);
-    CHECK(parse_cgroup_memory_max("8589934592\n") == 8589934592ull);
-    CHECK(parse_cgroup_memory_max("  1073741824 \r\n") == 1073741824ull);
-    CHECK(parse_cgroup_memory_max("") == 0);
-    CHECK(parse_cgroup_memory_max("0\n") == 0);
-    CHECK(parse_cgroup_memory_max("-4096\n") == 0);
-    CHECK(parse_cgroup_memory_max("invalid\n") == 0);
-    CHECK(parse_cgroup_memory_max("99999999999999999999999999999\n") == 0);
+TEST_CASE("machine_budget: Linux memory values keep zero apart from no limit") {
+    CHECK_FALSE(parse_linux_memory_value("max\n").has_value());
+    CHECK_FALSE(parse_linux_memory_value("  max \r\n").has_value());
+    CHECK(parse_linux_memory_value("8589934592\n") == 8589934592ull);
+    CHECK(parse_linux_memory_value("  1073741824 \r\n") == 1073741824ull);
+    CHECK(parse_linux_memory_value("0\n") == 0ull);
+    CHECK_FALSE(parse_linux_memory_value("").has_value());
+    CHECK_FALSE(parse_linux_memory_value("-4096\n").has_value());
+    CHECK_FALSE(parse_linux_memory_value("invalid\n").has_value());
+    CHECK_FALSE(parse_linux_memory_value("99999999999999999999999999999\n").has_value());
+}
+
+TEST_CASE("machine_budget: a shared CUDA pool has one limit from the RAM capacity") {
+    using machine_budget_detail::linux_available_memory_bytes;
+    using machine_budget_detail::linux_ram_capacity;
+    ScopedEnv no_override("CALIPER_INTERP_MEMORY_BUDGET", nullptr);
+    std::map<std::string, std::string> files{
+        {"/proc/self/cgroup", "0::/job/leaf\n"},
+        {"/proc/meminfo", "MemTotal: 67108864 kB\nMemAvailable: 33554432 kB\n"},
+        {"/sys/fs/cgroup/job/leaf/memory.max", "max\n"},
+        {"/sys/fs/cgroup/job/memory.max", "8589934592\n"},
+        {"/sys/fs/cgroup/job/memory.current", "2147483648\n"},
+        {"/sys/fs/cgroup/memory.max", "max\n"},
+    };
+    const auto read = [&](const std::string& path) {
+        const auto it = files.find(path);
+        return it == files.end() ? std::string() : it->second;
+    };
+
+    // Host RAM above an 8 GiB cgroup cap, with 24 GiB of CUDA capacity.
+    MachineMemory mem;
+    mem.ram_bytes = linux_ram_capacity(64 * kGiB, read);
+    mem.cuda_total_bytes = 24 * kGiB;
+    REQUIRE(mem.ram_bytes == 8 * kGiB);
+
+    // Separate device memory: the RAM rules alone, and no combined limit.
+    const MachineBudget separate = MachineBudget::for_memory(mem);
+    CHECK_FALSE(separate.shared_limit_bytes.has_value());
+    CHECK_FALSE(separate.shared_headroom_bytes(1 * kGiB, 1 * kGiB, read).has_value());
+
+    mem.cuda_shared_physical_memory = true;
+    const MachineBudget shared = MachineBudget::for_memory(mem);
+    REQUIRE(shared.shared_limit_bytes.has_value());
+    const uint64_t limit = *shared.shared_limit_bytes;
+    CHECK(limit == derive_ram_share({kSharedPoolBudgetRule.share, 0, nullptr}, 8 * kGiB));
+    CHECK(limit < 8 * kGiB);
+    CHECK(shared.history_bytes == separate.history_bytes);
+
+    // RSS and CUDA reservations both count against the one limit.
+    CHECK(shared.shared_headroom_bytes(1 * kGiB, 2 * kGiB, read) == limit - 3 * kGiB);
+    CHECK(shared.shared_headroom_bytes(limit, 0, read) == 0ull);
+    CHECK(shared.shared_headroom_bytes(1 * kGiB, limit, read) == 0ull);
+    // The room that the cgroup has left is smaller than the limit allows.
+    files["/sys/fs/cgroup/job/memory.current"] = std::to_string(8 * kGiB - 512 * kMiB) + "\n";
+    CHECK(linux_available_memory_bytes(read) == 512 * kMiB);
+    CHECK(shared.shared_headroom_bytes(1 * kGiB, 0, read) == 512 * kMiB);
+    // MemAvailable can be the smaller reading.
+    files["/sys/fs/cgroup/job/memory.current"] = "0\n";
+    files["/proc/meminfo"] = "MemAvailable: 20 kB\n";
+    CHECK(shared.shared_headroom_bytes(0, 0, read) == 20ull * 1024);
+
+    // A cgroup limit of zero is a capacity of zero, not an absent limit.
+    files["/sys/fs/cgroup/job/leaf/memory.max"] = "0\n";
+    files["/sys/fs/cgroup/job/leaf/memory.current"] = "0\n";
+    CHECK(linux_available_memory_bytes(read) == 0ull);
+    mem.ram_bytes = linux_ram_capacity(64 * kGiB, read);
+    REQUIRE(mem.ram_bytes == 0ull);
+    const MachineBudget none = MachineBudget::for_memory(mem);
+    CHECK(none.shared_limit_bytes == 0ull);
+    CHECK(none.shared_headroom_bytes(0, 0, read) == 0ull);
+
+    // An unknown capacity gets the fallback of the rule.
+    mem.ram_bytes.reset();
+    CHECK(MachineBudget::for_memory(mem).shared_limit_bytes == kSharedPoolBudgetRule.floor_bytes);
+
+    ScopedEnv override_env("CALIPER_INTERP_MEMORY_BUDGET", "3GiB");
+    mem.ram_bytes = 8 * kGiB;
+    CHECK(MachineBudget::for_memory(mem).shared_limit_bytes == 3 * kGiB);
 }
 
 TEST_CASE("memory_pressure: Linux PSI warnings and independent cgroup event baselines") {
@@ -302,6 +370,41 @@ TEST_CASE("memory_pressure: Linux PSI direct reads require an observed monotonic
     CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
     now = 20000.0;
     CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+}
+
+TEST_CASE("memory_pressure: a seldom Linux PSI reader does not join two high readings across a low interval") {
+    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    using pressure_detail::read_linux_memory_pressure;
+    uint64_t stalled_us = 1000000000;
+    double now = 0.0;
+    const auto high = [&] { return "some avg10=70.00\nfull avg10=61.00 total=" + std::to_string(stalled_us) + "\n"; };
+    std::string psi = high();
+    pressure_detail::LinuxPsiSource input([&] { return psi; }, [&] { return now; });
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+
+    // No reader for 30 seconds. Pressure was 61 percent for 20 seconds and
+    // 50 percent for 10 seconds, so the latest high interval is 10 seconds old.
+    now = 30.0;
+    stalled_us += static_cast<uint64_t>((20 * 0.61 + 10 * 0.50) * 1e6);
+    psi = high();
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+
+    // The same delay with pressure above the limit for all of it.
+    now = 60.0;
+    stalled_us += static_cast<uint64_t>(30 * 0.61 * 1e6);
+    psi = high();
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+
+    // Without the stall counter, a long delay has no evidence and starts again.
+    now = 90.0;
+    psi = "some avg10=70.00\nfull avg10=61.00\n";
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    // Readings within one window of each other continue the timer.
+    for (now = 100.0; now < 120.0; now += 10.0) {
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    }
+    now = 120.0;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)

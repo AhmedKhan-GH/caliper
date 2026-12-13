@@ -32,6 +32,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -85,9 +86,10 @@ __declspec(dllimport) int (__stdcall* __stdcall GetProcAddress(
 namespace caliper_host {
 
 // Physical memory and GPU device memory reported by the host platform.
-// Zero indicates the platform could not report that field (floors apply).
+// A numeric RAM cap can be zero. An absent capacity means the probe failed.
+// GPU fields use zero for an unknown device capacity.
 struct MachineMemory {
-    uint64_t ram_bytes = 0;
+    std::optional<uint64_t> ram_bytes;
     uint64_t metal_working_set_bytes = 0;
     uint64_t metal_max_buffer_bytes = 0;
     uint64_t cuda_total_bytes = 0;
@@ -156,10 +158,8 @@ inline bool parse_byte_size(const char* text, uint64_t* out) {
     return true;
 }
 
-// Parses the contents of a Linux cgroup v2 `memory.max` file.
-// Returns the numeric byte cap when present and positive, or 0 for "max",
-// empty, zero, overflow, or invalid text (meaning no cgroup cap).
-inline uint64_t parse_cgroup_memory_max(std::string_view content) {
+// Linux reports unsigned decimal amounts. Zero is valid, "max" is unlimited.
+inline std::optional<uint64_t> parse_linux_memory_value(std::string_view content) {
     size_t start = 0;
     while (start < content.size() &&
            (content[start] == ' ' || content[start] == '\t' ||
@@ -173,13 +173,13 @@ inline uint64_t parse_cgroup_memory_max(std::string_view content) {
         --end;
     }
     const std::string_view trimmed = content.substr(start, end - start);
-    if (trimmed.empty() || trimmed == "max") return 0;
+    if (trimmed.empty()) return std::nullopt;
 
     uint64_t value = 0;
     for (char ch : trimmed) {
-        if (ch < '0' || ch > '9') return 0;
+        if (ch < '0' || ch > '9') return std::nullopt;
         const uint64_t digit = static_cast<uint64_t>(ch - '0');
-        if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10ull) return 0;
+        if (value > (std::numeric_limits<uint64_t>::max() - digit) / 10ull) return std::nullopt;
         value = value * 10ull + digit;
     }
     return value;
@@ -212,38 +212,55 @@ inline std::string read_small_file(const std::string& path) {
     return ss.str();
 }
 
-#if defined(__linux__) && !defined(__EMSCRIPTEN__)
-// Walks from this process's cgroup v2 directory up to `/sys/fs/cgroup` and
-// returns the smallest numeric `memory.max` limit found (0 if unlimited).
-inline uint64_t linux_cgroup_memory_limit_bytes() {
-    uint64_t limit = 0;
-    auto consider = [&](const std::string& file) {
-        const uint64_t v = parse_cgroup_memory_max(read_small_file(file));
-        if (v > 0 && (limit == 0 || v < limit)) limit = v;
-    };
-    const std::string rel = parse_cgroup_v2_path(read_small_file("/proc/self/cgroup"));
-    if (!rel.empty()) {
-        std::string cur = rel;
-        while (!cur.empty() && cur.back() == '/') cur.pop_back();
-        for (;;) {
-            const std::string dir = cur.empty() ? std::string("/sys/fs/cgroup")
-                                                : (cur.front() == '/' ? "/sys/fs/cgroup" + cur
-                                                                      : "/sys/fs/cgroup/" + cur);
-            consider(dir + "/memory.max");
-            if (cur.empty()) break;
-            const size_t slash = cur.rfind('/');
-            if (slash == std::string::npos || slash == 0) {
-                cur.clear();
-            } else {
-                cur.erase(slash);
-            }
-        }
-    } else {
-        consider("/sys/fs/cgroup/memory.max");
+// Capacity and available space can have different limiting ancestors.
+template <class Read, class Visit>
+inline void visit_linux_cgroup_limits(const Read& read, Visit visit) {
+    std::string cur = parse_cgroup_v2_path(read("/proc/self/cgroup"));
+    if (!cur.empty() && cur.front() != '/') cur.insert(0, "/");
+    while (!cur.empty() && cur.back() == '/') cur.pop_back();
+    for (;;) {
+        const std::string dir = "/sys/fs/cgroup" + cur;
+        if (auto cap = parse_linux_memory_value(read(dir + "/memory.max"))) visit(dir, *cap);
+        if (cur.empty()) break;
+        cur.erase(cur.rfind('/'));
     }
-    return limit;
 }
-#endif
+
+template <class Read>
+inline std::optional<uint64_t> linux_ram_capacity(uint64_t host_ram, const Read& read) {
+    std::optional<uint64_t> capacity;
+    if (host_ram) capacity = host_ram;
+    visit_linux_cgroup_limits(read, [&](const std::string&, uint64_t cap) {
+        if (!capacity || cap < *capacity) capacity = cap;
+    });
+    return capacity;
+}
+
+template <class Read>
+inline std::optional<uint64_t> linux_available_memory_bytes(const Read& read) {
+    std::optional<uint64_t> available;
+    std::istringstream info(read("/proc/meminfo"));
+    std::string line;
+    while (std::getline(info, line)) {
+        if (line.compare(0, 13, "MemAvailable:") != 0) continue;
+        std::istringstream fields(line);
+        std::string key, value, unit, extra;
+        if (fields >> key >> value >> unit && unit == "kB" && !(fields >> extra)) {
+            const auto kib = parse_linux_memory_value(value);
+            if (kib && *kib <= std::numeric_limits<uint64_t>::max() / 1024) available = *kib * 1024;
+        }
+        break;
+    }
+    visit_linux_cgroup_limits(read, [&](const std::string& dir, uint64_t cap) {
+        if (cap == 0) {
+            available = 0;
+        } else if (auto used = parse_linux_memory_value(read(dir + "/memory.current"))) {
+            const uint64_t room = cap - std::min(cap, *used);
+            if (!available || room < *available) available = room;
+        }
+    });
+    return available;
+}
 
 struct GpuProbeResult {
     uint64_t metal_working_set_bytes = 0;
@@ -321,8 +338,6 @@ inline uint64_t probe_os_physical_ram_bytes() {
         const uint64_t s = static_cast<uint64_t>(page);
         if (p <= std::numeric_limits<uint64_t>::max() / s) host_ram = p * s;
     }
-    const uint64_t cgroup_cap = linux_cgroup_memory_limit_bytes();
-    if (cgroup_cap > 0 && (host_ram == 0 || cgroup_cap < host_ram)) return cgroup_cap;
     return host_ram;
 #else
     const long pages = sysconf(_SC_PHYS_PAGES);
@@ -331,12 +346,10 @@ inline uint64_t probe_os_physical_ram_bytes() {
 #endif
 }
 
-}  // namespace machine_budget_detail
-
 // Total usable physical RAM in bytes (capped by cgroup v2 memory.max on
 // Linux). Overridable via CALIPER_MACHINE_RAM_BYTES for testing and expert
 // sizing; an invalid override logs one stderr line and falls back to the OS.
-inline uint64_t physical_ram_bytes() {
+inline std::optional<uint64_t> ram_capacity_bytes() {
     if (const char* v = std::getenv(caliper_env::kMachineRamBytes); v && *v) {
         uint64_t parsed = 0;
         if (parse_byte_size(v, &parsed)) return parsed;
@@ -345,7 +358,18 @@ inline uint64_t physical_ram_bytes() {
                      "(want positive byte size, e.g. \"64GiB\"); using detected physical RAM\n",
                      caliper_env::kMachineRamBytes, v);
     }
-    return machine_budget_detail::probe_os_physical_ram_bytes();
+    const uint64_t host_ram = probe_os_physical_ram_bytes();
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    return linux_ram_capacity(host_ram, read_small_file);
+#else
+    return host_ram ? std::optional{host_ram} : std::nullopt;
+#endif
+}
+
+}  // namespace machine_budget_detail
+
+inline uint64_t physical_ram_bytes() {
+    return machine_budget_detail::ram_capacity_bytes().value_or(0);
 }
 
 // The default GPU capacity is cached. Linux callers with a CUDA ordinal
@@ -353,7 +377,7 @@ inline uint64_t physical_ram_bytes() {
 // capacity and leaves the Linux device attributes intact.
 inline MachineMemory machine_memory([[maybe_unused]] int cuda_ordinal = 0) {
     MachineMemory m;
-    m.ram_bytes = physical_ram_bytes();
+    m.ram_bytes = machine_budget_detail::ram_capacity_bytes();
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
     const auto cuda = cuda_ordinal == 0 ? cudadrv::default_device_probe() : cudadrv::query_device(cuda_ordinal);
     m.cuda_shared_physical_memory = cuda.shared_physical_memory;
@@ -473,6 +497,15 @@ inline constexpr BudgetShareRule kControlQueueBudgetRule{
     caliper_env::kControlQueueBytes,
 };
 
+// Combined CPU and CUDA budget on a device that shares physical memory with
+// the host: 80% of the RAM capacity. The 1 GiB value is the result when the
+// capacity is unknown.
+inline constexpr BudgetShareRule kSharedPoolBudgetRule{
+    0.80,
+    1ull << 30,
+    caliper_env::kInterpMemoryBudget,
+};
+
 inline uint64_t history_budget_bytes(uint64_t ram_bytes = physical_ram_bytes()) {
     return resolve_ram_budget(kHistoryBudgetRule, ram_bytes);
 }
@@ -506,17 +539,40 @@ struct MachineBudget {
     uint64_t hub_retained_bytes = 0;
     uint64_t acp_queue_bytes = 0;
     uint64_t control_queue_bytes = 0;
+    std::optional<uint64_t> shared_limit_bytes;
 
     static MachineBudget for_memory(const MachineMemory& mem) {
         MachineBudget b;
         b.memory = mem;
-        b.history_bytes = history_budget_bytes(mem.ram_bytes);
-        b.ws_queue_bytes = ws_queue_budget_bytes(mem.ram_bytes);
-        b.hub_queue_bytes = hub_queue_budget_bytes(mem.ram_bytes);
-        b.hub_retained_bytes = hub_retained_budget_bytes(mem.ram_bytes);
-        b.acp_queue_bytes = acp_queue_budget_bytes(mem.ram_bytes);
-        b.control_queue_bytes = control_queue_budget_bytes(mem.ram_bytes);
+        const uint64_t ram = mem.ram_bytes.value_or(0);
+        b.history_bytes = history_budget_bytes(ram);
+        b.ws_queue_bytes = ws_queue_budget_bytes(ram);
+        b.hub_queue_bytes = hub_queue_budget_bytes(ram);
+        b.hub_retained_bytes = hub_retained_budget_bytes(ram);
+        b.acp_queue_bytes = acp_queue_budget_bytes(ram);
+        b.control_queue_bytes = control_queue_budget_bytes(ram);
+        if (mem.cuda_shared_physical_memory) {
+            // The same rule as interp_host_budget_bytes in Caliper Py. The
+            // floor applies only when the capacity is unknown, so a known
+            // capacity of zero gives a limit of zero.
+            BudgetShareRule rule = kSharedPoolBudgetRule;
+            if (mem.ram_bytes) rule.floor_bytes = 0;
+            b.shared_limit_bytes = resolve_ram_budget(rule, ram);
+        }
         return b;
+    }
+
+    // Room for an increase. Resident mappings already count in RSS. The OS
+    // and cgroup readings already reflect current usage, so subtract it only
+    // from the process limit. Separate devices have no shared limit.
+    template <class Read = decltype(&machine_budget_detail::read_small_file)>
+    std::optional<uint64_t> shared_headroom_bytes(uint64_t rss, uint64_t cuda_reserved,
+                                                  Read read = machine_budget_detail::read_small_file) const {
+        if (!shared_limit_bytes) return std::nullopt;
+        if (rss >= *shared_limit_bytes || cuda_reserved >= *shared_limit_bytes - rss) return 0;
+        const uint64_t room = *shared_limit_bytes - rss - cuda_reserved;
+        const auto available = machine_budget_detail::linux_available_memory_bytes(read);
+        return available ? std::min(room, *available) : room;
     }
 
     static MachineBudget current() { return for_memory(machine_memory()); }
