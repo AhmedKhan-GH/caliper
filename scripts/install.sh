@@ -1,8 +1,9 @@
 #!/bin/sh
-# Caliper installer for Apple Silicon macOS (Darwin arm64).
+# Caliper installer for Apple Silicon macOS and the Linux aarch64 producer.
 # Usage:
 #   curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
 #   sh install.sh [options]
+#   sh scripts/install.sh --linux-producer --prefix <dir>
 set -eu
 
 RELEASE_BASE_URL="${CALIPER_RELEASE_BASE_URL:-https://github.com/AhmedKhan-GH/caliper/releases/latest/download}"
@@ -36,10 +37,12 @@ UV_CACHE_TO_CLEAN=""
 
 usage() {
   cat <<'EOF'
-Install or uninstall Caliper on Apple Silicon macOS.
+Install or uninstall Caliper on Apple Silicon macOS, or install the
+Caliper Py CUDA producer on Linux aarch64 from a prepared source checkout.
 
 Usage:
   install.sh [options]
+  sh scripts/install.sh --linux-producer --prefix <dir>
 
 Options:
   --from <path>        Install from a local release directory, .tar.gz archive,
@@ -904,6 +907,55 @@ do_runtime_only() {
   log "configured private runtime at $RUNTIME_DIR"
 }
 
+install_linux_producer() {
+  if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "aarch64" ]; then
+    die "--linux-producer requires Linux aarch64"
+  fi
+  if [ "$#" -ne 2 ] || [ "$1" != "--prefix" ] || [ -z "$2" ]; then
+    die "usage: sh scripts/install.sh --linux-producer --prefix <dir>"
+  fi
+
+  _lp_checkout="$(normalize_path "$(dirname "$SCRIPT_ORIGIN")/..")"
+  if [ ! -f "$SCRIPT_ORIGIN" ] || [ ! -f "$_lp_checkout/pyproject.toml" ] ||
+     [ ! -f "$_lp_checkout/third_party/glfw/CMakeLists.txt" ]; then
+    die "--linux-producer requires scripts/install.sh from a checkout with initialized submodules"
+  fi
+  UV_EXE="${UV_BIN:-$(command -v uv || true)}"
+  [ -x "$UV_EXE" ] || die "--linux-producer requires uv on PATH or in UV_BIN"
+
+  PREFIX="$(normalize_path "$2")"
+  RUNTIME_DIR="$PREFIX/share/caliper"
+  _lp_python="$RUNTIME_DIR/venv/bin/python"
+
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/caliper-install.XXXXXX")"
+  trap 'exit 1' INT TERM
+  UV_PYTHON_INSTALL_DIR="$RUNTIME_DIR/python"
+  UV_CACHE_DIR="$TMP_DIR/uv-cache"
+  export UV_PYTHON_INSTALL_DIR UV_CACHE_DIR
+
+  if [ ! -x "$_lp_python" ]; then
+    log "creating private Python 3.12 environment in $RUNTIME_DIR/venv"
+    "$UV_EXE" venv --managed-python --python 3.12 "$RUNTIME_DIR/venv"
+  fi
+
+  log "building Caliper Py wheel from source"
+  "$UV_EXE" build --wheel --python "$_lp_python" --out-dir "$TMP_DIR/wheel" \
+    --config-setting="build-dir=$TMP_DIR/build" "$_lp_checkout"
+  set -- "$TMP_DIR"/wheel/caliper-*.whl
+  if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    die "expected one Caliper Py wheel from the source build"
+  fi
+
+  log "installing CUDA MNIST dependencies"
+  "$UV_EXE" pip install --python "$_lp_python" --compile-bytecode --link-mode copy \
+    --index-url https://download.pytorch.org/whl/cu132 \
+    'torch==2.15.0+cu132' 'torchvision==0.29.1+cu132'
+  log "installing Caliper Py"
+  "$UV_EXE" pip install --python "$_lp_python" --compile-bytecode --link-mode copy \
+    --reinstall-package caliper "$1"
+  log "installed CUDA producer. Python interpreter: $_lp_python"
+}
+
 do_install() {
   stage_app_bundle
 
@@ -943,6 +995,12 @@ do_install() {
 }
 
 main() {
+  if [ "${1:-}" = "--linux-producer" ]; then
+    shift
+    install_linux_producer "$@"
+    return
+  fi
+
   parse_args "$@"
 
   if [ "$SHOW_HELP" -eq 1 ]; then
