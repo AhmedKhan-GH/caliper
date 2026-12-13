@@ -11,6 +11,7 @@
 #include <doctest/doctest.h>
 
 #include "helpers.h"
+#include "../session_internal.h"
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -523,7 +524,7 @@ TEST_CASE("a journal or a workspace database that leads to the permissions file 
 }
 #endif
 
-TEST_CASE("the mode the person chooses is always written, and a re-read of the file never raises a mode") {
+TEST_CASE("the mode the person chooses is always written, and a mode that another app saves reaches this app") {
     Fixture a("modes-chosen-a");
     Fixture b("modes-chosen-b", a.perms);
     // Both show Ask. The person turns Allow all on in the first app, then
@@ -532,10 +533,10 @@ TEST_CASE("the mode the person chooses is always written, and a re-read of the f
     REQUIRE(b.s->set_agent_mode(AgentPrincipal::chat, AgentMode::ask).ok());
     CHECK(b.s->agent_mode(AgentPrincipal::chat) == AgentMode::ask);
     CHECK(read_text(a.perms).find("\"chat\": \"ask\"") != std::string::npos);
-    // A looser mode that the first app saves never enters the second at its save.
+    // A looser mode that the first app saves reaches the second, as it does at a launch.
     REQUIRE(a.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
     REQUIRE(b.s->set_agent_mode(AgentPrincipal::chat, AgentMode::read_only).ok());
-    CHECK(b.s->agent_mode(AgentPrincipal::mcp) == AgentMode::ask);
+    CHECK(b.s->agent_mode(AgentPrincipal::mcp) == AgentMode::allow_all);
     CHECK(b.s->saved_agent_mode(AgentPrincipal::mcp) == AgentMode::allow_all);
     CHECK(read_text(a.perms).find("\"mcp\": \"allow_all\"") != std::string::npos);
     // Choosing Allow all in the second app writes it, also over another app's Ask.
@@ -545,7 +546,7 @@ TEST_CASE("the mode the person chooses is always written, and a re-read of the f
     CHECK(read_text(a.perms).find("\"mcp\": \"allow_all\"") != std::string::npos);
 }
 
-TEST_CASE("an app that holds Allow all lowers it before its next card-free decision once the file ends it") {
+TEST_CASE("an app follows the file at its next decision: Allow all ended or turned on in another app reaches it") {
     Fixture a("modes-stale-a");
     REQUIRE(a.s->set_agent_mode(AgentPrincipal::chat, AgentMode::allow_all).ok());
     Fixture b("modes-stale-b", a.perms);
@@ -558,15 +559,15 @@ TEST_CASE("an app that holds Allow all lowers it before its next card-free decis
     CHECK(b.s->agent_mode(AgentPrincipal::chat) == AgentMode::ask);
     CHECK(b.title() == "Free");
     b.s->registry().cancel_pending();
-    // The check only lowers: Allow all that the first app turns on for mcp
-    // clients does not reach the second app this way.
+    // Allow all that the first app turns on for mcp clients reaches the
+    // second app at its next decision.
     REQUIRE(a.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).ok());
-    CHECK(send(*b.s, "panel.patch", retitle("Mcp"), CommandOrigin::mcp, "").error.code == "command.needs_approval");
-    CHECK(b.s->agent_mode(AgentPrincipal::mcp) == AgentMode::ask);
-    b.s->registry().cancel_pending();
+    REQUIRE(send(*b.s, "panel.patch", retitle("Mcp"), CommandOrigin::mcp, "").ok);
+    CHECK(b.last_event().allowed_by == "allow_all");
+    CHECK(b.s->agent_mode(AgentPrincipal::mcp) == AgentMode::allow_all);
 }
 
-TEST_CASE("saved rules merge between two apps: each app's added and revoked rules are written, and none is taken over") {
+TEST_CASE("saved rules merge between two apps: each app's added and revoked rules are written, and each app holds the file") {
     Fixture a("modes-rules-a");
     Fixture b("modes-rules-b", a.perms);
     // Always allow on a card of the chat's agent for this command.
@@ -582,10 +583,10 @@ TEST_CASE("saved rules merge between two apps: each app's added and revoked rule
     const AgentRule create{"claude", "panel.create"};
     REQUIRE(always(a, "panel.patch", retitle("A")).ok());
     REQUIRE(always(b, "panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "B"}}}}).ok());
-    // The file holds both; neither app took the other's rule.
+    // The file holds both, and so does the second app after its save.
     a.reopen();
     CHECK(a.s->saved_agent_rules() == std::vector<AgentRule>{patch, create});
-    CHECK(b.s->saved_agent_rules() == std::vector<AgentRule>{create});
+    CHECK(b.s->saved_agent_rules() == std::vector<AgentRule>{patch, create});
     // The first app revokes the rule that the second also holds now.
     b.reopen();
     REQUIRE(a.s->revoke_agent_rule(create));
@@ -597,6 +598,111 @@ TEST_CASE("saved rules merge between two apps: each app's added and revoked rule
     REQUIRE(b.s->revoke_agent_rule(patch));
     REQUIRE(a.s->set_agent_mode(AgentPrincipal::chat, AgentMode::ask).ok());
     CHECK(a.s->saved_agent_rules() == std::vector<AgentRule>{create});
+}
+
+namespace {
+
+// The person's own edit of the permissions file, owner-only as the app writes it.
+void edit_by_hand(const std::string& path, const std::string& text) {
+    write_text(path, text);
+#ifndef _WIN32
+    fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+#endif
+}
+
+}  // namespace
+
+TEST_CASE("a rule written by hand applies at the next command, and a file with an error grants nothing") {
+    Fixture f("modes-hand-rule");
+    CHECK_FALSE(f.s->refresh_permissions());
+    edit_by_hand(f.perms, R"({"version": 1, "rules": [{"agent": "claude", "command": "panel.patch"}]})");
+    // The next command of the chat's agent reads the file and runs without a card.
+    REQUIRE(chat(*f.s, "panel.patch", retitle("By hand")).ok);
+    CHECK(f.last_event().allowed_by == "saved_rule");
+    CHECK(f.s->saved_agent_rules() == std::vector<AgentRule>{{"claude", "panel.patch"}});
+    // The app's frame hears of the reload once.
+    CHECK(f.s->refresh_permissions());
+    CHECK_FALSE(f.s->refresh_permissions());
+#ifndef _WIN32
+    // A chmod alone is a change: write access for the group grants nothing,
+    // and its end grants the rule again.
+    fs::permissions(f.perms, fs::perms::group_write, fs::perm_options::add);
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->saved_agent_rules().empty());
+    CHECK(f.s->permission_errors().count == 1);
+    fs::permissions(f.perms, fs::perms::group_write, fs::perm_options::remove);
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->saved_agent_rules() == std::vector<AgentRule>{{"claude", "panel.patch"}});
+#endif
+    // A file with an error grants nothing: the same command asks again.
+    edit_by_hand(f.perms, R"({"version": 1, "rules": [{"agent": "claude", "command": "panel.patch"},
+                                                    {"agent": "claude", "command": "blueprint.open"}]})");
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->saved_agent_rules().empty());
+    CHECK_FALSE(f.s->permission_problems().empty());
+    CHECK(chat(*f.s, "panel.patch", retitle("Asked")).error.code == "command.needs_approval");
+    CHECK(f.title() == "By hand");
+    f.s->registry().cancel_pending();
+}
+
+TEST_CASE("a save onto a file with errors fails and keeps the file, and a card's saved rule is not added") {
+    Fixture f("modes-invalid-save");
+    const std::string text = R"({"version": 1, "modes": {"chat": "accept_edits"}, "rules": [{"agent": "claude"}]})";
+    edit_by_hand(f.perms, text);
+    const Error e = f.s->set_agent_mode(AgentPrincipal::chat, AgentMode::ask);
+    CHECK(e.code == "permissions.read_failed");
+    CHECK(f.s->permission_save_error() == e.message);
+    CHECK(read_text(f.perms) == text);
+    // Allow all holds only after a successful save.
+    CHECK(f.s->set_agent_mode(AgentPrincipal::mcp, AgentMode::allow_all).code == "permissions.read_failed");
+    CHECK(f.s->agent_mode(AgentPrincipal::mcp) == AgentMode::ask);
+    // Always allow on a card adds no rule, and the card keeps waiting.
+    REQUIRE(chat(*f.s, "loader.delete", {{"id", f.loader()}}).error.code == "command.needs_approval");
+    const PendingApproval p = f.s->registry().pending_approvals().at(0);
+    CHECK(f.s->allow_always(p.invocation, RuleScope::saved).code == "permissions.read_failed");
+    CHECK(f.s->saved_agent_rules().empty());
+    CHECK(f.s->registry().pending_approvals().size() == 1);
+    f.s->registry().cancel_pending();
+    CHECK(read_text(f.perms) == text);
+    // Once the person fixes the file, the reload clears the refused save's
+    // message. The person's unsaved Ask still holds, and the file holds
+    // Accept edits, which the Permissions note names.
+    edit_by_hand(f.perms, R"({"version": 1, "modes": {"chat": "accept_edits"}})");
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->permission_errors().count == 0);
+    CHECK(f.s->permission_save_error().empty());
+    CHECK(f.s->agent_mode(AgentPrincipal::chat) == AgentMode::ask);
+    CHECK(f.s->saved_agent_mode(AgentPrincipal::chat) == AgentMode::accept_edits);
+}
+
+TEST_CASE("no rule covers a command whose card the session binds to content or that starts a managed run") {
+    // The session's own predicates, against the commands that a rule may cover.
+    std::size_t bound = 0;
+    for (const auto& d : command_table()) {
+        if (!Session::Impl::manages_instrument(d.name) && d.name != "instrument.save" &&
+            !Session::Impl::replaces_document(d.name) && !Session::Impl::starts_run(d.name))
+            continue;
+        ++bound;
+        INFO(d.name);
+        CHECK_FALSE(rule_command_allowed(d.name));
+    }
+    CHECK(bound == 9);
+}
+
+TEST_CASE("a rule added by hand and a rule from a card at the same time both stay, in the file and in memory") {
+    Fixture f("modes-hand-and-card");
+    const AgentRule hand{"claude", "panel.create"};
+    const AgentRule card{"claude", "loader.delete"};
+    REQUIRE(chat(*f.s, "loader.delete", {{"id", f.loader()}}).error.code == "command.needs_approval");
+    const PendingApproval p = f.s->registry().pending_approvals().at(0);
+    // The person adds a rule by hand while the card waits, then answers Always allow.
+    edit_by_hand(f.perms, R"({"version": 1, "rules": [{"agent": "claude", "command": "panel.create"}]})");
+    REQUIRE(f.s->allow_always(p.invocation, RuleScope::saved).ok());
+    f.s->registry().cancel_pending();
+    CHECK(f.s->saved_agent_rules() == std::vector<AgentRule>{hand, card});
+    CHECK(read_agent_permissions(f.perms).file.rules == std::vector<AgentRule>{hand, card});
+    // The app's own write is no change on disk.
+    CHECK_FALSE(f.s->refresh_permissions());
 }
 
 TEST_CASE("every command gated by session permissions names approval or refusal in its brief") {

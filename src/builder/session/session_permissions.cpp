@@ -4,10 +4,7 @@
 #include "session_internal.h"
 
 #include <algorithm>
-
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
+#include <utility>
 
 namespace caliper_builder {
 
@@ -18,11 +15,11 @@ using nlohmann::json;
 using namespace session_detail;
 using namespace session_internal;
 
-bool manages_instrument(const std::string& name) {
+}  // namespace
+
+bool Session::Impl::manages_instrument(const std::string& name) {
     return name == "instrument.copy" || name == "instrument.rename" || name == "instrument.remove";
 }
-
-}  // namespace
 
 // ---- approvals bound to content --------------------------------------------
 
@@ -208,74 +205,77 @@ AgentMode Session::Impl::mode_of(AgentPrincipal who) const {
 }
 
 Session::Impl::FileStamp Session::Impl::file_stamp() const {
-    FileStamp out;
-    if (options.permissions_file.empty()) return out;
-#ifndef _WIN32
-    struct stat st {};
-    if (::stat(fs::u8path(options.permissions_file).c_str(), &st) != 0) return out;
-    out.exists = true;
-    out.size = static_cast<long long>(st.st_size);
-    out.dev = static_cast<unsigned long long>(st.st_dev);
-    out.ino = static_cast<unsigned long long>(st.st_ino);
-#ifdef __APPLE__
-    out.mtime_ns = static_cast<long long>(st.st_mtimespec.tv_sec) * 1000000000LL + st.st_mtimespec.tv_nsec;
-#else
-    out.mtime_ns = static_cast<long long>(st.st_mtim.tv_sec) * 1000000000LL + st.st_mtim.tv_nsec;
-#endif
-#else
-    std::error_code ec;
-    const fs::path p = fs::u8path(options.permissions_file);
-    out.exists = fs::exists(p, ec);
-    if (out.exists) {
-        out.size = static_cast<long long>(fs::file_size(p, ec));
-        out.mtime_ns = static_cast<long long>(fs::last_write_time(p, ec).time_since_epoch().count());
-    }
-#endif
-    return out;
+    if (options.permissions_file.empty()) return {};
+    return agent_permissions_stamp(options.permissions_file);
 }
 
-int Session::Impl::strictness(AgentMode m) {
-    switch (m) {
-        case AgentMode::read_only: return 0;
-        case AgentMode::ask: return 1;
-        case AgentMode::accept_edits: return 2;
-        case AgentMode::allow_all: return 3;
-    }
-    return 1;
+// The first read, at open: the stamp before the read, kept only when the
+// file could be read, so that an edit during the read or an unreadable file
+// is read again at the next check.
+void Session::Impl::load_perms() {
+    const FileStamp before = file_stamp();
+    AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
+    if (r.readable) stamp = before;
+    perms = r.file;
+    saved = std::move(r.file);
+    perm_errors = r.errors;
+    r.problems.resize(r.listed);
+    perm_problems = std::move(r.problems);
 }
 
-AgentMode Session::Impl::stricter(AgentMode a, AgentMode b) { return strictness(a) <= strictness(b) ? a : b; }
-
-// Before a decision that Allow all would make without a card: when the
-// file changed since the last read or write and no longer holds Allow all
-// for the principal, its mode is lowered to the file's at once. This only
-// ever lowers. Under perm_mutex.
-void Session::Impl::recheck_allow_all(AgentPrincipal who) {
-    if (options.permissions_file.empty() || mode_of(who) != AgentMode::allow_all) return;
+// When the file changed on disk since the last read or write (its stamp),
+// reads it and makes memory what the file holds: its modes, its rules and
+// its problems, with what the person chose in this app and no save wrote yet
+// on top. The rules of this session stay. A file that cannot be read keeps
+// the old stamp, so that the next check reads it again. Returns whether the
+// modes, the rules or the problems changed. Under perm_mutex.
+bool Session::Impl::reload_if_changed() {
+    if (options.permissions_file.empty()) return false;
     const FileStamp now = file_stamp();
-    if (now == stamp) return;
-    const AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
-    stamp = now;
-    const AgentMode in_file = who == AgentPrincipal::chat ? r.file.chat : r.file.mcp;
-    if (in_file == AgentMode::allow_all) return;
-    (who == AgentPrincipal::chat ? perms.chat : perms.mcp) = in_file;
-    (who == AgentPrincipal::chat ? saved.chat : saved.mcp) = in_file;
-    (who == AgentPrincipal::chat ? pending_chat : pending_mcp) = false;
+    if (now == stamp) return false;
+    AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
+    if (r.readable) stamp = now;
+    AgentPermissionsFile next = r.file;
+    if (pending_chat) next.chat = perms.chat;
+    if (pending_mcp) next.mcp = perms.mcp;
+    auto has = [](const std::vector<AgentRule>& v, const AgentRule& rule) {
+        return std::find(v.begin(), v.end(), rule) != v.end();
+    };
+    for (const AgentRule& rule : pending_added)
+        if (!has(next.rules, rule)) next.rules.push_back(rule);
+    for (const AgentRule& rule : pending_revoked)
+        next.rules.erase(std::remove(next.rules.begin(), next.rules.end(), rule), next.rules.end());
+    auto same = [](const AgentPermissionsFile& a, const AgentPermissionsFile& b) {
+        return a.chat == b.chat && a.mcp == b.mcp && a.rules == b.rules;
+    };
+    r.problems.resize(r.listed);  // the error sentences only, as at open
+    const bool changed =
+        !same(next, perms) || !same(r.file, saved) || r.errors != perm_errors || r.problems != perm_problems;
+    perms = std::move(next);
+    saved = std::move(r.file);
+    perm_errors = r.errors;
+    perm_problems = std::move(r.problems);
+    // A save that the file's errors refused needs no note once they are fixed.
+    if (perm_errors == 0 && save_refused) {
+        save_error.clear();
+        save_refused = false;
+    }
+    if (changed) perm_reloaded = true;
+    return changed;
 }
 
 Error Session::Impl::failed_save(Error e) {
     save_error = e.message;
+    save_refused = false;
     return e;
 }
 
 // Saves the permissions, under a lock between apps. The file is read
 // again first, and what the person chose in this app (the pending modes
 // and rules) is always written into it; the rest stays as the file holds
-// it, so a second app's change stays. A re-read only lowers: afterwards
-// a mode in memory takes the file's mode only where that is stricter,
-// and a rule the file no longer holds leaves memory, but nothing the
-// file adds enters it. A file that cannot be read fails the save; one
-// that reads with a problem is replaced with what the session holds.
+// it, so a second app's change stays. Memory then holds what the file
+// holds. A file that cannot be read, or that has errors, fails the save
+// and stays as it is, byte for byte.
 Error Session::Impl::save_perms() {
     if (options.permissions_file.empty()) {
         saved = perms;
@@ -291,7 +291,15 @@ Error Session::Impl::save_perms() {
         return failed_save(Error(caliper_codes::kPermissionsReadFailed,
                                  "The agent permissions could not be saved: their file cannot be read.",
                                  options.permissions_file));
-    AgentPermissionsFile merged = now.problems.empty() ? now.file : perms;
+    if (now.errors > 0) {
+        Error refused = failed_save(Error(caliper_codes::kPermissionsReadFailed,
+                                          "The agent permissions could not be saved: the file has errors. Fix them, "
+                                          "then choose again.",
+                                          options.permissions_file));
+        save_refused = true;
+        return refused;
+    }
+    AgentPermissionsFile merged = now.file;
     if (pending_chat) merged.chat = perms.chat;
     if (pending_mcp) merged.mcp = perms.mcp;
     auto has = [](const std::vector<AgentRule>& v, const AgentRule& r) {
@@ -301,18 +309,18 @@ Error Session::Impl::save_perms() {
         if (!has(merged.rules, r)) merged.rules.push_back(r);
     for (const AgentRule& r : pending_revoked)
         merged.rules.erase(std::remove(merged.rules.begin(), merged.rules.end(), r), merged.rules.end());
-    if (Error e = write_agent_permissions(options.permissions_file, merged)) return failed_save(e);
-    stamp = file_stamp();
-    perms.chat = stricter(perms.chat, merged.chat);
-    perms.mcp = stricter(perms.mcp, merged.mcp);
-    perms.rules.erase(std::remove_if(perms.rules.begin(), perms.rules.end(),
-                                     [&](const AgentRule& r) { return !has(merged.rules, r); }),
-                      perms.rules.end());
+    // The stamp of the file this save wrote, so that an edit right after the
+    // rename still reads as a change.
+    if (Error e = write_agent_permissions(options.permissions_file, merged, &stamp)) return failed_save(e);
+    perms = merged;
     saved = std::move(merged);
     pending_chat = pending_mcp = false;
     pending_added.clear();
     pending_revoked.clear();
+    perm_problems.clear();
+    perm_errors = 0;
     save_error.clear();
+    save_refused = false;
     return {};
 }
 
@@ -334,7 +342,9 @@ ApprovalDecision Session::Impl::policy(const CommandDescriptor& d, const Command
     c.bound = base == ApprovalDecision::ask && is_bound(key);
     c.python = base == ApprovalDecision::ask && (starts_run(inv.name) || python_pending(key));
     std::lock_guard<std::mutex> lock(perm_mutex);
-    if (base == ApprovalDecision::ask) recheck_allow_all(who);
+    // The first governed command after an edit of the file on disk decides
+    // by the new file.
+    reload_if_changed();
     c.mode = mode_of(who);
     const std::string rule = permission_rule_key(inv);
     c.session_rule = (who == AgentPrincipal::chat ? chat_session_rules : mcp_session_rules).count(rule) > 0;
@@ -471,10 +481,11 @@ void Session::end_chat_session() {
 
 bool Session::approval_offers_rules(const CommandInvocation& parked) const {
     const AgentPrincipal who = agent_principal(parked);
+    // rule_command_allowed() refuses the commands whose card is bound to
+    // content and the start or fork of a managed run; a Python loader is
+    // known only at decision time.
     if (who == AgentPrincipal::none || !rule_command_allowed(permission_rule_key(parked))) return false;
-    const std::string key = Impl::invocation_key(parked);
-    if (manages_instrument(parked.name) || parked.name == "instrument.save" || Impl::replaces_document(parked.name) ||
-        impl_->python_pending(key) || Impl::starts_run(parked.name)) return false;
+    if (impl_->python_pending(Impl::invocation_key(parked))) return false;
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
     return who == AgentPrincipal::mcp || !impl_->rule_agent(who).empty();
 }
@@ -494,14 +505,27 @@ Error Session::allow_always(const CommandInvocation& parked, RuleScope scope) {
         return {};
     }
     const AgentRule rule{im.rule_agent(who), key};
-    if (std::find(im.perms.rules.begin(), im.perms.rules.end(), rule) == im.perms.rules.end())
-        im.perms.rules.push_back(rule);
+    auto has = [](const std::vector<AgentRule>& v, const AgentRule& r) {
+        return std::find(v.begin(), v.end(), r) != v.end();
+    };
+    const bool held = has(im.perms.rules, rule), added = has(im.pending_added, rule),
+               revoked = has(im.pending_revoked, rule);
+    if (!held) im.perms.rules.push_back(rule);
     // The person's choice is always written, also when memory holds it already.
     im.pending_revoked.erase(std::remove(im.pending_revoked.begin(), im.pending_revoked.end(), rule),
                              im.pending_revoked.end());
-    if (std::find(im.pending_added.begin(), im.pending_added.end(), rule) == im.pending_added.end())
-        im.pending_added.push_back(rule);
-    return im.save_perms();
+    if (!added) im.pending_added.push_back(rule);
+    const Error e = im.save_perms();
+    // A saved rule holds only once the file holds it, as Allow all does.
+    if (e) {
+        if (!held)
+            im.perms.rules.erase(std::remove(im.perms.rules.begin(), im.perms.rules.end(), rule), im.perms.rules.end());
+        if (!added)
+            im.pending_added.erase(std::remove(im.pending_added.begin(), im.pending_added.end(), rule),
+                                   im.pending_added.end());
+        if (revoked) im.pending_revoked.push_back(rule);
+    }
+    return e;
 }
 
 std::vector<AgentRule> Session::saved_agent_rules() const {
@@ -525,6 +549,21 @@ bool Session::revoke_agent_rule(const AgentRule& rule) {
 std::vector<std::string> Session::permission_problems() const {
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
     return impl_->perm_problems;
+}
+
+PermissionErrors Session::permission_errors() const {
+    std::lock_guard<std::mutex> lock(impl_->perm_mutex);
+    PermissionErrors out;
+    out.count = impl_->perm_errors;
+    if (!impl_->perm_problems.empty()) out.first = impl_->perm_problems.front();
+    return out;
+}
+
+bool Session::refresh_permissions() {
+    std::unique_lock<std::mutex> lock(impl_->perm_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    impl_->reload_if_changed();
+    return std::exchange(impl_->perm_reloaded, false);
 }
 
 }  // namespace caliper_builder

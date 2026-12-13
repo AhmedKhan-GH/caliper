@@ -93,9 +93,10 @@
 // edits (an edit of the open blueprint), Allow all or a rule, unless its approval
 // is bound to content (a data-loss card); a rule never covers a Python run.
 // What a mode or rule allowed is journaled with "allowed_by". Modes and rules
-// change only through the functions below, which the app's own UI calls; no
-// command reads or sets them. The modes and the saved rules are kept in
-// SessionOptions::permissions_file when it is given.
+// change only through the functions below, which the app's own UI calls, and
+// through the person's edits of SessionOptions::permissions_file, which the
+// session reloads when the file changes on disk; no command reads or sets
+// them. The modes and the saved rules are kept in that file when it is given.
 //
 // Threads. Commands run where the registry runs them: invoke() on the calling
 // thread, or the queue's drain(). open_blueprint() and resolve() may be called
@@ -302,6 +303,12 @@ struct SessionOptions {
 // A rule's reach when the person answers a card: this session, or saved.
 enum class RuleScope { session, saved };
 
+// The errors of the agent permissions file in brief: how many, and the first.
+struct PermissionErrors {
+    std::size_t count = 0;
+    std::string first;  // "" without errors
+};
+
 // The open blueprint as the app reads it.
 struct OpenBlueprint {
     blueprint::Blueprint blueprint;
@@ -412,14 +419,17 @@ public:
     // launches, until the person sets another. Allow all takes effect only
     // after a successful save. Another mode takes effect at once, also when
     // its save fails; the error is returned and permission_save_error() keeps
-    // it until a later save succeeds.
+    // it until a later save succeeds. A file with errors (permission_problems())
+    // fails every save with permissions.read_failed and stays as it is.
     Error set_agent_mode(AgentPrincipal who, AgentMode mode);
     // The mode that the permissions file holds, as the session last read or
     // wrote it; after a failed save it differs from agent_mode().
     AgentMode saved_agent_mode(AgentPrincipal who) const;
-    // Why the last save of the permissions failed; "" after a successful one.
+    // Why the last save of the permissions failed; "" after a successful one,
+    // and after a reload that finds the errors that refused it fixed.
     // Each save reads the file again and changes only what this session
-    // changed, so a second app's change stays.
+    // changed, so a second app's change or the person's edit stays, and
+    // memory then holds what the file holds.
     std::string permission_save_error() const;
     // The side chat's agent id, whose saved rules apply to the chat ("" for
     // none). The chat calls it when its agent starts.
@@ -434,15 +444,32 @@ public:
     bool approval_offers_rules(const CommandInvocation& parked) const;
     // Adds the rule a card's answer gives for the parked invocation's own
     // command and agent, before the app approves it; the saved scope writes
-    // the file. permissions.no_rule when the card offers none.
+    // the file, and its rule holds only once the save succeeds: a failed save
+    // adds no rule and returns its error. permissions.no_rule when the card
+    // offers none.
     Error allow_always(const CommandInvocation& parked, RuleScope scope);
     std::vector<AgentRule> saved_agent_rules() const;
     // Removes a saved rule and writes the file; false when there was none.
     bool revoke_agent_rule(const AgentRule& rule);
     // The chat's agent id (set_chat_agent()), or "".
     std::string chat_agent() const;
-    // What reading the permissions file ignored, one sentence each.
+    // The errors of the permissions file, one sentence each in the reader's
+    // order, for the first 4096 (permissions.h): set at open and at each
+    // reload, and cleared by a successful save. While there are any, the file
+    // grants nothing.
     std::vector<std::string> permission_problems() const;
+    // How many errors the file has, and the first, without a copy of the list.
+    PermissionErrors permission_errors() const;
+    // Reads the permissions file again when it changed on disk since the last
+    // read or write (its size, modification time, identity, permission bits
+    // and owner), as the policy also does before each governed decision.
+    // Memory then holds the file's modes, rules and errors, with what the
+    // person chose in this app and no save wrote yet on top; the rules of
+    // this session stay. True once after each reload, on any thread, that
+    // changed the modes, the rules or the errors. It never waits: while
+    // another thread holds the permissions, it returns false and the next
+    // call checks again. The app calls it once per frame.
+    bool refresh_permissions();
 
     // The open blueprint, or nothing.
     std::optional<OpenBlueprint> open_blueprint() const;

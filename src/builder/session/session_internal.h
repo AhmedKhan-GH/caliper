@@ -251,25 +251,23 @@ struct Session::Impl {
     AgentPermissionsFile perms;
     AgentPermissionsFile saved;  // what the file holds, as last read or written
     std::string save_error;      // why the last save failed; "" after a successful one
+    bool save_refused = false;   // the last save failed because the file had errors
     // What the person chose in this app and no save has written yet: always
     // written by the next save, whatever the file holds.
     bool pending_chat = false, pending_mcp = false;
     std::vector<AgentRule> pending_added, pending_revoked;
     // The permissions file's size, modification time and identity at the
     // last read or write, so that a changed file is noticed without a read.
-    struct FileStamp {
-        bool exists = false;
-        long long size = 0, mtime_ns = 0;
-        unsigned long long dev = 0, ino = 0;
-        bool operator==(const FileStamp& o) const {
-            return exists == o.exists && size == o.size && mtime_ns == o.mtime_ns && dev == o.dev && ino == o.ino;
-        }
-    };
+    using FileStamp = AgentPermissionsStamp;
     FileStamp stamp;
+    // A reload changed the modes, the rules or the problems since the last
+    // refresh_permissions() said so.
+    bool perm_reloaded = false;
     std::string chat_agent;
     std::set<std::string> chat_session_rules;
     std::set<std::string> mcp_session_rules;
-    std::vector<std::string> perm_problems;
+    std::vector<std::string> perm_problems;  // the error sentences that the reader kept
+    std::size_t perm_errors = 0;             // every error of the file
     std::pair<std::string, ApprovalNote> last_note;
     std::mutex close_mutex;
     bool closed = false;
@@ -397,6 +395,7 @@ struct Session::Impl {
 
     // ---- content-bound approvals and agent permissions (session_permissions.cpp) ----
     static bool replaces_document(const std::string& name);
+    static bool manages_instrument(const std::string& name);
     Content content_of(const CommandInvocation& inv);
     nlohmann::json bind_content(const CommandInvocation& inv);
     static std::string invocation_key(const CommandInvocation& inv);
@@ -409,9 +408,8 @@ struct Session::Impl {
     std::string rule_agent(AgentPrincipal who) const;
     AgentMode mode_of(AgentPrincipal who) const;
     FileStamp file_stamp() const;
-    static int strictness(AgentMode m);
-    static AgentMode stricter(AgentMode a, AgentMode b);
-    void recheck_allow_all(AgentPrincipal who);
+    void load_perms();
+    bool reload_if_changed();
     Error failed_save(Error e);
     Error save_perms();
     ApprovalDecision policy(const CommandDescriptor& d, const CommandInvocation& inv);
