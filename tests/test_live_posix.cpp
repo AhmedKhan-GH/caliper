@@ -534,24 +534,37 @@ TEST_CASE("live/posix: a dead control of another protocol version is reclaimed o
     Producer child(test);
     child.expect_reply();
     const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
-    {
-        const int fd = shm_open(ctl_name(test.token).c_str(), O_RDWR, 0);
+    // Give the control and both views the other version, as its client writes them.
+    for (const auto& name : {ctl_name(test.token), seg_name(test.token, 1), seg_name(test.token, 2)}) {
+        const int fd = shm_open(name.c_str(), O_RDWR, 0);
         REQUIRE(fd >= 0);
-        void* p = mmap(nullptr, ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        void* p = mmap(nullptr, sizeof(CaliperLiveSegmentHeader), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         close(fd);
         REQUIRE(p != MAP_FAILED);
-        static_cast<CaliperLiveControl*>(p)->version = CALIPER_LIVE_PROTOCOL_VERSION + 1;
-        munmap(p, ctl_bytes());
+        // The version follows the magic in the control and in the view header.
+        static_assert(offsetof(CaliperLiveControl, version) == offsetof(CaliperLiveSegmentHeader, version));
+        static_cast<CaliperLiveSegmentHeader*>(p)->version = CALIPER_LIVE_PROTOCOL_VERSION + 1;
+        munmap(p, sizeof(CaliperLiveSegmentHeader));
     }
     // The producer runs: its control and record stay.
     CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
     CHECK(shm_exists(ctl_name(test.token)));
     REQUIRE(kill(child.pid, SIGKILL) == 0);
     REQUIRE(child.finish() >= 0);
-    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
-    CHECK_FALSE(std::filesystem::exists(path));
-    CHECK_FALSE(shm_exists(ctl_name(test.token)));
-    CHECK(open_client(test.root.c_str(), test.token.c_str()));
+    SUBCASE("the session list reclaims it through its record") {
+        CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+        CHECK_FALSE(std::filesystem::exists(path));
+        CHECK_FALSE(shm_exists(ctl_name(test.token)));
+        CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+        CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
+        CHECK(open_client(test.root.c_str(), test.token.c_str()));
+    }
+    SUBCASE("a client open of the token reclaims it through its table") {
+        auto next = open_client(test.root.c_str(), test.token.c_str());
+        REQUIRE_MESSAGE(next, caliper_live_last_error());
+        CHECK_FALSE(shm_exists(seg_name(test.token, 1)));
+        CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
+    }
 }
 #endif
 

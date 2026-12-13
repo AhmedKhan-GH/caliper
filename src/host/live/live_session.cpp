@@ -435,7 +435,8 @@ struct CtlPeek {
     bool     ok = false;
     uint64_t magic = 0;
     int32_t  client_pid = 0;
-    int32_t  any_version_pid = 0;   // from a control with the Caliper magic, of any protocol
+    int32_t  any_version_pid = 0;   // also set for a control of another protocol version; then
+                                    // segments has its rows, and the other fields are not valid
     uint64_t start_ms = 0;
     uint32_t state = 0;
     int32_t  views = 0;
@@ -453,15 +454,16 @@ CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
     const auto* c = static_cast<const CaliperLiveControl*>(p);
     r.inspected = true;
     r.magic = load_acquire(&c->magic);
-    // Shared structs are append-only, so the PID has one position in each version.
-    if (r.magic == CALIPER_LIVE_CTL_MAGIC) r.any_version_pid = c->client_pid;
-    if (r.magic == CALIPER_LIVE_CTL_MAGIC && c->version == CALIPER_LIVE_PROTOCOL_VERSION &&
+    // Shared structs are append-only, so a control of another protocol version
+    // with the same table shape has its PID and its rows in the same positions.
+    if (r.magic == CALIPER_LIVE_CTL_MAGIC &&
         c->struct_size >= sizeof(CaliperLiveControl) && c->struct_size <= len &&
         c->entry_size == sizeof(CaliperLiveViewEntry) &&
         c->max_views == CALIPER_LIVE_MAX_VIEWS && c->client_pid > 0 &&
         cstr(c->session, sizeof c->session) == session) {
-        r.ok = true;
-        r.client_pid = c->client_pid;
+        r.any_version_pid = c->client_pid;
+        r.ok = c->version == CALIPER_LIVE_PROTOCOL_VERSION;
+        r.client_pid = r.ok ? c->client_pid : 0;
         r.start_ms = c->start_unix_ms;
         r.state = load_acquire(&c->state);
         r.viewer_pid = load_acquire(&c->viewer_pid);
@@ -572,7 +574,14 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
     const auto* h = static_cast<const CaliperLiveSegmentHeader*>(p);
     // The comparison of two stored PIDs needs no process lookup. Only Apple
     // passes pid 0, and Apple has one PID namespace.
-    const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && h->version == CALIPER_LIVE_PROTOCOL_VERSION &&
+#ifdef __APPLE__
+    // A dead Apple session of another protocol version stays reclaimable. Its
+    // views carry that version, and the caller gives the PID of their writer.
+    const bool version_ok = h->version == CALIPER_LIVE_PROTOCOL_VERSION || pid != 0;
+#else
+    const bool version_ok = h->version == CALIPER_LIVE_PROTOCOL_VERSION;
+#endif
+    const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && version_ok &&
                        h->struct_size >= sizeof(*h) && h->segment_bytes == (uint64_t)st.st_size &&
                        h->view_id == id && h->writer_pid > 0 &&
                        (pid ? h->writer_pid == pid : !pid_alive(h->writer_pid))
@@ -744,7 +753,7 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
     for (const auto& segment : names)
-        if (!reclaim_view(session, segment, stale ? stale->pid : ctl.client_pid, &ctl)) complete = false;
+        if (!reclaim_view(session, segment, stale ? stale->pid : ctl.any_version_pid, &ctl)) complete = false;
     // Keep the control and record for a later listing on any incomplete step.
     complete = complete && control_is_current(session, st, ctl) &&
                (shm_unlink(name.c_str()) == 0 || errno == ENOENT);
