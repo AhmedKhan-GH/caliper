@@ -1656,11 +1656,22 @@ TEST_CASE("live/net: a slot allocation loss preserves the last snapshot and the 
     CHECK(loss->seq == failed.seq);
     CHECK_FALSE(source->last_snapshot_loss(image->key).has_value());
     std::vector<caliper_live::SourceView> changed;
-    source->sync(&changed);
+    const auto& offered = source->sync(&changed) ? changed : views;
+    REQUIRE(std::any_of(offered.begin(), offered.end(), [&](const auto& v) {
+        return v.name == heat->name && v.key == heat->key && v.kind == heat->kind;
+    }));
     CHECK(source->data_view_of(heat->key, nullptr, nullptr));
     caliper_live::Snapshot next;
     CHECK_FALSE(source->take(heat->key, good.seq, &next));
     CHECK(*static_cast<float*>(good.host_base) == 1.0f);
+
+    // Drop the original claim before reading the published snapshot again.
+    source->unclaim(heat->key);
+    caliper_live::Snapshot published;
+    REQUIRE(source->take(heat->key, 0, &published));
+    CHECK(published.seq == good.seq);
+    CHECK(published.slot == good.slot);
+    CHECK(*static_cast<float*>(published.host_base) == 1.0f);
 
     const auto recovered = send_heat(3.0f);
     REQUIRE(viewer_caught_up(producer));
