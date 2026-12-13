@@ -250,6 +250,20 @@ std::vector<std::tuple<std::string, std::string, std::string>> scan_assets_dir(c
     return out;
 }
 
+// True when a local session shows this source of an offer. That is the source
+// of the default data view. On Linux, an offer without one shows its first
+// source, as a request without a source name does. The offer itself stays as
+// the program gave it, so the view list on the network does not change.
+bool local_selects(const OfferDesc& offer, const std::string& source) {
+    const Json* def = offer.default_view.find("source");
+    if (def && def->is_string()) return def->as_string() == source;
+#ifdef __linux__
+    return !offer.sources.empty() && offer.sources.front().name == source;
+#else
+    return false;
+#endif
+}
+
 bool offers_equal(const OfferDesc& a, const OfferDesc& b) {
     if (a.name != b.name || a.kind != b.kind || a.sources.size() != b.sources.size()) return false;
     for (size_t i = 0; i < a.sources.size(); ++i) {
@@ -2017,12 +2031,6 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
         offer_desc.default_view = resolve_data_view(offer_desc, parsed, series_retain_);
     } else {
         offer_desc.default_view = auto_default_data_view(offer_desc);
-#ifdef __linux__
-        // The implicit local selection is the first source, as for a request
-        // without a source name. trigger_source and update_source use this key.
-        if (!offer_desc.sources.empty())
-            offer_desc.default_view.set("source", offer_desc.sources.front().name);
-#endif
     }
 
     {
@@ -2126,12 +2134,9 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
             }
         }
         offer_snapshot = vr.offer;
-        if (local_.is_open()) {
-            const Json* def_src = vr.offer.default_view.find("source");
-            if (def_src && def_src->is_string() && def_src->as_string() == source_name) {
-                local_hit = true;
-                default_dv = vr.offer.default_view;
-            }
+        if (local_.is_open() && local_selects(vr.offer, source_name)) {
+            local_hit = true;
+            default_dv = vr.offer.default_view;
         }
         for (const auto& [gid, gr] : groups_) {
             if (gr.view != view_name || gr.members.empty()) continue;
@@ -2259,10 +2264,7 @@ void SessionImpl::trigger_source(const std::string& view_name, const std::string
         auto git = vr.getters.find(source_name);
         if (git == vr.getters.end()) return;
         getter = git->second;
-        if (local_.is_open()) {
-            const Json* def_src = vr.offer.default_view.find("source");
-            if (def_src && def_src->is_string() && def_src->as_string() == source_name) needed = true;
-        }
+        if (local_.is_open() && local_selects(vr.offer, source_name)) needed = true;
         if (!needed) {
             for (const auto& [gid, gr] : groups_) {
                 if (gr.view != view_name || gr.members.empty()) continue;

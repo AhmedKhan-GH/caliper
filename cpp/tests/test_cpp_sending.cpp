@@ -325,6 +325,9 @@ TEST_CASE("multi-source offer and VIEW_REQUEST switch sources, indices, and mosa
     REQUIRE(viewer.connect(sess.stream_url()));
     wire::Views views;
     REQUIRE(viewer.wait_for<wire::Views>(&views));
+    // An offer without a default data view names no source in the view list, on each platform.
+    for (const auto& vi : views.list)
+        if (vi.name == "layers") CHECK_FALSE((vi.default_view.is_object() && vi.default_view.find("source")));
 
     // Subscribe with default data view (conv, index channel=0)
     wire::Subscribe sub;

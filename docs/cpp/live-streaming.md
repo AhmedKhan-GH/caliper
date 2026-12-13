@@ -36,7 +36,7 @@ On macOS, Caliper App, Caliper Viewer (`caliper-viewer`), and `caliper::embed::C
 
 An attached viewer writes a timestamp heartbeat into the shared control block on every poll. `Session::attached()` counts an open local session as one attached viewer when that heartbeat stays within 1 second. It then adds any attached WebSocket viewers.
 
-Use `Session::local_attached()` to check only the local heartbeat. A Linux reader retains exclusive access until it releases its last claim and disconnects. If the reader crashes, start a new session. A heartbeat timeout cannot release a slot that a GPU can still read.
+Use `Session::local_attached()` to check only the local heartbeat. On Linux, one reader holds a lock on the session until it releases its last claim and disconnects. The kernel releases the lock when the reader exits, and another reader can then attach. A heartbeat timeout cannot release a slot that a GPU can still read. On macOS, when a viewer detaches or exits, its heartbeat expires after 1 second and another viewer can attach.
 
 The calls `close_local()` and `close()` mark the session closed, unlink its segments and remove the discovery file. Existing reader mappings stay valid. Neither call waits for the GPU. A view call that is in progress during `close_local()`, `open_local()`, `remove()` or a new `offer()` of its view publishes nothing after that call. Its data does not go to the new session or to the new view.
 
