@@ -704,3 +704,222 @@ TEST_CASE("an append after a correction to the final series stamp does not rewin
     CHECK(f.history.window("act", 4, 4).empty());
     CHECK(f.history.window("quiet", 6, 6).size() == 1);
 }
+
+namespace {
+
+std::vector<std::int64_t> kept_steps_of(const StepHistory& history, const std::string& source) {
+    std::vector<std::int64_t> out;
+    for (const auto& item : history.window(source, 0, 1 << 20)) out.push_back(item.first);
+    return out;
+}
+
+std::vector<std::string> warnings_of(LiveCatalog& catalog, const std::string& id) {
+    const auto described = catalog.describe(id);
+    REQUIRE(described.entry);
+    return described.entry->warnings;
+}
+
+blueprint::Blueprint series_blueprint(const std::string& id, const std::string& catalog, int depth) {
+    const auto parsed = blueprint::parse_toml("caliper_blueprint = 4\n[[source]]\nid = '" + id + "'\ncatalog = '" +
+                                              catalog + "'\nhistory = " + std::to_string(depth) + "\n");
+    REQUIRE(parsed.ok());
+    return parsed.blueprint;
+}
+
+}  // namespace
+
+TEST_CASE("an instrument opened during the run receives the series from its first step") {
+    // No source reads the series while the run trains, so its raw ring keeps 64 steps.
+    Fixture f;
+    std::vector<float> values;
+    std::vector<std::int64_t> steps;
+    for (int i = 0; i < 300; ++i) {
+        values.push_back(float(i) * 0.5f);
+        steps.push_back(i);
+        if (i % 50 == 49) f.catalog->apply(true, "run", {stamped_series("accuracy", i, values, steps)});
+    }
+    CHECK(f.history.window("live:accuracy", 0, 1000).size() == 64);
+
+    // The instrument opens. The next frame fills its ring from step 0 although the series did not change.
+    f.history.configure(series_blueprint("accuracy", "live:accuracy", 65536));
+    f.catalog->apply(true, "run", {stamped_series("accuracy", 299, values, steps)});
+    const auto kept = f.history.window("accuracy", 0, 1000);
+    REQUIRE(kept.size() == 300);
+    for (int i = 0; i < 300; ++i) {
+        CHECK(kept[i].first == i);
+        CHECK(kept[i].second.element(0) == float(i) * 0.5f);
+    }
+    CHECK(warnings_of(*f.catalog, "live:accuracy").empty());
+
+    // The run continues: each new value follows at its step.
+    values.push_back(150);
+    steps.push_back(300);
+    f.catalog->apply(true, "run", {stamped_series("accuracy", 300, values, steps)});
+    CHECK(f.history.window("accuracy", 0, 1000).size() == 301);
+    CHECK(f.history.at("accuracy", 300)->second.element(0) == 150);
+}
+
+TEST_CASE("an instrument opened after the run ended receives the series from its first step") {
+    Fixture f;
+    const std::vector<float> values{5, 4, 3, 2, 1};
+    const auto ended = stamped_series("loss", 1, values, {0, 1, 2, 3, 4});
+    f.finished = true;
+    f.catalog->apply(true, "run", {ended}, {false, true, {}});
+    f.history.configure(series_blueprint("loss", "live:loss", 4096));
+    f.catalog->apply(true, "run", {ended}, {false, true, {}});
+    CHECK(kept_steps_of(f.history, "loss") == std::vector<std::int64_t>{0, 1, 2, 3, 4});
+}
+
+TEST_CASE("a correction before an append keeps the corrected boundary") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> quiet_values{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet_values, {0, 9});
+    const std::vector<float> initial{10, 11, 12, 13, 14};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 1, 2, 3, 4}), quiet});
+    // The last stamp is corrected to 1 and a sixth value at step 2 arrives in the same frame.
+    const std::vector<float> next{10, 11, 12, 13, 14, 15};
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, next, {0, 1, 2, 3, 1, 2}), quiet});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3});
+    CHECK(f.history.at("act", 1)->second.element(0) == 14);
+    CHECK(f.history.at("act", 2)->second.element(0) == 15);
+    CHECK(f.history.at("act", 3)->second.element(0) == 13);
+    // No new epoch: the other source keeps its later step.
+    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0, 9});
+}
+
+TEST_CASE("a correction that puts a stamp out of order keeps the steps around it") {
+    Fixture f("history = 64\n");
+    const std::vector<float> initial{10, 11, 12, 13, 14};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, initial, {0, 1, 2, 3, 4})});
+    const std::vector<float> corrected{10, 11, 22, 13, 14};
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, corrected, {0, 1, 0, 3, 4})});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 3, 4});
+    CHECK(f.history.at("act", 0)->second.element(0) == 22);
+    // A value without a stamp is not kept.
+    const std::vector<float> appended{10, 11, 22, 13, 14, 15, 16};
+    f.catalog->apply(true, "s1", {stamped_series("act", 3, appended, {0, 1, 0, 3, 4, INT64_MIN, 6})});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 3, 4, 6});
+}
+
+TEST_CASE("a series whose first values left the stream says where its history begins") {
+    Fixture f("history = 64\n");
+    // The view holds the newest four of ten values.
+    std::vector<float> values{6, 7, 8, 9};
+    auto late = stamped_series("act", 1, values, {6, 7, 8, 9});
+    late.series_total = 10;
+    f.catalog->apply(true, "s1", {late});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{6, 7, 8, 9});
+    const auto warnings = warnings_of(*f.catalog, "live:act");
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("The history before step 6 is unavailable") == 0);
+
+    // The window slides: the ring keeps the steps that left the view.
+    values = {8, 9, 10, 11};
+    auto slid = stamped_series("act", 2, values, {8, 9, 10, 11});
+    slid.series_total = 12;
+    f.catalog->apply(true, "s1", {slid});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{6, 7, 8, 9, 10, 11});
+    // The note names the first step that the source lacks, not the first step of the view.
+    REQUIRE(warnings_of(*f.catalog, "live:act").size() == 1);
+    CHECK(warnings_of(*f.catalog, "live:act")[0].find("The history before step 6 is unavailable") == 0);
+}
+
+TEST_CASE("a spent history budget shortens the chart, says so, and never stops the display") {
+    StepHistory history(64);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    history.configure(series_blueprint("act", "live:act", 65536));
+    std::vector<float> values;
+    std::vector<std::int64_t> steps;
+    for (int i = 0; i < 100; ++i) {
+        values.push_back(float(i));
+        steps.push_back(i);
+        catalog.apply(true, "s1", {stamped_series("act", i + 1, values, steps)});
+        // Each frame serves the newest copy of the whole series.
+        const auto read = catalog.read("live:act", {});
+        REQUIRE(read.tensor.valid());
+        REQUIRE(read.tensor.numel() == std::uint64_t(i + 1));
+        CHECK(read.tensor.element(i) == float(i));
+    }
+    const auto kept = kept_steps_of(history, "act");
+    REQUIRE_FALSE(kept.empty());
+    CHECK(kept.size() < 100);
+    CHECK(kept.back() == 99);
+    const auto warnings = warnings_of(catalog, "live:act");
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("is unavailable, because the history budget") != std::string::npos);
+}
+
+TEST_CASE("memory pressure leaves the series live and the history returns afterwards") {
+    Fixture f("history = 64\n");
+    std::vector<float> values{0, 1, 2, 3};
+    std::vector<std::int64_t> steps{0, 1, 2, 3};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, values, steps)});
+    f.history.shrink_for_pressure();
+    values.push_back(4);
+    steps.push_back(4);
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, values, steps)});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{3, 4});
+    REQUIRE(warnings_of(*f.catalog, "live:act").size() == 1);
+    CHECK(warnings_of(*f.catalog, "live:act")[0].find("memory pressure") != std::string::npos);
+    CHECK(f.catalog->read("live:act", {}).tensor.numel() == 5);
+
+    f.history.resume_after_pressure();
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, values, steps)});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4});
+    CHECK(warnings_of(*f.catalog, "live:act").empty());
+}
+
+TEST_CASE("a series without step stamps says that it keeps only arriving values") {
+    Fixture f("history = 64\n");
+    f.run_step = 7;
+    const std::vector<float> values{1, 2, 3};
+    auto plain = frame("act", 1, values, std::nullopt);
+    plain.kind = CALIPER_LIVE_KIND_SERIES;
+    plain.series_total = 3;
+    f.catalog->apply(true, "s1", {plain});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{7});
+    const auto warnings = warnings_of(*f.catalog, "live:act");
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("has no step stamps") != std::string::npos);
+}
+
+TEST_CASE("a full view that slides keeps every step that passed through it") {
+    Fixture f("history = 65536\n");
+    const int window = 512;
+    std::vector<float> values(window);
+    std::vector<std::int64_t> steps(window);
+    for (int total = window; total <= 3 * window; total += 7) {
+        for (int i = 0; i < window; ++i) {
+            steps[i] = total - window + i;
+            values[i] = float(steps[i]);
+        }
+        auto f1 = stamped_series("act", total, values, steps);
+        f1.series_total = total;
+        f.catalog->apply(true, "s1", {f1});
+    }
+    const auto kept = f.history.window("act", 0, 1 << 20);
+    const int last = window + ((2 * window) / 7) * 7 - 1;
+    REQUIRE(kept.size() == std::size_t(last + 1));
+    for (int i = 0; i <= last; ++i) {
+        CHECK(kept[i].first == i);
+        CHECK(kept[i].second.element(0) == float(i));
+    }
+}
+
+TEST_CASE("another attachment to a kept run keeps the older steps and gives no warning") {
+    Fixture f("history = 64\n");
+    f.history.select_run("run-1");
+    f.history.configure(series_blueprint("act", "live:act", 64));
+    const std::vector<float> early{0, 1, 2, 3, 4, 5};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, early, {0, 1, 2, 3, 4, 5})});
+    f.catalog->apply(false, "", {});
+    // The new attachment holds only the newest four of ten values.
+    const std::vector<float> late{6, 7, 8, 9};
+    auto held = stamped_series("act", 1, late, {6, 7, 8, 9});
+    held.series_total = 10;
+    f.catalog->apply(true, "s2", {held});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+    CHECK(warnings_of(*f.catalog, "live:act").empty());
+}

@@ -398,6 +398,7 @@ struct StepHistory::Impl {
         std::uint64_t bytes = 0;
         std::uint64_t step_bytes = 0;         // largest value in the mixed-shape ring
         std::string note;                     // why the budget shortened it
+        bool sync_failed = false;             // the chain cannot reduce a series value, so sync_series() does not retry
         std::vector<std::int64_t> shape;
         DType dtype = DType::f32;
     };
@@ -437,6 +438,9 @@ struct StepHistory::Impl {
     std::map<std::string, std::int64_t> newest;
     std::shared_ptr<CatalogIds> ids = std::make_shared<CatalogIds>();
 
+    std::uint64_t epochs = 0;                 // new epochs so far, in every run
+    // Memory pressure is at warning or critical: sync_series() does not refill.
+    bool pressure = false;
     std::string run;
     blueprint::Blueprint blueprint;
     std::string instrument_id;
@@ -773,12 +777,41 @@ struct StepHistory::Impl {
         play = 0;
     }
 
+    // The raw ring of a stamped live series, made when absent, with the depth that the
+    // project and the open blueprint ask now; true when a depth grew.
+    bool series_raw_ring(const std::string& catalog_id, std::uint32_t kind) {
+        if (catalog_id.rfind("live:", 0) != 0) return false;
+        auto raw = rings.find(catalog_id);
+        // Wire protocol limit: CALIPER_NET_MAX_VIEWS is 256 per session.
+        const auto raw_count =
+            std::count_if(rings.begin(), rings.end(), [](const auto& entry) { return entry.second.raw_view; });
+        if (raw == rings.end() && raw_count < 256) {
+            Ring ring;
+            ring.raw_view = true;
+            ring.series = true;
+            ring.plan.catalog = catalog_id;
+            ring.plan.declared = true;
+            ring.plan.requested = raw_request(catalog_id);
+            ring.depth = ring.plan.requested;
+            raw = rings.emplace(catalog_id, std::move(ring)).first;
+        }
+        if (raw == rings.end()) return false;
+        raw->second.series = true;
+        raw->second.kind = kind;
+        raw->second.dims.clear();
+        const std::int64_t want = raw_request(catalog_id);
+        if (want <= raw->second.plan.requested) return false;
+        raw->second.plan.requested = want;
+        return true;
+    }
+
     // A new epoch at `step`: every source forgets its kept steps after
     // `step`, which belong to the run before the restart, and keeps the
     // steps up to it, which a fork shares with the run it came from. Each
     // view's newest step drops to `step`, so that the other views of the new
     // run continue in this epoch; a cursor held after `step` goes live.
     void new_epoch(std::int64_t step) {
+        ++epochs;
         for (auto& [id, r] : rings)
             for (auto it = r.values.upper_bound(step); it != r.values.end();) {
                 r.bytes -= it->second.nbytes();
@@ -827,6 +860,7 @@ std::uint64_t StepHistory::budget_bytes() const {
 
 void StepHistory::shrink_for_pressure() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->pressure = true;
     impl_->refresh_cursor_scope();
     impl_->inactive.clear();
     impl_->saved_instruments.clear();
@@ -874,6 +908,11 @@ void StepHistory::shrink_for_pressure() {
     }
 
     impl_->bounds();
+}
+
+void StepHistory::resume_after_pressure() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->pressure = false;
 }
 
 void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id,
@@ -1100,61 +1139,24 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
     append_to(catalog_id, step, one.tensor, true, true, kind, {});
 }
 
-void StepHistory::append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
-                              const TensorData& value, std::size_t offset, std::uint32_t kind,
-                              const SeriesCorrections& corrections) {
-    if (!value.valid()) return;
-    const std::size_t count = std::min<std::size_t>(steps.size(), static_cast<std::size_t>(value.numel()));
-    offset = std::min(offset, count);
-    constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
-    std::vector<std::pair<std::int64_t, TensorData>> entries;
-    entries.reserve(corrections.values.size() + count - offset);
-    const auto add = [&](std::int64_t step, float sample) {
-        TensorResult one = TensorData::allocate(DType::f32, {});
-        if (one.error) return false;
-        *reinterpret_cast<float*>(one.tensor.mutable_data()) = sample;
-        entries.emplace_back(step, std::move(one.tensor));
-        return true;
-    };
-    for (const auto& [step, sample] : corrections.values)
-        if (!sample) entries.emplace_back(step, TensorData{});
-        else if (!add(step, *sample)) return;
-    const std::size_t first_new = entries.size();
-    for (std::size_t i = offset; i < count; ++i)
-        if (steps[i] != absent && !add(steps[i], static_cast<float>(value.element(i)))) return;
-    if (entries.empty()) return;
-
+std::uint64_t StepHistory::epoch() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    bool resized = false;
-    if (catalog_id.rfind("live:", 0) == 0) {
-        auto raw = impl_->rings.find(catalog_id);
-        const auto raw_count = std::count_if(impl_->rings.begin(), impl_->rings.end(),
-                                             [](const auto& entry) { return entry.second.raw_view; });
-        if (raw == impl_->rings.end() && raw_count < 256) {
-            Impl::Ring ring;
-            ring.raw_view = true;
-            ring.series = true;
-            ring.plan.catalog = catalog_id;
-            ring.plan.declared = true;
-            ring.plan.requested = impl_->raw_request(catalog_id);
-            ring.depth = ring.plan.requested;
-            raw = impl_->rings.emplace(catalog_id, std::move(ring)).first;
-        }
-        if (raw != impl_->rings.end()) {
-            raw->second.series = true;
-            raw->second.kind = kind;
-            raw->second.dims.clear();
-            const std::int64_t want = impl_->raw_request(catalog_id);
-            if (want > raw->second.plan.requested) {
-                raw->second.plan.requested = want;
-                resized = true;
-            }
-        }
-    }
+    return impl_->epochs;
+}
+
+SeriesEvents StepHistory::series_events(const std::string& catalog_id, std::uint32_t kind,
+                                        const SeriesCorrections& corrections, const std::vector<std::int64_t>& tail,
+                                        std::uint64_t seen_epoch) {
+    constexpr std::int64_t absent = std::numeric_limits<std::int64_t>::min();
+    SeriesEvents out;
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    out.epoch = impl_->epochs;
+    out.foreign = impl_->epochs != seen_epoch;
+    bool resized = impl_->series_raw_ring(catalog_id, kind);
     std::vector<Impl::Ring*> targets;
     for (auto& [id, r] : impl_->rings)
         if (r.plan.catalog == catalog_id && r.plan.declared) targets.push_back(&r);
-    if (targets.empty()) return;
+    if (targets.empty()) return out;
 
     // Moving the last existing stamp can change the boundary for a new tail.
     // A different marker means another source already moved the run to a new epoch.
@@ -1163,26 +1165,22 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
         if (corrections.last) old->second = *corrections.last;
         else impl_->newest.erase(old);
     }
-
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        const auto& [step, scalar] = entries[i];
-        if (i >= first_new) {
-            const auto seen = impl_->newest.find(catalog_id);
-            if (seen != impl_->newest.end() && step < seen->second) impl_->new_epoch(step);
-            impl_->newest[catalog_id] = step;
-        }
+    for (const auto& [step, sample] : corrections.values) {
         for (Impl::Ring* rp : targets) {
-            if (!scalar.valid()) {
-                const auto old = rp->values.find(step);
+            const auto old = rp->values.find(step);
+            if (!sample) {
                 if (old != rp->values.end()) {
                     rp->bytes -= old->second.nbytes();
                     rp->values.erase(old);
                 }
                 continue;
             }
-            TensorData kept = scalar;
+            TensorResult one = TensorData::allocate(DType::f32, {});
+            if (one.error) continue;
+            *reinterpret_cast<float*>(one.tensor.mutable_data()) = *sample;
+            TensorData kept = std::move(one.tensor);
             if (!rp->steps.empty()) {
-                TensorResult t = apply_transforms(scalar, rp->steps);
+                TensorResult t = apply_transforms(kept, rp->steps);
                 if (t.error) continue;
                 kept = std::move(t.tensor);
             }
@@ -1192,20 +1190,139 @@ void StepHistory::append_view(const std::string& catalog_id, const std::vector<s
                 rp->step_bytes = kept.nbytes();
                 resized = true;
             }
-            const auto old = rp->values.find(step);
             if (old != rp->values.end()) rp->bytes -= old->second.nbytes();
             rp->bytes += kept.nbytes();
             rp->values[step] = std::move(kept);
-            if (!resized) impl_->trim(*rp);
-        }
-        if (resized) {
-            impl_->apply_budget();
-            resized = false;
+            impl_->trim(*rp);
         }
         impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     }
+    for (std::size_t i = 0; i < tail.size(); ++i) {
+        if (tail[i] == absent) continue;
+        const auto seen = impl_->newest.find(catalog_id);
+        if (seen != impl_->newest.end() && tail[i] < seen->second) {
+            impl_->new_epoch(tail[i]);
+            out.restarts.push_back(i);
+        }
+        impl_->newest[catalog_id] = tail[i];
+    }
+    if (resized) impl_->apply_budget();
+    if (!corrections.values.empty() || !out.restarts.empty()) {
+        impl_->fit_inactive();
+        impl_->bounds();
+    }
+    out.epoch = impl_->epochs;
+    return out;
+}
+
+SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t kind,
+                                    const std::vector<std::int64_t>& steps, const std::vector<float>& values,
+                                    std::size_t changed_from, std::uint64_t seen_epoch) {
+    SeriesSync out;
+    const std::size_t n = std::min(steps.size(), values.size());
+    changed_from = std::min(changed_from, n);
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    out.suspended = impl_->pressure;
+    if (impl_->epochs != seen_epoch) {
+        out.skipped = true;
+        return out;
+    }
+    bool resized = impl_->series_raw_ring(catalog_id, kind);
+    std::vector<Impl::Ring*> targets;
+    for (auto& [id, r] : impl_->rings)
+        if (r.plan.catalog == catalog_id && r.plan.declared) targets.push_back(&r);
+    if (targets.empty() || n == 0) return out;
+    if (resized) impl_->apply_budget();
+
+    // The steps of the content that a ring of this depth keeps: the newest ones.
+    const auto kept_from = [&](const Impl::Ring& r, std::size_t count) {
+        const std::size_t depth = r.depth > 0 ? static_cast<std::size_t>(r.depth) : 0;
+        return count - std::min(count, depth);
+    };
+    // Whether the ring holds the first `count` entries. The ring's steps of the
+    // epoch come from this function, which never leaves a hole between two of
+    // them, so the two ends and the number of steps decide it. A ring can hold
+    // other steps too (older ones, and steps of the run before a restart).
+    const auto complete = [&](const Impl::Ring& r, std::size_t count) {
+        if (r.sync_failed) return true;
+        const std::size_t from = kept_from(r, count);
+        if (from == count) return true;
+        return r.values.size() >= count - from && r.values.count(steps[count - 1]) != 0 &&
+               r.values.count(steps[from]) != 0;
+    };
+    bool touched = false;
+    const auto set = [&](Impl::Ring& r, std::size_t i) {
+        const auto old = r.values.find(steps[i]);
+        if (r.steps.empty() && old != r.values.end() && old->second.valid() && old->second.rank() == 0 &&
+            old->second.dtype() == DType::f32 && *reinterpret_cast<const float*>(old->second.data()) == values[i])
+            return;
+        TensorResult one = TensorData::allocate(DType::f32, {});
+        if (one.error) return;   // the next sync finds the ring incomplete and sets the step again
+        *reinterpret_cast<float*>(one.tensor.mutable_data()) = values[i];
+        TensorData kept = std::move(one.tensor);
+        if (!r.steps.empty()) {
+            TensorResult t = apply_transforms(kept, r.steps);
+            if (t.error) {   // a value this chain cannot reduce is not kept
+                r.sync_failed = true;
+                return;
+            }
+            kept = std::move(t.tensor);
+        }
+        touched = true;
+        r.shape = kept.shape();
+        r.dtype = kept.dtype();
+        if (kept.nbytes() > r.step_bytes) {
+            r.step_bytes = kept.nbytes();
+            resized = true;
+        }
+        if (old != r.values.end()) {
+            r.bytes -= old->second.nbytes();
+            r.bytes += kept.nbytes();
+            old->second = std::move(kept);
+        } else {
+            r.bytes += kept.nbytes();
+            r.values.emplace_hint(r.values.end(), steps[i], std::move(kept));
+        }
+    };
+    resized = false;
+    for (Impl::Ring* rp : targets) {
+        Impl::Ring& r = *rp;
+        if (changed_from > 0 && complete(r, changed_from)) {
+            for (std::size_t i = std::max(changed_from, kept_from(r, n)); i < n; ++i) set(r, i);
+            impl_->trim(r);
+            continue;
+        }
+        if (impl_->pressure) {
+            // Suspended: the ring takes the values that arrive and is refilled later.
+            for (std::size_t i = std::max(changed_from > 0 ? changed_from : n - 1, kept_from(r, n)); i < n; ++i)
+                set(r, i);
+            impl_->trim(r);
+            continue;
+        }
+        for (std::size_t i = kept_from(r, n); i < n; ++i) set(r, i);
+        impl_->trim(r);
+    }
+    if (resized) impl_->apply_budget();
+    bool every = true;
+    for (const Impl::Ring* rp : targets) {
+        if (rp->depth > 0 && rp->values.empty()) every = false;
+        if (!rp->values.empty())
+            out.first_kept = out.first_kept ? std::max(*out.first_kept, rp->values.begin()->first)
+                                            : rp->values.begin()->first;
+    }
+    if (!every) out.first_kept.reset();
+    for (const Impl::Ring* rp : targets) {
+        const std::size_t wanted = std::min<std::size_t>(n, rp->plan.requested > 0 ? rp->plan.requested : 0);
+        const std::size_t depth = rp->depth > 0 ? static_cast<std::size_t>(rp->depth) : 0;
+        if (depth >= wanted) continue;
+        const std::int64_t first = steps[n - std::max<std::size_t>(depth, 1)];
+        out.budget_first = out.budget_first ? std::max(*out.budget_first, first) : first;
+    }
+    if (!touched) return out;
+    impl_->cursor.latest = std::max(impl_->cursor.latest, steps[n - 1]);
     impl_->fit_inactive();
     impl_->bounds();
+    return out;
 }
 
 void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,

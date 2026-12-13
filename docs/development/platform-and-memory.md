@@ -209,9 +209,9 @@ The control segment and view segments carry these append-only structs:
 
 The viewer updates a heartbeat in the control table on each poll. `caliper_live_client_attached` checks that heartbeat, and with no attached viewer the client skips snapshots completely. Each snapshot performs one GPU-to-GPU copy on the PyTorch stream into a free slot while the viewer samples at its own frame rate.
 
-Publish and claim operations are lock-free through `seq_cst` atomic stores on shared memory. The viewer holds at most two claims per view: `viewer_reading_slot` (the current applied snapshot) and `viewer_prev_slot` (the previous snapshot until its GPU read retires). The client writes only a slot that is not `published_slot`, not claimed, and not in flight. If no slot is free, the client drops the new snapshot and increments `dropped_client`.
+Publish and claim operations are lock-free through `seq_cst` atomic stores on shared memory. The viewer holds at most two claims per view: `viewer_reading_slot` (the current applied snapshot) and `viewer_prev_slot` (the previous snapshot until its GPU read retires). After a snapshot that the viewer did not adopt, `viewer_prev_slot` can hold the same slot as `viewer_reading_slot`. The client writes only a slot that is not `published_slot`, not claimed, and not in flight. If no slot is free, the client drops the new snapshot and increments `dropped_client`.
 
-After a polled `torch.mps.Event` signals snapshot completion, the client populates slot metadata, stores `published_slot` with `seq_cst`, and increments `seq` with release order. When the viewer sees a new `seq` and a free `viewer_prev_slot`, it moves its current claim into `viewer_prev_slot`. It then loads `published_slot`, stores `viewer_reading_slot` with `seq_cst`, and checks `published_slot` again in a retry loop. `caliper_core_live_view_read_done` polls completion handles without a wait. Because claim words track one reader, each local session supports one viewer.
+After a polled `torch.mps.Event` signals snapshot completion, the client populates slot metadata, stores `published_slot` with `seq_cst`, and increments `seq` with release order. When the viewer sees a new `seq` and holds no previous claim, it stores its current claim in `viewer_prev_slot`. It then loads `published_slot`, stores `viewer_reading_slot` with `seq_cst`, and checks `published_slot` again in a retry loop. `caliper_core_live_view_read_done` polls completion handles without a wait. Because claim words track one reader, each local session supports one viewer.
 
 ### Slot Claims
 
@@ -219,7 +219,7 @@ Slot retention duration depends on how each view kind consumes payload memory.
 
 | Kind | Payload Read | Slot Release |
 |---|---|---|
-| Heatmap, image | Once per apply into the view texture | After every device update from that apply finishes |
+| Heatmap, image | Once per apply into the view texture, and by the hover while the view shows it | When the view adopts a later snapshot, in an attached session |
 | Points | Redrawn on GPU on payload, camera, or resize change | Current slot stays claimed and previous slot releases after its last frame retires |
 | Series | Append-only single ring slot copied for the visible window | Never claimed |
 | Histogram | Bin counts copied at apply | Immediate |

@@ -42,6 +42,7 @@
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "caliper_codes.gen.h"
 #include "export_service.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/blueprint/state.h>
@@ -1199,10 +1200,10 @@ int main(int argc, char** argv) {
     float thresh_start_x = 0.0f;
     float thresh_y = 0.0f;
     bool found_confusion_plot = false;
-    c->with_context([&] {
+    if (const auto* panel_host = rt_interact.ui_panel_host("interact")) {
+        const caliper_ui::UiPieceContextScope piece(*panel_host);
         ImPlotContext* pctx = ImPlot::GetCurrentContext();
-        if (!pctx) return;
-        for (int i = 0; i < pctx->Plots.GetMapSize(); ++i) {
+        for (int i = 0; pctx && i < pctx->Plots.GetMapSize(); ++i) {
             const ImPlotPlot* p = pctx->Plots.TryGetMapData(i);
             if (p && p->Initialized && p->HasTitle() && std::strcmp(p->GetTitle(), "Confusion") == 0) {
                 confusion_plot_rect = p->PlotRect;
@@ -1215,7 +1216,7 @@ int main(int argc, char** argv) {
                 break;
             }
         }
-    });
+    }
     if (!found_confusion_plot) {
         std::fprintf(stderr, "could not locate Confusion ImPlot inner rect\n");
         return 1;

@@ -19,9 +19,12 @@
 // Nothing here blocks: a view whose previous read is still on the GPU simply
 // waits for a later frame (every completion probe is a poll).
 //
-// CLAIMS PER KIND (see live_source.h): HEATMAP / IMAGE / HISTOGRAM are read
-// once per apply, so the next snapshot is claimed only once read_done says the
-// last apply's read retired (one claim). POINTS are drawn from the payload every
+// CLAIMS PER KIND (see live_source.h): the GPU reads a HEATMAP or IMAGE payload
+// once per apply, and the CPU copies a HISTOGRAM at apply. The next snapshot is
+// claimed only once read_done says the last apply's read retired. The hover of a
+// heatmap or image reads the shown payload later. Thus the claim on the shown slot
+// stays until the view adopts the next snapshot (one claim, and two for the time
+// of an apply). POINTS are drawn from the payload every
 // frame: the next snapshot is claimed while the current one stays claimed as
 // "previous" until the view layer's read_done says its last frame retired (two
 // claims). SERIES are never claimed.
@@ -335,9 +338,12 @@ bool apply_typed(CaliperCore* core, View& v, const Snapshot& s) {
     return true;
 }
 
-// The one place that decides how a snapshot is drawn.
-bool apply_snapshot(CaliperCore* core, View& v, const Snapshot& s) {
+// The one place that decides how a snapshot is drawn. *adopted is false when the view accepted the
+// snapshot and still shows the one before it. That occurs while the display is paused, because the
+// typed path then counts and drops a snapshot (caliper_core_live_apply in live_views.cpp).
+bool apply_snapshot(CaliperCore* core, View& v, const Snapshot& s, bool* adopted) {
     const bool typed = uses_live_views(s.kind);
+    *adopted = !(typed && caliper_core_live_paused(core));
     if (v.shown && v.typed != typed) remove_view(core, v);
     const bool ok = typed ? apply_typed(core, v, s) : apply_v12(core, v, s);
     if (!ok) return false;
@@ -674,20 +680,27 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         }
         Snapshot s;
         if (!L->source->take(v.key, v.seq, &s)) continue;
-        if (!points && !series) L->source->release_prev(v.key);   // one claim for read-once kinds
         const uint64_t skipped = v.seq && s.seq > v.seq + 1 ? s.seq - v.seq - 1 : 0;
-        if (!apply_snapshot(core, v, s)) {
+        // Until the view adopts the new snapshot, it reads the slot of the claim before this take
+        // (its imported buffer, and the values that the hover shows). That claim stays. The source
+        // frees a slot for the producer only after the view left it.
+        bool adopted = false;
+        if (!apply_snapshot(core, v, s, &adopted)) {
             L->source->unclaim(v.key);
             ++L->errors;
             v.seq = s.seq;   // do not retry the same snapshot every frame
             continue;
         }
-        if (points) {
+        if (!adopted) {
+            L->source->unclaim(v.key);   // a paused display keeps what it shows
+        } else if (points) {
             v.prev_claimed = true;
             if (read_done(core, v)) {   // nothing superseded still drawing
                 L->source->release_prev(v.key);
                 v.prev_claimed = false;
             }
+        } else if (!series) {
+            L->source->release_prev(v.key);   // one claim for read-once kinds
         }
         const uint64_t t = caliper_live::now_ns();
         const double lat = t > s.stamp_ns ? (double)(t - s.stamp_ns) * 1e-6 : 0.0;
@@ -817,8 +830,8 @@ void draw_status(CaliperCore* core, CaliperLiveState* L, float lw, float lh) {
         }
         if (ImGui::Button("Detach")) L->detach_requested = true;
         ImGui::SameLine();
-        // Pause freezes the display only: applies keep being accepted (and
-        // dropped), so claims progress and training is never slowed.
+        // Pause freezes the display only. The poll still takes and drops each new snapshot, thus
+        // the producer never waits. The claim on the shown snapshot stays.
         const bool paused = caliper_core_live_paused(core) != 0;
         if (ImGui::Button(paused ? "Resume" : "Pause")) caliper_core_live_set_paused(core, paused ? 0 : 1);
         ImGui::SameLine();

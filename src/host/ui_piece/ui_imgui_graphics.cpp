@@ -262,6 +262,24 @@ bool ImGuiUiBackend::plot_begin(std::string_view title, const UiPlotOptions& opt
         return false;
     }
 
+    auto& plot = *ImPlot::GetCurrentPlot();
+    if (plot_appearance_history_ && plot.Items.GetItemCount() == 0) {
+        const auto saved = plot_appearance_history_->find({plot_body_id_, plot.ID});
+        if (saved != plot_appearance_history_->end()) {
+            // BeginItem assigns an automatic color only to a new item.
+            // Restore the identities before the first item registers.
+            plot.Items.ColormapIdx = saved->second.colormap_index;
+            plot.Items.MarkerIdx = saved->second.marker_index;
+            for (const auto& value : saved->second.items) {
+                ImPlotItem& item = *plot.Items.GetOrAddItem(value.id);
+                item.ID = value.id;
+                item.Color = value.color;
+                item.Marker = value.marker;
+                item.Show = value.show;
+            }
+        }
+    }
+
     const char* x_lbl = opts.x_label.empty() ? nullptr : opts.x_label.c_str();
     const char* y_lbl = opts.y_label.empty() ? nullptr : opts.y_label.c_str();
     const ImPlotAxisFlags x_flags =
@@ -1467,7 +1485,19 @@ void ImGuiUiBackend::plot_finish() {
             (*plot_overlay_hook_)();
         const ImVec2 plot_pos = ImPlot::GetPlotPos();
         const ImVec2 plot_size = ImPlot::GetPlotSize();
+        ImPlotPlot& plot = *gp->CurrentPlot;
         ImPlot::EndPlot();
+
+        if (plot_appearance_history_ && plot.Items.GetItemCount() > 0) {
+            auto& saved = (*plot_appearance_history_)[{plot_body_id_, plot.ID}];
+            saved.colormap_index = plot.Items.ColormapIdx;
+            saved.marker_index = plot.Items.MarkerIdx;
+            saved.items.resize(plot.Items.GetItemCount());
+            for (int i = 0; i < plot.Items.GetItemCount(); ++i) {
+                const ImPlotItem& item = *plot.Items.GetItemByIndex(i);
+                saved.items[i] = {item.ID, item.Color, item.Marker, item.Show};
+            }
+        }
 
         const ImVec2 rmin = ImGui::GetItemRectMin();
         const ImVec2 rmax = ImGui::GetItemRectMax();

@@ -163,8 +163,11 @@ struct ItemAxis {
 //
 // Per poll, live_core.cpp calls, in this order: heartbeat(), producer_alive(),
 // sync(), then per view: release_prev() once the previous payload's GPU read
-// retired, at most one take() (only while no previous claim is held), and after
-// it either drew() (applied) or unclaim() (the apply failed).
+// retired, and at most one take() (only while no previous claim is held). After
+// a take() the view adopts the snapshot or keeps the one it shows. When it
+// adopts, release_prev() follows at once for a kind that is read once, and
+// drew(). When the apply fails, unclaim() follows. When a paused display drops
+// the snapshot, unclaim() and drew() follow.
 //
 // One version of a published resource of a program, as the stream received it
 // (RESOURCE of wire protocol 3.2, design/programmable-graphics.md, Resource
@@ -229,8 +232,9 @@ public:
     }
     // The previous claim's GPU read retired: free it for the producer.
     virtual void release_prev(uint64_t key) = 0;
-    // The snapshot of the last take() was not applied: return to the claims
-    // before it (the old current claim is still what the view shows).
+    // The view did not adopt the snapshot of the last take() (the apply failed, or
+    // a paused display dropped it): return to the claim before it (the old
+    // current claim is still what the view shows).
     virtual void unclaim(uint64_t key) = 0;
     // What the consumer drew: seq of the applied snapshot and how many
     // publishes it skipped since the last one (diagnostics only).

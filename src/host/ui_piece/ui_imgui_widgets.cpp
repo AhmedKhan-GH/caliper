@@ -841,7 +841,7 @@ void ImGuiUiBackend::table_headers_row() {
         return;
     if (!table_stack_.empty() && table_stack_.back().booktabs) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        sternbild::table_header_row();
+        sternbild::table_header_row(true, table_font_);
     } else {
         ImGui::TableHeadersRow();
     }
@@ -858,7 +858,8 @@ void ImGuiUiBackend::table_headers_row_swatches(const std::vector<UiTableHeaderS
     const float scale = (look_.text_scale > 0.0f) ? look_.text_scale : 1.0f;
     const float sw = std::round(7.0f * scale);
     const float size = sternbild::font_size::ui_small;
-    ImFont* font = sternbild::fonts().ui ? sternbild::fonts().ui : (look_.ui_font ? look_.ui_font : ImGui::GetFont());
+    ImFont* font = table_font_ ? table_font_ : sternbild::fonts().ui;
+    if (!font) font = look_.ui_font ? look_.ui_font : ImGui::GetFont();
     for (const UiTableHeaderSwatch& s : swatches) {
         if (s.col_0based < 0 || s.col_0based >= table->ColumnsCount)
             continue;

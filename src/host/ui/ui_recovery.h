@@ -49,6 +49,28 @@ class UiCheckpoint {
 public:
     using SceneAbortFn = void (*)(void* user);
 
+private:
+    struct ActiveSceneState {
+        bool in_scene = false;
+        SceneAbortFn abort_fn = nullptr;
+        void* user = nullptr;
+    };
+
+public:
+    // A private piece attempt can open and recover a scene while an outer
+    // checkpoint still owns a different draw list.
+    class SceneScope {
+    public:
+        SceneScope() : inherited_(std::exchange(active_scene_state(), {})) {}
+        ~SceneScope() { active_scene_state() = inherited_; }
+
+        SceneScope(const SceneScope&) = delete;
+        SceneScope& operator=(const SceneScope&) = delete;
+
+    private:
+        ActiveSceneState inherited_;
+    };
+
     // Tracks whether a UI piece currently has an open scene.begin() block so
     // recover() can merge its ImDrawListSplitter and pop its clip rect before
     // unwinding ImGui windows.
@@ -268,12 +290,6 @@ private:
         pop(styles, at.styles, pop_style, "PopStyleVar()");
         pop(colormaps, at.colormaps, pop_colormap, "PopColormap()");
     }
-
-    struct ActiveSceneState {
-        bool in_scene = false;
-        SceneAbortFn abort_fn = nullptr;
-        void* user = nullptr;
-    };
 
     static ActiveSceneState& active_scene_state() {
         thread_local ActiveSceneState state;
