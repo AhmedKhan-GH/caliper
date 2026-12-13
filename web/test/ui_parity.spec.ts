@@ -1007,12 +1007,26 @@ end }
 
       await page.keyboard.press('Control+A');
       await page.keyboard.press('Control+C');
+      await page.keyboard.press('End');
+      await page.keyboard.press('Control+V');
+      const beforeResize = await waitUiStats(page, panel, {
+        minFrames: typed.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'abab' },
+      }, consoleLines);
+      await page.keyboard.press('Control+Z');
+      const restored = await waitUiStats(page, panel, {
+        minFrames: beforeResize.frames + 1,
+        expectErrorCard: false,
+        expectStates: { filter: 'ab' },
+      }, consoleLines);
+
       await page.setViewportSize({ width: 1024, height: 720 });
       await expect.poll(async () => (await canvasSize()).width).toBeGreaterThan(size.width);
       await page.keyboard.press('End');
       await page.keyboard.press('Control+V');
       const pasted = await waitUiStats(page, panel, {
-        minFrames: typed.frames + 1,
+        minFrames: restored.frames + 1,
         expectErrorCard: false,
         expectStates: { filter: 'abab' },
       }, consoleLines);

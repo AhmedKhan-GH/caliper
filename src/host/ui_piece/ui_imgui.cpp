@@ -2522,32 +2522,38 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImGuiWindow* const host_child = ImGui::GetCurrentWindow();
     ImDrawList* const host_dl = host_child->DrawList;
     const ImRect body_clip = host_child->OuterRectClipped;
-    impl_->input.observe(*parent.imgui, *host_child);
+    impl_->input.observe(*parent.imgui, *host_child, content_min);
 
     auto finish_child_scope = [&] {
         ImGui::EndChild();
         ImGui::PopStyleVar(2);
         ImGui::PopID();
     };
-    auto replay = [&](const UiPieceReplay& frame) {
-        return frame.replay(host_child, content_min, body_clip, surface_clip);
-    };
-    auto accept_hits = [&](const UiPieceReplay& frame) {
+    auto project_popup = [&](UiPieceReplay& frame, std::vector<UiPieceInput::HitRect>& popup_rects) {
+        if (!frame.belongs_to(parent.imgui))
+            return UiPiecePopup::None;
         std::vector<UiPieceOverlay> overlays;
-        frame.collect_overlays(content_min, surface_clip, overlays);
-        std::vector<UiPieceInput::HitRect> popup_rects;
-        for (const auto& overlay : overlays)
-            if ((overlay.flags & ImGuiWindowFlags_Popup) && !(overlay.flags & ImGuiWindowFlags_NoMouseInputs))
-                popup_rects.push_back({overlay.rect.Min, overlay.rect.Max});
-        impl_->input.accept_hits(popup_rects, frame.popup_open());
-    };
-    auto present = [&](const UiPieceReplay& frame) {
-        if (replay(frame)) {
-            accept_hits(frame);
-            impl_->input.finish(*parent.imgui, *impl_->context.imgui);
-        } else {
-            impl_->input.release();
+        auto& piece = *impl_->context.imgui;
+        const auto popup = frame.project_popup(piece, content_min, surface_clip, overlays);
+        if (popup == UiPiecePopup::Clipped) {
+            UiPieceInput::close_popups(piece);
+            frame.dismiss_popups();
         }
+        for (const auto& overlay : overlays)
+            popup_rects.push_back({overlay.rect.Min, overlay.rect.Max});
+        return popup;
+    };
+    auto present = [&](UiPieceReplay& frame, bool publish_input = false) {
+        std::vector<UiPieceInput::HitRect> popup_rects;
+        const auto popup = project_popup(frame, popup_rects);
+        if (!frame.replay(host_child, content_min, body_clip, surface_clip)) {
+            impl_->input.release();
+            return false;
+        }
+        impl_->input.accept_hits(popup_rects, popup);
+        if (publish_input)
+            impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+        return true;
     };
 
     const std::optional<std::int64_t> held_step = input.cursor.live ? std::nullopt : std::optional(input.cursor.step);
@@ -2579,7 +2585,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     };
     auto hold_frame = [&](const caliper::LoadStage* scan = nullptr) {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
-            replay(impl_->last_good_frame);
+            present(impl_->last_good_frame);
         out.loading = !out.source_gate.unavailable;
         out.empty_state = out.source_gate.unavailable;
         if (out.source_gate.unavailable) {
@@ -2588,11 +2594,8 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_input.reset();
             impl_->shown_scene_sources.reset();
             impl_->shown_step.reset();
-        }
-        if (out.kept_last_good_frame)
-            accept_hits(impl_->last_good_frame);
-        else
             impl_->input.release();
+        }
         out.widgets.clear();
         out.state_writes.clear();
         out.pick_write.reset();
@@ -2644,12 +2647,21 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->pending_output = {};
         impl_->uploads_done = {};
     }
-    if (impl_->pending_frame.valid()) {
-        if (impl_->input.collect_upload_hold(*parent.imgui, *impl_->context.imgui)) {
-            impl_->last_good_frame.dismiss_popups();
-            impl_->pending_frame.dismiss_popups();
+    const bool upload_pending = impl_->pending_frame.valid();
+    const bool source_wait = !out.source_gate.complete() &&
+        (out.source_gate.unavailable || !impl_->last_good_frame.valid() || !impl_->shown_input ||
+         (has_external_sources && !impl_->shown_scene_sources));
+    if (upload_pending || source_wait) {
+        // Route dismissal against the visible frame before replay or promotion.
+        if (impl_->context.imgui) {
+            std::vector<UiPieceInput::HitRect> popup_rects;
+            const auto popup = out.source_gate.unavailable || host_child->Hidden
+                ? UiPiecePopup::None : project_popup(impl_->last_good_frame, popup_rects);
+            impl_->input.update_popup_hits(popup_rects, popup);
+            impl_->input.collect_hold(*parent.imgui, *impl_->context.imgui);
         }
-        if ((!impl_->uploads_done || impl_->uploads_done()) && impl_->image_pool.uploads_ready() &&
+        if (upload_pending && (!impl_->uploads_done || impl_->uploads_done()) &&
+            impl_->image_pool.uploads_ready() &&
             impl_->pending_frame.uploads_ready()) {
             if (caliper_load::file) caliper_load::record("gpu.upload_wait", impl_->program_id, impl_->upload_start, caliper_load::now());
             impl_->image_pool.promote_pending();
@@ -2661,7 +2673,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;
-            present(impl_->last_good_frame);
+            present(impl_->last_good_frame, true);
             if (!impl_->last_good_frame.cacheable()) impl_->last_good_frame.clear();
             finish_child_scope();
             out.frames = ++impl_->frames;
@@ -2674,11 +2686,6 @@ UiPanelDrawOutput UiPanelHost::draw(
     std::optional<caliper::SourceGate> waiting_gate;
     const UiFrameInput* source_input = &input;
     if (!out.source_gate.complete()) {
-        if (out.source_gate.unavailable || !impl_->last_good_frame.valid() || !impl_->shown_input ||
-            (has_external_sources && !impl_->shown_scene_sources)) {
-            hold_frame();
-            return out;
-        }
         // Controls use the complete displayed snapshot while newer sources wait.
         waiting_gate = out.source_gate;
         source_input = impl_->shown_input.get();
@@ -2740,8 +2747,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     piece_look.ui_font = impl_->context.fonts.remap(look.ui_font);
     piece_look.mono_font = impl_->context.fonts.remap(look.mono_font);
     ImFont* const table_font = impl_->context.fonts.remap(sternbild::fonts().ui);
-    if (impl_->input.begin(*parent.imgui, *impl_->context.imgui))
-        impl_->last_good_frame.dismiss_popups();
+    impl_->input.begin(*parent.imgui, *impl_->context.imgui);
     if (stock_plot_selection) {
         // The router has observed the current clipped body and collected this frame's input.
         auto& host = *parent.imgui;
@@ -2835,7 +2841,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         }
     }
 
-    auto unwind_attempt = [&](ImGuiUiBackend& b) {
+    auto unwind_attempt = [&](ImGuiUiBackend& b, bool keep_popup_dismissal = false) {
+        const auto& current_popups = piece_context.OpenPopupStack;
+        const bool popup_closed = keep_popup_dismissal && !open_popups.empty() &&
+            (current_popups.empty() || current_popups.front().PopupId != open_popups.front().PopupId ||
+             current_popups.front().OpenFrameCount != open_popups.front().OpenFrameCount);
         b.scene_abort();
         b.canvas_unwind();
         b.plot_finish();
@@ -2867,6 +2877,8 @@ UiPanelDrawOutput UiPanelHost::draw(
         piece_context.TooltipPreviousWindow = previous_tooltip;
         if (piece_context.NavWindow && !piece_context.NavWindow->Active && piece_context.NavWindow != nav_window)
             ImGui::FocusWindow(nav_window);
+        if (popup_closed)
+            UiPieceInput::close_popups(piece_context);
         impl_->image_pool.begin_frame();
         out.widgets.clear();
     };
@@ -3000,8 +3012,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->last_good_frame.valid() &&
             !impl_->holding_last_good_frame;
         finish_piece_frame();
-        if (can_hold_last_good && replay(impl_->last_good_frame)) {
-            accept_hits(impl_->last_good_frame);
+        if (can_hold_last_good && present(impl_->last_good_frame)) {
             finish_child_scope();
             // Keep pooled textures pinned for the replayed frame and allow the
             // next frame to retry after a full collection.
@@ -3034,7 +3045,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.source_gate = check_sources();
     if (!out.source_gate.complete()) {
         backend->finish_key_mask_frame(false);
-        unwind_attempt(*backend);
+        unwind_attempt(*backend, true);
         backend.reset();
         finish_piece_frame();
         impl_->image_pool.end_frame(true, false);
@@ -3048,7 +3059,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate.unavailable = true;
         out.source_gate.fault = true;
         backend->finish_key_mask_frame(false);
-        unwind_attempt(*backend);
+        unwind_attempt(*backend, true);
         backend.reset();
         finish_piece_frame();
         impl_->image_pool.end_frame(true, false);
@@ -3060,7 +3071,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         for (const auto& write : res.state_writes)
             impl_->scan_writes[write.id] = write.value;
         backend->finish_key_mask_frame(false);
-        unwind_attempt(*backend);
+        unwind_attempt(*backend, true);
         backend.reset();
         finish_piece_frame();
         impl_->image_pool.end_frame(true, false);
@@ -3149,7 +3160,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->shown_scene_sources = scene_snapshot;
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
-    present(candidate);
+    present(candidate, true);
     if (cacheable)
         impl_->last_good_frame = std::move(candidate);
     else

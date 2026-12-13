@@ -9440,6 +9440,7 @@ DisabledDraw draw_disabled_button(const std::string& src, bool control_chrome, b
     caliper_ui::UiPanelHost host;
     host.set_piece("disabled_tokens", "sha256:disabled_tokens", src);
     const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
+    const ImGuiContext* producer = nullptr;
     for (int frame = 0; frame < 3; ++frame) {
         if (hover) ImGui::GetIO().AddMousePosEvent(60.0f, 14.0f);
         imgui.new_frame();
@@ -9452,12 +9453,21 @@ DisabledDraw draw_disabled_button(const std::string& src, bool control_chrome, b
         in.height = 30.0f;
         in.flush_padding = true;
         in.control_chrome = control_chrome;
+        // The first draw creates the producer with empty stacks and copies the destination style.
+        const int producer_colors_before = producer ? producer->ColorStack.Size : 0;
+        const int producer_vars_before = producer ? producer->StyleVarStack.Size : 0;
         const caliper_ui::UiPanelDrawOutput drawn = host.draw(ImVec2(0, 0), ImVec2(400, 30), in, look);
         out.error_card = drawn.error_card;
         out.tooltip = false;
         {
             caliper_ui::UiPieceContextScope piece(host);
-            for (const auto* window : ImGui::GetCurrentContext()->Windows)
+            producer = ImGui::GetCurrentContext();
+            CAPTURE(frame);
+            CAPTURE(control_chrome);
+            CHECK(producer->ColorStack.Size == producer_colors_before);
+            CHECK(producer->StyleVarStack.Size == producer_vars_before);
+            CHECK(producer->Style.DisabledAlpha == alpha);
+            for (const auto* window : producer->Windows)
                 if (window->Active && std::string_view(window->Name).rfind("##Tooltip", 0) == 0)
                     out.tooltip = true;
         }

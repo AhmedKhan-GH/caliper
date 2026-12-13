@@ -1,4 +1,5 @@
 #include "ui_piece_input.h"
+#include "ui_piece_replay.h"
 
 #include <imgui_internal.h>
 
@@ -127,14 +128,16 @@ struct UiPieceInput::State {
     Host* host = nullptr;
     int observed_frame = -1;
     int presented_frame = -1;
-    ImGuiContext* upload_hold_piece = nullptr;
+    ImGuiContext* held_piece = nullptr;
     ImGuiID child_id = 0;
     ImGuiID viewport_id = 0;
     ImVec2 body_origin;
+    ImVec2 display_origin;
     ImRect body;
     std::vector<HitRect> popups;
     std::uint64_t popup_order = 0;
     ImGuiID popup_viewport_id = 0;
+    bool popup_measuring = false;
     ImGuiWindow* private_body = nullptr;
     ImGuiID nav_body_id = 0;
     short nav_layers = 0;
@@ -147,6 +150,7 @@ struct UiPieceInput::State {
     Axes active_wheel_axes = 0;
     Axes locked_scroll_axes = 0;
     double private_frame_time = 0.0;
+    ImVec2 private_frame_origin;
     double scroll_lock_deadline = 0.0;
     ImVec2 scroll_lock_pointer;
     bool dismiss_popup = false;
@@ -388,8 +392,8 @@ struct UiPieceInput::Host {
         }
         host.collect(true);
         for (auto* state : host.pieces)
-            if (state->upload_hold_piece)
-                host.finish_upload_hold(*state);
+            if (state->held_piece)
+                host.finish_hold(*state);
         host.publish();
     }
 
@@ -599,12 +603,28 @@ struct UiPieceInput::Host {
             return nullptr;
         State* top = nullptr;
         for (auto* state : pieces) {
-            if (state->popup_order && visible(*state) &&
+            if (state->popup_order && visible(*state) && popup_on_surface(*state) &&
                 (!top || state->popup_order > top->popup_order)) {
                 top = state;
             }
         }
         return top;
+    }
+
+    bool popup_on_surface(const State& state) const {
+        if (state.popup_measuring)
+            return true;
+        // A sibling can collect events before the popup's owner submits its new replay.
+        for (const auto* viewport : context.Viewports) {
+            if (viewport->ID != state.popup_viewport_id)
+                continue;
+            const ImVec2 size = viewport == context.Viewports.front() ? context.IO.DisplaySize : viewport->Size;
+            const ImRect surface(viewport->Pos, {viewport->Pos.x + size.x, viewport->Pos.y + size.y});
+            return std::any_of(state.popups.begin(), state.popups.end(), [&](const HitRect& hit) {
+                return surface.Overlaps(ImRect(hit.min, hit.max));
+            });
+        }
+        return false;
     }
 
     State* keyboard_target() const {
@@ -862,7 +882,7 @@ struct UiPieceInput::Host {
 
     void sample_events();
     void collect(bool final = false);
-    void finish_upload_hold(State& state);
+    void finish_hold(State& state);
     static ImGuiID wheel_claim_id() { return ImHashStr("##ui_piece_wheel"); }
     void claim_wheel();
     void claim_navigation();
@@ -1282,6 +1302,10 @@ void UiPieceInput::Host::publish() {
         if (!context.PlatformImeData.WantTextInput && !context.PlatformImeData.WantVisible &&
             (owner->ime.WantTextInput || owner->ime.WantVisible)) {
             context.PlatformImeData = owner->ime;
+            if (owner->ime.WantVisible) {
+                context.PlatformImeData.InputPos.x += owner->display_origin.x;
+                context.PlatformImeData.InputPos.y += owner->display_origin.y;
+            }
             context.PlatformImeData.ViewportId = owner->viewport_id;
         }
         io.WantCaptureKeyboard |= owner->capture_keyboard || owner->active_text;
@@ -1324,7 +1348,7 @@ void UiPieceInput::Host::forget(State& state) {
 UiPieceInput::UiPieceInput() : state_(std::make_unique<State>(*this)) {}
 UiPieceInput::~UiPieceInput() { reset(); }
 
-void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
+void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child, ImVec2 content_origin) {
     auto& router = Host::get(host);
     auto& state = *state_;
     if (state.host != &router) {
@@ -1344,29 +1368,49 @@ void UiPieceInput::observe(ImGuiContext& host, ImGuiWindow& child) {
     state.child_id = child.ID;
     state.viewport_id = child.Viewport ? child.Viewport->ID : 0;
     state.body_origin = child.Pos;
+    state.display_origin = content_origin;
     state.body = child.OuterRectClipped;
     state.apply_nav(child);
     router.enter_navigation(state, child);
 }
 
-bool UiPieceInput::collect_upload_hold(ImGuiContext& host, ImGuiContext& piece) {
+void UiPieceInput::close_popups(ImGuiContext& piece) {
+    if (!piece.OpenPopupStack.empty()) {
+        const CurrentContext current(piece);
+        ImGui::ClosePopupToLevel(0, true);
+    }
+}
+
+void UiPieceInput::collect_hold(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
-    state.upload_hold_piece = &piece;
+    state.held_piece = &piece;
     if (state.popup_order)
         Host::get(host).collect();
 
     bool dismiss_popup = std::exchange(state.dismiss_popup, false);
-    for (auto& batch : state.batches)
+    bool escape_pressed = false;
+    for (auto& batch : state.batches) {
         dismiss_popup |= std::exchange(batch.dismiss_popup, false);
-    if (dismiss_popup && !piece.OpenPopupStack.empty()) {
-        const CurrentContext current(piece);
-        ImGui::ClosePopupToLevel(0, true);
+        if (batch.frame == host.FrameCount) {
+            escape_pressed |= std::any_of(batch.events.begin(), batch.events.end(), [](const ImGuiInputEvent& event) {
+                return event.Type == ImGuiInputEventType_Key && event.Key.Key == ImGuiKey_Escape && event.Key.Down;
+            });
+        }
     }
-    return dismiss_popup;
+    // A held combo has no NewFrame to process NavCancel. Keep active item and menu priority.
+    const auto* popup = piece.OpenPopupStack.Size == 1 ? piece.OpenPopupStack.back().Window : nullptr;
+    if (escape_pressed && state.popup_order && popup && piece.NavWindow == popup &&
+        !(popup->Flags & ImGuiWindowFlags_Modal) && (host.IO.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard) &&
+        !host.IO.AppFocusLost && piece.ActiveId == 0 && piece.NavLayer == ImGuiNavLayer_Main) {
+        const CurrentContext current(piece);
+        dismiss_popup |= ImGui::TestKeyOwner(ImGuiKey_Escape, ImGuiKeyOwner_NoOwner);
+    }
+    if (dismiss_popup)
+        close_popups(piece);
 }
 
-void UiPieceInput::Host::finish_upload_hold(State& state) {
-    auto& piece = *std::exchange(state.upload_hold_piece, nullptr);
+void UiPieceInput::Host::finish_hold(State& state) {
+    auto& piece = *std::exchange(state.held_piece, nullptr);
     const bool blur = !focused || std::any_of(state.batches.begin(), state.batches.end(),
         [](const InputBatch& batch) { return batch.blur; });
     // No private frame runs on this display frame, including cached promotion.
@@ -1418,11 +1462,12 @@ void UiPieceInput::Host::finish_upload_hold(State& state) {
     }
 }
 
-bool UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
+void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     auto& state = *state_;
     auto& router = Host::get(host);
-    state.upload_hold_piece = nullptr;
+    state.held_piece = nullptr;
     state.private_frame_time = host.Time;
+    state.private_frame_origin = state.display_origin;
     if (router.sampled_frame != host.FrameCount || !router.pending_events.empty() ||
         state.body.Contains(router.pointer)) {
         router.collect();
@@ -1509,10 +1554,8 @@ bool UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     piece.PlatformIO.Platform_ClipboardUserData = router.keyboard_target() == &state ||
         (!queue.empty() && std::any_of(queue.begin(), queue.end(), has_key_press)) ? &host : nullptr;
 
-    if (dismiss_popup && !piece.OpenPopupStack.empty()) {
-        const CurrentContext current(piece);
-        ImGui::ClosePopupToLevel(0, true);
-    }
+    if (dismiss_popup)
+        close_popups(piece);
 
     if (blur) {
         ImGuiContextHook hook;
@@ -1534,7 +1577,6 @@ bool UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
         hook.Callback = Host::retire_camera_motion;
         ImGui::AddContextHook(&piece, &hook);
     }
-    return dismiss_popup;
 }
 
 void UiPieceInput::prepare_body(ImGuiContext& piece, ImGuiWindow& child) {
@@ -1602,6 +1644,10 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
     }
     state.cursor = piece.MouseCursor;
     state.ime = piece.PlatformImeData;
+    if (state.ime.WantVisible) {
+        state.ime.InputPos.x -= state.private_frame_origin.x;
+        state.ime.InputPos.y -= state.private_frame_origin.y;
+    }
     state.capture_keyboard = piece.IO.WantCaptureKeyboard;
     state.active_text = piece.ActiveId != 0 && piece.ActiveId == piece.InputTextState.ID;
     if (router) {
@@ -1610,15 +1656,24 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
     }
 }
 
-void UiPieceInput::accept_hits(const std::vector<HitRect>& popups, bool popup_open) {
+void UiPieceInput::accept_hits(const std::vector<HitRect>& popups, UiPiecePopup popup) {
+    update_popup_hits(popups, popup);
     auto& state = *state_;
-    state.popups = popups;
-    state.popup_order = popup_open && state.host ? ++state.host->sequence : 0;
-    state.popup_viewport_id = state.viewport_id;
+    if (state.host && (state.popup_measuring || popup == UiPiecePopup::Visible))
+        state.popup_order = ++state.host->sequence;
     if (state.host) {
         state.presented_frame = state.host->context.FrameCount;
         state.host->lock_host_mouse_buttons();
     }
+}
+
+void UiPieceInput::update_popup_hits(const std::vector<HitRect>& popups, UiPiecePopup popup) {
+    auto& state = *state_;
+    state.popups = popups;
+    state.popup_viewport_id = state.viewport_id;
+    state.popup_measuring = popup == UiPiecePopup::Measuring;
+    if (!state.popup_measuring && popup != UiPiecePopup::Visible)
+        state.popup_order = 0;
 }
 
 void UiPieceInput::discard_hits() {
@@ -1627,6 +1682,7 @@ void UiPieceInput::discard_hits() {
     state.popups.clear();
     state.popup_order = 0;
     state.popup_viewport_id = 0;
+    state.popup_measuring = false;
     state.scroll_viewport_id = 0;
     state.scroll_hits.clear();
     state.nav_body_id = 0;
@@ -1654,7 +1710,7 @@ void UiPieceInput::release() {
     if (state.host)
         state.host->forget(state);
     state.observed_frame = -1;
-    state.upload_hold_piece = nullptr;
+    state.held_piece = nullptr;
     state.private_body = nullptr;
     state.activate_body = false;
     state.batches.clear();

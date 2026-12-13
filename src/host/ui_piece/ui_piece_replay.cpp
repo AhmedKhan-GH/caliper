@@ -69,6 +69,10 @@ bool belongs_to_popup(const ImGuiWindow* window) {
     return false;
 }
 
+bool popup_measuring(const ImGuiPopupData& popup) {
+    return !popup.Window || popup.Window->HiddenFramesCannotSkipItems > 0;
+}
+
 const FrameTextures* find_frame_textures(const ImGuiContext& context) {
     for (const ImGuiContextHook& hook : context.Hooks)
         if (hook.Callback == release_frame_textures)
@@ -118,8 +122,11 @@ struct UiPieceReplayData {
     std::vector<CapturedList> lists;
     std::vector<Texture> atlas_textures;
     FrameTextures textures;
+    bool has_body_commands = false;
     bool retainable_body = true;
-    bool popup_open = false;
+    ImGuiID popup_id = 0;
+    int popup_frame = -1;
+    bool measuring_popup = false;
 };
 
 namespace {
@@ -191,6 +198,10 @@ ImRect translate_clip(ImRect rect, ImVec2 origin, const ImRect& limit) {
     rect.ClipWith(limit);
     rect.Max = ImMax(rect.Max, rect.Min);
     return rect;
+}
+
+bool has_area(const ImRect& rect) {
+    return rect.Min.x < rect.Max.x && rect.Min.y < rect.Max.y;
 }
 
 ImDrawList* materialize(Destination& destination, const Placement& placement, const CapturedList& source) {
@@ -511,7 +522,12 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
 
     auto* context = ImGui::GetCurrentContext();
     auto captured = std::make_shared<UiPieceReplayData>();
-    captured->popup_open = !context->OpenPopupStack.empty();
+    if (!context->OpenPopupStack.empty()) {
+        const auto& popup = context->OpenPopupStack.front();
+        captured->popup_id = popup.PopupId;
+        captured->popup_frame = popup.OpenFrameCount;
+        captured->measuring_popup = popup_measuring(popup);
+    }
     Source& source = source_state(context);
     std::vector<std::pair<std::size_t, const ImDrawList*>> colors;
     const auto owners = draw_list_owners(*context);
@@ -565,8 +581,10 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
             vertex.pos.y += relative.y;
         }
         list.indices = draw_list->IdxBuffer;
-        if (layer == Layer::Body)
+        if (layer == Layer::Body) {
             body_vertices += static_cast<std::size_t>(list.vertices.Size);
+            captured->has_body_commands |= !list.commands.empty();
+        }
     }
     // The original retained body flattened its child lists into one index range.
     if (sizeof(ImDrawIdx) == 2 && !(io.BackendFlags & ImGuiBackendFlags_RendererHasVtxOffset))
@@ -612,16 +630,12 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
 }
 
 bool UiPieceReplay::cacheable() const {
-    return data_ && data_->retainable_body && !data_->lists.empty();
+    return data_ && data_->retainable_body && data_->has_body_commands;
 }
 
 bool UiPieceReplay::belongs_to(const ImGuiContext* context) const {
     const auto destination = data_ ? data_->destination.lock() : nullptr;
     return destination && destination->context == context;
-}
-
-bool UiPieceReplay::popup_open() const {
-    return data_ && data_->popup_open && !popups_dismissed_;
 }
 
 bool UiPieceReplay::uploads_ready() const {
@@ -665,9 +679,42 @@ void UiPieceReplay::collect_overlays(ImVec2 content_origin, const ImRect& surfac
         if (list.layer == Layer::Body || (popups_dismissed_ && list.popup_owned))
             continue;
         const ImRect bounds = translate_clip(list.bounds, content_origin, surface_clip);
-        if (bounds.Min.x < bounds.Max.x && bounds.Min.y < bounds.Max.y)
+        if (has_area(bounds))
             out.push_back({bounds, list.flags});
     }
+}
+
+UiPiecePopup UiPieceReplay::project_popup(const ImGuiContext& piece, ImVec2 content_origin,
+                                          const ImRect& surface_clip, std::vector<UiPieceOverlay>& out) {
+    if (!data_ || popups_dismissed_)
+        return UiPiecePopup::None;
+    if (piece.OpenPopupStack.empty() || data_->popup_id != piece.OpenPopupStack.front().PopupId ||
+        data_->popup_frame != piece.OpenPopupStack.front().OpenFrameCount) {
+        dismiss_popups();
+        return UiPiecePopup::None;
+    }
+    if (data_->measuring_popup) {
+        return popup_measuring(piece.OpenPopupStack.front()) ? UiPiecePopup::Measuring : UiPiecePopup::None;
+    }
+
+    bool visible = false;
+    for (const auto& list : data_->lists) {
+        if (list.layer != Layer::Popup)
+            continue;
+        const ImRect bounds = translate_clip(list.bounds, content_origin, surface_clip);
+        if (!has_area(bounds))
+            continue;
+        const bool paints = std::any_of(list.commands.begin(), list.commands.end(), [&](const Command& command) {
+            return command.draw.ElemCount != 0 &&
+                has_area(translate_clip(ImRect(command.draw.ClipRect), content_origin, surface_clip));
+        });
+        if (!paints)
+            continue;
+        visible = true;
+        if (!(list.flags & ImGuiWindowFlags_NoMouseInputs))
+            out.push_back({bounds, list.flags});
+    }
+    return visible ? UiPiecePopup::Visible : UiPiecePopup::Clipped;
 }
 
 }  // namespace caliper_ui

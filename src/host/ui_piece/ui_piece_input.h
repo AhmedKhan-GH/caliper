@@ -9,6 +9,8 @@ struct ImGuiWindow;
 
 namespace caliper_ui {
 
+enum class UiPiecePopup;
+
 class UiPieceInput {
 public:
     struct HitRect {
@@ -23,20 +25,23 @@ public:
     UiPieceInput& operator=(const UiPieceInput&) = delete;
 
     // Register the host placeholder even when the script does not draw.
-    void observe(ImGuiContext& host, ImGuiWindow& child);
+    void observe(ImGuiContext& host, ImGuiWindow& child, ImVec2 content_origin);
 
-    // Mark a no-script upload frame and report an outside popup dismissal.
-    bool collect_upload_hold(ImGuiContext& host, ImGuiContext& piece);
+    // Mark a frame without a script and process popup dismissal before replay.
+    void collect_hold(ImGuiContext& host, ImGuiContext& piece);
 
-    // Report a popup dismissal before private NewFrame.
-    bool begin(ImGuiContext& host, ImGuiContext& piece);
+    // Route input before private NewFrame.
+    void begin(ImGuiContext& host, ImGuiContext& piece);
     // Call with the private context current, after BeginChild and before its widgets.
     void prepare_body(ImGuiContext& piece, ImGuiWindow& child);
     // Call after private Render with the host current. Pass publish=false for an undisplayed result.
     void finish(ImGuiContext& host, ImGuiContext& piece, bool publish = true);
 
     // Publish only the popup rectangles from the accepted replay. Tooltips pass input through.
-    void accept_hits(const std::vector<HitRect>& popups, bool popup_open);
+    void accept_hits(const std::vector<HitRect>& popups, UiPiecePopup popup);
+    // Update an existing presentation before collecting held input.
+    void update_popup_hits(const std::vector<HitRect>& popups, UiPiecePopup popup);
+    static void close_popups(ImGuiContext& piece);
     void discard_hits();
     void release();
     void reset();
