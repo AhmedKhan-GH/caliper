@@ -645,4 +645,104 @@ TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answ
     CHECK(run.err.find("[approval] ap-2 panel.create (agent) rule saved") != std::string::npos);
 }
 
+TEST_CASE("chat app: a rule that the person writes into agent-permissions.json while the app runs applies with no "
+          "restart, and a file with an error grants nothing" *
+          doctest::test_suite("app")) {
+    const char* exe = std::getenv(caliper_env::kTestCaliperExe);
+    if (!exe || !*exe) {
+        std::printf("caliper_side_chat_app skipped: needs %s\n", caliper_env::kTestCaliperExe);
+        return;
+    }
+    const char* offline = std::getenv(caliper_env::kAgentOffline);
+    REQUIRE_MESSAGE((offline && std::string(offline) == "1"), "run this test through ctest, which sets the switch");
+    const fs::path root = fresh("chat-rules-file");
+    const fs::path ws = root / "ws", data = root / "data", shots = root / "shots";
+    for (const fs::path& d : {ws / "data", data, shots, root / "apps"}) fs::create_directories(d);
+    {
+        std::ofstream csv(ws / "data" / "run42_metrics.csv");
+        csv << "step,loss\n";
+        for (int i = 0; i < 50; ++i) csv << i << "," << 2.0 * std::exp(-i / 20.0) << "\n";
+    }
+    const json build = json::array(
+        {{{"name", "data.import"}, {"args", {{"paths", {"data/run42_metrics.csv"}}, {"run", true}}}},
+         {{"name", "blueprint.new"}, {"args", {{"title", "Run 42"}}}},
+         {{"name", "source.add"}, {"args", {{"id", "metrics"}, {"catalog", "table:run42_metrics"}}}},
+         {{"name", "panel.create"},
+          {"args", {{"id", "curves"}, {"primitive", "series"}, {"title", "Loss"},
+                    {"bind", {{"x", "metrics.step"}, {"y", "metrics.loss"}}}}}},
+         {{"name", "instrument.save"}, {"args", {{"id", "run42-dashboard"}, {"overwrite", true}}}},
+         {{"name", "instrument.open"}, {"args", {{"id", "run42-dashboard"}}}}});
+    {
+        std::ofstream f(root / "build.jsonl");
+        for (const json& l : build) f << l.dump() << "\n";
+    }
+    {
+        json s = {{"agent", "custom"},
+                  {"custom_name", "Stub agent"},
+                  {"custom_command", "'" + std::string(CALIPER_CHAT_STUB_AGENT) + "'"},
+                  {"open", false}};
+        std::ofstream(data / "side-chat.json") << s.dump();
+    }
+    // The person's own file, with one rule for the chat's agent, not yet
+    // finished: it is not JSON, so it grants nothing.
+    const fs::path perms = data / "agent-permissions.json";
+    const std::string unfinished = R"({"version": 1, "rules": [{"agent": "custom", "command": "panel.patch"})";
+    std::ofstream(perms, std::ios::binary) << unfinished;
+    fs::permissions(perms, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    const fs::path decisions = root / "decisions.txt";
+    std::ofstream(decisions).close();
+    const std::string ui =
+        "wait 60; chat open; wait 10; "
+        // Settings list no rule and show the file's error.
+        "settings open; settings rules 0; wait 5; shot r-error; settings close; wait 3; "
+        // The agent's edit waits on a card, and the person denies it.
+        "chat focus; wait 3; "
+        R"(type call panel_patch {"id":"curves","patch":{"title":"Denied"}}; key enter; )"
+        "chat item approval panel.patch waiting; cards 1; wait 5; shot r-card; append " + decisions.string() +
+        " deny panel.patch agent; chat until ready; "
+        // The person finishes the file while the app runs: Settings list its rule.
+        "append " + perms.string() + " ]}; settings open; settings rules 1; wait 5; shot r-rule; settings close; wait 3; "
+        // The same edit now runs without a card.
+        "chat focus; wait 3; "
+        R"(type call panel_patch {"id":"curves","patch":{"title":"By the file"}}; key enter; )"
+        "chat item applied panel.patch; chat until ready; wait 5; quit";
+    acp::SpawnOptions o;
+    o.argv = {exe, "--hidden", "--workspace", ws.string()};
+    o.env = {{caliper_env::kDataDir, data.string()},
+             {caliper_env::kUserInstrumentsDir, (root / "apps").string()},
+             {caliper_env::kWindowSize, "960x600"},
+             {caliper_env::kCommandScript, (root / "build.jsonl").string()},
+             {caliper_env::kTestApprovals, decisions.string()},
+             {caliper_env::kAgentOffline, "1"},
+             {caliper_env::kTestBlueprintUi, ui},
+             {caliper_env::kTestBlueprintUiShots, shots.string()},
+             {caliper_env::kExitAfter, "200"}};
+    o.env_remove = {caliper_env::kApi, "ANTHROPIC_API_KEY", "OPENAI_API_KEY"};
+    acp::RunLimits lim;
+    lim.timeout_ms = 240000;
+    const auto run = acp::run_process(o, lim);
+    std::ofstream(root / "stderr.txt") << run.err;
+    INFO("stderr tail: " << run.err.substr(run.err.size() > 6000 ? run.err.size() - 6000 : 0));
+    REQUIRE(run.error.ok());
+    if (!metal(run.err)) {
+        std::printf("caliper_side_chat_app skipped: no Metal device\n");
+        return;
+    }
+    CHECK(run.status.success());
+    CHECK(run.err.find("[ui] done") != std::string::npos);
+    CHECK(run.err.find("[ui] stopped") == std::string::npos);
+    for (const char* n : {"r-error", "r-card", "r-rule"}) CHECK(fs::exists(shots / (std::string(n) + ".png")));
+    // One reload, of the finished file, and the app never wrote over the person's text.
+    CHECK(count(run.err, "[session] agent-permissions.json reloaded") == 1);
+    CHECK(read_file(perms) == unfinished + "]}\n");
+    // The journal: the denied card, then the run that the file's rule allowed.
+    std::vector<std::string> seen;
+    const auto journal = caliper_builder::read_journal((ws / "journal" / "commands.jsonl").string());
+    for (const auto& e : journal.events) {
+        if (e.origin != caliper_builder::CommandOrigin::agent) continue;
+        seen.push_back(e.name + " " + (e.ok ? "ok" : e.error) + (e.allowed_by.empty() ? "" : " " + e.allowed_by));
+    }
+    CHECK(seen == std::vector<std::string>{"panel.patch command.denied", "panel.patch ok saved_rule"});
+}
+
 #endif
