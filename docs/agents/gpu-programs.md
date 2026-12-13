@@ -15,6 +15,14 @@ Each command maps to one Caliper MCP tool with the first dot of its name replace
 
 The app sends each program of the open blueprint to the script that it is attached to. It sends them again after each new attachment. Without an attached script, the state of a program is `waiting`. The person's own agent needs no review card for a program, because the sandbox is always on and the panel shows the source. The review settings of the other blueprint edits apply to these edits.
 
+## Linux CUDA Inputs
+
+The Linux producer needs a build with the Vulkan backend and the Python producer module. The CUDA and Vulkan devices must have the same UUID. All tensor inputs of one pass must use one CUDA device.
+
+Caliper can import a contiguous tensor from its registered host memory or its Vulkan memory pool. The producer retains the allocation and reads the tensor in place. A CUDA address alone does not identify compatible memory. The producer returns `program.import_refused` for an unsupported allocation. If the Vulkan device fails, allocate new pool tensors on the replacement device.
+
+A remote install can stay in `waiting` until the next model step or paused pass. The model thread owns the CUDA allocations and creates the runtime. Before a pass, the producer waits for the CUDA writes to finish.
+
 ## Programs
 
 A program has one compute pass with one dispatch. Its declaration holds the WGSL source, its inputs, one output and its limits.
@@ -103,7 +111,7 @@ The tool `events_wait` takes the kind `program`. The keys of the event are `prog
 
 A program in a training run does not run on each step. It runs every N steps, and the script sets N by feedback from the time that the passes add to the wall clock. The aim is that the passes take at most 4 % of the training time. The rest of a 5 % loss stays for the hooks of `caliper.watch(model, optimizer)` and the publish path.
 
-While a program is installed, the script records a `torch.mps.Event` at each step. The record gives the queued work of torch to the GPU without a wait. The script reads with `query()` which marks completed, and it takes the completion times from these reads. A step without a pass never waits.
+On Metal, while a program is installed, the script records a `torch.mps.Event` at each step. The record gives the queued work of torch to the GPU without a wait. The script reads with `query()` which marks completed, and it takes the completion times from these reads. A step without a pass never waits.
 
 From the completion times, it measures two times for each cycle between two passes. The base step time `b` is the median of the last 9 cycles. The overhead `D` is the mean of the last 8 cycles without the largest and the smallest. It is the time that a pass adds to the wall clock. Control pauses, actions, and interpretation requests inside `caliper.step()` reset the open cycle and do not count as program overhead.
 
