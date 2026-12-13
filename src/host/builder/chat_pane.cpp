@@ -10,6 +10,8 @@
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
 
+#include <caliper_builder/session/chat_control.h>
+#include <caliper_builder/session/event.h>
 #include <caliper_builder/session/session.h>
 
 #include <nlohmann/json.hpp>
@@ -108,7 +110,10 @@ bool write_chat_settings(const std::string& path, const ChatPaneSettings& s, std
     return true;
 }
 
-struct ChatPane::Impl {
+// The pane is the session's chat control (chat_control.h): the commands
+// chat.get, chat.send, chat.cancel and chat.answer reach the conversation
+// through it, on the frame thread.
+struct ChatPane::Impl final : caliper_builder::ChatControl {
     Options options;
     Hooks hooks;
     ChatPaneSettings settings;
@@ -117,6 +122,11 @@ struct ChatPane::Impl {
     std::vector<caliper_builder::PendingApproval> pending;   // as read while the registry was free
     std::optional<ChatDraft> draft;   // a handoff that came before the chat was made
     caliper_builder::Session* session = nullptr;   // the app's, as of the last frame
+    AppSession* app = nullptr;                      // the app's session, as of the last frame
+    caliper_builder::Session* control_of = nullptr; // the session this pane is the chat control of
+    // What the last chat event said: the chat's state and its event stamp.
+    std::string event_state = "none";
+    std::uint64_t event_stamp = 0;
     bool busy = false;        // a long command holds the session's registry this frame
     std::string agent_file;   // the API file of the agent's session, with its own agent token
     std::string ollama_url, ollama_model;   // last local Ollama offer passed to SideChat
@@ -266,6 +276,48 @@ struct ChatPane::Impl {
             draft.reset();
         }
     }
+
+    // One chat event after the frame's update, when an item appeared, the
+    // status of an item changed or the state changed. A text that only grew
+    // adds none, so that a streamed reply does not push other kinds out of
+    // the ring; a window that shows it reads chat.get with its stamp.
+    void emit_event() {
+        const std::string state = chat_state_name(chat->state());
+        if (!session || (state == event_state && chat->event_stamp() == event_stamp)) return;
+        event_state = state;
+        event_stamp = chat->event_stamp();
+        caliper_builder::Event e;
+        e.kind = caliper_builder::EventKind::chat;
+        e.origin = caliper_builder::command_origin_name(caliper_builder::CommandOrigin::ui);
+        e.fields = {{"state", state}, {"stamp", chat->stamp()}};
+        session->events().push(std::move(e));
+    }
+
+    // ---- ChatControl
+    nlohmann::json read(std::uint64_t since, std::size_t max_bytes) override {
+        if (!chat) return chat_page(ChatHeader{}, {}, 0, 0, since, max_bytes);
+        return chat_page(chat->header(), chat->items(), chat->stamp(), chat->trim_stamp(), since, max_bytes);
+    }
+    caliper_builder::Error send(const std::string& text, std::string* state) override {
+        if (!chat) {
+            // A send from another window makes the chat, as the pane's first
+            // opening does, without opening the pane; before_start reads the
+            // session.
+            if (!app) return {caliper_codes::kCommandNotAvailable, "The side chat is not started."};
+            session = app->session();
+            make(*app);
+        }
+        const caliper_builder::Error e = chat->send_message(text);
+        *state = chat_state_name(chat->state());
+        return e;
+    }
+    std::string cancel() override { return chat ? chat_state_name(chat->cancel()) : std::string("none"); }
+    caliper_builder::Error answer(std::uint64_t item, const std::string& option, std::string* answer) override {
+        if (!chat)
+            return {caliper_codes::kAcpUnknownPermission,
+                    "Item " + std::to_string(item) + " of the conversation is no permission request."};
+        return chat->answer_item(item, option, answer);
+    }
 };
 
 ChatPane::ChatPane() : impl_(std::make_unique<Impl>()) {}
@@ -286,6 +338,12 @@ void ChatPane::start(Options options, Hooks hooks) {
 void ChatPane::frame(AppSession& app) {
     Impl& im = *impl_;
     if (!im.started) return;
+    im.app = &app;
+    // The pane is the chat control of the app's session once it is open.
+    if (caliper_builder::Session* s = app.session(); s && s != im.control_of) {
+        s->set_chat_control(&im);
+        im.control_of = s;
+    }
     if (im.settings.open && !im.chat) {
         app.ensure_open();   // the workspace the agent works in
         im.make(app);
@@ -300,6 +358,7 @@ void ChatPane::frame(AppSession& app) {
         if (a.origin == "agent" && !im.agent_file.empty()) im.chat->applied(a.seq, a.name, a.allowed_by);
     im.sync_ollama_offer();
     im.chat->update();
+    im.emit_event();
 }
 
 bool ChatPane::open() const { return impl_->settings.open; }
@@ -446,6 +505,9 @@ std::string ChatPane::answer_permission(const std::string& policy) {
 }
 
 void ChatPane::shutdown() {
+    if (impl_->control_of) impl_->control_of->set_chat_control(nullptr);
+    impl_->control_of = nullptr;
+    impl_->app = nullptr;
     impl_->chat.reset();
     impl_->end_agent_file();
     impl_->started = false;
