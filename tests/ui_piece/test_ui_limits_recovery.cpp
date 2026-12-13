@@ -2302,6 +2302,59 @@ end }
     CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
 }
 
+TEST_CASE("ui_piece: a held upload preserves newer state edits at publication") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = false;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    HeadlessImGui ui;
+    caliper_ui::UiPanelHost host;
+    host.set_scene_provider(&provider);
+    host.set_piece("echo", "echo", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("probe_x", state.get("probe_x"))
+    state.set("probe_y", state.get("probe_y"))
+end }
+)luau");
+    REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+    caliper_ui::UiFrameInput input;
+    input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+    input.states = {{"probe_x", 9}, {"probe_y", 21}};
+    auto draw = [&] {
+        ui.new_frame();
+        ImGui::Begin("Upload Edit");
+        auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+        ImGui::End();
+        ui.end_frame();
+        return out;
+    };
+    // The script runs once with x 9 and its frame waits for the upload.
+    const auto waiting = draw();
+    REQUIRE(waiting.loading);
+    REQUIRE(waiting.state_writes.empty());
+    input.states["probe_x"] = 10;
+    provider.complete = true;
+    const auto out = draw();
+    REQUIRE_FALSE(out.loading);
+    REQUIRE(host.frames_drawn() == 1);
+    REQUIRE(out.state_writes.size() == 1);
+    CHECK(out.state_writes.front().id == "probe_y");
+    CHECK(out.state_writes.front().value == 21);
+}
+
 TEST_CASE("ui_piece: upload completion precedes whole-frame publication") {
     struct UploadProvider final : caliper_ui::UiSceneProvider {
         bool complete = false;
