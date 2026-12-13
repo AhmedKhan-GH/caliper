@@ -12,6 +12,8 @@
 
 namespace caliper_producer_linux {
 
+class CudaPoolSegment;
+
 struct CudaAllocationInfo {
     void* host_base = nullptr;
     uint64_t cuda_base = 0;
@@ -19,6 +21,7 @@ struct CudaAllocationInfo {
     uint64_t generation = 0;
     int device_ordinal = -1;
     std::array<uint8_t, 16> uuid{};
+    std::shared_ptr<CudaPoolSegment> segment{};
 };
 
 // cuda_data and byte_offset have DLPack's meaning. Strides are in elements.
@@ -69,7 +72,7 @@ struct CudaImport {
 };
 
 // Calls run on the creating thread. Final allocation releases can run on any thread.
-// A release only queues the allocation. collect() drains CUDA before it frees those pages.
+// A release only queues the allocation. collect() drains CUDA before it releases that storage.
 // The adapter must retain this storage and call collect() after all output capsules release.
 // close() refuses live allocations. Recovery and program removal must preserve this storage.
 class CudaStorage : public std::enable_shared_from_this<CudaStorage> {
@@ -83,6 +86,10 @@ public:
     const std::array<uint8_t, 16>& uuid() const;
     std::shared_ptr<CudaAllocation> allocate(uint64_t logical_bytes, uint64_t host_alignment,
                                             std::string* error);
+    // The caller verifies the segment's device, UUID and CUDA range before registration.
+    std::shared_ptr<CudaAllocation> register_segment(uint64_t cuda_base, uint64_t bytes,
+                                                    std::shared_ptr<CudaPoolSegment> segment,
+                                                    std::string* error);
     bool resolve(const CudaTensorView& view, std::shared_ptr<void> retained_capsule,
                  uint64_t binding_alignment, CudaImport* imported, std::string* error);
     bool synchronize(std::string* error);
@@ -103,6 +110,7 @@ private:
     explicit CudaStorage(std::unique_ptr<Impl> impl);
     void retire(CudaAllocation* allocation) noexcept;
     bool check_thread(std::string* error) const;
+    bool range_available(uint64_t cuda_base, uint64_t bytes, std::string* error) const;
     bool check_copy(const std::shared_ptr<CudaAllocation>& allocation, uint64_t offset,
                     uint64_t bytes, std::string* error) const;
     std::unique_ptr<Impl> impl_;

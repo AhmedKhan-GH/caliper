@@ -8,6 +8,7 @@ optimizer)`` runs in its own process with the shared-memory session off.
 from __future__ import annotations
 
 import gc
+import io
 import math
 import os
 import re
@@ -1714,3 +1715,98 @@ def test_ordinary_cuda_allocation_is_refused_without_a_payload_copy(native_run):
     assert installed["error"]["code"] == "program.import_refused"
     P.at_step(0, capture=True)
     assert not shown and installed["runs"] == 0
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("native_device", [NATIVE_DEVICES[1]], indirect=True)
+def test_cuda_scoped_pool_reads_actual_weights_through_updates_and_checkpoint_restore(
+        native_device, monkeypatch):
+    from caliper import _producer
+
+    shown = []
+    monkeypatch.setattr(caliper, "show", lambda tensor, name="tensor", **kw: shown.append(tensor))
+    monkeypatch.setattr(caliper, "remove", lambda name: None)
+    allocator_backend = torch.cuda.memory.get_allocator_backend()
+    ordinary_before = torch.empty(16, device=native_device)
+    with pytest.raises(RuntimeError, match="program.import_refused"):
+        _producer.cuda_generation(ordinary_before)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(0)
+        net = Net()
+    initialized = {name: value.detach().clone() for name, value in net.state_dict().items()}
+    with P._cuda_pool(native_device):
+        net.to(native_device)
+    for name, value in net.state_dict().items():
+        assert torch.equal(value.cpu(), initialized[name])
+    assert all(_producer.cuda_generation(value) > 0 for value in net.parameters())
+    ordinary_after = torch.empty(16, device=native_device)
+    with pytest.raises(RuntimeError, match="program.import_refused"):
+        _producer.cuda_generation(ordinary_after)
+    assert torch.cuda.memory.get_allocator_backend() == allocator_backend
+
+    optimizer = torch.optim.SGD(net.parameters(), lr=0.1, momentum=0.9)
+    parameter = net.fc.weight
+    identity = (id(parameter), parameter.data_ptr(), parameter.untyped_storage().data_ptr(),
+                parameter.storage_offset(), _producer.cuda_generation(parameter))
+    inputs = torch.linspace(-1, 1, 16 * 8, device=native_device).reshape(16, 8)
+    targets = torch.linspace(-0.5, 0.5, 16, device=native_device).reshape(16, 1)
+    P.attach(net, optimizer)
+    declaration = {"inputs": [{"var": "w", "source": "live:fc.weight"}],
+                   "output": {"kind": "tensor", "shape": [4, 8]}}
+    source = COPY_TENSOR.replace("payload", "w").replace("@workgroup_size(16)", "@workgroup_size(32)")
+    try:
+        installed = P.install("pooled_weight", declaration, source)
+        assert installed["state"] == "compiled", installed
+        program = P._PROGS["pooled_weight"]
+        imported = program.bound["w"].handle
+        counting = P._STATE["rt"] = _Counting(P._STATE["rt"])
+
+        def read_weight(step):
+            assert net.fc.weight is parameter and P._resolve("fc.weight") is parameter
+            assert (id(parameter), parameter.data_ptr(), parameter.untyped_storage().data_ptr(),
+                    parameter.storage_offset(), _producer.cuda_generation(parameter)) == identity
+            P.at_step(step, capture=True)
+            assert program.state == "running", program.error
+            assert program.runs == step + 1 and program.bound["w"].handle == imported
+            assert program.bound["w"].key[0] == parameter.untyped_storage().data_ptr()
+            assert torch.equal(shown[-1].cpu(), parameter.detach().cpu())
+            assert counting.programs == 0 and counting.rebinds == 0
+
+        def update():
+            optimizer.zero_grad()
+            (net(inputs) - targets).square().mean().backward()
+            optimizer.step()
+
+        read_weight(0)
+        update()
+        assert not torch.equal(parameter.detach().cpu(), initialized["fc.weight"])
+        read_weight(1)
+        checkpoint = io.BytesIO()
+        torch.save({"model": net.state_dict(), "optimizer": optimizer.state_dict()}, checkpoint)
+        restored_weight = parameter.detach().cpu().clone()
+        update()
+        read_weight(2)
+        expected = {name: value.detach().cpu().clone() for name, value in net.state_dict().items()}
+        checkpoint.seek(0)
+        saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        net.load_state_dict(saved["model"])
+        optimizer.load_state_dict(saved["optimizer"])
+        assert torch.equal(parameter.detach().cpu(), restored_weight)
+        read_weight(3)
+        update()
+        read_weight(4)
+        assert all(torch.equal(value.cpu(), expected[name]) for name, value in net.state_dict().items())
+        assert P.stats()["imports_in_place"] == 1 and P.stats()["bytes_copied"] == 0
+        assert torch.cuda.memory.get_allocator_backend() == allocator_backend
+    finally:
+        P.detach()
+        runtime = P._STATE["rt"]
+        if runtime is not None:
+            runtime.close()
+        P._STATE["rt"] = None
+        shown.clear()
+        P.listeners.clear()
+        P._CAD.reset()
+        del optimizer, parameter, net
+        gc.collect()
+        _producer.collect_cuda()

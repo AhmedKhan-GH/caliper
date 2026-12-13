@@ -70,6 +70,7 @@ otherwise it compiles the program again.
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 import math
 import sys
 import threading
@@ -231,7 +232,7 @@ _IMPORTS: dict = {}     # input name -> its newest _Import
 _LIVE: dict = {}        # handle -> each _Import not released yet (an older one may still be bound)
 _ACTS: dict = {}        # module name -> its last output, for the inputs <module>.act
 _ACT_HOOKS: dict = {}   # module name -> the forward hook's handle
-_STATE = {"rt": None, "mod": None, "model": None, "optimizer": None, "marks": None, "step": None,
+_STATE = {"rt": None, "mod": None, "model": None, "model_thread": None, "optimizer": None, "marks": None, "step": None,
           "dense": True, "drained": 0, "short": 0, "long": 0, "switches": 0, "pass": None,
           "pass_budget": True, "floor": 0, "view_s": deque(maxlen=VIEW_SAMPLES), "interp": False}
 _VIEWS = {"ring": None}  # the network route's ring while it has snapshots to take
@@ -263,6 +264,7 @@ def attach(model, optimizer, handle=None) -> None:
             if _STATE["model"] is not model:
                 _WATCH_EPOCH += 1
             _STATE["model"] = model
+            _STATE["model_thread"] = threading.current_thread()
             _STATE["optimizer"] = optimizer
             if handle is not None and hasattr(handle, "_handles"):
                 handle._handles.append(_Detach(model))
@@ -293,6 +295,7 @@ def _detach_locked():
     _publish._clear()
     _release_unused()
     _STATE["model"] = None
+    _STATE["model_thread"] = None
     _STATE["optimizer"] = None
     _collect_cuda()
 
@@ -428,6 +431,34 @@ def _cuda_empty(shape, *, dtype, device):
         raise _refusal(e) from e
 
 
+@contextmanager
+def _cuda_pool(device):
+    """Use importable Vulkan storage for CUDA allocations in this thread and scope."""
+    import torch
+
+    device = torch.device("cuda", device) if isinstance(device, int) else torch.device(device)
+    if device.type != "cuda":
+        raise ValueError("the producer CUDA pool needs a CUDA device")
+    index = torch.cuda.current_device() if device.index is None else device.index
+    module = _producer_module()
+    native = module._CudaPool(index)
+    alloc, free = native.functions()
+    allocator = torch._C._cuda_customAllocator(alloc, free)
+    pool = torch.cuda.MemPool(allocator)
+    native.begin()
+    try:
+        with torch.cuda.use_mem_pool(pool, device=torch.device("cuda", index)):
+            yield pool
+    finally:
+        try:
+            native.end()
+        finally:
+            pool = None
+            allocator = None
+            module.collect_cuda()
+    native.check()
+
+
 def _collect_cuda():
     """Drain retired CUDA owners on the thread that made them."""
     module = _STATE["mod"]
@@ -446,6 +477,10 @@ def _input_device(tensors):
     cuda = [device for device in devices if device.split(":")[0] == "cuda"]
     if cuda and len(devices) != 1:
         raise _Refused(PROGRAM_IMPORT_REFUSED, "The producer needs every input on the same CUDA device.")
+    # Network installs run on the program thread. Only the model thread can resolve
+    # its CUDA allocation owners. Its next step or paused pass completes the install.
+    if cuda and _STATE["model_thread"] is not None and _STATE["model_thread"] is not threading.current_thread():
+        raise _Waiting(cuda[0])
     return cuda[0] if cuda else None
 
 

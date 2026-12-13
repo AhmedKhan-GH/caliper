@@ -17,6 +17,7 @@
 #include "gfx/gfx.h"
 #if defined(CALIPER_PRODUCER_VULKAN)
 #include "producer/producer_linux.h"
+#include "producer/cuda_pool.h"
 #include "gfx/vulkan_backend.h"
 #include "gfx/vulkan_device.h"
 #else
@@ -1745,6 +1746,7 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
         CALIPER_PRODUCER_POOL {
 #if defined(CALIPER_PRODUCER_VULKAN)
             std::string cuda_error;
+            std::vector<caliper_producer_linux::CudaPoolSegment*> segments;
             for (uint32_t tensor : p->tensors) {
                 Import* im = import_of(rt, tensor);
                 caliper_producer_linux::CudaImport validated;
@@ -1754,6 +1756,9 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                                           &validated, &cuda_error))
                     return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused,
                                 "The CUDA input failed its view check: " + cuda_error);
+                auto* segment = validated.owner->info().segment.get();
+                if (segment && std::find(segments.begin(), segments.end(), segment) == segments.end())
+                    segments.push_back(segment);
             }
             if (!rt->storage->synchronize(&cuda_error))
                 return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused,
@@ -1811,6 +1816,31 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                 f.dispatch(p->pipeline, View<BindGroup>(p->groups.data(), p->groups.size()),
                            View<uint32_t>(offsets, offset_count), p->dispatch[0], p->dispatch[1], p->dispatch[2]);
             }
+#if defined(CALIPER_PRODUCER_VULKAN)
+            // An allocator segment can contain several parameters. Transfer it only once per pass.
+            size_t acquired = 0;
+            auto release_segments = [&]() {
+                bool ok = true;
+                while (acquired)
+                    if (!segments[--acquired]->release(&cuda_error)) ok = false;
+                return ok;
+            };
+            auto failed_transfer = [&]() {
+                rt->blocked = true;
+                p->output_failed = true;
+                for (Prog& pending : rt->programs) if (pending.live) stop(pending, kLayerRefused);
+                if (pass) { ++pass->failed; pass->wall_ms = now_ms() - start; }
+                return fail(error, CALIPER_PRODUCER_REFUSED, kLayerRefused,
+                            "The CUDA pool could not transfer buffer ownership: " + cuda_error);
+            };
+            while (acquired < segments.size()) {
+                if (!segments[acquired]->acquire(&cuda_error)) {
+                    release_segments();
+                    return failed_transfer();
+                }
+                ++acquired;
+            }
+#endif
             const Serial s = be.submit(std::move(f));
             if (s == 0) {
 #if defined(CALIPER_PRODUCER_VULKAN)
@@ -1822,6 +1852,7 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
                     if (pass) { ++pass->failed; pass->wall_ms = now_ms() - start; }
                     return fail(error, CALIPER_PRODUCER_DEVICE_LOST, kDeviceLost, p->last_failure);
                 }
+                if (!release_segments()) return failed_transfer();
 #endif
                 stop(*p, kLayerRefused);
                 if (pass) pass->stopped++;
@@ -1833,6 +1864,7 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
             // PyTorch's own work on a hung GPU does.
 #if defined(CALIPER_PRODUCER_VULKAN)
             const bool waited = be.wait(s);
+            if (waited && !release_segments()) return failed_transfer();
 #else
             int spins = 0;
             while (!be.completed(s)) {
@@ -2492,8 +2524,15 @@ caliper_producer_status import_tensor(caliper_producer* rt, const char* name, co
     if (allocation.uuid != rt->device->uuid)
         return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused, "The tensor is on another CUDA device.");
     ExternalBuffer ext;
-    ext.kind = ExternalKind::HostMemory;
-    ext.handle = allocation.host_base;
+    VulkanBufferView view_handle{};
+    if (const auto& segment = allocation.segment) {
+        view_handle = {segment->device(), segment->buffer(), segment->size()};
+        ext.kind = ExternalKind::VulkanBuffer;
+        ext.handle = &view_handle;
+    } else {
+        ext.kind = ExternalKind::HostMemory;
+        ext.handle = allocation.host_base;
+    }
     ext.size = allocation.allocation_bytes;
     ext.usage = kStorage;
     ext.allow_copy = false;

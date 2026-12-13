@@ -24,16 +24,21 @@
 
 #if defined(CALIPER_PRODUCER_VULKAN)
 #include "producer/producer_linux.h"
+#include "producer/cuda_pool.h"
 #include "gfx/vulkan_device.h"
 #endif
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <cstdlib>
 #include <map>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <thread>
+#include <stdexcept>
 #include <optional>
 #include <string>
 #include <utility>
@@ -165,8 +170,12 @@ struct CudaDeviceState {
     std::shared_ptr<caliper_gfx::VulkanDevice> device;
 };
 
+struct CudaPoolState;
+void check_cuda_pool_errors();
+
 struct CudaThreadStates {
     std::vector<std::shared_ptr<CudaDeviceState>> devices;
+    std::vector<std::shared_ptr<CudaPoolState>> pools;
 
     ~CudaThreadStates() {
         for (const auto& state : devices) {
@@ -188,6 +197,7 @@ void collect_cuda() {
         if (!state->storage->collect(&error))
             raise(CALIPER_PRODUCER_REFUSED, caliper_codes::kProgramUnavailable, error);
     }
+    check_cuda_pool_errors();
 }
 
 std::shared_ptr<CudaDeviceState> cuda_state(int ordinal) {
@@ -205,6 +215,182 @@ std::shared_ptr<CudaDeviceState> cuda_state(int ordinal) {
     cuda_states().devices.push_back(state);
     return state;
 }
+
+// PyTorch owns its allocator and private pool while their tensors remain live.
+// These callbacks have static addresses. The registry has no finalizer because
+// PyTorch can call free after Python starts module teardown.
+struct CudaPoolState {
+    std::shared_ptr<CudaDeviceState> cuda;
+    std::thread::id thread = std::this_thread::get_id();
+    std::string error;
+    bool active = false;
+};
+
+struct CudaPoolAllocation {
+    std::shared_ptr<CudaAllocation> owner;
+    std::shared_ptr<CudaPoolState> pool;
+    uint64_t requested_bytes = 0;
+    int ordinal = -1;
+};
+
+struct CudaPoolRegistry {
+    std::mutex mutex;
+    std::map<uint64_t, CudaPoolAllocation> allocations;
+    std::vector<std::weak_ptr<CudaPoolState>> pools;
+    std::string error;
+    std::atomic<bool> lost_error{false};
+};
+
+CudaPoolRegistry& cuda_pool_registry() {
+    static auto* registry = new CudaPoolRegistry();
+    return *registry;
+}
+
+void pool_failure(const std::shared_ptr<CudaPoolState>& state, const char* error) noexcept {
+    auto& registry = cuda_pool_registry();
+    try {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        std::string& target = state ? state->error : registry.error;
+        if (target.empty()) target = error;
+    } catch (...) {
+        registry.lost_error.store(true, std::memory_order_relaxed);
+    }
+}
+
+void check_cuda_pool_errors() {
+    std::string error;
+    auto& registry = cuda_pool_registry();
+    {
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        error = registry.error;
+        if (error.empty() && registry.lost_error.load(std::memory_order_relaxed))
+            error = "The CUDA pool callback could not record its error.";
+        for (auto it = registry.pools.begin(); it != registry.pools.end();) {
+            if (auto pool = it->lock()) {
+                if (error.empty() && pool->thread == std::this_thread::get_id()) error = pool->error;
+                ++it;
+            } else {
+                it = registry.pools.erase(it);
+            }
+        }
+    }
+    if (!error.empty()) raise(CALIPER_PRODUCER_IMPORT_REFUSED, caliper_codes::kProgramImportRefused, error);
+}
+
+void* cuda_pool_allocate(size_t bytes, int ordinal, void*) noexcept {
+    std::shared_ptr<CudaPoolState> state;
+    try {
+        auto& scopes = cuda_states().pools;
+        if (scopes.empty()) throw std::runtime_error("The CUDA pool allocation has no active owner thread.");
+        state = scopes.back();
+        if (!state->active || state->thread != std::this_thread::get_id() ||
+            state->cuda->storage->device_ordinal() != ordinal)
+            throw std::runtime_error("The CUDA pool allocation uses another thread or device.");
+        if (!bytes || bytes > uint64_t(std::numeric_limits<int64_t>::max()))
+            throw std::runtime_error("The CUDA pool allocation size is invalid.");
+        {
+            auto& registry = cuda_pool_registry();
+            std::lock_guard<std::mutex> lock(registry.mutex);
+            if (!state->error.empty() || !registry.error.empty()) return nullptr;
+        }
+        std::string error;
+        auto segment = caliper_producer_linux::CudaPoolSegment::create(state->cuda->device, ordinal, bytes, &error);
+        if (!segment) throw std::runtime_error(error);
+        if (segment->device() != state->cuda->device->device || !segment->cuda_base() ||
+            segment->size() < bytes || segment->cuda_base() > std::numeric_limits<uint64_t>::max() - segment->size())
+            throw std::runtime_error("The CUDA pool segment does not match its Vulkan device or allocation size.");
+        auto owner = state->cuda->storage->register_segment(segment->cuda_base(), segment->size(), segment, &error);
+        if (!owner) throw std::runtime_error(error);
+        auto& registry = cuda_pool_registry();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        const uint64_t address = segment->cuda_base();
+        if (!registry.allocations.emplace(address, CudaPoolAllocation{std::move(owner), state, bytes, ordinal}).second)
+            throw std::runtime_error("The CUDA pool returned an allocation address that is still live.");
+        return reinterpret_cast<void*>(uintptr_t(address));
+    } catch (const std::exception& error) {
+        pool_failure(state, error.what());
+    } catch (...) {
+        pool_failure(state, "The CUDA pool allocation failed.");
+    }
+    return nullptr;
+}
+
+void cuda_pool_free(void* pointer, size_t bytes, int ordinal, void*) noexcept {
+    if (!pointer) return;
+    std::shared_ptr<CudaPoolState> state;
+    try {
+        std::shared_ptr<CudaAllocation> retired;
+        auto& registry = cuda_pool_registry();
+        {
+            std::lock_guard<std::mutex> lock(registry.mutex);
+            auto allocation = registry.allocations.find(uint64_t(reinterpret_cast<uintptr_t>(pointer)));
+            if (allocation == registry.allocations.end())
+                throw std::runtime_error("The CUDA pool free references an unknown allocation.");
+            state = allocation->second.pool;
+            if (allocation->second.requested_bytes != bytes || allocation->second.ordinal != ordinal)
+                throw std::runtime_error("The CUDA pool free has the wrong size or device.");
+            retired = std::move(allocation->second.owner);
+            registry.allocations.erase(allocation);
+        }
+        // The CudaStorage deleter queues this lease. Only collect on the owner
+        // thread can drain CUDA and release its Vulkan and CUDA allocation.
+        retired.reset();
+    } catch (const std::exception& error) {
+        pool_failure(state, error.what());
+    } catch (...) {
+        pool_failure(state, "The CUDA pool free failed.");
+    }
+}
+
+class CudaPool {
+public:
+    explicit CudaPool(int ordinal) : state_(std::make_shared<CudaPoolState>()) {
+        state_->cuda = cuda_state(ordinal);
+        auto& registry = cuda_pool_registry();
+        std::lock_guard<std::mutex> lock(registry.mutex);
+        registry.pools.emplace_back(state_);
+    }
+
+    std::pair<uintptr_t, uintptr_t> functions() const {
+        check_thread();
+        return {reinterpret_cast<uintptr_t>(&cuda_pool_allocate), reinterpret_cast<uintptr_t>(&cuda_pool_free)};
+    }
+
+    void begin() {
+        check_thread();
+        check_cuda_pool_errors();
+        if (state_->active)
+            raise(CALIPER_PRODUCER_ARGUMENT, caliper_codes::kProgramImportRefused,
+                  "The CUDA pool scope is already active.");
+        cuda_states().pools.push_back(state_);
+        state_->active = true;
+    }
+
+    void end() {
+        check_thread();
+        auto& scopes = cuda_states().pools;
+        if (!state_->active || scopes.empty() || scopes.back() != state_)
+            raise(CALIPER_PRODUCER_ARGUMENT, caliper_codes::kProgramImportRefused,
+                  "The CUDA pool scopes must close in reverse order.");
+        state_->active = false;
+        scopes.pop_back();
+        check_cuda_pool_errors();
+    }
+
+    void check() const {
+        check_thread();
+        check_cuda_pool_errors();
+    }
+
+private:
+    void check_thread() const {
+        if (state_->thread != std::this_thread::get_id())
+            raise(CALIPER_PRODUCER_ARGUMENT, caliper_codes::kProgramImportRefused,
+                  "The CUDA pool scope belongs to another thread.");
+    }
+
+    std::shared_ptr<CudaPoolState> state_;
+};
 
 std::shared_ptr<void> retain_capsule(nb::handle capsule) {
     PyObject* object = capsule.ptr();
@@ -836,6 +1022,12 @@ NB_MODULE(_producer, m) {
     m.def("cuda_generation", &cuda_generation, nb::arg("tensor"),
           "Validate a CUDA view and return its allocation generation.");
     m.def("collect_cuda", &collect_cuda, "Drain and release retired allocations on their owner thread.");
+    nb::class_<CudaPool>(m, "_CudaPool")
+        .def(nb::init<int>(), nb::arg("device_index"))
+        .def("functions", &CudaPool::functions)
+        .def("begin", &CudaPool::begin)
+        .def("end", &CudaPool::end)
+        .def("check", &CudaPool::check);
     const char* output_device = "cuda";
 #else
     const char* output_device = "mps";

@@ -453,6 +453,19 @@ def _resources(ctl, name):
     return [f for _l, f, _c in ctl.posts if f.type == P.RESOURCE_TYPE and f.meta["resource"] == name]
 
 
+@pytest.mark.skipif(not CUDA, reason="needs a Linux CUDA device")
+def test_cuda_network_install_waits_for_the_model_thread(attached):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=1) as network:
+        for step in (1, 2):
+            item = network.submit(_install, bind={"attn0": "live:attn0", "attn1": "live:attn0"}).result()
+            assert item["state"] == "waiting" and item["error"] is None
+            P.at_step(step, capture=True)
+            program = P._PROGS["tower_arcs"]
+            assert program.state == "running" and program.last_step == step, program.error
+
+
 @needs_device
 def test_the_arcs_piece_publishes_its_resources_in_the_cadence(attached):
     model, opt, ctl = attached
