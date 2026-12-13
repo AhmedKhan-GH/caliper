@@ -7,15 +7,15 @@
 // Layout:
 //   command bar   the command line (searches the projects, filters the demos
 //                 and the instruments, Enter opens), the live-run area (the
-//                 attached live session with F5 Live page; jobs), and the
+//                 attached live session with Live Page (F5); jobs), and the
 //                 line's actions as key buttons: ⌘K Command, ↑ ↓, esc Clear,
 //                 ⌘, Agent. No instrument is current here, so no instrument
 //                 shows in the bars
 //   rail          the Caliper icon in full colour, CALIPER and the version, and
 //                 the four sections, ⌘1–⌘4 (JetBrains Welcome screen):
 //                   Projects     the recent projects (recent_projects.h), newest
-//                                first, with New Project, F2 Open Project and
-//                                F4 Attach Session. Home also offers the shipped
+//                                first, with New Project, Open Project and
+//                                Attach Session. Home also offers the shipped
 //                                MNIST demo and the current or latest run.
 //                   Demos        the built-in demos and the demo inspector
 //                   Instruments  the installed instruments and the Inspector
@@ -130,7 +130,7 @@ public:
         // only when InstrumentLoader::restartable says so.
         std::function<void(int)> restart;
         std::function<void(const std::string&)> stop_instrument;
-        // Sessions (F4 Attach Session): the live sessions (relisted once a
+        // Sessions (Attach Session or F4): the live sessions (relisted once a
         // second while the section shows) and attach-by-token. Null when the
         // build has no live sessions; Attach Session then says why.
         caliper_live::SessionList* sessions = nullptr;
@@ -145,7 +145,7 @@ public:
         // its stream file attaches through it too, with the file's link.
         std::function<void(const std::string&)> attach_url;
         // The attached live session, or null. With it the command bar shows
-        // the live diamond, its script and F5 Live page, which calls
+        // the live diamond, its script and Live Page, which calls
         // show_live, as F5 does; its row of the session list reads
         // "attached", and Enter on it calls show_live too.
         const LiveSession* live = nullptr;

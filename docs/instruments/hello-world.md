@@ -181,11 +181,11 @@ To install the instrument for regular use, run `"$CALIPER" install build/instrum
 
 ## App Visibility
 
-Hello World appears in the **Instruments** section of the landing screen. Select the row and press Enter, or double-click it, to open the instrument. If the row is absent, run `caliper check` on the folder. If the status is `REFUSED`, `FAILED`, or `QUARANTINED`, the **Inspector** beside the list shows the loader reason ([Refusal Messages](../reference/refusal-messages.md)). Press Esc or click `esc Home` to return to the landing screen.
+Hello World appears in the **Instruments** section of the landing screen. Select the row and press Enter, or double-click it, to open the instrument. If the row is absent, run `caliper check` on the folder. If the status is `REFUSED`, `FAILED`, or `QUARANTINED`, the **Inspector** beside the list shows the loader reason ([Refusal Messages](../reference/refusal-messages.md)). Press Esc or click **Home** to return to the landing screen.
 
 ## Landing Screen
 
-Start `./cmake-build-release/caliper` to open Caliper App. The app opens the last workspace again, a project or a demo, and shows it ([Session Recovery](../builder/workspace.md#session-recovery)). When there is no last workspace, the app shows the landing screen. In a workspace, press Esc or click `esc Home` to show the landing screen.
+Start `./cmake-build-release/caliper` to open Caliper App. The app opens the last workspace again, a project or a demo, and shows it ([Session Recovery](../builder/workspace.md#session-recovery)). When there is no last workspace, the app shows the landing screen. In a workspace, press Esc or click **Home** to show the landing screen.
 
 The landing screen has a command bar at the top, a rail at the left, one content area, and a status bar. The status bar shows the newest event at its left, and the backend, the GPU, the memory, and the instrument count at its right. The status bar does not show your own actions: opening an instrument, going Home, and the commands that you give in the interface. The Event Log window lists them.
 
@@ -195,9 +195,9 @@ The rail shows the Caliper icon, the CALIPER wordmark, and the version. Below th
 
 | Section | Contents |
 |---|---|
-| **Projects** | The recent projects, with `New Project`, `F2 Open Project`, and `F4 Attach Session`. |
-| **Demos** | The built-in demos with their parts and status, and the inspector of the selected demo with its `⏎ Launch` button. |
-| **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. The Inspector shows the selected manifest and `⏎ Launch`, or the refusal reason beside a disabled button. The instruments of the open project are in its workspace, not in this list. |
+| **Projects** | The recent projects, with `New Project`, **Open Project**, and **Attach Session**. |
+| **Demos** | The built-in demos with their parts and status, and the inspector of the selected demo with its **Launch** button. |
+| **Instruments** | Every installed instrument with name, id, version, tag, and status (`READY`, `ACTIVE`, `REFUSED`, `FAILED`, or `QUARANTINED`). Only `READY` rows launch. Click a header to sort. The Inspector shows the selected manifest and **Launch**, or the refusal reason beside a disabled button. The instruments of the open project are in its workspace, not in this list. |
 | **Sessions** | The live sessions and streams on this machine ([Training Script Attachment](#training-script-attachment)). |
 
 ### Projects
@@ -208,15 +208,15 @@ Double-click a row, or select it and press Enter, to open its project. The proje
 
 Type in the command bar to search the projects as you type. Every space-separated term must match the folder name or the path, in any case. During a search, the heading gives the number of rows that match, such as "2 of 8 projects". When no row matches, the list says so.
 
-With no recent project, the section shows the sentence "No recent projects.", `New Project`, and `F2 Open Project`.
+With no recent project, the section shows "No recent projects." and the **New Project** and **Open Project** buttons.
 
-`New Project` asks for a name and a location. **Browse** opens the folder panel of macOS for the location, where you can also make a folder. **Create** makes the folder `<Location>/<Name>`, adds it to the list, and opens it. **Create** refuses a name that is already a folder in the location. `F2 Open Project` opens the folder panel of macOS, and then it opens the folder that you choose. On Windows and Linux, the app shows its own folder dialog. When the open instrument has unsaved changes, the app asks to save them before it opens another project. For `New Project`, the app asks before it makes the folder, so **Cancel** makes no folder.
+`New Project` asks for a name and a location. **Browse** opens the folder panel of macOS for the location, where you can also make a folder. **Create** makes the folder `<Location>/<Name>`, adds it to the list, and opens it. **Create** refuses a name that is already a folder in the location. Click **Open Project** or press F2 to choose a folder in the macOS folder panel. The app opens the folder that you choose. On Windows and Linux, the app shows its own folder dialog. When the open instrument has unsaved changes, the app asks to save them before it opens another project. For `New Project`, the app asks before it makes the folder, so **Cancel** makes no folder.
 
 The list is the file `recent-projects.json` in the app-data folder, with the path and the last time that the app opened each project. The app adds a project when it opens the project from the landing screen, from `--workspace`, or at start. It also adds the default workspace when it first opens that folder. A demo keeps its own workspace and does not go on the list.
 
 ### Command Bar and Keys
 
-The command bar searches the projects in Projects, and it filters the demos and the instruments in their sections, as you type. Every space-separated term must match the name, id, or tag in any case. If the filter hides the selected row, the selection moves to the top match. Enter opens the selected row of the section that shows.
+The button and section tooltips show their shortcuts. The command bar searches the projects in Projects, and it filters the demos and the instruments in their sections, as you type. Every space-separated term must match the name, id, or tag in any case. If the filter hides the selected row, the selection moves to the top match. Enter opens the selected row of the section that shows.
 
 | Key | Action |
 |---|---|
@@ -244,7 +244,7 @@ A script that calls `caliper.show()` in Caliper Py opens a live session on macOS
 | **State** | `running`, `starting`, `closing`, `viewed by <pid>`, `protocol v<N>`, `stream`, or `attached` |
 | **Views** | Names of views the script published |
 
-Only `running`, `starting`, and `stream` rows attach. Caliper App removes stale session files from killed scripts on the next listing. Attachment opens a live page without a stall in the script, and `⌘D Detach` detaches while training continues. When the script exits, views retain their last frames and the bar shows `SESSION ENDED`. `CALIPER_AUTOATTACH=<pid>` and `CALIPER_HOME_AFTER=<seconds>` automate attachment and Home return for screenshots and headless tests.
+Only `running`, `starting`, and `stream` rows attach. Caliper App removes stale session files from killed scripts on the next listing. Attachment opens the live page while the script runs. Click **Detach** or press ⌘D to detach while training continues. When the script exits, views retain their last frames and the bar shows `SESSION ENDED`. `CALIPER_AUTOATTACH=<pid>` and `CALIPER_HOME_AFTER=<seconds>` automate attachment and Home return for screenshots and headless tests.
 
 ### Jobs and Window Layout
 

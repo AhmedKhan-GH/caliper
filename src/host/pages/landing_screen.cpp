@@ -1832,7 +1832,7 @@ void LandingScreen::draw_demos(const Context& ctx) {
     sternbild::end_table();
 }
 
-// Sessions (F4 Attach Session): the live sessions of training scripts on this
+// Sessions (Attach Session or F4): the live sessions of training scripts on this
 // machine, read from their session files (<app data>/live/<pid>.json), and
 // the streams of caliper.serve() from their stream files (<app data>/streams/
 // <pid>.json, state "stream", attached by their stream URL), relisted once a
@@ -1841,7 +1841,7 @@ void LandingScreen::draw_demos(const Context& ctx) {
 // killed script's row is reclaimed (its file and shared memory go) at the next
 // listing, and a closing or already-viewed one stays, marked, and cannot be
 // attached. ↑↓ move, Enter or a double click attaches; under the table the
-// ⏎ Attach plate (disabled with the reason beside it when the row cannot
+// Attach plate (disabled with the reason beside it when the row cannot
 // attach) and the stream link field.
 bool LandingScreen::attached(const caliper_live::SessionEntry& e) const {
     return has_live_ && !live_.session.empty() && e.session == live_.session;
@@ -1966,7 +1966,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
     scroll_to_session_ = false;
     session_selected_ = sel >= 0 ? rows[(size_t)sel].session : std::string();
 
-    // Footer: ⏎ Attach, disabled with the reason beside it when the selected
+    // Footer: Attach, disabled with the reason beside it when the selected
     // row cannot attach.
     ImGui::SetCursorPosY(table_y + table_h + metric::pad);
     const caliper_live::SessionEntry* cur = sel >= 0 ? &rows[(size_t)sel] : nullptr;
@@ -1974,7 +1974,7 @@ void LandingScreen::draw_sessions(const Context& ctx) {
     const bool can = cur && (cur_attached || caliper_live::can_attach(*cur));
     const float button_y = ImGui::GetCursorPosY();
     ImGui::BeginDisabled(!can);
-    // The attached session's row opens its page, as F5 Live page does.
+    // The attached session's row opens its page, as F5 does.
     if (sternbild::primary_button(cur_attached ? "Live Page" : "Attach", ImVec2(0.0f, kPlate), "Enter"))
         attach = true;
     remember_rect("session:attach");

@@ -2355,14 +2355,14 @@ private:
     // Home from the live page, after the frame that drew its views. The
     // session stays attached, its views polled for the catalog's live
     // sources, until the person detaches it (⌘D Detach on the live page) or
-    // attaches another; F5 Live page on the landing comes back to it.
+    // attaches another; Live Page (F5) on the landing comes back to it.
     void leave_live_page() {
         page_ = AppPage::Landing;
         glfwSetWindowTitle(window_, app_window_title().c_str());
         landing_.log_own("home", live_script_);
     }
 
-    // F5 Live page on the landing (or Enter on the attached session's row of
+    // Live Page (F5) on the landing (or Enter on the attached session's row of
     // F4): the live page of the attached session, which never detached.
     void show_live_page() {
         if (!live_.attached() || page_ != AppPage::Landing) return;
@@ -2441,7 +2441,7 @@ private:
         landing_.select(idx);
     }
 
-    // A launch from the landing screen (a row, Enter, ⏎ Launch, the command
+    // A launch from the landing screen (a row, Enter, Launch, the command
     // line): an instrument of the workspace replaces the open blueprint, so it asks
     // "Save changes to <name>?" first when the open blueprint has unsaved changes,
     // and the open blueprint's own instrument shows its page, unsaved changes and
@@ -2633,11 +2633,11 @@ private:
     void note_agent_blueprint() {
         const std::string title = caliper_host::BlueprintPage::open_title(*session_);
         agent_blueprint_note_ = title.empty() ? std::string("an instrument") : title;
-        landing_.log("agent opened", agent_blueprint_note_, "esc Home, then open the project");
+        landing_.log("agent opened", agent_blueprint_note_, "Go Home, then open the project");
         // The session worker writes its own lines to standard error, so this line goes through the shared
         // writer, with one write and one mutex for it.
         caliper_host::write_stderr_line("[blueprint] an agent opened " + agent_blueprint_note_ +
-                                        "; the instrument's page stays (esc Home, then open the project)");
+                                        "; the instrument's page stays (go Home, then open the project)");
     }
 
     // The entry of the workspace's blueprint-based instrument `id` (its folder's
@@ -3367,7 +3367,7 @@ private:
     // The live page: the session's views as windows on a docked desktop like
     // the instrument page's (they tile into the work area on first appearance
     // and can be moved, resized or docked; the layout persists in imgui.ini),
-    // under the same page bar and status bar. esc Home goes to the landing with
+    // under the same page bar and status bar. Home goes to the landing with
     // the session still attached; ⌘D Detach ends the attachment. Both act after
     // the frame.
     void draw_live_page() {
@@ -3648,7 +3648,7 @@ private:
     caliper_live::AttachmentRunLink run_link_{live_};   // the session's run control acts through it
     std::string live_script_;
     int32_t live_pid_ = 0;
-    bool pending_live_home_ = false;  // esc Home on the live page: the landing after render
+    bool pending_live_home_ = false;  // Home from the live page: the landing after render
     bool pending_detach_ = false;     // ⌘D Detach on the live page: detach after render
     std::string live_url_;            // the attached stream's link (attach_stream), "" otherwise
     std::unique_ptr<caliper_host::BlueprintPage> blueprint_page_ =

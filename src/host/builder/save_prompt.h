@@ -25,7 +25,7 @@
 // window directly and never ask.
 //
 // Drawn in the house style: a modal over the page, the question in the UI
-// face, ⏎ Save as the primary plate, esc Cancel as a key button, Don't Save
+// face, Save as the primary plate, Cancel as an outlined button, Don't Save
 // as a word button. Enter saves and Esc cancels.
 //
 // Header-only; frame thread. ask() and answer() may be called inside or

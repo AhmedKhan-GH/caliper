@@ -5,6 +5,7 @@
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "catalog_providers/metrics_catalog.h"
 #include "ui/sternbild_fonts.h"
+#include "ui/sternbild_theme.h"
 #include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/commands/command.h>
@@ -459,7 +460,7 @@ RunsPanelLayout layout_runs_panel(const RunsPanelLayoutInput& in, const RunsPane
 
     const float x0 = L.window.x + m.pad, x1 = L.window.right() - m.pad;
     float y = L.window.y + m.pad - scroll_y;
-    const float close_w = button_w("esc Close");
+    const float close_w = button_w("Close");
     L.close = {x1 - close_w, y, close_w, m.row};
     L.title = {x0, y, std::max(0.0f, iw - close_w - m.gap), m.row};
     y += m.row + 2.0f * m.gap;
@@ -753,7 +754,7 @@ bool RunsPanel::can_stop(const cb::RunEntry& e) {
 }
 
 std::vector<std::string> RunsPanel::visible_text() const {
-    std::vector<std::string> out = {"Runs", "esc Close"};
+    std::vector<std::string> out = {"Runs", "Close"};
     if (metrics_ && metrics_->loading) { out.emplace_back("Loading"); return out; }
     for (const char* t : kColumnTitles) out.push_back(t);
     const bool has_metrics = metrics_ && !metrics_->rows.empty();
@@ -952,7 +953,8 @@ void RunsPanel::draw(float x, float y, float w, float h, const BlueprintLook& L)
 
     // The title strip.
     label(lay.title, "Runs", L.text);
-    if (house_button(L, dl, lay.close, "##runs.close", "esc Close")) set_open(false);
+    if (house_button(L, dl, lay.close, "##runs.close", "Close")) set_open(false);
+    sternbild::item_help("Esc");
     rule(lay.title.bottom() + m.gap);
 
     if (metrics_ && metrics_->loading) {
