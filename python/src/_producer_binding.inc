@@ -168,6 +168,7 @@ using caliper_producer_linux::CudaTensorView;
 struct CudaDeviceState {
     std::shared_ptr<CudaStorage> storage;
     std::shared_ptr<caliper_gfx::VulkanDevice> device;
+    bool lost = false;
 };
 
 struct CudaPoolState;
@@ -202,17 +203,22 @@ void collect_cuda() {
 
 std::shared_ptr<CudaDeviceState> cuda_state(int ordinal) {
     collect_cuda();
-    for (const auto& state : cuda_states().devices)
-        if (state->storage->device_ordinal() == ordinal) return state;
+    auto& devices = cuda_states().devices;
+    const auto previous = std::find_if(devices.begin(), devices.end(), [ordinal](const auto& state) {
+        return state->storage->device_ordinal() == ordinal;
+    });
+    if (previous != devices.end() && !(*previous)->lost) return *previous;
     std::string error;
-    auto storage = CudaStorage::create(ordinal, &error);
+    // Host allocations survive device loss. Existing pools keep their original device.
+    auto storage = previous == devices.end() ? CudaStorage::create(ordinal, &error) : (*previous)->storage;
     if (!storage) raise(CALIPER_PRODUCER_UNSUPPORTED, caliper_codes::kProgramUnavailable, error);
     auto device = caliper_gfx::make_vulkan_device(storage->uuid(), &error);
     if (!device) raise(CALIPER_PRODUCER_UNSUPPORTED, caliper_codes::kProgramUnavailable, error);
     auto state = std::make_shared<CudaDeviceState>();
     state->storage = std::move(storage);
     state->device = std::move(device);
-    cuda_states().devices.push_back(state);
+    if (previous == devices.end()) devices.push_back(state);
+    else *previous = state;
     return state;
 }
 
@@ -283,6 +289,7 @@ void* cuda_pool_allocate(size_t bytes, int ordinal, void*) noexcept {
         auto& scopes = cuda_states().pools;
         if (scopes.empty()) throw std::runtime_error("The CUDA pool allocation has no active owner thread.");
         state = scopes.back();
+        if (state->cuda->lost) throw std::runtime_error("The CUDA pool lost its Vulkan device. Create a new pool.");
         if (!state->active || state->thread != std::this_thread::get_id() ||
             state->cuda->storage->device_ordinal() != ordinal)
             throw std::runtime_error("The CUDA pool allocation uses another thread or device.");
@@ -839,6 +846,9 @@ public:
             nb::gil_scoped_release unlocked;   // the wait lets other Python threads run
             s = caliper_producer_run(rt_, programs.data(), programs.size(), &frame, &pass, &e);
         }
+#if defined(CALIPER_PRODUCER_VULKAN)
+        if (s == CALIPER_PRODUCER_DEVICE_LOST) cuda_->lost = true;
+#endif
         if (s != CALIPER_PRODUCER_OK) raise(s, e);
         ++passes_;
         nb::dict out;

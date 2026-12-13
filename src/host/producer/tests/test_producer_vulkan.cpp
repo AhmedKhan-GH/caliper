@@ -280,7 +280,9 @@ struct FailureInjection {
     PFN_vkGetFenceStatus status;
     bool fail_submit = false;
     bool fail_wait = false;
+    bool fail_poll = false;
     unsigned injected = 0;
+    unsigned submits_after_failure = 0;
 
     explicit FailureInjection(caliper_gfx::VulkanDevice& value)
         : device(value), submit(value.vk.vkQueueSubmit), wait(value.vk.vkWaitForFences), status(value.vk.vkGetFenceStatus) {
@@ -299,6 +301,7 @@ struct FailureInjection {
     static VKAPI_ATTR VkResult VKAPI_CALL queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo* infos,
                                                        VkFence fence) {
         auto& injection = *active;
+        if (injection.injected) ++injection.submits_after_failure;
         if (injection.fail_submit) {
             injection.fail_submit = false;
             ++injection.injected;
@@ -319,6 +322,13 @@ struct FailureInjection {
     }
     static VKAPI_ATTR VkResult VKAPI_CALL fence_status(VkDevice device, VkFence fence) {
         if (active->fail_wait) return VK_NOT_READY;
+        if (active->fail_poll) {
+            const auto result = active->wait(device, 1, &fence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS) return result;
+            active->fail_poll = false;
+            ++active->injected;
+            return VK_ERROR_DEVICE_LOST;
+        }
         return active->status(device, fence);
     }
 };
@@ -351,6 +361,16 @@ TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
         fixture.run(program, i);
         CHECK(fixture.read<float>(output(fixture, program)) == std::vector<float>(4, 2 * v + 1));
     }
+    FailureInjection injection(*fixture.device);
+    injection.fail_poll = true;
+    const caliper_producer_frame frame{3, 0.0, 1};
+    caliper_producer_pass pass{};
+    Error failure;
+    CHECK(caliper_producer_run(fixture.runtime, &program, 1, &frame, &pass, &failure.value) ==
+          CALIPER_PRODUCER_DEVICE_LOST);
+    CHECK(failure.code() == "program.device_lost");
+    CHECK(injection.injected == 1);
+    CHECK(injection.submits_after_failure == 0);
 }
 
 TEST_CASE("the Linux producer retains each CUDA tensor output across another pass and removal") {

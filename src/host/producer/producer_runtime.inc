@@ -1864,7 +1864,6 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
             // PyTorch's own work on a hung GPU does.
 #if defined(CALIPER_PRODUCER_VULKAN)
             const bool waited = be.wait(s);
-            if (waited && !release_segments()) return failed_transfer();
 #else
             int spins = 0;
             while (!be.completed(s)) {
@@ -1876,7 +1875,12 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
             // published version and retry at the next pass.
             std::string why;
             bool device_lost = false;
-            if (be.submit_failure(s, &why, &device_lost)) {
+            const bool failed = be.submit_failure(s, &why, &device_lost);
+#if defined(CALIPER_PRODUCER_VULKAN)
+            // A fence poll can retire a failed serial. Never submit a release on a lost device.
+            if (waited && !device_lost && !release_segments()) return failed_transfer();
+#endif
+            if (failed) {
                 (void)be.take_stats();
                 p->last_pass_ms = -1.0;
                 p->output_failed = true;
@@ -2526,6 +2530,9 @@ caliper_producer_status import_tensor(caliper_producer* rt, const char* name, co
     ExternalBuffer ext;
     VulkanBufferView view_handle{};
     if (const auto& segment = allocation.segment) {
+        if (segment->device() != rt->device->device)
+            return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused,
+                        "The CUDA pool belongs to another Vulkan device. Allocate the tensor in a new pool.");
         view_handle = {segment->device(), segment->buffer(), segment->size()};
         ext.kind = ExternalKind::VulkanBuffer;
         ext.handle = &view_handle;
