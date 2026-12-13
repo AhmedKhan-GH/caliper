@@ -1119,6 +1119,12 @@ end }
   test.describe('Sliced Browser UI Pieces', () => {
     const panel = 'slice';
     const instrument = 'sliced_luau';
+    const finiteTotal = 200_000_000;
+    // Keep the accumulator from the former step guard fixture.
+    const finiteAccumulator = `local total = 0
+for _i = 1, ${finiteTotal} do
+    total += 1
+end`;
 
     test.beforeEach(async ({ page }, info) => {
       test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
@@ -1130,12 +1136,13 @@ end }
       await page.setViewportSize({ width: 800, height: 600 });
     });
 
-    async function openPiece(page: Page, source: string) {
+    async function openPiece(page: Page, source: string, configureData?: (data: Json) => void) {
       const pageErrors: string[] = [];
       const consoleLines: string[] = [];
       page.on('pageerror', (e) => pageErrors.push(e.message));
       page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
       const mock = standaloneUiMock(instrument, panel, 'Sliced Luau', source, {}, false);
+      configureData?.(mock.data[instrument][panel].data);
       await mockApp(page, mock, WASM);
       await openBlueprint(page, instrument);
       return { mock, consoleLines, pageErrors };
@@ -1164,12 +1171,8 @@ end }
     }
 
     test('Finite Module Completion Across Browser Frames', async ({ page }) => {
-      // Keep the accumulator from the former step guard fixture. It runs once, before the first draw.
       const source = `--!strict
-local total = 0
-for _i = 1, 200000000 do
-    total += 1
-end
+${finiteAccumulator}
 return { draw = function(_ctx: UiContext): ()
     ui.button(string.format("Result %d", total))
     state.set("slice_total", total)
@@ -1195,6 +1198,71 @@ end }
       }, consoleLines);
       expect(await page.evaluate(() => (window as any).__heldBeforeFirstDraw), 'Held before the first result').toBe(true);
       expect(complete.widgets.some((w) => w.label === 'Result 200000000')).toBe(true);
+      expect(pageErrors).toEqual([]);
+    });
+
+    test('Finite Bound-Source Draw Across Browser Frames', async ({ page }) => {
+      const step = 12;
+      const value = 42;
+      const label = `Bound input ${value}`;
+      const source = `--!strict
+return { draw = function(_ctx: UiContext): ()
+    local input = sources.tensor("input")
+    if not input then error("expected bound input") end
+    local value = input.values[1]
+    -- The plain child contributes only the button's geometry.
+    ui.area("body", 0.1, 0.1, 0.5, 0.5, function(): ()
+        ui.button("Bound input " .. tostring(value))
+    end)
+    -- The accumulator runs at the top level of draw after the child callback returns.
+    if state.get("bound_draw_total") == nil then
+        state.set("bound_draw_value", value)
+        ${finiteAccumulator.replaceAll('\n', '\n        ')}
+        state.set("bound_draw_total", total)
+    end
+end }
+`;
+
+      type DrawObservation = { held: boolean; premature: UiStats | null; first: UiStats | null };
+      await page.addInitScript(({ id, label }) => {
+        const w = window as any;
+        const observed: DrawObservation = { held: false, premature: null, first: null };
+        w.__boundDrawObservation = observed;
+        const observe = () => {
+          const stats: (UiStats & { shownStep: number | null }) | undefined =
+            w.caliperBlueprint?.debugState().uiPieces?.[id]?.stats;
+          if (stats?.partialFrame) observed.premature = stats;
+          if (stats?.state === 'held' && stats.heldMark) {
+            observed.held = true;
+            if (stats.frames !== 0 || stats.shownStep !== null ||
+                stats.stateValues.bound_draw_value !== undefined || stats.stateValues.bound_draw_total !== undefined ||
+                stats.widgets.some((widget) => widget.label === label)) {
+              observed.premature = stats;
+            }
+          }
+          if (stats?.frames) observed.first = stats;
+          else requestAnimationFrame(observe);
+        };
+        requestAnimationFrame(observe);
+      }, { id: panel, label });
+
+      const { pageErrors } = await openPiece(page, source, (data) => {
+        data.tensors = { input: { dtype: 'f32', shape: [1], values: [value] } };
+        data.bound_sources = [{ source: 'input', slot: 'input', state: 'ready', step }];
+      });
+      const match = await page.waitForFunction(() => {
+        const observed = (window as any).__boundDrawObservation;
+        return observed?.first ? observed : false;
+      }, undefined, { timeout: WAIT_MS });
+      const { held, premature, first } = await match.jsonValue() as DrawObservation;
+      await match.dispose();
+      expect(held, 'Held before the first bound frame').toBe(true);
+      expect(premature).toBeNull();
+      expect(first).toMatchObject({
+        state: 'ready', sourcesBound: 1, sourcesReady: 1, shownStep: step, partialFrame: false, errorCard: false,
+        stateValues: { bound_draw_value: value, bound_draw_total: finiteTotal },
+      });
+      expect(first?.widgets.some((widget) => widget.kind === 'button' && widget.label === label)).toBe(true);
       expect(pageErrors).toEqual([]);
     });
 
