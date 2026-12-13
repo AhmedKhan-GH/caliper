@@ -33,11 +33,13 @@
 //     Its items and header are data (chat_conversation.h): each change of an
 //     item takes the conversation's next change stamp, which the commands
 //     chat.get and the app's chat event use.
-//   - layout_chat_column() and layout_chat_pane(): the right column beside
-//     the canvas and the pane's header, conversation, draft and input row as
-//     plain rectangles, computed without ImGui from text widths the caller
-//     measures.
-//   - draw(): the ImGui side on the frame thread, in the house style.
+//   - layout_chat_column() and layout_chat_pane() (chat_view.h): the right
+//     column beside the canvas and the pane's header, conversation, draft and
+//     input row as plain rectangles, computed without ImGui from text widths
+//     the caller measures.
+//   - draw(): the ImGui side on the frame thread, in the house style: the
+//     chat's ChatView (chat_view.h) over the chat's own data and actions, the
+//     app's form of the view's source and actions.
 //
 // What the page does, in the way it owns an InlineWidget:
 //   1. Own one SideChat once the session is open, with Options::env holding
@@ -98,7 +100,7 @@
 // Built only with CALIPER_WITH_BUILDER.
 // ============================================================================
 #include "builder/chat_conversation.h"
-#include "builder/chat_markdown.h"
+#include "builder/chat_view.h"
 #include "builder/widget_surface.h"
 
 #include <caliper_builder/acp/acp_client.h>
@@ -277,56 +279,12 @@ nlohmann::json chat_opening_block();
 
 // ---- the conversation ---------------------------------------------------------------------
 
-// The label of an agent's permission request: the tool's title as the agent
-// gave it, else its file, else "Tool call"; never a Caliper command read from
-// the call's _meta or its name. What the person allows there is the agent's
-// own call, which the card's file and diff show, so a command name that the
-// agent chose must not stand in for it. Caliper's own commands are decided on
-// the approval cards, which name the command the command layer will run.
-std::string chat_permission_label(const ChatItem& item);
-
-enum class ChatState { no_agent, idle, starting, ready, running, cancelling, needs_login, exited, failed };
-const char* chat_state_name(ChatState state);
-
-enum class ChatAction { send, cancel, restart, custom, use_ollama, clear };
-const char* chat_action_label(ChatAction action);   // the noun on the pane
-const char* chat_action_key(ChatAction action);     // its key ("⏎", "esc") or ""
+// The states, the actions, the words of a tool's status, the label of a
+// permission request and the rows of the conversation are in chat_view.h.
 
 // The stop reason of a turn in a word: DONE, STOPPED, DECLINED, LIMIT, or
 // FAILED for a turn that ended in an error.
 std::string chat_stop_word(const std::string& stop_reason, const caliper_builder::Error& error);
-
-// The status of a tool call in a word: pending, running, done, failed, stopped.
-std::string chat_tool_status_word(const std::string& status);
-
-// The conversation as it is shown: the items, with consecutive calls of
-// the same command folded into one group row. A run is the tool calls of one
-// command (or, for an agent's own tool, one title) with nothing else between
-// them but the decided approvals of that command, which fold into it; a
-// waiting approval shows as a row of its own after its group, until it is
-// decided. A group says its count, its approvals' outcome and its status
-// ("source.add ×9 · approved · done"); one with a failure or a denial is an
-// alert and opens by default. A lone call without approvals stays a plain row.
-struct ChatRow {
-    enum class Kind { item, group, waiting_approval };
-    Kind kind = Kind::item;
-    size_t item = 0;                 // item, waiting_approval: the item's index
-    std::vector<size_t> members;     // group: the calls and their decided approvals, in order
-    std::string key;                 // group: its first call's id, the key of `open`
-    std::string command;             // group: the command, or the tool's title
-    bool caliper = false;            // group: a Caliper command
-    int count = 0;                   // group: the calls
-    std::string approvals;           // group: "approved", "1 denied · 2 approved", ...; "" for none
-    std::string status;              // group: the status in a word (chat_tool_status_word())
-    std::string mark;                // group: the status for the mark (in_progress, completed, failed, ...)
-    bool alert = false;              // group: a call failed or an approval was not given
-    bool expanded = false;           // group: shown with its members
-};
-// `open` holds the groups the person opened or closed, by key; the others
-// are open when they are an alert.
-std::vector<ChatRow> chat_rows(const std::vector<ChatItem>& items, const std::map<std::string, bool>& open = {});
-// "approved · done", the words after a group's command and count.
-std::string chat_group_summary(const ChatRow& row);
 
 class SideChat {
 public:
@@ -433,7 +391,6 @@ public:
     // The handoff: the draft goes into the input, to be sent by the person.
     void open_handoff(ChatDraft draft);
     void clear_draft();
-    void act(ChatAction action);
     // A line of the app's in the conversation, under a tag, such as the
     // Caliper API that the app started for the chat.
     void note(const std::string& tag, const std::string& line);
@@ -474,7 +431,7 @@ public:
     const std::vector<ChatAgent>& agents() const { return agents_; }
     const ChatAgent* agent() const;          // the chosen agent, or null
     const ChatSettings& settings() const { return options_.settings; }
-    const std::string& text() const { return text_; }
+    const std::string& text() const { return view_.text(); }   // the input's, which the view keeps
     const ChatDraft& draft() const { return draft_; }
     const caliper_builder::acp::AgentInfo& agent_info() const { return info_; }
     const caliper_builder::Error& error() const { return error_; }
@@ -498,15 +455,22 @@ public:
     ChatAction input_action() const;
 
     // ---- the ImGui side (frame thread)
-    // Draws the pane into `pane` of the current window.
+    // Draws the pane into `pane` of the current window: the chat's view over
+    // the chat itself, with every part of the pane.
     void draw(const ImRect& pane, const BlueprintLook& look);
     // Opens the agent picker on the next draw (the captures show it).
-    void open_picker() { picker_open_ = true; }
-    void focus_input() { focus_input_ = true; }
+    void open_picker() { view_.open_picker(); }
+    void focus_input() { view_.focus_input(); }
 
     struct StartJob;
 
 private:
+    // The app's form of the view's source and actions (chat_view.h): this
+    // chat's own members, read and changed at the moment the view asks.
+    class ViewSource;
+    class ViewActions;
+    friend ChatPaneInput chat_pane_input(const SideChat& chat, const WidgetRect& pane);
+
     void start_agent();
     // Stops the agent on a worker; `ending`: no agent follows at once, so
     // Hooks::agent_ended is called.
@@ -523,6 +487,9 @@ private:
     // The turn rule of send() and send_message(), and the person's message
     // with its draft once it passes.
     caliper_builder::Error can_send() const;
+    // send() for the input's text `input`, which the caller empties after a
+    // send that went.
+    caliper_builder::Error send_text(const std::string& input);
     void submit(const std::string& text, ChatDraft draft);
     ChatItem* find_tool(const std::string& id);
     ChatItem* last_of(ChatItem::Kind kind);
@@ -540,7 +507,6 @@ private:
     std::uint64_t stamp_ = 0, trimmed_ = 0, event_stamp_ = 0;
     ChatHeader stamped_header_;   // the header as of its last stamp
     int turn_ = 0;
-    std::string text_;
     ChatDraft draft_;
     // The message that waits for the agent's session.
     bool pending_send_ = false;
@@ -556,138 +522,11 @@ private:
     std::shared_ptr<StartJob> job_;
     std::vector<std::thread> workers_;   // start and shutdown threads, joined at the end
 
-    // ImGui side
-    bool picker_open_ = false;
-    bool focus_input_ = false;
-    bool input_active_ = false;    // the input had the keyboard last frame (Shift-Tab)
-    bool mode_menu_open_ = false;
-    bool custom_open_ = false;
-    std::string custom_line_, custom_name_;
-    caliper_builder::Error custom_error_;
-    bool diagnostics_open_ = false;
-    std::map<std::string, bool> group_open_;   // groups the person opened or closed
-    // The agent's text as it is drawn (chat_markdown.h), by the item's
-    // serial, so that the conversation losing its oldest items lays out none
-    // again; an item's text that grew is parsed again from its last finished
-    // block, and laid out again from the first block that changed.
-    std::map<std::uint64_t, MdDocument> markdown_;
     std::uint64_t next_serial_ = 0;
-    size_t drawn_items_ = 0;
-    bool follow_ = true;
+    // The pane of the app's window: its input's text, menus, scroll and the
+    // Markdown it laid out.
+    ChatView view_;
 };
-
-// ---- the layout ---------------------------------------------------------------------------
-
-// The sizes of the pane's rows, which grow with the text scale.
-struct ChatLayoutMetrics {
-    float header = 26;         // the header strip
-    float row = 30;            // the input row at one line
-    float line = 18;           // one more line of the input
-    float chip = 22;           // the draft's chips
-    float pad = 8;             // inside the pane, left and right
-    float gap = 6;             // between buttons and chips
-    float button = 22;         // a button's height
-    float button_pad = 8;      // inside a button, left and right
-    float key_gap = 6;         // between a button's key and its label
-    float picker_mark = 14;    // the picker's ▾ mark and its gap
-    float min_input = 120;     // the narrowest input before the picker's name goes
-    float min_width = 300;     // the column's minimum width
-    float min_height = 220;    // the pane's minimum height
-    float min_canvas = 480;    // the canvas's minimum width beside the column
-    float min_upper = 160;     // the upper part's minimum height (Selection, Properties)
-    float min_left = 220;      // the builder's left column's minimum width (Sources, Primitives)
-    int max_input_lines = 6;
-    static ChatLayoutMetrics for_text_scale(float s);
-};
-
-// The right column beside the canvas, and the builder's left column when it
-// is open (Sources and Primitives in build mode): the canvas keeps the rest
-// of the window between them. With the upper part (Selection and Properties)
-// open the right column gives it `upper_share` of its height and the chat
-// the rest; closed, the chat takes the whole column. What gives way as the
-// window shrinks: the right column's share down to its minimum, then the
-// left column's share down to its own, then the upper part down to its
-// minimum and then away, so the chat keeps its minimum; the canvas gives
-// way last, below the minimums.
-struct ChatColumnInput {
-    WidgetRect window;          // the work area the host's strips leave
-    float share = 0.28f;        // the right column's share of the window's width
-    bool upper_open = false;    // Selection or Properties has something to show
-    float upper_share = 0.45f;
-    bool left_open = false;     // the builder's left column
-    float left_share = 0.18f;
-};
-struct ChatColumnLayout {
-    WidgetRect left;            // empty when closed
-    WidgetRect canvas;
-    WidgetRect column;
-    WidgetRect upper;           // empty when closed or given way
-    WidgetRect chat;
-};
-ChatColumnLayout layout_chat_column(const ChatColumnInput& in, const ChatLayoutMetrics& m);
-
-// The page as the app lays it out: the window less the host's strips at its
-// top (the page bar, a stream's run bar) and its bottom (the status bar, the
-// jobs tray, the approval cards' strip), then, with the chat open, the
-// columns of layout_chat_column() in what is left; with it closed, the
-// canvas takes all of it (and the left column its share when open).
-ChatColumnLayout layout_chat_page(const WidgetRect& window, float top_strips, float bottom_strips, bool chat_open,
-                                  bool left_open, const ChatLayoutMetrics& m);
-
-enum class ChatFont { label, key, mono, tag };
-using ChatMeasure = std::function<float(const std::string& text, ChatFont font)>;
-
-struct ChatPaneInput {
-    WidgetRect pane;
-    std::string title = "Chat";       // the pane's title, drawn as a tag
-    std::string agent;                // the agent's name
-    std::string version;              // its version, or ""
-    std::string mode;                 // the agent's mode, or ""
-    std::string permission;           // Caliper's mode for the agent ("Accept edits"), or ""
-    bool allow_all = false;           // the Allow all banner under the header
-    std::string tag;                  // the state's tag, or ""
-    std::string note;                 // the GPU note, or ""
-    std::vector<ChatAction> header_actions;
-    int faults = 0;                   // the diagnostics' count; 0 shows none
-    std::string picker;               // the picker's label: the agent's name
-    int input_lines = 1;              // the lines of the input's text
-    std::vector<std::string> chips;   // the draft's chips
-    ChatAction input_action = ChatAction::send;
-};
-
-struct ChatPaneLayout {
-    WidgetRect header;
-    WidgetRect title;
-    WidgetRect agent;                 // empty when collapsed
-    WidgetRect version;               // empty when collapsed or none
-    WidgetRect mode;                  // empty when collapsed or none
-    WidgetRect permission;            // Caliper's mode, framed, after the title; empty when none
-    WidgetRect banner, banner_end;    // Allow all's strip under the header and its End; empty when off
-    WidgetRect note;                  // the GPU note after the agent's name; empty when collapsed or none
-    WidgetRect tag;                   // empty when none
-    WidgetRect faults;                // empty when none
-    std::vector<WidgetRect> header_buttons;   // in header_actions order
-    WidgetRect conversation;
-    WidgetRect chips;                 // the draft's row, empty when none
-    std::vector<WidgetRect> chip_rects;
-    int chips_shown = 0;              // the rest fold into "+N"
-    WidgetRect clear;                 // the draft's Clear
-    WidgetRect input_row;
-    WidgetRect picker;
-    bool picker_label = true;         // false: the ▾ mark only
-    WidgetRect input;
-    WidgetRect send;                  // Send or Cancel
-    bool keys = true;                 // the buttons show their keys
-};
-
-// Lays the pane out. Caliper's mode keeps its place after the title. What
-// collapses first as it narrows: the agent's mode and
-// then its version in the header, then the GPU note, then the agent's name in the header, then the picker's name
-// (the ▾ mark stays), then the buttons' keys; in the header the faults chip,
-// then the state's tag, give way to the buttons when they need the room; the
-// draft's chips past what fits fold into "+N". The conversation takes every
-// row the others leave.
-ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics& m, const ChatMeasure& measure);
 
 // The layout input of a chat's state for a pane.
 ChatPaneInput chat_pane_input(const SideChat& chat, const WidgetRect& pane);

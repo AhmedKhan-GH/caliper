@@ -4,7 +4,8 @@
 #
 #   caliper_side_chat        the conversation as data, the agents and their
 #                            launch, the handoff draft, the state machine over
-#                            AcpClient, the layout and the ImGui side
+#                            AcpClient, the layout and the view (chat_view.cpp,
+#                            the ImGui side, with no AcpClient code)
 #   caliper-chat-shot        a development tool, not installed: the dashboard
 #                            drawn by the blueprint runtime beside the side chat,
 #                            driven by a scripted agent through a session, the
@@ -27,7 +28,7 @@ add_library(caliper_side_chat STATIC
     ${_chat_dir}/side_chat.cpp
     ${_chat_dir}/side_chat_agents.cpp
     ${_chat_dir}/side_chat_layout.cpp
-    ${_chat_dir}/side_chat_draw.cpp
+    ${_chat_dir}/chat_view.cpp
     ${_chat_dir}/chat_markdown.cpp)
 target_include_directories(caliper_side_chat PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_side_chat PUBLIC caliper_widget_surface caliper_builder_acp caliper_builder_commands)

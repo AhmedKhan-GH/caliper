@@ -65,7 +65,6 @@ struct ChatItem {
     std::vector<WidgetDiffLine> compact;
     std::string approval;  // approval: its id
     std::uint64_t seq = 0; // applied: the journal seq of the command that ran without a card
-    bool expanded = false; // thought: shown in full; permission: the full diff instead of the compact one
 };
 
 // "person", "agent", "thought", "tool", "plan", "permission", "approval",
