@@ -264,9 +264,10 @@ public:
     virtual ~ChatViewSource() = default;
     // ---- the conversation, as chat.get gives it
     virtual ChatHeader header() const = 0;
-    virtual ChatState state() const = 0;
+    virtual ChatState state() const = 0;   // the header's state as a value
     // In the conversation's order, which is the order of their serials. The
-    // view keeps the reference for one frame only.
+    // view reads the vector by this reference through one frame and its
+    // actions, and copies none of it.
     virtual const std::vector<ChatItem>& items() const = 0;
     // The stamp of the last drop of the oldest items, 0 for none: the view
     // then forgets what it kept of the items that went.
