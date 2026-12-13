@@ -36,6 +36,8 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 
 #include <algorithm>
 #include <atomic>
@@ -52,12 +54,15 @@
 #include <tuple>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <variant>
 #include <vector>
+
+extern "C" id MTLCreateSystemDefaultDevice();
 
 namespace wire = caliper_net::wire;
 using caliper_net::Json;
@@ -668,6 +673,53 @@ bool viewer_caught_up(FakeProducer& p) {
         return p.call([n](FakeProducer& f) { return std::count(f.pongs.begin(), f.pongs.end(), n) > 0; });
     });
 }
+
+// The receiver calls only this allocation method on the device for heatmaps.
+class FailSecondMetalAllocation {
+public:
+    FailSecondMetalAllocation() {
+        if (caliper_test::force_no_gpu()) return;
+        device_ = MTLCreateSystemDefaultDevice();
+        if (!device_) return;
+        type_ = objc_allocateClassPair(objc_lookUpClass("NSObject"), "CaliperFailSecondMetalAllocation", 0);
+        if (!type_ || !class_addMethod(type_, sel_registerName("newBufferWithLength:options:"),
+                                       reinterpret_cast<IMP>(allocate), "@@:QQ")) return;
+        objc_registerClassPair(type_);
+        proxy_ = class_createInstance(type_, sizeof(State));
+        if (proxy_) new (object_getIndexedIvars(proxy_)) State{device_};
+    }
+
+    ~FailSecondMetalAllocation() {
+        release(proxy_);
+        if (type_) objc_disposeClassPair(type_);
+        release(device_);
+    }
+
+    bool has_gpu() const { return device_ != nil; }
+    void* get() const { return proxy_; }
+
+private:
+    struct State {
+        id device;
+        unsigned allocations = 0;
+    };
+
+    static id allocate(id self, SEL method, unsigned long length, unsigned long options) {
+        auto& state = *static_cast<State*>(object_getIndexedIvars(self));
+        if (++state.allocations == 2) return nil;
+        using Allocate = id (*)(id, SEL, unsigned long, unsigned long);
+        return reinterpret_cast<Allocate>(objc_msgSend)(state.device, method, length, options);
+    }
+
+    static void release(id object) {
+        using Release = void (*)(id, SEL);
+        if (object) reinterpret_cast<Release>(objc_msgSend)(object, sel_registerName("release"));
+    }
+
+    Class type_ = Nil;
+    id device_ = nil;
+    id proxy_ = nil;
+};
 
 // Polls and draws until `done` holds (the producer runs on its own thread).
 bool poll_until(CaliperCore* core, const std::function<bool()>& done, int ms = 5000) {
@@ -1562,6 +1614,72 @@ TEST_CASE("live/net: stamped arrivals reach retention before a frame consumes th
     caliper_core_live_detach(core);
     retention->close();
     guard.close();
+}
+
+TEST_CASE("live/net: a slot allocation loss preserves the last snapshot and the subscription") {
+    FailSecondMetalAllocation device;
+    if (!device.has_gpu()) CALIPER_SKIP_NO_GPU("no Metal device for the receiver's snapshot slots");
+    REQUIRE(device.get());
+    FakeProducer producer;
+    producer.start();
+    std::string error;
+    auto source = caliper_live::open_net_source(producer.url(), device.get(), &error);
+    INFO(error);
+    REQUIRE(source);
+    REQUIRE(wait_until([&] { return producer.call([](FakeProducer& f) { return f.sub_of.count("heat"); }); }));
+
+    std::vector<caliper_live::SourceView> views;
+    REQUIRE(source->sync(&views));
+    const auto heat = std::find_if(views.begin(), views.end(), [](const auto& v) { return v.name == "heat"; });
+    const auto image = std::find_if(views.begin(), views.end(), [](const auto& v) { return v.name == "img"; });
+    REQUIRE(heat != views.end());
+    REQUIRE(image != views.end());
+    const auto send_heat = [&](float value) {
+        return producer.call([value](FakeProducer& f) {
+            f.heatmap({value}, 1, 1, 0, 0, 1, CALIPER_NET_SNAP_RAW);
+            return caliper_live::SnapshotLoss{f.sub_of.at("heat"), f.seq};
+        });
+    };
+
+    const auto first = send_heat(1.0f);
+    REQUIRE(viewer_caught_up(producer));
+    caliper_live::Snapshot good;
+    REQUIRE(source->take(heat->key, 0, &good));
+    CHECK(*static_cast<float*>(good.host_base) == 1.0f);
+    CHECK_FALSE(source->last_snapshot_loss(heat->key).has_value());
+
+    const auto failed = send_heat(2.0f);
+    REQUIRE(viewer_caught_up(producer));
+    const auto loss = source->last_snapshot_loss(heat->key);
+    REQUIRE(loss.has_value());
+    CHECK(loss->sub == failed.sub);
+    CHECK(loss->seq == failed.seq);
+    CHECK_FALSE(source->last_snapshot_loss(image->key).has_value());
+    std::vector<caliper_live::SourceView> changed;
+    const auto& offered = source->sync(&changed) ? changed : views;
+    REQUIRE(std::any_of(offered.begin(), offered.end(), [&](const auto& v) {
+        return v.name == heat->name && v.key == heat->key && v.kind == heat->kind;
+    }));
+    CHECK(source->data_view_of(heat->key, nullptr, nullptr));
+    caliper_live::Snapshot next;
+    CHECK_FALSE(source->take(heat->key, good.seq, &next));
+    CHECK(*static_cast<float*>(good.host_base) == 1.0f);
+
+    // Drop the original claim before reading the published snapshot again.
+    source->unclaim(heat->key);
+    caliper_live::Snapshot published;
+    REQUIRE(source->take(heat->key, 0, &published));
+    CHECK(published.seq == good.seq);
+    CHECK(published.slot == good.slot);
+    CHECK(*static_cast<float*>(published.host_base) == 1.0f);
+
+    const auto recovered = send_heat(3.0f);
+    REQUIRE(viewer_caught_up(producer));
+    CHECK(recovered.sub == first.sub);
+    CHECK(failed.sub == first.sub);
+    REQUIRE(source->take(heat->key, good.seq, &next));
+    CHECK(next.seq == good.seq + 1);
+    CHECK(*static_cast<float*>(next.host_base) == 3.0f);
 }
 
 TEST_CASE("live/net: a snapshot's cadence (protocol 3.2 draft) reaches the source's view cadences") {
