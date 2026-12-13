@@ -107,7 +107,7 @@ struct UiLivePanel::Generation {
     ImFont* table_font = nullptr;
     UiLookColors look;
     bool has_scene = false;
-    bool body_empty = false;
+    bool body_visible = false;
     bool collect = false;
     std::uint64_t heap = 0;
 
@@ -150,14 +150,19 @@ struct UiLivePanel::Generation {
         std::set<std::string> reads;
         input.source_read = [&](std::string_view slot) { reads.emplace(slot); };
         UiFrameResult result;
+        UiPieceBody content;
+        body_visible = false;
         {
             ImGuiUiBackend backend(look, min, max, output.widgets, input.panel_id,
                                    has_scene ? &service : nullptr, &service, true);
             backend.set_plot_appearance_history(plots, body->ID);
             backend.plot3d_store = &context->plots3d;
             backend.set_table_font(table_font ? table_font : ImGui::GetFont());
+            backend.body_capture.start(*body);
             result = vm.frame(input, backend);
             if (result.ok() && !service.stop) {
+                backend.body_capture.pause();
+                content = std::move(backend.body_capture);
                 backend.finalize_areas();
                 output.area_links = std::move(backend.area_links);
                 output.plots3d = std::move(backend.plots3d);
@@ -192,8 +197,10 @@ struct UiLivePanel::Generation {
         ImGui::PopID();
         ImGui::PopClipRect();
         ImGui::End();
-        if (output.error.ok() && !service.stop && !scan) ImGui::Render();
-        else ImGui::EndFrame();
+        if (output.error.ok() && !service.stop && !scan) {
+            ImGui::Render();
+            body_visible = content.visible(*ImGui::GetDrawData());
+        } else ImGui::EndFrame();
     }
 };
 
@@ -354,7 +361,6 @@ void UiLivePanel::dispatch(const UiPieceContextScope& parent, const ImGuiViewpor
     begin_piece_body(ImVec2(max.x - min.x, max.y - min.y), job.input.flush_padding, false);
     job.body = ImGui::GetCurrentWindow();
     input_.prepare_body(piece, *job.body);
-    job.body_empty = job.body->DrawList->VtxBuffer.empty() && job.body->DrawList->IdxBuffer.empty();
     parent.restore();
     start_ = UiClock::now();
     start_frame_ = parent.imgui->FrameCount;
@@ -435,7 +441,7 @@ void UiLivePanel::receive(ImGuiContext& display, UiPanelDrawOutput& out) {
             }
         pixels.capture(job.body, job.min, &display);
     }
-    if (!pixels.valid() || (new_source && (!job.body_empty || !pixels.cacheable()))) {
+    if (!pixels.valid() || (new_source && (!job.body_visible || !pixels.cacheable()))) {
         reject();
         out.partial_frame = true;
         out.source_gate.unavailable = out.source_gate.fault = true;

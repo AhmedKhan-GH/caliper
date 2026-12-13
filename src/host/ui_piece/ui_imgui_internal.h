@@ -117,6 +117,24 @@ struct UiPlotAppearance {
 
 using UiPlotAppearanceHistory = std::map<std::pair<ImGuiID, ImGuiID>, UiPlotAppearance>;
 
+// Record the vertices submitted between child decorations. Draw channels can
+// reorder indices and merge commands, but they do not move these vertices.
+class UiPieceBody {
+public:
+    void start(ImGuiWindow& root);
+    void pause();
+    void resume();
+    bool visible(const ImDrawData& data) const;
+    std::size_t bytes() const { return bytes_; }
+
+private:
+    struct Span { unsigned first, end; };
+    ImGuiWindow* root_ = nullptr;
+    unsigned first_ = 0;
+    std::map<const ImDrawList*, std::vector<Span>> spans_;
+    std::size_t bytes_ = 0;
+};
+
 class ImGuiUiBackend final : public UiBackend {
 public:
     ImGuiUiBackend(
@@ -130,6 +148,7 @@ public:
         bool include_overlays = false);
     ~ImGuiUiBackend() override;
 
+    UiPieceBody body_capture;
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
     std::size_t frame_host_bytes(bool exact) const override;
     std::size_t quad_bytes() const override;
