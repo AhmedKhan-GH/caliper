@@ -3094,7 +3094,13 @@ BlueprintRuntime::~BlueprintRuntime() {
 
 void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
     const bool owner_changed = blueprint_ && blueprint_->evaluation_owner != s.evaluation_owner;
-    if (blueprint_ && *blueprint_ == s && !owner_changed) return;
+    if (blueprint_ && !owner_changed) {
+        // The layout lock only controls editing. Apply it before comparing the
+        // rest of the blueprint so a toggle keeps the live hosts and frames.
+        if (ui_states_->live && !blueprint_preview_ && previews_.empty())
+            blueprint_->instrument.layout_locked = s.instrument.layout_locked;
+        if (*blueprint_ == s) return;
+    }
     bound_evaluations_.values.clear();
     ui_states_->retire_live();
     ui_states_->active_program_host().host.reconcile(s);   // the programs of its scene panels
