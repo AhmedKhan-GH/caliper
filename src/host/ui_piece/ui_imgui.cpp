@@ -2835,8 +2835,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->input.finish(*parent.imgui, *impl_->context.imgui, false);
     };
 
-    const VectorLimits vlim = vector_limits_from_frame(impl_->limits);
-
     std::map<std::string, UiGuardEntry> attempt_usage;
     auto run_attempt = [&](UiFrameResult& res_out, std::unique_ptr<ImGuiUiBackend>& backend_out) {
         backend_out = std::make_unique<ImGuiUiBackend>(
