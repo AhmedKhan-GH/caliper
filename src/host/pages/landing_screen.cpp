@@ -1057,6 +1057,9 @@ void LandingScreen::draw_command_bar() {
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
     }
     const float right_x0 = ImGui::GetCursorScreenPos().x;
+    const auto live_color = [](float alpha) {
+        return ImAlphaBlendColors(col::selection_surface, sternbild::with_alpha(col::live_mark, (int)(255.0f * alpha)));
+    };
     // The attached live session (it stays attached while the landing shows):
     // the live diamond, filled and breathing while its script runs and
     // outlined once it has ended, as on the live page; its script; and F5
@@ -1069,7 +1072,7 @@ void LandingScreen::draw_command_bar() {
         const float alpha = live_.ended ? 1.0f : 0.725f + 0.275f * std::cos(phase * 6.2831853f);
         sternbild::diamond(ImGui::GetWindowDrawList(),
                            ImVec2(std::floor((mn.x + mx.x) * 0.5f), std::floor((mn.y + mx.y) * 0.5f)), 4.0f,
-                           sternbild::with_alpha(col::parchment, (int)(255.0f * alpha)), !live_.ended);
+                           live_.ended ? col::parchment : live_color(alpha), !live_.ended);
         ImGui::SameLine(0.0f, metric::pad);
         ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
@@ -1098,7 +1101,7 @@ void LandingScreen::draw_command_bar() {
                            ImVec2(std::floor((mn.x + mx.x) * 0.5f),
                                   std::floor((mn.y + mx.y) * 0.5f)),
                            4.0f,
-                           sternbild::with_alpha(col::parchment, (int)(255.0f * alpha)),
+                           live_color(alpha),
                            true);
         ImGui::SameLine(0.0f, metric::pad);
         char text[48];
