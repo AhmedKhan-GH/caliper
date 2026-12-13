@@ -879,46 +879,138 @@ end }
     CHECK(failed.error_card);
 }
 
+static constexpr char kScrollSource[] = R"luau(
+local function rows()
+    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
+end
+return { draw = function(_ctx: UiContext)
+    if state.get("nested") then
+        if state.get("overlap") then
+            ui.area("behind", 0, 0, 0.5, 0.5, { interactive = false }, function() end)
+        end
+        ui.area("nested", 0.1, 0.1, 0.55, 0.65, { scroll = true }, function()
+            if state.get("clipped") then
+                canvas.reserve("clipped", 40, 40)
+                canvas.rect_filled(-60, -60, 10, 10, 0xFF228844)
+                canvas.finish()
+            elseif not state.get("empty") then
+                rows()
+            end
+        end)
+        if state.get("paint") then
+            canvas.reserve("paint", 220, 110)
+            canvas.rect_filled(state.get("x") :: number, state.get("y") :: number, 2, 2, 0xFF228844)
+            canvas.finish()
+        end
+        ui.dummy(1, 400)
+    elseif not state.get("empty") then
+        ui.button("Visible Content")
+        rows()
+    end
+end }
+)luau";
+
 TEST_CASE("ui_piece: a scrollbar cannot retain an empty frame for a new bound source") {
+    enum class Case { Outer, ParentList, ChildList, Clipped, Paint };
+    Case example = Case::Outer;
+    SUBCASE("the wheel scrolls the outer body") { example = Case::Outer; }
+    SUBCASE("the wheel scrolls an area with its bar on the parent list") { example = Case::ParentList; }
+    SUBCASE("an overlapping sibling keeps the wheel target's bar on the child list") { example = Case::ChildList; }
+    SUBCASE("the canvas clip excludes the entire rectangle") { example = Case::Clipped; }
+    SUBCASE("the parent paints inside the child track") { example = Case::Paint; }
+
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
-    host.set_piece("scroll source", "scroll source", R"luau(
-return { draw = function(_ctx: UiContext)
-    if state.get("empty") then return end
-    ui.button("Visible Content")
-    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
-end }
-)luau");
+    host.set_piece("scroll source", "scroll source", kScrollSource);
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
+    const bool nested = example != Case::Outer;
+    const bool wheel = example != Case::Clipped && example != Case::Paint;
+    input.states["nested"] = nested;
+    input.states["overlap"] = example == Case::ChildList;
     const auto draw = [&] {
-        surface.begin({3, 3}, false);
+        surface.begin({80, 60}, false);
         ++input.frame;
         const auto result = host.draw({12, 12}, {280, 162}, input, {});
         surface.end();
         REQUIRE_MESSAGE(result.error.ok(), result.error.message);
         return result;
     };
-    const auto scrollbar_draws = [&] {
-        const caliper_ui::UiPieceContextScope scope(host);
-        for (const auto* window : ImGui::GetCurrentContext()->Windows) {
-            if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
-                return window->ScrollbarY && !window->DrawList->IdxBuffer.empty();
-        }
-        return false;
-    };
 
     draw();
-    const auto shown = draw();
-    REQUIRE_FALSE(shown.widgets.empty());
-    REQUIRE(scrollbar_draws());
-    input.states["empty"] = true;
+    draw();
+    if (wheel) ImGui::GetIO().AddMouseWheelEvent(0, -1);
     input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
-    const auto empty = draw();
-    REQUIRE(scrollbar_draws());
-    CHECK(empty.partial_frame);
-    CHECK(empty.source_gate.unavailable);
-    CHECK(empty.source_gate.missing == "View Frame Cache Unavailable");
+    const auto shown = draw();
+    REQUIRE_FALSE(shown.partial_frame);
+    REQUIRE(shown.shown_step == 1);
+    REQUIRE_FALSE(shown.widgets.empty());
+
+    const auto check_bar = [&] {
+        const caliper_ui::UiPieceContextScope scope(host);
+        ImGuiWindow* target = nullptr;
+        for (auto* window : ImGui::GetCurrentContext()->Windows) {
+            const std::string_view name(window->Name);
+            if (window->Active && name.find(nested ? "##area_nested" : "##ui_piece_body") != name.npos)
+                target = window;
+        }
+        REQUIRE(target);
+        REQUIRE(target->ScrollbarY);
+        auto* outer = nested ? target->ParentWindow : target;
+        REQUIRE(outer->ScrollbarY);
+        const ImRect track = ImGui::GetWindowScrollbarRect(target, ImGuiAxis_Y);
+        const auto has_track = [&](const ImDrawList* list) {
+            for (const auto& v : list->VtxBuffer)
+                if (v.col == ImGui::GetColorU32(ImGuiCol_ScrollbarBg) && track.Contains(v.pos)) return true;
+            return false;
+        };
+        REQUIRE(has_track(example == Case::ChildList ? target->DrawList : outer->DrawList));
+        if (wheel) CHECK(target->Scroll.y > 0);
+        return track;
+    };
+    const auto track = check_bar();
+    input.states["empty"] = true;
+    input.states["clipped"] = example == Case::Clipped;
+    input.states["paint"] = example == Case::Paint;
+    input.states["x"] = track.GetCenter().x - 1;
+    input.states["y"] = track.GetCenter().y - 1;
+    input.bound_sources.front().step = 2;
+    const auto next = draw();
+    const auto current = check_bar();
+    if (!wheel) {
+        const caliper_ui::UiPieceContextScope scope(host);
+        bool found = false;
+        for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+            for (const auto& cmd : list->CmdBuffer) {
+                const ImRect clip(cmd.ClipRect);
+                for (unsigned i = 0; i < cmd.ElemCount; ++i) {
+                    const auto& v = list->VtxBuffer[cmd.VtxOffset + list->IdxBuffer[cmd.IdxOffset + i]];
+                    if (v.col != 0xFF228844u) continue;
+                    found = true;
+                    REQUIRE(clip.GetWidth() > 0);
+                    REQUIRE(clip.GetHeight() > 0);
+                    if (example == Case::Paint) {
+                        CHECK(clip.Contains(v.pos));
+                        CHECK(current.Contains(v.pos));
+                    } else {
+                        CHECK(v.pos.x < clip.Min.x);
+                        CHECK(v.pos.y < clip.Min.y);
+                    }
+                }
+            }
+        }
+        REQUIRE(found);
+    }
+    if (example == Case::Paint) {
+        CHECK_FALSE(next.partial_frame);
+        CHECK(next.shown_step == 2);
+        CHECK(drew_color(0xFF228844u));
+    } else {
+        CHECK(next.partial_frame);
+        CHECK(next.source_gate.unavailable);
+        CHECK(next.source_gate.missing == "View Frame Cache Unavailable");
+        CHECK(next.shown_step != 2);
+    }
 }
 
 TEST_CASE("ui_piece: overlay-only output cannot retain a new bound source") {
@@ -2444,6 +2536,43 @@ static auto draw_live_until(const Draw& draw, const Ready& ready) {
     }
     REQUIRE(ready(output));
     return output;
+}
+
+TEST_CASE("ui_piece: a live nested scrollbar preserves the last complete bound body") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_piece("live scroll", "live scroll", kScrollSource);
+    UiFrameInput input;
+    input.states["nested"] = true;
+    UiLookColors look;
+    look.text = 0xFF12AB34u;
+    const auto collect = [&] {
+        return draw_live_until([&] {
+            surface.begin({80, 60}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {280, 162}, input, look);
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        }, [](const auto& out) { return out.published || out.partial_frame; });
+    };
+
+    REQUIRE(collect().published);
+    input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
+    const auto shown = collect();
+    REQUIRE(shown.published);
+    REQUIRE(shown.shown_step == 1);
+    REQUIRE(drew_color(look.text));
+    REQUIRE(drew_color(ImGui::GetColorU32(ImGuiCol_ScrollbarBg)));
+    input.states["empty"] = true;
+    input.bound_sources.front().step = 2;
+    const auto refused = collect();
+    CHECK(refused.source_gate.missing == "View Frame Cache Unavailable");
+    CHECK_FALSE(refused.published);
+    CHECK(refused.kept_last_good_frame);
+    CHECK(refused.shown_step == 1);
+    CHECK(drew_color(look.text));
 }
 
 TEST_CASE("ui_piece: late collection preserves live frame quality") {
