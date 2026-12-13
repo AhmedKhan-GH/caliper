@@ -279,7 +279,11 @@ bool Session::Impl::reload_if_changed() {
         save_error.clear();
         save_refused = false;
     }
-    if (changed) perm_reloaded = true;
+    if (changed) {
+        perm_reloaded = true;
+        // The notice's buttons follow the errors too.
+        outside_serial = next_notice_serial();
+    }
     return changed;
 }
 
@@ -291,12 +295,18 @@ void Session::Impl::see_file(const AgentPermissionsFile& file) {
     const AgentPermissionsChange next = agent_permissions_change(seen, file);
     seen = file;
     if (next.empty()) return;
-    auto join = [](auto& into, const auto& item) {
-        if (std::find(into.begin(), into.end(), item) == into.end()) into.push_back(item);
+    for (const AgentPermissionsChange::Mode& m : next.modes)
+        if (std::find(outside.modes.begin(), outside.modes.end(), m) == outside.modes.end()) outside.modes.push_back(m);
+    // An agent id holds no newline (valid_rule_agent()), so the pair is one key.
+    auto join = [](std::vector<AgentRule>& into, const std::vector<AgentRule>& items) {
+        if (items.empty()) return;
+        std::unordered_set<std::string> held;
+        for (const AgentRule& r : into) held.insert(r.agent + '\n' + r.command);
+        for (const AgentRule& r : items)
+            if (held.insert(r.agent + '\n' + r.command).second) into.push_back(r);
     };
-    for (const AgentPermissionsChange::Mode& m : next.modes) join(outside.modes, m);
-    for (const AgentRule& r : next.added) join(outside.added, r);
-    for (const AgentRule& r : next.removed) join(outside.removed, r);
+    join(outside.added, next.added);
+    join(outside.removed, next.removed);
     outside_serial = next_notice_serial();
 }
 
@@ -631,13 +641,16 @@ AgentPermissionsChange Session::permission_change() const {
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
     AgentPermissionsChange out = impl_->outside;
     const AgentPermissionsFile& file = impl_->seen;
+    // While the file has errors it grants nothing, and End and Revoke have nothing to act on.
+    const bool clean = impl_->perm_errors == 0;
     for (const AgentPermissionsChange::Mode& m : out.modes)
-        out.modes_held.push_back((m.who == AgentPrincipal::mcp ? file.mcp : file.chat) == m.after);
+        out.modes_held.push_back(clean && (m.who == AgentPrincipal::mcp ? file.mcp : file.chat) == m.after);
     if (!out.added.empty()) {
         // An agent id holds no newline (valid_rule_agent()), so the pair is one key.
         std::unordered_set<std::string> held;
         for (const AgentRule& r : file.rules) held.insert(r.agent + '\n' + r.command);
-        for (const AgentRule& r : out.added) out.added_held.push_back(held.count(r.agent + '\n' + r.command) > 0);
+        for (const AgentRule& r : out.added)
+            out.added_held.push_back(clean && held.count(r.agent + '\n' + r.command) > 0);
     }
     return out;
 }

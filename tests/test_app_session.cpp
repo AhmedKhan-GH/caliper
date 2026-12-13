@@ -2755,7 +2755,6 @@ TEST_CASE("app session: the notice names what another writer changed in agent-pe
     CHECK(caliper_host::permission_notice_act(s, 0, code_line));
     CHECK(file_rules() == std::vector<cb::AgentRule>{{"claude", "panel.patch"}});
     CHECK(caliper_host::permission_save_note(s).empty());
-    // A file with errors grants nothing and leaves the notice as it was.
     write_by_hand(R"({"version": 1, "modes": {"mcp": "allow_all"},
                       "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
     CHECK(s.refresh_permissions());
@@ -2772,7 +2771,17 @@ TEST_CASE("app session: the notice names what another writer changed in agent-pe
                            {"Always allow panel.patch for opencode", "Revoke"},
                            {"Removed: Always allow panel.patch for claude", ""}});
     CHECK_FALSE(caliper_host::permission_notice_act(s, 0, "MCP clients: Allow all, was Ask"));
+    // A file with errors grants nothing and leaves the lines as they were,
+    // with no Revoke while there is nothing to revoke.
     write_by_hand(R"({"version": 1, "extra": 1})");
+    CHECK(s.refresh_permissions());
+    CHECK(s.saved_agent_rules().empty());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"MCP clients: Allow all, was Ask", ""},
+                                                       {"MCP clients: Ask, was Allow all", ""},
+                                                       {"Always allow panel.patch for opencode", ""},
+                                                       {"Removed: Always allow panel.patch for claude", ""}});
+    // Fixed again, the lines come back with Revoke.
+    write_by_hand(R"({"version": 1, "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
     CHECK(s.refresh_permissions());
     CHECK(caliper_host::permission_notice(s) == before);
     s.close();

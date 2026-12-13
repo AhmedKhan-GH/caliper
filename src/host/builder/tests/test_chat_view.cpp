@@ -363,6 +363,7 @@ TEST_CASE("chat view: the permissions file's notice shows each line with its but
             CHECK(l.notice.h == doctest::Approx(ui.m.row));
         } else {
             folded_row = true;
+            CHECK_FALSE(l.notice_lines.empty());
             CHECK(l.conversation.h >= ui.m.row);
         }
         CHECK(l.conversation.y == doctest::Approx(l.notice.bottom()));

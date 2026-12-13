@@ -220,7 +220,7 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
         }
         if (shown < n) {
             out.notice_hidden = n - shown;
-            if (room > 0) {
+            if (shown > 0) {
                 out.notice_more = {P.x, y, P.w, m.row};
                 y += m.row;
             }

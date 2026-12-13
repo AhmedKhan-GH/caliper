@@ -201,7 +201,7 @@ struct AgentPermissionsChange {
     std::vector<Mode> modes;
     std::vector<AgentRule> added, removed;
     // Set by Session::permission_change() only: for each mode and each added
-    // rule, whether the file as last read still holds it.
+    // rule, whether the file as last read still holds it, and has no errors.
     std::vector<bool> modes_held, added_held;
     bool empty() const { return modes.empty() && added.empty() && removed.empty(); }
 };
