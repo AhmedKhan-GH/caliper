@@ -41,3 +41,64 @@ race:invocation function for block in caliper_gfx::*MetalBackend::~MetalBackend*
 race:invocation function for block in caliper_host::*MetalRenderer::copy_for_capture*
 race:invocation function for block in caliper_host::*MetalRenderer::stats_gpu_time*
 race:invocation function for block in ImGui_ImplMetal_RenderDrawData*
+
+# Stale Shadow of Released Memory
+#
+# ThreadSanitizer on macOS can keep the access history of a freed heap block. The measured cases
+# are blocks of 256 KiB and 1 MiB, and a block of 2 MiB shows no report. The kernel or a system
+# framework can map memory at the same address later, without an interceptor of the runtime.
+# That memory inherits the history. Examples are the contents of a shared-storage MTLBuffer and
+# the processor array of host_processor_info. ThreadSanitizer then reports the first access by
+# another thread as a data race with a write of the earlier owner. The two accesses are to
+# different allocations at different times.
+#
+# Proof: tools/sanitizer-suppressions/evidence/stale_shadow.mm shows the report with no shared
+# object, and its header lists the measured results.
+#
+# CI evidence: 13 warnings in five jobs, all with a DuckDB sort as the earlier owner. DuckDB
+# holds the rows of a sort in blocks of 262,144 bytes (DEFAULT_BLOCK_ALLOC_SIZE in
+# third_party/duckdb/src/include/duckdb/storage/storage_info.hpp). In each warning the previous
+# access is a DuckDB write of 8 bytes in the first 0x28 bytes of a page. No warning has a
+# "Location is heap block" line, and no frame is common to both stacks. The line numbers below
+# are those of the reports, at the commit of each job.
+#   - Jobs 148375216912, 148424027235, 150561081203 and 150810958613, caliper_app_live_drop: the
+#     receiver thread writes the statistics of a snapshot into a slot buffer
+#     (NetSourceImpl::on_snapshot, live_net_source.mm:1730 and :1740).
+#   - Job 146218221309: the feed provider reads the processor load array that the kernel mapped
+#     with host_processor_info (sample_loop, feed_provider_mac.mm:242).
+#
+# Scope: race_top matches only the top frame of a stack, and in each warning the DuckDB function
+# is the top frame of the previous access. Thus a report whose two top frames are Caliper
+# functions still fails the job. The entries hide two kinds of real fault. One is a race between
+# one of these two functions and any other code. The other is a wild Caliper read or write into
+# the live rows of a sort. A wild access shows a "Location is heap block" line, which a
+# suppression cannot test.
+# TSan accepts no suppression by address. Thus another earlier owner needs its own entry with the
+# same evidence: unrelated stacks, no location line, and new memory that the system mapped.
+# The evidence is for macOS only. tools/sanitize.sh loads this file on every platform, thus a
+# ThreadSanitizer lane on Linux must first move these entries to a file for macOS.
+race_top:duckdb::TupleDataSortKeyScatter
+race_top:duckdb::SortedRun::Sink
+
+# errno of an Ended Thread
+#
+# A thread reads its errno and ends, and no thread joins it. A later thread gets the same errno
+# address and writes it. ThreadSanitizer on macOS arm64 then reports a data race between the two
+# threads, although they never run at the same time. errno belongs to one thread, thus the
+# report cannot be a race.
+#
+# Proof: tools/sanitizer-suppressions/evidence/errno_thread_reuse.cpp shows the report between
+# two threads that never run at the same time.
+#
+# CI evidence: jobs 148539315212 and 148664132632, caliper_agent_settings_app, one warning each.
+# The access is "Write of size 4" by thread T10 in duckdb::FileSystem::GetAvailableMemory. Its
+# first statement is `errno = 0` (third_party/duckdb/src/common/file_system.cpp:135). The
+# previous access is "Previous read of size 4" by the finished thread T7 in
+# caliper_builder::mcp::loopback_http_request, which reads errno after a socket call. The
+# addresses are 0x00016fba70ac and 0x00016bf0b0ac. The errno address in the proof also ends in 0ac.
+#
+# Scope: the entry names the later access, because the earlier one is in a Caliper function.
+# race_top matches GetAvailableMemory only as the top frame, and its stores go to errno and to
+# its own locals. Thus the entry can hide only a report on these stores, which belong to one
+# thread. This evidence is also for macOS only, as above.
+race_top:duckdb::FileSystem::GetAvailableMemory
