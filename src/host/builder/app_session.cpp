@@ -888,7 +888,7 @@ struct AppSession::Impl {
     void say_permissions_reloaded(const cb::Session& s) {
         std::string detail = "reloaded";
         if (const std::string allow_all = allow_all_status(s); !allow_all.empty()) detail += ", " + allow_all;
-        if (const std::size_t n = s.permission_problems().size(); n > 0)
+        if (const std::size_t n = s.permission_errors().count; n > 0)
             detail += ", " + std::to_string(n) + (n == 1 ? " error" : " errors") + ", so it grants nothing";
         say("agent-permissions.json " + detail);
         log("permissions", "agent-permissions.json", detail);
@@ -1605,10 +1605,9 @@ std::string permission_save_note(const caliper_builder::Session& s) {
     // The count and the first error only: the note is measured on each
     // frame, and a reload shows the next error at once after each fix.
     std::string errors;
-    if (const std::vector<std::string> problems = s.permission_problems(); !problems.empty()) {
-        const std::size_t n = problems.size();
-        errors = "The agent permissions file has " + std::to_string(n) + (n == 1 ? " error" : " errors") +
-                 ", so it grants nothing until you fix them. First error: " + problems.front();
+    if (const cb::PermissionErrors e = s.permission_errors(); e.count > 0) {
+        errors = "The agent permissions file has " + std::to_string(e.count) + (e.count == 1 ? " error" : " errors") +
+                 ", so it grants nothing until you fix them. First error: " + e.first;
         if (errors.back() != '.') errors += '.';
     }
     std::string out = s.permission_save_error();

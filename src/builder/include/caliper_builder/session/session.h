@@ -302,6 +302,12 @@ struct SessionOptions {
 // A rule's reach when the person answers a card: this session, or saved.
 enum class RuleScope { session, saved };
 
+// The errors of the agent permissions file in brief: how many, and the first.
+struct PermissionErrors {
+    std::size_t count = 0;
+    std::string first;  // "" without errors
+};
+
 // The open blueprint as the app reads it.
 struct OpenBlueprint {
     blueprint::Blueprint blueprint;
@@ -411,7 +417,8 @@ public:
     // The mode that the permissions file holds, as the session last read or
     // wrote it; after a failed save it differs from agent_mode().
     AgentMode saved_agent_mode(AgentPrincipal who) const;
-    // Why the last save of the permissions failed; "" after a successful one.
+    // Why the last save of the permissions failed; "" after a successful one,
+    // and after a reload that finds the errors that refused it fixed.
     // Each save reads the file again and changes only what this session
     // changed, so a second app's change or the person's edit stays, and
     // memory then holds what the file holds.
@@ -439,9 +446,12 @@ public:
     // The chat's agent id (set_chat_agent()), or "".
     std::string chat_agent() const;
     // The errors of the permissions file, one sentence each in the order of
-    // the file (permissions.h): set at open and at each reload, and cleared by
-    // a successful save. While there are any, the file grants nothing.
+    // the file, for the first 4096 (permissions.h): set at open and at each
+    // reload, and cleared by a successful save. While there are any, the file
+    // grants nothing.
     std::vector<std::string> permission_problems() const;
+    // How many errors the file has, and the first, without a copy of the list.
+    PermissionErrors permission_errors() const;
     // Reads the permissions file again when it changed on disk since the last
     // read or write (its size, modification time and identity), as the
     // policy also does before each governed decision. Memory then holds the

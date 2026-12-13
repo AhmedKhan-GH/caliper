@@ -11,6 +11,7 @@
 #include <doctest/doctest.h>
 
 #include "helpers.h"
+#include "../session_internal.h"
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -622,6 +623,17 @@ TEST_CASE("a rule written by hand applies at the next command, and a file with a
     // The app's frame hears of the reload once.
     CHECK(f.s->refresh_permissions());
     CHECK_FALSE(f.s->refresh_permissions());
+#ifndef _WIN32
+    // A chmod alone is a change: write access for the group grants nothing,
+    // and its end grants the rule again.
+    fs::permissions(f.perms, fs::perms::group_write, fs::perm_options::add);
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->saved_agent_rules().empty());
+    CHECK(f.s->permission_errors().count == 1);
+    fs::permissions(f.perms, fs::perms::group_write, fs::perm_options::remove);
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->saved_agent_rules() == std::vector<AgentRule>{{"claude", "panel.patch"}});
+#endif
     // A file with an error grants nothing: the same command asks again.
     edit_by_hand(f.perms, R"({"version": 1, "rules": [{"agent": "claude", "command": "panel.patch"},
                                                     {"agent": "claude", "command": "blueprint.open"}]})");
@@ -652,6 +664,25 @@ TEST_CASE("a save onto a file with errors fails and keeps the file, and a card's
     CHECK(f.s->registry().pending_approvals().size() == 1);
     f.s->registry().cancel_pending();
     CHECK(read_text(f.perms) == text);
+    // Once the person fixes the file, the reload clears the refused save's message.
+    edit_by_hand(f.perms, R"({"version": 1, "modes": {"chat": "accept_edits"}})");
+    CHECK(f.s->refresh_permissions());
+    CHECK(f.s->permission_errors().count == 0);
+    CHECK(f.s->permission_save_error().empty());
+}
+
+TEST_CASE("no rule covers a command whose card the session binds to content or that starts a managed run") {
+    // The session's own predicates, against the commands that a rule may cover.
+    std::size_t bound = 0;
+    for (const auto& d : command_table()) {
+        if (!Session::Impl::manages_instrument(d.name) && d.name != "instrument.save" &&
+            !Session::Impl::replaces_document(d.name) && !Session::Impl::starts_run(d.name))
+            continue;
+        ++bound;
+        INFO(d.name);
+        CHECK_FALSE(rule_command_allowed(d.name));
+    }
+    CHECK(bound == 9);
 }
 
 TEST_CASE("a rule added by hand and a rule from a card at the same time both stay, in the file and in memory") {

@@ -441,7 +441,7 @@ void gate_command_script(AppSession::Options* o, bool scripts_allowed, std::stri
 std::string allow_all_status(const caliper_builder::Session& s);
 // The Permissions section's note, "" when the file has no errors and holds
 // what the session holds. While the file has errors: their count and the
-// first (Session::permission_problems()). After a failed save: why, which
+// first (Session::permission_errors()). After a failed save: why, which
 // mode the file still holds and returns at the next launch, and that choosing
 // the mode again saves it.
 std::string permission_save_note(const caliper_builder::Session& s);

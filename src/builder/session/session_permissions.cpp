@@ -15,11 +15,11 @@ using nlohmann::json;
 using namespace session_detail;
 using namespace session_internal;
 
-bool manages_instrument(const std::string& name) {
+}  // namespace
+
+bool Session::Impl::manages_instrument(const std::string& name) {
     return name == "instrument.copy" || name == "instrument.rename" || name == "instrument.remove";
 }
-
-}  // namespace
 
 // ---- approvals bound to content --------------------------------------------
 
@@ -209,6 +209,20 @@ Session::Impl::FileStamp Session::Impl::file_stamp() const {
     return agent_permissions_stamp(options.permissions_file);
 }
 
+// The first read, at open: the stamp before the read, kept only when the
+// file could be read, so that an edit during the read or an unreadable file
+// is read again at the next check.
+void Session::Impl::load_perms() {
+    const FileStamp before = file_stamp();
+    AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
+    if (r.readable) stamp = before;
+    perms = r.file;
+    saved = std::move(r.file);
+    perm_errors = r.errors;
+    r.problems.resize(r.listed);
+    perm_problems = std::move(r.problems);
+}
+
 // When the file changed on disk since the last read or write (its stamp),
 // reads it and makes memory what the file holds: its modes, its rules and
 // its problems, with what the person chose in this app and no save wrote yet
@@ -234,17 +248,25 @@ bool Session::Impl::reload_if_changed() {
     auto same = [](const AgentPermissionsFile& a, const AgentPermissionsFile& b) {
         return a.chat == b.chat && a.mcp == b.mcp && a.rules == b.rules;
     };
-    r.problems.resize(r.errors);  // the errors only, as at open
-    const bool changed = !same(next, perms) || !same(r.file, saved) || r.problems != perm_problems;
+    r.problems.resize(r.listed);  // the error sentences only, as at open
+    const bool changed =
+        !same(next, perms) || !same(r.file, saved) || r.errors != perm_errors || r.problems != perm_problems;
     perms = std::move(next);
     saved = std::move(r.file);
+    perm_errors = r.errors;
     perm_problems = std::move(r.problems);
+    // A save that the file's errors refused needs no note once they are fixed.
+    if (perm_errors == 0 && save_refused) {
+        save_error.clear();
+        save_refused = false;
+    }
     if (changed) perm_reloaded = true;
     return changed;
 }
 
 Error Session::Impl::failed_save(Error e) {
     save_error = e.message;
+    save_refused = false;
     return e;
 }
 
@@ -269,11 +291,14 @@ Error Session::Impl::save_perms() {
         return failed_save(Error(caliper_codes::kPermissionsReadFailed,
                                  "The agent permissions could not be saved: their file cannot be read.",
                                  options.permissions_file));
-    if (!now.problems.empty())
-        return failed_save(Error(caliper_codes::kPermissionsReadFailed,
-                                 "The agent permissions could not be saved: the file has errors. Fix them, then "
-                                 "choose again.",
-                                 options.permissions_file));
+    if (now.errors > 0) {
+        Error refused = failed_save(Error(caliper_codes::kPermissionsReadFailed,
+                                          "The agent permissions could not be saved: the file has errors. Fix them, "
+                                          "then choose again.",
+                                          options.permissions_file));
+        save_refused = true;
+        return refused;
+    }
     AgentPermissionsFile merged = now.file;
     if (pending_chat) merged.chat = perms.chat;
     if (pending_mcp) merged.mcp = perms.mcp;
@@ -293,7 +318,9 @@ Error Session::Impl::save_perms() {
     pending_added.clear();
     pending_revoked.clear();
     perm_problems.clear();
+    perm_errors = 0;
     save_error.clear();
+    save_refused = false;
     return {};
 }
 
@@ -522,6 +549,14 @@ bool Session::revoke_agent_rule(const AgentRule& rule) {
 std::vector<std::string> Session::permission_problems() const {
     std::lock_guard<std::mutex> lock(impl_->perm_mutex);
     return impl_->perm_problems;
+}
+
+PermissionErrors Session::permission_errors() const {
+    std::lock_guard<std::mutex> lock(impl_->perm_mutex);
+    PermissionErrors out;
+    out.count = impl_->perm_errors;
+    if (!impl_->perm_problems.empty()) out.first = impl_->perm_problems.front();
+    return out;
 }
 
 bool Session::refresh_permissions() {

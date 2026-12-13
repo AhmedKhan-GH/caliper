@@ -696,14 +696,7 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
             [raw](const CommandDescriptor&, const CommandInvocation& inv) { return raw->note_of(inv); });
         im.registry->set_approval_observer(
             [raw](const PendingApproval& p, std::string_view state) { raw->approval_event(p, state); });
-        if (!im.options.permissions_file.empty()) {
-            AgentPermissionsRead read = read_agent_permissions(im.options.permissions_file);
-            im.perms = std::move(read.file);
-            im.saved = im.perms;
-            im.stamp = im.file_stamp();
-            read.problems.resize(read.errors);
-            im.perm_problems = std::move(read.problems);
-        }
+        if (!im.options.permissions_file.empty()) im.load_perms();
         for (CommandOrigin o : {CommandOrigin::ui, CommandOrigin::builder, CommandOrigin::agent, CommandOrigin::mcp,
                                 CommandOrigin::api})
             im.review_on[static_cast<std::size_t>(o)].store(im.options.review.on(o));
