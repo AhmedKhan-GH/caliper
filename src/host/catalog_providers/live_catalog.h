@@ -201,6 +201,31 @@ public:
                LivePublicationState state = {});
 
 private:
+    // What the frame thread knows of one stamped series (design: the display ring is the only
+    // record of a scalar series, and the step history is reconciled with it each frame).
+    struct SeriesTrack {
+        bool seen = false;
+        std::uint64_t updates = 0;             // ViewFrame::updates at the last look
+        std::uint64_t first = 0, total = 0;    // the window [first, total) at the last look
+        std::vector<float> values;             // its values and stamps, for the comparison
+        std::vector<std::int64_t> stamps;
+        // The index where the current epoch of the run began: an appended value whose stamp
+        // is below the stamp before it moves it. A rewritten value never does.
+        std::uint64_t epoch_start = 0;
+        std::uint64_t history_epoch = 0;       // StepHistory::epoch() at the last look
+        // The content the history must hold: one value for each step of the epoch, the one of
+        // the highest index, by ascending step, with that index.
+        std::vector<std::int64_t> steps;
+        std::vector<float> content;
+        std::vector<std::uint64_t> index;
+        bool ordered = true;                   // `index` ascends too, so an append extends the content
+    };
+    // Brings `track` up to the frame and returns the position in its content from which
+    // entries are new or changed; *rewind: the step at which a new epoch began.
+    // `history_epoch`: StepHistory::epoch() now. When another source began a new epoch since
+    // the last look, the values that the track saw belong to the epoch before.
+    static std::size_t track_series(SeriesTrack& track, const ViewFrame& frame, std::uint64_t history_epoch,
+                                    std::optional<std::int64_t>* rewind);
     struct View {
         std::string name;
         std::uint32_t kind = 0;
@@ -220,12 +245,12 @@ private:
         // frame thread only
         std::uint64_t updates_seen = 0;
         std::uint64_t copied_updates = 0;
-        std::uint64_t kept_series_total = 0;
-        std::shared_ptr<const std::vector<std::int64_t>> kept_series_steps;
+        std::shared_ptr<SeriesTrack> series;   // a stamped series' record for the step history
         std::uint64_t copied_at = 0;
         std::deque<std::uint64_t> arrivals;
         std::optional<std::int64_t> step;   // of the newest snapshot
         std::string note;                   // ViewFrame::note, as a warning of the entry
+        std::string history_note;           // why the step history lacks steps of the series, as a warning
     };
     static ViewCopy copy_of(const View& v);
     // Why a read of `id` (view `name`) finds no copy in `view` (null: no such view); "" when it has one.
@@ -241,18 +266,13 @@ private:
     class Set;
     std::uint64_t now() const;
     caliper_builder::CatalogEntry entry_of(const View& v) const;
-    struct SeriesUpdate {
-        std::uint64_t first;
-        std::size_t offset;
-        std::uint64_t previous_total;
-        caliper_builder::TensorData previous_values;
-        std::shared_ptr<const std::vector<std::int64_t>> previous_steps;
-    };
     // Appends the copies of the views whose steps the history keeps, at
-    // their steps, outside the catalog's lock.
-    void keep_steps(const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
-                    const std::map<std::string, std::int64_t>& steps,
-                    const std::map<std::string, SeriesUpdate>& series_updates);
+    // their steps, and reconciles the stamped series, outside the catalog's lock.
+    // Returns the history note of each series in `series`.
+    std::map<std::string, std::string> keep_steps(
+        const std::vector<std::pair<const ViewFrame*, caliper_builder::TensorData>>& made,
+        const std::map<std::string, std::int64_t>& steps,
+        const std::vector<std::pair<const ViewFrame*, std::shared_ptr<SeriesTrack>>>& series);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
     Options options_;

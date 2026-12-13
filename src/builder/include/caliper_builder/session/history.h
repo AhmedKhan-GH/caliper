@@ -165,10 +165,16 @@ public:
     virtual std::unique_ptr<StepHistorySource> copy() const = 0;
 };
 
-struct SeriesCorrections {
-    std::map<std::int64_t, std::optional<float>> values;
-    std::optional<std::int64_t> previous_last;
-    std::optional<std::int64_t> last;
+// What sync_series() reports of one stamped live series.
+struct SeriesSync {
+    // The memory pressure handler suspended refills (shrink_for_pressure()), so the rings
+    // keep only the values that arrive.
+    bool suspended = false;
+    // The first step that a ring keeps when the budget gives it fewer steps than it
+    // requests and than the series has; nullopt when no ring is cut short.
+    std::optional<std::int64_t> budget_first;
+    // StepHistory::epoch() after the call.
+    std::uint64_t epoch = 0;
 };
 
 class StepHistory : public StepHistorySource {
@@ -185,7 +191,11 @@ public:
     // Drops older kept steps and resource versions when OS memory pressure
     // reaches warning or critical, keeping the cursor step (when held) and
     // the latest step per ring.
+    // Until resume_after_pressure(), sync_series() adds arriving values but
+    // does not refill what the pressure dropped.
     void shrink_for_pressure();
+    // The pressure returned to normal: the next sync_series() refills each ring.
+    void resume_after_pressure();
 
     // Sets each source's depth and history point from the blueprint, keeps what
     // still fits and clears what changed. A saved instrument's evaluation rings survive
@@ -242,12 +252,24 @@ public:
     void append_view(const std::string& catalog_id, std::int64_t step,
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
-    // Appends the new tail [offset, value.numel()) of a stamped live series.
-    // Corrections to earlier samples replace or erase a kept step without
-    // rewinding the run. INT64_MIN tail entries are skipped.
-    void append_view(const std::string& catalog_id, const std::vector<std::int64_t>& steps,
-                     const TensorData& value, std::size_t offset = 0, std::uint32_t kind = 0,
-                     const SeriesCorrections& corrections = {});
+    // Makes each ring over a stamped live series (the raw ring and each source that
+    // states `history`) hold the series' content: `steps` ascending without
+    // repeats, one value for each step. Entries from `changed_from` on are new
+    // or changed since the last call. A ring that already holds the entries
+    // before `changed_from` receives the rest. Any other ring (a new or deeper
+    // ring, a ring after memory pressure, a correction, another attachment) is
+    // merged with all of the content: each step is set, each kept step at or
+    // after the first step that the content lacks is erased, and older kept
+    // steps stay. `changed_from` == steps.size() only checks the rings, at the
+    // cost of a few lookups. `rewind`: the run restarted at that step, so a
+    // new epoch starts first, as append() describes.
+    // How many new epochs began so far (append(), sync_series()). A series whose view still
+    // holds values from before a new epoch must not put them back: the caller compares this
+    // number with the one of its last look.
+    std::uint64_t epoch() const;
+    SeriesSync sync_series(const std::string& catalog_id, std::uint32_t kind,
+                           const std::vector<std::int64_t>& steps, const std::vector<float>& values,
+                           std::size_t changed_from, std::optional<std::int64_t> rewind = std::nullopt);
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up

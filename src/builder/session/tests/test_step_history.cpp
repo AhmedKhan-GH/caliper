@@ -760,22 +760,14 @@ TEST_CASE("the transport speed of the blueprint holds when the run changes, and 
     CHECK(h.cursor().speed == doctest::Approx(5));
 }
 
-TEST_CASE("batched stamped series append keeps each value at its own step and skips absent stamps") {
+TEST_CASE("a stamped series keeps each value of its content at its own step") {
     const blueprint::Blueprint s = parse(std::string(kHead) +
                                "[[source]]\nid = \"loss\"\ncatalog = \"live:loss\"\nhistory = 65536\n"
                                "[[source]]\nid = \"plain\"\ncatalog = \"live:loss\"\n");
     StepHistory h;
     h.configure(s, "grand_tour");
 
-    auto vec1d = [](const std::vector<float>& vals) {
-        TensorResult r = TensorData::allocate(DType::f32, {(std::int64_t)vals.size()});
-        REQUIRE(r.error.ok());
-        std::memcpy(r.tensor.mutable_data(), vals.data(), vals.size() * sizeof(float));
-        return r.tensor;
-    };
-
-    const std::int64_t absent = std::numeric_limits<std::int64_t>::min();
-    h.append_view("live:loss", {0, 1, absent, 4, 4, 9}, vec1d({10, 20, 30, 40, 50, 60}), 0, 4);
+    h.sync_series("live:loss", 4, {0, 1, 4, 9}, {10, 20, 50, 60}, 0);
 
     std::map<std::string, KeptSource> kept;
     for (const KeptSource& k : h.kept()) kept[k.id] = k;
@@ -802,7 +794,7 @@ TEST_CASE("batched stamped series append keeps each value at its own step and sk
         vals400[i] = float(i) * 0.25f;
         steps400[i] = i;
     }
-    h400.append_view("live:loss", steps400, vec1d(vals400), 0, 4);
+    h400.sync_series("live:loss", 4, steps400, vals400, 0);
     CHECK(h400.window("loss", 0, 400).size() == 400);
     // Switching away and reopening rebuilds all 400 steps from the raw view ring.
     h400.configure(parse(kHead), "other");
@@ -812,4 +804,129 @@ TEST_CASE("batched stamped series append keeps each value at its own step and sk
     CHECK(rebuilt.front().first == 0);
     CHECK(rebuilt.back().first == 399);
     CHECK(rebuilt.back().second.element(0) == doctest::Approx(399.0f * 0.25f));
+}
+
+namespace {
+
+const char* kSeriesBlueprint = "[[source]]\nid = \"loss\"\ncatalog = \"live:loss\"\nhistory = 65536\n";
+
+std::vector<std::int64_t> steps_of(const StepHistory& h, const std::string& source) {
+    std::vector<std::int64_t> out;
+    for (const auto& [step, value] : h.window(source, std::numeric_limits<std::int64_t>::min() + 1,
+                                              std::numeric_limits<std::int64_t>::max()))
+        out.push_back(step);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("a source bound after the series arrived receives every step at the next sync") {
+    // No instrument is open and the project asks for nothing: the raw ring keeps 64 steps.
+    StepHistory h;
+    std::vector<std::int64_t> steps(400);
+    std::vector<float> values(400);
+    for (int i = 0; i < 400; ++i) {
+        steps[i] = i;
+        values[i] = float(i);
+    }
+    h.sync_series("live:loss", 4, steps, values, 0);
+    CHECK(steps_of(h, "live:loss").size() == 64);
+
+    // The instrument opens. A sync that reports no change fills its ring from step 0.
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint), "late");
+    h.sync_series("live:loss", 4, steps, values, steps.size());
+    const auto kept = h.window("loss", 0, 399);
+    REQUIRE(kept.size() == 400);
+    CHECK(kept.front().first == 0);
+    CHECK(kept.front().second.element(0) == 0);
+    CHECK(kept.back().second.element(0) == 399);
+
+    // A live value then costs only its own entry.
+    steps.push_back(400);
+    values.push_back(400);
+    h.sync_series("live:loss", 4, steps, values, 400);
+    CHECK(h.window("loss", 0, 400).size() == 401);
+}
+
+TEST_CASE("a corrected series replaces and erases steps without a new epoch") {
+    StepHistory h;
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint +
+                      "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
+                "corrected");
+    h.sync_series("live:other", 4, {0, 9}, {1, 2}, 0);
+    h.sync_series("live:loss", 4, {0, 1, 2, 3, 4}, {10, 11, 12, 13, 14}, 0);
+    // The value at step 4 moves to step 1, and a value at step 2 follows.
+    h.sync_series("live:loss", 4, {0, 1, 2, 3}, {10, 14, 12, 13}, 0);
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3});
+    CHECK(h.at("loss", 1)->second.element(0) == 14);
+    h.sync_series("live:loss", 4, {0, 1, 2, 3}, {10, 14, 15, 13}, 0);
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3});
+    CHECK(h.at("loss", 2)->second.element(0) == 15);
+    CHECK(h.at("loss", 3)->second.element(0) == 13);
+    // The other source keeps its later step, and the cursor's newest step stays.
+    CHECK(steps_of(h, "other") == std::vector<std::int64_t>{0, 9});
+    CHECK(h.cursor().latest == 9);
+}
+
+TEST_CASE("a rewind starts a new epoch for every source") {
+    StepHistory h;
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint +
+                      "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
+                "rewound");
+    h.sync_series("live:other", 4, {0, 9}, {1, 2}, 0);
+    h.sync_series("live:loss", 4, {0, 5}, {10, 15}, 0);
+    h.sync_series("live:loss", 4, {1}, {31}, 0, 1);
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1});
+    CHECK(steps_of(h, "other") == std::vector<std::int64_t>{0});
+}
+
+TEST_CASE("a content that begins later keeps the older steps and erases the steps it lacks") {
+    StepHistory h;
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint), "attached_again");
+    h.sync_series("live:loss", 4, {0, 1, 2, 3, 4, 5}, {0, 1, 2, 3, 4, 5}, 0);
+    // Another attachment holds only the steps from 3 on, and step 4 is gone from it.
+    h.sync_series("live:loss", 4, {3, 5, 6}, {30, 50, 60}, 0);
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3, 5, 6});
+    CHECK(h.at("loss", 3)->second.element(0) == 30);
+}
+
+TEST_CASE("memory pressure suspends the refill of a series and the normal level resumes it") {
+    StepHistory h;
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint), "pressed");
+    std::vector<std::int64_t> steps{0, 1, 2, 3};
+    std::vector<float> values{0, 1, 2, 3};
+    CHECK_FALSE(h.sync_series("live:loss", 4, steps, values, 0).suspended);
+    h.shrink_for_pressure();
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{3});
+    // Under pressure the values that arrive are kept, and the dropped steps stay dropped.
+    steps.push_back(4);
+    values.push_back(4);
+    CHECK(h.sync_series("live:loss", 4, steps, values, 4).suspended);
+    CHECK(h.sync_series("live:loss", 4, steps, values, 5).suspended);
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{3, 4});
+    h.resume_after_pressure();
+    CHECK_FALSE(h.sync_series("live:loss", 4, steps, values, 5).suspended);
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2, 3, 4});
+}
+
+TEST_CASE("a series that the budget cuts short names its first kept step") {
+    // Each kept value is one f32. A budget of 64 bytes holds 8 steps in each of the two rings.
+    StepHistory h(64);
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint), "short");
+    std::vector<std::int64_t> steps(100);
+    std::vector<float> values(100);
+    for (int i = 0; i < 100; ++i) {
+        steps[i] = i;
+        values[i] = float(i);
+    }
+    const SeriesSync kept = h.sync_series("live:loss", 4, steps, values, 0);
+    const auto ring = steps_of(h, "loss");
+    REQUIRE_FALSE(ring.empty());
+    CHECK(ring.size() < 100);
+    CHECK(ring.back() == 99);
+    REQUIRE(kept.budget_first);
+    CHECK(*kept.budget_first >= ring.front());
+    // The same content again changes nothing and reports the same.
+    CHECK(h.sync_series("live:loss", 4, steps, values, 100).budget_first == kept.budget_first);
+    CHECK(steps_of(h, "loss") == ring);
 }
