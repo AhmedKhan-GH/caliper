@@ -520,8 +520,8 @@ protected:
     }
 
 public:
-    // 3.1: the run state and one parameter, "lr".
-    void send_controls(const char* state, double lr, int64_t step = -1) {
+    // The run state, "lr" and an optional text parameter for the App.
+    void send_controls(const char* state, double lr, int64_t step = -1, const std::string& prompt = {}) {
         wire::Controls c;
         c.run.set("state", state);
         if (step >= 0) c.run.set("step", step);
@@ -532,6 +532,9 @@ public:
         param.set("min", 1e-05);
         param.set("max", 0.1);
         c.params.push(param);
+        if (!prompt.empty())
+            c.params.push(Json::object_of({{"name", "prompt"}, {"type", CALIPER_NET_PARAM_TEXT},
+                                           {"value", prompt}, {"pending", "next prompt"}}));
         Json action = Json::object();
         action.set("name", "save");
         action.set("running", false);
@@ -2185,13 +2188,14 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     o.allow_control = allow_control;
     HubRunner h(o);
     World w;
-    auto p = producer(w, h, "clp-app", 4242, 1763200000000ull,
-                      {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SELECTION}, true);
+    auto caps = kProducer31;
+    if (allow_control) caps.push_back(CALIPER_NET_CAP_TEXT_PARAMS);
+    auto p = producer(w, h, "clp-app", 4242, 1763200000000ull, caps, true);
     // As caliper.step(step) does: the first checkpoint says running at step 0,
     // and no CONTROLS follows while the loop runs on (the step in CONTROLS is
     // that of the last change of state).
     int64_t step = 0, state_step = 0;
-    p->send_controls(CALIPER_NET_RUN_RUNNING, 0.001, state_step);
+    p->send_controls(CALIPER_NET_RUN_RUNNING, 0.001, state_step, allow_control ? kToken : "");
     const fs::path dir = caliper_test::unique_temp_path(std::string("caliper-app-live-") + (allow_control ? "a" : "b"));
     fs::remove_all(dir);
     fs::create_directories(dir / "data");
@@ -2330,6 +2334,8 @@ TEST_CASE("app: the hidden app's run bar controls a script through a hub with --
     CHECK(has(a.text, "[ui] bar shows 'paused at step " + std::to_string(a.paused_at) + "'\n"));
     // The page shows what the script echoed.
     CHECK(has(a.text, "[live] controls on"));
+    CHECK(has(a.text, "[live] control update (private)"));
+    CHECK(has(a.text, "[live] param prompt pending next prompt"));
     CHECK(has(a.text, "[live] run paused"));
     CHECK(has(a.text, "[live] param lr = 0.02"));
     CHECK(has(a.text, "[live] save: saved at step 7"));
