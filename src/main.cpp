@@ -61,6 +61,7 @@
 #include "host/builder/agent_settings.h"
 #include "host/builder/demo_launch.h"
 #include "host/builder/widget_app.h"
+#include "host/pages/loading_run.h"
 #include "host/runner/model_runner.h"
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/session.h>
@@ -864,6 +865,19 @@ public:
             glfwGetFramebufferSize(window_, &dw, &dh);
 #if CALIPER_WITH_BUILDER
             agent_settings_.read_keys();
+            const bool mnist_project = active_demo_ && active_demo_->id == "mnist" && active_demo_->demo_dir.empty();
+            const auto demo_run = [&](const caliper_builder::RunEntry& run) {
+                return mnist_project && run.managed && run.script == active_demo_->run_script &&
+                       run.args == active_demo_->run_args;
+            };
+            const bool mnist_attachment = mnist_project && live_.attached() && !live_managed_run_.empty() &&
+                std::any_of(demo_runs_cache_.begin(), demo_runs_cache_.end(), [&](const auto& run) {
+                    return run.id == live_managed_run_ && demo_run(run);
+                });
+            const auto latest_demo_run = std::find_if(demo_runs_cache_.rbegin(), demo_runs_cache_.rend(), demo_run);
+            const bool starting_demo = latest_demo_run != demo_runs_cache_.rend() &&
+                latest_demo_run->state == "starting" && latest_demo_run->id != live_managed_run_;
+            caliper_host::LoadingRun run_frame(session_->run_control(), live_, mnist_project, mnist_attachment, starting_demo);
 #endif
 
             // Jobs tray (§7.5), on every page while a job runs or a failure
@@ -1024,8 +1038,13 @@ public:
                 if (go_back) pending_home_ = active_instrument_;
             }
 
-            blueprint_page_->draw_opening(!pending_demo_launch_id_.empty(),
-                                          demo_open_inflight_ || (!pending_blueprint_open_.empty() && pending_blueprint_source_.origin == "ui"));
+            bool opening_project = !pending_demo_launch_id_.empty();
+#if CALIPER_WITH_BUILDER
+            opening_project |= active_demo_ && session_->opening();
+#endif
+            blueprint_page_->draw_opening(opening_project,
+                                          demo_open_inflight_ || (!pending_blueprint_open_.empty() && pending_blueprint_source_.origin == "ui"),
+                                          pending_blueprint_open_);
 
             // "Save changes to <name>?" over whatever page is shown, while open.
             save_prompt_.draw();
@@ -2298,6 +2317,9 @@ private:
 #endif
         live_.detach();
         providers_.detach(live_);
+#if CALIPER_WITH_BUILDER
+        live_managed_run_.clear();
+#endif
         note_live_events();   // "detached"
         if (page_ == AppPage::Live) {
             page_ = AppPage::Landing;
@@ -2890,6 +2912,9 @@ private:
     struct Previous {
         bool attached = false;
         std::string session, url, script, run;
+#if CALIPER_WITH_BUILDER
+        std::string managed_run;
+#endif
         int32_t pid = 0;
     };
     bool make_room_for(const std::string& session, Previous* previous, bool keep_page = false) {
@@ -2905,6 +2930,7 @@ private:
         previous->pid = live_pid_;
 #if CALIPER_WITH_BUILDER
         if (session_->session()) previous->run = session_->session()->history().run();
+        previous->managed_run.swap(live_managed_run_);
 #endif
         live_.detach();
         note_live_events();   // "detached"
@@ -2934,6 +2960,9 @@ private:
             landing_.log("attach failed", p.script, err);
             return;
         }
+#if CALIPER_WITH_BUILDER
+        live_managed_run_ = p.managed_run;
+#endif
         caliper_live_views::set_look(live_.core(), house_view_look());
         const auto& st = live_.status();
         live_script_ = live_display_text(st.script, p.script);
@@ -3060,6 +3089,9 @@ private:
             restore_previous(previous);
             return;
         }
+#if CALIPER_WITH_BUILDER
+        live_managed_run_ = managed;
+#endif
         caliper_live_views::set_look(live_.core(), house_view_look());
         const auto& st = live_.status();
         live_script_ = live_display_text(st.script, st.session.empty() ? shown : st.session);
@@ -3574,6 +3606,7 @@ private:
     std::set<std::string> demo_forks_attempted_;
     std::string pending_demo_run_;
     std::vector<caliper_builder::RunEntry> demo_runs_cache_;
+    std::string live_managed_run_;   // existing runner ID for the current attachment
     bool demo_launch_by_person_ = false;   // the launch that set pending_demo_run_ was the person's own action
     mutable caliper_host::DemoScriptCheck demo_script_check_;
     double demo_refresh_at_ = 0;
