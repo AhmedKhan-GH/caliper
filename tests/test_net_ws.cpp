@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -119,7 +120,7 @@ struct Pump {
     }
     // Hang guard: stops a stuck wait for done, not a speed bar.
     bool until(const std::function<bool()>& done, int ms = 10000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
         while (std::chrono::steady_clock::now() < end) {
             once();
             if (done()) return true;
@@ -892,7 +893,7 @@ TEST_CASE("net/ws: a message sent as a prefix and a shared body arrives whole") 
 
 TEST_CASE("net/ws: a request body is read only when body_limit allows it, within its time limit") {
     Options o;
-    o.body_timeout_ms = 300;
+    o.body_timeout_ms = caliper_test::scaled_wait(300);   // with the pauses of exchange(), which until() scales
     // Bodies up to 64 bytes on /body; none anywhere else.
     o.body_limit = [](const HttpRequest& r) { return r.path == "/body" ? size_t(64) : size_t(0); };
     Server server(o);
@@ -1040,7 +1041,7 @@ struct ResetPeer {
         ::close(sfd);
         sfd = -1;
         bool reset = false;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(10));   // hang guard
         while (!reset && std::chrono::steady_clock::now() < until) {
             pollfd pf{cfd, POLLIN | POLLOUT, 0};
             reset = ::poll(&pf, 1, 0) == 1 && (pf.revents & POLLHUP);

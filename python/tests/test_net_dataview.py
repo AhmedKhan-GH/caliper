@@ -7,6 +7,7 @@ update(), and the default data view set from Python. MPS cases skip without
 an MPS device."""
 from __future__ import annotations
 
+import os
 import time
 
 import numpy as np
@@ -34,6 +35,14 @@ def server(monkeypatch):
     yield s
     s.close()
     dv.REGISTRY.clear()
+
+
+@pytest.fixture
+def named_points_server(server, request):
+    mode = os.environ.get("CALIPER_NETIO")
+    if request.node.get_closest_marker("gpu") and mode in ("0", "1"):
+        assert (type(server).__name__ == "NativeServer") == (mode == "1"), f"CALIPER_NETIO={mode}"
+    return server
 
 
 def arr(s):
@@ -253,6 +262,111 @@ def test_budgets_and_zoom(server, device):
                               pump=step)
             s = await c.expect(w.Snapshot, pump=step, pred=lambda m: m.sub == 3)
             assert np.array_equal(arr(s), plain.cpu().numpy()[100:200, ::4])
+    run(go())
+
+
+@pytest.mark.parametrize(("point_device", "label_device"), [
+    ("cpu", "cpu"),
+    pytest.param("mps", "cpu", marks=(
+        pytest.mark.gpu,
+        pytest.mark.skipif(not MPS, reason="no MPS device"),
+    )),
+    pytest.param("cuda:0", "cpu", marks=(
+        pytest.mark.gpu,
+        pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+    )),
+    pytest.param("cuda:0", "cuda:0", marks=(
+        pytest.mark.gpu,
+        pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
+    )),
+])
+def test_named_points_label_devices(named_points_server, point_device, label_device):
+    coords = torch.arange(12, dtype=torch.float32).reshape(4, 3)
+    labels = torch.tensor([2, 0, 1, 2])
+    z, y = coords.to(point_device), labels.to(label_device)
+
+    def step():
+        caliper.points(z, y, "emb", classes=3, rate=0, dims=("point",))
+
+    async def go():
+        async with Client(named_points_server) as c:
+            await c.subscribe(1, "emb", {"index": {"point": [1, 4]}}, pump=step)
+            s = await c.expect(w.Snapshot, pump=step, pred=lambda m: m.sub == 1)
+            assert s.points_dims == 3 and s.label_count == 3
+            np.testing.assert_array_equal(arr(s), coords[1:].numpy())
+            np.testing.assert_array_equal(s.aux.array(), labels[1:].float().numpy())
+    run(go())
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_named_points_list_labels_with_cuda_default():
+    from caliper._net_dataview import Call, DataViewEngine
+
+    name = "cuda_default_points"
+    coords = torch.arange(9, dtype=torch.float32, device="cpu").reshape(3, 3)
+    labels = [2, 0, 1]
+    engine = DataViewEngine()
+    try:
+        with torch.device("cuda:0"):
+            plan = caliper._dv_points_plan(coords, labels, 3, 0, (None, None, name, ("point",), None))
+            call = Call(plan.kind, name, plan)
+            payload = engine.apply(call, engine.offer(call)["default"])
+    finally:
+        dv.REGISTRY.remove(name)
+
+    assert payload.points_dims == 3 and payload.label_count == 3
+    torch.testing.assert_close(payload.data, coords)
+    torch.testing.assert_close(payload.aux, torch.tensor(labels, dtype=torch.float32, device="cpu"))
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_named_numpy_points_reject_cuda_labels_with_cuda_default():
+    from caliper._net_dataview import Call, DataViewEngine
+
+    name = "cuda_default_numpy_points"
+    coords = np.zeros((3, 2), dtype=np.float32)
+    labels = torch.tensor([2, 0, 1], device="cuda:0")
+    engine = DataViewEngine()
+    try:
+        with torch.device("cuda:0"):
+            plan = caliper._dv_points_plan(coords, labels, 3, 0, (None, None, name, ("point",), None))
+            call = Call(plan.kind, name, plan)
+            offer = engine.offer(call)
+            with pytest.raises(ValueError, match="labels on cuda:0 but points on cpu"):
+                engine.apply(call, offer["default"])
+    finally:
+        dv.REGISTRY.remove(name)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(("point_device", "label_device"), [
+    pytest.param("cpu", "mps", marks=pytest.mark.skipif(not MPS, reason="no MPS device")),
+    pytest.param("cpu", "cuda:0", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires CUDA")),
+    pytest.param("cuda:0", "cuda:1", marks=pytest.mark.skipif(
+        torch.cuda.device_count() < 2, reason="requires two CUDA devices")),
+])
+def test_named_points_reject_foreign_labels(named_points_server, point_device, label_device):
+    z = torch.arange(9, dtype=torch.float32, device=point_device).reshape(3, 3)
+    y = torch.tensor([2, 0, 1], device=label_device)
+
+    def points():
+        return caliper.points(z, y, "emb", classes=3, rate=0, dims=("point",))
+
+    assert points() is False
+
+    async def go():
+        async with Client(named_points_server) as c:
+            assert points() is False
+            await views_entry(c, "emb")
+            reply = await c.subscribe(1, "emb")
+            assert reply.error is None, reply.error
+            assert (reply.sub, reply.view) == (1, "emb")
+            # The first eligible write must reject the labels before it can send a snapshot.
+            with pytest.raises(ValueError, match=f"labels on {y.device} but points on {z.device}"):
+                await c.expect(w.Snapshot, pump=points)
     run(go())
 
 

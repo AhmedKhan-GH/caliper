@@ -864,7 +864,8 @@ extern "C" int caliper_core_live_apply(CaliperCore* core, const CaliperLiveSnaps
                      "pick another name");
 
     if (S->paused) {
-        // Display frozen: accept (the producer's claims progress), count, drop.
+        // Display frozen: accept, count, drop. The view keeps what it shows, and an attached session
+        // (live_core.cpp) keeps the claim on it.
         if (!v) {
             auto nv = std::make_unique<View>();
             nv->name = name;

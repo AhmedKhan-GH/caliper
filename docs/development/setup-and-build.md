@@ -32,6 +32,8 @@ On macOS, build on macOS 14 (Sonoma) or later on Apple Silicon with Xcode, Comma
 
 On Windows, build from an x64 Visual Studio 2022 (MSVC v143) developer command prompt. Install a CUDA Toolkit to compile CUDA paths and download a CUDA LibTorch archive. Without a CUDA Toolkit, CMake turns `USE_CUDA` off and uses CPU LibTorch. No preinstalled `Vulkan-Headers` package is necessary because CMake fetches `Vulkan-Headers`, `volk`, and `glslang`. At run time, the app loads the Vulkan loader (`vulkan-1.dll`) through `volk`.
 
+On Linux aarch64, use the [Linux Training Build](#linux-training-build) for Caliper Py and the C++ sending library. This build supports headless training with CUDA.
+
 ### Language and Browser Toolchains
 
 Language, shader, and browser builds require extra toolchains beside the C++ compiler. Rust (`cargo` and `rustc`) builds `tools/shaders/caliper-wgsl/` when `CALIPER_WGSL_FROM_SOURCE=ON` and compiles `tools/shaders/naga-driver/` for shader generation. Both Rust crates pin Naga `30.0.2` (`tools/shaders/caliper-wgsl/prebuilt.cmake`). Pass `-DCALIPER_WGSL_FROM_SOURCE=OFF` to build Caliper App without Rust.
@@ -98,7 +100,7 @@ The core build compiles no instruments by default. External C++ instruments buil
 | `CALIPER_WITH_BUILDER` | `ON` (`OFF` on Windows) | Builds `src/builder/`, Caliper MCP (`caliper-mcp`), builder UI, and DuckDB `json` extension |
 | `CALIPER_BUILD_PYTHON` | `OFF` | Builds the nanobind Caliper Py extensions under `python/` |
 | `CALIPER_BUILD_INSTRUMENTS` | `OFF` | Builds `examples/hello_world` and (with LibTorch) `examples/mnist` in the core tree |
-| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper SDK metadata, and torch tests |
+| `CALIPER_WITH_TORCH` | `ON` (`OFF` in `release-notorch`) | Resolves LibTorch 2.5.1 for instruments, Caliper SDK metadata, and Torch tests by default |
 | `CALIPER_TORCH_DIR` | Empty (or env var) | Uses a local LibTorch root or CMake prefix and skips the shared-cache download |
 | `CALIPER_LIBTORCH_CACHE_DIR` | `~/.cache/caliper/libtorch` (or env var) | Sets the shared LibTorch cache folder across checkouts and worktrees |
 | `CALIPER_BUILD_VIEWER` | `ON` | Builds Caliper Viewer (`caliper-viewer`) on macOS |
@@ -121,11 +123,13 @@ cmake --build --preset release
 
 ### LibTorch Cache and FetchContent Pins
 
-The `caliper` executable, `libcaliper`, and `embed_host` never link LibTorch. Only C++ instruments such as `examples/mnist` and torch tests link it. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` resolves LibTorch `2.5.1` in a fixed order:
+The `caliper` executable, `libcaliper`, and `embed_host` never link LibTorch. Targets such as `mnist_train`, Torch tests, and C++ instruments that use Torch link it.
+
+LibTorch 2.5.1 is the default archive version. An explicit prefix can supply a different version. When `CALIPER_WITH_TORCH=ON`, `cmake/Dependencies.cmake` resolves LibTorch `2.5.1` in a fixed order:
 
 1. **`CALIPER_TORCH_DIR`:** Set this CMake cache variable or environment variable to use a local LibTorch prefix and skip all downloads. It accepts a LibTorch root, `torch.utils.cmake_prefix_path` from pip, a conda prefix, or a source build.
 2. **Shared cache:** Otherwise, CMake downloads the archive once into `~/.cache/caliper/libtorch/<version>-<platform>-<flavor>`. Set `CALIPER_LIBTORCH_CACHE_DIR` as a CMake cache variable or environment variable to move the cache root.
-3. **Linux aarch64:** PyTorch publishes no prebuilt LibTorch zip for Linux aarch64. Install `torch==2.5.1` with pip and pass `CALIPER_TORCH_DIR` from `torch.utils.cmake_prefix_path`, or set `CALIPER_WITH_TORCH=OFF`.
+3. **Linux aarch64:** PyTorch publishes no pinned LibTorch archive for Linux aarch64. Set `CALIPER_TORCH_DIR` to the prefix of a PyTorch wheel or source build, or set `CALIPER_WITH_TORCH=OFF`.
 
 CMake checks `share/cmake/Torch/TorchConfig.cmake` before it downloads. A directory lock (`file(LOCK ... DIRECTORY)`) prevents races across parallel configures, and extraction stages into a temporary folder before rename. CMake verifies SHA-256 digests on macOS arm64, Windows Release CPU, and Linux CPU archives.
 
@@ -146,7 +150,9 @@ Every `FetchContent` download is an archive with a hash. To share the archives b
 
 ## Caliper Py Extensions and Caliper Viewer
 
-`python/CMakeLists.txt` builds four nanobind extensions (`_native`, `_live`, `_netio`, and `_producer`) beside `caliper-viewer`. Every Python extension builds with `CALIPER_WITH_TORCH=OFF` so `libcaliper` coexists with Python's PyTorch in one process. On macOS, each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
+On macOS, the wheel includes `_native`, `_live`, `_netio`, `_producer`, and `caliper/bin/caliper-viewer`. Each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
+
+On Linux, the wheel includes `_netio` as its only native extension. It also includes the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files. Both wheels include the optional WebAssembly views when those files are present at build time.
 
 Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on `caliper.serve()` or `src/host/net/`. The script configures `python/netio/CMakeLists.txt`, compiles `python/src/_netio.cpp` and `caliper_net` in seconds without DuckDB, and copies `_netio` into `python/caliper/` and any installed package. Pass `--asan` for an AddressSanitizer debug build.
 
@@ -154,9 +160,9 @@ Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on
 .venv/bin/python scripts/build_netio.py
 ```
 
-`pyproject.toml` builds wheels through `scikit-build-core` inside a persistent `build/{wheel_tag}` directory so DuckDB compiles once. The wheel targets `_native`, `_live`, `_netio`, `_producer`, and `caliper-viewer` (installed as `caliper/bin/caliper-viewer`). It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`.
+`pyproject.toml` builds wheels through `scikit-build-core` in a persistent `build/{wheel_tag}` directory. It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`. The Linux wheel builds the sender and its dependencies. On macOS, the build also compiles DuckDB and the dependencies of the Metal extensions.
 
-To stage `_native`, `_live`, and `caliper-viewer` from a CMake build directory without a wheel install, run `scripts/py_stage.sh`. That script creates symlinks to `python/caliper/*.py`, the compiled extensions, and `caliper-viewer` inside `<build-dir>/py/caliper`.
+On macOS, run `scripts/py_stage.sh` to stage the extensions and `caliper-viewer` from a CMake build directory. The script creates symlinks to `python/caliper/*.py` and the binaries inside `<build-dir>/py/caliper`.
 
 ```sh
 cmake --preset release-notorch -DCALIPER_BUILD_PYTHON=ON -DPython_EXECUTABLE="$PWD/.venv/bin/python"
@@ -166,6 +172,68 @@ PYTHONPATH=cmake-build-notorch/py .venv/bin/python -c "import caliper"
 ```
 
 When you need `_producer` beside a full `release` build, configure a second persistent folder (`cmake-build-python`). Pass `-DCALIPER_WITH_TORCH=OFF`, `-DCALIPER_BUILD_PYTHON=ON`, and `-DCALIPER_WGSL_LIBRARY="$PWD/cmake-build-release/caliper-wgsl/source/lib/libcaliper_wgsl.a"`. That separate directory leaves `cmake-build-release` untouched, avoids a second Cargo build of `caliper_wgsl`, and preserves DuckDB objects across builds. Copy `_producer`, `_native`, and `_live` into `python/caliper/` beside `_netio` to test with `PYTHONPATH=python`. See [Caliper Py Reference](../python/caliper-lib-api.md) and [Testing](testing.md) for Python test commands.
+
+## Linux Training Build
+
+On the NVIDIA DGX Spark, use the CUDA toolkit and driver that ship with DGX OS. The training build uses CMake 3.25 or later and Ninja. On Linux, CMake uses an archive rescan group for DuckDB when the linker supports it. On Ubuntu 24.04, install the build packages, including the X11, Wayland, and OpenGL headers that the GLFW configuration uses.
+
+```sh
+sudo apt-get install build-essential cmake ninja-build git pkg-config \
+  python3-dev zlib1g-dev libcurl4-openssl-dev libssl-dev libgl-dev \
+  libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+  libwayland-dev wayland-protocols libxkbcommon-dev
+```
+
+Install Rust and `uv` and make both tools available on your path. Create a Python 3.12 environment after you initialize the submodules on a fresh checkout.
+
+The installed wheel metadata confirms the tested versions and platform. The CPython 3.12 wheels for aarch64 use Torch `2.15.0+cu132` and TorchVision `0.29.1+cu132`. The same Torch install supplies the CMake package for the C++ trainer. See the [Torch](https://download.pytorch.org/whl/cu132/torch/) and [TorchVision](https://download.pytorch.org/whl/cu132/torchvision/) wheel indexes.
+
+```sh
+uv venv --python 3.12 .venv
+. .venv/bin/activate
+uv pip install --index-url https://download.pytorch.org/whl/cu132 \
+  torch==2.15.0+cu132 torchvision==0.29.1+cu132
+uv build --wheel
+uv pip install dist/caliper-*.whl
+```
+
+The Python and C++ commands below use the settings from the measured MNIST runs on the NVIDIA GB10. Each run uses 80 steps, a probe every five steps, and a pace of 0.05 seconds. Python holds in the optimizer pre-hook before the weight update. C++ sleeps after each step.
+
+Run the installed example from a directory outside the checkout. It downloads the MNIST data if necessary. In `--mode app`, the trainer waits for a viewer.
+
+```sh
+python -m caliper.examples.mnist --mode app --device cuda \
+  --steps 80 --probe-every 5 --pace 0.05
+```
+
+Open the private stream link from the trainer's terminal in a browser on the same machine. Check that `embedding` shows a scatter plot colored by digit class and that the trainer prints `done`. Keep the link out of shell arguments and shared logs. Use `--mode none` to train without a viewer.
+
+For a payload check, subscribe to `embedding` and decode its point and label arrays. The probe uses the first `--probe-size` images from the MNIST test split, up to the size of that split. Confirm that the snapshot has one finite three-coordinate point per probe image and ten classes. Compare the label array in order with the test labels for those images. Use `accuracy` frame counts only to check transport activity.
+
+From the checkout, build and install the C++ sending library into a local prefix. Pass the Torch wheel's CMake prefix to the release preset and to the standalone MNIST build.
+
+```sh
+torch_prefix=$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')
+caliper_prefix="$PWD/cmake-build-release/cpp-install"
+
+cmake --preset release -DUSE_CUDA=ON -DCALIPER_TORCH_DIR="$torch_prefix"
+cmake --build --preset release --target caliper_cpp
+cmake --install cmake-build-release --component cpp --prefix "$caliper_prefix"
+
+cmake -S examples/mnist -B cmake-build-mnist -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCALIPER_MNIST_CPP_ONLY=ON \
+  -DCMAKE_PREFIX_PATH="$caliper_prefix;$torch_prefix"
+cmake --build cmake-build-mnist --target mnist_train
+```
+
+The C++ example can use the MNIST data cache from the Python example. From the checkout, pass the bundled viewer files to the C++ sender with `--assets`.
+
+```sh
+./cmake-build-mnist/mnist_train --mode app --device cuda \
+  --steps 80 --probe-every 5 --pace 0.05 --assets "$PWD/python/caliper/_web"
+```
+
+Open the private stream link in the local browser. Apply the same `embedding` payload check and confirm that the trainer prints `done`. Both senders complete the copies of the CUDA embedding points and labels to host memory before they send the snapshot.
 
 ## Caliper JS, WebAssembly, and Shader Builds
 

@@ -61,6 +61,7 @@
 #include <thread>
 #include <variant>
 #include <vector>
+#include "test_wait.h"
 
 extern "C" id MTLCreateSystemDefaultDevice();
 
@@ -650,7 +651,7 @@ std::vector<uint8_t> map_ref(const std::vector<float>& v, int W, int H, int32_t 
 
 // Waits until `done` holds without polling the core, so nothing is drawn meanwhile.
 bool wait_until(const std::function<bool()>& done, int ms = 10000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (done()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -723,7 +724,7 @@ private:
 
 // Polls and draws until `done` holds (the producer runs on its own thread).
 bool poll_until(CaliperCore* core, const std::function<bool()>& done, int ms = 5000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         caliper_core_live_poll(core);
         caliper_core_frame(core);
@@ -1553,6 +1554,74 @@ TEST_CASE("live/net: frames read complete histograms while the receiver fills th
     CHECK(std::string(view_status(core, "hist").error).empty());
     CHECK(status(core).errors == 0);
     CHECK(p.call([](FakeProducer& f) { return f.errors.size(); }) == 0);
+
+    caliper_core_live_detach(core);
+    guard.close();
+}
+
+// A heatmap view keeps a pointer into the slot it shows, and the hover tooltip reads the values
+// there. The source must thus keep that slot claimed until the view adopts another snapshot. A
+// paused display and a failed apply adopt none.
+TEST_CASE("live/net: a heatmap that adopts no new snapshot keeps the values of the one it shows") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+    FakeProducer p;
+    p.start();
+    REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
+
+    const int W = 8, H = 4;
+    const std::vector<float> first = ramp(W, H, 1.0f);
+    p.call([&](FakeProducer& f) {
+        f.heatmap(first, H, W, CALIPER_NET_COLORMAP_MAGMA, 0.0, 1.0, CALIPER_NET_SNAP_RAW, {0.0, 1.0});
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return view_info(core, "heat").updates == 1; }));
+    // The values that the view shows, as the hover tooltip reads them.
+    const auto shown_values = [&] {
+        const caliper_live_views::View* view = caliper_live_views::find(core, "heat");
+        std::vector<float> v;
+        if (view && view->tex_cpu) {
+            v.resize(first.size());
+            std::memcpy(v.data(), view->tex_cpu, v.size() * sizeof(float));
+        }
+        return v;
+    };
+    REQUIRE(shown_values() == first);
+
+    // More snapshots than a view has slots. Without the claim, the network thread takes the shown slot
+    // for one of them (it takes the lowest free slot, thus for the second one).
+    const uint64_t later = caliper_live::NetSource::kSlots + 1;
+    const auto send_flat = [&](uint64_t k, uint64_t flags) {
+        p.call([&](FakeProducer& f) {
+            f.heatmap(std::vector<float>((size_t)W * H, (float)k / (float)(later + 1)), H, W,
+                      CALIPER_NET_COLORMAP_MAGMA, 0.0, 1.0, flags);
+            return 0;
+        });
+        REQUIRE(viewer_caught_up(p));   // the snapshot is in a slot of the viewer
+    };
+
+    SUBCASE("while the display is paused") {
+        caliper_core_live_set_paused(core, 1);
+        for (uint64_t k = 1; k <= later; ++k) {
+            send_flat(k, CALIPER_NET_SNAP_RAW);
+            REQUIRE(poll_until(core, [&] { return view_info(core, "heat").dropped == k; }));
+            CHECK(shown_values() == first);
+        }
+        CHECK(view_info(core, "heat").updates == 1);
+    }
+    SUBCASE("after applies that fail") {
+        // An automatic lower bound needs the statistics, and these snapshots carry none.
+        for (uint64_t k = 1; k <= later; ++k) {
+            send_flat(k, CALIPER_NET_SNAP_RAW | CALIPER_NET_SNAP_AUTO_VMIN);
+            REQUIRE(poll_until(core, [&] { return status(core).errors == k; }));
+            CHECK(shown_values() == first);
+        }
+        CHECK(view_info(core, "heat").updates == 1);
+    }
+    CHECK(readback(core, "heat", W, H) == map_ref(first, W, H, CALIPER_NET_COLORMAP_MAGMA, 0.0f, 1.0f));
 
     caliper_core_live_detach(core);
     guard.close();

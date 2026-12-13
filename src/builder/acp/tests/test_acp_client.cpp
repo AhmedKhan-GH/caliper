@@ -13,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_builder::acp;
 using caliper_builder::Error;
@@ -52,7 +53,7 @@ void open_session(AcpClient& c, std::vector<McpServer> servers = {}) {
 std::vector<AcpEvent> run_turn(AcpClient& c, std::function<std::string(const AcpEvent&)> answer = nullptr,
                                int timeout_ms = 10000) {
     std::vector<AcpEvent> out;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
     while (std::chrono::steady_clock::now() < deadline) {
         AcpEvent ev;
         if (!c.wait(&ev, 50)) continue;

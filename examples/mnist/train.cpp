@@ -105,6 +105,11 @@ std::string random_hex_8() {
     return out;
 }
 
+std::string utf8_path_bytes(const fs::path& path) {
+    const auto utf8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+}
+
 bool write_text_atomic(const std::string& path_str, const std::string& content, std::string* err) {
     try {
         const fs::path target = fs::u8path(path_str);
@@ -112,7 +117,7 @@ bool write_text_atomic(const std::string& path_str, const std::string& content, 
             std::error_code ec;
             fs::create_directories(target.parent_path(), ec);
         }
-        const std::string base = target.filename().u8string();
+        const std::string base = utf8_path_bytes(target.filename());
 #if defined(_WIN32)
         for (int attempt = 0; attempt < 8; ++attempt) {
             const std::string tmp_name =
@@ -125,7 +130,7 @@ bool write_text_atomic(const std::string& path_str, const std::string& content, 
             {
                 std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
                 if (!out) {
-                    if (err) *err = "could not open temporary file " + tmp.u8string();
+                    if (err) *err = "could not open temporary file " + utf8_path_bytes(tmp);
                     return false;
                 }
                 out.write(content.data(), static_cast<std::streamsize>(content.size()));
@@ -133,7 +138,7 @@ bool write_text_atomic(const std::string& path_str, const std::string& content, 
                 if (!out.good()) {
                     out.close();
                     fs::remove(tmp, ec);
-                    if (err) *err = "failed writing temporary file " + tmp.u8string();
+                    if (err) *err = "failed writing temporary file " + utf8_path_bytes(tmp);
                     return false;
                 }
             }
@@ -149,12 +154,12 @@ bool write_text_atomic(const std::string& path_str, const std::string& content, 
             }
             if (!moved) {
                 fs::remove(tmp, ec);
-                if (err) *err = "failed replacing " + target.u8string();
+                if (err) *err = "failed replacing " + utf8_path_bytes(target);
                 return false;
             }
             return true;
         }
-        if (err) *err = "could not allocate unique temporary file beside " + target.u8string();
+        if (err) *err = "could not allocate unique temporary file beside " + utf8_path_bytes(target);
         return false;
 #else
         int fd = -1;

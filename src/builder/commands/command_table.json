@@ -22760,11 +22760,17 @@
             "description": "The stamp of the conversation's newest change: since of the next call when more is false.",
             "minimum": 0,
             "type": "integer"
+          },
+          "trim_stamp": {
+            "description": "The stamp of the last drop of the oldest items, 0 for none. When it changes, forget what you keep of items that the conversation no longer holds.",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "header",
           "stamp",
+          "trim_stamp",
           "items",
           "more",
           "reset"

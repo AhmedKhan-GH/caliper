@@ -193,7 +193,7 @@ The stage accepts a reply when every echoed input row equals the row that it sen
 
 ## Execution Modes
 
-Install Caliper App and Caliper Py with `caliper[examples]` (plus `caliper[notebook]` for JupyterLab) on [Installation](../introduction/installation.md) first. The script downloads MNIST into `~/.cache/caliper/mnist` (or `$CALIPER_MNIST_DATA_DIR`) on its first run and selects MPS, CUDA, or CPU automatically.
+Install Caliper Py with `caliper[examples]`. For a desktop viewer, install Caliper App. See [Installation](../introduction/installation.md) for both steps. On DGX Spark, see [Linux Training Build](../development/setup-and-build.md#linux-training-build) for the subscribed CUDA examples. The Python example downloads MNIST into `~/.cache/caliper/mnist` or `$CALIPER_MNIST_DATA_DIR` on its first run. It can select MPS, CUDA, or CPU automatically.
 
 ### Caliper App and Caliper Viewer
 
@@ -219,28 +219,27 @@ Start the local hub with the web assets bundled inside the repository to view ru
 caliper serve --assets python/caliper/_web
 ```
 
-Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. Both routes print a local stream link (`http://127.0.0.1:<port>/?token=<token>`) that opens in Caliper Web. `--mode app` also prints the stream link from `caliper.watch` when you prefer a browser tab over the desktop window.
+Scripts connect to the hub through `caliper.connect()` or serve one run directly through `caliper.serve()`. For a direct run, `--mode app` prints a private stream link. Open it in a browser on the same machine.
 
 ### Caliper C++ Training Program
 
 The C++ training program in `examples/mnist/train.cpp` (target `mnist_train`) runs the same MNIST demo from C++ through `Caliper::Caliper` and optional `Caliper::Embed`. It shares the LibTorch CNN, dataset cache lookup, orthonormal projection, and training helpers with `examples/mnist/mnist.cpp` through `examples/mnist/mnist_common.hpp`. One `caliper::watch(*model, optimizer, watch_opts)` call publishes `loss`, `lr`, the `model` 3-D scene, module weights, and run control. The loop also publishes `accuracy`, `conv1.filters`, `conv1.act`, `embedding`, `fc1.weight.hist`, and the `probe.*` tensors for GPU programs.
 
-Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH=ON`, then select an execution mode:
+Build `mnist_train` with the `release` preset, which enables `CALIPER_WITH_TORCH=ON`, then select an execution mode. On DGX Spark, use the Torch prefix and headless commands in [Linux Training Build](../development/setup-and-build.md#linux-training-build).
 
 ```sh
 cmake --preset release
 cmake --build cmake-build-release --target mnist_train
 
-# Stream to Caliper App or Caliper Web (prints the local stream link)
-./cmake-build-release/examples/mnist/mnist_train --mode app
-
-# Connect to an active caliper serve hub for Caliper Web
-./cmake-build-release/examples/mnist/mnist_train --mode connect --url ws://127.0.0.1:8765/v3/stream?token=<token>
+# Serve the bundled web assets and wait for a viewer to attach
+./cmake-build-release/examples/mnist/mnist_train --mode app --assets python/caliper/_web
 
 # Render live views in a native macOS window or an offscreen PNG with Caliper::Embed
 ./cmake-build-release/examples/mnist/mnist_train --mode window
 ./cmake-build-release/examples/mnist/mnist_train --mode offscreen --steps 20 --png out/mnist-offscreen.png
 ```
+
+`--mode connect` requires `--url <hub_url>` to send the run to an active Caliper hub. See [Hub Connection Calls](../cpp/transport-calls.md#hub-connection-calls).
 
 `--mode window` opens a native macOS window through AppKit, while `--mode offscreen` renders without a window on macOS and Windows. Pass `--hidden` or set `CALIPER_TEST_NO_WINDOW=1` (or `CALIPER_HIDDEN=1`) to run `--mode window` with no visible window. When `CALIPER_RUN_DIR` and `CALIPER_RUN_LINK_FILE` are set, `mnist_train` defaults to `--mode none`, and `Session::serve()` writes the stream link file atomically.
 

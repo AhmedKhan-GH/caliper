@@ -43,20 +43,27 @@
 // fork), which only a card or Allow all lets run; and Read only beats every
 // rule. Nothing an agent sends sets a mode or a rule: there is no command for
 // them, and only the app's UI calls the session's functions that change them.
+// No rule covers the nine commands whose card never offers one
+// (rule_command_allowed()).
 //
-// The saved file (agent-permissions.json in the app-data folder), written
-// owner-only (0600) through a temporary file:
+// The saved file (agent-permissions.json in the app-data folder) is a
+// supported settings file: the person may also write it by hand or from a
+// script (docs/agents/side-chat.md, Permissions File), and the session reloads
+// it when it changes on disk. The app writes it owner-only (0600) through a
+// temporary file and a rename, under the lock below:
 //   {"version": 1, "modes": {"chat": "ask", "mcp": "accept_edits"},
 //    "rules": [{"agent": "claude", "command": "panel.patch"},
 //              {"agent": "mcp", "command": "run.set_param:lr"}, ...]}
-// read_agent_permissions() ignores, and reports, a malformed file, an unknown
-// field, a mode it does not know, and a rule for an unknown agent id, for a
-// command that is not an agent's, or for run.set_param, run.action,
-// intervene.set or intervene.clear without its target. Allow all is read
-// only from a file with no such problem; in any other file a mode of
-// allow_all reads as ask. On POSIX a file that others may write, or that
-// another user owns, grants nothing. A missing file is the defaults: Ask, no
-// rules. No function here throws.
+// read_agent_permissions() reports each error, one sentence each (the keys of
+// an object in sorted order, the rules in list order): a malformed file, an unknown field, a mode it does not know,
+// and a rule for an unknown agent id, for a command that no rule may cover,
+// or for run.set_param, run.action, intervene.set or intervene.clear without
+// its target. A file with any error grants nothing: none of its rules
+// applies, and Accept edits and Allow all read as Ask, each with a sentence
+// after the errors. Read only still applies, because it only restricts. On
+// POSIX a file that others may write, or that another user owns, grants
+// nothing. A missing file is the defaults: Ask, no rules. No function here
+// throws.
 #include <caliper_builder/commands/approval.h>
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/error.h>
@@ -136,12 +143,16 @@ std::string permission_rule_key(const CommandInvocation& invocation);
 // for a chat agent ("claude", "custom").
 bool valid_rule_agent(std::string_view agent);
 // A command an agent may be allowed always: in the table, open to agents,
-// and one that changes something. A rule key with a target passes when the
-// command takes one (run.set_param, run.action, intervene.set,
-// intervene.clear) and the target is a valid name (1 to 63 bytes, or 1 to 255
-// for a point, no control characters). The bare name of such a
-// command passes too, as the check of a card's command; the saved file
-// ignores a rule of it, which would allow no target.
+// one that changes something, and none of the nine whose card never offers a
+// rule. Those are the commands whose card is bound to the content it shows
+// (instrument.copy, instrument.rename, instrument.remove, instrument.save,
+// blueprint.new, blueprint.open, instrument.open) and the start or fork of a
+// managed run, which runs Python code (run.start, run.fork). A rule key with
+// a target passes when the command takes one (run.set_param, run.action,
+// intervene.set, intervene.clear) and the target is a valid name (1 to 63
+// bytes, or 1 to 255 for a point, no control characters). The bare name of
+// such a command passes too, as the check of a card's command; the saved file
+// reports a rule of it as an error, because it would allow no target.
 bool rule_command_allowed(std::string_view command);
 
 struct AgentPermissionsFile {
@@ -152,8 +163,16 @@ struct AgentPermissionsFile {
 
 struct AgentPermissionsRead {
     AgentPermissionsFile file;
-    std::vector<std::string> problems;  // one plain sentence for each thing ignored
-    bool readable = true;               // false when the file is there but could not be read
+    // One plain sentence for each error, the keys of an object in sorted
+    // order and the rules in list order, for the first 4096 errors
+    // (permissions_max_rules), then one for each mode and for the rules that
+    // the errors stopped. Empty when the file grants what it holds. A sentence
+    // names a key of the file only when the key is a valid agent id
+    // (valid_rule_agent()), so a sentence stays short.
+    std::vector<std::string> problems;
+    std::size_t errors = 0;  // every error, also those after the sentences kept
+    std::size_t listed = 0;  // how many of the problems, from the first, are errors
+    bool readable = true;    // false when the file is there but could not be read
 };
 AgentPermissionsRead read_agent_permissions(const std::string& path);
 // The same, with the user id that must own the file on POSIX (the process's
@@ -161,9 +180,33 @@ AgentPermissionsRead read_agent_permissions(const std::string& path);
 AgentPermissionsRead read_agent_permissions(const std::string& path, long owner);
 // The file's JSON text.
 std::string agent_permissions_text(const AgentPermissionsFile& file);
+
+// The size, modification time, identity (device and inode), permission bits
+// and owner of the permissions file, so that a change on disk, a chmod or a
+// chown included, is noticed without a read. A missing file has exists false
+// and the rest zero.
+struct AgentPermissionsStamp {
+    bool exists = false;
+    long long size = 0, mtime_ns = 0;
+    unsigned long long dev = 0, ino = 0;
+    unsigned long mode = 0;
+    long long uid = 0;
+    bool operator==(const AgentPermissionsStamp& o) const {
+        return exists == o.exists && size == o.size && mtime_ns == o.mtime_ns && dev == o.dev && ino == o.ino &&
+               mode == o.mode && uid == o.uid;
+    }
+    bool operator!=(const AgentPermissionsStamp& o) const { return !(*this == o); }
+};
+AgentPermissionsStamp agent_permissions_stamp(const std::string& path);
+
 // Writes it owner-only through a temporary file of this process in the same
-// folder, made with an exclusive create, and a rename.
-Error write_agent_permissions(const std::string& path, const AgentPermissionsFile& file);
+// folder, made with an exclusive create, and a rename. `written`, when given,
+// receives the stamp of the file it wrote, taken on POSIX from the temporary
+// file before the rename, so that an edit right after the rename is never
+// taken for this write. The rename replaces a symbolic link at the path with
+// a regular file.
+Error write_agent_permissions(const std::string& path, const AgentPermissionsFile& file,
+                              AgentPermissionsStamp* written = nullptr);
 
 // An advisory lock between apps on the permissions file, taken on the
 // sibling file "<path>.lock" while the object lives, so that the read, merge

@@ -236,6 +236,80 @@ TEST_CASE("rules allow their command; Read only, content binding and a Python ru
     CHECK_FALSE(rule_command_allowed("history.undo"));
     CHECK_FALSE(rule_command_allowed("blueprint.get"));
     CHECK_FALSE(rule_command_allowed("no.such"));
+    // No rule covers the nine commands whose card never offers one.
+    for (const char* never : {"instrument.copy", "instrument.rename", "instrument.remove", "instrument.save",
+                              "blueprint.new", "blueprint.open", "instrument.open", "run.start", "run.fork"}) {
+        INFO(never);
+        REQUIRE(find_command_descriptor(never));
+        CHECK_FALSE(rule_command_allowed(never));
+    }
+}
+
+TEST_CASE("a file with an error grants nothing: no rule and no mode looser than Ask, but Read only stays") {
+    const std::string path = dir("grants-nothing") + "/agent-permissions.json";
+    write(path, R"({"version": 1, "modes": {"chat": "accept_edits", "mcp": "read_only"},
+                   "rules": [{"agent": "claude", "command": "panel.patch"},
+                             {"agent": "claude", "command": "blueprint.open"}]})");
+#ifndef _WIN32
+    ::chmod(path.c_str(), 0600);
+#endif
+    const AgentPermissionsRead r = read_agent_permissions(path);
+    CHECK(r.file.rules.empty());
+    CHECK(r.file.chat == AgentMode::ask);
+    CHECK(r.file.mcp == AgentMode::read_only);
+    // The error first, then what it stopped.
+    CHECK(r.errors == 1);
+    CHECK(r.problems == std::vector<std::string>{
+                            "Ignored rules[1], whose command is not one an agent may be allowed.",
+                            "Ignored Accept edits of chat, which applies only from a file without errors.",
+                            "Ignored the other 1 rule, which applies only from a file without errors."});
+    // The errors of an object's keys come in sorted key order.
+    write(path, R"({"version": 1, "rules": [{"agent": "../x", "command": "panel.patch"}], "extra": 1})");
+    CHECK(read_agent_permissions(path).problems == std::vector<std::string>{"Ignored the unknown field extra.",
+                                                                            "Ignored rules[0], whose agent is not an agent id."});
+}
+
+TEST_CASE("a file of many errors: all are counted, and the first 4096 are listed") {
+    const std::string path = dir("many-errors") + "/agent-permissions.json";
+    // A key that is no agent id, 5000 unknown keys from k4999 down to k0000,
+    // and one valid rule. The errors of the keys come in sorted key order.
+    std::string text = R"({"version": 1, "Odd name\u0001": 0)";
+    for (int i = 4999; i >= 0; --i) {
+        const std::string n = std::to_string(i);
+        text += ", \"k" + std::string(4 - n.size(), '0') + n + "\": 0";
+    }
+    text += R"(, "rules": [{"agent": "claude", "command": "panel.patch"}]})";
+    write(path, text);
+#ifndef _WIN32
+    ::chmod(path.c_str(), 0600);
+#endif
+    const AgentPermissionsRead r = read_agent_permissions(path);
+    CHECK(r.errors == 5001);
+    // The list stops at permissions_max_rules sentences; the count does not.
+    CHECK(r.listed == 4096);
+    REQUIRE(r.problems.size() == 4097);
+    CHECK(r.problems[0] == "Ignored a field with an unusual name.");
+    CHECK(r.problems[1] == "Ignored the unknown field k0000.");
+    CHECK(r.problems[4095] == "Ignored the unknown field k4094.");
+    CHECK(r.problems.back() == "Ignored the other 1 rule, which applies only from a file without errors.");
+    CHECK(r.file.rules.empty());
+}
+
+TEST_CASE("the errors of a file name only keys that are agent ids") {
+    const std::string path = dir("odd-keys") + "/agent-permissions.json";
+    // A mode key of 65 characters, one more than an agent id may have.
+    write(path, R"({"version": 1, "modes": {")" + std::string(65, 'm') + R"(": "ask"}, "extra": 1})");
+#ifndef _WIN32
+    ::chmod(path.c_str(), 0600);
+#endif
+    CHECK(read_agent_permissions(path).problems ==
+          std::vector<std::string>{"Ignored the unknown field extra.",
+                                   "Ignored the mode of a field with an unusual name, which is neither chat nor mcp."});
+    // A key twice in modes is one key, and one error.
+    write(path, R"({"version": 1, "modes": {"zz": "ask", "zz": "read_only"}})");
+    const AgentPermissionsRead twice = read_agent_permissions(path);
+    CHECK(twice.errors == 1);
+    CHECK(twice.problems == std::vector<std::string>{"Ignored the mode of zz, which is neither chat nor mcp."});
 }
 
 TEST_CASE("the saved permissions round-trip owner-only, and a bad file grants nothing") {
@@ -258,8 +332,9 @@ TEST_CASE("the saved permissions round-trip owner-only, and a bad file grants no
     CHECK(r.file.mcp == AgentMode::allow_all);
     CHECK(r.file.rules == f.rules);
 
-    // Unknown fields, bad agents and commands that are no agent's are ignored
-    // and reported, and Allow all with them, in a file with a problem.
+    // Unknown fields, bad agents and commands that are no agent's are
+    // reported, and a file with them grants nothing: Allow all reads as Ask,
+    // and its valid rule does not apply either.
     write(path, R"({"version": 1, "extra": 1, "modes": {"chat": "allow_all", "mcp": "read_only", "x": "ask"},
                    "rules": [{"agent": "claude", "command": "history.undo"}, {"agent": "../x", "command": "panel.patch"},
                              {"agent": "codex", "command": "panel.patch", "more": 1}, "no",
@@ -270,8 +345,8 @@ TEST_CASE("the saved permissions round-trip owner-only, and a bad file grants no
     r = read_agent_permissions(path);
     CHECK(r.file.chat == AgentMode::ask);
     CHECK(r.file.mcp == AgentMode::read_only);
-    CHECK(r.file.rules == std::vector<AgentRule>{{"codex", "source.add"}});
-    CHECK(r.problems.size() == 7);
+    CHECK(r.file.rules.empty());
+    CHECK(r.problems.size() == 8);
 
     for (const char* bad : {"not json", "[]", R"({"version": 2, "rules": [{"agent": "claude", "command": "panel.patch"}]})"}) {
         write(path, bad);
@@ -369,7 +444,8 @@ TEST_CASE("a rule of an intervention names one point, and clearing all always as
     CHECK(decide("intervene.clear", AgentMode::read_only, ApprovalDecision::ask, {{"all", true}}).decision ==
           ApprovalDecision::deny);
 
-    // A saved rule of an intervention without its point is ignored.
+    // A saved rule of an intervention without its point is an error, and the
+    // file grants nothing until it is fixed.
     const std::string path = dir("intervene") + "/agent-permissions.json";
     write(path, R"({"version": 1, "rules": [{"agent": "mcp", "command": "intervene.set"},
                    {"agent": "mcp", "command": "intervene.set:blocks.0.attn#3"}]})");
@@ -377,11 +453,11 @@ TEST_CASE("a rule of an intervention names one point, and clearing all always as
     ::chmod(path.c_str(), 0600);
 #endif
     const AgentPermissionsRead r = read_agent_permissions(path);
-    CHECK(r.file.rules == std::vector<AgentRule>{{"mcp", "intervene.set:blocks.0.attn#3"}});
-    CHECK(r.problems.size() == 1);
+    CHECK(r.file.rules.empty());
+    CHECK(r.problems.size() == 2);
 }
 
-TEST_CASE("saved rules with a target round-trip, and a run rule without its target is ignored") {
+TEST_CASE("saved rules with a target round-trip, and a run rule without its target is an error") {
     const std::string d = dir("targets");
     const std::string path = d + "/agent-permissions.json";
     AgentPermissionsFile f;
@@ -398,8 +474,8 @@ TEST_CASE("saved rules with a target round-trip, and a run rule without its targ
     ::chmod(path.c_str(), 0600);
 #endif
     r = read_agent_permissions(path);
-    CHECK(r.file.rules == std::vector<AgentRule>{{"mcp", "run.set_param:momentum"}});
-    CHECK(r.problems.size() == 3);
+    CHECK(r.file.rules.empty());
+    CHECK(r.problems.size() == 4);
 }
 
 TEST_CASE("Allow all is read only from a clean file, and every other file leaves it at Ask") {

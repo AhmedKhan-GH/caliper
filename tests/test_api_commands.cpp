@@ -45,6 +45,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include "test_wait.h"
 
 namespace fs = std::filesystem;
 namespace wire = caliper_net::wire;
@@ -173,7 +174,7 @@ std::string error_code(const json& env) {
 }
 
 bool wait_for(const std::function<bool()>& done, int ms = 10000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (done()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

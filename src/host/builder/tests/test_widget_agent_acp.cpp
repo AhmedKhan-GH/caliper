@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_host;
 using namespace blueprint_test;
@@ -154,7 +155,7 @@ struct AcpRig {
 
     // Updates the surface until it leaves `running`, at most `seconds`.
     void wait(int seconds = 90) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(seconds));
         while (surface->state() == WidgetState::running && std::chrono::steady_clock::now() < end) {
             surface->update();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
