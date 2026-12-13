@@ -837,8 +837,11 @@ target_include_directories(caliper PRIVATE ${THIRD_PARTY_DIR}/stb)
 # libs it uses directly (imgui/glfw/implot chrome).
 target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_cli_setup caliper_blueprint_page caliper_new_template caliper_sternbild_ui caliper_audio_engine ${CALIPER_DEPENDENCY_LIBS})
 if(APPLE)
+    target_sources(caliper PRIVATE src/host/desktop_menu_mac.mm)
+    set_source_files_properties(src/host/desktop_menu_mac.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(caliper PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
-    target_link_libraries(caliper PRIVATE "-framework CoreServices")
+    target_link_libraries(caliper PRIVATE "-framework CoreServices" "-framework Cocoa")
 endif()
 
 if(USE_CUDA)

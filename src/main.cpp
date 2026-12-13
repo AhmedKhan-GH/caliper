@@ -12,6 +12,9 @@
 #include "pages/landing_screen.h"
 #include "pages/recent_projects.h"
 #include "folder_picker.h"
+#ifdef __APPLE__
+#include "host/desktop_menu.h"
+#endif
 #include "pages/workspace_restore.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -59,6 +62,9 @@
 #if CALIPER_WITH_BUILDER
 #include "host/cli_setup.h"
 #include "host/builder/agent_settings.h"
+#ifdef __APPLE__
+#include "host/builder/builder_pane.h"
+#endif
 #include "host/builder/demo_launch.h"
 #include "host/builder/widget_app.h"
 #include "host/pages/loading_run.h"
@@ -712,6 +718,13 @@ public:
     }
 
     void run() {
+#ifdef __APPLE__
+        std::unique_ptr<caliper_host::DesktopMenu> menu;
+        if (!hidden_) {
+            menu = std::make_unique<caliper_host::DesktopMenu>(window_,
+                [this](auto action) { return desktop_menu_enabled(action); });
+        }
+#endif
         // Dev hook: CALIPER_EXIT_AFTER=<seconds> requests a NORMAL window
         // close after N seconds — exercising the full teardown path
         // (on_cleanup, dlclose policy, renderer/context destruction) that
@@ -846,12 +859,15 @@ public:
                 capture_error(t, status, why);
             });
 
-            renderer_->new_frame_with_input([this] {
+            renderer_->new_frame_with_input([&] {
                 // The drawable wait must finish before callbacks queue this frame's input.
                 const double poll0 = frame_log_.on() ? frame_log_.now_ms() : 0.0;
                 if (!hidden_) pointer_.before_poll(ImGui::GetIO());
                 glfwPollEvents();
                 if (frame_log_.on()) frame_times_.poll_ms = frame_log_.now_ms() - poll0;
+#ifdef __APPLE__
+                if (menu) menu->dispatch();
+#endif
                 // Hidden tests supply input at the same point as native callbacks.
                 if (ui_driver_ && (page_ == AppPage::Live || (page_ == AppPage::Blueprint && ui_driver_->blueprint_step())))
                     feed_ui_driver();
@@ -1780,6 +1796,41 @@ public:
     }
 
 private:
+#ifdef __APPLE__
+    bool desktop_menu_enabled(caliper_host::DesktopMenu::Action action) {
+        using Action = caliper_host::DesktopMenu::Action;
+        if (glfwWindowShouldClose(window_) || save_prompt_.waiting() || popup_open_prev_) return false;
+
+        const bool home = page_ == AppPage::Landing;
+        const auto* text = ImGui::GetInputTextState(ImGui::GetActiveID());
+        const bool history = action == Action::undo || action == Action::redo;
+        if (history && text)
+            return !(text->Flags & (ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_NoUndoRedo));
+
+#if CALIPER_WITH_BUILDER
+        if (save_prompt_.instruments.active()) return false;
+        if (action == Action::settings)
+            return agent_settings_.is_open() || !agent_settings_open();
+        if (agent_settings_open()) return false;
+        if (page_ == AppPage::Blueprint) {
+            if (action == Action::command) return true;
+            if (ImGui::GetIO().WantTextInput) return false;
+            const int entry = blueprint_entry_.empty() ? -1 : loader_->find(blueprint_entry_);
+            if (entry >= 0 && workspace_instrument_id(loader_->at(entry)).empty()) return false;
+            if (action == Action::new_instrument) return true;
+            if (history) {
+                auto* builder = blueprint_page_->builder();
+                const auto widget = blueprint_page_->widget_state();
+                return builder && builder->open_blueprint() && (widget == "idle" || widget == "applied") &&
+                    (action == Action::undo ? builder->can_undo() : builder->can_redo());
+            }
+        }
+#endif
+        return home && (action == Action::open_project || action == Action::attach_session ||
+                        action == Action::command || (action == Action::live_page && live_.attached()));
+    }
+#endif
+
     void scan_instruments() {
 #if CALIPER_WITH_BUILDER
         refresh_external_demos();
