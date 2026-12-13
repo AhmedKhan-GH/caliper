@@ -804,9 +804,14 @@ private:
     }
 
     // ---- the network thread ---------------------------------------------------------------------
+    bool contains_token(const std::string& text) const {
+        return text.find(url_.token) != std::string::npos;
+    }
+
     void set_problem(const std::string& p) {
         std::lock_guard<std::mutex> g(mu_);
-        problem_ = p;
+        // The core logs this text even while it waits for a session.
+        problem_ = contains_token(p) ? "the server reported a stream error" : p;
     }
 
     bool send(const wire::Message& m) {
@@ -925,7 +930,7 @@ private:
 
     bool fail_final(const std::string& why) {
         std::lock_guard<std::mutex> g(mu_);
-        problem_ = why;
+        problem_ = contains_token(why) ? "the stream connection failed" : why;
         if (!ever_attached_) failed_ = true;
         ended_ = true;
         connected_ = false;
@@ -963,11 +968,11 @@ private:
             ever = ever_attached_;
         }
         if (!ever) {
-            // Nothing was ever attached: report why and stop (the attach fails).
+            // A peer can quote the request target in its close reason.
             std::string why = problem();
             if (why.empty())
-                why = was_open ? "the server closed the connection (code " + std::to_string(e.code) + ": " + e.reason + ")"
-                               : "cannot connect to " + url_.display + ": " + e.reason;
+                why = was_open ? "the server closed the connection (code " + std::to_string(e.code) + ")"
+                               : "cannot connect to " + url_.display;
             return fail_final(why);
         }
         set_problem(bye_reason_.empty() ? "disconnected (code " + std::to_string(e.code) + "); reconnecting"
@@ -1423,8 +1428,9 @@ private:
 
     void remember_identity(const wire::Identity& id) {
         std::lock_guard<std::mutex> g(mu_);
-        label_ = id.id;
-        script_ = id.script;
+        // The core and App log these names on attach and detach. Keep the wire ID for selection.
+        label_ = contains_token(id.id) ? url_.display : id.id;
+        script_ = contains_token(id.script) ? "" : id.script;
         pid_ = (int32_t)id.pid;
         start_ms_ = id.start_unix_ms;
     }
@@ -1464,6 +1470,16 @@ private:
             push_program_answer(std::move(a));
             return;
         }
+        if (session_id_.empty() || e.in_reply_to == CALIPER_NET_MSG_ATTACH) {
+            // Both ERROR fields are free text. Show only known codes during attachment.
+            if (e.code == CALIPER_NET_ERR_UNKNOWN_SESSION || e.code == CALIPER_NET_ERR_BAD_REQUEST ||
+                e.code == CALIPER_NET_ERR_NOT_ATTACHED || e.code == CALIPER_NET_ERR_LIMIT ||
+                e.code == CALIPER_NET_ERR_UNSUPPORTED || e.code == CALIPER_NET_ERR_INTERNAL)
+                set_problem("the server reported " + e.code);
+            else
+                set_problem("the server reported a stream error");
+            return;
+        }
         set_problem("the server reported " + e.code + (e.message.empty() ? "" : ": " + e.message));
     }
 
@@ -1475,7 +1491,7 @@ private:
             const auto it = std::find_if(sessions_.begin(), sessions_.end(),
                                          [&](const wire::SessionInfo& x) { return x.identity.id == want; });
             if (it == sessions_.end()) {
-                set_problem("the server holds no session '" + want + "'");
+                set_problem("the server does not have the requested session");
             } else if (session_id_ != want && !attach_sent_) {
                 attach_sent_ = true;
                 send(wire::Attach{want});

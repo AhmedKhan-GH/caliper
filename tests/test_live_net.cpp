@@ -80,6 +80,7 @@ public:
     Json timelines;                     // 3.2: VIEWS "timelines" when not null
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
+    std::string close_on_hello;         // a refusal before WELCOME
 
     // Producer-thread state (read through call()).
     caliper_net::ConnId conn = 0;
@@ -446,6 +447,10 @@ private:
         if (auto* hh = std::get_if<wire::Hello>(&m)) {
             ++hellos;
             hello_caps = hh->capabilities;
+            if (!close_on_hello.empty()) {
+                server_.close(conn, caliper_net::kClosePolicy, close_on_hello);
+                return;
+            }
             wire::Welcome w;
             w.role = CALIPER_NET_ROLE_PRODUCER;
             w.session = id.to_json();
@@ -1788,8 +1793,74 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     REQUIRE_MESSAGE(caliper_core_live_attach_url(
                         core, (p.url() + "&session=" + p.id.id).c_str()) == 1, caliper_core_last_error(core));
     CHECK(status(core).pending == 0);
+    CHECK(status(core).session == p.id.id);
     CHECK(poll_until(core, [&] { return status(core).views == 5; }));
     guard.close();
+}
+
+TEST_CASE("live/net: stream diagnostics keep private link data out of the core log and status") {
+    std::string no_gpu;
+    LogLines log;
+    FakeProducer p;
+    p.auto_attach = false;
+    CaliperCore* core = net_core(640, 480, &no_gpu, &log);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+
+    SUBCASE("the peer quotes the request target before attachment") {
+        p.close_on_hello = "refused /v3/stream?token=" + p.token;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find(p.token) == std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("the requested session is absent and the server quotes it in an error") {
+        const std::string missing = "private-missing-run";
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, (p.url() + "&session=" + missing).c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return log.has("the server does not have the requested session"); }));
+        CHECK(status(core).pending == 1);
+        wire::Error e;
+        e.in_reply_to = CALIPER_NET_MSG_ATTACH;
+        e.code = CALIPER_NET_ERR_UNKNOWN_SESSION;
+        e.message = "no session '" + missing + "'";
+        p.call([&](FakeProducer& f) { f.send(e); });
+        REQUIRE(poll_until(core, [&] { return log.has(CALIPER_NET_ERR_UNKNOWN_SESSION); }));
+        e.code = missing;   // Even the code can contain peer text.
+        p.call([&](FakeProducer& f) { f.send(e); });
+        REQUIRE(poll_until(core, [&] { return log.has("the server reported a stream error"); }));
+        CHECK_FALSE(log.has(missing));
+    }
+    SUBCASE("the selected session ID contains the token") {
+        // Only an ATTACH with the exact ID makes this producer send VIEWS.
+        p.id.id = "run-" + p.token + "-1";
+        p.id.script = p.id.id + ".py";
+        p.views = Json::array();
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, (p.url() + "&session=" + p.id.id).c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return !status(core).pending; }));
+        const auto st = status(core);
+        const std::string endpoint = p.url().substr(0, p.url().find('?'));
+        CHECK(st.session == endpoint);
+        CHECK(std::string(st.script).empty());
+        CHECK(log.has("attached to the stream of session '" + endpoint + "'"));
+
+        // The API detach is silent. Draw the status controls on the offscreen
+        // canvas and press Detach to exercise the core's detach log.
+        core->canvas_mode = caliper_host::HostRenderer::CANVAS_WINDOW;
+        caliper_core_frame(core);
+        auto* window = ImGui::FindWindowByName("live###caliper.live.status");
+        REQUIRE(window != nullptr);
+        ImGui::ActivateItemByID(window->GetID("Detach"));
+        caliper_core_frame(core);
+        core->canvas_mode = caliper_host::HostRenderer::CANVAS_OFFSCREEN;
+        REQUIRE(caliper_core_live_poll(core) == -1);
+        CHECK(log.has("detached from session '" + endpoint + "'"));
+    }
+    CHECK_FALSE(log.has(p.token));
+    CHECK_FALSE(log.has("?token="));
 }
 
 TEST_CASE("live/net: after a dropped connection the stream reconnects; views and the series continue") {
