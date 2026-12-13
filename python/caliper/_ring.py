@@ -194,7 +194,8 @@ class _CudaWrite:
             return
         try:
             if wait:
-                self.stream.synchronize()
+                from . import live
+                live._wait_for_cuda_stream(self.stream)
             elif not self.stream.query():
                 return
         except BaseException:
