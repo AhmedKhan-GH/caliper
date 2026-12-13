@@ -1490,6 +1490,74 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     guard.close();
 }
 
+// The receiver thread fills a slot that no frame holds while the frame thread reads the slot it
+// claimed. Here the producer sends each snapshot directly before a frame, thus both threads work on
+// the slots of one view at the same time. Under ThreadSanitizer this case checks that access
+// pattern: the receiver writes the payload and the statistics, and the frame reads both. The
+// second half of the snapshots is larger than one slot grain (NetSource::kSlotGrain). Thus the
+// slots get new buffers while frames run.
+TEST_CASE("live/net: frames read complete histograms while the receiver fills the other slots") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+    FakeProducer p;
+    p.start();
+    REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
+
+    // Each size has more snapshots than a view has slots. Snapshot k holds k in every bin, and its
+    // statistics give the range [k, k + 1]. The small size is that of the histogram in the case above.
+    const int per_size = (int)caliper_live::NetSource::kSlots + 1;
+    const size_t small_bins = 8;
+    const size_t large_bins = caliper_live::NetSource::kSlotGrain / sizeof(float) + small_bins;   // past one grain
+    const int last = 2 * per_size;
+    // Every frame shows one whole snapshot with its own range, and never an older one than the frame before.
+    float shown = 0.0f;
+    bool whole = true, ranged = true, in_order = true, sized = true;
+    const auto look = [&] {
+        const caliper_live_views::View* view = caliper_live_views::find(core, "hist");
+        if (!view) return;   // no snapshot applied yet
+        const std::vector<float> v = values(core, "hist");
+        if (v.empty()) return;
+        whole = whole && std::all_of(v.begin(), v.end(), [&](float x) { return x == v[0]; });
+        ranged = ranged && view->lo == v[0] && view->hi == v[0] + 1.0f;
+        in_order = in_order && v[0] >= shown;
+        sized = sized && v.size() == (v[0] <= (float)per_size ? small_bins : large_bins);
+        shown = v[0];
+    };
+    // The producer sends one snapshot, and the frame thread polls and draws at once. Thus the
+    // receiver fills a slot for snapshot k while the frame takes snapshot k or an earlier one.
+    for (int k = 1; k <= last; ++k) {
+        p.call([&](FakeProducer& f) {
+            const std::vector<float> bins(k <= per_size ? small_bins : large_bins, (float)k);
+            wire::Snapshot h = f.snap("hist", CALIPER_NET_KIND_HISTOGRAM);
+            h.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {(int64_t)bins.size()}, bins.data(),
+                                         bins.size() * 4);
+            h.stats = {(double)k, (double)k + 1.0};
+            f.send(h);
+            return 0;
+        });
+        caliper_core_live_poll(core);
+        caliper_core_frame(core);
+        look();
+    }
+    REQUIRE(poll_until(core, [&] {
+        look();
+        return shown == (float)last;
+    }));
+    CHECK(whole);
+    CHECK(ranged);
+    CHECK(in_order);
+    CHECK(sized);
+    CHECK(std::string(view_status(core, "hist").error).empty());
+    CHECK(status(core).errors == 0);
+    CHECK(p.call([](FakeProducer& f) { return f.errors.size(); }) == 0);
+
+    caliper_core_live_detach(core);
+    guard.close();
+}
+
 TEST_CASE("live/net: a snapshot's step stamp reaches the view info when VIEWS listed timelines, step first") {
     std::string no_gpu;
     CaliperCore* core = net_core(96, 64, &no_gpu);
