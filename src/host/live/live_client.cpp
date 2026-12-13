@@ -260,7 +260,7 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
 
 #ifdef __linux__
     // Install the producer lock before any process can open the name.
-    c->ctl_fd = control.lock_description();
+    ForkClosed::open(&c->ctl_fd, [&] { return control.lock_description(); });
     if (c->ctl_fd < 0 || flock(c->ctl_fd, LOCK_EX | LOCK_NB) != 0)
         return fail<CaliperLiveClient*>(nullptr, std::string("live_client_open: producer lock: ") +
                                                      std::strerror(errno));

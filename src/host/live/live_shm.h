@@ -25,6 +25,7 @@
 #include <mutex>
 #include <string_view>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <fcntl.h>
@@ -521,6 +522,11 @@ inline bool producer_lock_held(int fd) {
 // O_CLOEXEC releases them on exec. For a child that does not exec, the fork
 // handler closes each registered descriptor in the child and stores -1 in its
 // variable. The parent's description, and thus its lock, stays in place.
+//
+// fork() in another thread must not fall between the open of a descriptor and
+// its registration. A variable is thus registered first, while it holds -1.
+// open() and move() then change it under the mutex that the fork handler takes,
+// so each fork sees a lock descriptor only in a registered variable.
 class ForkClosed {
 public:
     static void add(int* fd) {
@@ -534,6 +540,21 @@ public:
         auto& v = fds();
         for (size_t i = 0; i < v.size(); ++i)
             if (v[i] == fd) { v[i] = v.back(); v.pop_back(); break; }
+    }
+    // Store the result of opener() in a registered variable. errno is that of opener().
+    template <typename Opener> static void open(int* fd, Opener&& opener) {
+        int error;
+        {
+            std::lock_guard<std::mutex> lk(mu());
+            *fd = opener();
+            error = errno;
+        }
+        errno = error;
+    }
+    // Move a descriptor between two registered variables.
+    static void move(int* from, int* to) {
+        std::lock_guard<std::mutex> lk(mu());
+        *to = std::exchange(*from, -1);
     }
 
 private:
@@ -550,8 +571,12 @@ private:
 
 // A descriptor that holds a lock, for the time of one scope.
 struct LockFd {
-    int fd;
-    explicit LockFd(int f) : fd(f) { ForkClosed::add(&fd); }
+    int fd = -1;
+    LockFd() { ForkClosed::add(&fd); }
+    template <typename Opener> explicit LockFd(Opener&& opener) {
+        ForkClosed::add(&fd);
+        ForkClosed::open(&fd, opener);
+    }
     LockFd(const LockFd&) = delete;
     LockFd& operator=(const LockFd&) = delete;
     ~LockFd() {
@@ -574,10 +599,13 @@ public:
         // A lock needs no access mode. Write access lets NFS emulate the lock,
         // and read access is the alternative when a umask removed write access.
         const std::string file = dir + "/.lock";
-        fd_ = open(file.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-        if (fd_ < 0 && errno == EACCES) fd_ = open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        ForkClosed::add(&fd_);
+        ForkClosed::open(&fd_, [&] {
+            const int fd = open(file.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+            return fd < 0 && errno == EACCES ? open(file.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC) : fd;
+        });
+        if (fd_ < 0) { const int error = errno; release(); errno = error; }
         if (fd_ >= 0) {
-            ForkClosed::add(&fd_);
             int rc;
             do { rc = flock(fd_, wait ? LOCK_EX : LOCK_EX | LOCK_NB); } while (rc < 0 && errno == EINTR);
             if (rc < 0) { const int error = errno; release(); errno = error; }

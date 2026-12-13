@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <memory>
+#include <thread>
 #include <utility>
 
 #include <spawn.h>
@@ -786,6 +787,41 @@ TEST_CASE("live/posix: the session directory lock needs no read access and no fo
         // The child still runs. A lock that it kept would refuse this attempt.
         CHECK((bool)SessionDirectoryLock(path, false));
         close(release[1]);
+        REQUIRE(waitpid(pid, nullptr, 0) == pid);
+    }
+    {
+        // Another thread forks between the open of a lock descriptor and the
+        // return of the opener. The fork must wait for the registration.
+        int ready[2], release[2];
+        REQUIRE(pipe(ready) == 0);
+        REQUIRE(pipe(release) == 0);
+        pid_t pid = -1;
+        std::thread forker;
+        LockFd lock([&] {
+            const int fd = open((dir + "/.lock").c_str(), O_WRONLY | O_CLOEXEC);
+            forker = std::thread([&] {
+                pid = fork();
+                if (pid) return;
+                char byte = '!';
+                close(release[1]);
+                if (write(ready[1], &byte, 1) != 1 || read(release[0], &byte, 1) != 0) _exit(1);
+                _exit(0);
+            });
+            return fd;
+        });
+        REQUIRE(lock.fd >= 0);
+        REQUIRE(flock(lock.fd, LOCK_EX | LOCK_NB) == 0);
+        forker.join();
+        REQUIRE(pid > 0);
+        close(release[0]);
+        char byte = 0;
+        REQUIRE(read(ready[0], &byte, 1) == 1);
+        close(std::exchange(lock.fd, -1));
+        // The child runs and holds no reference to the locked description.
+        CHECK((bool)SessionDirectoryLock(path, false));
+        close(release[1]);
+        close(ready[0]);
+        close(ready[1]);
         REQUIRE(waitpid(pid, nullptr, 0) == pid);
     }
     if (geteuid() != 0) {

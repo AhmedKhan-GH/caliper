@@ -76,26 +76,30 @@ std::string cstr(const char* p, size_t cap) { return std::string(p, strnlen(p, c
 
 class ShmSource final : public Source {
 public:
-    // lock_fd holds the Linux reader lock on the control. It is -1 on Apple.
+    // lock_fd is a registered variable with the Linux reader lock on the
+    // control. The source takes the descriptor. It is null on Apple.
     ShmSource(std::string session, std::shared_ptr<void> control, std::shared_ptr<void> device,
-              int lock_fd)
+              int* lock_fd)
         : session_(std::move(session)), control_(std::move(control)),
-          ctl_(static_cast<CaliperLiveControl*>(control_.get())), device_(std::move(device)),
-          lock_fd_(lock_fd) {
+          ctl_(static_cast<CaliperLiveControl*>(control_.get())), device_(std::move(device)) {
         pid_ = ctl_->client_pid;
         script_ = cstr(ctl_->script, sizeof ctl_->script);
         start_ms_ = ctl_->start_unix_ms;
 #ifdef __linux__
         ForkClosed::add(&lock_fd_);
+        ForkClosed::move(lock_fd, &lock_fd_);
+#else
+        (void)lock_fd;
 #endif
     }
 
     ~ShmSource() override {
 #ifdef __linux__
+        LockFd unlock_last;
+        ForkClosed::move(&lock_fd_, &unlock_last.fd);
         ForkClosed::remove(&lock_fd_);
         // A fork child has no reader lock. The claims belong to its parent.
-        if (lock_fd_ < 0) return;
-        const LockFd unlock_last(lock_fd_);
+        if (unlock_last.fd < 0) return;
 #endif
         // Give the producer every slot back and stop the heartbeat at once: its
         // attached() turns false now, not a window later.
@@ -606,9 +610,9 @@ static ControlOwner control_owner(const SessionFile& record) {
 // another namespace can be absent here while its process runs.
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const std::string name = ctl_name(session);
-    const int fd = shm_open(name.c_str(), O_RDWR, 0);
+    const LockFd control([&] { return shm_open(name.c_str(), O_RDWR, 0); });
     const int open_error = errno;
-    const LockFd control(fd);
+    const int fd = control.fd;
     if (fd < 0) {
         if (open_error != ENOENT) return false;
         // The control went without its views only if another program removed
@@ -623,8 +627,19 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     if (fstat(fd, &st) != 0 || st.st_uid != getuid()) return false;
     // One process reclaims at a time, including two threads of one process.
     if (!ofd_try_lock(fd, kReclaimLockByte)) return false;
+    // The locks are on fd, so no mapping can come from it: a fork child keeps
+    // mappings. Read the control through a second description of the inode.
+    auto peek = [&] {
+        CtlPeek result;
+        const int view = shm_open(name.c_str(), O_RDONLY, 0);
+        if (view < 0) return result;
+        struct stat same{};
+        if (fstat(view, &same) == 0 && same_file(st, same)) result = peek_ctl(view, same, session);
+        close(view);
+        return result;
+    };
     // The producer writes these identity fields once, before the name exists.
-    const CtlPeek identity = peek_ctl(fd, st, session);
+    const CtlPeek identity = peek();
     if (stale && identity.ok &&
         (identity.client_pid != stale->pid || identity.start_ms != stale->start_unix_ms))
         return true;   // Only the obsolete record belongs to this cleanup.
@@ -633,7 +648,7 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     // The lock is the proof of life. It stays with this descriptor until the
     // name has gone, so the table below cannot change.
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) return false;
-    const CtlPeek ctl = peek_ctl(fd, st, session);
+    const CtlPeek ctl = peek();
     if (!ctl.ok || !control_is_current(session, st, ctl)) return false;
 
     bool complete = true;
@@ -741,7 +756,7 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
 #ifdef __linux__
     // The reader lock has an open file description of its own, which no
     // mapping comes from. A fork child inherits mappings and their references.
-    LockFd reader(shm_open(name.c_str(), O_RDWR, 0));
+    LockFd reader([&] { return shm_open(name.c_str(), O_RDWR, 0); });
     struct stat locked{};
     if (reader.fd < 0 || fstat(reader.fd, &locked) != 0 || !same_file(st, locked)) {
         if (p != MAP_FAILED) munmap(p, (size_t)len);
@@ -792,9 +807,9 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
     }
     f = OpenFail::None;
 #ifdef __linux__
-    const int lock_fd = std::exchange(reader.fd, -1);
+    int* const lock_fd = &reader.fd;
 #else
-    const int lock_fd = -1;
+    int* const lock_fd = nullptr;
 #endif
     return std::make_unique<ShmSource>(session, std::move(control), std::move(device), lock_fd);
 }
