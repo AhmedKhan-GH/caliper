@@ -97,6 +97,7 @@ inline constexpr char kRequireWebViews[] = "CALIPER_REQUIRE_WEB_VIEWS";
 inline constexpr char kTestRendererFail[] = "CALIPER_TEST_RENDERER_FAIL";
 inline constexpr char kTestCaliperExe[] = "CALIPER_TEST_CALIPER_EXE";
 inline constexpr char kTestProducerExe[] = "CALIPER_TEST_PRODUCER_EXE";
+inline constexpr char kTestLivePosixExe[] = "CALIPER_TEST_LIVE_POSIX_EXE";
 inline constexpr char kTestInstruments[] = "CALIPER_TEST_INSTRUMENTS";
 inline constexpr char kTestInferenceHold[] = "CALIPER_TEST_INFERENCE_HOLD";
 inline constexpr char kTestModesShots[] = "CALIPER_TEST_MODES_SHOTS";
