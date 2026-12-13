@@ -43,6 +43,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -125,19 +126,16 @@ inline bool memory_pressure_override(MemoryPressureLevel* out) {
 // ---- Linux PSI & cgroup v2 pure parsers (compiled on every platform) ------------------
 
 struct LinuxPsiSample {
-    double some_avg10 = 0.0;
-    double full_avg10 = 0.0;
-    uint64_t some_total = 0;
-    uint64_t full_total = 0;
-    bool valid = false;
+    std::optional<double> some_avg10;
+    std::optional<double> full_avg10;
+    std::optional<uint64_t> some_total;
 };
 
 struct LinuxCgroupMemoryEvents {
-    uint64_t high = 0;
-    uint64_t max = 0;
-    uint64_t oom = 0;
-    uint64_t oom_kill = 0;
-    bool valid = false;
+    std::optional<uint64_t> high;
+    std::optional<uint64_t> max;
+    std::optional<uint64_t> oom;
+    std::optional<uint64_t> oom_kill;
 };
 
 namespace pressure_detail {
@@ -155,15 +153,26 @@ inline bool parse_u64_sv(std::string_view sv, uint64_t* out) {
     return true;
 }
 
-inline bool parse_double_sv(std::string_view sv, double* out) {
-    if (sv.empty() || sv.size() >= 64) return false;
-    char buf[64];
-    std::memcpy(buf, sv.data(), sv.size());
-    buf[sv.size()] = '\0';
-    char* end = nullptr;
-    const double v = std::strtod(buf, &end);
-    if (end != buf + sv.size() || !std::isfinite(v) || v < 0.0) return false;
-    if (out) *out = v;
+inline bool parse_psi_percent(std::string_view text, double* out) {
+    if (text.empty() || text.size() >= 64 || text.front() == '.' || text.back() == '.') return false;
+    double value = 0.0;
+    double fraction = 0.0;
+    for (char ch : text) {
+        if (ch == '.' && fraction == 0.0) {
+            fraction = 1.0;
+            continue;
+        }
+        if (ch < '0' || ch > '9') return false;
+        const int digit = ch - '0';
+        if (fraction == 0.0) {
+            value = 10.0 * value + digit;
+        } else {
+            fraction /= 10.0;
+            value += fraction * digit;
+        }
+        if (value > 100.0) return false;
+    }
+    *out = value;
     return true;
 }
 
@@ -224,7 +233,6 @@ inline LinuxPsiSample parse_linux_psi_sample(std::string_view psi_text) {
         const bool is_full = (kind == "full");
         if (!is_some && !is_full) continue;
 
-        s.valid = true;
         std::string_view rest = line.substr(sp + 1);
         while (!rest.empty()) {
             while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) rest.remove_prefix(1);
@@ -240,32 +248,21 @@ inline LinuxPsiSample parse_linux_psi_sample(std::string_view psi_text) {
             const std::string_view val = tok.substr(eq + 1);
             if (key == "avg10") {
                 double d = 0.0;
-                if (pressure_detail::parse_double_sv(val, &d)) {
-                    if (is_some) s.some_avg10 = d;
-                    else s.full_avg10 = d;
-                }
-            } else if (key == "total") {
+                auto& avg10 = is_some ? s.some_avg10 : s.full_avg10;
+                avg10 = pressure_detail::parse_psi_percent(val, &d) ? std::optional{d} : std::nullopt;
+            } else if (is_some && key == "total") {
                 uint64_t u = 0;
-                if (pressure_detail::parse_u64_sv(val, &u)) {
-                    if (is_some) s.some_total = u;
-                    else s.full_total = u;
-                }
+                s.some_total = pressure_detail::parse_u64_sv(val, &u) ? std::optional{u} : std::nullopt;
             }
         }
     }
     return s;
 }
 
-// Stateless classification of `/proc/pressure/memory`:
-//   full avg10 > 0.0 -> kCritical
-//   some avg10 > 0.0 -> kWarning
-//   otherwise        -> kNormal
+// A single snapshot can establish a warning from 'some' pressure.
 inline MemoryPressureLevel parse_linux_psi_memory(std::string_view psi_text) {
-    const LinuxPsiSample s = parse_linux_psi_sample(psi_text);
-    if (!s.valid) return MemoryPressureLevel::kNormal;
-    if (s.full_avg10 > 0.0) return MemoryPressureLevel::kCritical;
-    if (s.some_avg10 > 0.0) return MemoryPressureLevel::kWarning;
-    return MemoryPressureLevel::kNormal;
+    return parse_linux_psi_sample(psi_text).some_avg10.value_or(0.0) > 0.0
+        ? MemoryPressureLevel::kWarning : MemoryPressureLevel::kNormal;
 }
 
 // Parses Linux cgroup v2 `memory.events` text (`high <N>`, `max <N>`, `oom <N>`, `oom_kill <N>`).
@@ -286,79 +283,119 @@ inline LinuxCgroupMemoryEvents parse_linux_cgroup_memory_events(std::string_view
         uint64_t count = 0;
         if (!pressure_detail::parse_u64_sv(val, &count)) continue;
 
-        if (key == "low" || key == "oom_group_kill") {
-            ev.valid = true;
-        } else if (key == "high") {
-            ev.high = count;
-            ev.valid = true;
-        } else if (key == "max") {
-            ev.max = count;
-            ev.valid = true;
-        } else if (key == "oom") {
-            ev.oom = count;
-            ev.valid = true;
-        } else if (key == "oom_kill") {
-            ev.oom_kill = count;
-            ev.valid = true;
-        }
+        if (key == "high") ev.high = count;
+        else if (key == "max") ev.max = count;
+        else if (key == "oom") ev.oom = count;
+        else if (key == "oom_kill") ev.oom_kill = count;
     }
     return ev;
 }
 
-// Stateful Linux pressure tracker combining `/proc/pressure/memory` stall
-// counters and `avg10` with cgroup v2 `memory.events` counter deltas.
-// Any increase in `oom`, `oom_kill`, `max`, or `full` stall total (or
-// `full avg10 > 0`) maps to kCritical; any increase in `high` or `some` stall
-// total (or `some avg10 > 0`) maps to kWarning; otherwise kNormal.
-class LinuxPressureTracker {
-public:
-    MemoryPressureLevel update(std::string_view psi_text, std::string_view cgroup_events_text = {}) {
-        const LinuxPsiSample psi = parse_linux_psi_sample(psi_text);
-        const LinuxCgroupMemoryEvents ev = parse_linux_cgroup_memory_events(cgroup_events_text);
+namespace pressure_detail {
 
-        MemoryPressureLevel level = MemoryPressureLevel::kNormal;
+// systemd-oomd v255 uses PSI full avg10 > 60% for at least 30 monotonic seconds.
+// https://www.freedesktop.org/software/systemd/man/255/oomd.conf.html
+// https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L66-L100
+// https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L368-L374
+// Keep the start time across delayed observations above the limit.
+inline constexpr double kLinuxPsiLimit = 60.0;
+inline constexpr double kLinuxPsiDuration = 30.0;
 
-        if (ev.valid && has_events_) {
-            if (ev.oom > prev_events_.oom || ev.oom_kill > prev_events_.oom_kill ||
-                ev.max > prev_events_.max) {
-                level = MemoryPressureLevel::kCritical;
-            } else if (ev.high > prev_events_.high) {
-                level = MemoryPressureLevel::kWarning;
-            }
-        }
+inline double linux_monotonic_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
-        if (psi.valid) {
-            if ((has_psi_ && psi.full_total > prev_psi_.full_total) || psi.full_avg10 > 0.0) {
-                level = MemoryPressureLevel::kCritical;
-            } else if (level < MemoryPressureLevel::kWarning &&
-                       ((has_psi_ && psi.some_total > prev_psi_.some_total) || psi.some_avg10 > 0.0)) {
-                level = MemoryPressureLevel::kWarning;
-            }
-        }
+struct LinuxPsiObservation {
+    LinuxPsiSample sample;
+    bool critical = false;
 
-        if (psi.valid) {
-            prev_psi_ = psi;
-            has_psi_ = true;
-        }
-        if (ev.valid) {
-            prev_events_ = ev;
-            has_events_ = true;
-        }
-        return level;
+    MemoryPressureLevel level() const {
+        if (critical) return MemoryPressureLevel::kCritical;
+        if (sample.some_avg10.value_or(0.0) > 0.0) return MemoryPressureLevel::kWarning;
+        return MemoryPressureLevel::kNormal;
     }
+};
 
-    void reset() {
-        prev_psi_ = {};
-        prev_events_ = {};
-        has_psi_ = false;
-        has_events_ = false;
+// Direct reads and the existing Linux monitor poller observe the same PSI
+// interval. The monitor keeps its own event counter baselines.
+class LinuxPsiSource {
+public:
+    using Reader = std::function<std::string()>;
+    using Clock = std::function<double()>;
+
+    explicit LinuxPsiSource(Reader reader, Clock clock = linux_monotonic_seconds)
+        : reader_(std::move(reader)), clock_(std::move(clock)) {}
+
+    LinuxPsiObservation sample() {
+        std::lock_guard<std::mutex> lock(mu_);
+        LinuxPsiObservation observed{parse_linux_psi_sample(reader_())};
+        const double now = clock_();
+        if (!std::isfinite(now) || now < 0.0 || (last_ && now < *last_) ||
+            observed.sample.full_avg10.value_or(0.0) <= kLinuxPsiLimit) {
+            since_.reset();
+            last_.reset();
+            return observed;
+        }
+        if (!since_) since_ = now;
+        last_ = now;
+        observed.critical = now - *since_ >= kLinuxPsiDuration;
+        return observed;
     }
 
 private:
-    LinuxPsiSample prev_psi_;
+    Reader reader_;
+    Clock clock_;
+    std::mutex mu_;
+    std::optional<double> since_;
+    std::optional<double> last_;
+};
+
+inline MemoryPressureLevel read_linux_memory_pressure(LinuxPsiSource& source) {
+    MemoryPressureLevel override;
+    if (memory_pressure_override(&override)) return override;
+    return source.sample().level();
+}
+
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+inline LinuxPsiSource& linux_psi_source() {
+    static LinuxPsiSource source([] { return machine_budget_detail::read_small_file("/proc/pressure/memory"); });
+    return source;
+}
+#endif
+
+}  // namespace pressure_detail
+
+// Cgroup event responses and 'some' stall deltas use independent baselines.
+class LinuxPressureTracker {
+public:
+    MemoryPressureLevel update(const pressure_detail::LinuxPsiObservation& psi,
+                               std::string_view events_text = {}, std::string_view events_source = {}) {
+        if (events_source != events_source_) {
+            events_source_ = events_source;
+            prev_events_ = {};
+        }
+        const auto ev = parse_linux_cgroup_memory_events(events_text);
+        const bool max_grew = advance(ev.max, prev_events_.max);
+        const bool oom_grew = advance(ev.oom, prev_events_.oom);
+        const bool kill_grew = advance(ev.oom_kill, prev_events_.oom_kill);
+        const bool high_grew = advance(ev.high, prev_events_.high);
+        const bool some_grew = advance(psi.sample.some_total, prev_some_total_);
+        if (psi.critical || max_grew || oom_grew || kill_grew) return MemoryPressureLevel::kCritical;
+        if (high_grew || some_grew) return MemoryPressureLevel::kWarning;
+        return psi.level();
+    }
+
+private:
+    static bool advance(std::optional<uint64_t> count, std::optional<uint64_t>& previous) {
+        if (!count) return false;
+        const bool grew = previous && *count > *previous;
+        previous = count;
+        return grew;
+    }
+
     LinuxCgroupMemoryEvents prev_events_;
-    bool has_psi_ = false;
-    bool has_events_ = false;
+    std::string events_source_;
+    std::optional<uint64_t> prev_some_total_;
 };
 
 // Stateful Windows pressure tracker driven directly by the OS kernel's
@@ -401,7 +438,7 @@ inline MemoryPressureLevel current_memory_pressure_level() {
     if (vm_level >= 2) return MemoryPressureLevel::kWarning;
     return MemoryPressureLevel::kNormal;
 #elif defined(__linux__)
-    return parse_linux_psi_memory(machine_budget_detail::read_small_file("/proc/pressure/memory"));
+    return pressure_detail::read_linux_memory_pressure(pressure_detail::linux_psi_source());
 #elif defined(_WIN32)
     void* h = pressure_detail::win_create_low_memory_notification();
     if (!h) return MemoryPressureLevel::kNormal;
@@ -420,7 +457,9 @@ public:
     using Callback = std::function<void(MemoryPressureLevel)>;
 
     MemoryPressureMonitor() : state_(std::make_shared<SharedState>()) {
+#if !defined(__linux__) || defined(__EMSCRIPTEN__)
         state_->level.store(static_cast<int>(current_memory_pressure_level()), std::memory_order_release);
+#endif
 #if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
         start_mac_source();
 #elif defined(__linux__) && !defined(__EMSCRIPTEN__)
@@ -429,6 +468,15 @@ public:
         start_windows_poller();
 #endif
     }
+
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    // Inject a PSI source and event files for deterministic monitor samples.
+    using LinuxEventsReader = std::function<std::pair<std::string, std::string>()>;
+    MemoryPressureMonitor(pressure_detail::LinuxPsiSource& psi, LinuxEventsReader events)
+        : linux_psi_(&psi), linux_events_(std::move(events)), state_(std::make_shared<SharedState>()) {
+        sample();
+    }
+#endif
 
     ~MemoryPressureMonitor() {
         state_->alive.store(false, std::memory_order_release);
@@ -475,14 +523,17 @@ public:
     // Reads OS memory pressure now and notifies subscribers if the level changed.
     MemoryPressureLevel sample() {
         MemoryPressureLevel lvl = MemoryPressureLevel::kNormal;
+        int prev;
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
         {
             std::lock_guard<std::mutex> lk(poll_tracker_mu_);
-            lvl = linux_tracker_.update(
-                machine_budget_detail::read_small_file("/proc/pressure/memory"),
-                machine_budget_detail::read_small_file(pressure_detail::linux_cgroup_memory_events_path()));
+            const auto psi = linux_psi_->sample();
+            const auto [source, events] = linux_events_();
+            lvl = linux_tracker_.update(psi, events, source);
+            prev = state_->level.exchange(static_cast<int>(lvl), std::memory_order_acq_rel);
         }
-#elif defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#else
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
         {
             std::lock_guard<std::mutex> lk(poll_tracker_mu_);
             int low_state = 0;
@@ -495,7 +546,8 @@ public:
 #else
         lvl = current_memory_pressure_level();
 #endif
-        const int prev = state_->level.exchange(static_cast<int>(lvl), std::memory_order_acq_rel);
+        prev = state_->level.exchange(static_cast<int>(lvl), std::memory_order_acq_rel);
+#endif
         if (prev != static_cast<int>(lvl)) state_->invoke_callbacks(lvl);
         return current_level();
     }
@@ -648,18 +700,20 @@ private:
     }
 
 #if defined(__linux__)
+    static std::pair<std::string, std::string> read_linux_events() {
+        const std::string source = pressure_detail::linux_cgroup_memory_events_path();
+        return {source, machine_budget_detail::read_small_file(source)};
+    }
+
     void start_linux_poller() {
-        // Seed baseline counters before spawning the background poller.
-        {
-            std::lock_guard<std::mutex> lk(poll_tracker_mu_);
-            const MemoryPressureLevel lvl = linux_tracker_.update(
-                machine_budget_detail::read_small_file("/proc/pressure/memory"),
-                machine_budget_detail::read_small_file(pressure_detail::linux_cgroup_memory_events_path()));
-            state_->level.store(static_cast<int>(lvl), std::memory_order_release);
-        }
+        // Seed this monitor's counter baselines before it starts the poller.
+        sample();
         start_poller();
     }
+
     LinuxPressureTracker linux_tracker_;
+    pressure_detail::LinuxPsiSource* linux_psi_ = &pressure_detail::linux_psi_source();
+    LinuxEventsReader linux_events_ = read_linux_events;
 #endif
 
 #if defined(_WIN32)

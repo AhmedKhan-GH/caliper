@@ -1,6 +1,8 @@
 """Unit tests for machine-derived memory budgets and OS memory pressure."""
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -10,6 +12,100 @@ import caliper._machine_budget as budget
 import caliper._memory_pressure as pressure
 from caliper import _ring
 from caliper._convert import plan_show
+
+
+def test_cuda_capabilities_use_selected_ordinal_and_keep_decisions_separate(monkeypatch):
+    calls = []
+
+    def query(ordinal):
+        calls.append(ordinal)
+        return {0: (True, False), 1: (False, True)}.get(ordinal, (False, False))
+
+    monkeypatch.setattr(budget.sys, "platform", "linux")
+    monkeypatch.setitem(sys.modules, "caliper._netio", SimpleNamespace(_cuda_device_capabilities=query))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    assert budget._cuda_device_capabilities("cuda") == (False, True)
+    assert budget._cuda_device_capabilities(torch.device("cuda:0")) == (True, False)
+    assert budget._cuda_device_capabilities("cuda:2") == (False, False)
+    assert budget._cuda_device_capabilities("cuda:-1") == (False, False)
+    assert budget._cuda_device_capabilities("cpu") == (False, False)
+    assert calls == [1, 0, 2]
+
+    monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
+    monkeypatch.setenv("CALIPER_GPU_MEMORY_BYTES", "24GiB")
+    assert budget.detect_machine_info(device="cuda:1").cuda_shared_physical_memory
+    assert budget.detect_machine_info(device="cuda:1").cuda_total_bytes == 24 << 30
+    assert budget.interp_memory_budget_bytes("cuda:1", ram_bytes=8 << 30) == int(0.8 * (8 << 30))
+    assert budget.interp_memory_budget_bytes("cuda:0", ram_bytes=8 << 30) == 24 << 30
+
+    monkeypatch.setitem(sys.modules, "caliper._netio", None)
+    assert budget._cuda_device_capabilities("cuda:1") == (False, False)
+
+
+def test_first_bare_cuda_budget_uses_current_device(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("CALIPER_MACHINE_RAM_BYTES", "8GiB")
+    monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
+    monkeypatch.delenv("CALIPER_GPU_MEMORY_BYTES", raising=False)
+    monkeypatch.setitem(sys.modules, "caliper._netio", SimpleNamespace(
+        _cuda_device_capabilities=lambda ordinal: (False, ordinal == 1),
+    ))
+    # Make Torch importable without loading a second copy of the real extension.
+    (tmp_path / "torch.py").write_text(
+        "from types import SimpleNamespace\n"
+        "cuda = SimpleNamespace(current_device=lambda: 1, is_available=lambda: True,\n"
+        "    get_device_properties=lambda device: SimpleNamespace(total_memory=24 << 30))\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "torch")
+    assert not budget.detect_machine_info().cuda_shared_physical_memory
+    assert "torch" not in sys.modules
+    for _ in range(2):
+        assert budget.interp_memory_budget_bytes("cuda") == int(0.8 * (8 << 30))
+    assert budget.detect_machine_info(device="cuda").cuda_total_bytes == 24 << 30
+
+
+def test_linux_available_memory_uses_memavailable_and_ancestor_room(monkeypatch):
+    data = {
+        "/proc/meminfo": "MemFree: 1 kB\nMemAvailable: 20 kB\nSwapFree: 999 kB\n",
+        "/proc/self/cgroup": "0::/test/child\n",
+        "/sys/fs/cgroup/test/child/memory.max": "max\n",
+        "/sys/fs/cgroup/test/memory.max": "12000\n",
+        "/sys/fs/cgroup/test/memory.current": "10000\n",
+        "/sys/fs/cgroup/memory.max": "13000\n",
+        "/sys/fs/cgroup/memory.current": "12500\n",
+    }
+
+    def read(path, **_kwargs):
+        try:
+            return data[str(path)]
+        except KeyError:
+            raise FileNotFoundError(path) from None
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert budget._linux_cgroup_memory_max() == 12000
+    assert budget._linux_available_memory_bytes() == 500
+    data["/sys/fs/cgroup/memory.current"] = "bad"
+    assert budget._linux_available_memory_bytes() == 2000
+    data["/sys/fs/cgroup/test/memory.current"] = "12001"
+    assert budget._linux_available_memory_bytes() == 0
+    data["/sys/fs/cgroup/test/memory.current"] = "bad"
+    assert budget._linux_available_memory_bytes() == 20 * 1024
+    data["/proc/meminfo"] = "MemAvailable: 0 kB"
+    assert budget._linux_available_memory_bytes() == 0
+    for text in ("MemFree: 30 kB", "MemAvailable: -1 kB", "MemAvailable: 1 MB", "MemAvailable:"):
+        data["/proc/meminfo"] = text
+        assert budget._linux_available_memory_bytes() is None
+    del data["/proc/meminfo"]
+    assert budget._linux_available_memory_bytes() is None
+    data["/sys/fs/cgroup/test/memory.current"] = "11999"
+    assert budget._linux_available_memory_bytes() == 1
+    data["/proc/meminfo"] = "MemAvailable: 20 kB"
+    data["/sys/fs/cgroup/test/child/memory.max"] = "0"
+    assert budget._linux_cgroup_memory_max() == 0
+    assert budget._linux_available_memory_bytes() == 0
+    data["/sys/fs/cgroup/test/child/memory.current"] = "0"
+    assert budget._linux_available_memory_bytes() == 0
 
 
 def test_parse_byte_size_valid_and_invalid():
@@ -99,7 +195,7 @@ def test_parse_cgroup_memory_max_and_linux_ram_cap(monkeypatch):
     assert budget.parse_cgroup_memory_max("max\n") is None
     assert budget.parse_cgroup_memory_max("MAX") is None
     assert budget.parse_cgroup_memory_max("4294967296\n") == 4294967296
-    assert budget.parse_cgroup_memory_max("0\n") is None
+    assert budget.parse_cgroup_memory_max("0\n") == 0
     assert budget.parse_cgroup_memory_max("-1\n") is None
     assert budget.parse_cgroup_memory_max("garbage") is None
 
@@ -107,11 +203,21 @@ def test_parse_cgroup_memory_max_and_linux_ram_cap(monkeypatch):
         budget.os,
         "sysconf",
         lambda name: 16_777_216 if name == "SC_PHYS_PAGES" else 4096,
+        raising=False,
     )
     host_64g = 16_777_216 * 4096
     assert budget.physical_ram_bytes(platform="linux", cgroup_max_text="max\n") == host_64g
+    assert budget.physical_ram_bytes(platform="linux", cgroup_max_text="0\n") == 0
     assert budget.physical_ram_bytes(platform="linux", cgroup_max_text=f"{4 << 30}\n") == 4 << 30
     assert budget.physical_ram_bytes(platform="linux", cgroup_max_text=f"{128 << 30}\n") == host_64g
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
+    monkeypatch.setattr(budget.os, "sysconf", lambda name: -1)
+    monkeypatch.setattr(budget, "_psutil_physical_ram_bytes", lambda: 0)
+    monkeypatch.setattr(budget, "_linux_cgroup_dirs", lambda: ())
+    assert budget.interp_host_budget_bytes() == 1 << 30
+    assert budget.interp_host_budget_bytes(0) == 0
 
 
 def test_machine_ram_and_gpu_env_overrides(monkeypatch, capsys):
@@ -128,57 +234,126 @@ def test_machine_ram_and_gpu_env_overrides(monkeypatch, capsys):
     assert budget.gpu_memory_bytes("cuda") == 48 << 30
 
 
-def test_parse_linux_psi_memory_and_tracker():
-    normal_psi = (
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=100\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=50\n"
-    )
-    warn_psi_avg = (
-        "some avg10=1.25 avg60=0.50 avg300=0.10 total=100\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=50\n"
-    )
-    crit_psi_avg = (
-        "some avg10=4.00 avg60=1.00 avg300=0.20 total=100\n"
-        "full avg10=0.50 avg60=0.10 avg300=0.05 total=50\n"
-    )
-    assert pressure.parse_linux_psi_memory(normal_psi) is pressure.PressureLevel.NORMAL
-    assert pressure.parse_linux_psi_memory(warn_psi_avg) is pressure.PressureLevel.WARNING
-    assert pressure.parse_linux_psi_memory(crit_psi_avg) is pressure.PressureLevel.CRITICAL
+def test_linux_cgroup_counters_and_some_stall_keep_independent_baselines():
+    normal, warning, critical = pressure.PressureLevel
+    tracker = pressure.LinuxPressureTracker(clock=lambda: 0.0)
+    assert tracker.sample("some total=100", "high 10\nmax 40") is normal
+    assert tracker.sample("some total=101\nfull total=90", "high 10\nmax 40") is warning
+    assert tracker.sample("some total=101\nfull total=91", "high 10\nmax 40") is normal
+    assert tracker.sample("", "high 11\nmax 40") is warning
+    assert tracker.sample("", "high 11\nmax 40\noom 4") is normal
+    assert tracker.sample("", "max 41\noom 4") is critical
+    assert tracker.sample("", "max 41\noom 5\noom_kill 2") is critical
+    assert tracker.sample("", "high 12\noom_kill 3") is critical
+    assert tracker.sample("", "high -1\nmax bad") is normal
+    assert tracker.sample("", "high 12\nmax 41") is normal
+    assert tracker.sample("", "max 2") is normal
+    assert tracker.sample("", "max 3") is critical
 
-    psi_seq = iter([
-        normal_psi,
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=250\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=50\n",
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=250\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=50\n",
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=300\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=80\n",
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=300\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=80\n",
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=300\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=80\n",
-    ])
-    ev_seq = iter([
-        "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n",
-        "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n",
-        "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n",
-        "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n",
-        "low 0\nhigh 1\nmax 0\noom 0\noom_kill 1\n",
-        "low 0\nhigh 1\nmax 0\noom 0\noom_kill 1\n",
-    ])
+    event = [("first", "max 50")]
+    tracker = pressure.LinuxPressureTracker(psi_reader=lambda: None, events_reader=lambda: event[0])
+    assert tracker.sample() is normal
+    event[0] = ("second", "max 100")
+    assert tracker.sample() is normal
+    event[0] = ("second", "max 101")
+    assert tracker.sample() is critical
+
+
+def test_linux_psi_read_and_sample_require_continuous_monotonic_pressure(monkeypatch):
+    normal, warning, critical = pressure.PressureLevel
+    now = [0.0]
+    high = "some avg10=61.0\nfull avg10=60.01 total=1000000000"
+    psi = ["some avg10=5.0\nfull avg10=2.11 total=1000000000"]
     tracker = pressure.LinuxPressureTracker(
-        psi_reader=lambda: next(psi_seq),
-        events_reader=lambda: next(ev_seq),
+        psi_reader=lambda: psi[0], events_reader=lambda: None, clock=lambda: now[0],
     )
-    levels = [tracker.sample() for _ in range(6)]
-    assert levels == [
-        pressure.PressureLevel.NORMAL,    # initial baseline
-        pressure.PressureLevel.WARNING,   # some total grew
-        pressure.PressureLevel.WARNING,   # cgroup high grew
-        pressure.PressureLevel.CRITICAL,  # full total grew
-        pressure.PressureLevel.CRITICAL,  # cgroup oom_kill grew
-        pressure.PressureLevel.NORMAL,    # steady counters
-    ]
+    monkeypatch.setattr(pressure.sys, "platform", "linux")
+    monkeypatch.setattr(pressure, "_DEFAULT_LINUX_TRACKER", tracker)
+    monkeypatch.setattr(pressure, "_LAST_OS_TIME", -float("inf"))
+    monkeypatch.setattr(pressure, "_LAST_OS_LEVEL", normal)
+    monkeypatch.setattr(pressure, "_LAST_SHRINK_TIME", -float("inf"))
+    monkeypatch.setattr(pressure, "shrink_caches_for_pressure", lambda: None)
+    monkeypatch.delenv("CALIPER_MEMORY_PRESSURE_OVERRIDE", raising=False)
+
+    assert pressure.parse_linux_psi_memory(psi[0]) is warning
+    assert pressure.parse_linux_psi_memory(high) is warning
+    assert pressure.read_pressure() is warning
+    psi[0] = high
+    for tick in range(60):
+        now[0] = tick / 2
+        assert pressure.read_pressure() is warning
+    now[0] = 30.0
+    assert pressure.sample_pressure() is critical
+    assert pressure.current_pressure(max_age=float("inf")) is critical
+    with monkeypatch.context() as patch:
+        patch.setenv("CALIPER_MEMORY_PRESSURE_OVERRIDE", "normal")
+        assert pressure.read_pressure() is normal
+        assert pressure.current_pressure() is normal
+
+    psi[0] = "some avg10=60.0\nfull avg10=60.0"
+    assert pressure.sample_pressure() is warning
+    psi[0] = high
+    now[0] = 60.0
+    assert pressure.read_pressure() is warning
+    for tick in range(62, 90):
+        now[0] = float(tick)
+        assert pressure.read_pressure() is warning
+    now[0] = 90.0
+    assert pressure.read_pressure() is critical
+
+    for invalid in (None, "", "full total=1000000000", "full avg10=nan",
+                    "full avg10=inf", "full avg10=101", "full avg10=-1"):
+        psi[0] = invalid
+        assert pressure.read_pressure() is normal
+        psi[0] = high
+        start = now[0]
+        for tick in range(30):
+            now[0] = start + tick
+            assert pressure.read_pressure() is warning
+        now[0] = start + 30
+        assert pressure.read_pressure() is critical
+
+    for bad_time in (now[0] - 1.0, float("nan"), -1.0):
+        now[0] = bad_time
+        assert pressure.read_pressure() is warning
+    now[0] = 20000.0
+    assert pressure.read_pressure() is warning
+
+
+def test_linux_psi_background_samples_bridge_sparse_foreground_checks(monkeypatch):
+    normal, warning, critical = pressure.PressureLevel
+    now = [0.0]
+    tracks = []
+    high = "some avg10=61.0\nfull avg10=60.01"
+    events = ["max 3"]
+
+    def read_psi():
+        return high if now[0] <= 30.0 else "full avg10=60.0"
+
+    tracker = pressure.LinuxPressureTracker(
+        psi_reader=read_psi, events_reader=lambda: events[0],
+        clock=lambda: now[0], _poll_live=True,
+    )
+    monkeypatch.setattr(
+        pressure.threading, "Thread",
+        lambda *, target, daemon: SimpleNamespace(start=lambda: tracks.append(target)),
+    )
+
+    def advance(interval):
+        # Simulate a late first poll, then resume the regular cadence.
+        now[0] += 2.0 if now[0] == 0.0 else interval
+        if now[0] == 30.0:
+            assert tracker.sample(high, "max 3") is critical
+
+    monkeypatch.setattr(pressure.time, "sleep", advance)
+    assert tracker.sample(high) is warning
+    assert len(tracks) == 1
+    tracks[0]()
+    assert now[0] == 30.5
+    events[0] = "max 4"
+    assert tracker.sample("full avg10=0.0") is critical
+    assert tracker.sample("full avg10=0.0") is normal
+    assert not tracker._polling
 
 
 def test_windows_pressure_tracker_sequence():
@@ -240,7 +415,7 @@ def test_warning_handler_clears_dataview_cache_and_isolates_errors(monkeypatch):
         unreg_ok()
 
 
-def test_snapshot_ring_drops_frames_under_warning_pressure(monkeypatch):
+def test_snapshot_ring_sheds_warning_frames_and_keeps_measured_linux_transient(monkeypatch):
     class FakeTransport:
         def __init__(self):
             self.published = []
@@ -291,6 +466,17 @@ def test_snapshot_ring_drops_frames_under_warning_pressure(monkeypatch):
         monkeypatch.setenv("CALIPER_MEMORY_PRESSURE_OVERRIDE", "normal")
         assert ring.take("hm", plan, 3.0) is True
         assert len(tr.published) == 3
+
+        # The recorded 2.11% full sample must allow snapshot delivery.
+        monkeypatch.delenv("CALIPER_MEMORY_PRESSURE_OVERRIDE")
+        tracker = pressure.LinuxPressureTracker(
+            psi_reader=lambda: "some avg10=5.0\nfull avg10=2.11 total=421000",
+            events_reader=lambda: None,
+        )
+        monkeypatch.setattr(_ring, "current_pressure", lambda: pressure.read_pressure(tracker=tracker))
+        ring.take("hm", plan, 3.5)
+        ring.take("hm", plan, 4.0)
+        assert len(tr.published) == 4
     finally:
         ring.close()
 
@@ -310,6 +496,8 @@ def test_budget_and_pressure_imports_stay_torch_free():
         "import sys, caliper, caliper._machine_budget as b, caliper._memory_pressure as p; "
         "assert b.physical_ram_bytes() > 0; "
         "assert b.gpu_memory_bytes() >= 0; "
+        "assert 'caliper._netio' not in sys.modules; "
+        "assert len(b._cuda_device_capabilities('cuda:0')) == 2; "
         "assert isinstance(p.macos_vm_pressure_level(), p.PressureLevel); "
         "print('torch' in sys.modules, 'caliper._native' in sys.modules)"
     )

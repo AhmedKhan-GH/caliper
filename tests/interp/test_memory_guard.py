@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from caliper import _machine_budget
+from caliper.interp import _memory
 from caliper._memory_pressure import PressureLevel, register_warning_handler
 from caliper.interp._backend import make_tiny_backend
 from caliper.interp._index import FeatureIndex, build_index
@@ -186,6 +188,10 @@ def test_mps_machine_derived_budget_uses_working_set_directly_without_085(monkey
 
 
 def test_cuda_guard_bounds_device_and_host_and_empties_cache_on_warning(monkeypatch, capsys):
+    def discrete(_device):
+        return True, False
+
+    monkeypatch.setattr(_memory, "_cuda_device_capabilities", discrete)
     monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
     monkeypatch.delenv("CALIPER_GPU_MEMORY_BYTES", raising=False)
     cuda_total = 24 << 30
@@ -244,6 +250,103 @@ def test_cuda_guard_bounds_device_and_host_and_empties_cache_on_warning(monkeypa
     state["rss"] = int(0.80 * host_ram) + 1
     with pytest.raises(CleanStop, match="process allocation exceeds host memory budget"):
         guard.check("host oom")
+
+
+def test_windows_bare_cuda_guard_follows_current_device(monkeypatch):
+    monkeypatch.setattr(_memory.sys, "platform", "win32")
+    monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
+    current = [0]
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current[0])
+    monkeypatch.setattr(torch.cuda, "memory_reserved",
+                        lambda device: (current[0] if device.index is None else device.index) << 30)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (0, 8 << 30))
+    guard = MemoryGuard(None, "cuda", gpu_bytes=8 << 30, ram_bytes=16 << 30,
+                        resident=lambda: 0, footprint=lambda: None, pressure=lambda: "normal")
+    current[0] = 1
+    assert guard.check("after device change") == 1 << 30
+
+
+def test_integrated_cuda_guard_combines_rss_reservation_and_incremental_room(monkeypatch, capsys):
+    monkeypatch.setattr(_memory.sys, "platform", "linux")
+    monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
+    monkeypatch.setenv("CALIPER_GPU_MEMORY_BYTES", "1GiB")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 2)
+    seen = []
+    state = {"rss": 3 << 30, "reserved": 2 << 30, "available": None}
+
+    def capabilities(device):
+        return False, device.index == 2
+
+    def reserved(device):
+        seen.append(device.index)
+        return state["reserved"]
+
+    def unexpected(*_args):
+        pytest.fail("integrated CUDA must use host capacity and incremental room")
+
+    monkeypatch.setattr(_memory, "_cuda_device_capabilities", capabilities)
+    monkeypatch.setattr(_memory, "_linux_available_memory_bytes", lambda: state["available"])
+    monkeypatch.setenv("CALIPER_MACHINE_RAM_BYTES", "8GiB")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", unexpected)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", unexpected)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", reserved)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", unexpected)
+    monkeypatch.setattr(_machine_budget, "_cuda_device_capabilities", unexpected)
+    seam = dict(resident=lambda: state["rss"], footprint=lambda: 1,
+                pressure=lambda: PressureLevel.NORMAL, clock=lambda: 0)
+
+    guard = MemoryGuard(None, "cuda", **seam)
+    assert guard.device == torch.device("cuda:2")
+    assert guard.limit == int(0.80 * (8 << 30))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    assert guard.check("shared pool") == 5 << 30
+    assert seen == [2]
+    record = json.loads(capsys.readouterr().err)
+    assert record["process_bytes"] == 5 << 30
+    assert record["cuda_reserved_bytes"] == 2 << 30
+    assert "device_memory_limit_bytes" not in record
+
+    guard.reserve("unknown room", 1 << 30)
+    with pytest.raises(CleanStop, match="process memory limit"):
+        guard.reserve("over combined limit", 2 << 30)
+    state["available"] = 1024
+    guard.reserve("fits incremental room", 1024)
+    with pytest.raises(CleanStop, match="available shared memory"):
+        guard.reserve("too much incremental room", 1025)
+    state["available"] = 0
+    guard.reserve("no allocation", 0)
+    with pytest.raises(CleanStop, match="available shared memory"):
+        BudgetMemory(guard, 6).reserve("no room", 1)
+    state["rss"] = 5 << 30
+    with pytest.raises(CleanStop, match="shared memory budget"):
+        guard.check("combined usage")
+
+    monkeypatch.setenv("CALIPER_INTERP_MEMORY_BUDGET", "7 GiB")
+    assert MemoryGuard(None, "cuda:2", **seam).limit == 7 << 30
+    assert MemoryGuard(6, "cuda:2", **seam).limit == 6_000_000_000
+
+
+def test_integrated_cuda_zero_cgroup_cap_blocks_reservations(monkeypatch, tmp_path):
+    monkeypatch.setattr(_memory.sys, "platform", "linux")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.delenv("CALIPER_MACHINE_RAM_BYTES", raising=False)
+    monkeypatch.delenv("CALIPER_INTERP_MEMORY_BUDGET", raising=False)
+    monkeypatch.setattr(_memory, "_cuda_device_capabilities", lambda device: (False, True))
+    monkeypatch.setattr(_machine_budget, "_linux_cgroup_dirs", lambda: (tmp_path,))
+    (tmp_path / "memory.max").write_text("0\n")
+    (tmp_path / "memory.current").write_text("0\n")
+    inputs = dict(cuda_memory=lambda: (0, None, None), resident=lambda: 0,
+                  footprint=lambda: None, pressure=lambda: "normal")
+    guard = MemoryGuard(None, "cuda:0", **inputs)
+    assert guard.limit == 0
+    guard.reserve("no increase", 0)
+    with pytest.raises(CleanStop, match="process memory limit"):
+        guard.reserve("zero cap", 1)
+    with pytest.raises(CleanStop, match="available shared memory"):
+        MemoryGuard(1, "cuda:0", **inputs).reserve("explicit limit", 1)
 
 
 def test_interp_memory_budget_env_override(monkeypatch, capsys):

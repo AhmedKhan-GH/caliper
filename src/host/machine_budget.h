@@ -76,7 +76,7 @@ __declspec(dllimport) int (__stdcall* __stdcall GetProcAddress(
 #endif
 }
 #elif defined(__linux__)
-#include <dlfcn.h>
+#include "renderer/cuda_driver.h"
 #include <unistd.h>
 #else
 #include <unistd.h>
@@ -91,6 +91,7 @@ struct MachineMemory {
     uint64_t metal_working_set_bytes = 0;
     uint64_t metal_max_buffer_bytes = 0;
     uint64_t cuda_total_bytes = 0;
+    bool cuda_shared_physical_memory = false;
 };
 
 // Parses a positive byte size string: a plain unsigned decimal integer (bytes)
@@ -281,18 +282,6 @@ inline const GpuProbeResult& cached_gpu_probe() {
                 }
             }
         }
-#elif defined(__linux__)
-        void* cuda = dlopen("libcuda.so.1", RTLD_LAZY);
-        if (cuda) {
-            using CuInitFn = int (*)(unsigned int);
-            using CuDeviceTotalMemFn = int (*)(size_t*, int);
-            auto cu_init = reinterpret_cast<CuInitFn>(dlsym(cuda, "cuInit"));
-            auto cu_total = reinterpret_cast<CuDeviceTotalMemFn>(dlsym(cuda, "cuDeviceTotalMem_v2"));
-            if (cu_init && cu_total && cu_init(0) == 0) {
-                size_t bytes = 0;
-                if (cu_total(&bytes, 0) == 0) r.cuda_total_bytes = static_cast<uint64_t>(bytes);
-            }
-        }
 #elif defined(_WIN32)
         struct HINSTANCE__* cuda = LoadLibraryA("nvcuda.dll");
         if (cuda) {
@@ -359,12 +348,16 @@ inline uint64_t physical_ram_bytes() {
     return machine_budget_detail::probe_os_physical_ram_bytes();
 }
 
-// Physical RAM and GPU memory for this machine. GPU memory is queried lazily
-// and cached once per process; CALIPER_GPU_MEMORY_BYTES overrides the active
-// platform's GPU memory field when valid.
-inline MachineMemory machine_memory() {
+// The default GPU capacity is cached. Linux callers with a CUDA ordinal
+// can select that device. The GPU bytes override changes the reported
+// capacity and leaves the Linux device attributes intact.
+inline MachineMemory machine_memory([[maybe_unused]] int cuda_ordinal = 0) {
     MachineMemory m;
     m.ram_bytes = physical_ram_bytes();
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    const auto cuda = cuda_ordinal == 0 ? cudadrv::default_device_probe() : cudadrv::query_device(cuda_ordinal);
+    m.cuda_shared_physical_memory = cuda.shared_physical_memory;
+#endif
     if (const char* v = std::getenv(caliper_env::kGpuMemoryBytes); v && *v) {
         uint64_t parsed = 0;
         if (parse_byte_size(v, &parsed)) {
@@ -381,10 +374,14 @@ inline MachineMemory machine_memory() {
                      "(want positive byte size, e.g. \"16GiB\"); using detected GPU memory\n",
                      caliper_env::kGpuMemoryBytes, v);
     }
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    m.cuda_total_bytes = cuda.total_bytes;
+#else
     const auto& gpu = machine_budget_detail::cached_gpu_probe();
     m.metal_working_set_bytes = gpu.metal_working_set_bytes;
     m.metal_max_buffer_bytes = gpu.metal_max_buffer_bytes;
     m.cuda_total_bytes = gpu.cuda_total_bytes;
+#endif
     return m;
 }
 
