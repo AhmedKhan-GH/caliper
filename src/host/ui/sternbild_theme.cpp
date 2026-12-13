@@ -298,32 +298,31 @@ int DesktopZoom::percent() const {
 }
 
 ImVec2 DesktopZoom::apply(ImGuiIO& io) const {
-    // ImGui lays out windows on integral coordinates. Keep the full drawable
-    // extent on each axis, even when a zoom level divides the window unevenly.
-    const float zoom = factor();
-    auto axis = [zoom](float& size, float& density) {
-        const float points = size;
-        const float pixels = std::round(points * density);
+    // CaliperFrameInfo and the font atlas use one density. GLFW can report
+    // slightly different ratios after it rounds the two framebuffer edges.
+    const ImVec2 native = io.DisplayFramebufferScale;
+    const float scale = io.DisplaySize.x > 0.0f && native.x > 0.0f ? native.x : native.y;
+    const float density = (scale > 0.0f ? scale : 1.0f) * factor();
+    auto axis = [density](float& size, float pixels_per_point) {
+        const float pixels = std::round(size * pixels_per_point);
         if (pixels <= 0.0f) {
             size = 0.0f;
-            density = 1.0f;
             return 1.0f;
         }
-        size = std::max(1.0f, std::round(points / zoom));
-        density = pixels / size;
-        // Metal and Vulkan truncate this product to an integer.
-        if (size * density < pixels) density = std::nextafter(density, FLT_MAX);
-        return size / points;
+        // The viewport accepts fractional sizes. Metal and Vulkan truncate
+        // the product, so round a short edge up by one float step.
+        size = pixels / density;
+        if (size * density < pixels) size = std::nextafter(size, FLT_MAX);
+        return pixels_per_point / density;
     };
-    ImVec2 units;
-    units.x = axis(io.DisplaySize.x, io.DisplayFramebufferScale.x);
-    units.y = axis(io.DisplaySize.y, io.DisplayFramebufferScale.y);
+    const ImVec2 units(axis(io.DisplaySize.x, native.x), axis(io.DisplaySize.y, native.y));
+    io.DisplayFramebufferScale = ImVec2(density, density);
 
     // Begin() sets the density of the current face. Draw lists also measure
     // and draw other faces directly, before their first PushFont().
-    if ((io.BackendFlags & ImGuiBackendFlags_RendererHasTextures) && io.DisplayFramebufferScale.x > 0.0f)
+    if (io.BackendFlags & ImGuiBackendFlags_RendererHasTextures)
         for (ImFont* face : io.Fonts->Fonts)
-            face->CurrentRasterizerDensity = io.DisplayFramebufferScale.x;
+            face->CurrentRasterizerDensity = density;
     return units;
 }
 
