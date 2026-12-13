@@ -163,11 +163,14 @@ struct AgentPermissionsFile {
 
 struct AgentPermissionsRead {
     AgentPermissionsFile file;
-    // One plain sentence for each error, in the order of the file, then one
-    // for each mode and for the rules that the errors stopped. Empty when the
-    // file grants what it holds.
+    // One plain sentence for each error, in the order of the file, for the
+    // first 4096 errors (permissions_max_rules), then one for each mode and
+    // for the rules that the errors stopped. Empty when the file grants what
+    // it holds. A sentence names a key of the file only when the key is a
+    // valid agent id (valid_rule_agent()), so a sentence stays short.
     std::vector<std::string> problems;
-    std::size_t errors = 0;  // how many of the problems, from the first, are errors
+    std::size_t errors = 0;  // every error, also those after the sentences kept
+    std::size_t listed = 0;  // how many of the problems, from the first, are errors
     bool readable = true;    // false when the file is there but could not be read
 };
 AgentPermissionsRead read_agent_permissions(const std::string& path);
@@ -177,15 +180,19 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
 // The file's JSON text.
 std::string agent_permissions_text(const AgentPermissionsFile& file);
 
-// The size, modification time and identity (device and inode) of the
-// permissions file, so that a change on disk is noticed without a read. A
-// missing file has exists false and the rest zero.
+// The size, modification time, identity (device and inode), permission bits
+// and owner of the permissions file, so that a change on disk, a chmod or a
+// chown included, is noticed without a read. A missing file has exists false
+// and the rest zero.
 struct AgentPermissionsStamp {
     bool exists = false;
     long long size = 0, mtime_ns = 0;
     unsigned long long dev = 0, ino = 0;
+    unsigned long mode = 0;
+    long long uid = 0;
     bool operator==(const AgentPermissionsStamp& o) const {
-        return exists == o.exists && size == o.size && mtime_ns == o.mtime_ns && dev == o.dev && ino == o.ino;
+        return exists == o.exists && size == o.size && mtime_ns == o.mtime_ns && dev == o.dev && ino == o.ino &&
+               mode == o.mode && uid == o.uid;
     }
     bool operator!=(const AgentPermissionsStamp& o) const { return !(*this == o); }
 };
