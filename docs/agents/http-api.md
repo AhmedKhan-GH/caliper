@@ -64,13 +64,15 @@ Without `--api-token-file`, the app makes a new session token for each run and p
 caliper --api --api-token-file api-token
 ```
 
-The app reads the token at startup and never prints it. The start line names the file instead:
+A relative `<file>` starts from the working folder of the command. The app reads the token at startup and never prints it. The start line names the file by its absolute path instead:
 
 ```text
-[api] Caliper API on http://127.0.0.1:7341/v0 with the session token from api-token (agents read <API file>, whose commands are reviewed)
+[api] Caliper API on http://127.0.0.1:7341/v0 with the session token from <file> (agents read <API file>, whose commands are reviewed)
 ```
 
 The option requires `--api`. If the file is missing, holds no valid token, or other users can read it, the app starts without the HTTP interface. It then writes the reason to standard error and to Activity, as for a busy port, and `caliper shot` exits with 1. The app still makes a new viewer token for the second line in each run.
+
+Do not give the same file to `--api-token-file` and to `caliper serve --token-file`. `caliper serve` prints its token on its `viewers` line and writes it to `hub.json`, which producers read.
 
 ### App Startup
 
