@@ -275,6 +275,11 @@ def dumped(d: Path, name: str, seq: int):
     return info, px.reshape(info["height"], info["width"], 4)
 
 
+# The viewer process builds only on macOS until the Linux app part of the series.
+needs_viewer = pytest.mark.skipif(sys.platform != "darwin", reason="caliper-viewer builds only on macOS")
+
+
+@needs_viewer
 @pytest.mark.parametrize("device", DEVICES)
 def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
     dump = tmp_path / "dump"
@@ -336,6 +341,7 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
             v.wait(5)  # hang guard
 
 
+@needs_viewer
 def test_viewer_sees_the_session_end_and_keeps_its_frames(tr, tmp_path):
     dump = tmp_path / "dump"
     dump.mkdir()
