@@ -17,6 +17,7 @@ struct LoadSurface {
     bool activity = false;
     bool stopped = false;
     bool can_evaluate = false;
+    std::optional<double> stage_fraction = {};
 };
 
 inline std::optional<LoadSurface> run_action(std::string_view state) {
@@ -55,7 +56,7 @@ public:
             fill_ = std::max(fill_, measured);
         }
         return {"View Loading", stage.description(), fill_, std::chrono::duration<double>(now - start_).count(),
-                activity};
+                activity, false, false, fraction};
     }
 
     Durations finish(Clock::time_point now = Clock::now()) {

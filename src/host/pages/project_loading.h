@@ -13,6 +13,8 @@ namespace blueprint { struct Blueprint; }
 
 namespace caliper_host {
 
+struct RunReadout;
+
 struct InstrumentGuide {
     const char* title;
     const char* question;
@@ -34,8 +36,8 @@ public:
     // The app's note for a demo whose run was not started, such as a changed script; "" for none. While it is
     // set and no run is attached, run_status() gives it as the page notice in the panels' place.
     void set_notice(const std::string& title, const std::string& notice) { notice_title_ = title; notice_ = notice; }
-    static void cover(const ImRect& area, const LoadSurface& surface);
-    static void strip(ImRect& area, const LoadSurface& status);
+    static void cover(const ImRect& area, const LoadSurface& surface, const InstrumentGuide* guide = nullptr);
+    static void strip(ImRect& area, const LoadSurface* status, const RunReadout* run, const char* hint = nullptr);
 
 private:
     std::filesystem::path file_;
