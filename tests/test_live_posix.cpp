@@ -101,6 +101,7 @@ bool publish(CaliperLiveSegment* segment, float value, uint64_t series_total = 0
     p.struct_size = sizeof p;
     p.stamp_ns = caliper_live_now_ns();
     p.series_total = series_total;
+    if (i.kind == CALIPER_LIVE_KIND_POINTS) p.points_dims = 3;
     return caliper_live_segment_publish(segment, slot, &p) == 1;
 }
 
@@ -398,6 +399,8 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
     auto& row = static_cast<CaliperLiveControl*>(control.get())->views[0];
     SUBCASE("offset addition would wrap") { h->stats_offset[0] = UINT64_MAX - 255; }
     SUBCASE("stats overlap the payload") { h->stats_offset[0] = payload_offset; }
+    SUBCASE("stats are not float aligned") { ++h->stats_offset[0]; }
+    SUBCASE("payload is not page aligned") { h->slot_offset[0] += sizeof(float); }
     SUBCASE("shape multiplication would wrap") { row.shape[0] = INT64_MAX; }
     {
         auto reader = open_reader(test, device.get());
@@ -407,8 +410,13 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
         CHECK(load_seqcst(&h->viewer_reading_slot) == CALIPER_LIVE_SLOT_NONE);
     }
     row.shape[0] = d.shape[0];
-    h->stats_offset[0] = stats_offset;
     h->slot_offset[0] = payload_offset;
+    // A v2 writer can place the arrays one float past the usual padding.
+    CHECK(stats_offset % 256 == 0);
+    h->stats_offset[0] = stats_offset + sizeof(float);
+    h->aux_offset[0] += sizeof(float);
+    std::fill_n(region(h, h->stats_offset[0]), 2, 7.0f);
+    std::fill_n(region(h, h->aux_offset[0]), d.aux_count, 8.0f);
     auto reader = open_reader(test, device.get());
     std::vector<SourceView> views;
     REQUIRE(reader->sync(&views));
@@ -416,6 +424,10 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
     Snapshot snapshot;
     REQUIRE(reader->take(views.front().key, 0, &snapshot));
     CHECK(*region(snapshot.host_base, snapshot.byte_offset) == 7);
+    CHECK(snapshot.aux_offset == h->aux_offset[0]);
+    CHECK(region(snapshot.host_base, snapshot.aux_offset)[1] == 8);
+    CHECK(snapshot.stats == region(snapshot.host_base, h->stats_offset[0]));
+    CHECK(snapshot.stats[1] == 7);
 }
 
 #ifdef __linux__

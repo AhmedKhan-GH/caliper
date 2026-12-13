@@ -173,6 +173,8 @@ The client creates page-aligned POSIX shared-memory segments with mode `0600` (s
 
 Each view owns one segment `/<session>-v<id>` that starts with a header page of atomic sync words. Three slots follow that header, or 1 ring slot for a series. Each slot holds a payload, an optional auxiliary region, and a 256-byte stats region. The client creates and unlinks every segment name on close, while a lister unlinks stale names left by a dead client. The viewer only maps segments, and every shared struct carries `magic`, `version`, and `struct_size` so incompatible readers refuse it safely.
 
+Each payload starts on a page boundary. The client aligns the auxiliary and stats regions to 256 bytes. A v2 reader accepts any `float` alignment for these regions if they fit in the segment and do not overlap.
+
 ### Protocol Constants and Shared Structs
 
 All constants, enums, flags, and append-only shared structs live in `include/caliper/live.h`.

@@ -286,9 +286,10 @@ inline bool header_ok(const CaliperLiveSegmentHeader* h, uint64_t map_len, std::
     for (uint32_t i = 0; i < h->slot_count; ++i) {
         if (!add_span(h->slot_offset[i], h->payload_bytes, page_size()))
             return bad("invalid slot payload range");
-        if (h->aux_bytes && !add_span(h->aux_offset[i], h->aux_bytes, 256))
+        // The writer pads both float arrays to 256 bytes. V2 requires only float alignment.
+        if (h->aux_bytes && !add_span(h->aux_offset[i], h->aux_bytes, alignof(float)))
             return bad("invalid slot aux range");
-        if (!add_span(h->stats_offset[i], h->stats_bytes, 256))
+        if (!add_span(h->stats_offset[i], h->stats_bytes, alignof(float)))
             return bad("invalid slot stats range");
     }
     return true;
