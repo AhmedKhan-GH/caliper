@@ -187,10 +187,10 @@ private:
     static uint64_t wall_ms();
     static std::string random_hex(size_t bytes);
     static TensorView copy_cpu_owned(const TensorView& cpu);
-    TensorView snapshot_input(const TensorView& input) const;
 #ifdef __linux__
-    bool submit_view(const ViewRecord& view, const SourceDesc& src, const TensorView& input,
-                     TensorView& cached, uint64_t now, bool local);
+    // Whether a call writes the CUDA slot of a local session. Every other call
+    // prepares its host data on the caller thread.
+    bool local_cuda(const TensorView& input) const;
 #endif
 
     std::string build_identity_json_locked() const;

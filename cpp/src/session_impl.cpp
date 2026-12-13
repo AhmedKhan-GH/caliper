@@ -1284,23 +1284,11 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
 
 // ---- Views & DataViews ------------------------------------------------------
 
-TensorView SessionImpl::snapshot_input(const TensorView& input) const {
 #ifdef __linux__
-    if (cuda_stage(input)) return input;
-#endif
-    return copy_cpu_owned(ensure_cpu(input, mtl_contents_fn()));
-}
-
-#ifdef __linux__
-// Submit before the network pump can see the observation. Only unsupported
-// local transforms require host work when there are no network subscribers.
-bool SessionImpl::submit_view(const ViewRecord& view, const SourceDesc& src, const TensorView& input,
-                              TensorView& cached, uint64_t now, bool local) {
-    if (!cuda_stage(input)) return local;
-    const auto plan = local ? cuda_heatmap(src, view.kind, view.offer.default_view, view.colormap,
-                                           view.vmin, view.vmax, view.raw) : std::nullopt;
-    local_.submit(view.name, plan ? &*plan : nullptr, input, cached, nullptr, now);
-    return local && !plan;
+// Only a LibTorch CUDA tensor in a local session on a supported device takes
+// the slot route. A network-only session keeps the caller-thread host copy.
+bool SessionImpl::local_cuda(const TensorView& input) const {
+    return cuda_stage(input) && local_.cuda_ready(input.device.index);
 }
 #endif
 
@@ -1322,7 +1310,12 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         }
     }
 
-    TensorView owned = snapshot_input(tensor);
+#ifdef __linux__
+    const bool cuda_local = local_cuda(tensor);
+#else
+    const bool cuda_local = false;
+#endif
+    TensorView owned = cuda_local ? tensor : copy_cpu_owned(ensure_cpu(tensor, mtl_contents_fn()));
     if (owned.empty()) throw std::invalid_argument("show: empty tensor");
 
     const size_t orig_rank = owned.shape.size();
@@ -1389,6 +1382,23 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         offer.default_view = auto_default_data_view(offer);
     }
 
+#ifdef __linux__
+    // A transform that the slot writer does not support keeps the host route.
+    std::optional<CudaPlan> plan;
+    std::unique_ptr<CudaWrite> work;
+    if (cuda_local) {
+        plan = cuda_heatmap(src, kind, offer.default_view, cmap, opts.vmin, opts.vmax, opts.raw);
+        if (plan) {
+            work = cuda_stage(tensor)->begin(tensor, nullptr);
+        } else {
+            auto shape = owned.shape;
+            owned = copy_cpu_owned(ensure_cpu(tensor, mtl_contents_fn()));
+            owned.shape = std::move(shape);
+            owned.strides.clear();
+        }
+    }
+#endif
+
     bool views_changed = false;
     bool local_active = false;
     uint64_t seq = 0;
@@ -1421,7 +1431,10 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         seq = vr.seq;
         local_active = local_.is_open();
 #ifdef __linux__
-        local_active = submit_view(vr, src, tensor, owned, now, local_active);
+        if (work) {
+            local_.submit(name, *plan, std::move(work), owned, nullptr, now);
+            local_active = false;
+        }
 #endif
         vr.latest_tensors["default"] = owned;
 
@@ -1488,20 +1501,29 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         }
     }
 
-    TensorView xyz_owned = snapshot_input(xyz);
+#ifdef __linux__
+    const bool cuda_local = local_cuda(xyz);
+#else
+    const bool cuda_local = false;
+#endif
+    TensorView xyz_owned = cuda_local ? xyz : copy_cpu_owned(ensure_cpu(xyz, mtl_contents_fn()));
     if (xyz_owned.shape.size() != 2 || (xyz_owned.shape[1] != 2 && xyz_owned.shape[1] != 3)) {
         throw std::invalid_argument("points() expects shape (N, 2) or (N, 3)");
     }
     std::optional<TensorView> aux_owned;
     if (aux_or_labels) {
 #ifdef __linux__
-        if (cuda_stage(xyz)) {
-            if (aux_or_labels->device.is_cpu()) {
-                auto values = std::make_shared<std::vector<float>>(copy_to_f32(ensure_cpu(*aux_or_labels)));
+        if (cuda_local) {
+            // LibTorch labels on the point device stay on the device. Other
+            // labels stage on the caller thread, as on the host route, into a
+            // private float copy that the slot writer uploads.
+            if (cuda_stage(*aux_or_labels) && aux_or_labels->device == xyz.device) {
+                aux_owned = *aux_or_labels;
+            } else {
+                auto values = std::make_shared<std::vector<float>>(
+                    copy_to_f32(ensure_cpu(*aux_or_labels, mtl_contents_fn())));
                 aux_owned = TensorView::from_cpu(values->data(), DType::F32,
                                                  {static_cast<int64_t>(values->size())}, {}, values);
-            } else {
-                aux_owned = *aux_or_labels;
             }
         } else
 #endif
@@ -1519,6 +1541,16 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
     offer.kind = CALIPER_NET_KIND_POINTS;
     offer.sources = {src};
     offer.default_view = auto_default_data_view(offer);
+
+#ifdef __linux__
+    std::optional<CudaPlan> plan;
+    std::unique_ptr<CudaWrite> work;
+    if (cuda_local) {
+        auto* aux = aux_owned ? &*aux_owned : nullptr;
+        plan = cuda_points(xyz, aux, opts, cmap);
+        work = cuda_stage(xyz)->begin(xyz, aux);
+    }
+#endif
 
     bool views_changed = false;
     bool local_active = false;
@@ -1550,10 +1582,8 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         seq = vr.seq;
         local_active = local_.is_open();
 #ifdef __linux__
-        if (cuda_stage(xyz)) {
-            auto* aux = aux_owned ? &*aux_owned : nullptr;
-            const auto plan = cuda_points(xyz, aux, opts, cmap);
-            local_.submit(name, &plan, xyz, xyz_owned, aux, now);
+        if (work) {
+            local_.submit(name, *plan, std::move(work), xyz_owned, aux_owned ? &*aux_owned : nullptr, now);
             local_active = false;
         }
 #endif
@@ -1690,7 +1720,12 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
     // synchronous host validation in that case.
     std::optional<PreparedSnapshot> ps;
 #ifdef __linux__
-    if (!cuda_stage(values) || opts.min.has_value() != opts.max.has_value())
+    std::optional<CudaPlan> plan;
+    std::unique_ptr<CudaWrite> work;
+    if (opts.min.has_value() == opts.max.has_value() && local_cuda(values)) {
+        plan = cuda_histogram(values, opts);
+        work = cuda_stage(values)->begin(values, nullptr);
+    } else
 #endif
         ps = prepare_histogram(ensure_cpu(values, mtl_contents_fn()), opts.bins, opts.min, opts.max);
 
@@ -1736,9 +1771,8 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
         }
 #ifdef __linux__
         else {
-            const auto plan = cuda_histogram(values, opts);
             auto frozen = values;
-            local_.submit(name, &plan, values, frozen, nullptr, now);
+            local_.submit(name, *plan, std::move(work), frozen, nullptr, now);
             deferred = [frozen, opts] {
                 return prepare_histogram(ensure_cpu(frozen), opts.bins, opts.min, opts.max);
             };
@@ -1923,7 +1957,18 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
         return;
     }
 
-    TensorView owned = snapshot_input(tensor);
+#ifdef __linux__
+    // Only the local selection of a supported transform writes a CUDA slot.
+    std::optional<CudaPlan> plan;
+    std::unique_ptr<CudaWrite> work;
+    if (local_hit && local_cuda(tensor)) {
+        plan = cuda_heatmap(src_desc, kind, default_dv, cmap, vmin, vmax, raw);
+        if (plan) work = cuda_stage(tensor)->begin(tensor, nullptr);
+    }
+    TensorView owned = work ? tensor : copy_cpu_owned(ensure_cpu(tensor, mtl_contents_fn()));
+#else
+    TensorView owned = copy_cpu_owned(ensure_cpu(tensor, mtl_contents_fn()));
+#endif
     if (kind == CALIPER_NET_KIND_HEATMAP && owned.shape != eff_shape) {
         owned.shape = eff_shape;
         owned.strides.clear();
@@ -1933,7 +1978,10 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
         auto vit = views_.find(view_name);
         if (vit == views_.end()) return;
 #ifdef __linux__
-        local_hit = submit_view(vit->second, src_desc, tensor, owned, now, local_hit);
+        if (work) {
+            local_.submit(view_name, *plan, std::move(work), owned, nullptr, now);
+            local_hit = false;
+        }
 #endif
         vit->second.latest_tensors[source_name] = owned;
     }

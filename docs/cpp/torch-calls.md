@@ -52,9 +52,9 @@ void publish(const std::string& name, const torch::Tensor& tensor);
 
 Each overload converts tensor arguments through `from_torch()` and forwards to the same-name `Session` method.
 
-For [Linux CUDA snapshots](zero-copy-tensors.md#linux-cuda-snapshots), call the view on the stream that writes the source. If another stream supplies data or labels, order that work before the call. Order subsequent changes after the call on the same stream. Both default and explicit streams work. Keep external streams valid until their work completes. The direct adapter rejects CUDA graph capture because a replay can outlive the slot.
+For [Linux CUDA snapshots](zero-copy-tensors.md#linux-cuda-snapshots), call the view on the stream that writes the source. If another stream supplies data or labels, order that work before the call. Order subsequent changes after the call on the same stream. Both default and explicit streams work. Keep external streams valid until their work completes. A view call that writes a CUDA slot rejects CUDA graph capture because a replay can outlive the slot. `from_torch()` and `publish()` accept a tensor during capture.
 
-The adapter keeps an immutable device copy for a late network subscriber. A new subscription can select different axes from that observation. Host conversion waits for the event only when a route needs CPU data. An idle network incurs no host copy for a direct snapshot. The device copy adds storage for the source and any device labels.
+For a CUDA slot, the adapter keeps an immutable device copy for a late network subscriber. A new subscription can select different axes from that observation. Host conversion waits for the event only when a route needs CPU data. An idle network incurs no host copy for a direct snapshot. The device copy adds storage for the source and any device labels. Every other call copies the tensor to the host on the caller thread before it returns.
 
 ## `watch` and `WatchOptions`
 

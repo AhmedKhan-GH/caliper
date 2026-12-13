@@ -41,9 +41,9 @@ struct TorchInput {
     at::Tensor tensor;
     DType dtype;
 
+    // The host route of the base: a synchronous copy on the caller thread.
     TensorView operator()() const {
         at::DisableRecordFunctionGuard no_rf;
-        writer_stream(tensor);
         auto owner = std::make_shared<at::Tensor>(tensor.cpu().contiguous());
         return TensorView::from_cpu(owner->data_ptr(), dtype, owner->sizes().vec(), {}, owner);
     }

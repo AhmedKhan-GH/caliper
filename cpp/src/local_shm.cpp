@@ -653,6 +653,11 @@ struct LocalShmClient::Impl {
         client = nullptr;
     }
 
+    bool cuda_ready(int ordinal) const {
+        return client && *caliper_live_client_session_file(client) &&
+               caliper_host::cudadrv::query_device(ordinal).ats_access;
+    }
+
     View* view(const std::string& name, const PreparedSnapshot& snap, int ordinal = -1) {
         if (!client || snap.shape.empty() || snap.shape.size() > 4 ||
             name.find('\0') != std::string::npos) return nullptr;
@@ -700,10 +705,15 @@ struct LocalShmClient::Impl {
     }
 };
 
-void LocalShmClient::submit(const std::string& name, const CudaPlan* plan, const TensorView& input,
+bool LocalShmClient::cuda_ready(int ordinal) const {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return impl_->cuda_ready(ordinal);
+}
+
+void LocalShmClient::submit(const std::string& name, const CudaPlan& plan, std::unique_ptr<CudaWrite> work,
                             TensorView& cached, TensorView* aux, uint64_t stamp_ns) {
     auto op = std::make_unique<Impl::Pending>();
-    op->work = cuda_stage(input)->begin(input, aux);
+    op->work = std::move(work);
     std::lock_guard<std::mutex> lock(impl_->mu);
     if (!impl_->worker.joinable()) impl_->worker = std::thread([this] { impl_->complete(); });
     // Allocate the queue entry before acquiring or launching any work.
@@ -711,23 +721,22 @@ void LocalShmClient::submit(const std::string& name, const CudaPlan* plan, const
     auto& p = *impl_->queue.back();
     try {
         CudaSlot dst;
-        const int ordinal = input.device.index;
-        if (plan && impl_->client && *caliper_live_client_session_file(impl_->client) &&
-            caliper_host::cudadrv::query_device(ordinal).ats_access) {
-            if (auto* v = impl_->view(name, plan->meta, ordinal)) {
+        const int ordinal = cached.device.index;
+        if (impl_->cuda_ready(ordinal)) {
+            if (auto* v = impl_->view(name, plan.meta, ordinal)) {
                 const auto& i = v->info;
                 caliper_live_segment_retain(v->segment);
                 p.segment.reset(v->segment, caliper_live_segment_release);
-                p.meta = metadata(plan->meta, stamp_ns);
+                p.meta = metadata(plan.meta, stamp_ns);
                 p.slot = caliper_live_segment_acquire(v->segment, nullptr);
                 if (p.slot >= 0) {
                     // SegmentInfo comes from the checked, private A2 layout.
                     // Only the meaningful stats prefix becomes an alias.
-                    if (plan->meta.stats.size() > i.stats_bytes / sizeof(float))
+                    if (plan.meta.stats.size() > i.stats_bytes / sizeof(float))
                         throw std::runtime_error("CUDA stats exceed the live slot");
                     const auto s = p.slot;
                     auto* base = static_cast<uint8_t*>(i.host_ptr);
-                    dst = plan->slot;
+                    dst = plan.slot;
                     dst.mapping = p.segment;
                     dst.payload = reinterpret_cast<float*>(base + i.slot_offset[s]);
                     dst.values = static_cast<int64_t>(i.payload_bytes / sizeof(float));

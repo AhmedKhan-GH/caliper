@@ -54,9 +54,6 @@ inline TensorView from_torch(const torch::Tensor& input) {
     }
 
     torch::Tensor t = input.detach();
-#if defined(__linux__)
-    if (t.is_cuda()) detail::writer_stream(t);  // Reject capture before any dtype conversion.
-#endif
 
     auto map_dtype = [](c10::ScalarType st, DType* out) -> bool {
         switch (st) {

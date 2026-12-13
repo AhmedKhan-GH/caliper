@@ -27,8 +27,12 @@ public:
     bool attached() const;
 
 #ifdef __linux__
+    // Whether CUDA work on this device can write the slots of the open session.
+    // A reader needs the session file, and the device must read pageable memory
+    // through the host page tables.
+    bool cuda_ready(int ordinal) const;
     // Submit on the caller stream and replace the inputs with immutable views.
-    void submit(const std::string& name, const CudaPlan* plan, const TensorView& input,
+    void submit(const std::string& name, const CudaPlan& plan, std::unique_ptr<CudaWrite> work,
                 TensorView& cached, TensorView* aux, uint64_t stamp_ns);
 #endif
     bool publish_snapshot(const std::string& name, const PreparedSnapshot& snap, uint64_t stamp_ns);

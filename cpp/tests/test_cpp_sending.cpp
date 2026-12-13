@@ -34,6 +34,7 @@
 #  include <sys/stat.h>
 #endif
 #if defined(__APPLE__) || defined(__linux__)
+#  include "../../examples/mnist/attach_rule.hpp"
 #  include "live/live_shm.h"
 #  include <fcntl.h>
 #  include <sys/mman.h>
@@ -255,6 +256,33 @@ TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, ser
     sess.close_local();
     CHECK_FALSE(sess.local_open());
     CHECK_FALSE(fs::exists(sfile));
+}
+
+TEST_CASE("mnist_train attach mode starts for any macOS viewer and for a Linux local reader") {
+    caliper::Session sess;
+    caliper::LocalOptions lo;
+    lo.write_session_file = false;
+    sess.open_local(lo);
+    caliper::ServeOptions so;
+    so.port = 0;
+    so.script = "attach_rule_test";
+    sess.serve(so);
+    CHECK_FALSE(mnist::attach_ready(sess));
+
+    // VIEWS with a session confirms the attachment of a WebSocket viewer.
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect(sess.stream_url()));
+    wire::Views views;
+    REQUIRE(viewer.wait_for<wire::Views>(&views, [](const wire::Views& v) { return v.session.has_value(); }));
+    REQUIRE(sess.attached() > 0);
+    CHECK_FALSE(sess.local_attached());
+#if defined(__APPLE__)
+    CHECK(mnist::attach_ready(sess));
+#else
+    CHECK_FALSE(mnist::attach_ready(sess));
+#endif
+    viewer.close();
+    sess.close();
 }
 #endif
 

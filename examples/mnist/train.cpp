@@ -5,6 +5,7 @@
 // with one caliper::watch(*model, optimizer, watch_opts) call so every MNIST
 // demo view and GPU program works across Caliper App, Caliper Web, and optional
 // in-process Caliper::Embed rendering (offscreen PNG or native window).
+#include "attach_rule.hpp"
 #include "mnist_common.hpp"
 
 #include <caliper/torch.hpp>
@@ -776,14 +777,14 @@ TrainResult run_training(mnist::Net& model,
 }
 
 bool wait_for_viewer(double timeout_s, const std::function<void()>& poll_cb = nullptr,
-                     bool local_only = false) {
+                     bool attach_mode = false) {
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                               std::chrono::duration<double>((std::max)(0.0, timeout_s)));
     for (;;) {
         if (poll_cb) poll_cb();
         auto& session = caliper::default_session();
-        if (local_only ? session.local_attached() : session.attached() > 0) return true;
+        if (attach_mode ? mnist::attach_ready(session) : session.attached() > 0) return true;
         if (std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -1244,8 +1245,12 @@ int main(int argc, char** argv) {
 #endif
             const double attach_wait = args.wait > 0.0 ? args.wait : 15.0;
             if (!wait_for_viewer(attach_wait, poll, true)) {
-                std::cerr << "Local reader did not attach within " << std::fixed
-                          << std::setprecision(0) << attach_wait << " s\n";
+#if defined(__APPLE__)
+                std::cerr << "caliper-viewer did not attach within ";
+#else
+                std::cerr << "Local reader did not attach within ";
+#endif
+                std::cerr << std::fixed << std::setprecision(0) << attach_wait << " s\n";
                 rc = 3;
             } else {
                 result = run_training(model, optimizer, bundle, proj, device, args, nullptr, nullptr);

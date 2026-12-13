@@ -43,6 +43,7 @@ CALIPER_GPU_TEST_MAIN()
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -652,6 +653,7 @@ namespace {
 
 struct Observation {
     std::atomic<int> host_reads{0};
+    std::atomic<int> begins{0};
     std::array<uintptr_t, 3> addresses{};
     bool fail_record = false;
 };
@@ -702,6 +704,7 @@ caliper::TensorView observe(const torch::Tensor& x, const std::shared_ptr<Observ
         return read();
     };
     stage->begin = [trace, begin = stage->begin](const auto& input, const auto* aux) {
+        ++trace->begins;
         auto op = std::make_unique<ObservedWrite>();
         op->writer = begin(input, aux);
         op->trace = trace;
@@ -712,15 +715,12 @@ caliper::TensorView observe(const torch::Tensor& x, const std::shared_ptr<Observ
 
 }  // namespace
 
-TEST_CASE("CUDA snapshots keep immutable late subscriptions and serve active groups") {
+TEST_CASE("CUDA views copy on the caller thread unless a supported local session writes the slot") {
     if (!torch::cuda::is_available() || caliper_test::force_no_gpu() ||
         !caliper::detail::CaptureCheck<c10::Stream>::available)
         CALIPER_SKIP_NO_GPU("CUDA LibTorch with stream capture queries is unavailable");
 
     caliper::Session session;
-    caliper::LocalOptions local;
-    local.write_session_file = false;  // Token-only sessions cannot admit a CUDA reader.
-    session.open_local(local);
     session.serve();
     auto trace = std::make_shared<Observation>();
     auto xy = torch::arange(1, 5, torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat)).view({2, 2});
@@ -731,11 +731,26 @@ TEST_CASE("CUDA snapshots keep immutable late subscriptions and serve active gro
     auto emit = [&] {
         return session.points(observe(xy, trace), caliper::from_torch(labels), "embedding", opts);
     };
+    // A network-only session copies on the caller thread. No slot writer,
+    // worker or event fence takes part.
     REQUIRE(emit());
+    CHECK(trace->host_reads.load() == 1);
+    CHECK(trace->begins.load() == 0);
     xy.add_(10);
     labels.fill_(1);
-    CHECK(trace->host_reads.load() == 0);
-    CHECK(trace->addresses[0] == 0);
+
+    auto hist = std::make_shared<Observation>();
+    caliper::HistogramOptions bins;
+    bins.bins = 4;
+    REQUIRE(session.histogram(observe(torch::arange(4, xy.options()), hist), "hist", bins));
+    CHECK(hist->host_reads.load() == 1);
+    CHECK(hist->begins.load() == 0);
+    auto heat = std::make_shared<Observation>();
+    caliper::ShowOptions plain;
+    plain.rate_hz = 0;
+    REQUIRE(session.show(observe(torch::ones({2, 2}, xy.options()), heat), "heat", plain));
+    CHECK(heat->host_reads.load() == 1);
+    CHECK(heat->begins.load() == 0);
 
     caliper_test::TestViewer viewer;
     REQUIRE(viewer.connect(session.stream_url()));
@@ -763,21 +778,54 @@ TEST_CASE("CUDA snapshots keep immutable late subscriptions and serve active gro
         CHECK(std::memcmp(snap.data.data, coords.data(), coords.size() * sizeof(float)) == 0);
         CHECK(std::memcmp(snap.aux->data, expected_labels.data(), expected_labels.size() * sizeof(float)) == 0);
     };
+    // The late subscription receives the host copy of the call.
     check({1, 2, 3, 4}, {0, 1});
-    CHECK(trace->host_reads.load() == 2);
-#ifdef CALIPER_CPP_CUDA_READER
-    local.write_session_file = true;
-    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    CHECK(trace->host_reads.load() == 1);
+
+    // Token-only sessions cannot admit a CUDA reader, so they keep the host route.
+    caliper::LocalOptions local;
+    local.write_session_file = false;
     session.open_local(local);
-#endif
     REQUIRE(emit());
+    CHECK(trace->host_reads.load() == 2);
+    CHECK(trace->begins.load() == 0);
+    CHECK(trace->addresses[0] == 0);
+    check({11, 12, 13, 14}, {1, 1});
 #ifdef CALIPER_CPP_CUDA_READER
     if (caliper_host::cudadrv::query_device(xy.get_device()).ats_access) {
+        local.write_session_file = true;
+        local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+        session.open_local(local);
+        REQUIRE(emit());
+        CHECK(trace->begins.load() == 1);
         for (auto address : trace->addresses) CHECK(address != 0);
+        // Only the active subscription reads host data, after the event.
+        check({11, 12, 13, 14}, {1, 1});
+        CHECK(trace->host_reads.load() == 4);
+
+        // A generic CUDA label view stages through its own host callback.
+        int label_reads = 0;
+        const std::vector<float> host_labels = {1, 0};
+        caliper::TensorView generic;
+        generic.device = caliper::Device::cuda(xy.get_device());
+        generic.shape = {2};
+        generic.to_cpu = [&] {
+            ++label_reads;
+            return caliper::TensorView::from_vector(host_labels);
+        };
+        REQUIRE(session.points(observe(xy, trace), generic, "embedding", opts));
+        CHECK(label_reads == 1);
+        CHECK(trace->begins.load() == 2);
+        check({11, 12, 13, 14}, {1, 0});
+
+        // An image takes the host transform, so it keeps the host route.
+        auto image = std::make_shared<Observation>();
+        auto rgb = torch::zeros({4, 4, 3}, xy.options().dtype(torch::kUInt8));
+        REQUIRE(session.show(observe(rgb, image), "image", plain));
+        CHECK(image->host_reads.load() == 1);
+        CHECK(image->begins.load() == 0);
     }
 #endif
-    check({11, 12, 13, 14}, {1, 1});
-    CHECK(trace->host_reads.load() == 4);
     viewer.close();
 }
 #endif
@@ -962,7 +1010,12 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
     REQUIRE(session.show(observe(torch::zeros({2, 2}, device), warm), "warm", plain));
     reader.finish(reader.hold("warm", 1, *warm, Floats(4, 0), {0, 0}));
     session.remove("warm");
-    {
+    // A held stream also holds every wait for the whole device. Without the
+    // caching allocator, each LibTorch allocation or release in a view call can
+    // wait for the whole device, and the hold ends only after that call.
+    const bool held_streams = std::getenv("PYTORCH_NO_CUDA_MEMORY_CACHING") == nullptr;
+    if (!held_streams) MESSAGE("PYTORCH_NO_CUDA_MEMORY_CACHING is set, so the held-stream checks do not run");
+    if (held_streams) {
         c10::StreamGuard current(writer.unwrap());
         auto first = reader.hold("heat", 1, *emit(1), Floats(4, 1), {1, 1});
         std::shared_ptr<Observation> second;
@@ -1001,19 +1054,28 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
         // Request only the frame after sequence 5, even if 5 is visible first.
         auto newest = reader.hold("after 5 heat", 6, *latest, Floats(4, 8), {8, 8});
         reader.finish(newest);
-
-        auto x = torch::ones({2, 2}, device);
-        REQUIRE(cudaStreamBeginCapture(writer.stream(), cudaStreamCaptureModeThreadLocal) == cudaSuccess);
-        CHECK_THROWS_AS(caliper::from_torch(x), std::invalid_argument);
-        cudaGraph_t graph = nullptr;
-        REQUIRE(cudaStreamEndCapture(writer.stream(), &graph) == cudaSuccess);
-        REQUIRE(cudaGraphDestroy(graph) == cudaSuccess);
         {
             WriterGate block(writer.stream());
             emit(9);
             session.remove("heat");
             CHECK(reader.line("heat") == "missing");
         }
+    }
+    {
+        // Conversion and publication accept graph capture. Only the call that
+        // writes a CUDA slot rejects it, before it changes the session.
+        c10::StreamGuard current(writer.unwrap());
+        auto x = torch::ones({2, 2}, device);
+        REQUIRE(cudaStreamBeginCapture(writer.stream(), cudaStreamCaptureModeThreadLocal) == cudaSuccess);
+        caliper::TensorView captured;
+        CHECK_NOTHROW(captured = caliper::from_torch(x));
+        CHECK_NOTHROW(session.publish("captured", captured));
+        CHECK_THROWS_AS(session.show(captured, "captured", plain), std::invalid_argument);
+        cudaGraph_t graph = nullptr;
+        REQUIRE(cudaStreamEndCapture(writer.stream(), &graph) == cudaSuccess);
+        REQUIRE(cudaGraphDestroy(graph) == cudaSuccess);
+        session.unpublish("captured");
+        CHECK(reader.line("captured") == "missing");
     }
 
     session.serve();  // Idle network. All three model layouts must stay on CUDA.
@@ -1057,10 +1119,12 @@ TEST_CASE("CUDA local producer writes mapped slots in order for the independent 
     auto constant = std::make_shared<Observation>();
     REQUIRE(session.histogram(observe(torch::full({2}, 3, device), constant), "fc1.weight.hist", hist));
     auto last = reader.hold("fc1.weight.hist", 2, *constant, {0, 0, 2, 0}, {2, 4});
-    {
+    if (held_streams) {
         c10::StreamGuard current(writer.unwrap());
         WriterGate block(writer.stream());
         emit(10);
+        session.close_local();
+    } else {
         session.close_local();
     }
     reader.finish(last);
