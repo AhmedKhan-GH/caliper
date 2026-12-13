@@ -187,6 +187,7 @@ Caliper does not read `CALIPER_API_TOKEN`. The shell examples in [Caliper API](.
 | `CALIPER_TEST_RENDERER_FAIL` | `bool` | Unset | Causes Metal or Vulkan renderer startup to fail before device initialization when equal to `1`, for refusal tests on GPU machines. |
 | `CALIPER_TEST_CALIPER_EXE` | `path` | Unset | Names the `caliper` executable that C++ and Caliper Py tests launch. When unset, those tests skip. |
 | `CALIPER_TEST_PRODUCER_EXE` | `path` | Unset | Names the `caliper-attention-producer` executable that live integration tests launch alongside Caliper App. When unset, live tests skip. |
+| `CALIPER_TEST_LIVE_POSIX_EXE` | `path` | Unset | Names the `caliper_live_posix_tests` executable that the CUDA cases of `python/tests/test_live_session.py` launch as a CPU session reader. |
 | `CALIPER_TEST_INSTRUMENTS` | `path` | Unset | Names the folder of built test instruments that app integration tests pass to Caliper App. When unset, those tests skip. |
 | `CALIPER_TEST_INFERENCE_HOLD` | `path` | Unset | Names a sentinel file that pauses `src/host/runner/tests/inference_probe.py` until the native runner test deletes that file. |
 | `CALIPER_TEST_MODES_SHOTS` | `path` | Unset | Sets the output folder where `src/host/builder/tests/test_chat_app.cpp` copies mode-capture PNG screenshots from its agent-modes case. |
