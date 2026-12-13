@@ -23,6 +23,7 @@
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #endif
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_builder;
 using namespace loaders_test;
@@ -598,7 +599,7 @@ TEST_CASE("query silence watchdog: default override, stalled timeout, and multi-
     constexpr uint64_t kSteadyRows = 100000;
     QueryResult steady = store->query(
         "SELECT i, md5(CAST(i AS VARCHAR)), md5(CAST(i + 1 AS VARCHAR)) FROM range(100000) t(i)",
-        kSteadyRows, 500);
+        kSteadyRows, caliper_test::scaled_wait(500));
     REQUIRE_MESSAGE(steady.error.ok(), steady.error.code << ": " << steady.error.message);
     CHECK(steady.rows.size() == kSteadyRows);
     CHECK(steady.total_rows == kSteadyRows);

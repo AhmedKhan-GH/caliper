@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include "test_wait.h"
 using namespace caliper_host;
 using namespace std::chrono;
 
@@ -15,7 +16,7 @@ namespace {
 // Polls until pred holds or timeout elapses. Callers pass 10000 ms as a hang guard (stops a stuck
 // test, not a speed bar), except the 100 ms cancel check.
 bool wait_until(const std::function<bool()>& pred, milliseconds timeout) {
-    auto deadline = steady_clock::now() + timeout;
+    auto deadline = steady_clock::now() + caliper_test::scaled_wait(timeout);
     while (steady_clock::now() < deadline) {
         if (pred()) return true;
         std::this_thread::sleep_for(milliseconds(1));
