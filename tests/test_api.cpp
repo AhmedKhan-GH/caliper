@@ -1577,10 +1577,16 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     TempDir t("process");
     const std::string data = t.str("data");
     const std::string out_png = t.str("shot.png");
+    // The person's session token comes from a file only its owner can read
+    // (--api-token-file), and the process never prints it.
+    const std::string token_file = t.str("api-token");
+    const std::string person = caliper_net::random_token();
+    std::ofstream(token_file) << person << "\n";
+    fs::permissions(token_file, fs::perms::owner_read | fs::perms::owner_write);
     Proc p;
     REQUIRE(p.start(exe,
                     {"shot", "--instruments", instruments, "--launch", "ai.caliperapp.hello-world", "--size", "640x400",
-                     "--frames", "36000", "--out", out_png, "--api", "--api-port", "0"},
+                     "--frames", "36000", "--out", out_png, "--api", "--api-port", "0", "--api-token-file", token_file},
                     {"CALIPER_DATA_DIR=" + data}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
     while (p.text.find("[api] Caliper API on ") == std::string::npos &&
@@ -1599,7 +1605,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     REQUIRE_MESSAGE(p.text.find("[api] Caliper API on ") != std::string::npos, p.text);
 
     // The API file: owner only, with the port and the outside agents' token
-    // (mcp), never the person's token that the start line printed.
+    // (mcp), never the person's token.
     const std::string api_file = (fs::path(data) / "api.json").string();
     REQUIRE(fs::exists(api_file));
     CHECK((fs::status(api_file).permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
@@ -1613,15 +1619,13 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     CHECK(caliper_net::valid_token(token));
     CHECK(api.find("url")->as_string() == "http://127.0.0.1:" + std::to_string(port) + "/v0");
     CHECK(api.find("stream_url")->as_string() == "ws://127.0.0.1:" + std::to_string(port) + "/v3/stream");
-    const std::string mark = "/v0 with the session token ";
-    const size_t at = p.text.find("http://127.0.0.1:" + std::to_string(port) + mark);
-    REQUIRE(at != std::string::npos);
-    const size_t ts = p.text.find(mark, at) + mark.size();
-    const std::string person = p.text.substr(ts, p.text.find(' ', ts) - ts);
-    CHECK(caliper_net::valid_token(person));
+    // The start line names the token's file, not the token.
+    const std::string line = "[api] Caliper API on http://127.0.0.1:" + std::to_string(port) +
+                             "/v0 with the session token from " + token_file + " (agents read " + api_file +
+                             ", whose commands are reviewed)";
+    CHECK_MESSAGE(p.text.find(line) != std::string::npos, p.text);
     CHECK(person != token);
     CHECK(api_text.find(person) == std::string::npos);
-    CHECK(p.text.find(" (agents read " + api_file + ", whose commands are reviewed)", ts) != std::string::npos);
 
     // info
     Response info = http(port, "GET", "/v0/info", bearer(token));
@@ -1765,8 +1769,22 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
     CHECK(fs::exists(out_png));
     CHECK_FALSE(fs::exists(api_file));
     CHECK(open_socket(port) == (api_sock)-1);
-    CHECK(p.text.find(token) == std::string::npos);   // the file's token is never printed
-    CHECK(p.text.find(person, p.text.find(person) + 1) == std::string::npos);   // the person's, once
+    CHECK(p.text.find(token) == std::string::npos);    // the API file's token is never printed
+    CHECK(p.text.find(person) == std::string::npos);   // nor the person's, on standard output or error
+
+    // A token file that other users can read is refused, as serve's
+    // --token-file is, and the shot exits before it serves.
+    fs::permissions(token_file, fs::perms::owner_read | fs::perms::owner_write | fs::perms::others_read);
+    Proc q;
+    REQUIRE(q.start(exe,
+                    {"shot", "--instruments", instruments, "--launch", "ai.caliperapp.hello-world", "--size", "640x400",
+                     "--frames", "36000", "--out", t.str("refused.png"), "--api", "--api-port", "0",
+                     "--api-token-file", token_file},
+                    {"CALIPER_DATA_DIR=" + data}));
+    CHECK(q.wait(60000) == 1);   // hang guard
+    CHECK_MESSAGE(q.text.find("chmod 600") != std::string::npos, q.text);
+    CHECK(q.text.find(person) == std::string::npos);
+    CHECK_FALSE(fs::exists(api_file));
 }
 
 // ---- the app itself, hidden (--hidden), as a process -------------------------------------
@@ -1802,8 +1820,13 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     const auto build_dir = fs::path(exe).parent_path();
     const auto fixtures = t.str("fixtures");
     fs::copy(build_dir / "test-instruments", fixtures, fs::copy_options::recursive);
+    // The person's session token, from a file only its owner can read.
+    const std::string token_file = t.str("api-token");
+    const std::string person = caliper_net::random_token();
+    std::ofstream(token_file) << person << "\n";
+    fs::permissions(token_file, fs::perms::owner_read | fs::perms::owner_write);
     REQUIRE(p.start(exe, {"--hidden", "--instruments", instruments, "--instruments", fixtures,
-                          "--api", "--api-port", "0"},
+                          "--api", "--api-port", "0", "--api-token-file", token_file},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_THROWING_WHERE=frame"}));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);   // hang guard
@@ -1893,10 +1916,8 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     CHECK(page != landing);
 
     // The stream's handshake on the protocol's path, with the person's token
-    // from the start line and with the API file's, which watches it.
-    const std::string mark = "with the session token ";
-    const size_t ts = p.text.find(mark) + mark.size();
-    const std::string person = p.text.substr(ts, p.text.find(' ', ts) - ts);
+    // from the token file and with the API file's, which watches it.
+    CHECK(p.text.find("with the session token from " + token_file) != std::string::npos);
     std::string role, why;
     REQUIRE_MESSAGE(viewer_handshake("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person, &role, &why),
                     why);
@@ -1945,5 +1966,6 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
     CHECK_FALSE(fs::exists(fs::path(data) / "imgui.ini"));
     CHECK(open_socket(port) == (api_sock)-1);
     CHECK(p.text.find("the window became visible") == std::string::npos);
+    CHECK(p.text.find(person) == std::string::npos);   // the app's output never holds the person's token
 }
 #endif
