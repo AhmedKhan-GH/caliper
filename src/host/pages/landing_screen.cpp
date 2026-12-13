@@ -1779,10 +1779,8 @@ void LandingScreen::draw_sessions(const Context& ctx) {
                     ImGui::SetScrollHereY(0.5f);
             }
 
-            // A row that cannot attach recedes to faint, like an instrument
-            // that cannot launch; its STATE says why.
-            const ImU32 ink = can ? col::parchment : col::faint;
-            const ImU32 meta = can ? col::secondary : col::faint;
+            // Unavailable sessions still take selection. Keep their text legible on the teal surface.
+            const ImU32 ink = can ? col::parchment : col::secondary;
             ImGui::SameLine();
             ImGui::SetCursorPosX(cell_x);
             cell_text(e.script.empty() ? e.session.c_str() : e.script.c_str(), ui, font_size::ui, ink);
@@ -1791,13 +1789,12 @@ void LandingScreen::draw_sessions(const Context& ctx) {
             ImGui::TableNextColumn();
             const std::string started = caliper_live::clock_time(e.start_unix_ms) + "  " +
                                         caliper_live::age_text(e.start_unix_ms);
-            cell_text(started.c_str(), mono, font_size::mono, meta);
+            cell_text(started.c_str(), mono, font_size::mono, col::secondary);
             ImGui::TableNextColumn();
-            // The attached session's state is the live mark, in teal light.
             cell_text(here ? "attached" : caliper_live::state_text(e).c_str(), ui, font_size::ui,
-                      here && !selected ? col::live_mark : meta);
+                      here && !selected ? col::live_mark : col::secondary);
             ImGui::TableNextColumn();
-            cell_text(caliper_live::view_names(e).c_str(), mono, font_size::mono, meta);
+            cell_text(caliper_live::view_names(e).c_str(), mono, font_size::mono, col::secondary);
             ImGui::PopID();
         }
         if (rows.empty())
@@ -2017,9 +2014,9 @@ void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow
     std::string status = status_word(entry.status);
     if (saved && saved->original) status += " · Original";
     if (saved && saved->dirty) status += " · unsaved";
-    const ImU32 colour = status_colour(entry.status);
+    const ImU32 live = selected ? col::parchment : col::live_mark;
     cell_text(status.c_str(), sternbild::fonts().ui, font_size::ui,
-              selected && colour == col::live_mark ? col::parchment : colour);
+              entry.status == InstrumentStatus::Active ? live : col::secondary);
     if (saved) row_status_[saved->id] = std::move(status);
 }
 
