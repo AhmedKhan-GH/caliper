@@ -989,6 +989,75 @@ void LandingScreen::log(std::string event, std::string object,
 void LandingScreen::draw_command_bar() {
     ImFont* mono = sternbild::fonts().mono;
 
+    // Measure the search hint and the named buttons before the strip reserves
+    // its height. The arrows and status details can give their room to search.
+    static const char* const hints[4] = {"Search Projects", "Filter Demos", "Filter Instruments", "Command"};
+    const char* hint = hints[(int)section_];
+    const float prompt_gap = metric::pad * 0.75f;
+    const float bar_width = sternbild::command_bar_width();
+    ImGui::PushFont(mono, font_size::mono);
+    const float command_room = bar_width - ImGui::CalcTextSize(kPrompt).x - prompt_gap;
+    const float hint_width = ImGui::CalcTextSize(hint).x;
+    const bool compact = command_room < 52.0f * ImGui::GetFontSize();
+    ImGui::PopFont();
+
+    const char* live_label = "Live Page";
+#if CALIPER_WITH_BUILDER
+    if (const auto* run = caliper_host::LoadingRun::readout(); run && run->awaiting_attachment)
+        live_label = "Previous Session";
+#endif
+    using sternbild::key_button_width;
+    struct ActionLayout {
+        float width;
+        float gap;
+        bool same_line = false;
+    };
+    ActionLayout live_action{has_live_ ? key_button_width(live_label) : 0.0f, 0.0f};
+    ActionLayout command_action{key_button_width("Command"), has_live_ ? metric::gap : 0.0f};
+    ActionLayout clear_action{key_button_width("Clear"), metric::pad};
+    ActionLayout agent_action{agent_settings_ ? key_button_width("Agent") : 0.0f, metric::pad};
+    const auto actions = {&live_action, &command_action, &clear_action, &agent_action};
+    float actions_width = 0.0f;
+    for (const auto* action : actions)
+        if (action->width > 0.0f) actions_width += action->gap + action->width;
+
+    const float details_room = command_room - hint_width - metric::gap - actions_width;
+    const bool wrap = details_room < 0.0f;
+    int extra_rows = 0;
+    if (wrap) {
+        extra_rows = 1;
+        float row_width = 0.0f;
+        for (auto* action : actions) {
+            if (action->width == 0.0f) continue;
+            action->same_line = row_width > 0.0f && row_width + action->gap + action->width <= bar_width;
+            if (action->same_line) {
+                row_width += action->gap + action->width;
+            } else {
+                if (row_width > 0.0f) ++extra_rows;
+                row_width = action->width;
+            }
+        }
+    }
+
+    constexpr float mark_w = 8.0f;
+    const char* script = live_.script.empty() || live_.script == live_.session ? "Live session" : live_.script.c_str();
+    const bool long_name = ImGui::CalcTextSize(script).x > command_room * 0.15f;
+    const char* script_label = long_name ? "Live session" : script;
+    const float session_w = has_live_ && !compact
+                                ? mark_w + 2.0f * metric::pad + ImGui::CalcTextSize(script_label).x +
+                                      (live_.ended ? metric::pad + ImGui::CalcTextSize("Session ended").x : 0.0f)
+                                : 0.0f;
+    const int jobs = compact ? 0 : running_jobs();
+    char job_label[48] = {};
+    if (jobs > 0) std::snprintf(job_label, sizeof job_label, jobs == 1 ? "%d job running" : "%d jobs running", jobs);
+    const float jobs_w = jobs > 0 ? mark_w + metric::pad + ImGui::CalcTextSize(job_label).x + metric::gap : 0.0f;
+    const bool show_session = session_w > 0.0f && session_w <= details_room;
+    const bool show_jobs = jobs_w > 0.0f && jobs_w + (show_session ? session_w : 0.0f) <= details_room;
+    const float base_w = actions_width + (show_session ? session_w : 0.0f) + (show_jobs ? jobs_w : 0.0f);
+    const float field_room = wrap ? command_room : command_room - metric::gap - base_w;
+    const float preferred_field = std::min(320.0f, command_room * (compact ? 0.45f : 0.4f));
+    const float field_width = std::max(1.0f, std::min(field_room, std::max(hint_width, preferred_field)));
+
     // ⌘K on macOS, Ctrl+K elsewhere: ImGui swaps Cmd and Ctrl at the event
     // level when io.ConfigMacOSXBehaviors is set (the Apple default), so
     // ImGuiMod_Ctrl is the Command key there and one chord serves both.
@@ -996,7 +1065,7 @@ void LandingScreen::draw_command_bar() {
         focus_command_ = true;
 
     // The rail shows the logo, so the bar starts with the command line.
-    sternbild::command_bar_begin();
+    sternbild::command_bar_begin(extra_rows);
 
     // The prompt: a mono › in teal light, marking where keys go.
     ImGui::PushFont(mono, font_size::mono);
@@ -1004,7 +1073,7 @@ void LandingScreen::draw_command_bar() {
     ImGui::PushStyleColor(ImGuiCol_Text, col::selection_mark);
     ImGui::TextUnformatted(kPrompt);
     ImGui::PopStyleColor();
-    ImGui::SameLine(0.0f, metric::pad * 0.75f);
+    ImGui::SameLine(0.0f, prompt_gap);
 
     // The field is a ruled fill-in line (SPEC §6.4): no box, no fill, only a
     // 1 px rule under the text that turns teal while editing.
@@ -1022,51 +1091,19 @@ void LandingScreen::draw_command_bar() {
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                         ImVec2(0.0f, ImGui::GetStyle().FramePadding.y));
-    // The hint names what the line does in the section that shows: in
-    // Projects it searches the projects (JetBrains Search projects). In
-    // Sessions it filters nothing there; it still filters the other sections,
-    // so the hint names the line itself.
-    static const char* const hints[4] = {"Search Projects", "Filter Demos", "Filter Instruments", "Command"};
-    const float command_room = ImGui::GetContentRegionAvail().x;
-    const bool compact = command_room < 52.0f * ImGui::GetFontSize();
-    ImGui::PopFont();
-    const char* live_label = "Live Page";
-#if CALIPER_WITH_BUILDER
-    if (const auto* run = caliper_host::LoadingRun::readout(); run && run->awaiting_attachment)
-        live_label = "Previous Session";
-#endif
-    using sternbild::key_button_width;
-    const float actions_w = key_button_width("Command") + metric::pad + key_button_width("Clear") +
-                            (agent_settings_ ? metric::pad + key_button_width("Agent") : 0.0f) +
-                            (has_live_ ? metric::gap + key_button_width(live_label) : 0.0f);
-    constexpr float mark_w = 8.0f;
-    const char* script = live_.script.empty() || live_.script == live_.session ? "Live session" : live_.script.c_str();
-    const bool long_name = ImGui::CalcTextSize(script).x > command_room * 0.15f;
-    const char* script_label = long_name ? "Live session" : script;
-    const float session_w = has_live_ && !compact
-                                ? mark_w + 2.0f * metric::pad + ImGui::CalcTextSize(script_label).x +
-                                      (live_.ended ? metric::pad + ImGui::CalcTextSize("Session ended").x : 0.0f)
-                                : 0.0f;
-    const int jobs = compact ? 0 : running_jobs();
-    char job_label[48] = {};
-    if (jobs > 0) std::snprintf(job_label, sizeof job_label, jobs == 1 ? "%d job running" : "%d jobs running", jobs);
-    const float jobs_w = jobs > 0 ? mark_w + metric::pad + ImGui::CalcTextSize(job_label).x + metric::gap : 0.0f;
-    const float base_w = actions_w + session_w + jobs_w;
-    const float field_room = std::max(1.0f, command_room - metric::gap - base_w);
-    ImGui::PushFont(mono, font_size::mono);
-    ImGui::SetNextItemWidth(std::clamp(command_room * (compact ? 0.45f : 0.4f),
-                                      1.0f, std::min(320.0f, field_room)));
+    ImGui::SetNextItemWidth(field_width);
     // One focus mark only: the teal rule under the line, not ImGui's nav
     // rectangle that ⌘K's keyboard focus would draw around it.
     ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
     const bool entered = ImGui::InputTextWithHint(
-        "##command", hints[(int)section_],
+        "##command", hint,
         command_.data(), command_.capacity() + 1,
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackResize,
         grow_string, &command_);
     command_active_ = ImGui::IsItemActive();
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(4);
+    remember_item("command:search");
     {
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();
@@ -1091,21 +1128,24 @@ void LandingScreen::draw_command_bar() {
         command_.clear();
     }
 
-    // Place the named actions at the right. The arrows join when they fit.
-    ImGui::SameLine(0.0f, metric::gap);
-    const float avail = ImGui::GetContentRegionAvail().x;
-    const float arrows_w = metric::pad * 1.5f + key_button_width(key(kKeyUp), true) +
-                           key_button_width(key(kKeyDown), true);
-    const bool updown_fits = avail >= base_w + arrows_w;
-    const float block_w = base_w + (updown_fits ? arrows_w : 0.0f);
-    if (avail > block_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
+    // Keep the regular bar right-aligned. Wrapped actions start below search.
+    bool updown_fits = false;
+    if (!wrap) {
+        ImGui::SameLine(0.0f, metric::gap);
+        const float avail = ImGui::GetContentRegionAvail().x;
+        const float arrows_w = metric::pad * 1.5f + key_button_width(key(kKeyUp), true) +
+                               key_button_width(key(kKeyDown), true);
+        updown_fits = avail >= base_w + arrows_w;
+        const float block_w = base_w + (updown_fits ? arrows_w : 0.0f);
+        if (avail > block_w) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
+    }
     const auto live_color = [](float alpha) {
         return ImAlphaBlendColors(col::selection_surface, sternbild::with_alpha(col::live_mark, (int)(255.0f * alpha)));
     };
     // The attached live session (it stays attached while the landing shows):
     // The filled diamond marks a live script. The outline marks an ended one.
     if (has_live_) {
-        if (!compact) {
+        if (show_session) {
             ImGui::Dummy(ImVec2(mark_w, ImGui::GetFrameHeight()));
             const ImVec2 mn = ImGui::GetItemRectMin();
             const ImVec2 mx = ImGui::GetItemRectMax();
@@ -1128,9 +1168,10 @@ void LandingScreen::draw_command_bar() {
             ImGui::SameLine(0.0f, metric::pad);
         }
         if (sternbild::key_button("F5", live_label)) pending_show_live_ = true;
-        ImGui::SameLine(0.0f, metric::gap);
+        remember_item("command:live");
     }
-    if (jobs > 0) {
+    if (show_jobs) {
+        if (has_live_) ImGui::SameLine(0.0f, metric::gap);
         // The live diamond, filled while work runs. Its opacity breathes
         // 100% -> 45% -> 100% over 2.4 s (SPEC §6.5), so liveness reads
         // before the count is read.
@@ -1150,9 +1191,10 @@ void LandingScreen::draw_command_bar() {
         ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
         ImGui::TextUnformatted(job_label);
         ImGui::PopStyleColor();
-        ImGui::SameLine(0.0f, metric::gap);
     }
     // ⌘K: focus the command line (applied next frame, like the chord).
+    if (wrap ? command_action.same_line : (has_live_ || show_jobs))
+        ImGui::SameLine(0.0f, metric::gap);
     if (sternbild::key_button(key(kKeyCommand), "Command")) focus_command_ = true;
     // ↑ ↓: move the selection of the shown list one row, as the arrows do.
     if (updown_fits) {
@@ -1170,15 +1212,16 @@ void LandingScreen::draw_command_bar() {
     }
     // esc: clear the filter, as Esc does from the line. With no filter there
     // is nothing to clear, and it says so.
-    ImGui::SameLine(0.0f, metric::pad);
+    if (!wrap || clear_action.same_line) ImGui::SameLine(0.0f, clear_action.gap);
     const bool can_clear = !command_.empty();
     if (sternbild::key_button(key(kKeyEscape), "Clear", can_clear,
                               can_clear ? nullptr : "no filter to clear"))
         command_.clear();
     // ⌘, Agent: the widget agent's settings, the landing's way in to them.
     if (agent_settings_) {
-        ImGui::SameLine(0.0f, metric::pad);
+        if (!wrap || agent_action.same_line) ImGui::SameLine(0.0f, agent_action.gap);
         if (sternbild::key_button(key(kKeyAgent), "Agent")) agent_settings_();
+        remember_item("command:agent");
     }
 
     sternbild::command_bar_end();

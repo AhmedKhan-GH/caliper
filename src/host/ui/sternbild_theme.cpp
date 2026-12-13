@@ -1132,11 +1132,17 @@ ImU32 row_text(bool selected, ImU32 rest) {
 
 // ---- Strips -----------------------------------------------------------------------
 
-void command_bar_begin() {
+float command_bar_width() {
+    const auto* viewport = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport());
+    return ImFloor(viewport->GetBuildWorkRect().GetWidth()) - 2.0f * kStripPadX;
+}
+
+void command_bar_begin(int extra_rows) {
     // Frame-height padding centres the command line (a framed InputText) in
     // the strip; AlignTextToFramePadding then centres plain text with it.
-    strip_begin("##sternbild_command_bar", ImGuiDir_Up, metric::command_bar,
-                ImGui::GetFrameHeight(), col::ground);
+    const float extra_height = extra_rows * (metric::key_button + ImGui::GetStyle().ItemSpacing.y);
+    strip_begin("##sternbild_command_bar", ImGuiDir_Up, metric::command_bar + extra_height,
+                ImGui::GetFrameHeight() + extra_height, col::ground);
     strip_rule(true);
     ImGui::AlignTextToFramePadding();
 }
