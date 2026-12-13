@@ -81,6 +81,7 @@ public:
     Json timelines;                     // 3.2: VIEWS "timelines" when not null
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
+    bool exited = false;                // the script ended: a viewer that connects again finds the session ended
 
     // Producer-thread state (read through call()).
     caliper_net::ConnId conn = 0;
@@ -454,7 +455,7 @@ private:
             w.control = welcome_control;
             send(w);
             wire::Sessions s;
-            wire::SessionInfo si{id, CALIPER_NET_SESSION_LIVE, views.size()};
+            wire::SessionInfo si{id, exited ? CALIPER_NET_SESSION_ENDED : CALIPER_NET_SESSION_LIVE, views.size()};
             Json entry = si.to_json();
             if (!welcome_caps.empty()) {
                 Json caps = Json::array();
@@ -463,9 +464,9 @@ private:
             }
             s.sessions.push(entry);
             send(s);
-            if (auto_attach) send_views();
+            if (auto_attach && !exited) send_views();
         } else if (auto* a = std::get_if<wire::Attach>(&m)) {
-            if (a->session == id.id) {
+            if (a->session == id.id && !exited) {
                 send_views();
             } else {
                 wire::Error e;
@@ -1473,8 +1474,11 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     CHECK(st.errors == 0);
     CHECK(p.call([](FakeProducer& f) { return f.errors.size(); }) == 0);   // the viewer had no complaint
 
-    // The producer ends: the views keep their last pixels.
+    // The producer ends: the views keep their last pixels. The viewer connects again after its first
+    // wait, and the fake producer still listens. It then lists the session as ended, thus the end is
+    // a lasting state and not one that a slow frame can miss.
     p.call([](FakeProducer& f) {
+        f.exited = true;
         f.send(wire::Bye{CALIPER_NET_BYE_SHUTDOWN, "the producer is exiting"});
         f.close(CALIPER_NET_CLOSE_GOING_AWAY);
         return 0;
@@ -1884,7 +1888,8 @@ TEST_CASE("live/net: after a dropped connection the stream reconnects; views and
         f.series.insert(f.series.end(), {6, 7, 8});
         return 0;
     });
-    REQUIRE(poll_until(core, [&] { return status(core).client_alive == 0; }));
+    // The viewer is without a producer only until it connects again (its first wait is 250 ms), thus
+    // a slow frame can miss that state. The second HELLO is the lasting proof of the new connection.
     REQUIRE(poll_until(core, [&] {
         return p.call([](FakeProducer& f) { return f.hellos == 2 && f.sub_of.size() == 5; }) &&
                status(core).client_alive == 1;
