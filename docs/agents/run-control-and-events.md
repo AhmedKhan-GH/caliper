@@ -124,6 +124,7 @@ Each event has the keys `seq`, `time`, `kind`, `panel`, `view` and `origin`. The
 | `blueprint` | A command changed the open blueprint | `command`, `event`, `instrument` |
 | `approval` | A card asked or was decided | `approval`, `command`, `state`, `target` |
 | `program` | A program changed its state or issued a warning ([GPU Programs](gpu-programs.md#program-events)) | `program`, `change`, `host`, `half`, `pass`, `code`, `message`, `line`, `column` |
+| `chat` | An item of the side chat conversation appeared or changed its status, or the chat changed its state ([Conversation Commands](side-chat.md#conversation-commands)) | `state`, `stamp` |
 
 A pick in a scene panel has the panel id in `panel` and the name of the scene in `view`. A pick or a selection in a live view outside a blueprint has `panel` null. The key `index` is the index of the item in the batch that the script sent. The key `row_id` is its row in the source tensor of the script, or null. The key `position` is the point that the click hit in scene coordinates, or null without depth. Each entry of `entities` in a selection has `entity`, `primitive`, `indices` and `row_ids`, and an empty list means that the selection was cleared. The key `truncated` is true when the selection held more than 32,768 items.
 
@@ -138,6 +139,8 @@ A `control` event is one event for each finished edit. A slider sends each value
 | `action` | `name`, `status`, `text` | An action ended with `ok` or `error` |
 | `attach` | `attached`, `script` | A script was attached or detached |
 | `intervene` | `point`, `op`, `step` | The script applied or ended an intervention at a step |
+
+A `chat` event has the origin `ui` and holds no text of the conversation. Its `state` is the state of the chat, and its `stamp` is the stamp of the newest change. The app adds at most one in a frame, and a text that only grows adds none. Only the origin `ui` reads the items, with `chat.get`.
 
 A `blueprint` event comes from the journal. Its `event` is `do`, `undo` or `redo`, and `instrument` is the id of the blueprint that is open after the command. An `approval` event has the `state` `pending`, `approved`, `denied` or `expired`. It also comes for a run command that you deny or that expires. For a run command, `target` names the parameter or the action.
 
