@@ -1281,21 +1281,33 @@ return {
 			{ label = "Digit trajectory", color = theme.accent },
 			{ label = "Class axis", color = theme.series_color(5) },
 		}
-		-- Use the actual space left by the widgets. Match the horizontal rows of legend.draw.
-		local _, legend_text_h = canvas.text_size("Ag", { size = theme.small_size })
+		-- Read the frame metrics through the table. Luau can cache direct theme fields at load time.
+		local legend_theme = theme
+		local legend_font = { size = legend_theme.small_size }
+		local _, legend_text_h = canvas.text_size("Ag", legend_font)
 		local row_h = math.max(18, math.ceil(legend_text_h + 6))
+		-- legend.draw allows half a pixel for text fit before it rounds the chip width.
+		local max_chip_w = math.max(76, math.floor(avail_w * 0.45))
+		local chip_padding = legend.DEFAULTS.swatch_size + 3 * legend_theme.space_1 + 6
+		local labels_fit = true
 		local legend_h, row_w = row_h, 0
 		for _, item in legend_items do
-			local text_w = canvas.text_size(item.label, { size = theme.small_size })
-			local chip_w = math.ceil(text_w + legend.DEFAULTS.swatch_size + 3 * theme.space_1 + 6)
+			local text_w = canvas.text_size(item.label, legend_font)
+			local chip_w = math.ceil(text_w + chip_padding)
+			if chip_w > avail_w or text_w + chip_padding > max_chip_w + 0.5 then
+				labels_fit = false
+				break
+			end
 			if row_w > 0 and row_w + chip_w > avail_w then
 				legend_h += row_h + 4
 				row_w = 0
 			end
-			row_w += chip_w + theme.space_1
+			row_w += chip_w + legend_theme.space_1
 		end
-		local show_legend = avail_h >= plot_span + theme.gap + legend_h
-		local view_h = if show_legend then avail_h - legend_h - theme.gap else avail_h
+		-- Keep the last rule's antialias fringe inside the canvas at fractional display scales.
+		local legend_canvas_h = legend_h + legend_theme.rule_width
+		local show_legend = labels_fit and avail_h >= plot_span + gap + legend_canvas_h
+		local view_h = if show_legend then avail_h - legend_canvas_h - gap else avail_h
 		if math.min(avail_w, view_h) <= 0 then return end
 
 		-- Scale the marks with the plot when even the unadorned panel is too small for labels.
@@ -1628,7 +1640,7 @@ return {
 		end
 
 		if show_legend then
-			local lrect = canvas.reserve("legend_bar", avail_w, legend_h)
+			local lrect = canvas.reserve("legend_bar", avail_w, legend_canvas_h)
 			legend.draw(lrect.x, lrect.y, lrect.w, legend_items, { max_height = legend_h })
 		end
 	end,
