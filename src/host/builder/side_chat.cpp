@@ -1046,6 +1046,10 @@ public:
     std::uint64_t trim_stamp() const override { return chat_.trimmed_; }
     std::vector<ChatAction> header_actions() const override { return chat_.header_actions(); }
     std::string permission_note() const override { return chat_.permission_note(); }
+    std::vector<std::pair<std::string, std::string>> permission_notice() const override {
+        return chat_.hooks_.permission_notice ? chat_.hooks_.permission_notice()
+                                              : std::vector<std::pair<std::string, std::string>>{};
+    }
     int undoable_turn() const override { return chat_.undoable_turn(); }
     std::vector<std::string> draft_chips() const override { return chat_.draft_.chips; }
     bool draft_blocks() const override { return !chat_.draft_.blocks.empty(); }
@@ -1091,6 +1095,12 @@ public:
     }
     void cycle_permission_mode() override { chat_.cycle_permission_mode(); }
     void set_allow_all(bool on) override { chat_.set_allow_all(on); }
+    void permission_notice_act(std::size_t line) override {
+        if (chat_.hooks_.permission_notice_act) chat_.hooks_.permission_notice_act(line);
+    }
+    void dismiss_permission_notice() override {
+        if (chat_.hooks_.dismiss_permission_notice) chat_.hooks_.dismiss_permission_notice();
+    }
 
 private:
     SideChat& chat_;

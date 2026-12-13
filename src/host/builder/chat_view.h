@@ -178,6 +178,9 @@ struct ChatPaneInput {
     std::string mode;                 // the agent's mode, or ""
     std::string permission;           // Caliper's mode for the agent ("Accept edits"), or ""
     bool allow_all = false;           // the Allow all banner under the header
+    // The permissions file's notice under the banner: each line's text and
+    // the word of its button ("Revoke", "End", or "" for none); empty: none.
+    std::vector<std::pair<std::string, std::string>> notice;
     std::string tag;                  // the state's tag, or ""
     std::string note;                 // the GPU note, or ""
     std::vector<ChatAction> header_actions;
@@ -197,6 +200,15 @@ struct ChatPaneLayout {
     WidgetRect mode;                  // empty when collapsed or none
     WidgetRect permission;            // Caliper's mode, framed, after the title; empty when none
     WidgetRect banner, banner_end;    // Allow all's strip under the header and its End; empty when off
+    // The permissions file's notice under the banner and its Dismiss, empty
+    // when none; the rows of the lines shown, from the first, and the button
+    // of each (empty for a line without one). The lines past what fits, with
+    // the conversation kept at one row at least, fold into the row
+    // notice_more, which says how many: notice_hidden.
+    WidgetRect notice, notice_dismiss;
+    std::vector<WidgetRect> notice_lines, notice_buttons;
+    WidgetRect notice_more;
+    int notice_hidden = 0;
     WidgetRect note;                  // the GPU note after the agent's name; empty when collapsed or none
     WidgetRect tag;                   // empty when none
     WidgetRect faults;                // empty when none
@@ -234,7 +246,8 @@ struct ChatAppParts {
                            // and buttons of the NO AGENT view
     bool draft = true;     // the handoff draft's chips and their Clear
     bool undo = true;      // Undo of a turn
-    bool modes = true;     // the menu of Caliper's mode, Shift-Tab, and Allow all's note and End
+    bool modes = true;     // the menu of Caliper's mode, Shift-Tab, Allow all's note and End, and the
+                           // permissions file's notice
     bool faults = true;    // the protocol faults' chip and their list
     static ChatAppParts none() { return {false, false, false, false, false, false}; }
 };
@@ -277,6 +290,9 @@ public:
     // ---- the app's own data, read only for a part of ChatAppParts that the view has
     virtual std::vector<ChatAction> header_actions() const { return {}; }      // restart: Restart while offered
     virtual std::string permission_note() const { return {}; }               // modes: Allow all's note, "" for none
+    // modes: the notice of a change that another writer made to the
+    // permissions file, as ChatPaneInput::notice holds it
+    virtual std::vector<std::pair<std::string, std::string>> permission_notice() const { return {}; }
     virtual int undoable_turn() const { return 0; }                          // undo: the turn Undo reverses, 0: none
     virtual std::vector<std::string> draft_chips() const { return {}; }      // draft: one noun per context block
     virtual bool draft_blocks() const { return false; }                      // draft: it has context blocks
@@ -318,6 +334,8 @@ public:
     virtual void set_permission_mode(const std::string& /*mode*/) {}
     virtual void cycle_permission_mode() {}                       // modes: Shift-Tab
     virtual void set_allow_all(bool /*on*/) {}                    // modes: its menu item and the banner's End
+    virtual void permission_notice_act(std::size_t /*line*/) {}   // modes: the button of the notice's line
+    virtual void dismiss_permission_notice() {}                   // modes: the notice's Dismiss
 };
 
 // The text widths the view lays its pane out with, in `look`'s faces.

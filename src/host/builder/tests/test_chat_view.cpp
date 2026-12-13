@@ -23,6 +23,7 @@ namespace {
 // name, and the app's data, whose reads it counts.
 struct SnapshotSource : ChatViewSource {
     ChatSnapshot snapshot;
+    std::vector<std::pair<std::string, std::string>> notice;
     mutable int app_reads = 0;
     ChatHeader header() const override { return snapshot.header; }
     ChatState state() const override {
@@ -34,6 +35,9 @@ struct SnapshotSource : ChatViewSource {
     std::uint64_t trim_stamp() const override { return snapshot.trim_stamp; }
     std::vector<ChatAction> header_actions() const override { return ++app_reads, std::vector<ChatAction>{}; }
     std::string permission_note() const override { return ++app_reads, std::string(); }
+    std::vector<std::pair<std::string, std::string>> permission_notice() const override {
+        return ++app_reads, notice;
+    }
     int undoable_turn() const override { return ++app_reads, 0; }
     std::vector<std::string> draft_chips() const override { return ++app_reads, std::vector<std::string>{}; }
     bool draft_blocks() const override { return ++app_reads, false; }
@@ -70,6 +74,10 @@ struct Recorder : ChatViewActions {
     void set_permission_mode(const std::string& mode) override { calls.push_back("set_permission_mode " + mode); }
     void cycle_permission_mode() override { calls.push_back("cycle_permission_mode"); }
     void set_allow_all(bool on) override { calls.push_back(std::string("set_allow_all ") + (on ? "on" : "off")); }
+    void permission_notice_act(std::size_t line) override {
+        calls.push_back("permission_notice_act " + std::to_string(line));
+    }
+    void dismiss_permission_notice() override { calls.push_back("dismiss_permission_notice"); }
 };
 
 ChatItem item(ChatItem::Kind kind, std::uint64_t serial) {
@@ -294,6 +302,45 @@ TEST_CASE("chat view: a window without the app's parts reads none of their data 
     ui.click(Ui::middle(app.permission), app_view, src, rec);
     CHECK(Ui::popup_open());
     CHECK(rec.calls == std::vector<std::string>{"set_allow_all off", "cycle_permission_mode"});
+}
+
+TEST_CASE("chat view: the permissions file's notice shows each line with its button, and folds what does not fit") {
+    Ui ui;
+    SnapshotSource src;
+    src.snapshot = conversation();
+    src.notice = {{"Side chat: Allow all, was Ask", "End"},
+                  {"Always allow panel.patch for opencode", "Revoke"},
+                  {"Removed: Always allow panel.create for claude", ""}};
+    Recorder rec;
+    ChatView view;
+    ui.frame(view, src, rec);
+    const ChatPaneLayout lay = ui.layout(view, src);
+    REQUIRE(lay.notice_lines.size() == 3);
+    REQUIRE(lay.notice_buttons.size() == 3);
+    CHECK(lay.notice_hidden == 0);
+    CHECK(lay.notice_buttons[2].empty());
+    CHECK(lay.conversation.y == doctest::Approx(lay.notice.bottom()));
+    // Each button acts for its line; a line without one and the heading's text do nothing.
+    ui.click(Ui::middle(lay.notice_buttons[1]), view, src, rec);
+    ui.click(Ui::middle(lay.notice_buttons[0]), view, src, rec);
+    ui.click(Ui::middle(lay.notice_lines[2]), view, src, rec);
+    ui.click(ImVec2(lay.notice.x + lay.notice.w * 0.5f, lay.notice.y + ui.m.row * 0.5f), view, src, rec);
+    ui.click(Ui::middle(lay.notice_dismiss), view, src, rec);
+    CHECK(rec.calls ==
+          std::vector<std::string>{"permission_notice_act 1", "permission_notice_act 0", "dismiss_permission_notice"});
+    // A window without the modes part reads no notice and shows none.
+    ChatView bare(ChatAppParts::none());
+    src.app_reads = 0;
+    CHECK(ui.layout(bare, src).notice.empty());
+    CHECK(src.app_reads == 0);
+    // In a short pane the lines past what fits fold into one row, and the conversation keeps a row.
+    src.notice.assign(40, {"Always allow panel.patch for opencode", "Revoke"});
+    const ChatPaneInput in = chat_pane_input(src, src.header(), ChatAppParts{}, "", {0, 0, Ui::kW, 300});
+    const ChatPaneLayout short_lay = layout_chat_pane(in, ui.m, chat_view_measure(ui.look));
+    CHECK(short_lay.notice_hidden > 0);
+    CHECK(short_lay.notice_lines.size() + (size_t)short_lay.notice_hidden == 40);
+    CHECK_FALSE(short_lay.notice_more.empty());
+    CHECK(short_lay.conversation.h >= ui.m.row);
 }
 
 TEST_CASE("chat view: a new conversation forgets the items shown in full, and keeps the input's text") {

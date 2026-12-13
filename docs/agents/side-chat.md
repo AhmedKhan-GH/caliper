@@ -93,7 +93,7 @@ A command that runs without a card because of a mode or rule appears as an APPLI
 
 Settings (⌘,) configure the saved mode of the side chat and of Caliper MCP clients, Allow all included. They list saved rules under Permissions, each with Revoke. The modes and rules live in `agent-permissions.json` in the app-data folder, readable and writable only by you. You can also write this file by hand or from a script, as [Permissions File](#permissions-file) describes. No command, endpoint, Model Context Protocol tool, environment variable, command-line flag, or blueprint sets a mode or a rule.
 
-An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. The app reloads the file when it changes, thus an edit by such an agent applies at its next command, not at the next launch. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper AI in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
+An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. The app reloads the file when it changes, thus an edit by such an agent applies at its next command, not at the next launch. The side chat then shows a notice that names each change, with Revoke for each added rule, as [Change Notice](#change-notice) describes. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper AI in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
 
 ## Permissions File
 
@@ -161,6 +161,12 @@ The app reloads the file when it changes on disk, with no restart. Before each g
 When a reload changes the modes, the rules or the errors, the app writes a line to standard error and an activity log entry. The line starts with `[session] agent-permissions.json reloaded`, then it names Allow all when Allow all is on and the number of errors when the file has errors. A mode that you chose in the app and that the app could not save stays in effect after a reload. The rules for this session also stay.
 
 Each save of the app reads the file again under its lock before the app writes it, thus your edit stays in the file. An editor takes no lock. Thus an edit that an editor saves while the app writes the file can be lost. A script that takes the lock, as in the example, prevents this loss. When an editor saves the file in place, the app can read a partial file. The app then shows an error, and it reads the complete file at the next change.
+
+### Change Notice
+
+When a reload finds a change that this app did not save, the side chat shows a notice under its header. The change can come from another Caliper app, a script, an agent with file access or your own edit. The notice names each mode that changed, each rule that the file added and each rule that the file removed. A change that you make in this app, with a card, a menu or settings, shows no notice. An edit that the app reads at the start of its own save also shows in the notice.
+
+Each added rule has Revoke, which removes the rule from the file, as Revoke in settings does. A mode that changed to Allow all has End, which sets Ask, as the End of the Allow all banner does. Dismiss closes the notice and keeps the file as it is. The notice stays until you act on each line or choose Dismiss. A file with errors grants nothing and does not change the notice. When the lines do not fit in the pane, the last line gives the number of the other changes.
 
 ### Invalid File
 

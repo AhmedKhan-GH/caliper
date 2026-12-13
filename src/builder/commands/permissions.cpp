@@ -13,6 +13,7 @@
 #include <iterator>
 #include <sstream>
 #include <system_error>
+#include <unordered_set>
 
 #ifdef _WIN32
 #include <process.h>
@@ -384,6 +385,24 @@ std::string agent_permissions_text(const AgentPermissionsFile& file) {
                     {"modes", {{"chat", agent_mode_name(file.chat)}, {"mcp", agent_mode_name(file.mcp)}}},
                     {"rules", rules}};
     return j.dump(2, ' ', false, json::error_handler_t::replace) + "\n";
+}
+
+AgentPermissionsChange agent_permissions_change(const AgentPermissionsFile& before, const AgentPermissionsFile& after) {
+    AgentPermissionsChange out;
+    if (before.chat != after.chat) out.modes.push_back({AgentPrincipal::chat, before.chat, after.chat});
+    if (before.mcp != after.mcp) out.modes.push_back({AgentPrincipal::mcp, before.mcp, after.mcp});
+    // An agent id holds no newline (valid_rule_agent()), so the pair is one key.
+    auto missing = [](const std::vector<AgentRule>& from, const std::vector<AgentRule>& in) {
+        std::unordered_set<std::string> held;
+        for (const AgentRule& r : in) held.insert(r.agent + '\n' + r.command);
+        std::vector<AgentRule> out;
+        for (const AgentRule& r : from)
+            if (!held.count(r.agent + '\n' + r.command)) out.push_back(r);
+        return out;
+    };
+    out.added = missing(after.rules, before.rules);
+    out.removed = missing(before.rules, after.rules);
+    return out;
 }
 
 Error write_agent_permissions(const std::string& path, const AgentPermissionsFile& file,

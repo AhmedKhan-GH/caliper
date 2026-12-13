@@ -192,13 +192,39 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     }
 
     float top = H.bottom();
+    const float bottom = in.chips.empty() ? out.input_row.y - m.pad : out.chips.y - m.gap;
+    // A button at the right of the row at `y`, as the banner's End.
+    auto row_button = [&](const std::string& word, float y) {
+        const float w = std::ceil(measure(word, ChatFont::label) + 2.0f * m.button_pad);
+        return WidgetRect{P.right() - m.pad - w, std::round(y + (m.row - m.button) * 0.5f), w, m.button};
+    };
     if (in.allow_all) {
         out.banner = {P.x, top, P.w, m.row};
-        const float ew = std::ceil(measure("End", ChatFont::label) + 2.0f * m.button_pad);
-        out.banner_end = {P.right() - m.pad - ew, std::round(top + (m.row - m.button) * 0.5f), ew, m.button};
+        out.banner_end = row_button("End", top);
         top = out.banner.bottom();
     }
-    const float bottom = in.chips.empty() ? out.input_row.y - m.pad : out.chips.y - m.gap;
+    // The permissions file's notice: its heading row with Dismiss, then one
+    // row for each line while the conversation keeps one row; the rest fold
+    // into a last row.
+    if (!in.notice.empty()) {
+        out.notice_dismiss = row_button("Dismiss", top);
+        const int room = std::max(0, (int)std::floor((bottom - top) / m.row) - 2);
+        const int n = (int)in.notice.size();
+        const int shown = n <= room ? n : std::max(0, room - 1);
+        float y = top + m.row;
+        for (int i = 0; i < shown; ++i, y += m.row) {
+            out.notice_lines.push_back({P.x, y, P.w, m.row});
+            const std::string& word = in.notice[(size_t)i].second;
+            out.notice_buttons.push_back(word.empty() ? WidgetRect{} : row_button(word, y));
+        }
+        if (shown < n) {
+            out.notice_hidden = n - shown;
+            out.notice_more = {P.x, y, P.w, m.row};
+            y += m.row;
+        }
+        out.notice = {P.x, top, P.w, y - top};
+        top = y;
+    }
     out.conversation = {P.x, top, P.w, std::max(0.0f, bottom - top)};
     return out;
 }
@@ -212,6 +238,7 @@ ChatPaneInput chat_pane_input(const ChatViewSource& source, const ChatHeader& he
     in.mode = header.agent_mode;
     in.permission = header.caliper_mode;
     in.allow_all = in.permission == "Allow all" || (parts.modes && !source.permission_note().empty());
+    if (parts.modes) in.notice = source.permission_notice();
     in.tag = header.tag;
     in.note = header.note;
     if (parts.restart) in.header_actions = source.header_actions();

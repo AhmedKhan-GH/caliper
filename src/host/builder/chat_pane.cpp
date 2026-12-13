@@ -234,6 +234,24 @@ struct ChatPane::Impl final : caliper_builder::ChatControl {
             const caliper_builder::Error e = session->set_agent_mode(caliper_builder::AgentPrincipal::chat, *mode);
             log(e ? "mode not set" : "side chat mode", caliper_builder::agent_mode_label(*mode), e ? e.code : "");
         };
+        // The notice of what another writer changed in the permissions file,
+        // its buttons and its Dismiss (app_session.h).
+        h.permission_notice = [this]() -> std::vector<std::pair<std::string, std::string>> {
+            if (!session) return {};
+            return caliper_host::permission_notice(*session);
+        };
+        h.permission_notice_act = [this](std::size_t line) {
+            if (!session) return;
+            const std::vector<std::pair<std::string, std::string>> lines = caliper_host::permission_notice(*session);
+            if (line < lines.size() && caliper_host::permission_notice_act(*session, line))
+                log(lines[line].second == "End" ? "notice ended allow all" : "notice revoked rule", lines[line].first,
+                    "");
+        };
+        h.dismiss_permission_notice = [this] {
+            if (!session) return;
+            session->dismiss_permission_change();
+            log("permissions notice dismissed", "agent-permissions.json", "");
+        };
         h.set_turn = [this](bool open) {
             return hooks.set_chat_turn ? hooks.set_chat_turn(agent_file, open) : std::string{};
         };

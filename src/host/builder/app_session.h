@@ -446,5 +446,18 @@ std::string allow_all_status(const caliper_builder::Session& s);
 // returns at the next launch. After either, that choosing the mode again
 // saves it.
 std::string permission_save_note(const caliper_builder::Session& s);
+// The side chat's notice of a change that another writer made to
+// agent-permissions.json (Session::permission_change()), empty for none: one
+// line for each mode that changed ("Side chat: Allow all, was Ask"), then
+// each rule added ("Always allow blueprint.edit for opencode"), then each
+// rule removed, each with the word of its button: "End" for a mode that
+// became Allow all, "Revoke" for an added rule, "" for the rest.
+std::vector<std::pair<std::string, std::string>> permission_notice(const caliper_builder::Session& s);
+// What the button of the notice's line `line` does: End sets that mode to
+// Ask, as the Allow all banner's End does, and Revoke removes the rule from
+// the file, as Settings' Revoke does (a failed save then shows in Settings'
+// note). False for a line without a button or a line that is gone, and for an
+// End whose save failed.
+bool permission_notice_act(caliper_builder::Session& s, std::size_t line);
 
 }  // namespace caliper_host

@@ -470,6 +470,18 @@ public:
     // another thread holds the permissions, it returns false and the next
     // call checks again. The app calls it once per frame.
     bool refresh_permissions();
+    // What another writer changed in the permissions file and the person has
+    // not dismissed: another app, a script, an agent with file access or a
+    // hand edit. It is the difference from the file as the person knows it,
+    // which the person's own choices in this app and
+    // dismiss_permission_change() keep current, to the file as last read
+    // with no errors; a file with errors changes nothing here. A Revoke of
+    // an added rule, or a new choice of a changed mode, takes that line out.
+    // Empty when there is nothing to show.
+    AgentPermissionsChange permission_change() const;
+    // The person has seen the change: the file as last read becomes the file
+    // as the person knows it.
+    void dismiss_permission_change();
 
     // The open blueprint, or nothing.
     std::optional<OpenBlueprint> open_blueprint() const;

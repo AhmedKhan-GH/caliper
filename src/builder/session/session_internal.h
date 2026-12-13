@@ -263,6 +263,14 @@ struct Session::Impl {
     // A reload changed the modes, the rules or the problems since the last
     // refresh_permissions() said so.
     bool perm_reloaded = false;
+    // The change that another writer made (Session::permission_change()):
+    // the file as the person knows it, which this app's own saves and the
+    // person's Dismiss keep current, and the file as last read with no
+    // errors, both set at the first such read. `outside` is their
+    // difference, made again only when one of them moves.
+    AgentPermissionsFile known, seen;
+    bool seen_set = false;
+    AgentPermissionsChange outside;
     std::string chat_agent;
     std::set<std::string> chat_session_rules;
     std::set<std::string> mcp_session_rules;
@@ -410,6 +418,8 @@ struct Session::Impl {
     FileStamp file_stamp() const;
     void load_perms();
     bool reload_if_changed();
+    void see_file(const AgentPermissionsFile& file);
+    void know_own_save(const AgentPermissionsFile& written);
     Error failed_save(Error e);
     Error save_perms();
     ApprovalDecision policy(const CommandDescriptor& d, const CommandInvocation& inv);

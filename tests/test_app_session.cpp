@@ -2683,6 +2683,69 @@ TEST_CASE("app session: the status bar and the settings say when the file still 
     fs::remove_all(root, ec);
 }
 
+TEST_CASE("app session: the notice names what another writer changed in agent-permissions.json, and its buttons act") {
+    using Notice = std::vector<std::pair<std::string, std::string>>;
+    const fs::path root = caliper_test::unique_temp_path("caliper-app-session-notice");
+    fs::create_directories(root / "app-data");
+    cb::SessionOptions o;
+    o.permissions_file = (root / "app-data" / "agent-permissions.json").string();
+    auto write_by_hand = [&](const std::string& text) {
+        std::ofstream(o.permissions_file, std::ios::binary | std::ios::trunc) << text;
+        fs::permissions(o.permissions_file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    };
+    auto file_rules = [&] { return cb::read_agent_permissions(o.permissions_file).file.rules; };
+    cb::Session::Open opened = cb::Session::open((root / "ws").string(), o);
+    REQUIRE(opened.error.ok());
+    cb::Session& s = *opened.session;
+    // The app's own save shows no notice.
+    REQUIRE(s.set_agent_mode(cb::AgentPrincipal::chat, cb::AgentMode::accept_edits).ok());
+    CHECK_FALSE(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s).empty());
+    // A rule that another writer adds shows with Revoke, which removes it from the file.
+    write_by_hand(R"({"version": 1, "modes": {"chat": "accept_edits"},
+                      "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for opencode", "Revoke"}});
+    CHECK(caliper_host::permission_notice_act(s, 0));
+    CHECK(file_rules().empty());
+    CHECK(caliper_host::permission_notice(s).empty());
+    CHECK_FALSE(s.refresh_permissions());
+    // A switch to Allow all from outside shows with End, which sets Ask.
+    write_by_hand(R"({"version": 1, "modes": {"chat": "allow_all", "mcp": "read_only"}})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) ==
+          Notice{{"Side chat: Allow all, was Accept edits", "End"}, {"MCP clients: Read only, was Ask", ""}});
+    CHECK_FALSE(caliper_host::permission_notice_act(s, 1));
+    CHECK(caliper_host::permission_notice_act(s, 0));
+    CHECK(cb::read_agent_permissions(o.permissions_file).file.chat == cb::AgentMode::ask);
+    CHECK(caliper_host::permission_notice(s) == Notice{{"MCP clients: Read only, was Ask", ""}});
+    // Dismiss makes the file as read what the person knows; a removal then shows with no button.
+    s.dismiss_permission_change();
+    CHECK(caliper_host::permission_notice(s).empty());
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "read_only"},
+                      "rules": [{"agent": "mcp", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    s.dismiss_permission_change();
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "read_only"}})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"Removed: Always allow panel.patch for MCP clients", ""}});
+    s.dismiss_permission_change();
+    // An edit that the app's own save reads before any reload stays another
+    // writer's change, and the person's own choice in that save shows none.
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "read_only"},
+                      "rules": [{"agent": "claude", "command": "panel.patch"}]})");
+    REQUIRE(s.set_agent_mode(cb::AgentPrincipal::mcp, cb::AgentMode::ask).ok());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for claude", "Revoke"}});
+    // A file with errors grants nothing and leaves the notice as it was.
+    write_by_hand(R"({"version": 1, "extra": 1})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for claude", "Revoke"}});
+    s.close();
+    opened.session.reset();
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE("app session: structured intervention fields survive both adapters") {
     caliper_host::AppRunControl control;
     FakeLink link;

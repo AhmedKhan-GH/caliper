@@ -181,6 +181,21 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
 // The file's JSON text.
 std::string agent_permissions_text(const AgentPermissionsFile& file);
 
+// What differs from one content of the permissions file to another: the
+// modes that changed, the side chat's first, and the rules that `after`
+// holds and `before` does not (added) or the other way round (removed),
+// each in its file's order.
+struct AgentPermissionsChange {
+    struct Mode {
+        AgentPrincipal who = AgentPrincipal::chat;
+        AgentMode before = AgentMode::ask, after = AgentMode::ask;
+    };
+    std::vector<Mode> modes;
+    std::vector<AgentRule> added, removed;
+    bool empty() const { return modes.empty() && added.empty() && removed.empty(); }
+};
+AgentPermissionsChange agent_permissions_change(const AgentPermissionsFile& before, const AgentPermissionsFile& after);
+
 // The size, modification time, identity (device and inode), permission bits
 // and owner of the permissions file, so that a change on disk, a chmod or a
 // chown included, is noticed without a read. A missing file has exists false

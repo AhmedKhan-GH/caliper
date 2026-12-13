@@ -216,6 +216,7 @@ void Session::Impl::load_perms() {
     const FileStamp before = file_stamp();
     AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
     if (r.readable) stamp = before;
+    if (r.readable && r.errors == 0) see_file(r.file);
     perms = r.file;
     saved = std::move(r.file);
     perm_errors = r.errors;
@@ -235,6 +236,7 @@ bool Session::Impl::reload_if_changed() {
     if (now == stamp) return false;
     AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
     if (r.readable) stamp = now;
+    if (r.readable && r.errors == 0) see_file(r.file);
     AgentPermissionsFile next = r.file;
     if (pending_chat) next.chat = perms.chat;
     if (pending_mcp) next.mcp = perms.mcp;
@@ -262,6 +264,32 @@ bool Session::Impl::reload_if_changed() {
     }
     if (changed) perm_reloaded = true;
     return changed;
+}
+
+// A read of the file with no errors, at open, at a reload or at the start of
+// a save: what the file holds now. The first one is also what the person
+// knows. A file with errors grants nothing and moves neither.
+void Session::Impl::see_file(const AgentPermissionsFile& file) {
+    if (!seen_set) {
+        known = file;
+        seen_set = true;
+    }
+    seen = file;
+    outside = agent_permissions_change(known, seen);
+}
+
+// A save wrote `written`: the person's own choices in it (the pending modes
+// and rules, before the save clears them) are known to the person, and
+// `written` is what the file holds.
+void Session::Impl::know_own_save(const AgentPermissionsFile& written) {
+    if (pending_chat) known.chat = perms.chat;
+    if (pending_mcp) known.mcp = perms.mcp;
+    for (const AgentRule& r : pending_added)
+        if (std::find(known.rules.begin(), known.rules.end(), r) == known.rules.end()) known.rules.push_back(r);
+    for (const AgentRule& r : pending_revoked)
+        known.rules.erase(std::remove(known.rules.begin(), known.rules.end(), r), known.rules.end());
+    seen = written;
+    outside = agent_permissions_change(known, seen);
 }
 
 Error Session::Impl::failed_save(Error e) {
@@ -299,6 +327,8 @@ Error Session::Impl::save_perms() {
         save_refused = true;
         return refused;
     }
+    // An edit that no reload read yet stays another writer's change.
+    see_file(now.file);
     AgentPermissionsFile merged = now.file;
     if (pending_chat) merged.chat = perms.chat;
     if (pending_mcp) merged.mcp = perms.mcp;
@@ -312,6 +342,7 @@ Error Session::Impl::save_perms() {
     // The stamp of the file this save wrote, so that an edit right after the
     // rename still reads as a change.
     if (Error e = write_agent_permissions(options.permissions_file, merged, &stamp)) return failed_save(e);
+    know_own_save(merged);
     perms = merged;
     saved = std::move(merged);
     pending_chat = pending_mcp = false;
@@ -564,6 +595,17 @@ bool Session::refresh_permissions() {
     if (!lock.owns_lock()) return false;
     impl_->reload_if_changed();
     return std::exchange(impl_->perm_reloaded, false);
+}
+
+AgentPermissionsChange Session::permission_change() const {
+    std::lock_guard<std::mutex> lock(impl_->perm_mutex);
+    return impl_->outside;
+}
+
+void Session::dismiss_permission_change() {
+    std::lock_guard<std::mutex> lock(impl_->perm_mutex);
+    impl_->known = impl_->seen;
+    impl_->outside = {};
 }
 
 }  // namespace caliper_builder

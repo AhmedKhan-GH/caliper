@@ -1633,6 +1633,34 @@ std::string permission_save_note(const caliper_builder::Session& s) {
     return out;
 }
 
+std::vector<std::pair<std::string, std::string>> permission_notice(const caliper_builder::Session& s) {
+    namespace cb = caliper_builder;
+    const cb::AgentPermissionsChange c = s.permission_change();
+    auto who = [](cb::AgentPrincipal p) { return p == cb::AgentPrincipal::mcp ? "MCP clients" : "Side chat"; };
+    auto rule = [](const cb::AgentRule& r) {
+        return "Always allow " + r.command + " for " + (r.agent == "mcp" ? std::string("MCP clients") : r.agent);
+    };
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const cb::AgentPermissionsChange::Mode& m : c.modes)
+        out.emplace_back(std::string(who(m.who)) + ": " + cb::agent_mode_label(m.after) + ", was " +
+                             cb::agent_mode_label(m.before),
+                         m.after == cb::AgentMode::allow_all ? "End" : "");
+    for (const cb::AgentRule& r : c.added) out.emplace_back(rule(r), "Revoke");
+    for (const cb::AgentRule& r : c.removed) out.emplace_back("Removed: " + rule(r), "");
+    return out;
+}
+
+bool permission_notice_act(caliper_builder::Session& s, std::size_t line) {
+    namespace cb = caliper_builder;
+    const cb::AgentPermissionsChange c = s.permission_change();
+    if (line < c.modes.size()) {
+        const cb::AgentPermissionsChange::Mode& m = c.modes[line];
+        return m.after == cb::AgentMode::allow_all && s.set_agent_mode(m.who, cb::AgentMode::ask).ok();
+    }
+    line -= c.modes.size();
+    return line < c.added.size() && s.revoke_agent_rule(c.added[line]);
+}
+
 #else  // !CALIPER_WITH_BUILDER
 
 // Without the builder there is no session: a chosen workspace and a command

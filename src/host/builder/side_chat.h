@@ -113,6 +113,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -120,6 +121,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 struct ImRect;
@@ -340,6 +342,12 @@ public:
         // another mode, what the banner says instead ("" or none otherwise);
         // the banner then stays, and End saves the chosen mode again.
         std::function<std::string()> permission_note;
+        // The notice of a change that another writer made to the permissions
+        // file (permission_notice() of app_session.h), the action of its
+        // line's button, and its Dismiss.
+        std::function<std::vector<std::pair<std::string, std::string>>()> permission_notice;
+        std::function<void(std::size_t line)> permission_notice_act;
+        std::function<void()> dismiss_permission_notice;
         // The HTTP server binds the open turn to this chat's token.
         std::function<std::string(bool open)> set_turn;
         std::function<caliper_builder::HistoryStepSummary()> top_step;
