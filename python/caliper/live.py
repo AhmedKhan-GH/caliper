@@ -65,6 +65,13 @@ def _ext():
     return _live
 
 
+def _wait_for_cuda_stream(stream) -> None:
+    # The only wait for CUDA work. Publisher.stop() calls it at process exit,
+    # after it releases the module lock, to retire CUDA writes that are still
+    # pending. Snapshot code (_ring.py, _convert.py) never calls it.
+    stream.synchronize()
+
+
 def data_root() -> str:
     """Return the default data root.
 
