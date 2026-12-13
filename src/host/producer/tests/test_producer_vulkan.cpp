@@ -5,6 +5,7 @@
 #include "gfx/vulkan_device.h"
 #include "producer/caliper_producer.h"
 #include "producer/caliper_producer_derive.h"
+#include "producer/cuda_pool.h"
 #include "producer/cuda_storage.h"
 #include "producer/producer_linux.h"
 
@@ -324,6 +325,33 @@ struct FailureInjection {
 FailureInjection* FailureInjection::active = nullptr;
 
 }  // namespace
+
+TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
+    Fixture fixture;
+    auto& storage = *fixture.storage;
+    OrdinaryCudaAllocation context(storage.device_ordinal());
+    REQUIRE(context.address != 0);
+    REQUIRE(context.push(context.context) == 0);
+    std::string error;
+    const uint64_t bytes = 2u << 20;
+    auto segment = linux_producer::CudaPoolSegment::create(fixture.device, context.ordinal, bytes, &error);
+    void* previous = nullptr;
+    REQUIRE(context.pop(&previous) == 0);
+    REQUIRE_MESSAGE(segment, error);
+    const auto address = segment->cuda_base();
+    auto owner = storage.register_segment(address, bytes, segment, &error);
+    REQUIRE_MESSAGE(owner, error);
+    CHECK_FALSE(storage.register_segment(address + 256, bytes - 256, segment, &error));
+    const auto tensor = fixture.import(owner, {4}, 256);
+    const auto program = compile_tensor(fixture, tensor);
+    for (int i = 1; i <= 2; ++i) {
+        const float v = float(i);
+        const std::array<float, 4> weight{v, v, v, v};
+        REQUIRE_MESSAGE(storage.copy_from_host(owner, 256, weight.data(), sizeof(weight), &error), error);
+        fixture.run(program, i);
+        CHECK(fixture.read<float>(output(fixture, program)) == std::vector<float>(4, 2 * v + 1));
+    }
+}
 
 TEST_CASE("the Linux producer retains each CUDA tensor output across another pass and removal") {
     Fixture fixture;
