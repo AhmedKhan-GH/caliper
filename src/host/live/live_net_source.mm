@@ -981,11 +981,22 @@ private:
             ever = ever_attached_;
         }
         if (!ever) {
-            // A peer can quote the request target in its close reason.
             std::string why = problem();
-            if (why.empty())
-                why = was_open ? "the server closed the connection (code " + std::to_string(e.code) + ")"
-                               : "cannot connect to " + url_.display;
+            if (!why.empty()) return fail_final(why);
+            // After Open the peer can supply any close reason, even one that looks local.
+            if (was_open) return fail_final("the server closed the connection (code " + std::to_string(e.code) + ")");
+
+            // Before Open, ws.cpp supplies socket errors from strerror and fixed
+            // upgrade diagnostics. A refused HTTP status line can include peer text.
+            why = "cannot connect to " + url_.display;
+            const auto& reason = e.reason;
+            if (reason.rfind("connect: ", 0) == 0 || reason.rfind("send: ", 0) == 0 || reason.rfind("recv: ", 0) == 0 ||
+                reason == "connect timed out" || reason == "upgrade response timed out" ||
+                reason == "upgrade response head too large" || reason == "malformed upgrade response" ||
+                reason == "bad upgrade response (Upgrade, Connection or Sec-WebSocket-Accept)" ||
+                reason == "the server chose an extension or a subprotocol nobody offered" ||
+                reason == "the peer closed the connection without a close frame")
+                why += ": " + reason;
             return fail_final(why);
         }
         set_problem(bye_reason_.empty() ? "disconnected (code " + std::to_string(e.code) + "); reconnecting"

@@ -81,6 +81,7 @@ public:
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
     std::string close_on_hello;         // a refusal before WELCOME
+    bool malformed_upgrade = false;
 
     // Producer-thread state (read through call()).
     caliper_net::ConnId conn = 0;
@@ -521,6 +522,7 @@ private:
                 if (e.type == T::Request) {
                     const int st = wire::upgrade_status(e.request, token, port());
                     if (st) server_.reject(e.conn, st);
+                    else if (malformed_upgrade) server_.accept(e.conn, {{"bad header", "test"}});
                     else server_.accept(e.conn);
                 } else if (e.type == T::Open) {
                     conn = e.conn;
@@ -1759,6 +1761,8 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     }
     why = refused("ws://127.0.0.1:" + std::to_string(dead) + "/v3/stream?token=" + p.token);
     CHECK(why.find("cannot connect") != std::string::npos);
+    CHECK(why.find("Connection refused") != std::string::npos);
+    CHECK(why.find(p.token) == std::string::npos);
     why = refused("ws://192.168.1.2:" + port + "/v3/stream?token=" + p.token);
     CHECK(why.find("loopback") != std::string::npos);
     why = refused("ws://127.0.0.1:" + port + "/v3/stream?token=short");
@@ -1807,6 +1811,14 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
     if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
     CoreGuard guard{core};
 
+    SUBCASE("a malformed upgrade reports the local cause and endpoint") {
+        p.malformed_upgrade = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find(p.url().substr(0, p.url().find('?')) + ": malformed upgrade response") != std::string::npos);
+        CHECK(log.has(why));
+    }
     SUBCASE("the peer quotes the request target before attachment") {
         p.close_on_hello = "refused /v3/stream?token=" + p.token;
         p.start();
@@ -1815,6 +1827,15 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         CHECK(why.find("code 1008") != std::string::npos);
         CHECK(why.find(p.token) == std::string::npos);
         CHECK(log.has(why));
+    }
+    SUBCASE("a peer close reason that resembles a socket error stays private") {
+        p.close_on_hello = "connect: synthetic peer text";
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find("synthetic peer text") == std::string::npos);
+        CHECK_FALSE(log.has("synthetic peer text"));
     }
     SUBCASE("control refusals and action results omit private links from the run bar and its log") {
         p.auto_attach = true;
