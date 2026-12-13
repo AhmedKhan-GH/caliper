@@ -172,6 +172,43 @@ float draw_tag(ImDrawList* dl, const BlueprintLook& L, ImVec2 p, float line_h, I
     return sternbild::text_tracked_width(L.ui, L.small_size, t.c_str(), tracking);
 }
 
+const std::string* draw_starter_questions(ImDrawList* dl, const BlueprintLook& L, const ChatLayoutMetrics& m,
+                                          ImVec2 p, float available_width) {
+    if (available_width <= 2.0f * m.button_pad) return nullptr;
+
+    static const std::string hint = "Choose a question to start a draft.";
+    static const std::string questions[] = {
+        "What do these values mean?",
+        "Which controls change this view?",
+        "What should I watch during training?",
+    };
+    const ImU32 teal = sternbild::tokens::data::verdigris.imu32;
+    draw_str(dl, L.ui, L.ui_size, p, teal, hint, available_width);
+    p.y += extent(L.ui, L.ui_size, hint, available_width).y + m.gap;
+
+    float label_width = 0.0f;
+    for (const std::string& question : questions)
+        label_width = std::max(label_width, extent(L.ui, L.ui_size, question).x);
+    const float width = std::min(available_width, std::ceil(label_width) + 2.0f * m.button_pad);
+    const float wrap = width - 2.0f * m.button_pad;
+    const std::string* selected = nullptr;
+    for (const std::string& question : questions) {
+        const float label_height = extent(L.ui, L.ui_size, question, wrap).y;
+        const float height = std::max(m.button, label_height + m.gap);
+        const ImVec2 size = v2(width, height);
+        const ImVec2 end = v2(p.x + size.x, p.y + size.y);
+        ImGui::SetCursorScreenPos(p);
+        if (ImGui::InvisibleButton(question.c_str(), size)) selected = &question;
+        const bool hovered = ImGui::IsItemHovered();
+        dl->AddRectFilled(p, end, hovered ? L.plate_hover : L.plate);
+        dl->AddRect(p, end, hovered ? sternbild::tokens::role::accent_hover.imu32 : L.accent);
+        draw_str(dl, L.ui, L.ui_size, v2(p.x + m.button_pad, p.y + (height - label_height) * 0.5f), L.text,
+                 question, wrap);
+        p.y = end.y + m.gap;
+    }
+    return selected;
+}
+
 // The mark of a tool call's or a plan entry's status.
 void status_mark(ImDrawList* dl, const BlueprintLook& L, ImVec2 c, const std::string& status) {
     const float half = std::round(3.5f * L.text_scale);
@@ -380,6 +417,13 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
     }
 
     // ---- the conversation
+    const auto can_offer_starters = [&] {
+        const ChatState state = src.state();
+        return parts_.agents && (state == ChatState::idle || state == ChatState::ready) && src.items().empty() &&
+               text_.empty() && (!parts_.faults || src.faults().empty()) &&
+               (!parts_.draft || (!src.draft_blocks() && src.draft_chips().empty())) && src.agents().has_agent;
+    };
+    const std::string* starter = nullptr;
     const ImRect conv = rr(lay.conversation);
     if (conv.GetHeight() > 1.0f && conv.GetWidth() > 1.0f) {
         ImGui::SetCursorScreenPos(conv.Min);
@@ -825,6 +869,10 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
             }
             drawn_items_ = items.size();
             follow_ = at_bottom;
+            if (can_offer_starters()) {
+                const float available_width = ImGui::GetContentRegionAvail().x - 2.0f * pad;
+                starter = draw_starter_questions(cdl, L, m, v2(x_left, ImGui::GetCursorScreenPos().y), available_width);
+            }
         }
         ImGui::EndChild();
         ImGui::PopStyleColor(2);
@@ -926,6 +974,8 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
                          lay.keys, L, enabled))
             act(a, actions);
     }
+    // Apply the click after the composer handles this frame's input and Send action.
+    if (starter && !input_active_ && can_offer_starters()) set_text(*starter);
     dl->PopClipRect();
 
     // ---- Caliper's mode menu: the three modes, and Allow all under a rule
