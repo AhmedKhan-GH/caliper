@@ -384,7 +384,7 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn("ARGS=venv --managed-python --python 3.12", venv)
         self.assertIn(f"PYDIR={runtime / 'python'}", venv)
         self.assertIn(f"ARGS=build --wheel --python {python}", build)
-        self.assertIn(f" {checkout}|", build)
+        self.assertIn(f" {checkout.resolve()}|", build)
         self.assertIn(f"ARGS=pip install --python {python}", cuda)
         self.assertIn("--index-url https://download.pytorch.org/whl/cu132", cuda)
         self.assertIn("torch==2.15.0+cu132 torchvision==0.29.1+cu132", cuda)
