@@ -326,8 +326,11 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
         name: Build the native sender
         id: netio
+        env:
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
         run: |
           "$RUNNER_TEMP/acceptance-py/bin/python" scripts/build_netio.py
+          sccache --show-stats || true
           PYTHONPATH=python "$RUNNER_TEMP/acceptance-py/bin/python" -c "import torch, torchvision, circuit_tracer, transformer_lens, sae_lens, pydantic_ai, anthropic, openai, acp.schema, pyarrow.parquet, anywidget, yaml, xdist, caliper, caliper._netio, caliper.agent; print('Test Python ready, torch', torch.__version__)"
       # Build the Python extension modules (_producer, _native and _live) in a second folder with
       # CALIPER_WITH_TORCH=OFF so they carry no LibTorch alongside Python's own torch. That folder
