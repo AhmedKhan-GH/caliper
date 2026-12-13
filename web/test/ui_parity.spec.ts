@@ -9,8 +9,8 @@
 //     outside-canvas drag termination via pointer capture, 2-D vector surface hit-testing
 //     and transformed local_pointer drag, ui.image, plot.heatmap /
 //     plot.clicked / plot.drag_line_x / plot.plot_to_pixels / plot.draw_rect, local
-//     state updates with zero outbound write commands, and refusal cards (type error,
-//     step-limit, memory-cap, invalid vector option, and canvas.reserve inside plot.begin).
+//     state updates with zero outbound write commands, sliced execution with Stop and Restart,
+//     and refusal cards (type error, memory-cap, invalid vector option, and canvas.reserve inside plot.begin).
 //
 // Group 2 (App-versus-Browser UI Piece Parity Check):
 //   Reads CALIPER_UI_PARITY_DIR (default cmake-build-release/tests/ui_parity/out) produced by
@@ -28,12 +28,11 @@ import zlib from 'node:zlib';
 import {
   PIECE_UI_TYPE_ERROR,
   PROGRAM_UI_ERROR,
-  PROGRAM_UI_OVER_LIMITS,
   PROGRAM_UI_OVER_MEMORY,
 } from '../src/codes.gen.js';
 import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
-import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
+import { appSideMissing, decodePng, recordParityMetrics, REPO, shotPath } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const APP = process.env.CALIPER_UI_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'ui_parity', 'out');
@@ -423,6 +422,7 @@ async function waitUiStats(
   panelId: string,
   opts: {
     minFrames: number;
+    expectState?: string;
     expectErrorCard?: boolean;
     expectCodes?: string[];
     expectClicks?: number;
@@ -438,12 +438,14 @@ async function waitUiStats(
         if (!ui) return false;
         const o = opts as {
           minFrames: number;
+          expectState?: string;
           expectErrorCard?: boolean;
           expectCodes?: string[];
           expectClicks?: number;
           expectStates?: Record<string, unknown>;
         };
         if (Number(ui.frames ?? 0) < o.minFrames) return false;
+        if (o.expectState !== undefined && ui.state !== o.expectState) return false;
         if (o.expectErrorCard !== undefined && Boolean(ui.errorCard) !== o.expectErrorCard) return false;
         if (o.expectCodes !== undefined && !o.expectCodes.includes(ui.code)) return false;
         if (o.expectClicks !== undefined && Number(ui.stateValues?.boost_clicks) !== o.expectClicks) return false;
@@ -1109,34 +1111,193 @@ end }
     expect(pageErrors).toEqual([]);
   });
 
-  test('the synchronous browser draw retains its step guard', async ({ page }, info) => {
-    // Use a finite loop above the guard so a regression still returns control to the page.
-    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
-    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
-      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+  test.describe('Sliced Browser UI Pieces', () => {
+    const panel = 'slice';
+    const instrument = 'sliced_luau';
+
+    test.beforeEach(async ({ page }, info) => {
+      test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+      if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+        appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+      }
+      // The Playwright runner enforces this hang guard outside the page.
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 800, height: 600 });
+    });
+
+    async function openPiece(page: Page, source: string) {
+      const pageErrors: string[] = [];
+      const consoleLines: string[] = [];
+      page.on('pageerror', (e) => pageErrors.push(e.message));
+      page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+      const mock = standaloneUiMock(instrument, panel, 'Sliced Luau', source, {}, false);
+      await mockApp(page, mock, WASM);
+      await openBlueprint(page, instrument);
+      return { mock, consoleLines, pageErrors };
     }
-    test.setTimeout(180_000);
 
-    const pageErrors: string[] = [];
-    const consoleLines: string[] = [];
-    page.on('pageerror', (e) => pageErrors.push(e.message));
-    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+    async function widgetCenter(page: Page, stats: UiStats, kind: string, label: string) {
+      const widget = stats.widgets.find((w) => w.kind === kind && w.label === label);
+      expect(widget, `${label} widget reported`).toBeDefined();
+      const box = await page.locator(`[data-panel="${panel}"] canvas`).boundingBox();
+      expect(box, 'UI piece canvas is visible').not.toBeNull();
+      const [x, y, w, h] = widget!.rect;
+      return { x: box!.x + x + w / 2, y: box!.y + y + h / 2 };
+    }
 
-    const source = '--!strict\nlocal function draw(_ctx: UiContext): ()\n' +
-      '    local acc = 0\n    for _i = 1, 200000000 do\n        acc += 1\n    end\n' +
-      '    ui.text("Result " .. tostring(acc))\nend\n' +
-      'return { draw = draw }\n';
-    const mock = standaloneUiMock('slow_luau', 'panel', 'Bounded Luau', source, {}, false);
-    await mockApp(page, mock, WASM);
-    await page.setViewportSize({ width: 800, height: 600 });
-    await openBlueprint(page, 'slow_luau');
-    const stats = await waitUiStats(page, 'panel', {
-      minFrames: 1,
-      expectErrorCard: true,
-      expectCodes: [PROGRAM_UI_OVER_LIMITS],
-    }, consoleLines);
-    expect(stats.message).toContain('step limit');
-    expect(pageErrors).toEqual([]);
+    async function clickControl(page: Page, stats: UiStats, label: string) {
+      const { x, y } = await widgetCenter(page, stats, 'button', label);
+      const nextFrame = () => page.evaluate(() => new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }));
+      // Pace input with browser frames. Held and Stopped do not advance the piece frame count.
+      await page.mouse.move(x, y);
+      await nextFrame();
+      await page.mouse.down();
+      await nextFrame();
+      await page.mouse.up();
+    }
+
+    test('Finite Module Completion Across Browser Frames', async ({ page }) => {
+      // Keep the accumulator from the former step guard fixture. It runs once, before the first draw.
+      const source = `--!strict
+local total = 0
+for _i = 1, 200000000 do
+    total += 1
+end
+return { draw = function(_ctx: UiContext): ()
+    ui.button(string.format("Result %d", total))
+    state.set("slice_total", total)
+end }
+`;
+      // Observe from page load because the module can finish before a runner-side poll.
+      await page.addInitScript((id) => {
+        const w = window as any;
+        const observe = () => {
+          const stats: UiStats | undefined = w.caliperBlueprint?.debugState().uiPieces?.[id]?.stats;
+          if (stats?.state === 'held' && stats.heldMark && stats.frames === 0) {
+            w.__heldBeforeFirstDraw = true;
+          } else if (!stats?.frames) {
+            requestAnimationFrame(observe);
+          }
+        };
+        requestAnimationFrame(observe);
+      }, panel);
+
+      const { consoleLines, pageErrors } = await openPiece(page, source);
+      const complete = await waitUiStats(page, panel, {
+        minFrames: 1, expectState: 'ready', expectErrorCard: false, expectStates: { slice_total: 200_000_000 },
+      }, consoleLines);
+      expect(await page.evaluate(() => (window as any).__heldBeforeFirstDraw), 'Held before the first result').toBe(true);
+      expect(complete.widgets.some((w) => w.label === 'Result 200000000')).toBe(true);
+      expect(pageErrors).toEqual([]);
+    });
+
+    test('Held Draw Output, Stop, and Fresh Restart', async ({ page }) => {
+      const source = `--!strict
+local marker = 0
+return { draw = function(_ctx: UiContext): ()
+    if ui.button("Set Marker") then
+        marker += 1
+    end
+    local loop = ui.button("Start Loop")
+    local swatch = canvas.reserve("Result", 32, 32)
+    local color = if loop then theme.rule elseif marker == 0 then theme.accent else theme.warning
+    canvas.rect_filled(swatch.x, swatch.y, swatch.w, swatch.h, color)
+    if loop then
+        state.set("unfinished_write", true)
+        while true do end
+    end
+    state.set("slice_marker", marker)
+end }
+`;
+      const { consoleLines, pageErrors } = await openPiece(page, source);
+      const waitState = (state: string, expectStates?: Record<string, unknown>) =>
+        waitUiStats(page, panel, { minFrames: 1, expectState: state, expectErrorCard: false, expectStates }, consoleLines);
+      const initial = await waitState('ready', { slice_marker: 0 });
+      const center = await widgetCenter(page, initial, 'canvas', 'Result');
+      const clip = { x: Math.floor(center.x), y: Math.floor(center.y), width: 1, height: 1 };
+      const swatch = async () => decodePng(await page.screenshot({ clip })).at(0, 0);
+      const initialColor = await swatch();
+
+      await clickControl(page, initial, 'Set Marker');
+      const complete = await waitState('ready', { slice_marker: 1 });
+      const completeColor = await swatch();
+      expect(completeColor).not.toEqual(initialColor);
+
+      await clickControl(page, complete, 'Start Loop');
+      const held = await waitState('held');
+      expect(held.heldMark).toBe(true);
+      expect(held.stateValues.slice_marker).toBe(1);
+      expect(held.stateValues.unfinished_write).toBeUndefined();
+      expect(await swatch()).toEqual(completeColor);
+
+      const lock = page.getByRole('button', { name: 'Lock Layout' });
+      await expect(lock).toHaveAttribute('aria-pressed', 'false');
+      await lock.click();
+      await expect(lock).toHaveAttribute('aria-pressed', 'true');
+      const stillHeld = await waitState('held');
+      expect(stillHeld.frames).toBe(held.frames);
+
+      await clickControl(page, stillHeld, 'Stop');
+      const stopped = await waitState('stopped');
+      expect(stopped.frames).toBe(held.frames);
+      expect(stopped.stateValues.slice_marker).toBe(1);
+      expect(stopped.stateValues.unfinished_write).toBeUndefined();
+      expect(await swatch()).toEqual(completeColor);
+
+      await clickControl(page, stopped, 'Restart');
+      const restarted = await waitState('ready', { slice_marker: 0 });
+      expect(restarted.stateValues.unfinished_write).toBeUndefined();
+      expect(await swatch()).toEqual(initialColor);
+      const localState = await page.evaluate(() => (window as any).caliperBlueprint.debugState().localState);
+      expect(localState.unfinished_write).toBeUndefined();
+      expect(pageErrors).toEqual([]);
+    });
+
+    test('Pre-Draw Module Loop and Source Replacement', async ({ page }) => {
+      const source = `--!strict
+local function initialize(): ()
+    while true do end
+end
+initialize()
+return { draw = function(_ctx: UiContext): ()
+    state.set("first_output", "old module")
+end }
+`;
+      const { mock, consoleLines, pageErrors } = await openPiece(page, source);
+      const waitState = (state: string) =>
+        waitUiStats(page, panel, { minFrames: 0, expectState: state, expectErrorCard: false }, consoleLines);
+      const held = await waitState('held');
+      expect(held.heldMark).toBe(true);
+      expect(held.frames).toBe(0);
+      expect(held.stateValues.first_output).toBeUndefined();
+
+      await clickControl(page, held, 'Stop');
+      const stopped = await waitState('stopped');
+      expect(stopped.frames).toBe(0);
+      expect(stopped.stateValues.first_output).toBeUndefined();
+
+      await clickControl(page, stopped, 'Restart');
+      const heldAgain = await waitState('held');
+      expect(heldAgain.frames).toBe(0);
+
+      // The page's normal panel.data refresh supplies a different piece to the same mount.
+      const replacement = mock.data[instrument][panel];
+      replacement.version = 'v2';
+      replacement.data.ui_piece.piece.hash = 'sha256:' + '1'.repeat(64);
+      replacement.data.ui_piece.source = `--!strict
+return { draw = function(_ctx: UiContext): ()
+    ui.button("Replacement")
+    state.set("first_output", "replacement")
+end }
+`;
+      const complete = await waitUiStats(page, panel, {
+        minFrames: 1, expectState: 'ready', expectErrorCard: false, expectStates: { first_output: 'replacement' },
+      }, consoleLines);
+      expect(complete.widgets.some((w) => w.label === 'Replacement')).toBe(true);
+      expect(pageErrors).toEqual([]);
+    });
   });
 
   test('sources.tensor/table/resource, cross-panel picks.select, and cmd.run stay local with zero write commands', async ({ page }, info) => {
