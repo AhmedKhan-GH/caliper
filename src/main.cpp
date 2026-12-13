@@ -396,6 +396,24 @@ sternbild::DesktopZoom read_desktop_zoom() {
     return zoom;
 }
 
+std::string save_desktop_zoom(const sternbild::DesktopZoom& zoom) {
+    const std::string path = caliper::app_data_path(kZoomFile);
+    const std::string tmp = path + ".tmp";
+    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
+    if (!file) return "Could not open the temporary file";
+    file << caliper_net::Json::object_of({{"half_steps", zoom.half_steps}}).dump() << '\n';
+    file.close();
+
+    std::error_code ec;
+    if (file) {
+        std::filesystem::rename(tmp, path, ec);
+        if (!ec) return {};
+    }
+    std::error_code ignored;
+    std::filesystem::remove(tmp, ignored);
+    return ec ? ec.message() : "Could not write the temporary file";
+}
+
 void zoom_shortcuts(sternbild::DesktopZoom& zoom) {
     // ImGui maps Command to Ctrl on macOS. The main keyboard's plus
     // sign is Shift+Equal. Exact chords leave unmodified text and tabs alone.
@@ -1045,9 +1063,8 @@ public:
             // Settings and shortcuts share the same choice. The next frame
             // applies it to every window at once.
             if (zoom_.half_steps != previous_zoom) {
-                const auto settings = caliper_net::Json::object_of({{"half_steps", zoom_.half_steps}});
-                if (!caliper_host::cli_detail::write_file(caliper::app_data_path(kZoomFile), settings.dump() + "\n"))
-                    landing_.log("settings", kZoomFile, "Could not save interface zoom");
+                const std::string error = save_desktop_zoom(zoom_);
+                if (!error.empty()) landing_.log("settings", kZoomFile, "Could not save interface zoom. " + error);
             }
 
             // The captures: a read-back that has finished on the GPU answers
