@@ -374,6 +374,8 @@ struct ExternalBuffer {
     // StorageReadWrite binding, thus no program of the layer can write it.
     bool read_only = false;
     const char* label = nullptr;
+    // Keeps a non-transient host allocation accessible through the last device use.
+    std::shared_ptr<void> owner;
 };
 struct ExternalTexture {
     ExternalKind kind = ExternalKind::MetalTexture;
@@ -555,6 +557,8 @@ protected:
     virtual bool on_import_texture(uint32_t slot, const ExternalTexture& ext, ImportResult* r) = 0;
     // Encodes and commits a validated frame. Reports completion with complete(serial).
     virtual bool on_submit(Serial s, const Frame& frame, Stats* stats, std::string* error) = 0;
+    // Fence-backed devices can report queue progress before the core retires handles.
+    virtual void on_poll() {}
     virtual bool on_wait(Serial s) = 0;
     // Encodes a copy of the region, ordered after serial s - 1, and completes as serial s.
     virtual bool on_read_texture(Serial s, uint32_t readback_slot, uint32_t texture_slot,

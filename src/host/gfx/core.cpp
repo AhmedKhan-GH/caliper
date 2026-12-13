@@ -324,6 +324,18 @@ public:
     struct Deferred { uint64_t id; Serial serial; };
     std::vector<Deferred> deferred;
     std::shared_ptr<CompletionSink> sink = std::make_shared<CompletionSink>();
+    // Validation visits a resource more than once. Save its prior use only on the
+    // first visit. A refused frame has no serial and must not delay retirement.
+    std::vector<std::pair<Serial*, Serial>> prior_uses;
+    void mark_use(Serial& last, Serial serial) {
+        if (last == serial) return;
+        prior_uses.emplace_back(&last, last);
+        last = serial;
+    }
+    void restore_uses() {
+        for (const auto& use : prior_uses) *use.first = use.second;
+        prior_uses.clear();
+    }
     Serial next_serial = 1;
     uint64_t epoch = 0;   // one per frame validation
     Stats stats;
@@ -359,19 +371,19 @@ bool Core::validate_groups(const char* what, size_t index, const ProgramInfo& P,
                         auto* b = buffers.get(e.buffer.id);
                         if (b == nullptr)
                             return fail(fmt("%s %zu: bind group %u refers to a released buffer", what, index, g));
-                        b->last_use = s;
+                        mark_use(b->last_use, s);
                     }
                     if (e.texture) {
                         auto* t = textures.get(e.texture.id);
                         if (t == nullptr)
                             return fail(fmt("%s %zu: bind group %u refers to a released texture", what, index, g));
-                        t->last_use = s;
+                        mark_use(t->last_use, s);
                     }
                     if (e.sampler) {
                         auto* sm = samplers.get(e.sampler.id);
                         if (sm == nullptr)
                             return fail(fmt("%s %zu: bind group %u refers to a released sampler", what, index, g));
-                        sm->last_use = s;
+                        mark_use(sm->last_use, s);
                     }
                 }
                 gslot->checked = epoch;
@@ -387,7 +399,7 @@ bool Core::validate_groups(const char* what, size_t index, const ProgramInfo& P,
                             return fail(fmt("%s %zu: bind group %u binds the pass's own %s target as a texture", what,
                                             index, g, kTarget[t]));
                 }
-            gslot->last_use = s;
+            mark_use(gslot->last_use, s);
             verified[g] = gs[g].id;
         }
         for (size_t j = 0; j < bg.entries.size(); ++j) {
@@ -434,15 +446,15 @@ bool Core::validate_frame(const Frame& f, Serial s, Stats* st) {
             const uint64_t need = c->offset + uint64_t(c->row_pitch) * (t->info.height - 1) + row;
             if (need > b->info.size)
                 return fail(fmt("pass %zu: a copy reads past the end of its buffer", pass_index));
-            b->last_use = s;
-            t->last_use = s;
+            mark_use(b->last_use, s);
+            mark_use(t->last_use, s);
             st->copies++;
             st->bytes_copied_on_gpu += row * t->info.height;
         } else if (const auto* d = std::get_if<DispatchPass>(&pass)) {
             auto* p = pipelines.get(d->pipeline.id);
             if (p == nullptr || !p->info.compute)
                 return fail(fmt("pass %zu: a dispatch names a released, unknown or render pipeline", pass_index));
-            p->last_use = s;
+            mark_use(p->last_use, s);
             if (d->x < 1 || d->y < 1 || d->z < 1 || d->x > 65535 || d->y > 65535 || d->z > 65535)
                 return fail(fmt("pass %zu: a dispatch takes 1 to 65,535 workgroups in each dimension", pass_index));
             uint64_t verified[kMaxBindGroups] = {};
@@ -453,7 +465,7 @@ bool Core::validate_frame(const Frame& f, Serial s, Stats* st) {
                 auto* ts = textures.get(t.id);
                 if (ts == nullptr || !(ts->info.usage & kStorageTex))
                     return fail(fmt("pass %zu: a dispatch writes a released texture or one without kStorageTex", pass_index));
-                ts->last_use = s;
+                mark_use(ts->last_use, s);
             }
             st->dispatches++;
         } else if (const auto* r = std::get_if<RenderPass>(&pass)) {
@@ -464,21 +476,21 @@ bool Core::validate_frame(const Frame& f, Serial s, Stats* st) {
             if (color == nullptr || !(color->info.usage & kRenderTarget) || is_depth_format(color->info.format))
                 return fail(fmt("pass %zu: the target's colour texture is missing, released or not a colour render target", pass_index));
             const uint32_t W = color->info.width, H = color->info.height;
-            color->last_use = s;
+            mark_use(color->last_use, s);
             const Format color_format = color->info.format;
             if (tg.id) {
                 auto* t = textures.get(tg.id.id);
                 if (t == nullptr || !(t->info.usage & kRenderTarget) || t->info.format != Format::RG32Uint ||
                     t->info.width != W || t->info.height != H)
                     return fail(fmt("pass %zu: the ID target must be a live RG32Uint render target of the colour's size", pass_index));
-                t->last_use = s;
+                mark_use(t->last_use, s);
             }
             if (tg.depth) {
                 auto* t = textures.get(tg.depth.id);
                 if (t == nullptr || !(t->info.usage & kRenderTarget) || t->info.format != Format::Depth32Float ||
                     t->info.width != W || t->info.height != H)
                     return fail(fmt("pass %zu: the depth target must be a live Depth32Float render target of the colour's size", pass_index));
-                t->last_use = s;
+                mark_use(t->last_use, s);
             }
             const uint64_t arena_size = list.arena().size;
             const Texture targets[3] = {tg.color, tg.id, tg.depth};
@@ -495,7 +507,7 @@ bool Core::validate_frame(const Frame& f, Serial s, Stats* st) {
                     if (pi->desc.color_format != color_format || pi->desc.id_target != bool(tg.id) ||
                         pi->desc.depth != bool(tg.depth))
                         return fail(fmt("draw %zu: the pipeline's attachments do not match the target", index));
-                    p->last_use = s;
+                    mark_use(p->last_use, s);
                     last_pipeline = rec.pipeline.id;
                     std::fill(std::begin(verified), std::end(verified), 0);
                 }
@@ -513,7 +525,7 @@ bool Core::validate_frame(const Frame& f, Serial s, Stats* st) {
                     if (vb.offset % 4 != 0)
                         return fail(fmt("draw %zu: vertex slot %u's offset %llu is not a multiple of 4", index, i,
                                         (unsigned long long)vb.offset));
-                    b->last_use = s;
+                    mark_use(b->last_use, s);
                     const VertexLayout& lay = pi->desc.vertex_layouts[i];
                     const uint64_t end = pi->layout_end[i];
                     if (end == 0) continue;
@@ -540,7 +552,7 @@ bool Core::validate_frame(const Frame& f, Serial s, Stats* st) {
                         return fail(fmt("draw %zu: the index offset is not a multiple of 4", index));
                     if (rec.index_offset > b->info.size || uint64_t(rec.count) * 4 > b->info.size - rec.index_offset)
                         return fail(fmt("draw %zu reads past the end of its index buffer", index));
-                    b->last_use = s;
+                    mark_use(b->last_use, s);
                 }
                 ++index;
             }
@@ -1142,6 +1154,7 @@ void Backend::release(uint64_t id) {
 }
 
 void Backend::poll() {
+    on_poll();
     Core& c = *core_;
     const Serial through = c.through();
     for (size_t i = 0; i < c.deferred.size();) {
@@ -1296,12 +1309,17 @@ Serial Backend::submit(Frame&& frame) {
     const auto t0 = std::chrono::steady_clock::now();
     const Serial s = c.next_serial;
     Stats st;
-    if (!c.validate_frame(frame, s, &st)) return 0;
+    if (!c.validate_frame(frame, s, &st)) {
+        c.restore_uses();
+        return 0;
+    }
     std::string err;
     if (!on_submit(s, frame, &st, &err)) {
+        c.restore_uses();
         c.fail("submit: " + err);
         return 0;
     }
+    c.prior_uses.clear();
     c.next_serial++;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     c.stats.submits++;
