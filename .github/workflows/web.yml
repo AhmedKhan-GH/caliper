@@ -94,6 +94,34 @@ jobs:
       # Builds into web/wasm/build and copies the three files into
       # python/caliper/_web/, as in a checkout. It refuses another Emscripten.
       - run: python scripts/build_wasm.py
+      # Offer only the Release module and its checksums to Build on this PR.
+      - name: Stage the PR views
+        id: stage-pr-views
+        if: ${{ github.event_name == 'pull_request' && !inputs.nightly }}
+        continue-on-error: true
+        run: |
+          PYTHONPATH=scripts python -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          import wasm_views
+
+          stage = Path(os.environ["RUNNER_TEMP"]) / "caliper-pr-views"
+          stage.mkdir()
+          files = {name: (wasm_views.PACKAGE_WEB / name).read_bytes() for name in wasm_views.FILES}
+          wasm_views.install(files, [stage])
+          checksums = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+          (stage / "sha256.json").write_text(json.dumps(checksums), encoding="utf-8")
+          PY
+      - name: Save the PR views
+        if: ${{ github.event_name == 'pull_request' && !inputs.nightly && steps.stage-pr-views.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/caliper-pr-views
+          key: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
       # The module on its own, in Playwright's Chromium headless shell on SwiftShader.
       - name: Check the module
         if: ${{ !inputs.nightly }}
