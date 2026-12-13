@@ -780,6 +780,11 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     if (pick_write_out) pick_write_out->reset();
     if (cursor_writes_out) cursor_writes_out->clear();
     if (!has_piece_) return false;
+    if (content_max.x <= content_min.x || content_max.y <= content_min.y) {
+        // A collapsed canvas keeps the current draw and takes no new snapshot.
+        host_.draw(content_min, content_max, {}, {});
+        return false;
+    }
 
     if (!active_input_) {
         active_input_ = frame_input(content_min, content_max, dt);

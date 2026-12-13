@@ -2837,6 +2837,18 @@ UiPanelDrawOutput UiPanelHost::draw(
     UiPanelDrawOutput out;
     out.frames = impl_->frames;
 
+#ifdef __EMSCRIPTEN__
+    auto* browser = impl_->browser.get();
+    if (browser && (content_max.x <= content_min.x || content_max.y <= content_min.y)) {
+        // A hidden canvas has no display frame. Keep the private frame open,
+        // but retire its input and prevent a late popup from reopening.
+        impl_->input.release();
+        impl_->last_good_frame.dismiss_overlays();
+        impl_->pending_frame.dismiss_overlays();
+        browser->control_frame = -1;
+        return out;
+    }
+#endif
     if (impl_->foreign_review.has_value()) {
         const bool clicked = draw_ui_foreign_review_card(
             content_min, content_max, *impl_->foreign_review, look, &out.widgets);
@@ -2861,7 +2873,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 #else
-    auto* browser = impl_->browser.get();
     if (browser && impl_->has_piece) {
         if (browser->pressed()) {
             const bool restart = browser->stopped;
