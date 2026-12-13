@@ -145,7 +145,6 @@ class _Route:
             if self.closed:
                 return
             self.closed = True
-            self.ring._retire_cuda_views()
             try:
                 self.ring.flush(timeout=1.0)
             except Exception:

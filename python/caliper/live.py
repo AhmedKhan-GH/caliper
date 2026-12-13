@@ -288,9 +288,6 @@ class SessionTransport:
         freed.
         """
         with _ring.LOCK:
-            ring = self._ring_ref() if self._ring_ref is not None else None
-            if ring is not None:
-                ring._retire_cuda_views()
             with self._lock:
                 self._views.clear()
                 if not self._client.closed:
@@ -301,6 +298,13 @@ class SessionTransport:
                 if self._viewer_log is not None:
                     self._viewer_log.close()
                     self._viewer_log = None
+            # The native close marks the session closed before it clears the
+            # rows, so a reader keeps its last frame. The ring forgets its CUDA
+            # views only after that. A removal before the close clears a row of
+            # an open session, and a fork child cannot remove a view at all.
+            ring = self._ring_ref() if self._ring_ref is not None else None
+            if ring is not None:
+                ring._retire_cuda_views()
             _OPEN.discard(self)
 
     def _bind_ring(self, ring) -> None:

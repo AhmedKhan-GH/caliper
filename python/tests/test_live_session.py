@@ -549,6 +549,60 @@ def test_cuda_snapshot_waits_for_writer_stream_and_cpu_claim(cuda_session, cuda_
 
 
 @pytest.mark.gpu
+def test_cuda_close_keeps_the_last_frame_for_the_reader(cuda_session, cuda_device, monkeypatch, cpu_reader):
+    import caliper
+    monkeypatch.setattr(cuda_session, "attached", lambda: True)
+    x = torch.full((4, 4), 3.0, device=cuda_device)
+    assert caliper.show(x, name="last", rate=0)
+    caliper.flush(timeout=READER_GUARD_S)
+    assert cuda_session.segment("last").published()[1] == 1
+    client = cuda_session._client
+    seen = {}
+
+    class ReadAtClose:
+        """The reader takes its first look at the instant before the native close."""
+
+        def __getattr__(self, name):
+            return getattr(client, name)
+
+        def close(self):
+            seen["frame"] = cpu_reader("last")
+            client.close()
+
+    cuda_session._client = ReadAtClose()
+    cuda_session.close()
+    assert seen["frame"] is not None
+    (seq, *_), (payload, _, _) = seen["frame"]
+    assert seq == 1
+    np.testing.assert_array_equal(payload, np.full(16, 3.0, dtype=np.float32))
+
+
+@pytest.mark.gpu
+def test_cuda_close_in_a_fork_child_leaves_the_session(cuda_session, cuda_device, monkeypatch, cpu_reader):
+    import caliper
+    from caliper import _ring
+    monkeypatch.setattr(cuda_session, "attached", lambda: True)
+    x = torch.full((4, 4), 5.0, device=cuda_device)
+    assert caliper.show(x, name="kept", rate=0)
+    caliper.flush(timeout=READER_GUARD_S)
+    # The child owns the module lock that its parent thread holds at the fork.
+    with _ring.LOCK:
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                cuda_session.close()
+                code = 0
+            finally:
+                os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    assert not cuda_session.closed
+    frame = cpu_reader("kept")
+    assert frame is not None and frame[0][0] == 1
+
+
+@pytest.mark.gpu
 def test_cuda_reentrant_flush_before_copy(cuda_session, cuda_device, monkeypatch):
     from torch.utils._python_dispatch import TorchDispatchMode
 
