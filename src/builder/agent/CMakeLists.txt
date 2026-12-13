@@ -97,17 +97,36 @@ endif()
 
 if(BUILD_TESTS)
     # CALIPER_BUILDER_TEST_PYTHON is defined and validated in src/builder/CMakeLists.txt.
-    if(CALIPER_BUILDER_TEST_PYTHON)
+    set(_agent_py "${CALIPER_BUILDER_TEST_PYTHON}")
+    if(NOT "${_CALIPER_CI_AGENT_TEST_PYTHON}" STREQUAL "")
+        get_filename_component(_agent_py "${_CALIPER_CI_AGENT_TEST_PYTHON}" ABSOLUTE
+            BASE_DIR "${CMAKE_SOURCE_DIR}")
+        set(_agent_py_error "")
+        if(EXISTS "${_agent_py}")
+            _caliper_probe_builder_python("${_agent_py}" _agent_py_ok _agent_py_err)
+            if(NOT _agent_py_ok)
+                set(_agent_py_error "${_agent_py} lacks required builder/agent test dependencies:\n${_agent_py_err}\n")
+            endif()
+        else()
+            set(_agent_py_error "The Python interpreter for builder_agent_py does not exist: ${_agent_py}\n")
+        endif()
+        # CI fails the agent test group on a bad override. The full build and other checks can still run.
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ci-python-check.txt" "${_agent_py_error}")
+        if(_agent_py_error)
+            set(_agent_py "")
+        endif()
+    endif()
+    if(_agent_py)
         set(_agent_pytest_args -q -p no:cacheprovider)
         execute_process(
-            COMMAND "${CALIPER_BUILDER_TEST_PYTHON}" -I -c "import xdist"
+            COMMAND "${_agent_py}" -I -c "import xdist"
             RESULT_VARIABLE _xdist_rc
             OUTPUT_QUIET ERROR_QUIET)
         if(_xdist_rc EQUAL 0)
             list(APPEND _agent_pytest_args -n auto --dist worksteal)
         endif()
         add_test(NAME builder_agent_py
-            COMMAND "${CALIPER_BUILDER_TEST_PYTHON}" -m pytest ${_agent_pytest_args}
+            COMMAND "${_agent_py}" -m pytest ${_agent_pytest_args}
                     --basetemp=${CMAKE_CURRENT_BINARY_DIR}/pytest-tmp
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
