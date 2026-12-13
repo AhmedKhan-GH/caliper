@@ -290,23 +290,14 @@ jobs:
           else
             cmake --build cmake-build-release --parallel --target caliper-agent-conformance caliper-acp-harness caliper_interp_piece_gpu
           fi
-      # The initial configure checks the light Python. Report its result here to keep agent setup
-      # failures separate from the full build and the other checks.
+      # Check the light Python after the build so an import failure or timeout affects only the agent tests.
       - timeout-minutes: 45
         name: Check the agent Python for builder_agent_py
         id: agent_python_check
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
-        run: |
-          check=cmake-build-release/src/builder/agent/ci-python-check.txt
-          if [ ! -f "$check" ]; then
-            echo "::error::CMake did not check the Python interpreter for builder_agent_py"
-            exit 1
-          fi
-          if [ -s "$check" ]; then
-            echo "::error::CMake could not validate the Python interpreter for builder_agent_py"
-            cat "$check"
-            exit 1
-          fi
+        run: >-
+          "$RUNNER_TEMP/agent-py/bin/python" -I -c
+          "import numpy, pydantic_ai, anthropic, openai, pytest, acp.schema, xdist"
       # The caliper-agent pytest suite (src/builder/agent/tests/), including conformance and ACP
       # schema validation. A skip here means CI did not select the agent Python.
       # With pytest-xdist installed above, CMake wires -n auto --dist worksteal into builder_agent_py.
