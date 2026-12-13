@@ -29,6 +29,9 @@
 #include "pages/landing_screen.h"
 
 #include "pages/app_icon.h"
+#if CALIPER_WITH_BUILDER
+#include "pages/project_loading.h"
+#endif
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui/work_area.h"
@@ -449,12 +452,8 @@ bool list_table(const char* id, int columns, ImVec2 size, ImGuiTableFlags extra)
     return open;
 }
 
-// A heading inside the content area: the title in caliper_teal_light, the UI
-// face at the label size, uppercase and tracked as the site does, then the
-// subtitle in secondary, on a key-button-tall line over a caliper_teal_rule
-// rule across the column's whole width. `right_w` (measured by the caller) leaves room at
-// the line's right end, where the cursor is left for a key button; otherwise
-// the cursor goes below the rule.
+// A teal heading and optional subtitle sit above the section rule. The cursor
+// goes below the rule unless the caller reserves room for a right-hand control.
 void section_heading(const char* title, const char* subtitle, float right_w = 0.0f) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -469,7 +468,7 @@ void section_heading(const char* title, const char* subtitle, float right_w = 0.
     ImGui::PopFont();
     const float ty = std::floor(at.y + (line - text_h) * 0.5f);
     const float tracking = kHeadingTracking * size;
-    sternbild::text_tracked(dl, ui, size, ImVec2(std::floor(at.x), ty), col::caliper_teal_light, upper_title, tracking);
+    sternbild::text_tracked(dl, ui, size, ImVec2(std::floor(at.x), ty), col::selection_mark, upper_title, tracking);
     float x = at.x + sternbild::text_tracked_width(ui, size, upper_title, tracking);
     if (subtitle && *subtitle) {
         ImGui::PushFont(ui, font_size::ui_small);
@@ -480,7 +479,7 @@ void section_heading(const char* title, const char* subtitle, float right_w = 0.
     }
     const float rule_y = std::floor(at.y + line + tokens::space::s1);
     const ImVec2 win = ImGui::GetWindowPos();
-    sternbild::rule_h(dl, std::floor(win.x), std::floor(win.x + ImGui::GetWindowWidth()), rule_y, col::caliper_teal_rule);
+    sternbild::rule_h(dl, std::floor(win.x), std::floor(win.x + ImGui::GetWindowWidth()), rule_y, col::rule);
     if (right_w > 0.0f) {
         ImGui::SetCursorScreenPos(ImVec2(at.x + width - right_w, at.y));
         return;
@@ -497,8 +496,30 @@ void heading_done(ImVec2 at) {
     ImGui::Dummy(ImVec2(0.0f, 0.0f));
 }
 
+bool is_mnist_demo(const BuiltInDemo& demo) {
+    return demo.id == "mnist" && demo.demo_dir.empty();
+}
+
+void draw_demo_questions(const BuiltInDemo& demo) {
+    if (demo.part_names.empty()) return;
+    section_heading("Instruments", nullptr);
+    ImFont* ui = sternbild::fonts().ui;
+    for (size_t i = 0; i < demo.part_names.size(); ++i) {
+        cell_wrapped(demo.part_names[i].c_str(), ui, font_size::ui, col::parchment);
+#if CALIPER_WITH_BUILDER
+        if (demo.part_ids.size() == demo.part_names.size()) {
+            if (const auto* guide = caliper_host::mnist_instrument_guide(demo.part_ids[i])) {
+                const std::string question(guide->question);
+                cell_wrapped(question.c_str(), ui, font_size::ui_small, col::secondary);
+            }
+        }
+#endif
+        ImGui::Spacing();
+    }
+}
+
 // A ruled fill-in line (SPEC §6.4): no box, no fill, only a 1 px rule under
-// the text that turns caliper_teal while editing. Returns true on Enter.
+// the text that turns teal while editing. Returns true on Enter.
 bool ruled_input(const char* id, const char* hint, std::string* text, float width, bool* active) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32_BLACK_TRANS);
@@ -515,7 +536,7 @@ bool ruled_input(const char* id, const char* hint, std::string* text, float widt
     const ImVec2 mn = ImGui::GetItemRectMin();
     const ImVec2 mx = ImGui::GetItemRectMax();
     sternbild::rule_h(ImGui::GetWindowDrawList(), std::floor(mn.x), std::floor(mx.x), std::floor(mx.y) - 1.0f,
-                      *active ? col::caliper_teal : col::rule);
+                      *active ? col::focus_indicator : col::rule);
     return entered;
 }
 
@@ -780,12 +801,12 @@ void LandingScreen::draw(const Context& ctx) {
 
     // Teal for selection and focus on this screen: the shared controls' focus
     // rings, key hints and sort marks (sternbild::kCaliperAccent), ImGui's own
-    // keyboard focus outline, and selected text in a field. Bronze stays only
-    // on New Project.
+    // keyboard focus outline, and selected text in a field. Gold marks the
+    // primary action.
     const sternbild::AccentScope accent(sternbild::kCaliperAccent);
     ImGui::PushFont(sternbild::fonts().ui, font_size::ui);
-    ImGui::PushStyleColor(ImGuiCol_NavCursor, col::caliper_teal);
-    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, sternbild::with_alpha(col::caliper_teal, 64));
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, col::focus_indicator);
+    ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, sternbild::with_alpha(col::focus_indicator, 64));
 
     // Chrome first: both bars, and the jobs tray's strip while it is open,
     // are viewport side bars, so they are submitted before the screen that
@@ -800,7 +821,7 @@ void LandingScreen::draw(const Context& ctx) {
     draw_status_bar(ctx);
     // The jobs tray's progress bars are state: teal on this screen.
     if (ctx.after_bars) {
-        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, col::caliper_teal);
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, col::live_mark);
         ctx.after_bars();
         ImGui::PopStyleColor();
     }
@@ -915,6 +936,10 @@ void LandingScreen::draw(const Context& ctx) {
         pending_show_live_ = false;
         if (has_live_ && show_live_) show_live_();
     }
+    if (pending_reopen_run_) {
+        pending_reopen_run_ = false;
+        if (ctx.reopen_run_workspace) ctx.reopen_run_workspace();
+    }
     if (!pending_open_project_.empty()) {
         const std::string folder = std::move(pending_open_project_);
         pending_open_project_.clear();
@@ -977,13 +1002,13 @@ void LandingScreen::draw_command_bar() {
     // The prompt: a mono › in teal light, marking where keys go.
     ImGui::PushFont(mono, font_size::mono);
     ImGui::AlignTextToFramePadding();
-    ImGui::PushStyleColor(ImGuiCol_Text, col::caliper_teal_light);
+    ImGui::PushStyleColor(ImGuiCol_Text, col::selection_mark);
     ImGui::TextUnformatted(kPrompt);
     ImGui::PopStyleColor();
     ImGui::SameLine(0.0f, metric::pad * 0.75f);
 
     // The field is a ruled fill-in line (SPEC §6.4): no box, no fill, only a
-    // 1 px rule under the text that turns caliper_teal while editing.
+    // 1 px rule under the text that turns teal while editing.
     const ImGuiID command_id = ImGui::GetID("##command");
     command_id_ = command_id;
     const bool was_active = ImGui::GetActiveID() == command_id;
@@ -1003,7 +1028,9 @@ void LandingScreen::draw_command_bar() {
     // Sessions it filters nothing there; it still filters the other sections,
     // so the hint names the line itself.
     static const char* const hints[4] = {"Search Projects", "Filter Demos", "Filter Instruments", "Command"};
-    ImGui::SetNextItemWidth(320.0f);
+    const float command_room = ImGui::GetContentRegionAvail().x;
+    const bool compact = command_room < 52.0f * ImGui::GetFontSize();
+    ImGui::SetNextItemWidth(std::clamp(command_room * (compact ? 0.45f : 0.4f), 1.0f, 320.0f));
     // One focus mark only: the teal rule under the line, not ImGui's nav
     // rectangle that ⌘K's keyboard focus would draw around it.
     ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);
@@ -1020,7 +1047,7 @@ void LandingScreen::draw_command_bar() {
         const ImVec2 mx = ImGui::GetItemRectMax();
         sternbild::rule_h(ImGui::GetWindowDrawList(), std::floor(mn.x),
                           std::floor(mx.x), std::floor(mx.y) - 1.0f,
-                          command_active_ ? col::caliper_teal : col::rule);
+                          command_active_ ? col::focus_indicator : col::rule);
     }
     ImGui::PopFont();
 
@@ -1058,34 +1085,38 @@ void LandingScreen::draw_command_bar() {
         return ImAlphaBlendColors(col::selection_surface, sternbild::with_alpha(col::live_mark, (int)(255.0f * alpha)));
     };
     // The attached live session (it stays attached while the landing shows):
-    // the live diamond, filled and breathing while its script runs and
-    // outlined once it has ended, as on the live page; its script; and F5
-    // Live page, the way back to its page.
+    // The filled diamond marks a live script. The outline marks an ended one.
+    // In the compact bar, the F5 button retains access to the Live Page.
     if (has_live_) {
-        ImGui::Dummy(ImVec2(8.0f, ImGui::GetFrameHeight()));
-        const ImVec2 mn = ImGui::GetItemRectMin();
-        const ImVec2 mx = ImGui::GetItemRectMax();
-        const float phase = (float)std::fmod(ImGui::GetTime(), 2.4) / 2.4f;
-        const float alpha = live_.ended ? 1.0f : 0.725f + 0.275f * std::cos(phase * 6.2831853f);
-        sternbild::diamond(ImGui::GetWindowDrawList(),
-                           ImVec2(std::floor((mn.x + mx.x) * 0.5f), std::floor((mn.y + mx.y) * 0.5f)), 4.0f,
-                           live_.ended ? col::parchment : live_color(alpha), !live_.ended);
-        ImGui::SameLine(0.0f, metric::pad);
-        ImGui::AlignTextToFramePadding();
-        ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
-        ImGui::TextUnformatted(live_.script.empty() ? live_.session.c_str() : live_.script.c_str());
-        ImGui::PopStyleColor();
-        if (live_.ended) {
+        if (!compact) {
+            ImGui::Dummy(ImVec2(8.0f, ImGui::GetFrameHeight()));
+            const ImVec2 mn = ImGui::GetItemRectMin();
+            const ImVec2 mx = ImGui::GetItemRectMax();
+            const float phase = (float)std::fmod(ImGui::GetTime(), 2.4) / 2.4f;
+            const float alpha = live_.ended ? 1.0f : 0.725f + 0.275f * std::cos(phase * 6.2831853f);
+            sternbild::diamond(ImGui::GetWindowDrawList(),
+                               ImVec2(std::floor((mn.x + mx.x) * 0.5f), std::floor((mn.y + mx.y) * 0.5f)), 4.0f,
+                               live_.ended ? col::parchment : live_color(alpha), !live_.ended);
             ImGui::SameLine(0.0f, metric::pad);
-            ImGui::PushStyleColor(ImGuiCol_Text, col::parchment);
-            ImGui::TextUnformatted("SESSION ENDED");
+            const char* script = live_.script.empty() || live_.script == live_.session ? "Live session" : live_.script.c_str();
+            const bool long_name = ImGui::CalcTextSize(script).x > command_room * 0.15f;
+            ImGui::AlignTextToFramePadding();
+            ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
+            ImGui::TextUnformatted(long_name ? "Live session" : script);
             ImGui::PopStyleColor();
+            if (long_name) ImGui::SetItemTooltip("%s", script);
+            if (live_.ended) {
+                ImGui::SameLine(0.0f, metric::pad);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Session ended");
+            }
+            ImGui::SameLine(0.0f, metric::pad);
         }
-        ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F5", "Live page")) pending_show_live_ = true;
+        if (sternbild::key_button("F5", compact ? nullptr : "Live page")) pending_show_live_ = true;
+        if (compact) ImGui::SetItemTooltip("Live Page");
         ImGui::SameLine(0.0f, metric::gap);
     }
-    if (const int jobs = running_jobs(); jobs > 0) {
+    if (const int jobs = running_jobs(); jobs > 0 && !compact) {
         // The live diamond, filled while work runs. Its opacity breathes
         // 100% -> 45% -> 100% over 2.4 s (SPEC §6.5), so liveness reads
         // before the count is read.
@@ -1111,7 +1142,8 @@ void LandingScreen::draw_command_bar() {
         ImGui::SameLine(0.0f, metric::gap);
     }
     // ⌘K: focus the command line (applied next frame, like the chord).
-    if (sternbild::key_button(key(kKeyCommand), "Command")) focus_command_ = true;
+    if (sternbild::key_button(key(kKeyCommand), compact ? nullptr : "Command")) focus_command_ = true;
+    if (compact) ImGui::SetItemTooltip("Command");
     // ↑ ↓: move the selection of the shown list one row, as the arrows do.
     // Drawn when they fit, and once at start-up so their width is known.
     const bool updown_drawn = updown_fits || updown_w_ == 0.0f;
@@ -1133,13 +1165,15 @@ void LandingScreen::draw_command_bar() {
     // esc: clear the filter, as Esc does from the line. With no filter there
     // is nothing to clear, and it says so.
     ImGui::SameLine(0.0f, metric::pad);
-    if (sternbild::key_button(key(kKeyEscape), "Clear", !command_.empty(),
+    if (sternbild::key_button(key(kKeyEscape), compact ? nullptr : "Clear", !command_.empty(),
                               "no filter to clear"))
         command_.clear();
+    if (compact && !command_.empty()) ImGui::SetItemTooltip("Clear");
     // ⌘, Agent: the widget agent's settings, the landing's way in to them.
     if (agent_settings_) {
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button(key(kKeyAgent), "Agent")) agent_settings_();
+        if (sternbild::key_button(key(kKeyAgent), compact ? nullptr : "Agent")) agent_settings_();
+        if (compact) ImGui::SetItemTooltip("Agent");
     }
     command_right_w_ = ImGui::GetItemRectMax().x - right_x0 -
                        (updown_drawn ? updown_w_ : 0.0f);
@@ -1319,18 +1353,25 @@ void LandingScreen::draw_body(const Context& ctx) {
     // The columns start one cell padding out, so their text lines up with the
     // top row's while their rules and rows reach a little past it.
     const float inset = ImGui::GetStyle().CellPadding.x;
-    auto columns = [&](float top, float share, const auto& left, const auto& right) {
+    auto columns = [&](float top, float share, const auto& left, const auto& right, bool demos = false) {
         const float w = std::max(1.0f, x1 - x0 + 2.0f * inset);
         const float h = std::max(1.0f, y1 - top);
-        const float left_w = std::floor((w - metric::gap) * share);
+        const bool stacked = demos && (w - metric::gap) * (1.0f - share) < 20.0f * ImGui::GetFontSize();
+        const float left_w = stacked ? w : std::floor((w - metric::gap) * share);
+        const float left_h = stacked ? std::min(h * 0.4f, metric::pane_header + 6.0f * metric::row) : h;
         const ImGuiWindowFlags flags =
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ImGui::GetStyle().CellPadding.x, 0.0f));
         ImGui::SetCursorScreenPos(ImVec2(x0 - inset, top));
-        if (ImGui::BeginChild("##list", ImVec2(left_w, h), ImGuiChildFlags_AlwaysUseWindowPadding, flags)) left();
+        if (ImGui::BeginChild("##list", ImVec2(left_w, left_h), ImGuiChildFlags_AlwaysUseWindowPadding, flags)) left();
         ImGui::EndChild();
-        ImGui::SetCursorScreenPos(ImVec2(x0 - inset + left_w + metric::gap, top));
-        if (ImGui::BeginChild("##detail", ImVec2(w - left_w - metric::gap, h), ImGuiChildFlags_AlwaysUseWindowPadding, flags)) right();
+        const ImVec2 detail_at = stacked ? ImVec2(x0 - inset, top + left_h + metric::gap)
+                                        : ImVec2(x0 - inset + left_w + metric::gap, top);
+        const ImVec2 detail_size = stacked ? ImVec2(w, std::max(1.0f, h - left_h - metric::gap))
+                                          : ImVec2(w - left_w - metric::gap, h);
+        ImGui::SetCursorScreenPos(detail_at);
+        if (ImGui::BeginChild("##detail", detail_size, ImGuiChildFlags_AlwaysUseWindowPadding,
+                              demos ? ImGuiWindowFlags_NoBackground : flags)) right();
         ImGui::EndChild();
         ImGui::PopStyleVar();
     };
@@ -1346,7 +1387,7 @@ void LandingScreen::draw_body(const Context& ctx) {
                     section_heading("Inspector", "none selected");
                     faint_line("Select a demo.");
                 }
-            });
+            }, true);
             break;
         case Section::instruments:
             columns(y0, kListShare, [&] { draw_instruments(ctx); }, [&] { draw_inspector(ctx); });
@@ -1371,22 +1412,22 @@ void LandingScreen::draw_body(const Context& ctx) {
     ImGui::End();
 }
 
-// The rail (JetBrains Welcome screen): the Caliper icon in full colour at
-// 96 px with half its size clear around it, CALIPER in Caliper Display under
-// it and the version in faint, then the four sections. A flat ground one step
-// deeper than the content, parted from it by a caliper_teal_rule line. The
-// selected section has the selected rows' caliper_teal_faint ground with a
-// 2 px caliper_teal bar at its left edge, parchment text and its key in
-// caliper_teal_light; the others are muted. ⌘1–⌘4 select them as a click does.
+// The rail shows the app icon, version and section shortcuts. The active
+// section shares the selection colors of the lists.
 void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, float y1) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col::deep);
-    sternbild::rule_v(dl, x1, y0, y1, col::caliper_teal_rule);
+    sternbild::rule_v(dl, x1, y0, y1, col::rule);
     const float cx = std::floor((x0 + x1) * 0.5f);
-    float y = y0 + kIconClear;
-    if (ImTextureData* icon = caliper_host::app_icon_texture())
-        dl->AddImage(icon->GetTexRef(), ImVec2(cx - kIconSize * 0.5f, y), ImVec2(cx + kIconSize * 0.5f, y + kIconSize));
-    y += kIconSize + kIconClear;
+    const float nav_height = 4.0f * kRailRow;
+    const float brand_height = kIconSize + 2.0f * kIconClear + font_size::display + font_size::ui_small + tokens::space::s8;
+    const bool compact = y1 - y0 < nav_height + brand_height;
+    float y = y0 + (compact ? metric::pad : kIconClear);
+    if (!compact) {
+        if (ImTextureData* icon = caliper_host::app_icon_texture())
+            dl->AddImage(icon->GetTexRef(), ImVec2(cx - kIconSize * 0.5f, y), ImVec2(cx + kIconSize * 0.5f, y + kIconSize));
+        y += kIconSize + kIconClear;
+    }
     y += sternbild::wordmark_centred(dl, ImVec2(cx, y), col::parchment);
     if (ctx.version && *ctx.version) {
         ImGui::PushFont(sternbild::fonts().ui, font_size::ui_small);
@@ -1395,7 +1436,7 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         y += size.y;
         ImGui::PopFont();
     }
-    y += tokens::space::s8;
+    y += compact ? metric::pad : tokens::space::s8;
 
     ImFont* ui = sternbild::fonts().ui;
     ImFont* mono = sternbild::fonts().mono;
@@ -1409,8 +1450,8 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         const bool hovered = ImGui::IsItemHovered();
         ImGui::PopID();
         remember_rect(std::string("section:") + kSectionIds[i]);
-        if (hovered || selected) dl->AddRectFilled(mn, mx, col::caliper_teal_faint);
-        if (selected) dl->AddRectFilled(mn, ImVec2(mn.x + 2.0f, mx.y), col::caliper_teal);
+        if (hovered || selected) dl->AddRectFilled(mn, mx, selected ? col::selection_surface : col::plate_hover);
+        if (selected) dl->AddRectFilled(mn, ImVec2(mn.x + 2.0f, mx.y), col::selection_mark);
         ImGui::PushFont(ui, font_size::ui);
         const float th = ImGui::GetFontSize();
         dl->AddText(ImVec2(mn.x + tokens::space::s4, std::floor(mn.y + (kRailRow - th) * 0.5f)),
@@ -1420,30 +1461,122 @@ void LandingScreen::draw_rail(const Context& ctx, float x0, float y0, float x1, 
         const char* k = key(kKeyPane[i]);
         const ImVec2 ks = ImGui::CalcTextSize(k);
         dl->AddText(ImVec2(std::floor(mx.x - tokens::space::s4 - ks.x), std::floor(mn.y + (kRailRow - ks.y) * 0.5f)),
-                    selected ? col::caliper_teal_light : col::faint, k);
+                    selected ? col::parchment : col::secondary, k);
         ImGui::PopFont();
         y += kRailRow;
     }
 }
 
-// Projects (JetBrains Welcome screen, Xcode's welcome window): the Recent
-// Projects heading with New Project (the screen's one bronze button), F2 Open
-// Project and F4 Attach Session at its right end, and the recent projects under
-// it across the whole width. The command line searches them. With no recent
-// project, the section holds one sentence and New Project, and nothing else.
+// Home uses two columns when each has room for its controls. Project search
+// uses the full width and the existing recent list.
 void LandingScreen::draw_projects(const Context& ctx, float x0, float y0, float x1, float y1) {
     const float inset = ImGui::GetStyle().CellPadding.x;
+    const auto mnist = std::find_if(ctx.demos.begin(), ctx.demos.end(), [](const DemoEntry& entry) {
+        return is_mnist_demo(entry.demo);
+    });
+    const bool show_demo = command_.empty() && mnist != ctx.demos.end();
+    const bool show_run = command_.empty() && (ctx.run_preview || has_live_);
+    const bool overview = show_demo || show_run;
+    const float width = std::max(1.0f, x1 - x0 + 2.0f * inset);
+    const float height = std::max(1.0f, y1 - y0);
+    const bool columns = show_demo && width >= 46.0f * ImGui::GetFontSize() + metric::gap;
     const ImGuiWindowFlags flags =
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(inset, 0.0f));
     ImGui::SetCursorScreenPos(ImVec2(x0 - inset, y0));
-    if (ImGui::BeginChild("##projects", ImVec2(std::max(1.0f, x1 - x0 + 2.0f * inset), std::max(1.0f, y1 - y0)),
-                          ImGuiChildFlags_AlwaysUseWindowPadding, flags)) {
-        if (recent_.empty()) draw_no_projects(ctx);
-        else draw_recent(ctx);
+    if (columns) {
+        const float demo_width = std::floor((width - metric::gap) * 0.5f);
+        if (ImGui::BeginChild("##featured", ImVec2(demo_width, height), ImGuiChildFlags_AlwaysUseWindowPadding,
+                              ImGuiWindowFlags_NoBackground)) {
+            draw_featured_demo(*mnist, ctx);
+            draw_demo_questions(mnist->demo);
+        }
+        ImGui::EndChild();
+        ImGui::SameLine(0.0f, metric::gap);
+        if (ImGui::BeginChild("##projects_overview", ImVec2(width - demo_width - metric::gap, height),
+                              ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground)) {
+            if (show_run) draw_run_preview(ctx);
+            draw_recent(ctx, true);
+        }
+        ImGui::EndChild();
+    } else {
+        if (ImGui::BeginChild(overview ? "##projects_overview" : "##projects", ImVec2(width, height),
+                              ImGuiChildFlags_AlwaysUseWindowPadding, overview ? ImGuiWindowFlags_NoBackground : flags)) {
+            if (show_demo) draw_featured_demo(*mnist, ctx);
+            if (show_run) draw_run_preview(ctx);
+            if (show_demo) draw_demo_questions(mnist->demo);
+            if (!overview && recent_.empty()) draw_no_projects(ctx);
+            else draw_recent(ctx, overview);
+        }
+        ImGui::EndChild();
     }
-    ImGui::EndChild();
     ImGui::PopStyleVar();
+}
+
+void LandingScreen::draw_featured_demo(const DemoEntry& entry, const Context& ctx) {
+    const std::string title = entry.demo.title + " Demo";
+    section_heading(title.c_str(), nullptr);
+    if (!entry.demo.summary.empty())
+        cell_wrapped(entry.demo.summary.c_str(), sternbild::fonts().ui, font_size::ui, col::parchment);
+    draw_demo_action(entry, ctx, true);
+    if (!entry.install_note.empty())
+        cell_wrapped(entry.install_note.c_str(), sternbild::fonts().ui, font_size::ui_small, col::warning);
+    ImGui::Dummy(ImVec2(0.0f, metric::pad));
+}
+
+void LandingScreen::draw_run_preview(const Context& ctx) {
+    RunPreview fallback;
+    if (!ctx.run_preview) {
+        if (live_.script != live_.session) fallback.script = live_.script;
+        fallback.state = live_.ended ? "ended" : "attached";
+    }
+    const RunPreview& run = ctx.run_preview ? *ctx.run_preview : fallback;
+    const bool active = run.state == "starting" || run.state == "running" || run.state == "pausing" ||
+                        run.state == "paused" || run.state == "stepping" || run.state == "connected" ||
+                        run.state == "attached";
+    section_heading(active ? "Current Run" : "Recent Run", nullptr);
+    ImFont* ui = sternbild::fonts().ui;
+    std::string name = run.workspace;
+    if (!run.script.empty() && run.script != run.workspace) {
+        if (!name.empty()) name += " / ";
+        name += run.script;
+    }
+    if (!name.empty()) cell_wrapped(name.c_str(), ui, font_size::ui, col::parchment);
+    if (!run.state.empty()) {
+        const std::string status = "Run " + title_case_word(run.state);
+        cell_wrapped(status.c_str(), ui, font_size::ui, active ? col::live_mark : col::secondary);
+    }
+    if (run.step) {
+        const std::string step = "Checkpoint " + std::to_string(*run.step);
+        cell_wrapped(step.c_str(), ui, font_size::ui, col::primary_action);
+    }
+    auto sample = [&](const std::optional<RunPreview::Sample>& point, const char* format, double unit) {
+        if (!point || !std::isfinite(point->value)) return;
+        char text[88];
+        std::snprintf(text, sizeof text, format, point->value * unit);
+        std::string label(text);
+        if (point->step && point->step != run.step) label += " at step " + std::to_string(*point->step);
+        cell_wrapped(label.c_str(), ui, font_size::ui, col::primary_action);
+    };
+    sample(run.accuracy, "Batch accuracy %.1f%%", 100.0);
+    sample(run.loss, "Batch loss %.4g", 1.0);
+
+    if (ctx.reopen_run_workspace) {
+        if (!run.instrument.empty()) cell_wrapped(run.instrument.c_str(), ui, font_size::ui, col::parchment);
+        const char* label = run.instrument.empty() ? "Reopen Workspace" : "Reopen Instrument";
+        if (sternbild::key_button("", label)) {
+            pending_reopen_run_ = true;
+            enter_requested_ = enter_from_command_ = false;
+        }
+        remember_item("home:reopen-run");
+    } else if (has_live_) {
+        if (sternbild::key_button("F5", "Live Page")) {
+            pending_show_live_ = true;
+            enter_requested_ = enter_from_command_ = false;
+        }
+        remember_item("home:live-page");
+    }
+    ImGui::Dummy(ImVec2(0.0f, metric::pad));
 }
 
 // The empty list (Xcode: "No Recent Projects"): one sentence, then New Project
@@ -1487,7 +1620,7 @@ void LandingScreen::draw_no_projects(const Context& ctx) {
 // there, and does not open. A click selects, a double click or Enter opens the project in its
 // workspace (the open project's too). The row's menu has Open, Show in Finder
 // and Remove from Recent Projects (JetBrains' Welcome row menu).
-void LandingScreen::draw_recent(const Context& ctx) {
+void LandingScreen::draw_recent(const Context& ctx, bool overview) {
     ImFont* ui = sternbild::fonts().ui;
     // The heading, with the section's three buttons at its right end, placed
     // by their width last frame (ImGui has no right-to-left flow). A search
@@ -1501,24 +1634,46 @@ void LandingScreen::draw_recent(const Context& ctx) {
                                   ? (recent_.size() == 1 ? std::string("1 project") : all + " projects")
                                   : std::to_string(recent_shown_.size()) + " of " + all +
                                         (recent_.size() == 1 ? " project" : " projects");
-    section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
-    const float bx0 = ImGui::GetCursorScreenPos().x;
-    if (sternbild::solid_button("New Project")) new_project_open_ = true;
-    remember_rect("button:new-project");
-    ImGui::SameLine(0.0f, metric::pad);
-    if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
-        open_dialog_ = true;
-    remember_rect("button:open-project");
-    ImGui::SameLine(0.0f, metric::pad);
-    if (sternbild::key_button("F4", "Attach Session", ctx.sessions && ctx.attach,
-                              "live sessions are not available in this build"))
-        open_sessions_ = true;
-    remember_rect("button:attach-session");
-    project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
-    heading_done(heading_at);
+    if (overview) {
+        section_heading("Recent Projects", nullptr);
+        auto action = [&](const char* label, const char* id, bool& pending, bool enabled, bool first = false) {
+            const float width = ImGui::CalcTextSize(label).x + 2.0f * ImGui::GetStyle().FramePadding.x;
+            if (!first && ImGui::GetItemRectMax().x + metric::gap + width <= text_x1)
+                ImGui::SameLine(0.0f, metric::gap);
+            ImGui::BeginDisabled(!enabled);
+            if (ImGui::Button(label)) {
+                pending = true;
+                enter_requested_ = enter_from_command_ = false;
+            }
+            remember_item(id);
+            ImGui::EndDisabled();
+        };
+        action("New Project", recent_.empty() ? "empty:new-project" : "button:new-project", new_project_open_, true, true);
+        action("F2  Open Project", recent_.empty() ? "empty:open-project" : "button:open-project", open_dialog_, (bool)ctx.open_project_folder);
+        action("F4  Attach Session", "button:attach-session", open_sessions_, ctx.sessions && ctx.attach);
+        ImGui::Spacing();
+    } else {
+        section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
+        const float bx0 = ImGui::GetCursorScreenPos().x;
+        if (sternbild::solid_button("New Project")) new_project_open_ = true;
+        remember_rect("button:new-project");
+        ImGui::SameLine(0.0f, metric::pad);
+        if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
+            open_dialog_ = true;
+        remember_rect("button:open-project");
+        ImGui::SameLine(0.0f, metric::pad);
+        if (sternbild::key_button("F4", "Attach Session", ctx.sessions && ctx.attach,
+                                  "live sessions are not available in this build"))
+            open_sessions_ = true;
+        remember_rect("button:attach-session");
+        project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
+        heading_done(heading_at);
+    }
 
     if (recent_shown_.empty()) {
-        faint_line(("No projects match \"" + command_ + "\".").c_str());
+        const std::string message = recent_.empty() ? "No recent projects." : "No projects match \"" + command_ + "\".";
+        cell_wrapped(message.c_str(), ui, font_size::ui, col::secondary);
+        if (recent_.empty()) remember_item("empty:sentence");
         return;
     }
     // A row: the name line and the path line with a space-s1 gap, and space-s2
@@ -1531,22 +1686,24 @@ void LandingScreen::draw_recent(const Context& ctx) {
     ImGui::PopFont();
     const float pad_y = tokens::space::s2;
     const float row_h = std::ceil(pad_y + name_h + tokens::space::s1 + path_h + pad_y);
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoBackground;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
-    ImGui::SetCursorPosX(0.0f);
-    const bool open = ImGui::BeginChild("##recent_rows", ImVec2(ImGui::GetWindowWidth(), std::max(row_h, ImGui::GetContentRegionAvail().y)),
-                                        ImGuiChildFlags_None, flags);
-    ImGui::PopStyleVar(2);
+    bool open = true;
+    if (!overview) {
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0.0f));
+        ImGui::SetCursorPosX(0.0f);
+        open = ImGui::BeginChild("##recent_rows", ImVec2(ImGui::GetWindowWidth(), std::max(row_h, ImGui::GetContentRegionAvail().y)),
+                                 ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        ImGui::PopStyleVar(2);
+    }
     if (open) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         for (const size_t i : recent_shown_) {
             const RecentRow& row = recent_[i];
             const bool selected = row.path == selected_project_;
             ImGui::PushID(row.path.c_str());
-            ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
-            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
-            ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
+            ImGui::PushStyleColor(ImGuiCol_Header, col::selection_surface);
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, selected ? col::selection_surface : col::plate_hover);
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive, selected ? col::selection_surface : col::plate_hover);
             if (ImGui::Selectable("##recent", selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0.0f, row_h)))
                 selected_project_ = row.path;
             ImGui::PopStyleColor(3);
@@ -1576,7 +1733,7 @@ void LandingScreen::draw_recent(const Context& ctx) {
             if (selected && scroll_to_selected_) ImGui::SetScrollHereY(0.5f);
             // The selected row's bar, as the other lists draw it.
             if (selected) dl->AddRectFilled(ImVec2(std::floor(mn.x), std::floor(mn.y)), ImVec2(std::floor(mn.x) + 2.0f, std::floor(mx.y)),
-                                            col::caliper_teal);
+                                            col::selection_mark);
             // Right end: "Open" for the open project, "Not found" for one that is gone.
             float right = text_x1;
             if (row.open || !row.exists) {
@@ -1585,7 +1742,7 @@ void LandingScreen::draw_recent(const Context& ctx) {
                 const ImVec2 ws = ImGui::CalcTextSize(word);
                 right -= ws.x;
                 dl->AddText(ImVec2(std::floor(right), std::floor(mn.y + (row_h - ws.y) * 0.5f)),
-                            row.open ? col::caliper_teal_light : col::secondary, word);
+                            row.open ? col::parchment : col::secondary, word);
                 ImGui::PopFont();
                 right -= metric::gap;
             }
@@ -1593,14 +1750,14 @@ void LandingScreen::draw_recent(const Context& ctx) {
             const float x = text_x0;
             const float w = std::max(1.0f, right - x);
             ImGui::PushFont(ui, font_size::ui);
-            ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::parchment : col::faint);
+            ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::parchment : col::secondary);
             const float ny = std::floor(mn.y + pad_y);
             ImGui::RenderTextEllipsis(dl, ImVec2(x, ny), ImVec2(x + w, ny + name_h), x + w, row.name.c_str(), nullptr, nullptr);
             ImGui::PopStyleColor();
             ImGui::PopFont();
             const std::string shown = tilde(row.path);
             ImGui::PushFont(ui, font_size::ui_small);
-            ImGui::PushStyleColor(ImGuiCol_Text, row.exists ? col::secondary : col::faint);
+            ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
             const float py = std::floor(ny + name_h + tokens::space::s1);
             ImGui::RenderTextEllipsis(dl, ImVec2(x, py), ImVec2(x + w, py + path_h), x + w, shown.c_str(), nullptr, nullptr);
             ImGui::PopStyleColor();
@@ -1608,7 +1765,7 @@ void LandingScreen::draw_recent(const Context& ctx) {
             ImGui::PopID();
         }
     }
-    ImGui::EndChild();
+    if (!overview) ImGui::EndChild();
     if (section_ == Section::projects) scroll_to_selected_ = false;
 }
 
@@ -2260,153 +2417,80 @@ void LandingScreen::draw_inspector_rows(const caliper_host::InstrumentEntry& e, 
 }
 
 void LandingScreen::draw_demo_inspector(const DemoEntry& entry, const Context& ctx) {
-    const BuiltInDemo& d = entry.demo;
+    const BuiltInDemo& demo = entry.demo;
     ImFont* ui = sternbild::fonts().ui;
-    ImFont* mono = sternbild::fonts().mono;
+    section_heading("Inspector", demo.title.c_str());
+    if (!demo.summary.empty()) cell_wrapped(demo.summary.c_str(), ui, font_size::ui, col::parchment);
+    draw_demo_action(entry, ctx, false);
 
-    section_heading("Inspector", d.title.c_str());
+    if (!entry.missing_features.empty()) {
+        inspector_requires_text_ = "Python feature '" + join_strings(entry.missing_features, "', '") +
+                                   "' (caliper setup " + join_strings(entry.missing_features, " ") + ")";
+        cell_wrapped(inspector_requires_text_.c_str(), ui, font_size::ui_small, col::warning);
+        const std::string help = demo_missing_feature_message(demo.title, entry.missing_features);
+        cell_wrapped(help.c_str(), ui, font_size::ui_small, col::secondary);
+    } else if (!demo.python_features.empty() && !entry.checking && entry.installing_feature.empty()) {
+        const std::string installed = "Installed Python features: " + join_strings(demo.python_features, ", ");
+        cell_wrapped(installed.c_str(), ui, font_size::ui_small, col::secondary);
+    }
+    if (!demo.status.empty())
+        cell_wrapped(demo.status.c_str(), ui, font_size::ui_small, demo_status_colour(entry));
+    if (!entry.install_note.empty())
+        cell_wrapped(entry.install_note.c_str(), ui, font_size::ui_small, col::warning);
 
-    const float footer_h = kPlate + 2.0f * metric::pad;
-    const float table_y = ImGui::GetCursorPosY();
-    const float table_h = std::max(metric::row, ImGui::GetContentRegionAvail().y - footer_h);
+    if (is_mnist_demo(demo)) {
+        ImGui::Dummy(ImVec2(0.0f, metric::pad));
+        draw_demo_questions(demo);
+    } else if (!demo.part_names.empty()) {
+        ImGui::Dummy(ImVec2(0.0f, metric::pad));
+        section_heading("Instruments", nullptr);
+        const std::string parts = join_strings(demo.part_names, ", ");
+        cell_wrapped(parts.c_str(), ui, font_size::ui, col::secondary);
+    }
+}
 
+void LandingScreen::draw_demo_action(const DemoEntry& entry, const Context& ctx, bool featured) {
+    const BuiltInDemo& demo = entry.demo;
+    std::string label = featured ? "Launch " + demo.title : "Launch";
+    std::string note;
+    const char* shortcut = featured ? nullptr : key(kKeyEnter);
+    bool enabled = demo.launchable && static_cast<bool>(ctx.launch_demo);
     const bool has_missing = !entry.missing_features.empty();
-    const std::string primary_missing = has_missing ? entry.missing_features.front() : std::string();
-    const std::string req_text =
-        has_missing ? ("Python feature '" + join_strings(entry.missing_features, "', '") +
-                       "' (caliper setup " + join_strings(entry.missing_features, " ") + ")")
-                    : std::string();
-    if (has_missing) inspector_requires_text_ = req_text;
-
-    if (list_table("##inspector", 2, ImVec2(0.0f, table_h), ImGuiTableFlags_SizingFixedFit)) {
-        ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 110.0f);
-        ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
-
-        const float label_dy = std::max(0.0f, ascent(ui, font_size::ui) - ascent(ui, font_size::ui_small));
-        auto field = [label_dy](const char* name) {
-            ImGui::TableNextRow(ImGuiTableRowFlags_None, metric::row);
-            ImGui::TableNextColumn();
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + label_dy);
-            sternbild::label(name);
-            ImGui::TableNextColumn();
-        };
-
-        field("Name");
-        cell_wrapped(d.title.c_str(), ui, font_size::ui, col::parchment);
-        field("Kind");
-        cell_text(d.demo_dir.empty() ? "built-in demo" : "installed demo", mono, font_size::mono, col::parchment);
-        field("Parts");
-        if (d.part_names.empty()) {
-            cell_text("none", ui, font_size::ui, col::faint);
-        } else {
-            const std::string parts = join_strings(d.part_names, ", ");
-            cell_wrapped(parts.c_str(), ui, font_size::ui, col::parchment);
-        }
-        field("Requires");
-        if (has_missing) {
-            cell_wrapped(req_text.c_str(), ui, font_size::ui, col::warning);
-        } else if (!d.python_features.empty()) {
-            const std::string installed =
-                "Python feature '" + join_strings(d.python_features, "', '") + "' (installed)";
-            cell_wrapped(installed.c_str(), ui, font_size::ui, col::secondary);
-        } else {
-            cell_text("none", ui, font_size::ui, col::faint);
-        }
-        field("Status");
-        const std::string status = demo_status_text(entry);
-        cell_text(upper(status).c_str(), ui, font_size::ui, demo_status_colour(entry));
-        if (!entry.installing_feature.empty()) {
-            const std::string msg = "Installing " + entry.installing_feature + "...";
-            cell_wrapped(msg.c_str(), ui, font_size::ui, col::secondary);
-        } else if (has_missing) {
-            const std::string msg = demo_missing_feature_message(d.title, entry.missing_features);
-            cell_wrapped(msg.c_str(), ui, font_size::ui, col::faint);
-        }
-        if (!entry.install_note.empty()) {
-            cell_wrapped(entry.install_note.c_str(), ui, font_size::ui, col::warning);
-        }
-        field("Summary");
-        if (d.summary.empty()) cell_text("none", ui, font_size::ui, col::faint);
-        else cell_wrapped(d.summary.c_str(), ui, font_size::ui, col::parchment);
-
-        sternbild::end_table();
-    }
-
-    ImGui::SetCursorPosY(table_y + table_h + metric::pad);
-    const float button_y = ImGui::GetCursorPosY();
-    auto draw_footer_note = [&](const std::string& text, ImU32 colour) {
-        if (text.empty()) return;
-        ImGui::SameLine(0.0f, metric::gap);
-        const float text_h = ImGui::GetTextLineHeight();
-        ImGui::SetCursorPosY(button_y + std::max(0.0f, (kPlate - text_h) * 0.5f));
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-        ImGui::PushStyleColor(ImGuiCol_Text, colour);
-        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, ImVec2(at.x + w, at.y + text_h), at.x + w,
-                                  text.c_str(), nullptr, nullptr);
-        ImGui::PopStyleColor();
-        ImGui::Dummy(ImVec2(w, text_h));
-    };
-
+    const bool ready = enabled && entry.installing_feature.empty() && !entry.checking &&
+                       !has_missing && !demo.update_required;
     if (!entry.installing_feature.empty()) {
-        const std::string label = "Installing " + entry.installing_feature + "...";
-        ImGui::BeginDisabled(true);
-        sternbild::primary_button(label.c_str(), ImVec2(0.0f, kPlate));
-        {
-            const ImVec2 mn = ImGui::GetItemRectMin();
-            const ImVec2 mx = ImGui::GetItemRectMax();
-            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
-        }
-        ImGui::EndDisabled();
-        draw_footer_note("installing in background", col::faint);
+        label = "Installing " + entry.installing_feature + "...";
+        shortcut = nullptr;
+        enabled = false;
     } else if (entry.checking) {
-        ImGui::BeginDisabled(true);
-        sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter));
-        {
-            const ImVec2 mn = ImGui::GetItemRectMin();
-            const ImVec2 mx = ImGui::GetItemRectMax();
-            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
-        }
-        ImGui::EndDisabled();
-        draw_footer_note("checking Python environment", col::faint);
+        enabled = false;
+        note = "Checking the Python environment.";
     } else if (has_missing) {
-        const std::string install_label = "Install " + title_case_word(primary_missing);
-        const bool can_install_now = entry.can_install && static_cast<bool>(ctx.install_feature);
-        ImGui::BeginDisabled(!can_install_now);
-        if (sternbild::primary_button(install_label.c_str(), ImVec2(0.0f, kPlate))) {
-            pending_install_feature_ = primary_missing;
-        }
-        {
-            const ImVec2 mn = ImGui::GetItemRectMin();
-            const ImVec2 mx = ImGui::GetItemRectMax();
-            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
-        }
-        ImGui::EndDisabled();
-        if (can_install_now) {
-            draw_footer_note("caliper setup " + primary_missing, col::faint);
-        } else {
-            draw_footer_note("Run: caliper setup " + primary_missing, col::secondary);
-        }
-    } else if (d.update_required) {
-        ImGui::BeginDisabled(!ctx.update_demo);
-        if (sternbild::primary_button("Update", ImVec2(0.0f, kPlate))) pending_demo_update_ = d.id;
-        const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-        item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
-        ImGui::EndDisabled();
-    } else {
-        const bool ready = d.launchable && static_cast<bool>(ctx.launch_demo);
-        ImGui::BeginDisabled(!ready);
-        if (sternbild::primary_button("Launch", ImVec2(0.0f, kPlate), key(kKeyEnter))) {
-            pending_demo_launch_ = d.id;
-        }
-        {
-            const ImVec2 mn = ImGui::GetItemRectMin();
-            const ImVec2 mx = ImGui::GetItemRectMax();
-            item_rects_["inspector:primary"] = Rect4{{mn.x, mn.y, mx.x - mn.x, mx.y - mn.y}};
-        }
-        if (ready) remember_item("demo-launch:" + d.id);
-        ImGui::EndDisabled();
+        const std::string& feature = entry.missing_features.front();
+        label = "Install " + title_case_word(feature);
+        shortcut = nullptr;
+        enabled = entry.can_install && static_cast<bool>(ctx.install_feature);
+        note = (enabled ? "" : "Run ") + std::string("caliper setup ") + feature;
+    } else if (demo.update_required) {
+        label = "Update";
+        shortcut = nullptr;
+        enabled = static_cast<bool>(ctx.update_demo);
     }
+
+    ImGui::BeginDisabled(!enabled);
+    const bool pressed = featured ? sternbild::solid_button(label.c_str())
+                                  : sternbild::primary_button(label.c_str(), ImVec2(0.0f, kPlate), shortcut);
+    remember_item(featured ? "home:demo-action" : "inspector:primary");
+    if (ready) remember_item("demo-launch:" + demo.id);
+    ImGui::EndDisabled();
+    if (pressed) {
+        enter_requested_ = enter_from_command_ = false;
+        if (has_missing) pending_install_feature_ = entry.missing_features.front();
+        else if (demo.update_required) pending_demo_update_ = demo.id;
+        else activate_demo(entry, ctx);
+    }
+    if (!note.empty())
+        cell_wrapped(note.c_str(), sternbild::fonts().ui, font_size::ui_small, col::secondary);
 }
 
 // ============================================================================
