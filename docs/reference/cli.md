@@ -3,9 +3,9 @@
 The `caliper` executable starts Caliper App and also takes subcommands, which make up Caliper CLI. There is no separate program, so there is one thing to install. The executable reads its command line before it opens a window. Every subcommand except `dev` runs without a window, and thus is safe in scripts and CI. Only `caliper` with no subcommand and `caliper dev` start the app. `serve` runs until you stop it, and the other subcommands exit when they finish.
 
 ```text
-usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]] [--hidden]
+usage: caliper [--instruments <dir>]... [--url <link|->] [--api [--api-port <n>] [--allow-control]] [--hidden]
                [--workspace <dir>]
-       caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]]
+       caliper dev <folder> [--instruments <dir>]... [--url <link|->] [--api [--api-port <n>] [--allow-control]]
                    [--hidden] [--workspace <dir>]
        caliper list [--instruments <dir>]... [--workspace <dir>]
        caliper check <folder>
@@ -37,9 +37,40 @@ Results go to standard output. Errors go to standard error and start with `calip
 - The page link `http://127.0.0.1:<port>/?token=<token>` that `caliper.serve()` prints.
 - The stream link `ws://127.0.0.1:<port>/v3/stream?token=<token>` of a script or a hub.
 
-The app opens on the stream's live page. If the link does not attach, the app stays on its landing page, and the Event Log and standard error say why. The option is accepted when starting the app and with `dev`. It needs a value and you may give it once. The link holds the stream's session token, which other users of the machine can read from the process list while the app runs. Thus use it only on a machine you do not share. See [Stream Links](../python/stream-links.md).
+The app opens on the stream's live page. If the link does not attach, the app stays on its landing page. The Event Log and standard error show the cause. Use `--url` once with `caliper` or `caliper dev <folder>`. A link in the command line exposes its session token in process arguments. See [Stream Links](../python/stream-links.md).
+
+On macOS, use `--url -` or `--url=-` to keep the link out of process arguments. Caliper reads the first line from a pipe or redirected standard input. If standard input is a terminal, or the line is empty or invalid, Caliper exits with code 2 before the app starts. Caliper reports a fixed error in each case.
 
 `caliper dev <folder>` starts the app with `<folder>` searched first, before any `--instruments` folders. The folder is usually an instrument's build folder, such as `build`, or its build output, `build/instruments` (see [Build Folders](#build-folders)). The `scanned` line in the Activity pane names the folder. If `<folder>` is not a folder, `dev` prints `caliper: not a folder: <folder>` and exits with 1 without starting the app. On macOS, return Home after a rebuild, then launch the instrument again. Its new host loads the rebuilt library. On Windows, quit and start `dev` again after each rebuild.
+
+### SSH Stream Attachment
+
+Start a loopback stream on the Linux host. For the MNIST example with CUDA, enter this command in a private terminal on that host.
+
+```sh
+python -m caliper.examples.mnist --mode app --device cuda
+```
+
+Find the port in the stream link. In a Mac terminal, replace both instances of `8765` with this port. Replace `ssh.example.invalid` with your SSH host.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 ssh.example.invalid
+```
+
+Keep the tunnel open. In a second Mac terminal, enter these commands in zsh or Bash.
+
+```sh
+(
+  set +ax
+  unset stream_link
+  printf 'Stream link: '
+  IFS= read -rs stream_link || exit
+  printf '\n'
+  builtin printf '%s\n' "$stream_link" | caliper --url -
+)
+```
+
+At the prompt, paste only the stream link and press Return. The terminal hides the link, and the pipe passes it to Caliper. For a development folder, use `caliper dev <folder> --url -` at the end of the pipe.
 
 ### Caliper API
 

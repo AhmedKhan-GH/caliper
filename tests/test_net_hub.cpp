@@ -2196,10 +2196,15 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     fs::remove_all(dir);
     fs::create_directories(dir / "data");
     fs::create_directories(dir / "user");
+    // Exercise the private route once and keep the direct link in the other run.
+    std::optional<std::string> input;
+    if (allow_control)
+        input = "http://127.0.0.1:" + std::to_string(h.port()) + "/private_path_fixture?token=" +
+                kToken + "&session=clp-app\r\n";
     Proc app;
-    REQUIRE(app.start(exe, {"--hidden", "--url", h.url(), "--api", "--api-port", "0"},
+    REQUIRE(app.start(exe, {"--hidden", "--url", input ? "-" : h.url(), "--api", "--api-port", "0"},
                       {"CALIPER_DATA_DIR=" + (dir / "data").string(), "CALIPER_USER_INSTRUMENTS_DIR=" + (dir / "user").string(),
-                       "CALIPER_WINDOW_SIZE=1280x800", "CALIPER_TEST_UI=" + ui}));
+                       "CALIPER_WINDOW_SIZE=1280x800", "CALIPER_TEST_UI=" + ui}, input));
     std::string state = CALIPER_NET_RUN_RUNNING;
     double lr = 0.001;
     size_t controls_seen = 0, events_seen = 0;
@@ -2276,6 +2281,10 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
                                          << "\n" << app.text);
     }
     out.text = app.text;
+    if (input) {
+        CHECK(out.text.find(kToken) == std::string::npos);
+        CHECK(out.text.find("private_path_fixture") == std::string::npos);
+    }
     out.controls = p->controls_in;
     out.events = p->events;
     fs::remove_all(dir);

@@ -36,6 +36,9 @@
 #include "host/mouse_latency.h"
 #include "host/embed/embed_core.h"   // caliper_live_set_event_tap
 #include "host/live/live_attach.h"
+#ifdef __APPLE__
+#include "host/live/live_net_source.h"   // parse_stream_url
+#endif
 #include "host/live/live_controls.h"
 #include "host/live/live_ui_driver.h"
 #include "host/live/live_views_scene.h"   // scene_view, for CALIPER_TEST_UI's blueprint page steps
@@ -3407,7 +3410,7 @@ private:
 
 int main(int argc, char** argv) {
     // The command line is read before anything opens a window.
-    const caliper_host::CommandLine cl = caliper_host::parse_command_line(argc, argv);
+    caliper_host::CommandLine cl = caliper_host::parse_command_line(argc, argv);
     if (!cl.error.empty()) {
         std::fprintf(stderr, "caliper: %s\n%s", cl.error.c_str(),
                      caliper_host::usage_text());
@@ -3482,6 +3485,42 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+
+#ifndef _WIN32
+    if (cl.url == "-") {
+        if (::isatty(STDIN_FILENO)) {
+            std::fputs("caliper: --url - needs a pipe or redirected stdin\n", stderr);
+            return 2;
+        }
+        const auto invalid_link = [] {
+            std::fputs("caliper: --url - needs a valid stream link on stdin\n", stderr);
+            return 2;
+        };
+        std::string line;
+        if (!std::getline(std::cin, line)) return invalid_link();
+        const auto first = line.find_first_not_of(" \t");
+        const auto last = line.find_last_not_of(" \t\r");
+        if (last == std::string::npos || first > last ||
+            std::any_of(line.begin() + first, line.begin() + last + 1,
+                        [](unsigned char c) { return c < ' ' || c > '~'; }))
+            return invalid_link();
+#ifdef __APPLE__
+        caliper_live::StreamUrl link;
+        std::string error;
+        // The validator can quote parts of invalid input. Keep its error private.
+        // A missing session diagnostic can also quote the requested session.
+        if (!caliper_live::parse_stream_url(line, &link, &error) ||
+            link.session.find(link.token) != std::string::npos)
+            return invalid_link();
+        // Use the canonical URL so attach logs only a validated endpoint.
+        cl.url = std::move(link.ws_url);
+        if (!link.session.empty()) cl.url += "&session=" + link.session;
+#else
+        std::fputs("caliper: attaching to a stream from stdin requires macOS\n", stderr);
+        return 1;
+#endif
+    }
+#endif
 
     std::cout << "=== " << caliper_names::kProductAppTitle << " ===" << std::endl;
 
