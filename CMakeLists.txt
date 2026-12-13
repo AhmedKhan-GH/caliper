@@ -618,6 +618,20 @@ if(APPLE)
     )
     set_source_files_properties(${CALIPER_LIVE_OBJCXX_SOURCES}
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # These sources compile with Clang Thread Safety Analysis (src/host/thread_safety.h), because their guarded
+    # members carry annotations. An access outside the mutex is a compile error there. The definition turns
+    # on the mutex annotations of a libc++ that needs it, and a newer libc++ ignores it. A source property
+    # reaches only the targets of this directory, thus a source of a target in a subdirectory needs the same
+    # two calls in its own CMakeLists.txt.
+    set(CALIPER_THREAD_SAFETY_SOURCES
+        src/host/live/live_net_source.mm
+    )
+    if(CMAKE_OBJCXX_COMPILER_ID MATCHES "Clang")
+        set_property(SOURCE ${CALIPER_THREAD_SAFETY_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+            "-Wthread-safety" "-Werror=thread-safety")
+        set_property(SOURCE ${CALIPER_THREAD_SAFETY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+            "_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS")
+    endif()
     list(APPEND CALIPER_LIVE_SOURCES
         src/host/live/live_attach.cpp
         src/host/live/live_core.cpp
