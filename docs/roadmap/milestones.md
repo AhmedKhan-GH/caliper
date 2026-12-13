@@ -40,6 +40,7 @@ This page lists the milestones of Caliper's current trajectory, Agent-Built Play
 | M21, World-Model Playground | A world model's predicted frames beside the real frames, with a control for the next action, MSAA (`REN-29`), and thick lines and ribbons (`REN-30`) in the scene view | Planned | |
 | M24, Image Sequences and Training Data | Image grids, sequences, and augmentation preview | Planned | |
 | M25, Library Completion | Other shapes as library pieces | Planned | |
+| M33, Multimodal Data | Instruments for sound, voice, and other data beyond images and tokens: audio waveforms and spectrograms, speech and voice models, time series and sensor signals, video, point clouds and meshes, graphs, tables, and reinforcement-learning agents in their environments | Planned | |
 
 ## Order
 
@@ -52,6 +53,8 @@ M32 (Remote Sessions) comes first after the Beta. M23 (Training Debugger) follow
 M31 (GPU Continuous Integration) follows the Beta closely, alongside part one of M26 (Code Cleanup). M31 adds the full GPU and real-model gate to CI on a self-hosted Apple-silicon runner. The local gate runs the full set until CI runs it. The DGX Spark then runs the CUDA suites. Hosted Build jobs can skip CTest suites when the runner lacks the required GPU support. The CTest summary reports these skips with a notice.
 
 M18 through M21 then run in numerical order. M30 (Browser Producer) follows M20, because it builds on the browser runtime of M28 and the compiled modules of M20. They complete recordings and timelines, the node editor, compiled WebAssembly modules, and the world-model playground ([Direction](direction.md)). The mechanical part of M26 runs in one quiet period before browser work goes further: large file splits, the top-level layout cleanup, and fewer overlapping concepts. The rest of M22, M24, and M25 then follow.
+
+M33 (Multimodal Data) comes after M24 and M25. Its audio views use the timelines of M18 and the image sequences of M24.
 
 Each milestone ends in a state that works. A milestone is done when the release build is clean, the suites and the browser checks pass, a demo script runs without a person, the docs are written, and a short check shows the result.
 
@@ -161,6 +164,8 @@ M30 (Browser Producer) lets a small model train in the web page itself. The page
 
 M21 (World-Model Playground) shows a world model's predicted frames beside the real frames with a control for the next action as the first demo beyond tensor diagrams, and it adds MSAA (`REN-29`) and thick lines and ribbons (`REN-30`) to the scene view. M24 (Image Sequences and Training Data) adds image grids, sequences, and augmentation preview, and M25 (Library Completion) adds the other shapes as library pieces.
 
+M33 (Multimodal Data) extends Caliper beyond images and tokens. Sound and voice come first. An instrument can play the audio of a step and show its waveform and spectrogram. It can also show the activations of a speech or voice model over time. Later parts add time series and sensor signals, video, point clouds and meshes, graphs, tables, and reinforcement-learning agents in their environments. Each part adds the data types, library pieces, and views that its mode needs. Each part also appears in a demo.
+
 M22 (Browser Parity) brings M11 through M21 to Caliper Web with parity per component. M22 is in progress. The Beta takes in Caliper Web as a second window on the session of Caliper App on the same Mac, for the three hallmark instruments. The C++ runtime of the app, compiled to WebAssembly, draws each page, thus the browser and the app share one implementation. The app sends each frame to the page as one complete snapshot. The page needs WebGPU, and a browser without it shows a plate that names the supported browsers. Build mode and edits of saved instruments stay in the app for the Beta. A browser without the app, the other instruments and the other milestones in Caliper Web stay planned and follow the mechanical part of M26.
 
 M28 (Browser Session Control, `COR-55`) covers the browser window that a person opens from Caliper App (**Open in Browser**). That window does all that the app window does for the same session. This includes evaluation requests, drawing, and run control (pause, resume, step, and scrub). Run start, stop, and fork from either window belong to M23. The same approval rules apply as in the app, and approval cards show in both windows. Both windows show one shared instrument. Changes reach each window as events, and a reload of the browser window keeps the session. Static pages, such as the docs and site embeds, have no session and send no commands. M28 lands in three parts. Part one is commands from the page and from pieces. Part two is the event channel and the reload cookie. Part three is approval cards and the instrument tabs in the browser. Approved by the founder on 6 December 2026.
@@ -196,7 +201,7 @@ No items remain deferred outside the numbered sequence. Installable packages wil
 
 ## Built-In Demos
 
-Caliper has two canonical demos. MNIST is built into Caliper App, and Stable Diffusion is an optional external example. Each user-facing feature appears once, in the demo whose model can show it. A milestone is done only when its feature appears in a demo. A demo for language models comes later.
+Caliper has two canonical demos. MNIST is built into Caliper App, and Stable Diffusion is an optional external example. Each user-facing feature appears once, in the demo whose model can show it. A milestone is done only when its feature appears in a demo. A demo for language models comes later, and M33 adds a demo for sound and voice.
 
 | Demo | Model | Role |
 |---|---|---|
