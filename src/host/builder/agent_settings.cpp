@@ -43,8 +43,12 @@ namespace {
 constexpr double kProbeTtlSeconds = 30.0 * 24 * 3600;   // as the sidecar's cache (capabilities.py)
 constexpr const char* kClaudeWidgetModel = "claude-haiku-5-5";   // the sidecar's widget default
 constexpr const char* kCacheFile = "model-capabilities.json";
-constexpr const char* kZoomLabel = "Interface zoom";
+constexpr const char* kZoomLabel = "Interface Size";
 constexpr const char* kZoomOut = "\xe2\x88\x92";  // minus
+
+std::string zoom_percent(const sternbild::DesktopZoom& zoom) {
+    return std::to_string(zoom.percent()) + "%";
+}
 
 std::string lower(std::string s) {
     for (char& c : s) c = (char)std::tolower((unsigned char)c);
@@ -542,31 +546,36 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
     const float fw = left_w - m.label;        // and take the rest of the left column
     float y = L.title.bottom() + m.gap * 2;
 
-    // Keep zoom and Close above the scroll area. On a narrow sheet the
-    // controls move below the title. Reserve the same width at each level.
-    if (in.show_zoom) {
-        const float side = std::max({m.row, bw(kZoomOut), bw("+")});
-        const float value_w = std::ceil(measure("100%", WidgetFont::mono));
-        const float reset_w = bw("Reset");
-        const float controls_w = 2 * side + value_w + reset_w + 3 * m.gap;
+    // Keep the size selector above the scroll area and give it room for every choice.
+    if (!in.zoom_choices.empty()) {
+        float choice_w = 0.0f;
+        for (const auto& choice : in.zoom_choices)
+            choice_w = std::max(choice_w, measure(choice, WidgetFont::label));
+        const float combo_w = std::ceil(choice_w) + 2 * m.button_pad + m.row;
         const float label_w = std::ceil(measure(kZoomLabel, WidgetFont::label));
+        const float selector_w = label_w + m.gap + combo_w;
+        const float side = std::max({m.row, bw(kZoomOut), bw("+")});
+        const float reset_w = bw("Reset");
+        const float full_w = selector_w + 2 * side + reset_w + 3 * m.gap;
         const float title_w = std::ceil(measure(std::string(caliper_names::kProductAgentTitle), WidgetFont::label));
         float right = L.close.x - 2 * m.gap;
         float top = L.title.y;
-        if (right - x0 < title_w + label_w + controls_w + 3 * m.gap) {
+        if (right - x0 < title_w + m.gap + full_w) {
             right = L.title.right();
             top = L.title.bottom() + m.gap;
-            y += m.row + m.gap;
         }
-        if (right - x0 >= controls_w + label_w + m.gap)
-            L.zoom_label = {right - controls_w - label_w - m.gap, top, label_w, m.row};
-        else
-            right = x0 + std::round((inner + controls_w) * 0.5f);
-        const float start = right - controls_w;
-        L.zoom_out = {start, top, side, m.row};
-        L.zoom_value = {L.zoom_out.right() + m.gap, top, value_w, m.row};
-        L.zoom_in = {L.zoom_value.right() + m.gap, top, side, m.row};
-        L.zoom_reset = {right - reset_w, top, reset_w, m.row};
+        const bool show_buttons = full_w <= right - x0;
+        const bool stack_label = selector_w > right - x0;
+        const float left = std::max(x0, right - (show_buttons ? full_w : selector_w));
+        L.zoom_label = {left, top, label_w, m.row};
+        L.zoom_combo = {stack_label ? left : L.zoom_label.right() + m.gap,
+                        stack_label ? L.zoom_label.bottom() + m.gap : top, combo_w, m.row};
+        if (show_buttons) {
+            L.zoom_out = {L.zoom_combo.right() + m.gap, top, side, m.row};
+            L.zoom_in = {L.zoom_out.right() + m.gap, top, side, m.row};
+            L.zoom_reset = {L.zoom_in.right() + m.gap, top, reset_w, m.row};
+        }
+        y = L.zoom_combo.bottom() + m.gap * 2;
     }
 
     // Buttons laid out in rows that wrap inside [fx, fx + fw).
@@ -2675,7 +2684,7 @@ std::vector<std::string> AgentSettings::visible_text() const {
     std::vector<std::string> out = {std::string(caliper_names::kProductAgentTitle), "esc Close", "Provider", "Base URL",
                                     "Model", "List"};
     if (options_.zoom)
-        out.insert(out.end(), {kZoomLabel, kZoomOut, std::to_string(options_.zoom->percent()) + "%", "+", "Reset"});
+        out.insert(out.end(), {kZoomLabel, zoom_percent(*options_.zoom), kZoomOut, "+", "Reset"});
     for (const auto& p : agent::provider_presets()) out.push_back(p.name);
     const std::string note = gpu_note();
     if (!note.empty()) out.push_back(note);
@@ -2841,7 +2850,13 @@ AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) con
     const AgentChoice c = choice();
     AgentSettingsLayoutInput in;
     in.area = area;
-    in.show_zoom = options_.zoom != nullptr;
+    if (options_.zoom) {
+        auto choice = *options_.zoom;
+        for (int step = choice.minimum; step <= choice.maximum; ++step) {
+            choice.half_steps = step;
+            in.zoom_choices.push_back(zoom_percent(choice));
+        }
+    }
     for (const auto& p : agent::provider_presets()) in.presets.push_back(p.name);
     in.base_url_field = c.base_url_editable;
     in.warnings = (int)warnings().size();
@@ -3112,7 +3127,8 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
     const WidgetMeasure measure = [&L](const std::string& t, WidgetFont f) {
         return f == WidgetFont::mono ? extent(L.mono, L.mono_size, t).x : extent(L.ui, L.ui_size, t).x;
     };
-    AgentSettingsLayout lay = layout_agent_settings(layout_input({x, y, w, h}), m, measure);
+    const AgentSettingsLayoutInput input = layout_input({x, y, w, h});
+    AgentSettingsLayout lay = layout_agent_settings(input, m, measure);
     const WidgetRect& W = lay.window;
     ImGui::SetNextWindowPos(ImVec2(W.x, W.y));
     ImGui::SetNextWindowSize(ImVec2(W.w, W.h));
@@ -3141,31 +3157,46 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
             std::string(caliper_names::kProductAgentTitle));
     if (house_button(L, outer_dl, lay.close, "##settings.close", "esc Close")) set_open(false);
     if (auto* zoom = options_.zoom) {
-        if (!lay.zoom_label.empty())
-            text_at(outer_dl, L.ui, L.ui_size, ImVec2(lay.zoom_label.x, lay.zoom_label.y + ty), L.secondary, kZoomLabel);
-        const char* modifier = ImGui::GetIO().ConfigMacOSXBehaviors ? "\xe2\x8c\x98" : "Ctrl+";
-        const auto zoom_button = [&](const WidgetRect& r, const char* id, const char* label, bool enabled) {
-            ImGui::BeginDisabled(!enabled);
-            const bool clicked = house_button(L, outer_dl, r, id, label, enabled);
-            ImGui::EndDisabled();
-            return clicked;
-        };
-        if (zoom_button(lay.zoom_out, "##zoom.out", kZoomOut, zoom->half_steps > zoom->minimum))
-            --zoom->half_steps;
-        ImGui::SetItemTooltip("Zoom out (%s-)", modifier);
-        if (zoom_button(lay.zoom_in, "##zoom.in", "+", zoom->half_steps < zoom->maximum))
-            ++zoom->half_steps;
-        ImGui::SetItemTooltip("Zoom in (%s+)", modifier);
-        if (zoom_button(lay.zoom_reset, "##zoom.reset", "Reset", zoom->half_steps != zoom->default_steps))
-            zoom->half_steps = zoom->default_steps;
-        ImGui::SetItemTooltip("Reset zoom (%s0)", modifier);
-        const std::string value = std::to_string(zoom->percent()) + "%";
-        const ImVec2 size = extent(L.mono, L.mono_size, value);
-        const WidgetRect& r = lay.zoom_value;
-        text_at(outer_dl, L.mono, L.mono_size, ImVec2(r.x + (r.w - size.x) * 0.5f, r.y + (r.h - size.y) * 0.5f),
-                L.text, value);
+        text_at(outer_dl, L.ui, L.ui_size, ImVec2(lay.zoom_label.x, lay.zoom_label.y + ty), L.secondary, kZoomLabel);
+        if (!lay.zoom_out.empty()) {
+            const char* modifier = ImGui::GetIO().ConfigMacOSXBehaviors ? "\xe2\x8c\x98" : "Ctrl+";
+            const auto zoom_button = [&](const WidgetRect& r, const char* id, const char* label, bool enabled) {
+                ImGui::BeginDisabled(!enabled);
+                const bool clicked = house_button(L, outer_dl, r, id, label, enabled);
+                ImGui::EndDisabled();
+                return clicked;
+            };
+            if (zoom_button(lay.zoom_out, "##zoom.out", kZoomOut, zoom->half_steps > zoom->minimum))
+                --zoom->half_steps;
+            ImGui::SetItemTooltip("Zoom out (%s-)", modifier);
+            if (zoom_button(lay.zoom_in, "##zoom.in", "+", zoom->half_steps < zoom->maximum))
+                ++zoom->half_steps;
+            ImGui::SetItemTooltip("Zoom in (%s+)", modifier);
+            if (zoom_button(lay.zoom_reset, "##zoom.reset", "Reset", zoom->half_steps != zoom->default_steps))
+                zoom->half_steps = zoom->default_steps;
+            ImGui::SetItemTooltip("Reset zoom (%s0)", modifier);
+        }
+
+        const WidgetRect& r = lay.zoom_combo;
+        ImGui::SetCursorScreenPos(ImVec2(r.x, r.y));
+        ImGui::SetNextItemWidth(r.w);
+        ImGui::PushFont(L.ui, L.ui_size);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                            ImVec2(m.button_pad, std::max(0.0f, (r.h - ImGui::GetFontSize()) * 0.5f)));
+        const std::string& current = input.zoom_choices[zoom->half_steps - zoom->minimum];
+        if (ImGui::BeginCombo("##zoom.size", current.c_str())) {
+            for (int step = zoom->minimum; step <= zoom->maximum; ++step) {
+                const bool selected = step == zoom->half_steps;
+                const std::string label = input.zoom_choices[step - zoom->minimum] + "###zoom.choice." + std::to_string(step);
+                if (ImGui::Selectable(label.c_str(), selected)) zoom->half_steps = step;
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopFont();
     }
-    const float divider_y = std::max(lay.title.bottom(), lay.zoom_reset.bottom()) + m.gap;
+    const float divider_y = std::max(lay.title.bottom(), lay.zoom_combo.bottom()) + m.gap;
     outer_dl->AddLine(ImVec2(W.x + m.pad, divider_y), ImVec2(W.right() - m.pad, divider_y), L.rule_faint);
 
     const bool scrollable = lay.content_h > W.h + 0.5f;
