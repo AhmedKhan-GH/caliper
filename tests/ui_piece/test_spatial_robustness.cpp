@@ -323,9 +323,11 @@ TEST_CASE("landscape: a new model step keeps the shown frame whole while the nex
 
 TEST_CASE("landscape: a complete job is processed once and later frames draw the cached result") {
     auto source = read_piece();
-    const auto entry = source.find("local function finish_job(current: Job): Frame\n");
+    const auto entry = source.find("local function finish_job(current: Job): Frame");
     REQUIRE(entry != std::string::npos);
-    source.insert(source.find('\n', entry) + 1, "\tstate.set(\"test_job_finished\", true)\n");
+    const auto line_end = source.find('\n', entry);
+    REQUIRE(line_end != std::string::npos);
+    source.insert(line_end + 1, "\tstate.set(\"test_job_finished\", true)\n");
     Harness h(std::move(source));
     const auto finished = [&] {
         return std::any_of(h.last.state_writes.begin(), h.last.state_writes.end(),
