@@ -560,22 +560,50 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
     }
     out.source_gate = caliper::source_gate(bindings, cursor_step(input));
     const auto generation = worker_;
+    // A submission uses the latest display snapshot. The caller applied the
+    // effects of the previous draw before this frame.
+    const auto submit = [&](bool keep_bindings) {
+        const bool retained = !out.source_gate.complete();
+        if (retained && !(shown_.sources && (!external || shown_.scene))) return;
+        auto next = input;
+        if (keep_bindings) next.bound_sources = bindings;
+        else next.bound_sources = std::move(bindings);
+        if (retained) {
+            const auto& prior = *shown_.sources;
+            next.bound_sources = prior.bound_sources;
+            next.series = prior.series;
+            next.tensors = prior.tensors;
+            next.tables = prior.tables;
+            next.resources = prior.resources;
+            next.raw_sources = prior.raw_sources;
+            next.source_resolver = {};
+            next.step = prior.step;
+            next.source_revision = prior.source_revision;
+        }
+        dispatch(parent, viewport, clip, min, max, look, std::move(next), retained);
+    };
     if (generation) {
+        // An idle piece draws for this display frame. A draw that ends
+        // within the wait below publishes in the same frame.
+        if (!hidden && diagnostic.ok() && generation->phase == Generation::Idle && !candidate_.pixels.valid() &&
+            !out.source_gate.unavailable)
+            submit(true);
         auto phase = generation->phase.load();
         if (phase == Generation::Drawing) {
             UiPieceService::Renderer renderer{provider_, images_, display, bindings_};
-            // A draw makes several renderer requests. Serve them in this
-            // frame while the worker keeps posting them, and take a finished
-            // draw in the same frame. The wait for one draw stays within the
-            // frame quality budget of the piece. A slower draw gets one
-            // request per frame and the display holds the last frame.
+            // A draw posts one renderer request for each scene or texture
+            // call. Serve them in this frame while the draw runs, and take a
+            // finished draw in the same frame. The total wait for one draw
+            // stays within the frame quality budget of the piece. After that
+            // a slower draw gets one request per frame and the display holds
+            // the last frame.
             for (;;) {
-                bool served = false;
-                if (auto failure = generation->service.poll(renderer, &served)) {
+                if (auto failure = generation->service.poll(renderer)) {
                     if (generation == worker_) cancel(failure);
                     break;
                 }
-                if (!served || generation != worker_ || wait_left_ <= wait_left_.zero()) break;
+                if (generation != worker_ || generation->phase != Generation::Drawing ||
+                    wait_left_ <= wait_left_.zero()) break;
                 const auto from = std::chrono::steady_clock::now();
                 const bool more = generation->service.await_request(
                     from + std::chrono::duration_cast<std::chrono::steady_clock::duration>(wait_left_),
@@ -659,29 +687,12 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
     if (out.published && !shown_.pixels.retainable()) shown_.pixels.clear();
     if (out.slow_frame) draw_ui_slow_frame_mark(min, max, out.frame_ms, look, anchor->DrawList);
 
-    // A fresh submission uses the latest display snapshot. Do not post a
-    // second draw before the caller applies the first draw's effects.
+    // A draw that was refused or became stale in this frame leaves the piece
+    // idle. Do not post a second draw before the caller applies the effects
+    // of a published one.
     if (!hidden && !out.published && !out.error_card && generation && generation == worker_ &&
-        generation->phase == Generation::Idle && !candidate_.pixels.valid() && !out.source_gate.unavailable) {
-        const bool retained = !out.source_gate.complete();
-        if (!retained || (shown_.sources && (!external || shown_.scene))) {
-            auto next = input;
-            next.bound_sources = std::move(bindings);
-            if (retained) {
-                const auto& prior = *shown_.sources;
-                next.bound_sources = prior.bound_sources;
-                next.series = prior.series;
-                next.tensors = prior.tensors;
-                next.tables = prior.tables;
-                next.resources = prior.resources;
-                next.raw_sources = prior.raw_sources;
-                next.source_resolver = {};
-                next.step = prior.step;
-                next.source_revision = prior.source_revision;
-            }
-            dispatch(parent, viewport, clip, min, max, look, std::move(next), retained);
-        }
-    }
+        generation->phase == Generation::Idle && !candidate_.pixels.valid() && !out.source_gate.unavailable)
+        submit(false);
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
     ImGui::PopID();

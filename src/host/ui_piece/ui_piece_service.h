@@ -30,8 +30,7 @@ public:
     std::mutex mutex;
     std::condition_variable wake;
     void cancel();
-    // Serves the pending request, if any. `served` reports whether one ran.
-    std::exception_ptr poll(Renderer& renderer, bool* served = nullptr);
+    std::exception_ptr poll(Renderer& renderer);
     // Display side. Waits until the worker posts its next request, `settled`
     // holds or the deadline passes. True means a request is pending.
     bool await_request(std::chrono::steady_clock::time_point deadline, const std::function<bool()>& settled);

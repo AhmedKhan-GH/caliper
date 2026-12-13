@@ -32,13 +32,11 @@ bool UiPieceService::await_request(std::chrono::steady_clock::time_point deadlin
     return pending_ && !stop;
 }
 
-std::exception_ptr UiPieceService::poll(Renderer& renderer, bool* served) {
-    if (served) *served = false;
+std::exception_ptr UiPieceService::poll(Renderer& renderer) {
     Loan* loan;
     {
         std::lock_guard lock(mutex);
         if (!pending_ || stop) return {};
-        if (served) *served = true;
         servicing_ = true;
         loan = std::exchange(pending_, nullptr);
     }
