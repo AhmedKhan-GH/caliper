@@ -148,7 +148,7 @@ std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UU
     if (r != VK_SUCCESS) return reject("Vulkan could not create the matched compute device.", r);
     volkLoadDeviceTable(&d->vk, d->device);
     if (!d->vk.vkGetMemoryHostPointerPropertiesEXT)
-        return reject("Vulkan could not load the host memory query.");
+        return reject("Vulkan could not load the external memory query.");
     d->vk.vkGetDeviceQueue(d->device, d->family, 0, &d->queue);
     return d;
 }
@@ -183,7 +183,7 @@ bool VulkanDevice::import_host(VulkanBuffer& out, const ExternalBuffer& ext, std
     if (ext.kind != ExternalKind::HostMemory || !ext.owner || !ext.handle || ext.transient)
         return fail(error, "Vulkan needs a retained host allocation.");
     if (!ext.size || reinterpret_cast<uintptr_t>(ext.handle) % host_alignment || ext.size % host_alignment)
-        return fail(error, "The host address and allocation size must meet the Vulkan import alignment.");
+        return fail(error, "The CPU address and allocation size must meet the Vulkan import alignment.");
     if (ext.usage != kStorage) return fail(error, "The producer imports only storage buffers.");
     return make_buffer(out, ext.size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &ext, error);
 }
@@ -234,11 +234,11 @@ bool VulkanDevice::make_buffer(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUs
     VkMemoryDedicatedAllocateInfo single{};
     if (ext) {
         if (dedicated.requiresDedicatedAllocation || alloc.allocationSize > ext->size)
-            return fail(error, "Vulkan needs a dedicated allocation or more bytes than the host mapping supplies.");
+            return fail(error, "Vulkan needs a dedicated allocation or more bytes than this mapping supplies.");
         VkMemoryHostPointerPropertiesEXT p{};
         p.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
         r = vk.vkGetMemoryHostPointerPropertiesEXT(device, kHost, ext->handle, &p);
-        if (r != VK_SUCCESS) return fail(error, "Vulkan refused the host pointer.", r);
+        if (r != VK_SUCCESS) return fail(error, "Vulkan refused this host pointer.", r);
         types &= p.memoryTypeBits;
         host.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
         host.handleType = kHost;

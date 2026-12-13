@@ -281,7 +281,7 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
     const long page_size = sysconf(_SC_PAGESIZE);
     if (!logical_bytes || !power_of_two(host_alignment) || page_size <= 0 ||
         !power_of_two(uint64_t(page_size))) {
-        fail(error, "The host allocation size or alignment is invalid.");
+        fail(error, "The CUDA host allocation size or alignment is invalid.");
         return {};
     }
     const uint64_t alignment = std::max(host_alignment, uint64_t(page_size));
@@ -289,12 +289,12 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
     if (!add(logical_bytes, alignment - 1, &allocation_bytes) ||
         (allocation_bytes &= ~(alignment - 1)) > std::numeric_limits<size_t>::max() ||
         alignment > std::numeric_limits<size_t>::max() || !impl_->next_generation) {
-        fail(error, "The host allocation exceeds the address range.");
+        fail(error, "The CUDA host allocation exceeds the address range.");
         return {};
     }
     void* host = nullptr;
     if (posix_memalign(&host, size_t(alignment), size_t(allocation_bytes)) != 0) {
-        fail(error, "The host allocation failed.");
+        fail(error, "The CUDA host allocation failed.");
         return {};
     }
     std::unique_ptr<void, decltype(&std::free)> host_guard(host, &std::free);
