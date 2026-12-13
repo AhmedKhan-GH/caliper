@@ -1396,11 +1396,9 @@ return {
 				elseif amplify_on_release then
 					amplify = drag.released
 				elseif drag.changed then
-					local limit_x = (scene_rect.w * 0.5 - edge_pad) / pixels_per_unit
-					local limit_y = (scene_rect.h * 0.5 - edge_pad) / pixels_per_unit
-					local x = math.clamp(wx, -limit_x, limit_x)
-					local y = math.clamp(wy, -limit_y, limit_y)
-					if rotate_basis_for_drag(basis, c, x, y) then basis_ver += 1 end
+					-- The captured view can end at the initial handle. Let the basis limit the
+					-- world target, then fit all handles on the first draw after release.
+					if rotate_basis_for_drag(basis, c, wx, wy) then basis_ver += 1 end
 				end
 			end
 			local active_axis = dragged_axis
