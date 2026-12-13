@@ -474,7 +474,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `runner_log_line_bytes` | `2000` | None | Maximum bytes kept per line returned by run.logs. | 2,000-byte line cap in src/host/runner/model_runner.cpp. |
 | `resource_read_max_elements` | `1024` | None | Maximum elements returned by one program.read command. | 1,024-element inspection cap in src/builder/session/resource_commands.cpp. |
 | `viewer_programs_max` | `64` | None | Maximum piece instances serialized in one panel.data response for Caliper Web. | 64-program viewer response cap in src/builder/include/caliper_builder/session/panel_data.h. |
-| `live_stream_file_max_bytes` | `65536` | None | Maximum byte size of a local stream discovery file read by Caliper App. | 64 KiB read guard on stream discovery files in src/host/live/live_session.mm. |
+| `live_stream_file_max_bytes` | `65536` | None | Maximum byte size of a local stream discovery file read by Caliper App. | 64 KiB read guard on stream discovery files in src/host/live/live_session.cpp. |
 | `duckdb_threads_override_max` | `1024` | `CALIPER_DUCKDB_THREADS` | Maximum integer thread count accepted by CALIPER_DUCKDB_THREADS environment overrides. | Validation upper bound of 1,024 threads in parse_threads inside src/host/duckdb_sizing.h. |
 | `py_net_max_connections` | `64` | None | Maximum concurrent WebSocket client connections accepted by `caliper.serve()`. | Server connection cap in `python/caliper/_net.py`. |
 | `py_net_max_control_frames` | `65536` | None | Maximum unread non-coalesced control frames queued per peer before close 1008. | Server queue bound in `python/caliper/_net.py` and `python/src/_netio.cpp` against flooded peer requests. |

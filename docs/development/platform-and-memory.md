@@ -165,13 +165,27 @@ flowchart TB
 
 Each live session writes `<data_root>/live/<pid>.json`. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper C++ view part `data_dir`).
 
-The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names.
+The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names. On Linux, the process identity uses boot-relative time and the boot ID. Discovery uses a separate Unix timestamp.
 
 ### Shared Memory, Permissions, and Cleanup
 
 The client creates page-aligned POSIX shared-memory segments with mode `0600` (same-user access only, as [Live Streaming](../python/live-streaming.md#security) states). The control segment `/<session>-ctl` stores a session header and up to 64 view rows guarded by a `generation` seqlock. The client writes `magic` last so a value of `0` signals startup in progress.
 
-Each view owns one segment `/<session>-v<id>` that starts with a header page of atomic sync words. Three slots follow that header, or 1 ring slot for a series. Each slot holds a payload, an optional auxiliary region, and a 256-byte stats region. The client creates and unlinks every segment name on close, while a lister unlinks stale names left by a dead client. The viewer only maps segments, and every shared struct carries `magic`, `version`, and `struct_size` so incompatible readers refuse it safely.
+Each view owns one segment `/<session>-v<id>` that starts with a header page of atomic sync words. Three slots follow that header, or 1 ring slot for a series. Each slot holds a payload, an optional auxiliary region, and a 256-byte stats region. The client removes its segment names on close. If a client dies, the next session list checks the owner of each view before it removes the name (see [Session Ownership on Linux](#session-ownership-on-linux)). If cleanup fails, the session file stays available for the next attempt. The viewer only maps segments, and every shared struct carries `magic`, `version`, and `struct_size` so incompatible readers refuse it safely.
+
+Each payload starts on a page boundary. The client aligns the auxiliary and stats regions to 256 bytes. A v2 reader accepts any `float` alignment for these regions if they fit in the segment and do not overlap.
+
+### Session Ownership on Linux
+
+On Linux, a lock proves that a producer is alive. A PID does not, because two PID namespaces can share one user and one `/dev/shm`, and a process in one namespace cannot see a PID from the other. The producer takes an exclusive `flock` on the control segment before it links the name, and it holds the lock until it unlinks the name. The kernel releases the lock when the producer dies. Cleanup removes a session only when the control is complete and its producer lock is free. No PID result overrides a lock that has a holder.
+
+A lock belongs to an open file description, and a fork child shares the descriptions of its parent. A shared mapping also holds a reference to its description. Thus each lock uses a description of its own that no mapping comes from. A fork handler closes the lock descriptor in each fork child, and `O_CLOEXEC` closes it on `exec`. A child that some other mechanism creates can keep the lock. Then the session counts as alive until that child exits.
+
+A view has no lock. The control outlives its views, and the client links only complete objects, so the control vouches for each view that its table names. Cleanup leaves an object that is not a complete view of the dead producer. When a view name is already in use, the client leaves that object in place and gives the new view the next id.
+
+The reader takes an `F_OFD_SETLK` lock on byte 1 of the control segment for as long as it is attached. This lock admits one reader, and the heartbeat reports only demand. One cleanup at a time holds the same type of lock on byte 0. Session file replacement and stale file removal take an exclusive `flock` on `<data_root>/live/.lock`. The client waits for this lock, but the session list does not wait.
+
+macOS has one PID namespace and no file locks on POSIX shared memory. There, the PID in the control and the heartbeat keep their functions.
 
 ### Protocol Constants and Shared Structs
 
@@ -213,6 +227,13 @@ Slot retention duration depends on how each view kind consumes payload memory.
 
 The live shared-memory protocol is version 2 in `include/caliper/live.h`, and embed typed views are version 1.3 in `include/caliper/live_views.h`. Shared structs are append-only, and readers reject mismatched magic, mismatched protocol version, or smaller `struct_size`. Dtype codes match `CaliperDType` in `sdk/include/caliper/tensor.h`.
 
+The session client and reader share one POSIX implementation on macOS and Linux.
+On Linux, the client reserves space in an unnamed file in `/dev/shm` before the first write.
+It initializes the header before it links the file to the POSIX name.
+The client records each view name in the control table before the link. Readers see the row only after the client completes the table update.
+The Linux client gives callers the CPU address through `host_ptr`.
+On macOS, each Metal buffer keeps its mapping until the last reference to the buffer ends.
+
 Client calls run from one thread at a time per client and serialize under the Python GIL. `caliper_live_client_attached` and session list functions are thread-safe. Viewer calls (`caliper_core_live_*`) run on the frame thread only.
 
 | Component | Identifier | Source |
@@ -220,7 +241,7 @@ Client calls run from one thread at a time per client and serialize under the Py
 | Snapshot Ring | `SnapshotRing` | `python/caliper/_ring.py` |
 | Session Transport | `SessionTransport` | `python/caliper/live.py` |
 | Window Transport | `WindowTransport` | `python/caliper/_inproc.py` |
-| Session Reader | `ShmSource` | `src/host/live/live_session.mm`, `src/host/live/live_source.h` |
+| Session Reader | `ShmSource` | `src/host/live/live_session.cpp`, `src/host/live/live_source.h` |
 | Viewer Core | `live_core` | `src/host/live/live_core.cpp` |
 | Hosted Viewer | Hosted Caliper C++ view part | `src/host/live/live_attach.h` |
 | Caliper C++ | `caliper_core_live_apply()` | `include/caliper/live_views.h` |
