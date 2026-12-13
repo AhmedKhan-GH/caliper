@@ -18,6 +18,7 @@
 
 #include "helpers.h"
 #include "parquet_writer.h"
+#include "../../../../tests/test_wait.h"
 
 #ifndef _WIN32
 #include <csignal>
@@ -183,7 +184,7 @@ namespace {
 
 // Reads one line of the host's standard output.
 std::string read_line(acp::Process& p, std::string& pending, int timeout_ms) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
     for (;;) {
         const auto eol = pending.find('\n');
         if (eol != std::string::npos) {
@@ -272,7 +273,7 @@ TEST_CASE("a host killed during a checkpoint restores the last complete document
         Host host(ws, root + "/api", barrier);
         host.ok_call("blueprint.new", {{"title", "Checkpoint"}});
         auto wait_for = [](auto ready) {
-            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);  // hang guard
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(20));  // hang guard
             while (!ready()) {
                 if (std::chrono::steady_clock::now() >= end) return false;
                 std::this_thread::yield();

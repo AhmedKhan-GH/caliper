@@ -26,7 +26,7 @@ history = 1024
 [[source]]
 id = "robust_natural"
 catalog = "live:robust.natural"
-history = 1024
+history = 65536
 
 [[source]]
 id = "robust_natural_steps"
@@ -37,7 +37,7 @@ from = "robust_natural"
 [[source]]
 id = "robust_random"
 catalog = "live:robust.random"
-history = 1024
+history = 65536
 
 [[source]]
 id = "robust_random_steps"
@@ -48,7 +48,7 @@ from = "robust_random"
 [[source]]
 id = "robust_worst"
 catalog = "live:robust.worst10"
-history = 1024
+history = 65536
 
 [[source]]
 id = "robust_worst_steps"

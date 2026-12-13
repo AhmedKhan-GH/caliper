@@ -23,6 +23,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "test_wait.h"
 
 #ifdef _WIN32
 #define setenv(k, v, overwrite) _putenv_s(k, v)
@@ -59,7 +60,7 @@ struct ScopedEnv {
 };
 
 bool wait_until(const std::function<bool()>& pred, milliseconds timeout) {
-    const auto deadline = steady_clock::now() + timeout;
+    const auto deadline = steady_clock::now() + caliper_test::scaled_wait(timeout);
     while (steady_clock::now() < deadline) {
         if (pred()) return true;
         std::this_thread::sleep_for(milliseconds(2));

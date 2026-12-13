@@ -4,17 +4,27 @@
 Usage:
   sanitizer_expectations.py --check-pr-paths <base_sha> <head_sha>
   sanitizer_expectations.py --classify-paths <path...>
-  sanitizer_expectations.py <asan|tsan> <expectations_file> <junit_file> [--reports-dir <dir>] [--require-gpu] [--ctest-exit-code <int>]
+  sanitizer_expectations.py <asan|tsan> <expectations_file> <junit_file> [--reports-dir <dir>] [--require-gpu <all|blueprint|other>] [--ctest-exit-code <int>]
 
-The expectations file (tools/sanitizer-expectations.txt) uses six pipe-delimited fields per line:
-sanitizers | ctest_test | file:line | test_case | diagnostic | reason. A failure of a listed test
-is accepted only when ctest reports a plain failure ("Failed", with untruncated output, a complete
-[doctest] summary footer, and no crash, abort, timeout, exception, or sanitizer diagnostic) and
-every failed doctest assertion matches a listed entry for that test and sanitizer on file:line,
-exact TEST CASE name, and diagnostic text. Failed-to-start notrun testcases are always rejected,
-and every passed, skipped, or disabled testcase is rejected when CTest truncates its output or
-when it contains inline sanitizer diagnostics. With --ctest-exit-code, a non-zero exit status from
-ctest fails unless at least one listed failure was accepted.
+The expectations file (tools/sanitizer-expectations.txt) lists known ASan failures with four
+pipe-delimited fields per line: ctest_test | test_case | diagnostic | reason. A plain failure is a
+test that ctest reports as "Failed", with untruncated output, a complete [doctest] summary footer,
+and no crash, abort, timeout, exception, or sanitizer diagnostic.
+
+Under asan, a plain failure of a listed test is accepted only when every failed doctest assertion
+matches a listed entry for that test on the exact TEST CASE name and the diagnostic text. The
+file:line of an assertion is not a key, because it moves when lines above it change.
+
+Under tsan, the job fails on a sanitizer report, a crash, an abort, a timeout, or an exception. A
+plain failure becomes a warning annotation and does not fail the job, because the macos and asan
+jobs run the same assertions, and an unlisted failure fails them. The expectations file does not
+apply. A child process that ends on a signal with no report file shows as a plain failure of its
+parent test.
+
+Failed-to-start notrun testcases are always rejected, and every passed, skipped, or disabled
+testcase is rejected when CTest truncates its output or when it contains inline sanitizer
+diagnostics. With --ctest-exit-code, a non-zero exit status from ctest fails unless it is 8 (tests
+failed) and at least one plain failure was accepted (asan) or annotated (tsan).
 
 With --reports-dir, every non-empty, non-divider line of every sanitizer report file is accounted
 for. Only deliberate crash-guard zero-page SEGV signals in test_crash_guard.cpp under ASan are
@@ -22,8 +32,10 @@ non-failing. Any UBSan, TSan, unexpected ASan, CHECK-failed, FATAL, or orphan di
 check even when ctest exited zero, retaining its full stack trace and first Caliper frame in the
 summary.
 
-With --require-gpu, each of the five core native GPU suites must execute without skips and show its
-own positive native Metal execution evidence.
+With --require-gpu, each core native GPU suite of the named shard must execute without skips and
+show its own positive native Metal execution evidence: `all` names the five suites, `blueprint` the
+three Blueprint Runtime suites, and `other` the remaining two (tools/sanitize.sh test-gpu,
+test-gpu-blueprint, test-gpu-other).
 """
 import argparse
 import importlib.util
@@ -51,6 +63,9 @@ DOCTEST_CASES = re.compile(
 )
 DOCTEST_STATUS_FAILURE = re.compile(r"^\[doctest\] Status:\s*FAILURE!\s*$", re.MULTILINE)
 CTEST_TRUNCATION_MARKER = "test output was removed since it exceeds the threshold"
+# The exit status of ctest when tests failed and no other step had an error: the TEST_ERRORS bit, 0x08,
+# of CTest. All 37 CI suite runs with a failed test between 6 and 12 December 2026 ended with 8.
+CTEST_TESTS_FAILED = 8
 
 FORBIDDEN_OUTPUT_MARKERS = (
     CTEST_TRUNCATION_MARKER,
@@ -107,6 +122,14 @@ REQUIRED_GPU_SUITE_MARKERS: dict[str, tuple[str, ...]] = {
     ),
 }
 REQUIRED_GPU_SUITES = tuple(REQUIRED_GPU_SUITE_MARKERS.keys())
+# The shards of tools/sanitize.sh: test-gpu-blueprint runs the tests with the CTest label blueprint_runtime,
+# test-gpu-other runs the other GPU tests, and test-gpu runs both.
+BLUEPRINT_GPU_SUITES = tuple(s for s in REQUIRED_GPU_SUITES if s.startswith("caliper_blueprint_runtime_"))
+GPU_SHARD_SUITES: dict[str, tuple[str, ...]] = {
+    "all": REQUIRED_GPU_SUITES,
+    "blueprint": BLUEPRINT_GPU_SUITES,
+    "other": tuple(s for s in REQUIRED_GPU_SUITES if s not in BLUEPRINT_GPU_SUITES),
+}
 
 GPU_SKIP_MARKERS = (
     "no Metal device",
@@ -193,33 +216,14 @@ def _attribute_report_block(block: str, repo: Path | None = None) -> str:
 
 
 class Entry:
-    def __init__(
-        self,
-        sanitizers: set[str],
-        test: str,
-        location: str,
-        test_case: str,
-        diagnostic: str,
-        reason: str,
-    ):
-        self.sanitizers = sanitizers
+    def __init__(self, test: str, test_case: str, diagnostic: str, reason: str):
         self.test = test
-        self.location = location
         self.test_case = test_case
         self.diagnostic = diagnostic
         self.reason = reason
 
-    def matches_location(self, file: str, line: str) -> bool:
-        path, _, number = self.location.rpartition(":")
-        return number == line and (file == path or file.endswith("/" + path))
-
-    def matches(self, file: str, line: str, test_case: str, block_text: str) -> bool:
-        return (
-            self.matches_location(file, line)
-            and bool(test_case)
-            and test_case == self.test_case
-            and self.diagnostic in block_text
-        )
+    def matches(self, test_case: str, block_text: str) -> bool:
+        return bool(test_case) and test_case == self.test_case and self.diagnostic in block_text
 
 
 def is_docs_or_site_path(raw_path: str) -> bool:
@@ -262,26 +266,18 @@ def check_pr_paths(base_sha: str, head_sha: str) -> bool:
     return classify_paths(proc.stdout.split("\0"))
 
 
-def read_expectations(path: Path, sanitizer: str) -> list[Entry]:
+def read_expectations(path: Path) -> list[Entry]:
     entries = []
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
         parts = [p.strip() for p in raw.split("|")]
-        if len(parts) != 6 or any(not p for p in parts):
+        if len(parts) != 4 or any(not p for p in parts):
             raise SystemExit(
-                f"{path}:{lineno}: a line needs 6 non-empty pipe-delimited fields "
-                f"(sanitizers | ctest_test | file:line | test_case | diagnostic | reason): {raw}"
+                f"{path}:{lineno}: a line needs 4 non-empty pipe-delimited fields "
+                f"(ctest_test | test_case | diagnostic | reason): {raw}"
             )
-        san_raw, test, location, test_case, diagnostic, reason = parts
-        loc_file, sep, loc_line = location.rpartition(":")
-        if not sep or not loc_file or not loc_line.isdigit():
-            raise SystemExit(f"{path}:{lineno}: invalid file:line location: {location}")
-        sanitizers = {s.strip() for s in san_raw.split(",") if s.strip()}
-        if not sanitizers or not sanitizers <= {"asan", "tsan"}:
-            raise SystemExit(f"{path}:{lineno}: unknown sanitizer in: {raw}")
-        if sanitizer in sanitizers:
-            entries.append(Entry(sanitizers, test, location, test_case, diagnostic, reason))
+        entries.append(Entry(*parts))
     return entries
 
 
@@ -370,68 +366,80 @@ def parse_failed_assertions(output: str) -> list[tuple[str, str, str, str]]:
     return assertions
 
 
+def plain_failure(message: str, output: str) -> tuple[list[tuple[str, str, str, str]], str]:
+    """Return (failed assertions, "") for a plain doctest failure, or ([], why it is not one)."""
+    if message != "Failed":
+        return [], f"ended with '{message}', not a plain failure"
+    forbidden = next((m for m in FORBIDDEN_OUTPUT_MARKERS if m in output), None)
+    if forbidden is not None:
+        return [], f"output contains '{forbidden}'"
+    unprefixed = next(
+        (line.strip() for line in output.splitlines() if UNPREFIXED_DOCTEST_ERROR.match(line)),
+        None,
+    )
+    if unprefixed is not None:
+        return [], f"un-prefixed doctest error: {unprefixed}"
+    found = parse_failed_assertions(output)
+    if not found:
+        return [], "failed without a failed assertion in its output"
+    m_assert = DOCTEST_ASSERTIONS.search(output)
+    m_cases = DOCTEST_CASES.search(output)
+    if m_assert is None or m_cases is None or DOCTEST_STATUS_FAILURE.search(output) is None:
+        return [], "incomplete doctest output: missing [doctest] summary footer"
+    reported_asserts = int(m_assert.group("failed"))
+    if reported_asserts != len(found):
+        return [], f"doctest reported {reported_asserts} failed assertions, parsed {len(found)}"
+    reported_cases = int(m_cases.group("failed"))
+    distinct_cases = len({tc for _, _, tc, _ in found if tc})
+    if reported_cases < 1 or reported_cases != distinct_cases:
+        return (
+            [],
+            f"doctest reported {reported_cases} failed test cases, parsed {distinct_cases} failed test cases",
+        )
+    missing_case = next((f"{f}:{ln}" for f, ln, tc, _ in found if not tc), None)
+    if missing_case is not None:
+        return [], f"failed assertion without a TEST CASE header: {missing_case}"
+    return found, ""
+
+
 def judge(
+    sanitizer: str,
     failures: dict[str, tuple[str, str]],
     entries: list[Entry],
     outputs: dict[str, str] | None = None,
     skipped_names: set[str] | None = None,
 ):
-    """Return (accepted [(test, entries that matched)], rejected [(test, why)])."""
-    accepted, rejected = [], []
+    """Return (accepted, annotated, rejected).
+
+    accepted is [(test, entries that matched)]: listed plain failures under asan.
+    annotated is [(test, [(file, line, test_case, first line of the assertion)])]: plain failures under
+    tsan, which do not fail the job.
+    rejected is [(test, why)].
+    """
+    accepted, annotated, rejected = [], [], []
     for test, (message, output) in sorted(failures.items()):
+        found, why = plain_failure(message, output)
+        if sanitizer == "tsan":
+            if why:
+                rejected.append((test, why))
+            else:
+                annotated.append((test, [(f, ln, tc, block.splitlines()[0]) for f, ln, tc, block in found]))
+            continue
         listed = [e for e in entries if e.test == test]
         if not listed:
             rejected.append((test, f"not in the list ({message})"))
             continue
-        if message != "Failed":
-            rejected.append((test, f"ended with '{message}', not a plain failure"))
-            continue
-        forbidden = next((m for m in FORBIDDEN_OUTPUT_MARKERS if m in output), None)
-        if forbidden is not None:
-            rejected.append((test, f"output contains '{forbidden}'"))
-            continue
-        unprefixed = next(
-            (line.strip() for line in output.splitlines() if UNPREFIXED_DOCTEST_ERROR.match(line)),
-            None,
-        )
-        if unprefixed is not None:
-            rejected.append((test, f"un-prefixed doctest error: {unprefixed}"))
-            continue
-        found = parse_failed_assertions(output)
-        if not found:
-            rejected.append((test, "failed without a failed assertion in its output"))
-            continue
-        m_assert = DOCTEST_ASSERTIONS.search(output)
-        m_cases = DOCTEST_CASES.search(output)
-        if m_assert is None or m_cases is None or DOCTEST_STATUS_FAILURE.search(output) is None:
-            rejected.append((test, "incomplete doctest output: missing [doctest] summary footer"))
-            continue
-        reported_asserts = int(m_assert.group("failed"))
-        if reported_asserts != len(found):
-            rejected.append(
-                (test, f"doctest reported {reported_asserts} failed assertions, parsed {len(found)}")
-            )
-            continue
-        reported_cases = int(m_cases.group("failed"))
-        distinct_cases = len({tc for _, _, tc, _ in found if tc})
-        if reported_cases < 1 or reported_cases != distinct_cases:
-            rejected.append(
-                (
-                    test,
-                    f"doctest reported {reported_cases} failed test cases, parsed {distinct_cases} failed test cases",
-                )
-            )
+        if why:
+            rejected.append((test, why))
             continue
         unmatched = []
         matched_entries: list[Entry] = []
         seen_ids: set[int] = set()
         for f, ln, tc, block_text in found:
-            hits = [e for e in listed if e.matches(f, ln, tc, block_text)]
+            hits = [e for e in listed if e.matches(tc, block_text)]
             if not hits:
-                if not tc:
-                    unmatched.append(f"{f}:{ln} (missing TEST CASE header)")
-                elif any(e.matches_location(f, ln) for e in listed):
-                    unmatched.append(f"{f}:{ln} (case or diagnostic mismatch in '{tc}')")
+                if any(e.test_case == tc for e in listed):
+                    unmatched.append(f"{f}:{ln} (diagnostic mismatch in '{tc}')")
                 else:
                     unmatched.append(f"{f}:{ln} in '{tc}'")
             else:
@@ -456,17 +464,19 @@ def judge(
             if marker is not None:
                 rejected.append((test, f"{outcome} with inline sanitizer diagnostic '{marker}'"))
 
-    return accepted, rejected
+    return accepted, annotated, rejected
 
 
 def check_gpu_coverage(
     ran_names: set[str],
     skipped_names: set[str],
     outputs: dict[str, str],
+    shard: str = "all",
 ) -> list[str]:
-    """Verify each of the five core native GPU suites ran with its own Metal execution evidence."""
+    """Verify each core native GPU suite of the shard ran with its own Metal execution evidence."""
     errors: list[str] = []
-    for suite, markers in REQUIRED_GPU_SUITE_MARKERS.items():
+    for suite in GPU_SHARD_SUITES[shard]:
+        markers = REQUIRED_GPU_SUITE_MARKERS[suite]
         if suite in skipped_names:
             errors.append(f"required GPU suite {suite} was skipped")
             continue
@@ -638,15 +648,17 @@ def render(
     deliberate_signals: list[tuple[str, str]] | None = None,
     unexpected_reports: list[tuple[str, str, str, str]] | None = None,
     ctest_errors: list[str] | None = None,
+    annotated=None,
 ) -> str:
     gpu_errors = gpu_errors or []
     deliberate_signals = deliberate_signals or []
     unexpected_reports = unexpected_reports or []
     ctest_errors = ctest_errors or []
+    annotated = annotated or []
 
-    lines = [f"### Known Failures, {sanitizer.upper()} {suite}", ""]
+    lines = [f"### Test Failures, {sanitizer.upper()} {suite}", ""]
     if rejected:
-        lines += ["#### Failures Outside the List", "", "| Test | Why It Fails the Job |", "|---|---|"]
+        lines += ["#### Failures That Fail the Job", "", "| Test | Why It Fails the Job |", "|---|---|"]
         lines += [f"| {cell(t)} | {cell(why)} |" for t, why in rejected] + [""]
     if ctest_errors:
         lines += ["#### CTest Exit Status Errors", "", "| Error |", "|---|"]
@@ -672,17 +684,33 @@ def render(
             lines.append(f"== {fn} (First Caliper Frame: {frame}) ==")
             lines.append(full_block)
         lines += ["```", ""]
+    if annotated:
+        lines += [
+            "#### Assertion Failures Without a Sanitizer Finding",
+            "",
+            "These tests failed an assertion with no crash, timeout, or exception, and the suite has no "
+            "sanitizer report. They do not fail the tsan job. The macos and asan jobs run the same "
+            "assertions, and an unlisted failure fails them.",
+            "",
+            "| Test | Location | Test Case | Assertion |",
+            "|---|---|---|---|",
+        ]
+        lines += [
+            f"| {cell(t)} | {cell(f)}:{ln} | {cell(tc)} | {cell(first)} |"
+            for t, found in annotated
+            for f, ln, tc, first in found
+        ] + [""]
     if accepted:
         lines += [
             "#### Listed Failures in This Run",
             "",
             "These tests failed as tools/sanitizer-expectations.txt lists them. They do not fail the job.",
             "",
-            "| Test | Location | Test Case | Reason |",
+            "| Test | Test Case | Diagnostic | Reason |",
             "|---|---|---|---|",
         ]
         lines += [
-            f"| {cell(t)} | {cell(e.location)} | {cell(e.test_case)} | {cell(e.reason)} |"
+            f"| {cell(t)} | {cell(e.test_case)} | {cell(e.diagnostic)} | {cell(e.reason)} |"
             for t, es in accepted
             for e in es
         ] + [""]
@@ -692,9 +720,9 @@ def render(
     hit_ids = {id(e) for _, es in accepted for e in es}
     quiet = [e for e in entries if e.test in ran_names and id(e) not in hit_ids]
     if quiet:
-        lines += ["#### Listed Failures That Did Not Occur", "", "| Test | Location |", "|---|---|"]
-        lines += [f"| {cell(e.test)} | {cell(e.location)} |" for e in quiet] + [""]
-    if not rejected and not accepted and not gpu_errors and not unexpected_reports and not ctest_errors:
+        lines += ["#### Listed Failures That Did Not Occur", "", "| Test | Test Case |", "|---|---|"]
+        lines += [f"| {cell(e.test)} | {cell(e.test_case)} |" for e in quiet] + [""]
+    if not (rejected or accepted or annotated or gpu_errors or unexpected_reports or ctest_errors):
         lines += ["No test failed.", ""]
     return "\n".join(lines)
 
@@ -718,14 +746,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--reports-dir", type=Path, help="Directory of sanitizer report files to review.")
     parser.add_argument(
         "--require-gpu",
-        action="store_true",
-        help="Require all five core native GPU suites to execute with per-shard native Metal evidence.",
+        choices=sorted(GPU_SHARD_SUITES),
+        default=None,
+        help="Require each core native GPU suite of the named shard to execute with native Metal evidence.",
     )
     parser.add_argument(
         "--ctest-exit-code",
         type=int,
         default=None,
-        help="Exit status returned by ctest. A non-zero exit fails unless a listed failure is accepted.",
+        help="Exit status returned by ctest. A non-zero exit fails unless a plain failure is accepted or annotated.",
     )
     parser.add_argument("positional", nargs="*", help="<asan|tsan> <expectations_file> <junit_file>")
     return parser
@@ -770,7 +799,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    entries = read_expectations(expectations, sanitizer)
+    # The list applies to asan only. It is still read under tsan, thus a malformed line fails both jobs.
+    entries = read_expectations(expectations)
+    if sanitizer == "tsan":
+        entries = []
     all_names, ran_names, skipped_names, failures, outputs = read_results(junit)
     if not all_names:
         print(f"::error title=Sanitizer results::{junit} lists no test: the label filter selected nothing.")
@@ -781,17 +813,32 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    accepted, rejected = judge(failures, entries, outputs=outputs, skipped_names=skipped_names)
-    gpu_errors = check_gpu_coverage(ran_names, skipped_names, outputs) if args.require_gpu else []
-    ctest_errors: list[str] = []
-    if args.ctest_exit_code not in (None, 0) and not accepted:
-        ctest_errors.append(
-            f"ctest exited with status {args.ctest_exit_code} without any accepted listed failure"
-        )
+    accepted, annotated, rejected = judge(
+        sanitizer, failures, entries, outputs=outputs, skipped_names=skipped_names
+    )
+    gpu_errors = (
+        check_gpu_coverage(ran_names, skipped_names, outputs, args.require_gpu) if args.require_gpu else []
+    )
     deliberate_signals: list[tuple[str, str]] = []
     unexpected_reports: list[tuple[str, str, str, str]] = []
     if args.reports_dir is not None:
         deliberate_signals, unexpected_reports = review_reports(sanitizer, args.reports_dir)
+    # A report file names a process, not a test. Thus with a report in the suite, no plain failure is
+    # known to be free of a sanitizer finding.
+    if unexpected_reports and annotated:
+        rejected += [(test, "plain failure in a suite with a sanitizer report") for test, _ in annotated]
+        rejected.sort()
+        annotated = []
+    ctest_errors: list[str] = []
+    if args.ctest_exit_code not in (None, 0):
+        if not accepted and not annotated:
+            ctest_errors.append(
+                f"ctest exited with status {args.ctest_exit_code} without any accepted or annotated plain failure"
+            )
+        elif args.ctest_exit_code != CTEST_TESTS_FAILED:
+            ctest_errors.append(
+                f"ctest exited with status {args.ctest_exit_code}, not {CTEST_TESTS_FAILED} (tests failed)"
+            )
 
     suite = junit.stem.removeprefix("sanitize-junit-")
     text = render(
@@ -805,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
         deliberate_signals=deliberate_signals,
         unexpected_reports=unexpected_reports,
         ctest_errors=ctest_errors,
+        annotated=annotated,
     )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -815,7 +863,13 @@ def main(argv: list[str] | None = None) -> int:
 
     for test, es in accepted:
         for e in es:
-            print(f"::warning title=Known {sanitizer} failure::{test} at {e.location}: {e.reason}")
+            print(f"::warning title=Known {sanitizer} failure::{test}, {e.test_case}: {e.reason}")
+    for test, found in annotated:
+        for f, ln, tc, first in found:
+            print(
+                f"::warning title={sanitizer} assertion failure without a sanitizer finding::"
+                f"{test}, {tc}: {first} (not blocking)"
+            )
     for test, why in rejected:
         print(f"::error title={sanitizer} failure::{test}: {why}")
     for err in ctest_errors:

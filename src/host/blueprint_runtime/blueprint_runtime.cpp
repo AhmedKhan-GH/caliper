@@ -26,6 +26,7 @@
 
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
+#include "ui_piece/ui_piece_input.h"
 
 #include <caliper_builder/session/program_host.h>   // DrawStatusHost, ProgramStatus
 #include <caliper_builder/session/values.h>
@@ -1189,6 +1190,7 @@ void draw_panel_component(
     if (view.key_spaces) input.key_spaces = *view.key_spaces;
 
     nlohmann::json props = nlohmann::json::object();
+    bool stock_plot_selection = false;
 
     switch (p.primitive) {
         case blueprint::Primitive::series: {
@@ -1208,11 +1210,7 @@ void draw_panel_component(
             const bool allow_sel = view.selection != nullptr;
             props["allow_select"] = allow_sel;
             if (allow_sel) {
-                const ImGuiIO& io = ImGui::GetIO();
-                props["shift_down"] = io.KeyShift;
-                props["hover_content"] = ImGui::IsMouseHoveringRect(content.Min, content.Max, false);
-                props["mouse_left_clicked"] = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-                props["mouse_left_down"] = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+                stock_plot_selection = true;
                 const bool sel_active = !view.selection->empty() && view.selection->panel == p.id;
                 props["sel_active"] = sel_active;
                 if (sel_active) {
@@ -1400,11 +1398,7 @@ void draw_panel_component(
                 const bool allow_sel = view.selection != nullptr;
                 props["allow_select"] = allow_sel;
                 if (allow_sel) {
-                    const ImGuiIO& io = ImGui::GetIO();
-                    props["shift_down"] = io.KeyShift;
-                    props["hover_content"] = ImGui::IsMouseHoveringRect(content.Min, content.Max, false);
-                    props["mouse_left_clicked"] = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-                    props["mouse_left_down"] = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+                    stock_plot_selection = true;
                     const bool sel_active = !view.selection->empty() && view.selection->panel == p.id &&
                                             view.selection->kind == BlueprintSelection::Kind::points;
                     props["sel_active"] = sel_active;
@@ -1512,7 +1506,8 @@ void draw_panel_component(
     }
 
     input.props = std::move(props);
-    const caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, component_ui_look(L));
+    const caliper_ui::UiPanelDrawOutput out =
+        host->draw(content.Min, content.Max, input, component_ui_look(L), stock_plot_selection);
     record_component_draw_output(host_id, out);
     if (!out.plots3d.empty()) view.points_view = out.plots3d.back();
 
@@ -3399,6 +3394,11 @@ const PreparedPanel* BlueprintRuntime::prepared(const std::string& panel_id) con
     return it == entries_.end() || it->second.stale ? nullptr : &it->second.view.data;
 }
 
+const caliper_ui::UiPanelHost* BlueprintRuntime::ui_panel_host(const std::string& panel_id) const {
+    const auto it = ui_states_->hosts.find(panel_id);
+    return it == ui_states_->hosts.end() ? nullptr : it->second.get();
+}
+
 void BlueprintRuntime::collect_loading_sources() const {
     for (const auto& panel : layout_.panels) {
         const auto entry = entries_.find(panel.id);
@@ -4228,11 +4228,25 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                io.MousePos.y >= br.y && io.MousePos.y <= br.bottom();
     };
 
+    ImGuiContext& context = *ImGui::GetCurrentContext();
+    const auto* popup = caliper_ui::UiPieceInput::popup_owner(context);
+    const auto* owner = caliper_ui::UiPieceInput::pointer_owner(context);
+    std::string popup_panel;
+    if (popup && owner == popup) {
+        for (const auto& panel : layout_.panels) {
+            const auto it = ui_states_->hosts.find(panel.id);
+            if (it != ui_states_->hosts.end() && &it->second->piece_input() == owner) {
+                popup_panel = panel.id;
+                break;
+            }
+        }
+    }
+
     // If the pointer is inside a control leaf (or dragging/releasing one), run controls in Pass 0 so
     // control edits update every UI and non-UI panel on the same frame.
     const bool holding_ui_panel = drag_hold && !ui_states_->last_interacted_ui_panel.empty();
     bool pointer_in_control = drag_hold && ui_states_->last_interacted_control;
-    if (!pointer_in_control && !holding_ui_panel) {
+    if (!pointer_in_control && !holding_ui_panel && !popup) {
         for (const auto& lp : layout_.panels) {
             if (lp.control && rect_contains_mouse(lp.rect)) {
                 pointer_in_control = true;
@@ -4268,7 +4282,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     std::string priority_ui_panel;
     if (holding_ui_panel) {
         priority_ui_panel = ui_states_->last_interacted_ui_panel;
-    } else if (!pointer_in_control) {
+    } else if (!popup_panel.empty()) {
+        priority_ui_panel = popup_panel;
+        ui_states_->last_interacted_ui_panel = popup_panel;
+    } else if (!pointer_in_control && !popup) {
         for (std::size_t idx : ui_indices) {
             if (rect_contains_mouse(layout_.panels[idx].rect)) {
                 priority_ui_panel = layout_.panels[idx].id;
@@ -4296,6 +4313,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         [&](const std::string& owner_id) -> bool {
             if (holding_ui_panel && ui_states_->last_interacted_ui_panel == owner_id)
                 return true;
+            if (popup)
+                return !popup_panel.empty() && popup_panel == owner_id;
             for (std::size_t idx : ui_indices) {
                 if (layout_.panels[idx].id == owner_id)
                     return rect_contains_mouse(layout_.panels[idx].rect);

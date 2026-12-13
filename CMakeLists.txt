@@ -93,15 +93,15 @@ option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core
 option(CALIPER_BUILD_VIEWER "Build the caliper-viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
-# A sanitizer build runs a test many times slower than a release build, and a test TIMEOUT is a hang guard
-# that a sanitizer run must not exceed. The sanitizer gate sets this factor to 4. A test
-# whose bound a sanitizer run exceeds takes its TIMEOUT through caliper_scaled_timeout(). The factor is 1 in
-# every other build, thus a release timeout does not change.
-set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor that caliper_scaled_timeout() applies to a test TIMEOUT (sanitizer builds)")
-function(caliper_scaled_timeout out seconds)
-    math(EXPR _scaled "${seconds} * ${CALIPER_TEST_TIMEOUT_SCALE}")
-    set(${out} ${_scaled} PARENT_SCOPE)
-endfunction()
+# A sanitizer build runs a test many times slower than a release build. A test TIMEOUT and a wait inside a
+# test are hang guards that a sanitizer run must not exceed. The sanitizer gate (tools/sanitize.sh) sets this
+# factor to 4. The end of this file multiplies each test TIMEOUT by the factor, and the wait helpers of the
+# test sources multiply their bounds by it (tests/test_wait.h). The factor is 1 in every other build, thus no
+# bound changes there.
+set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor for every test TIMEOUT and every wait of a test (sanitizer builds)")
+if(NOT CALIPER_TEST_TIMEOUT_SCALE MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "CALIPER_TEST_TIMEOUT_SCALE must be a positive integer, not '${CALIPER_TEST_TIMEOUT_SCALE}'")
+endif()
 option(CALIPER_PACKAGE_BUILD "Omit local source and build-tree fallback paths for distributable packages" OFF)
 # The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
 # command, loaders, ACP, session, MCP and agent libraries, caliper-mcp,
@@ -133,6 +133,10 @@ set(CALIPER_UI_STACK_DEFINITIONS "")
 
 # This file handles all third-party dependencies
 include(cmake/Dependencies.cmake)
+# The factor for tests/test_wait.h. It comes after the dependencies, thus no third-party target gets it.
+if(NOT CALIPER_TEST_TIMEOUT_SCALE EQUAL 1)
+    add_compile_definitions(CALIPER_TEST_TIMEOUT_SCALE=${CALIPER_TEST_TIMEOUT_SCALE})
+endif()
 
 # The runtime WGSL compiler, the imported target caliper::wgsl when its library is present.
 include(cmake/CaliperWgsl.cmake)
@@ -636,6 +640,20 @@ if(APPLE)
     )
     set_source_files_properties(${CALIPER_LIVE_OBJCXX_SOURCES}
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # These sources compile with Clang Thread Safety Analysis (src/host/thread_safety.h), because their guarded
+    # members carry annotations. An access outside the mutex is a compile error there. The definition turns
+    # on the mutex annotations of a libc++ that needs it, and a newer libc++ ignores it. A source property
+    # reaches only the targets of this directory, thus a source of a target in a subdirectory needs the same
+    # two calls in its own CMakeLists.txt.
+    set(CALIPER_THREAD_SAFETY_SOURCES
+        src/host/live/live_net_source.mm
+    )
+    if(CMAKE_OBJCXX_COMPILER_ID MATCHES "Clang")
+        set_property(SOURCE ${CALIPER_THREAD_SAFETY_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+            "-Wthread-safety" "-Werror=thread-safety")
+        set_property(SOURCE ${CALIPER_THREAD_SAFETY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+            "_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS")
+    endif()
     list(APPEND CALIPER_LIVE_SOURCES
         src/host/live/live_attach.cpp
         src/host/live/live_core.cpp
@@ -994,7 +1012,7 @@ if(BUILD_TESTS)
         "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
         "-DWITH_EMBED=${_sdk_probe_with_embed}"
         -P "${CMAKE_SOURCE_DIR}/tests/sdk_install_probe/run.cmake")
-    set_tests_properties(caliper_sdk_install PROPERTIES LABELS "sdk" TIMEOUT 900 COST 68
+    set_tests_properties(caliper_sdk_install PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "sdk" TIMEOUT 900 COST 68
         RESOURCE_LOCK cmake_install)
 
     # caliper_embed_install: install the embed component alone to its own
@@ -1028,7 +1046,7 @@ if(BUILD_TESTS)
             "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
             ${_embed_probe_exports}
             -P "${CMAKE_SOURCE_DIR}/tests/embed_install/run.cmake")
-        set_tests_properties(caliper_embed_install PROPERTIES LABELS "embed" TIMEOUT 900
+        set_tests_properties(caliper_embed_install PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "embed" TIMEOUT 900
             RESOURCE_LOCK "cmake_install;gpu"
             SKIP_REGULAR_EXPRESSION "headless run skipped: no GPU")
     endif()
@@ -1281,4 +1299,35 @@ endif()
 # lives next to Python's own torch in one process.
 if(CALIPER_BUILD_PYTHON)
     add_subdirectory(python)
+endif()
+
+# Each test TIMEOUT times CALIPER_TEST_TIMEOUT_SCALE (see its definition above). A test with the property
+# CALIPER_TIMEOUT_UNSCALED keeps its TIMEOUT: its time goes to a build without sanitizer flags, and 4 times its
+# TIMEOUT is longer than a suite step of .github/workflows/sanitizers.yml (45 minutes).
+function(caliper_scale_test_timeouts dir)
+    get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
+    foreach(_test IN LISTS _tests)
+        get_property(_timeout TEST "${_test}" DIRECTORY "${dir}" PROPERTY TIMEOUT)
+        get_property(_unscaled TEST "${_test}" DIRECTORY "${dir}" PROPERTY CALIPER_TIMEOUT_UNSCALED)
+        if(_unscaled OR NOT _timeout)
+            continue()
+        endif()
+        if(NOT _timeout MATCHES "^[0-9]+$")
+            message(FATAL_ERROR "The TIMEOUT of ${_test} is '${_timeout}'. This scaling handles whole seconds only.")
+        endif()
+        math(EXPR _scaled "${_timeout} * ${CALIPER_TEST_TIMEOUT_SCALE}")
+        set_property(TEST "${_test}" DIRECTORY "${dir}" PROPERTY TIMEOUT ${_scaled})
+    endforeach()
+    get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(_subdir IN LISTS _subdirs)
+        caliper_scale_test_timeouts("${_subdir}")
+    endforeach()
+endfunction()
+if(NOT CALIPER_TEST_TIMEOUT_SCALE EQUAL 1)
+    # The TEST ... DIRECTORY form of get_property and set_property came with CMake 3.28.
+    if(CMAKE_VERSION VERSION_LESS 3.28)
+        message(FATAL_ERROR "CALIPER_TEST_TIMEOUT_SCALE other than 1 needs CMake 3.28 or later, not ${CMAKE_VERSION}.")
+    endif()
+    # Deferred, thus it runs after the tests that the match suites add with cmake_language(DEFER) to this directory.
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL caliper_scale_test_timeouts "${CMAKE_SOURCE_DIR}")
 endif()

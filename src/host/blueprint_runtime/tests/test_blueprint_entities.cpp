@@ -13,6 +13,8 @@
 #include "blueprint_runtime/blueprint_entities.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "blueprint_runtime/component_kit.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include "export_service.h"
 #include <caliper/embed.h>
@@ -1525,11 +1527,23 @@ TEST_CASE("programs: a press and release in one batch pick the arc under the pre
             if (wobble) io.AddMousePosEvent(x + (vertical ? 0 : 1), y + (vertical ? 1 : 0));
             io.AddMouseButtonEvent(0, false);
         });
-        c->with_context([&] { CHECK(ImGui::IsMouseClicked(0)); });
+        c->with_context([&] {
+            CHECK(ImGui::GetIO().MouseClicked[0]);
+            const auto* scene = caliper_host::last_drawn_component_host();
+            REQUIRE(scene != nullptr);
+            caliper_ui::UiPieceContextScope piece(*scene);
+            CHECK(ImGui::IsMouseClicked(0));
+        });
         CHECK(pick_events(p) == 0);
         CHECK((orbit_numbers(*view) != before) == wobble);
         in.frame();
-        c->with_context([&] { CHECK(ImGui::IsMouseReleased(0)); });
+        c->with_context([&] {
+            CHECK(ImGui::GetIO().MouseReleased[0]);
+            const auto* scene = caliper_host::last_drawn_component_host();
+            REQUIRE(scene != nullptr);
+            caliper_ui::UiPieceContextScope piece(*scene);
+            CHECK(ImGui::IsMouseReleased(0));
+        });
         CHECK(orbit_numbers(*view) == before);
         for (int k = 0; k < 8 && !p.pick_event(); ++k) in.frame();
         REQUIRE(p.pick_event() != nullptr);
