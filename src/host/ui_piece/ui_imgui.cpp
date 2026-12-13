@@ -2383,6 +2383,7 @@ struct UiPanelHost::Impl::PanelFrame {
     std::map<std::string, UiGuardEntry> attempt_usage;
     std::unique_ptr<ImGuiUiBackend> backend;
 #ifdef __EMSCRIPTEN__
+    int render_frame = UiPieceRenderOwner::frame();
     double active_ms = 0;
     bool scene_open = false;
     bool retried = false;
@@ -2645,7 +2646,7 @@ void UiPanelHost::Impl::discard_browser_work() {
     input.reset();
     if (auto frame = std::move(browser->paused)) {
         UiPieceContextScope parent;
-        UiPieceRenderOwner owner(parent.imgui);
+        UiPieceRenderOwner owner(parent.imgui, frame->render_frame);
         caliper_host::UiCheckpoint::SceneScope scene;
         frame->select(*context);
         frame->backend->set_key_space_view(nullptr);
@@ -2918,7 +2919,11 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImGui::SetCursorScreenPos(content_min);
 
     UiPieceContextScope parent;
+#ifdef __EMSCRIPTEN__
+    UiPieceRenderOwner render_owner(parent.imgui, browser && browser->paused ? browser->paused->render_frame : -1);
+#else
     UiPieceRenderOwner render_owner(parent.imgui);
+#endif
     impl_->image_pool.prepare(parent.imgui);
     if (impl_->last_good_frame.valid() && !impl_->last_good_frame.belongs_to(parent.imgui)) {
         impl_->last_good_frame.clear();
