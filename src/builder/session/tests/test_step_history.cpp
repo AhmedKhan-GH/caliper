@@ -868,16 +868,38 @@ TEST_CASE("a corrected series replaces and erases steps without a new epoch") {
     CHECK(h.cursor().latest == 9);
 }
 
-TEST_CASE("a rewind starts a new epoch for every source") {
+TEST_CASE("an appended series value below the newest step of the series starts a new epoch for every source") {
     StepHistory h;
     h.configure(parse(std::string(kHead) + kSeriesBlueprint +
                       "[[source]]\nid = \"other\"\ncatalog = \"live:other\"\nhistory = 64\n"),
                 "rewound");
+    CHECK(h.series_events("live:other", 4, {}, {0, 9}).restarts.empty());
     h.sync_series("live:other", 4, {0, 9}, {1, 2}, 0, h.epoch());
+    CHECK(h.series_events("live:loss", 4, {}, {0, 5}).restarts.empty());
     h.sync_series("live:loss", 4, {0, 5}, {10, 15}, 0, h.epoch());
-    h.sync_series("live:loss", 4, {1}, {31}, 0, h.epoch(), 1);
-    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1});
+    const SeriesEvents events = h.series_events("live:loss", 4, {}, {7, 1, 2});
+    CHECK(events.restarts == std::vector<std::size_t>{1});
+    CHECK(events.epoch == h.epoch());
+    h.sync_series("live:loss", 4, {1, 2}, {31, 32}, 0, events.epoch);
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2});
     CHECK(steps_of(h, "other") == std::vector<std::int64_t>{0});
+    // The epoch lowered the newest step of every series: step 2 of the other series is no restart.
+    CHECK(h.series_events("live:other", 4, {}, {2}).restarts.empty());
+}
+
+TEST_CASE("the corrections of a series replace and erase kept steps without a new epoch") {
+    StepHistory h;
+    h.configure(parse(std::string(kHead) + kSeriesBlueprint), "events");
+    h.series_events("live:loss", 4, {}, {0, 1, 4});
+    h.sync_series("live:loss", 4, {0, 1, 4}, {10, 11, 14}, 0, h.epoch());
+    // The value at step 4 moves to step 2: step 4 goes, and the next value at step 3 is no restart.
+    SeriesCorrections moved;
+    moved.values = {{4, std::nullopt}, {2, 14.0f}};
+    moved.previous_last = 4;
+    moved.last = 2;
+    CHECK(h.series_events("live:loss", 4, moved, {3}).restarts.empty());
+    CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0, 1, 2});
+    CHECK(h.at("loss", 2)->second.element(0) == 14);
 }
 
 TEST_CASE("a content that begins later keeps the older steps and erases the steps it lacks") {
@@ -944,6 +966,6 @@ TEST_CASE("a content made before another source began a new epoch is not written
     REQUIRE(h.epoch() != seen);
     CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0});
     const SeriesSync kept = h.sync_series("live:loss", 4, {0, 5, 9}, {0, 5, 9}, 3, seen);
-    CHECK(kept.stale);
+    CHECK(kept.skipped);
     CHECK(steps_of(h, "loss") == std::vector<std::int64_t>{0});
 }

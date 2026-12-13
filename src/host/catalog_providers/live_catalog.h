@@ -54,6 +54,7 @@
 
 #include <caliper_builder/catalog/catalog.h>
 #include <caliper_builder/loaders/tensor.h>
+#include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
 
 #include <cstdint>
@@ -69,7 +70,6 @@
 struct CaliperCore;
 namespace caliper_builder {
 class EventSink;
-class StepHistory;
 }  // namespace caliper_builder
 namespace caliper_live { class Attachment; struct Snapshot; }
 
@@ -209,18 +209,15 @@ private:
         std::uint64_t first = 0, total = 0;    // the window [first, total) at the last look
         std::vector<float> values;             // its values and stamps, for the comparison
         std::vector<std::int64_t> stamps;
-        // The index where the current epoch of the run began: an appended value whose stamp
-        // is below the stamp before it moves it. A rewritten value never does.
+        // The index where the current epoch of the run began for this series. The step
+        // history decides it (StepHistory::series_events()): an appended value whose stamp is
+        // below the newest step of the series moves it there, and a new epoch of another
+        // source moves it past the values that the track saw.
         std::uint64_t epoch_start = 0;
         std::uint64_t history_epoch = 0;       // StepHistory::epoch() at the last look
         // Values of the epoch left the view before the track saw them, so no source has them.
         bool lost = false;
         std::optional<std::int64_t> lost_before;   // the first step that the track saw then
-        // The lowest step that a value had before this frame rewrote it; for the one sync.
-        std::optional<std::int64_t> erase_from;
-        // Another source began the epoch. The series joins it at its first stamp below the one
-        // before it, and until then its new values are taken as values of the epoch.
-        bool joining = false;
         // The content the history must hold: one value for each step of the epoch, the one of
         // the highest index, by ascending step, with that index.
         std::vector<std::int64_t> steps;
@@ -228,14 +225,26 @@ private:
         std::vector<std::uint64_t> index;
         bool ordered = true;                   // `index` ascends too, so an append extends the content
     };
-    // Brings `track` up to the frame and returns the position in its content from which
-    // entries are new or changed; *rewind: the step at which a new epoch began.
-    // `history_epoch`: StepHistory::epoch() now. When another source began a new epoch since
-    // the last look, the values that the track saw belong to the epoch before.
+    // What one look at a series view found, between the two calls into the step history.
+    struct SeriesLook {
+        std::size_t count = 0;
+        std::uint64_t first = 0, total = 0;
+        bool unchanged = false;        // the same update as at the last look
+        bool fresh = false;            // the first look, or the indices of the series went back
+        bool rewritten = false;        // a value or stamp that the track saw changed
+        std::uint64_t appended = 0;    // the first index that the track did not see
+        caliper_builder::SeriesCorrections corrections;
+        std::vector<std::int64_t> tail;   // the stamps of [appended, total)
+    };
+    // Compares the frame with what the track saw. `history_epoch`: StepHistory::epoch() now.
+    // When a new epoch began since the last look, the values that the track saw belong to the
+    // epoch before.
+    static SeriesLook look_series(SeriesTrack& track, const ViewFrame& frame, std::uint64_t history_epoch);
+    // Brings the track's content up to the frame, with the epoch's start that the step history
+    // gave, and returns the position from which entries are new or changed.
+    static std::size_t track_series(SeriesTrack& track, const ViewFrame& frame, const SeriesLook& look,
+                                    std::uint64_t epoch_start);
     static void rebuild_series(SeriesTrack& track, const ViewFrame& frame);
-    static void join_epoch(SeriesTrack& track, const ViewFrame& frame, std::uint64_t from);
-    static std::size_t track_series(SeriesTrack& track, const ViewFrame& frame, std::uint64_t history_epoch,
-                                    std::optional<std::int64_t>* rewind);
     struct View {
         std::string name;
         std::uint32_t kind = 0;

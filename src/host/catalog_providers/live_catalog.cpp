@@ -776,28 +776,17 @@ void LiveCatalog::rebuild_series(SeriesTrack& t, const ViewFrame& f) {
     }
 }
 
-// Another source began a new epoch in this frame: the values of the series from `from` on are
-// taken as values of that epoch until a later stamp below them shows where it truly joins.
-void LiveCatalog::join_epoch(SeriesTrack& t, const ViewFrame& f, std::uint64_t from) {
-    t.epoch_start = from;
-    t.joining = true;
-    t.lost = t.first > from;
-    rebuild_series(t, f);
-    if (!t.lost) t.lost_before.reset();
-    else if (!t.lost_before && !t.steps.empty()) t.lost_before = t.steps.front();
-}
-
-std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::uint64_t history_epoch,
-                                      std::optional<std::int64_t>* rewind) {
+LiveCatalog::SeriesLook LiveCatalog::look_series(SeriesTrack& t, const ViewFrame& f, std::uint64_t history_epoch) {
     constexpr std::int64_t absent = INT64_MIN;
+    SeriesLook look;
     const std::size_t shown = !f.shape.empty() && f.shape[0] > 0 ? static_cast<std::size_t>(f.shape[0]) : 0;
-    const std::size_t count = std::min({shown, f.series_steps.size(), static_cast<std::size_t>(f.payload_bytes / 4u)});
-    const std::uint64_t total = f.series_total >= count ? f.series_total : count;
-    const std::uint64_t first = total - count;
+    look.count = std::min({shown, f.series_steps.size(), static_cast<std::size_t>(f.payload_bytes / 4u)});
+    look.total = f.series_total >= look.count ? f.series_total : look.count;
+    look.first = look.total - look.count;
+    const std::uint64_t first = look.first, total = look.total;
     if (t.seen && t.history_epoch != history_epoch) {
-        // Another source began a new epoch of the run: what the track saw is of the epoch before.
+        // A new epoch of the run began: what the track saw is of the epoch before.
         t.epoch_start = t.total;
-        t.joining = true;
         t.lost = false;
         t.steps.clear();
         t.content.clear();
@@ -805,80 +794,77 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
         t.ordered = true;
     }
     t.history_epoch = history_epoch;
-    t.erase_from.reset();
-    if (t.seen && t.updates == f.updates && t.total == total && t.first == first) return t.steps.size();
+    look.unchanged = t.seen && t.updates == f.updates && t.total == total && t.first == first;
+    if (look.unchanged) return look;
     const float* data = reinterpret_cast<const float*>(f.data);
     const std::int64_t* stamps = f.series_steps.data();
-    // Indices that went back belong to a series that began again (a view that the sender made
-    // again): nothing of the old one counts, but a first stamp below its last step is a restart.
-    const bool fresh = !t.seen || total < t.total || first < t.first;
-    const std::optional<std::int64_t> ended = t.seen && fresh && !t.steps.empty() ? std::optional(t.steps.back())
-                                                                                  : std::nullopt;
-    if (fresh) t = SeriesTrack{};
-    const std::uint64_t appended = fresh ? first : std::max(first, t.total);
+    // Indices that went back belong to a series that began again: every value is new.
+    look.fresh = !t.seen || total < t.total || first < t.first;
+    if (look.fresh) {
+        SeriesTrack empty;
+        empty.history_epoch = history_epoch;
+        t = std::move(empty);
+    }
+    look.appended = look.fresh ? first : std::max(first, t.total);
     // The view begins after the values that the track saw last, or after the start of the epoch.
-    if (first > (fresh ? t.epoch_start : t.total)) t.lost = true;
-    bool rewritten = false;
-    if (!fresh) {
+    if (first > (look.fresh ? t.epoch_start : t.total)) t.lost = true;
+    if (!look.fresh) {
         const std::uint64_t lo = std::max(first, t.first), hi = std::min(total, t.total);
         if (lo < hi)
-            rewritten = std::memcmp(data + (lo - first), t.values.data() + (lo - t.first), (hi - lo) * sizeof(float)) != 0 ||
-                        std::memcmp(stamps + (lo - first), t.stamps.data() + (lo - t.first),
-                                    (hi - lo) * sizeof(std::int64_t)) != 0;
-        // The lowest step that a rewritten value had: the content can lack it now, so the
-        // history erases from there.
-        for (std::uint64_t i = lo; rewritten && i < hi; ++i) {
-            const std::int64_t was = t.stamps[i - t.first];
-            if (was == absent || (was == stamps[i - first] &&
-                                  std::memcmp(&t.values[i - t.first], &data[i - first], sizeof(float)) == 0))
-                continue;
-            t.erase_from = t.erase_from ? std::min(*t.erase_from, was) : was;
+            look.rewritten =
+                std::memcmp(data + (lo - first), t.values.data() + (lo - t.first), (hi - lo) * sizeof(float)) != 0 ||
+                std::memcmp(stamps + (lo - first), t.stamps.data() + (lo - t.first), (hi - lo) * sizeof(std::int64_t)) != 0;
+        if (look.rewritten) {
+            // Each step that a rewritten value had or has, with the last value at that step among
+            // the values that the track saw, including unchanged duplicates.
+            auto& corrected = look.corrections.values;
+            for (std::uint64_t i = lo; i < hi; ++i) {
+                const std::int64_t was = t.stamps[i - t.first], now = stamps[i - first];
+                if (was == now && std::memcmp(&t.values[i - t.first], &data[i - first], sizeof(float)) == 0) continue;
+                if (was != absent) corrected.try_emplace(was);
+                if (now != absent) corrected.try_emplace(now);
+            }
+            for (const std::int64_t was : t.stamps)
+                if (was != absent) look.corrections.previous_last = was;
+            for (std::uint64_t i = first; i < look.appended; ++i) {
+                const std::int64_t now = stamps[i - first];
+                if (now != absent) look.corrections.last = now;
+                if (const auto it = corrected.find(now); it != corrected.end()) it->second = data[i - first];
+            }
         }
     }
-    // An appended value whose stamp is below the stamp before it, as the view holds it now,
-    // begins a new epoch. A rewritten value never does.
-    std::uint64_t epoch = t.epoch_start;
-    std::optional<std::int64_t> before;
-    // Values before the epoch's start are of another epoch and decide nothing, except while the
-    // series has yet to join an epoch that another source began: its own last stamp of the run
-    // before then shows where its values of the new run begin.
-    for (std::uint64_t i = appended; i > (t.joining ? first : std::max(first, t.epoch_start)); --i)
-        if (stamps[i - 1 - first] != absent) {
-            before = stamps[i - 1 - first];
-            break;
-        }
-    bool extends = !fresh && !rewritten && t.ordered;   // the appended stamps only extend the content
+    look.tail.assign(stamps + (look.appended - first), stamps + (total - first));
+    return look;
+}
+
+std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, const SeriesLook& look,
+                                      std::uint64_t epoch_start) {
+    constexpr std::int64_t absent = INT64_MIN;
+    if (look.unchanged) return t.steps.size();
+    const float* data = reinterpret_cast<const float*>(f.data);
+    const std::int64_t* stamps = f.series_steps.data();
+    const std::uint64_t first = look.first, total = look.total;
+    // The appended values extend the content when nothing that the track saw changed and
+    // each of their steps is above the last step of the content.
+    bool extends = !look.fresh && !look.rewritten && t.ordered && epoch_start == t.epoch_start;
     std::size_t added = 0;
-    for (std::uint64_t i = appended; i < total; ++i) {
+    for (std::uint64_t i = look.appended; extends && i < total; ++i) {
         const std::int64_t stamp = stamps[i - first];
         if (stamp == absent) continue;
-        if (!before && ended && stamp < *ended) *rewind = stamp;
-        if (before && stamp < *before) {
-            epoch = i;
-            t.lost = false;   // the new epoch begins inside the view
-            if (t.joining) t.joining = false;   // the epoch exists: the series joins it here
-            else if (!fresh) *rewind = stamp;
+        if (!t.steps.empty() && stamp <= t.steps.back()) {
+            extends = false;
+            break;
         }
-        if (before && stamp <= *before) extends = false;
-        before = stamp;
+        t.steps.push_back(stamp);
+        t.content.push_back(data[i - first]);
+        t.index.push_back(i);
         ++added;
     }
-    extends = extends && epoch == t.epoch_start;
+    if (epoch_start != t.epoch_start) t.lost = first > epoch_start;
+    t.first = first;
+    t.total = total;
+    t.epoch_start = epoch_start;
     std::size_t from = 0;
-    if (extends) {
-        // The first appended stamp can be absent: compare the first present one with the content's end.
-        for (std::uint64_t i = appended; i < total; ++i) {
-            const std::int64_t stamp = stamps[i - first];
-            if (stamp == absent) continue;
-            if (!t.steps.empty() && stamp <= t.steps.back()) {
-                extends = false;
-                break;
-            }
-            t.steps.push_back(stamp);
-            t.content.push_back(data[i - first]);
-            t.index.push_back(i);
-        }
-    }
     if (extends) {
         std::size_t gone = 0;
         while (gone < t.index.size() && t.index[gone] < first) ++gone;
@@ -889,20 +875,14 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
         }
         from = t.steps.size() - std::min(added, t.steps.size());
     } else {
-        t.first = first;
-        t.total = total;
-        t.epoch_start = epoch;
         rebuild_series(t, f);
     }
     if (!t.lost) t.lost_before.reset();
     else if (!t.lost_before && !t.steps.empty()) t.lost_before = t.steps.front();
     t.seen = true;
     t.updates = f.updates;
-    t.first = first;
-    t.total = total;
-    t.epoch_start = epoch;
-    t.values.assign(data, data + count);
-    t.stamps.assign(stamps, stamps + count);
+    t.values.assign(data, data + look.count);
+    t.stamps.assign(stamps, stamps + look.count);
     return from;
 }
 
@@ -912,58 +892,51 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
     std::map<std::string, std::string> notes;
     if (!options_.history || (steps.empty() && series.empty())) return notes;
     const caliper_builder::CursorState before = options_.history->cursor();
-    // First every series is read against one epoch number, then the series that saw the run
-    // restart are written, then the others. The order of the views thus decides nothing.
-    struct Work {
-        const ViewFrame* f;
-        SeriesTrack* t;
-        std::size_t from = 0;
-        std::optional<std::int64_t> rewind;
-        bool known = false;             // the track saw the series before this frame
-        std::uint64_t seen_total = 0;   // and this many of its values
-    };
-    std::vector<Work> work;
-    std::uint64_t epoch = options_.history->epoch();
-    std::optional<std::int64_t> restart;   // the lowest step at which a series saw the run restart
     for (const auto& [f, track] : series) {
-        Work w{f, track.get()};
-        w.known = track->seen;
-        w.seen_total = track->total;
-        w.from = track_series(*track, *f, epoch, &w.rewind);
-        if (w.rewind) restart = restart ? std::min(*restart, *w.rewind) : *w.rewind;
-        work.push_back(w);
-    }
-    // What a series that saw no restart itself appended in this frame belongs to the new epoch.
-    const auto follow = [](Work& w) {
-        if (w.rewind || !w.known || w.t->total < w.seen_total) return;
-        join_epoch(*w.t, *w.f, w.seen_total);
-        w.from = 0;
-    };
-    if (restart) {
-        for (Work& w : work) follow(w);
-        std::stable_partition(work.begin(), work.end(), [](const Work& w) { return w.rewind.has_value(); });
-    }
-    bool moved = false;   // the receive thread began a new epoch while this frame wrote
-    for (Work& w : work) {
-        SeriesTrack& t = *w.t;
-        std::string& note = notes[w.f->name];
-        caliper_builder::SeriesSync kept;
-        if (!moved) {
-            kept = options_.history->sync_series(
-                caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, w.f->name), w.f->kind, t.steps,
-                t.content, w.from, epoch, restart, t.joining, t.erase_from);
-            moved = kept.stale;
+        SeriesTrack& t = *track;
+        const std::string id = caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name);
+        std::uint64_t epoch = options_.history->epoch();
+        const SeriesLook look = look_series(t, *f, epoch);
+        std::uint64_t epoch_start = t.epoch_start;
+        if (!look.unchanged) {
+            // The step history decides whether an appended value restarts the run.
+            const caliper_builder::SeriesEvents events =
+                options_.history->series_events(id, f->kind, look.corrections, look.tail);
+            epoch = events.epoch;
+            t.history_epoch = epoch;   // its own new epoch is not another source's
+            if (!events.restarts.empty()) {
+                epoch_start = look.appended + events.restarts.back();
+                if (look.fresh) {
+                    // The first look at a view that holds a restart: the values from before it
+                    // whose steps are not above a later restart stay kept, as when each value
+                    // arrives in its turn. The later value of a step wins.
+                    const float* data = reinterpret_cast<const float*>(f->data);
+                    std::map<std::int64_t, float> before_restart;
+                    std::int64_t limit = INT64_MAX;
+                    std::size_t next = events.restarts.size();
+                    for (std::size_t i = events.restarts.back(); i-- > 0;) {
+                        while (next > 0 && events.restarts[next - 1] > i) limit = std::min(limit, look.tail[events.restarts[--next]]);
+                        const std::int64_t stamp = look.tail[i];
+                        if (stamp != INT64_MIN && stamp <= limit)
+                            before_restart.try_emplace(stamp, data[look.appended + i - look.first]);
+                    }
+                    std::vector<std::int64_t> old_steps;
+                    std::vector<float> old_values;
+                    for (const auto& [step, value] : before_restart) {
+                        old_steps.push_back(step);
+                        old_values.push_back(value);
+                    }
+                    options_.history->sync_series(id, f->kind, old_steps, old_values, 0, epoch);
+                }
+            }
         }
-        if (moved) {
-            // Nothing was written. The series follows the epoch of the receive thread as it
-            // follows a restart that another series saw, and the next frame writes it.
-            if (!restart) follow(w);
-            t.history_epoch = options_.history->epoch();
-            continue;
-        }
-        restart.reset();      // one new epoch for the frame
-        epoch = kept.epoch;
-        t.history_epoch = kept.epoch;   // its own new epoch is not another source's
+        const std::size_t from = track_series(t, *f, look, epoch_start);
+        // A new epoch on the receive thread since then makes the call write nothing, and the
+        // next look takes what the track saw as values of the epoch before.
+        const caliper_builder::SeriesSync kept =
+            options_.history->sync_series(id, f->kind, t.steps, t.content, from, epoch);
+        std::string& note = notes[f->name];
+        if (kept.skipped) continue;
         if (kept.suspended) {
             note = "The history is unavailable while the system is under memory pressure. The series shows the "
                    "values that arrive.";

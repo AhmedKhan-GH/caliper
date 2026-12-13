@@ -824,38 +824,6 @@ TEST_CASE("a series whose first values left the stream says where its history be
     CHECK(warnings_of(*f.catalog, "live:act")[0].find("The history before step 6 is unavailable") == 0);
 }
 
-TEST_CASE("the first value of a second series after a run restart starts no second epoch") {
-    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
-    const std::vector<float> act1{10, 15}, quiet1{1, 2};
-    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 5}), stamped_series("quiet", 1, quiet1, {0, 8})});
-    // The run restarts at step 1. Only `act` has values of the new run yet.
-    const std::vector<float> act2{10, 15, 1, 2, 3, 4, 5, 6};
-    const auto restarted = stamped_series("act", 2, act2, {0, 5, 1, 2, 3, 4, 5, 6});
-    f.catalog->apply(true, "s1", {restarted, stamped_series("quiet", 1, quiet1, {0, 8})});
-    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6});
-    // The first value of `quiet` in the new run is below its last stamp of the old run.
-    const std::vector<float> quiet2{1, 2, 3};
-    const auto joined = stamped_series("quiet", 2, quiet2, {0, 8, 3});
-    f.catalog->apply(true, "s1", {restarted, joined});
-    f.catalog->apply(true, "s1", {restarted, joined});
-    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6});
-    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0, 3});
-    CHECK(f.history.cursor().latest == 6);
-}
-
-TEST_CASE("two series that restart in the same frame keep the new values of both") {
-    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
-    const std::vector<float> act1{10, 15}, quiet1{1, 2};
-    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 5}), stamped_series("quiet", 1, quiet1, {0, 8})});
-    const std::vector<float> act2{10, 15, 1, 2, 3, 4}, quiet2{1, 2, 7, 8};
-    const auto a = stamped_series("act", 2, act2, {0, 5, 1, 2, 3, 4});
-    const auto q = stamped_series("quiet", 2, quiet2, {0, 8, 1, 2});
-    f.catalog->apply(true, "s1", {a, q});
-    f.catalog->apply(true, "s1", {a, q});
-    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4});
-    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0, 1, 2});
-}
-
 TEST_CASE("a spent history budget shortens the chart, says so, and never stops the display") {
     StepHistory history(64);
     LiveCatalog::Options options;
@@ -940,101 +908,6 @@ TEST_CASE("a full view that slides keeps every step that passed through it") {
     }
 }
 
-TEST_CASE("a late value of the run before a restart starts no second epoch") {
-    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
-    const std::vector<float> act1{10, 15}, quiet1{1, 2};
-    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 5}), stamped_series("quiet", 1, quiet1, {0, 8})});
-    // `act` restarts at step 1 while a last value of the run before arrives for `quiet`.
-    const std::vector<float> act2{10, 15, 1, 2}, quiet2{1, 2, 9};
-    f.catalog->apply(true, "s1",
-                     {stamped_series("act", 2, act2, {0, 5, 1, 2}), stamped_series("quiet", 2, quiet2, {0, 8, 9})});
-    CHECK(f.history.cursor().latest == 2);
-    const std::vector<float> act3{10, 15, 1, 2, 3, 4, 5, 6}, quiet3{1, 2, 9, 3};
-    const auto a = stamped_series("act", 3, act3, {0, 5, 1, 2, 3, 4, 5, 6});
-    const auto q = stamped_series("quiet", 3, quiet3, {0, 8, 9, 3});
-    f.catalog->apply(true, "s1", {a, q});
-    f.catalog->apply(true, "s1", {a, q});
-    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6});
-    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0, 3});
-    CHECK(f.history.cursor().latest == 6);
-}
-
-TEST_CASE("the order of the views does not decide what a restart keeps") {
-    for (const bool quiet_first : {false, true}) {
-        CAPTURE(quiet_first);
-        Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
-        const auto both = [&](LiveCatalog::ViewFrame a, LiveCatalog::ViewFrame q) {
-            return quiet_first ? std::vector<LiveCatalog::ViewFrame>{q, a} : std::vector<LiveCatalog::ViewFrame>{a, q};
-        };
-        const std::vector<float> act1{10, 15}, quiet1{1};
-        f.catalog->apply(true, "s1", both(stamped_series("act", 1, act1, {0, 5}), stamped_series("quiet", 1, quiet1, {0})));
-        // The run restarts. Only the stamps of `act` go back.
-        const std::vector<float> act2{10, 15, 1, 2, 3}, quiet2{1, 7, 8};
-        const auto a = stamped_series("act", 2, act2, {0, 5, 1, 2, 3});
-        const auto q = stamped_series("quiet", 2, quiet2, {0, 2, 3});
-        f.catalog->apply(true, "s1", both(a, q));
-        f.catalog->apply(true, "s1", both(a, q));
-        CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3});
-        CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0, 2, 3});
-    }
-}
-
-TEST_CASE("a series joins the epoch that a snapshot view began") {
-    Fixture f("history = 64\n");
-    const std::vector<float> image{1, 2};
-    const std::vector<float> act1{10, 18};
-    const auto old_run = stamped_series("act", 1, act1, {0, 8});
-    f.catalog->apply(true, "s1", {old_run, frame("snap", 1, image, 9)});
-    // The snapshot of the restarted run arrives before any series value of it.
-    f.catalog->apply(true, "s1", {old_run, frame("snap", 2, image, 1)});
-    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0});
-    // A last value of the run before, then the first values of the new run.
-    const std::vector<float> act2{10, 18, 19};
-    f.catalog->apply(true, "s1", {stamped_series("act", 2, act2, {0, 8, 9}), frame("snap", 2, image, 1)});
-    const std::vector<float> act3{10, 18, 19, 3, 4};
-    const auto joined = stamped_series("act", 3, act3, {0, 8, 9, 3, 4});
-    f.catalog->apply(true, "s1", {joined, frame("snap", 3, image, 4)});
-    f.catalog->apply(true, "s1", {joined, frame("snap", 3, image, 4)});
-    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 3, 4});
-    CHECK(f.history.window("live:snap", 0, 100).size() == 2);
-    CHECK(f.history.cursor().latest == 4);
-}
-
-TEST_CASE("a correction that takes the lowest step away erases that step") {
-    for (const std::int64_t corrected : {std::int64_t(INT64_MIN), std::int64_t(1)}) {
-        CAPTURE(corrected);
-        Fixture f("history = 64\n");
-        const std::vector<float> values{10, 11, 12, 13};
-        f.catalog->apply(true, "s1", {stamped_series("act", 1, values, {0, 1, 2, 3})});
-        f.catalog->apply(true, "s1", {stamped_series("act", 2, values, {corrected, 1, 2, 3})});
-        CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{1, 2, 3});
-        CHECK(kept_steps_of(f.history, "live:act") == std::vector<std::int64_t>{1, 2, 3});
-        CHECK(f.history.at("act", 1)->second.element(0) == 11);
-    }
-    // The only value loses its stamp: no step stays.
-    Fixture f("history = 64\n");
-    const std::vector<float> one{10, 11};
-    f.catalog->apply(true, "s1", {stamped_series("act", 1, one, {4, 5})});
-    f.catalog->apply(true, "s1", {stamped_series("act", 2, one, {INT64_MIN, INT64_MIN})});
-    CHECK(kept_steps_of(f.history, "act").empty());
-}
-
-TEST_CASE("a series view that the sender made again with earlier stamps restarts the run") {
-    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
-    const std::vector<float> act1{0, 1, 2, 3, 4}, quiet1{1, 2};
-    const auto quiet = stamped_series("quiet", 1, quiet1, {0, 9});
-    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 1, 2, 3, 4}), quiet});
-    // The new view counts its values from 0 again.
-    const std::vector<float> act2{20, 21, 22};
-    const auto again = stamped_series("act", 2, act2, {0, 1, 2});
-    f.catalog->apply(true, "s1", {again, quiet});
-    f.catalog->apply(true, "s1", {again, quiet});
-    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2});
-    CHECK(f.history.at("act", 0)->second.element(0) == 20);
-    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0});
-    CHECK(f.history.cursor().latest == 2);
-}
-
 TEST_CASE("another attachment to a kept run keeps the older steps and gives no warning") {
     Fixture f("history = 64\n");
     f.history.select_run("run-1");
@@ -1049,20 +922,4 @@ TEST_CASE("another attachment to a kept run keeps the older steps and gives no w
     f.catalog->apply(true, "s2", {held});
     CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
     CHECK(warnings_of(*f.catalog, "live:act").empty());
-}
-
-// Known limit (issue #370, restart detection from step stamps). After another source restarts the
-// run, a series whose next stamp is not below its last stamp of the run before cannot be told
-// from a late value of that run. Its values are kept, but they do not move the cursor's newest step.
-TEST_CASE("known limit: a series that never goes below its last stamp does not move the newest step") {
-    Fixture f("history = 64\n[[source]]\nid = 'sparse'\ncatalog = 'live:sparse'\nhistory = 64\n");
-    const std::vector<float> act1{0, 1, 2, 3, 4, 5}, sparse1{1};
-    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 1, 2, 3, 4, 5}), stamped_series("sparse", 1, sparse1, {2})});
-    // The run forks at step 3. `sparse` logged last at step 2 and logs next at step 6.
-    const std::vector<float> act2{0, 1, 2, 3, 4, 5, 30}, sparse2{1, 2};
-    const auto a = stamped_series("act", 2, act2, {0, 1, 2, 3, 4, 5, 3});
-    const auto sp = stamped_series("sparse", 2, sparse2, {2, 6});
-    f.catalog->apply(true, "s1", {a, sp});
-    CHECK(kept_steps_of(f.history, "sparse") == std::vector<std::int64_t>{2, 6});
-    CHECK(f.history.cursor().latest == 3);
 }
