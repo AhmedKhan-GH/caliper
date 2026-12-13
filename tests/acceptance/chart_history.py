@@ -7,8 +7,9 @@ instrument opens at the start of a run, during training or after the run, and th
 live (docs/builder/time-cursor.md, Series History).
 
 1. Run 1: Spatial Robustness is open before the run starts. The run pauses during training,
-   and Class Separation opens for the first time. Both instruments are read at the pause, and
-   again after the run finishes, live and at a held cursor.
+   the depth of one robustness source is lowered and raised, and Class Separation opens for
+   the first time. Both instruments are read at the pause, and again after the run finishes,
+   live and at a held cursor.
 2. Run 2: the stock run of demo.toml trains to its end with neither instrument open. Both
    open for the first time after the run.
 """
@@ -263,6 +264,13 @@ def wait_finished(s: Session, rid: str, steps: int) -> None:
                 s.runs().get(rid)), TRAIN_WAIT_S)
 
 
+def set_depth(s: Session, source: str, depth: int) -> None:
+    # source.patch waits for an approval card, which the session of agent_instrument.py does not grant.
+    with open(s.approvals, "a", encoding="utf-8") as f:
+        f.write("approve source.patch mcp\n")
+    s.call("source_patch", {"id": source, "patch": {"history": depth}})
+
+
 def hold_step(s: Session, step: int) -> None:
     cursor = s.call("cursor_set", {"step": step})["cursor"]
     if cursor["step"] != step or cursor["live"]:
@@ -329,6 +337,16 @@ def drive(args: argparse.Namespace) -> dict:
         probe_floor = ((paused - 1) // LONG_RUN_PROBE_EVERY) * LONG_RUN_PROBE_EVERY
         start_spatial = check_spatial_robustness(s, "open at the start, read during training", LONG_RUN_PROBE_EVERY,
                                                  at_least=probe_floor)
+        # A source whose depth an edit lowers and raises again receives every step that the
+        # series view still holds. 64 is kDefaultLiveDepth.
+        set_depth(s, "robust_natural", 64)
+        s.until("the natural line keeps 64 steps",
+                lambda: (lambda lines: lines and lines["natural"][0].size == 64)(
+                    read_series(s, "robustness_chart", ("natural",))))
+        set_depth(s, "robust_natural", 65536)
+        check_kept("spatial robustness after its depth grew again", start_spatial,
+                   check_spatial_robustness(s, "depth lowered and raised during training", LONG_RUN_PROBE_EVERY,
+                                            at_least=probe_floor))
         # Class Separation opens for the first time during training.
         s.call("instrument_open", {"id": "class_separation"})
         during_class = check_class_separation(s, "open during training", last=paused - 1)
