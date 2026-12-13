@@ -1162,17 +1162,18 @@ void LandingScreen::draw_command_bar() {
                                                             : false;
         const char* none = "no rows to select";
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button(key(kKeyUp), nullptr, any, none)) select_step_ -= 1;
-        if (any) ImGui::SetItemTooltip("Previous item");
+        if (sternbild::key_button(key(kKeyUp), nullptr, any, any ? "Previous item" : none))
+            select_step_ -= 1;
         ImGui::SameLine(0.0f, metric::pad * 0.5f);
-        if (sternbild::key_button(key(kKeyDown), nullptr, any, none)) select_step_ += 1;
-        if (any) ImGui::SetItemTooltip("Next item");
+        if (sternbild::key_button(key(kKeyDown), nullptr, any, any ? "Next item" : none))
+            select_step_ += 1;
     }
     // esc: clear the filter, as Esc does from the line. With no filter there
     // is nothing to clear, and it says so.
     ImGui::SameLine(0.0f, metric::pad);
-    if (sternbild::key_button(key(kKeyEscape), "Clear", !command_.empty(),
-                              "no filter to clear"))
+    const bool can_clear = !command_.empty();
+    if (sternbild::key_button(key(kKeyEscape), "Clear", can_clear,
+                              can_clear ? nullptr : "no filter to clear"))
         command_.clear();
     // ⌘, Agent: the widget agent's settings, the landing's way in to them.
     if (agent_settings_) {
@@ -1602,7 +1603,9 @@ void LandingScreen::draw_no_projects(const Context& ctx) {
     if (sternbild::solid_button("New Project")) new_project_open_ = true;
     remember_rect("empty:new-project");
     ImGui::SameLine(0.0f, metric::pad);
-    if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
+    const bool can_open_project = static_cast<bool>(ctx.open_project_folder);
+    if (sternbild::key_button("F2", "Open Project", can_open_project,
+                              can_open_project ? nullptr : "projects are not available in this build"))
         open_dialog_ = true;
     remember_rect("empty:open-project");
     ImGui::PopFont();
@@ -1631,6 +1634,8 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
                                   ? (recent_.size() == 1 ? std::string("1 project") : all + " projects")
                                   : std::to_string(recent_shown_.size()) + " of " + all +
                                         (recent_.size() == 1 ? " project" : " projects");
+    const char* open_refusal = ctx.open_project_folder ? nullptr : "projects are not available in this build";
+    const char* attach_refusal = ctx.sessions && ctx.attach ? nullptr : "live sessions are not available in this build";
     if (overview) {
         section_heading("Recent Projects", nullptr);
         auto action = [&](const char* label, const char* id, bool& pending, const char* shortcut,
@@ -1650,9 +1655,8 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
         action("New Project", recent_.empty() ? "empty:new-project" : "button:new-project",
                new_project_open_, nullptr, nullptr, true);
         action("Open Project", recent_.empty() ? "empty:open-project" : "button:open-project",
-               open_dialog_, "F2", ctx.open_project_folder ? nullptr : "projects are not available in this build");
-        action("Attach Session", "button:attach-session", open_sessions_, "F4",
-               ctx.sessions && ctx.attach ? nullptr : "live sessions are not available in this build");
+               open_dialog_, "F2", open_refusal);
+        action("Attach Session", "button:attach-session", open_sessions_, "F4", attach_refusal);
         ImGui::Spacing();
     } else {
         section_heading("Recent Projects", count.c_str(), std::max(1.0f, project_buttons_w_));
@@ -1660,12 +1664,11 @@ void LandingScreen::draw_recent(const Context& ctx, bool overview) {
         if (sternbild::solid_button("New Project")) new_project_open_ = true;
         remember_rect("button:new-project");
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F2", "Open Project", (bool)ctx.open_project_folder, "projects are not available in this build"))
+        if (sternbild::key_button("F2", "Open Project", !open_refusal, open_refusal))
             open_dialog_ = true;
         remember_rect("button:open-project");
         ImGui::SameLine(0.0f, metric::pad);
-        if (sternbild::key_button("F4", "Attach Session", ctx.sessions && ctx.attach,
-                                  "live sessions are not available in this build"))
+        if (sternbild::key_button("F4", "Attach Session", !attach_refusal, attach_refusal))
             open_sessions_ = true;
         remember_rect("button:attach-session");
         project_buttons_w_ = ImGui::GetItemRectMax().x - bx0;
