@@ -46,13 +46,14 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
     last_current_ = current;
     sternbild::control_bar_begin();
     if (ImGui::IsWindowAppearing()) sync_selection_ = true;
-    // The active tab is marked in teal, the selection role, with its overline;
-    // bronze stays for a screen's one primary action. No tab list button: the
-    // strip scrolls its tabs when they overflow, and ⌘1–⌘9 reach the first nine.
-    ImGui::PushStyleColor(ImGuiCol_TabSelectedOverline, sternbild::col::caliper_teal);
-    const bool bar = ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll);
-    ImGui::PopStyleColor();
+    // The overline marks the visible tab. The strip scrolls when tabs overflow,
+    // and ⌘1–⌘9 reach the first nine.
+    const bool bar = ImGui::BeginTabBar("Project instruments", ImGuiTabBarFlags_FittingPolicyScroll |
+                                                               ImGuiTabBarFlags_DrawSelectedOverline);
     if (bar) {
+        // Keep the current tab and its title legible while a load disables the strip.
+        constexpr float kDisabledTabAlpha = 0.75f;
+        ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, kDisabledTabAlpha);
         if (order_changed_) {
             // ImGui retains the old layout when a title change moves an existing tab.
             auto* bar = ImGui::GetCurrentContext()->CurrentTabBar;
@@ -74,7 +75,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (row && row->original) marks = "Original";
             if (dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
             marks_[tab.id] = marks;
-            ImGui::PushStyleColor(ImGuiCol_Text, selected ? sternbild::col::caliper_teal_light : sternbild::col::parchment);
+            if (selected) ImGui::PushStyleColor(ImGuiCol_TabHovered, sternbild::col::selection_surface);
             ImGui::BeginDisabled(!enabled);
             ImGuiTabItemFlags flags = selected && sync_selection_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
             if (dirty) flags |= ImGuiTabItemFlags_UnsavedDocument;
@@ -87,7 +88,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseReleased(ImGuiMouseButton_Right)))
                 menu_click = true;
             ImGui::EndDisabled();
-            ImGui::PopStyleColor();
+            if (selected) ImGui::PopStyleColor();
             const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             if (rect.GetWidth() > 0 && ImGui::IsItemVisible()) {
                 items["tab:" + tab.id] = rect;
@@ -135,6 +136,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             ImGui::SetItemTooltip("New Instrument");
             items["tab:new"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         }
+        ImGui::PopStyleVar();
         ImGui::EndTabBar();
     }
     // Restore the displayed tab while the command or the save question is pending.

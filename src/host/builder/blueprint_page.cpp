@@ -996,7 +996,7 @@ struct BlueprintPage::Impl {
         }
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, b.y - 1.0f), b,
-                                                  ImGui::IsItemActive() ? sternbild::col::parchment
+                                                  ImGui::IsItemActive() ? sternbild::accent().focus
                                                                         : sternbild::col::rule);
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(4);
