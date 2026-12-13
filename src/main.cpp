@@ -437,22 +437,33 @@ struct WindowPointer {
 
     void before_poll(ImGuiIO& io) {
         // GLFW also uses MousePos to suppress duplicates and to warp the cursor.
-        if (!ImGui::IsMousePosValid(&io.MousePos)) native = io.MousePos;
-        else if (io.WantSetMousePos) native = ImVec2(io.MousePos.x / units.x, io.MousePos.y / units.y);
+        if (!ImGui::IsMousePosValid(&io.MousePos)) return;
+        if (io.WantSetMousePos) native = ImVec2(io.MousePos.x / units.x, io.MousePos.y / units.y);
         io.MousePos = native;
     }
 
     void before_frame(ImGuiContext& ctx, ImVec2 next) {
         ImGuiIO& io = ctx.IO;
-        if (ImGui::IsMousePosValid(&native))
-            io.MousePos = ImVec2(native.x * next.x, native.y * next.y);
-        if (units.x != next.x || units.y != next.y) {
-            // A resize or a zoom does not move a stationary pointer or
-            // start a drag. Move the click origins onto the same grid.
-            if (ImGui::IsMousePosValid(&io.MousePos)) io.MousePosPrev = ImFloor(io.MousePos);
-            for (ImVec2& origin : io.MouseClickedPos)
-                if (ImGui::IsMousePosValid(&origin))
+        const bool present = ImGui::IsMousePosValid(&io.MousePos);
+        const bool known = ImGui::IsMousePosValid(&native);
+        const ImVec2 logical = known ? ImVec2(native.x * next.x, native.y * next.y) : native;
+        if (present) io.MousePos = logical;
+        if (known && (units.x != next.x || units.y != next.y)) {
+            // Keep the exact drag distance before this frame's events. Scaling
+            // a rounded origin can move it even when the pointer stays still.
+            const ImVec2 previous = ctx.MouseLastValidPos;
+            ctx.MouseLastValidPos = ImFloor(logical);
+            if (present) io.MousePosPrev = ctx.MouseLastValidPos;
+            for (int b = 0; b < ImGuiMouseButton_COUNT; ++b) {
+                ImVec2& origin = io.MouseClickedPos[b];
+                if (!ImGui::IsMousePosValid(&origin)) continue;
+                if (io.MouseDown[b]) {
+                    origin.x += ctx.MouseLastValidPos.x - previous.x;
+                    origin.y += ctx.MouseLastValidPos.y - previous.y;
+                } else {
                     origin = ImVec2(origin.x * (next.x / units.x), origin.y * (next.y / units.y));
+                }
+            }
         }
         units = next;
         next_event = ctx.InputEventsNextEventId;
@@ -475,7 +486,8 @@ struct WindowPointer {
         for (int i = ctx.InputEventsTrail.Size - 1; i >= 0; --i) {
             const auto& event = ctx.InputEventsTrail[i];
             if (event.Type != ImGuiInputEventType_MousePos) continue;
-            native = point(event.MousePos);
+            // Retain the last window point for a held press outside the window.
+            if (ImGui::IsMousePosValid(&ctx.IO.MousePos)) native = point(event.MousePos);
             break;
         }
         for (auto& event : ctx.InputEventsQueue) {

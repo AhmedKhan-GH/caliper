@@ -102,6 +102,36 @@ TEST_CASE("camera press: a click puts the camera and moved() back exactly, after
     }
 }
 
+TEST_CASE("camera press: a desktop zoom preserves motion and the release decision") {
+    FakeView v;
+    v.pan = true;
+    CameraPress<FakeState> p;
+    camera_press_begin(p, v, 500, 300);
+    const FakeState before = v.now;
+    p.set_origin(456, 273);
+    frame(p, v, 456, 273);
+    CHECK(v.now == before);
+    CHECK(p.max_d2 == 0);
+
+    SUBCASE("a two-point wobble stays a click through another zoom and a fit") {
+        frame(p, v, 458, 273);
+        const FakeState wobble = v.now;
+        p.set_origin(500, 300);
+        frame(p, v, 502, 300);
+        camera_press_change(p, v, [&] { v.fit(); });
+        CHECK(v.now == wobble);
+        CHECK(frame(p, v, 502, 300, true));
+        CHECK(v.now == before);
+    }
+    SUBCASE("motion on the zoom frame counts through release") {
+        frame(p, v, 460, 273);
+        p.set_origin(500, 300);
+        CHECK_FALSE(frame(p, v, 505, 300, true));
+        CHECK(v.now.target == doctest::Approx(-0.05));
+        CHECK(p.max_d2 == 25);
+    }
+}
+
 TEST_CASE("camera press: a drag out to 30 points and back within one is a drag") {
     FakeView v;
     CameraPress<FakeState> p;
