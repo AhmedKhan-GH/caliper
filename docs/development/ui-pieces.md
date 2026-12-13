@@ -931,7 +931,7 @@ Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explore
 
 ## Sandbox and Resource Limits
 
-Each UI piece runs in an isolated Luau VM with a restricted set of capabilities. The host limits the Luau heap and the native memory for each frame. Dear ImGui stack recovery contains script faults within the panel. The live Caliper App marks a completed slow draw with the slow-frame mark. A person can stop an endless draw with **Stop**. Synchronous tools and the current Caliper Web runtime keep loop protection. The planned Caliper Web slice runtime has a limit. A loop inside a C callback can still require the browser's unresponsive-page prompt.
+Each UI piece runs in an isolated Luau VM with a restricted set of capabilities. The UI piece runtime limits the Luau heap and the native memory for each frame. Dear ImGui stack recovery contains script faults within the panel. The live Caliper App marks a completed slow draw with the slow-frame mark. A person can stop an endless draw with **Stop**. Synchronous tools and the current Caliper Web runtime keep loop protection. The planned Caliper Web slice runtime has a limit. A loop inside a C callback can still require the browser's unresponsive-page prompt.
 
 ### Capability Isolation
 
