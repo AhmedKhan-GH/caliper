@@ -37,7 +37,7 @@ private:
         std::uint64_t dismissal = 0;
     };
 
-    void cancel();
+    void cancel(std::exception_ptr failure = {});
     void finish_masks(bool commit);
     void dispatch(const UiPieceContextScope& parent, const ImGuiViewport& viewport, const ImRect& body_clip,
                   ImVec2 min, ImVec2 max, const UiLookColors& look, UiFrameInput input, bool retained);

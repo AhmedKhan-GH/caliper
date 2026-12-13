@@ -5,6 +5,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <mutex>
 #include <utility>
 
@@ -27,7 +28,7 @@ public:
     std::mutex mutex;
     std::condition_variable wake;
     void cancel();
-    bool poll(Renderer& renderer, ImGuiContext* gui, ImPlotContext* plot, ImPlot3DContext* plot3d);
+    std::exception_ptr poll(Renderer& renderer);
     void prepare(ImGuiContext& piece, unsigned int bank, std::uint64_t readback);
     std::vector<std::string> copies;
 
@@ -62,7 +63,11 @@ public:
 private:
     void request(Request work);
     ImTextureData* bind(Renderer& renderer, ImTextureData* texture);
-    Request pending_;
+    struct Loan {
+        Request& work;
+        UiPieceContextScope contexts;
+    };
+    Loan* pending_ = nullptr;
     bool servicing_ = false;
     std::deque<ImTextureData> slots_;
     std::size_t image_bytes_ = 0;

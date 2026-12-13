@@ -6,7 +6,7 @@ void UiPieceService::cancel() {
     {
         std::lock_guard lock(mutex);
         stop = true;
-        pending_ = {};
+        pending_ = nullptr;
     }
     wake.notify_one();
 }
@@ -14,39 +14,53 @@ void UiPieceService::cancel() {
 void UiPieceService::request(Request work) {
     std::unique_lock lock(mutex);
     if (stop) return;
-    pending_ = std::move(work);
+    // Publish the worker's current bindings with the request. The display
+    // cannot inspect the private contexts until it owns this loan.
+    Loan loan{work, {}};
+    pending_ = &loan;
     // A reentrant close can revoke a reply while the renderer still holds
     // the loan. Keep the stack alive until the renderer leaves that scope.
     wake.wait(lock, [&] { return !servicing_ && !pending_; });
 }
 
-bool UiPieceService::poll(Renderer& renderer, ImGuiContext* gui, ImPlotContext* plot, ImPlot3DContext* plot3d) {
-    Request work;
+std::exception_ptr UiPieceService::poll(Renderer& renderer) {
+    Loan* loan;
     {
         std::lock_guard lock(mutex);
-        if (!pending_ || stop) return false;
+        if (!pending_ || stop) return {};
         servicing_ = true;
-        work = std::exchange(pending_, {});
+        loan = std::exchange(pending_, nullptr);
     }
+    std::exception_ptr failure;
     {
         UiPieceContextScope parent;
         UiPieceRenderOwner owner(&renderer.display);
-        ImGui::SetCurrentContext(gui);
-        ImPlot::SetCurrentContext(plot);
-        ImPlot3D::SetCurrentContext(plot3d);
-        if (renderer.scene) renderer.scene->set_key_spaces(spaces_);
-        work(renderer);
+        loan->contexts.restore();
+        try {
+            if (renderer.scene) renderer.scene->set_key_spaces(spaces_);
+            if (!stop) loan->work(renderer);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        // Release the borrowed key spaces even if binding or drawing failed.
         if (renderer.scene) {
-            renderer.scene->set_key_spaces(nullptr);
-            readback_ = renderer.scene->key_mask_readback_bytes();
+            try {
+                renderer.scene->set_key_spaces(nullptr);
+                if (!failure && !stop) readback_ = renderer.scene->key_mask_readback_bytes();
+            } catch (...) {
+                if (!failure) failure = std::current_exception();
+            }
         }
     }
+    // Restore all three display bindings before the worker can resume or
+    // destroy its contexts. A failed reply cannot enter a successful draw.
     {
         std::lock_guard lock(mutex);
+        if (failure) stop = true;
         servicing_ = false;
     }
     wake.notify_one();
-    return true;
+    return failure;
 }
 
 void UiPieceService::prepare(ImGuiContext& piece, unsigned int bank, std::uint64_t readback) {
@@ -102,8 +116,10 @@ UiSceneProvider::ResolvedTexture UiPieceService::resolve_source_texture(
     std::string_view panel, std::string_view key, const UiSourceImageRequest& req) {
     ResolvedTexture out;
     request([&](Renderer& r) {
-        out = r.scene->resolve_source_texture(panel, key, req);
-        r.images.retain_source_texture(std::move(out.cache_lease));
+        auto texture = r.scene->resolve_source_texture(panel, key, req);
+        if (stop) return;
+        r.images.retain_source_texture(std::move(texture.cache_lease));
+        out = std::move(texture);
         texture_guard_ = r.scene->source_texture_guard_exceeded();
     });
     return out;
@@ -115,7 +131,7 @@ UiSceneProvider::BeginResult UiPieceService::begin_viewport(std::string_view pan
     panel_.clear();
     request([&](Renderer& r) {
         r.scene->set_next_suppress_left_drag(suppress_);
-        out = r.scene->begin_viewport(panel, id, min, max, opts, input, look);
+        if (!stop) out = r.scene->begin_viewport(panel, id, min, max, opts, input, look);
     });
     return out;
 }
@@ -163,7 +179,9 @@ UiSceneInput UiPieceService::finish_viewport(ImDrawList* list) {
     request([&](Renderer& r) {
         // Preview and drawing must use the same display-owned evaluator.
         if (!panel_.empty()) r.scene->pre_render_writes_ex(panel_, state_, picks_, hovers_, cursor_);
+        if (stop) return;
         out = r.scene->finish_viewport(list);
+        if (stop) return;
         r.images.retain_source_texture(r.scene->take_viewport_texture_lease());
         if (spaces_)
             for (const auto& [name, space] : *spaces_)

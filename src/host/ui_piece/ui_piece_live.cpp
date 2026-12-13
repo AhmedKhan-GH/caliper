@@ -211,14 +211,25 @@ void UiLivePanel::finish_masks(bool commit) {
     if (std::exchange(mask_open_, false)) provider_->finish_key_mask_frame(commit);
 }
 
-void UiLivePanel::cancel() {
+void UiLivePanel::cancel(std::exception_ptr failure) {
     if (worker_) {
         worker_->service.cancel();
-        if (mask_open_) provider_->abort_viewport();
-        finish_masks(false);
-        if (provider_) provider_->retire_piece();
         retire(std::move(thread_));
         worker_.reset();
+        // A renderer can fail in abort_viewport itself. Complete the other
+        // teardown steps and keep the original error or explicit Stop.
+        const auto release = [&](auto action) {
+            try {
+                action();
+            } catch (...) {
+                if (!failure) failure = std::current_exception();
+            }
+        };
+        if (mask_open_) {
+            release([&] { provider_->abort_viewport(); });
+            release([&] { finish_masks(false); });
+        }
+        if (provider_) release([&] { provider_->retire_piece(); });
     }
     input_.reset();
     shown_.pixels.dismiss_overlays();
@@ -230,6 +241,15 @@ void UiLivePanel::cancel() {
     scan_.clear();
     retry_ = false;
     control_frame_ = -1;
+    if (failure) {
+        try {
+            std::rethrow_exception(failure);
+        } catch (const std::exception& e) {
+            diagnostic = {caliper_codes::kProgramUiError, e.what()};
+        } catch (...) {
+            diagnostic = {caliper_codes::kProgramUiError, "The piece renderer failed."};
+        }
+    }
 }
 
 void UiLivePanel::clear() {
@@ -525,9 +545,9 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
         const auto phase = generation->phase.load();
         if (phase == Generation::Failed) diagnostic = generation->error;
         if (phase == Generation::Drawing) {
-            auto& ctx = *generation->context;
             UiPieceService::Renderer renderer{provider_, images_, display, bindings_};
-            generation->service.poll(renderer, ctx.imgui, ctx.implot, ctx.plots3d.context);
+            if (auto failure = generation->service.poll(renderer); failure && generation == worker_)
+                cancel(failure);
         }
         if (phase == Generation::Complete) receive(display, out);
     }
