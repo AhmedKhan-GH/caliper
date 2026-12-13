@@ -24,7 +24,7 @@ three files are checked (the module must be WebAssembly and the loader and
 the glue must be the module's) and copied, as `scripts/build_wasm.py` copies
 them, into python/caliper/_web/ and into the caliper package this Python has
 installed, if any, or into the folders --out names. The repository is the one
-`origin` points to on GitHub, else AhmedKhan-GH/caliper; --repo names
+`origin` points to on GitHub, else sternbild-org/caliper; --repo names
 another.
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wasm_views  # noqa: E402
 
 API = "https://api.github.com"
-DEFAULT_REPO = "AhmedKhan-GH/caliper"
+DEFAULT_REPO = "sternbild-org/caliper"
 ARTIFACT = "caliper-views"
 RELEASE_ASSET = "caliper-views.zip"
 # A generic client name: no user, host or address goes into a request.

@@ -1,5 +1,5 @@
 site_name: Caliper Documentation
-site_url: https://ahmedkhan-gh.github.io/caliper/docs/
+site_url: https://sternbild-org.github.io/caliper/docs/
 docs_dir: docs
 site_dir: build/wiki-site
 # The animations' recorders, traces and HyperFrames sources stay in the repository; the site carries only the media
@@ -24,7 +24,7 @@ theme:
 extra:
   # The header logo and the product name open the Caliper site. "Documentation" at the top of the sidebar opens
   # the docs home (docs-theme/hooks/header_links.py).
-  homepage: https://ahmedkhan-gh.github.io/caliper/
+  homepage: https://sternbild-org.github.io/caliper/
 extra_css:
   - stylesheets/caliper-aqua.css
 # The navigation follows the folders under docs/; a .nav.yml in a folder sets its order.
@@ -65,7 +65,7 @@ plugins:
       roadmap: roadmap/
       candidates: candidates/
       coverage: true
-      repo_url: https://github.com/AhmedKhan-GH/caliper
+      repo_url: https://github.com/sternbild-org/caliper
       # The header shows the product name in Caliper Display.
       product_font: caliper
       icon: assets/brand/caliper-icon-minerals.svg
