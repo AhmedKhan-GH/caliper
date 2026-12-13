@@ -403,7 +403,7 @@ void apply_style() {
     set(st, ImGuiCol_TableRowBg, clear);
     set(st, ImGuiCol_TableRowBgAlt, clear);
     set(st, ImGuiCol_TextLink, col::parchment);
-    set(st, ImGuiCol_TextSelectedBg, with_alpha(col::bronze, 64));
+    set(st, ImGuiCol_TextSelectedBg, ImAlphaBlendColors(col::ground, with_alpha(col::selection_mark, 153)));
     set(st, ImGuiCol_TreeLines, col::rule);
     set(st, ImGuiCol_DragDropTarget, col::bronze);
     set(st, ImGuiCol_DragDropTargetBg, clear);
