@@ -1799,11 +1799,20 @@ private:
 #ifdef __APPLE__
     bool desktop_menu_enabled(caliper_host::DesktopMenu::Action action) {
         using Action = caliper_host::DesktopMenu::Action;
-        if (glfwWindowShouldClose(window_) || save_prompt_.waiting() || popup_open_prev_) return false;
+        if (glfwWindowShouldClose(window_) || save_prompt_.waiting()) return false;
 
         const bool home = page_ == AppPage::Landing;
         const auto* text = ImGui::GetInputTextState(ImGui::GetActiveID());
         const bool history = action == Action::undo || action == Action::redo;
+        if (popup_open_prev_) {
+            if (!history || !text) return false;
+            // Only the frontmost modal's active field can receive a menu chord.
+            const ImGuiContext& ui = *ImGui::GetCurrentContext();
+            ImGuiWindow* modal = ImGui::GetTopMostPopupModal();
+            if (!modal || ui.OpenPopupStack.back().Window != modal || !ui.ActiveIdWindow ||
+                !ImGui::IsWindowChildOf(ui.ActiveIdWindow, modal, false, false))
+                return false;
+        }
         if (history && text)
             return !(text->Flags & (ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_NoUndoRedo));
 
