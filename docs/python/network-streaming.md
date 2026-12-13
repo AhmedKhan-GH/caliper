@@ -84,7 +84,7 @@ Network streaming delivers reduced snapshots over loopback on one machine with t
 | Widget Traits | Notebook `selection` and `data_view` traits sync over Jupyter messages between cells, while widget pickers work live over the stream. |
 | Stream Order | One WebSocket delivers frames in order, so a large snapshot delays frames behind it. |
 | Queued Requests | The native sender queues at most 256 viewer requests per connection and closes peers that flood unread replies with code 1008. |
-| Throughput Kept | 95.4 to 99.0 % of a commit-matched control with one or two viewers ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). |
+| Throughput Kept (MPS Measurement) | 95.4 to 99.0 % of a commit-matched control with one or two viewers ([Platform and Memory](../development/platform-and-memory.md#live-streaming)). |
 
 ## Security
 
