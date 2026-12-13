@@ -11,12 +11,14 @@
 #include "builder/tests/fake_model_server.h"
 #include "builder/widget_agent_acp.h"
 #include "builder/widget_app.h"
+#include "names_gen.h"
 
 #include <caliper_builder/acp/subprocess.h>
 #include <caliper_builder/agent/key_store.h>
 
 #include <doctest/doctest.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <nlohmann/json.hpp>
 #include <stb_image.h>
 
@@ -678,6 +680,150 @@ TEST_CASE("agent settings: the layout at two sizes") {
         CHECK(N.note.y >= N.presets.back().bottom());
         CHECK(N.base_url.y >= N.note.bottom());
     }
+}
+
+TEST_CASE("agent settings: Interface Size stays above the scroll area") {
+    sternbild::DesktopZoom zoom;
+    AgentSettings s;
+    AgentSettings::Options options;
+    const WidgetMeasure measure = [](const std::string& text, WidgetFont) { return 8.0f * text.size(); };
+    const AgentSettingsMetrics metrics = AgentSettingsMetrics::for_text_scale(1.0f);
+    const auto without_zoom = layout_agent_settings(s.layout_input({0, 0, 1440, 900}), metrics, measure);
+    CHECK(without_zoom.zoom_label.empty());
+    CHECK(without_zoom.zoom_combo.empty());
+    options.zoom = &zoom;
+    s.start(options);
+
+    for (const float width : {1440.0f, 460.0f, 265.0f}) {
+        CAPTURE(width);
+        const auto input = s.layout_input({0, 30, width, 240});
+        const auto layout = layout_agent_settings(input, metrics, measure);
+        REQUIRE_FALSE(layout.presets.empty());
+        CHECK(layout.content_h > layout.window.h);
+        CHECK(layout.window.contains(layout.zoom_label));
+        CHECK(layout.window.contains(layout.zoom_combo));
+        CHECK(layout.zoom_label.w >= measure("Interface Size", WidgetFont::label));
+        CHECK_FALSE(layout.zoom_label.overlaps(layout.zoom_combo));
+        const bool title_row = width == 1440.0f;
+        const bool compact = width == 265.0f;
+        if (title_row) {
+            CHECK(layout.zoom_label.y == layout.title.y);
+            CHECK(layout.zoom_label.x >= layout.title.x +
+                  measure(std::string(caliper_names::kProductAgentTitle), WidgetFont::label));
+        } else {
+            CHECK(layout.zoom_label.y >= layout.title.bottom());
+        }
+        CHECK(layout.zoom_combo.y == (compact ? layout.zoom_label.bottom() + metrics.gap : layout.zoom_label.y));
+        for (const auto& rect : {layout.zoom_label, layout.zoom_combo, layout.zoom_out, layout.zoom_in, layout.zoom_reset}) {
+            CHECK_FALSE(rect.overlaps(layout.close));
+            if (!rect.empty()) CHECK(rect.bottom() < layout.presets.front().y);
+        }
+        CHECK(layout.zoom_out.empty() == compact);
+        CHECK(layout.zoom_in.empty() == compact);
+        CHECK(layout.zoom_reset.empty() == compact);
+    }
+}
+
+TEST_CASE("agent settings: Interface Size selects the shared desktop zoom") {
+    sternbild::DesktopZoom zoom;
+    zoom.half_steps = zoom.maximum;
+    AgentSettings s;
+    AgentSettings::Options options;
+    options.zoom = &zoom;
+    s.start(options);
+    s.set_open(true);
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    struct ContextGuard {
+        ImGuiContext* ctx;
+        ~ContextGuard() { ImGui::DestroyContext(ctx); }
+    } guard{ctx};
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    const WidgetRect area{0, 0, 320, 260};
+    io.DisplaySize = ImVec2(area.w, area.h);
+    const BlueprintLook look;
+    const auto draw = [&](bool capture_text = false) {
+        ImGui::NewFrame();
+        if (capture_text) ImGui::LogToBuffer();
+        s.draw(area.x, area.y, area.w, area.h, look);
+        std::string text;
+        if (capture_text) {
+            text = ctx->LogBuffer.c_str();
+            ImGui::LogFinish();
+        }
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate || texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(1);
+                texture->SetStatus(ImTextureStatus_OK);
+            }
+        }
+        return text;
+    };
+    const auto click = [&](float x, float y) {
+        io.AddMousePosEvent(x, y);
+        draw();
+        io.AddMouseButtonEvent(0, true);
+        draw();
+        io.AddMouseButtonEvent(0, false);
+        draw();
+    };
+    draw();
+    const WidgetMeasure measure = [&](const std::string& text, WidgetFont font) {
+        const float size = font == WidgetFont::mono ? look.mono_size : look.ui_size;
+        return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+    };
+    const auto input = s.layout_input(area);
+    const auto layout = layout_agent_settings(input, AgentSettingsMetrics::for_text_scale(look.text_scale), measure);
+    REQUIRE(input.zoom_choices.size() == 5);
+    REQUIRE_FALSE(layout.zoom_combo.empty());
+    const float combo_x = layout.zoom_combo.x + layout.zoom_combo.w * 0.5f;
+    const float combo_y = layout.zoom_combo.y + layout.zoom_combo.h * 0.5f;
+    const float row_height = look.ui_size + ImGui::GetStyle().ItemSpacing.y;
+    for (int step = zoom.minimum; step <= zoom.maximum; ++step) {
+        CAPTURE(step);
+        auto expected = zoom;
+        expected.half_steps = step;
+        const std::string percent = std::to_string(expected.percent()) + "%";
+        CHECK(input.zoom_choices[step - zoom.minimum] == percent);
+
+        click(combo_x, combo_y);
+        draw();
+        REQUIRE(ctx->OpenPopupStack.Size == 1);
+        const ImGuiWindow* popup = ctx->OpenPopupStack.back().Window;
+        REQUIRE(popup != nullptr);
+        const float first_y = popup->DC.CursorStartPos.y;
+        const float last_y = first_y + row_height * (zoom.maximum - zoom.minimum);
+        const float text_x = popup->DC.CursorStartPos.x;
+        CHECK(popup->InnerClipRect.Contains(ImVec2(text_x, first_y)));
+        CHECK(popup->InnerClipRect.Contains(ImVec2(text_x + measure(percent, WidgetFont::label), last_y + look.ui_size - 1)));
+        CHECK(popup->ScrollMax.y == 0.0f);
+
+        click(popup->Pos.x + popup->Size.x * 0.5f, first_y + row_height * (step - zoom.minimum) + look.ui_size * 0.5f);
+        CHECK(zoom.half_steps == step);
+        CHECK(ctx->OpenPopupStack.empty());
+        CHECK(draw(true).find(percent) != std::string::npos);
+    }
+    zoom.half_steps = zoom.default_steps;
+    CHECK(draw(true).find(std::to_string(zoom.percent()) + "%") != std::string::npos);
+
+    // The popup starts on the current step and accepts a keyboard selection.
+    click(combo_x, combo_y);
+    draw();
+    const auto key = [&](ImGuiKey key) {
+        io.AddKeyEvent(key, true);
+        draw();
+        io.AddKeyEvent(key, false);
+        draw();
+    };
+    const bool next = zoom.default_steps < zoom.maximum;
+    key(next ? ImGuiKey_DownArrow : ImGuiKey_UpArrow);
+    key(ImGuiKey_Enter);
+    CHECK(zoom.half_steps == zoom.default_steps + (next ? 1 : -1));
+    CHECK(ctx->OpenPopupStack.empty());
 }
 
 TEST_CASE("agent settings: probe_local_ollama enforces loopback-only addresses without network calls") {
