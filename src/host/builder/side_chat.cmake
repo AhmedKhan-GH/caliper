@@ -68,6 +68,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         ${_chat_dir}/tests/test_side_chat_launch.cpp
         ${_chat_dir}/tests/test_side_chat_layout.cpp
         ${_chat_dir}/tests/test_chat_markdown.cpp
+        ${_chat_dir}/tests/test_chat_view.cpp
         ${_chat_dir}/tests/test_chat_shot.cpp)
     target_link_libraries(caliper_side_chat_tests PRIVATE caliper_side_chat caliper_api_session doctest::doctest
         caliper_builder_duckdb)
@@ -88,7 +89,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     set_target_properties(caliper_side_chat_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     add_dependencies(caliper_side_chat_tests caliper-chat-shot caliper-mcp caliper_acp_stub_agent caliper_chat_stub_agent)
     # Headless: the state machine against the stub agents, the launch, the
-    # handoff draft and the layout.
+    # handoff draft, the layout, and the view drawn from a snapshot.
     add_test(NAME caliper_side_chat COMMAND caliper_side_chat_tests --test-suite-exclude=gpu)
     # Offscreen: caliper-chat-shot as a process, the scenario's conversation
     # and the panel the agent added through the command layer.
