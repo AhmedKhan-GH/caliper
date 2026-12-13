@@ -701,6 +701,33 @@ def test_series_backfill_for_a_late_subscriber(server, device):
     run(go())
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_series_with_cuda_default(server, device):
+    # A series chunk is host memory, whatever the caller's default device is.
+    vals = torch.arange(8, dtype=torch.float32, device=device)
+    with torch.device("cuda:0"):
+        for v in vals[:4]:
+            caliper.series(v, name="loss")                # 0-d tensors
+        caliper.series(vals[4:], name="loss")             # one call, four values
+        caliper.series([8.0, 9.0], name="loss")           # a list becomes a tensor on the default device
+
+    async def go():
+        async with Client(server) as c:
+            await c.expect(w.Views)
+            with torch.device("cuda:0"):
+                caliper.flush()
+            await c.subscribe(1, "loss")
+            got = []
+            while sum(len(x) for x in got) < 10:
+                m = await c.expect(w.Series)
+                assert m.start == sum(len(x) for x in got) and m.view == "loss"
+                got.append(m.values.array().copy())
+            assert np.concatenate(got).tolist() == list(range(10))
+    run(go())
+
+
 @pytest.mark.parametrize("device", DEVICES)
 def test_flush_sends_the_last_series_values_before_the_next_tick(server, device):
     # A loop appends a 0-d tensor at every step, and the values of the steps
