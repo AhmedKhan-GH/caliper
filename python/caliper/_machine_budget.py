@@ -86,6 +86,7 @@ class MachineInfo:
     metal_working_set_bytes: int = 0
     metal_max_buffer_bytes: int = 0
     cuda_total_bytes: int = 0
+    cuda_shared_physical_memory: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,16 +179,16 @@ def parse_byte_size(text: str) -> int:
 
 
 def parse_cgroup_memory_max(text: str) -> int | None:
-    """Parse Linux cgroup v2 ``memory.max`` contents into bytes, or ``None`` when unlimited."""
+    """Return a numeric cgroup v2 limit, including zero, or None for max or invalid input."""
     if not isinstance(text, str):
         return None
     stripped = text.strip()
-    if not stripped or stripped.lower() == "max":
+    if not stripped.isascii() or not stripped.isdigit():
         return None
-    if not stripped.isdigit():
+    try:
+        return int(stripped)
+    except ValueError:
         return None
-    value = int(stripped)
-    return value if value > 0 else None
 
 
 def _env_byte_size(env_var: str) -> int | None:
@@ -227,10 +228,7 @@ def _darwin_physical_ram_bytes() -> int:
     return 0
 
 
-def _linux_cgroup_memory_max(cgroup_max_text: str | None = None) -> int | None:
-    if cgroup_max_text is not None:
-        return parse_cgroup_memory_max(cgroup_max_text)
-    candidates: list[Path] = []
+def _linux_cgroup_dirs() -> tuple[Path, ...]:
     root = Path("/sys/fs/cgroup")
     try:
         proc_cgroup = Path("/proc/self/cgroup").read_text(encoding="utf-8")
@@ -241,19 +239,21 @@ def _linux_cgroup_memory_max(cgroup_max_text: str | None = None) -> int | None:
         if len(parts) == 3 and parts[0] == "0":
             rel = parts[2].strip().lstrip("/")
             cur = root / rel if rel else root
-            while True:
-                candidates.append(cur / "memory.max")
-                if cur == root or cur.parent == cur:
-                    break
+            directories = []
+            while cur != root:
+                directories.append(cur)
                 cur = cur.parent
-            break
-    root_max = root / "memory.max"
-    if root_max not in candidates:
-        candidates.append(root_max)
+            return (*directories, root)
+    return (root,)
+
+
+def _linux_cgroup_memory_max(cgroup_max_text: str | None = None) -> int | None:
+    if cgroup_max_text is not None:
+        return parse_cgroup_memory_max(cgroup_max_text)
     limits: list[int] = []
-    for path in candidates:
+    for path in _linux_cgroup_dirs():
         try:
-            parsed = parse_cgroup_memory_max(path.read_text(encoding="utf-8"))
+            parsed = parse_cgroup_memory_max((path / "memory.max").read_text(encoding="utf-8"))
         except OSError:
             continue
         if parsed is not None:
@@ -261,7 +261,47 @@ def _linux_cgroup_memory_max(cgroup_max_text: str | None = None) -> int | None:
     return min(limits) if limits else None
 
 
-def _linux_physical_ram_bytes(cgroup_max_text: str | None = None) -> int:
+def _parse_linux_mem_available(text: str) -> int | None:
+    for line in text.splitlines():
+        name, _, rest = line.partition(":")
+        if name != "MemAvailable":
+            continue
+        parts = rest.split()
+        if len(parts) == 2 and parts[1] == "kB" and parts[0].isascii() and parts[0].isdigit():
+            try:
+                return int(parts[0]) * 1024
+            except ValueError:
+                break
+        break
+    return None
+
+
+def _linux_available_memory_bytes() -> int | None:
+    """Read room for additional allocations in the Linux shared pool."""
+    try:
+        available = _parse_linux_mem_available(
+            Path("/proc/meminfo").read_text(encoding="ascii", errors="replace")
+        )
+    except OSError:
+        available = None
+
+    for directory in _linux_cgroup_dirs():
+        try:
+            limit = parse_cgroup_memory_max((directory / "memory.max").read_text(encoding="ascii"))
+            if limit is None:
+                continue
+            if limit == 0:
+                return 0
+            current = (directory / "memory.current").read_text(encoding="ascii").strip()
+            if current.isascii() and current.isdigit():
+                room = max(0, limit - int(current))
+                available = room if available is None else min(available, room)
+        except (OSError, ValueError):
+            continue
+    return available
+
+
+def _linux_physical_ram_bytes(cgroup_max_text: str | None = None) -> int | None:
     host_ram = 0
     try:
         pages = os.sysconf("SC_PHYS_PAGES")
@@ -271,9 +311,9 @@ def _linux_physical_ram_bytes(cgroup_max_text: str | None = None) -> int:
     except (AttributeError, OSError, ValueError):
         host_ram = 0
     cg_limit = _linux_cgroup_memory_max(cgroup_max_text=cgroup_max_text)
-    if cg_limit is not None and cg_limit > 0:
+    if cg_limit is not None:
         return min(host_ram, cg_limit) if host_ram > 0 else cg_limit
-    return host_ram
+    return host_ram or None
 
 
 def _win32_physical_ram_bytes() -> int:
@@ -312,8 +352,8 @@ def _psutil_physical_ram_bytes() -> int:
         return 0
 
 
-def physical_ram_bytes(*, platform: str | None = None, cgroup_max_text: str | None = None) -> int:
-    """Return usable physical RAM in bytes, honoring ``CALIPER_MACHINE_RAM_BYTES``."""
+def _ram_capacity_bytes(*, platform: str | None = None, cgroup_max_text: str | None = None) -> int | None:
+    """Keep a zero cgroup cap distinct from an unknown capacity until policy selection."""
     override = _env_byte_size(CALIPER_MACHINE_RAM_BYTES)
     if override is not None:
         return override
@@ -324,12 +364,17 @@ def physical_ram_bytes(*, platform: str | None = None, cgroup_max_text: str | No
         total = _darwin_physical_ram_bytes()
     elif plat.startswith("linux"):
         total = _linux_physical_ram_bytes(cgroup_max_text=cgroup_max_text)
+        if total is not None:
+            return total
     elif plat == "win32":
         total = _win32_physical_ram_bytes()
 
-    if total > 0:
-        return total
-    return _psutil_physical_ram_bytes()
+    return total or _psutil_physical_ram_bytes() or None
+
+
+def physical_ram_bytes(*, platform: str | None = None, cgroup_max_text: str | None = None) -> int:
+    """Return usable physical RAM in bytes, honoring ``CALIPER_MACHINE_RAM_BYTES``."""
+    return _ram_capacity_bytes(platform=platform, cgroup_max_text=cgroup_max_text) or 0
 
 
 def _metal_memory_info() -> tuple[int, int]:
@@ -367,6 +412,43 @@ def _device_type_name(device: Any) -> str | None:
     if isinstance(dev_type, str):
         return dev_type.lower()
     return str(device).split(":", 1)[0].strip().lower()
+
+
+def _cuda_device_ordinal(device: Any) -> int | None:
+    if _device_type_name(device) != "cuda":
+        return None
+    if isinstance(device, str):
+        _, separator, index = device.partition(":")
+        if separator:
+            try:
+                return int(index) if index.isascii() and index.isdigit() else None
+            except ValueError:
+                return None
+    else:
+        index = getattr(device, "index", None)
+        if index is not None:
+            return index if isinstance(index, int) and index >= 0 else None
+
+    # A bare CUDA request needs the current ordinal even on the first call.
+    try:
+        import torch
+        return int(torch.cuda.current_device())
+    except (ImportError, AttributeError, AssertionError, RuntimeError):
+        return None
+
+
+def _cuda_device_capabilities(device: Any) -> tuple[bool, bool]:
+    """Return ATS access and shared physical memory for the selected Linux CUDA device."""
+    if not sys.platform.startswith("linux"):
+        return False, False
+    ordinal = _cuda_device_ordinal(device)
+    if ordinal is None:
+        return False, False
+    try:
+        from ._netio import _cuda_device_capabilities as query
+        return query(ordinal)
+    except (ImportError, OSError, OverflowError, TypeError):
+        return False, False
 
 
 def gpu_memory_bytes(device: Any = None) -> int:
@@ -431,13 +513,18 @@ def detect_machine_info(
     cuda_total = 0
     dev_type = _device_type_name(device)
     torch_mod = sys.modules.get("torch")
+    shared = False
     if dev_type == "cuda" or (dev_type is None and torch_mod is not None):
-        cuda_total = gpu_memory_bytes("cuda" if dev_type is None else device)
+        cuda_device = "cuda" if dev_type is None else device
+        cuda_total = gpu_memory_bytes(cuda_device)
+        if plat.startswith("linux"):
+            _, shared = _cuda_device_capabilities(cuda_device)
     return MachineInfo(
         ram_bytes=ram,
         metal_working_set_bytes=metal_ws,
         metal_max_buffer_bytes=metal_buf,
         cuda_total_bytes=cuda_total,
+        cuda_shared_physical_memory=shared,
     )
 
 
@@ -496,8 +583,8 @@ def interp_host_budget_bytes(ram_bytes: int | None = None) -> int:
     override = _env_byte_size(CALIPER_INTERP_MEMORY_BUDGET)
     if override is not None:
         return override
-    total = physical_ram_bytes() if ram_bytes is None else int(ram_bytes)
-    if total <= 0:
+    total = _ram_capacity_bytes() if ram_bytes is None else int(ram_bytes)
+    if total is None or total < 0:
         return _FALLBACK_INTERP_FLOOR_BYTES
     return int(_HOST_HEADROOM_SHARE * total)
 
@@ -507,12 +594,14 @@ def interp_memory_budget_bytes(
     *,
     ram_bytes: int | None = None,
     gpu_bytes: int | None = None,
+    _cuda_shared_physical_memory: bool | None = None,
 ) -> int:
     """Default memory budget for interpretability runs on ``device``.
 
     Honors ``CALIPER_INTERP_MEMORY_BUDGET``. Otherwise:
     - MPS: Metal's ``recommendedMaxWorkingSetSize`` directly (fallback 80% of RAM).
-    - CUDA: CUDA device ``total_memory`` directly (fallback 80% of RAM).
+    - Integrated Linux CUDA: 80% of physical RAM, with the Linux cgroup cap.
+    - Other CUDA: device ``total_memory`` directly (fallback 80% of RAM).
     - CPU: 80% of physical RAM (1 GiB fallback only when RAM cannot be read).
     """
     override = _env_byte_size(CALIPER_INTERP_MEMORY_BUDGET)
@@ -526,6 +615,11 @@ def interp_memory_budget_bytes(
             return gpu
         return interp_host_budget_bytes(ram_bytes)
     if dev_type == "cuda":
+        shared = _cuda_shared_physical_memory
+        if shared is None:
+            _, shared = _cuda_device_capabilities(device)
+        if shared:
+            return interp_host_budget_bytes(ram_bytes)
         gpu = gpu_memory_bytes(device) if gpu_bytes is None else int(gpu_bytes)
         if gpu > 0:
             return gpu

@@ -17,6 +17,7 @@ import ctypes
 from enum import IntEnum
 from functools import lru_cache
 import itertools
+import math
 import os
 from pathlib import Path
 import sys
@@ -154,47 +155,72 @@ def macos_vm_pressure_level() -> PressureLevel:
 # ---------------------------------------------------------------------------
 # Linux: PSI /proc/pressure/memory and cgroup v2 memory.events
 # ---------------------------------------------------------------------------
-def parse_linux_psi_metrics(text: str) -> dict[str, dict[str, float | int]]:
+# systemd-oomd v255 uses PSI full avg10 > 60% for at least 30 monotonic seconds.
+# https://www.freedesktop.org/software/systemd/man/255/oomd.conf.html
+# https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L66-L100
+# https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L549
+# https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L579
+# Keep the start time across delayed observations above the limit.
+_PSI_FULL_LIMIT = 60.0
+_PSI_FULL_DURATION = 30.0
+# Use the existing native Caliper poll interval for the in-process sampler.
+_PSI_POLL_INTERVAL = 0.5
+
+
+def _linux_counter(text: str) -> int | None:
+    if not text.isascii() or not text.isdigit():
+        return None
+    try:
+        value = int(text)
+    except ValueError:
+        return None
+    return value if value < (1 << 64) else None
+
+
+def _linux_psi_percent(text: str) -> float | None:
+    whole, dot, fraction = text.partition(".")
+    if len(text) >= 64 or not text.isascii() or not whole.isdigit() or (dot and not fraction.isdigit()):
+        return None
+    value = float(text)
+    return value if value <= 100.0 else None
+
+
+def parse_linux_psi_metrics(text: str | None) -> dict[str, dict[str, float | int]]:
     """Parse ``/proc/pressure/memory`` lines into ``{'some': {...}, 'full': {...}}``."""
     metrics: dict[str, dict[str, float | int]] = {}
     if not isinstance(text, str):
         return metrics
     for line in text.splitlines():
         parts = line.strip().split()
-        if not parts:
-            continue
-        kind = parts[0]
-        if kind not in ("some", "full"):
+        if not parts or parts[0] not in ("some", "full"):
             continue
         entry: dict[str, float | int] = {}
         for token in parts[1:]:
-            if "=" not in token:
+            key, _, raw_val = token.partition("=")
+            if key == "total":
+                value = _linux_counter(raw_val)
+            elif key in ("avg10", "avg60", "avg300"):
+                value = _linux_psi_percent(raw_val)
+            else:
                 continue
-            key, raw_val = token.split("=", 1)
-            try:
-                if key == "total":
-                    entry[key] = int(raw_val)
-                elif key in ("avg10", "avg60", "avg300"):
-                    entry[key] = float(raw_val)
-            except ValueError:
-                continue
-        metrics[kind] = entry
+            if value is not None:
+                entry[key] = value
+            else:
+                entry.pop(key, None)
+        metrics[parts[0]] = entry
     return metrics
 
 
 def parse_linux_psi_memory(text: str) -> PressureLevel:
-    """Classify a single Linux ``/proc/pressure/memory`` snapshot from its ``avg10`` rates."""
+    """Get the ``some`` warning from a single Linux PSI sample."""
     metrics = parse_linux_psi_metrics(text)
-    full_avg10 = float(metrics.get("full", {}).get("avg10", 0.0))
-    some_avg10 = float(metrics.get("some", {}).get("avg10", 0.0))
-    if full_avg10 > 0.0:
-        return PressureLevel.CRITICAL
+    some_avg10 = metrics.get("some", {}).get("avg10", 0.0)
     if some_avg10 > 0.0:
         return PressureLevel.WARNING
     return PressureLevel.NORMAL
 
 
-def parse_cgroup_memory_events(text: str) -> dict[str, int]:
+def parse_cgroup_memory_events(text: str | None) -> dict[str, int]:
     """Parse Linux cgroup v2 ``memory.events`` key-value counters."""
     events: dict[str, int] = {}
     if not isinstance(text, str):
@@ -204,21 +230,20 @@ def parse_cgroup_memory_events(text: str) -> dict[str, int]:
         if len(parts) != 2:
             continue
         key, raw_val = parts
-        try:
-            events[key] = int(raw_val)
-        except ValueError:
-            continue
+        count = _linux_counter(raw_val)
+        if count is not None:
+            events[key] = count
     return events
 
 
 def _read_linux_psi_file() -> str | None:
     try:
-        return Path("/proc/pressure/memory").read_text(encoding="utf-8")
+        return Path("/proc/pressure/memory").read_text(encoding="ascii", errors="replace")
     except OSError:
         return None
 
 
-def _read_linux_cgroup_events_file() -> str | None:
+def _read_linux_cgroup_events_file() -> tuple[str, str] | None:
     root = Path("/sys/fs/cgroup")
     candidates: list[Path] = []
     try:
@@ -237,87 +262,105 @@ def _read_linux_cgroup_events_file() -> str | None:
         candidates.append(root_events)
     for path in candidates:
         try:
-            return path.read_text(encoding="utf-8")
+            return str(path), path.read_text(encoding="ascii", errors="replace")
         except OSError:
             continue
     return None
 
 
 class LinuxPressureTracker:
-    """Stateful Linux memory-pressure tracker over PSI stalls and cgroup v2 events.
-
-    Any growth in ``oom``, ``oom_kill``, ``max``, or PSI ``full`` stall total (or
-    ``full avg10 > 0``) maps to ``CRITICAL``. Any growth in ``high`` or PSI ``some``
-    stall total (or ``some avg10 > 0``) maps to ``WARNING``. Otherwise ``NORMAL``.
-    """
+    """Track sustained full PSI and separate cgroup v2 event increases."""
 
     def __init__(
         self,
         *,
         psi_reader: Callable[[], str | None] | None = None,
-        events_reader: Callable[[], str | None] | None = None,
+        events_reader: Callable[[], str | tuple[str, str] | None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        _poll_live: bool = False,
     ):
         self._psi_reader = _read_linux_psi_file if psi_reader is None else psi_reader
         self._events_reader = (
             _read_linux_cgroup_events_file if events_reader is None else events_reader
         )
+        self._clock = clock
+        self._poll_live = _poll_live
+        self._polling = False
+        self._lock = threading.Lock()
+        self._full_since: float | None = None
+        self._last_full: float | None = None
         self._prev_some_total: int | None = None
-        self._prev_full_total: int | None = None
-        self._prev_events: dict[str, int] | None = None
+        self._prev_events: dict[str, int] = {}
+        self._events_source = ""
+
+    def _update_full(self, full_avg10: float) -> bool:
+        now = self._clock()
+        last = self._last_full
+        if (
+            full_avg10 <= _PSI_FULL_LIMIT
+            or not math.isfinite(now)
+            or now < 0.0
+            or (last is not None and now < last)
+        ):
+            self._full_since = self._last_full = None
+            return False
+        if self._full_since is None:
+            self._full_since = now
+        self._last_full = now
+        return now - self._full_since >= _PSI_FULL_DURATION
+
+    def _poll_full(self) -> None:
+        # Keep PSI observations near each other when foreground checks are sparse.
+        # A background read must leave cgroup event deltas for foreground readers.
+        while True:
+            time.sleep(_PSI_POLL_INTERVAL)
+            with self._lock:
+                if self._full_since is not None:
+                    metrics = parse_linux_psi_metrics(self._psi_reader())
+                    self._update_full(metrics.get("full", {}).get("avg10", 0.0))
+                if self._full_since is None:
+                    self._polling = False
+                    return
 
     def sample(
         self,
         psi_text: str | None = None,
         events_text: str | None = None,
     ) -> PressureLevel:
-        if psi_text is None and self._psi_reader is not None:
-            psi_text = self._psi_reader()
-        if events_text is None and self._events_reader is not None:
-            events_text = self._events_reader()
+        with self._lock:
+            metrics = parse_linux_psi_metrics(self._psi_reader() if psi_text is None else psi_text)
+            critical_psi = self._update_full(metrics.get("full", {}).get("avg10", 0.0))
+            if self._poll_live and self._full_since is not None and not self._polling:
+                worker = threading.Thread(target=self._poll_full, daemon=True)
+                self._polling = True
+                try:
+                    worker.start()
+                except RuntimeError:
+                    self._polling = False
 
-        level = PressureLevel.NORMAL
+            some = metrics.get("some", {})
+            total = some.get("total")
+            some_grew = False
+            if isinstance(total, int):
+                some_grew = self._prev_some_total is not None and total > self._prev_some_total
+                self._prev_some_total = total
 
-        if psi_text is not None:
-            metrics = parse_linux_psi_metrics(psi_text)
-            full_entry = metrics.get("full", {})
-            some_entry = metrics.get("some", {})
-            full_avg10 = float(full_entry.get("avg10", 0.0))
-            some_avg10 = float(some_entry.get("avg10", 0.0))
-            full_total = full_entry.get("total")
-            some_total = some_entry.get("total")
+            event_sample = self._events_reader() if events_text is None else events_text
+            if isinstance(event_sample, tuple):
+                source, event_sample = event_sample
+                if source != self._events_source:
+                    self._events_source = source
+                    self._prev_events.clear()
+            events = parse_cgroup_memory_events(event_sample)
+            grew = {key for key, value in events.items()
+                    if key in self._prev_events and value > self._prev_events[key]}
+            self._prev_events.update(events)
 
-            full_grew = (
-                isinstance(full_total, int)
-                and self._prev_full_total is not None
-                and full_total > self._prev_full_total
-            )
-            some_grew = (
-                isinstance(some_total, int)
-                and self._prev_some_total is not None
-                and some_total > self._prev_some_total
-            )
-
-            if isinstance(full_total, int):
-                self._prev_full_total = full_total
-            if isinstance(some_total, int):
-                self._prev_some_total = some_total
-
-            if full_grew or full_avg10 > 0.0:
-                level = max(level, PressureLevel.CRITICAL)
-            elif some_grew or some_avg10 > 0.0:
-                level = max(level, PressureLevel.WARNING)
-
-        if events_text is not None:
-            events = parse_cgroup_memory_events(events_text)
-            if self._prev_events is not None:
-                for key in ("oom", "oom_kill", "max"):
-                    if events.get(key, 0) > self._prev_events.get(key, 0):
-                        level = max(level, PressureLevel.CRITICAL)
-                if events.get("high", 0) > self._prev_events.get("high", 0):
-                    level = max(level, PressureLevel.WARNING)
-            self._prev_events = events
-
-        return level
+            if critical_psi or grew.intersection(("oom", "oom_kill", "max")):
+                return PressureLevel.CRITICAL
+            if "high" in grew or some_grew or some.get("avg10", 0.0) > 0.0:
+                return PressureLevel.WARNING
+            return PressureLevel.NORMAL
 
 
 # ---------------------------------------------------------------------------
@@ -416,6 +459,17 @@ _LAST_SHRINK_TIME = -float("inf")
 _SHRINK_COUNT = 0
 
 
+def _reset_linux_probe_after_fork() -> None:
+    global _STATE_LOCK, _DEFAULT_LINUX_TRACKER, _LAST_OS_TIME, _LAST_SHRINK_TIME
+    _STATE_LOCK = threading.Lock()
+    _DEFAULT_LINUX_TRACKER = None
+    _LAST_OS_TIME = _LAST_SHRINK_TIME = -float("inf")
+
+
+if sys.platform.startswith("linux"):
+    os.register_at_fork(after_in_child=_reset_linux_probe_after_fork)
+
+
 def register_warning_handler(fn: Callable[[], None]) -> Callable[[], None]:
     """Register a zero-argument cache-shrinking callback and return an unregister function."""
     if not callable(fn):
@@ -483,17 +537,13 @@ def _read_os_pressure(tracker=None) -> PressureLevel:
     if sys.platform == "darwin":
         return macos_vm_pressure_level()
     if sys.platform.startswith("linux"):
-        with _STATE_LOCK:
-            if _DEFAULT_LINUX_TRACKER is None:
-                _DEFAULT_LINUX_TRACKER = LinuxPressureTracker()
-            active = _DEFAULT_LINUX_TRACKER
-        return active.sample()
+        if _DEFAULT_LINUX_TRACKER is None:
+            _DEFAULT_LINUX_TRACKER = LinuxPressureTracker(_poll_live=True)
+        return _DEFAULT_LINUX_TRACKER.sample()
     if sys.platform == "win32":
-        with _STATE_LOCK:
-            if _DEFAULT_WINDOWS_TRACKER is None:
-                _DEFAULT_WINDOWS_TRACKER = WindowsPressureTracker()
-            active = _DEFAULT_WINDOWS_TRACKER
-        return active.sample()
+        if _DEFAULT_WINDOWS_TRACKER is None:
+            _DEFAULT_WINDOWS_TRACKER = WindowsPressureTracker()
+        return _DEFAULT_WINDOWS_TRACKER.sample()
     return PressureLevel.NORMAL
 
 
@@ -502,7 +552,10 @@ def read_pressure(*, tracker=None) -> PressureLevel:
     override = read_pressure_override()
     if override is not None:
         return override
-    return _read_os_pressure(tracker=tracker)
+    if tracker is not None:
+        return _read_os_pressure(tracker=tracker)
+    with _STATE_LOCK:
+        return _read_os_pressure()
 
 
 def sample_pressure(*, tracker=None) -> PressureLevel:
@@ -514,15 +567,16 @@ def sample_pressure(*, tracker=None) -> PressureLevel:
             shrink_caches_for_pressure()
         return override
 
-    level = _read_os_pressure(tracker=tracker)
     if tracker is not None:
+        level = _read_os_pressure(tracker=tracker)
         if level >= PressureLevel.WARNING:
             shrink_caches_for_pressure()
         return level
 
-    now = time.monotonic()
     should_shrink = False
     with _STATE_LOCK:
+        level = _read_os_pressure()
+        now = time.monotonic()
         prev_level = _LAST_OS_LEVEL
         _LAST_OS_LEVEL = level
         _LAST_OS_TIME = now
@@ -546,6 +600,7 @@ def current_pressure(*, max_age: float = 0.25) -> PressureLevel:
     if override is not None:
         return override
     now = time.monotonic()
-    if max_age > 0.0 and (now - _LAST_OS_TIME) < max_age:
-        return _LAST_OS_LEVEL
+    with _STATE_LOCK:
+        if max_age > 0.0 and (now - _LAST_OS_TIME) < max_age:
+            return _LAST_OS_LEVEL
     return sample_pressure()
