@@ -3,9 +3,9 @@
 The `caliper` executable starts Caliper App and also takes subcommands, which make up Caliper CLI. There is no separate program, so there is one thing to install. The executable reads its command line before it opens a window. Every subcommand except `dev` runs without a window, and thus is safe in scripts and CI. Only `caliper` with no subcommand and `caliper dev` start the app. `serve` runs until you stop it, and the other subcommands exit when they finish.
 
 ```text
-usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]] [--hidden]
+usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]] [--hidden]
                [--workspace <dir>]
-       caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--allow-control]]
+       caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]
                    [--hidden] [--workspace <dir>]
        caliper list [--instruments <dir>]... [--workspace <dir>]
        caliper check <folder>
@@ -14,7 +14,7 @@ usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [
        caliper build <folder>
        caliper info
        caliper shot [--instruments <dir>]... --launch <id> [--size <W>x<H>]
-                    [--frames <N>] --out <file.png> [--api [--api-port <n>] [--allow-control]]
+                    [--frames <N>] --out <file.png> [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]
                     [--workspace <dir>]
        caliper serve [--port <n>] [--token-file <file>] [--assets <dir>] [--allow-control]
        caliper setup [<feature>...] [--list] [--python] [--json]
@@ -47,11 +47,12 @@ The app opens on the stream's live page. If the link does not attach, the app st
 
 | Option | Meaning |
 |---|---|
-| `--api` | Serve Caliper API. The process prints the address, your session token, and the Caliper Web link for blueprint-based instruments. Until exit, it also writes the address, a token for outside agents, and the link in `api.json` in the app-data folder with owner-only permissions. Caliper App reviews commands from outside agents. Your session token is in no file ([Command Origin](../agents/http-api.md#command-origin)). |
+| `--api` | Serve Caliper API. The process prints the address, your session token (or the name of your token file), and the Caliper Web link for blueprint-based instruments. Until exit, it also writes the address, a token for outside agents, and the link in `api.json` in the app-data folder with owner-only permissions. Caliper App reviews commands from outside agents. The app writes your session token to no file ([Command Origin](../agents/http-api.md#command-origin)). |
 | `--api-port <n>` | The port, from 0 to 65535. The default is 7341, and 0 takes any free port. It needs `--api`, and you may give it once. |
+| `--api-token-file <file>` | Read your session token from the first line of `<file>`, with the rules of `caliper serve --token-file`. A relative `<file>` starts from the working folder of the command. The process then prints the absolute path of the file and never the token ([Token File](../agents/http-api.md#token-file)). It needs `--api`, and you may give it once. |
 | `--allow-control` | The hub of the HTTP interface forwards viewer controls to the scripts, as `caliper serve --allow-control` does. It needs `--api`. It is off by default. `CALIPER_API=1` alone never turns it on. |
 
-`--api-port` also takes the form `--api-port=<n>`. `--api` takes no value. When the port is in use, the app starts without the HTTP interface and writes the reason to standard error and the Activity pane. In the same case `shot` exits with 1. With `--api`, SIGINT and SIGTERM end the frames of `shot` early, and it then writes its image as usual.
+`--api-port` also takes the form `--api-port=<n>`, and `--api-token-file` the form `--api-token-file=<file>`. `--api` takes no value. When the port is in use or the token file is not usable, the app starts without the HTTP interface and writes the reason to standard error and the Activity pane. In the same case `shot` exits with 1. With `--api`, SIGINT and SIGTERM end the frames of `shot` early, and it then writes its image as usual.
 
 ### Workspace
 
@@ -155,8 +156,8 @@ Prints the usage to standard output and exits with 0. `-h` and `help` do the sam
 | Code | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | A check failed, nothing was found, or a file operation failed. The app and `dev` also exit with 1 when the renderer cannot start or `CALIPER_RENDERER=gl` is set. `build` also exits with 1 when CMake, a compiler, or Caliper SDK is absent or the build fails. `dev` exits with 1 when its folder is not a folder. `shot` exits with 1 when its instrument cannot launch, enters quarantine, cannot draw offscreen, or when Caliper API cannot listen. `serve` exits with 1 when it cannot listen or cannot use its token file or assets folder. `setup` exits with 1 when no private Python environment or `uv` binary exists or when installation or removal fails. `demo` exits with 1 when a demo action fails, when a required tool is absent, or when you decline a license prompt. On Windows, `serve`, `build`, `setup`, `demo`, `--api` and `--url` exit with 1 before anything starts ([Windows Limits](#windows-limits)). A test or hidden run that would use your own app-data folder exits with 1 too: the hidden app, and `shot` in a test run, without `CALIPER_DATA_DIR` ([App-Data Folder](folders-and-environment.md#app-data-folder)). |
-| 2 | The command line is wrong. Causes are an unknown command or option, a missing or extra operand, and `--instruments`, `--url`, `--api`, `--api-port`, `--hidden` or `--workspace` with a subcommand that does not take it. More causes are `--url` without a link or given twice, `--workspace` without a folder or given twice, and `--api-port` or `--allow-control` without `--api` when starting the app, `dev` or `shot`. Others are an option of `shot`, `serve`, `setup` or `demo` with another subcommand, `setup --remove` without a feature name, an unknown `setup` feature name, `--python` with `--list`, `--json` or `--remove`, operands with `setup --list`, `setup --python` or `setup --json`, an invalid `demo` action or option combination, a missing or unusable value of `--launch`, `--out`, `--size` or `--frames`, a port out of range, a URL given to `install`, and a name that `new` cannot use. For an unknown command or option and for wrong operands, the usage follows the error on standard error. |
+| 1 | A check failed, nothing was found, or a file operation failed. The app and `dev` also exit with 1 when the renderer cannot start or `CALIPER_RENDERER=gl` is set. `build` also exits with 1 when CMake, a compiler, or Caliper SDK is absent or the build fails. `dev` exits with 1 when its folder is not a folder. `shot` exits with 1 when its instrument cannot launch, enters quarantine, cannot draw offscreen, or when Caliper API cannot listen or cannot use its token file. `serve` exits with 1 when it cannot listen or cannot use its token file or assets folder. `setup` exits with 1 when no private Python environment or `uv` binary exists or when installation or removal fails. `demo` exits with 1 when a demo action fails, when a required tool is absent, or when you decline a license prompt. On Windows, `serve`, `build`, `setup`, `demo`, `--api` and `--url` exit with 1 before anything starts ([Windows Limits](#windows-limits)). A test or hidden run that would use your own app-data folder exits with 1 too: the hidden app, and `shot` in a test run, without `CALIPER_DATA_DIR` ([App-Data Folder](folders-and-environment.md#app-data-folder)). |
+| 2 | The command line is wrong. Causes are an unknown command or option, a missing or extra operand, and `--instruments`, `--url`, `--api`, `--api-port`, `--api-token-file`, `--hidden` or `--workspace` with a subcommand that does not take it. More causes are `--url` without a link or given twice, `--workspace` without a folder or given twice, `--api-token-file` without a file or given twice, and `--api-port`, `--api-token-file` or `--allow-control` without `--api` when starting the app, `dev` or `shot`. Others are an option of `shot`, `serve`, `setup` or `demo` with another subcommand, `setup --remove` without a feature name, an unknown `setup` feature name, `--python` with `--list`, `--json` or `--remove`, operands with `setup --list`, `setup --python` or `setup --json`, an invalid `demo` action or option combination, a missing or unusable value of `--launch`, `--out`, `--size` or `--frames`, a port out of range, a URL given to `install`, and a name that `new` cannot use. For an unknown command or option and for wrong operands, the usage follows the error on standard error. |
 
 ## Windows Limits
 
