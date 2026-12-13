@@ -358,7 +358,9 @@ void compute(cuda::CudaStorage& storage, gfx::VulkanDevice& device, gfx::Backend
         require(!backend.completed(second), "unreported submit was marked complete");
         require(!pending.expired(), "an unfinished submit lost its imported owner");
     }
-    wait(backend, second);
+    // Establish GPU completion independently, without reporting it to the backend.
+    require(device.vk.vkQueueWaitIdle(device.queue) == VK_SUCCESS, "queue did not drain");
+    require(backend.completed(second), "completed did not observe the signaled Vulkan fence");
     backend.poll();
     require(pending.expired(), "completed import still retains its owner");
     compare(storage, output, expected_output, "output after input release", &error);

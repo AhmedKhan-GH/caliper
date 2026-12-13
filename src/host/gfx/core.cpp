@@ -1334,7 +1334,13 @@ Serial Backend::submit(Frame&& frame) {
     return s;
 }
 
-bool Backend::completed(Serial s) const { return s <= core_->through(); }
+bool Backend::completed(Serial s) const {
+    if (s <= core_->through()) return true;
+    // A fence backend has no completion callback. Query the queue even if the
+    // caller only checks this serial and never submits another frame.
+    const_cast<Backend*>(this)->on_poll();
+    return s <= core_->through();
+}
 bool Backend::submit_gpu_ms(Serial s, double* gpu_ms) const {
     if (s == 0 || !completed(s)) return false;
     if (core_->sink->submit_gpu_ms(s, gpu_ms)) return true;
