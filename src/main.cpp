@@ -914,6 +914,45 @@ public:
                     ctx.live = &live_row;
                     ctx.show_live = [this] { show_live_page(); };
                 }
+#if CALIPER_WITH_BUILDER
+                LandingScreen::RunPreview run_preview;
+                const auto newest = std::find_if(demo_runs_cache_.rbegin(), demo_runs_cache_.rend(), [&](const auto& run) {
+                    return run.managed && (!live_.attached() || run.id == live_managed_run_);
+                });
+                const caliper_builder::RunEntry* workspace_run = starting_demo ? &*latest_demo_run
+                    : newest == demo_runs_cache_.rend() ? nullptr : &*newest;
+                if (workspace_run || ctx.live) {
+                    if (workspace_run) {
+                        run_preview.script = workspace_run->script;
+                        run_preview.state = workspace_run->state;
+                        run_preview.step = workspace_run->step;
+                        run_preview.workspace = project_name();
+                        run_preview.instrument = home_instrument_title_;
+                        ctx.reopen_run_workspace = [this] { show_open_workspace(); };
+                    } else {
+                        run_preview.script = live_.status().script;
+                    }
+                    if (const auto* current = caliper_host::LoadingRun::readout()) {
+                        const bool terminal = run_preview.state == "finished" || run_preview.state == "failed" ||
+                                              run_preview.state == "stopped";
+                        if (!terminal || current->state != "exited")
+                            run_preview.state = current->state;
+                        if (current->step && *current->step >= 0)
+                            run_preview.step = static_cast<std::uint64_t>(*current->step);
+                        auto sample = [](const std::optional<caliper_host::RunSample>& source)
+                            -> std::optional<LandingScreen::RunPreview::Sample> {
+                            if (!source) return std::nullopt;
+                            LandingScreen::RunPreview::Sample result{source->value, {}};
+                            if (source->step && *source->step >= 0)
+                                result.step = static_cast<std::uint64_t>(*source->step);
+                            return result;
+                        };
+                        run_preview.accuracy = sample(current->accuracy);
+                        run_preview.loss = sample(current->loss);
+                    }
+                    ctx.run_preview = &run_preview;
+                }
+#endif
                 ctx.blueprint_facts = [](const caliper_host::InstrumentEntry& e, BlueprintInstrumentFacts* f) {
                     return caliper_host::BlueprintPage::facts(e.blueprint_path, f);
                 };
@@ -1975,6 +2014,9 @@ private:
 #endif
         if (page_ == AppPage::Instrument && active_instrument_ >= 0) leave_instrument_page(active_instrument_);
         if (page_ == AppPage::Blueprint) leave_blueprint_page();
+#if CALIPER_WITH_BUILDER
+        home_instrument_title_.clear();
+#endif
 
         pending_blueprint_open_.clear();
         demo_open_inflight_ = false;
@@ -2349,6 +2391,9 @@ private:
     // live session stays attached.
     void leave_blueprint_page() {
         const std::string left = blueprint_page_->title();
+#if CALIPER_WITH_BUILDER
+        home_instrument_title_ = caliper_host::BlueprintPage::open_title(*session_);
+#endif
         blueprint_page_->leave();
         mark_blueprint_entry(-1);
         page_ = AppPage::Landing;
@@ -3607,6 +3652,7 @@ private:
     std::string pending_demo_run_;
     std::vector<caliper_builder::RunEntry> demo_runs_cache_;
     std::string live_managed_run_;   // existing runner ID for the current attachment
+    std::string home_instrument_title_;   // last instrument shown in this workspace
     bool demo_launch_by_person_ = false;   // the launch that set pending_demo_run_ was the person's own action
     mutable caliper_host::DemoScriptCheck demo_script_check_;
     double demo_refresh_at_ = 0;
