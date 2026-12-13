@@ -41,7 +41,7 @@ struct ViewRecord {
     std::map<std::string, TensorView> latest_tensors;
     std::optional<TensorView> latest_aux;
     std::optional<int> latest_classes;
-    std::optional<PreparedSnapshot> latest_snap;
+    std::function<PreparedSnapshot()> latest_histogram;
     int32_t colormap = CALIPER_NET_COLORMAP_VIRIDIS;
     std::optional<double> vmin;
     std::optional<double> vmax;
@@ -94,6 +94,8 @@ struct SessionImpl : public std::enable_shared_from_this<SessionImpl> {
     void open_local(const LocalOptions& opts);
     void close_local();
     bool local_open() const;
+    // Only the local reader heartbeat counts here, even when serve() is active.
+    bool local_attached() const;
     std::string local_session() const;
     std::string local_session_file() const;
 
@@ -185,6 +187,11 @@ private:
     static uint64_t wall_ms();
     static std::string random_hex(size_t bytes);
     static TensorView copy_cpu_owned(const TensorView& cpu);
+    TensorView snapshot_input(const TensorView& input) const;
+#ifdef __linux__
+    bool submit_view(const ViewRecord& view, const SourceDesc& src, const TensorView& input,
+                     TensorView& cached, uint64_t now, bool local);
+#endif
 
     std::string build_identity_json_locked() const;
     std::string build_software_json() const;

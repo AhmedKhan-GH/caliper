@@ -33,7 +33,7 @@
 #if !defined(_WIN32)
 #  include <sys/stat.h>
 #endif
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 #  include "live/live_shm.h"
 #  include <fcntl.h>
 #  include <sys/mman.h>
@@ -68,6 +68,9 @@ TEST_CASE("libcaliper_cpp.dylib links no GPU, window, or LibTorch frameworks") {
     CHECK(out.find("libcaliper_producer") == std::string::npos);
 }
 
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
 TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, series, and histograms via shm") {
     const fs::path scratch_dir = fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / "local_shm_test";
     std::error_code ec;
@@ -83,6 +86,9 @@ TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, ser
     sess.open_local(lo);
     REQUIRE(sess.local_open());
     CHECK(sess.local_session() == lo.session);
+    CHECK_FALSE(sess.local_attached());
+    caliper::Session other;
+    CHECK_THROWS_AS(other.open_local(lo), std::runtime_error);
     REQUIRE(fs::exists(sess.local_session_file()));
 
     // 1. Strided f32 heatmap (transposed 2x3 from 3x2 backing array)
@@ -92,6 +98,19 @@ TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, ser
     show_magma.cmap = "magma";
     show_magma.rate_hz = 0.0;
     REQUIRE(sess.show(strided, "strided_hm", show_magma));
+
+    // A generic CUDA pointer carries no stream contract. Only its explicit
+    // CPU callback can supply bytes, even on a host with ATS support.
+    int stages = 0;
+    caliper::TensorView generic;
+    generic.device = caliper::Device::cuda();
+    generic.shape = strided.shape;
+    generic.to_cpu = [&] {
+        ++stages;
+        return strided;
+    };
+    REQUIRE(sess.show(generic, "generic", show_magma));
+    CHECK(stages == 1);
 
     // 2. f16 heatmap (IEEE 754 half: 1.0 = 0x3C00, 2.0 = 0x4000, -1.0 = 0xBC00, 0.5 = 0x3800)
     std::vector<uint16_t> f16_data = {0x3C00, 0x4000, 0xBC00, 0x3800};
@@ -220,6 +239,16 @@ TEST_CASE("open_local streams heatmaps, strided/typed views, images, points, ser
     const auto* e_hist = find_entry("hist");
     REQUIRE(e_hist != nullptr);
     CHECK(e_hist->kind == CALIPER_LIVE_KIND_HISTOGRAM);
+    const auto* e_pts = find_entry("pts");
+    REQUIRE(e_pts);
+    CHECK(e_pts->shape[1] == 3);
+    CHECK(e_pts->aux_count == 3);
+    const auto old_id = e_pts->view_id;
+    sess.remove("pts");
+    CHECK(find_entry("pts") == nullptr);
+    REQUIRE(sess.show(strided, "pts", show_now));
+    REQUIRE(find_entry("pts"));
+    CHECK(find_entry("pts")->view_id != old_id);
 
     munmap(cp, sizeof(CaliperLiveControl));
     const std::string sfile = sess.local_session_file();
@@ -1072,7 +1101,7 @@ TEST_CASE("regression: 0-D scalar and 1-D vector show() work over network and lo
     so.script = "scalar_vec_test";
     sess.serve(so);
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
     const fs::path scratch_dir = fs::path(CALIPER_CPP_TEST_SCRATCH_DIR) / "local_scalar_vec_test";
     std::error_code ec;
     fs::remove_all(scratch_dir, ec);
@@ -1132,7 +1161,7 @@ TEST_CASE("regression: 0-D scalar and 1-D vector show() work over network and lo
     std::memcpy(got1, snap1.data.data, sizeof(got1));
     for (size_t i = 0; i < 5; ++i) CHECK(got1[i] == doctest::Approx(vec_vals[i]));
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
     const std::string ctl_name = "/" + lo.session + "-ctl";
     int cfd = shm_open(ctl_name.c_str(), O_RDONLY, 0);
     REQUIRE(cfd >= 0);

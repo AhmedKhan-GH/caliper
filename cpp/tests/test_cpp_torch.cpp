@@ -3,12 +3,32 @@
 // caliper::watch(model, optimizer) on Conv2d + Linear).
 #include <caliper/torch.hpp>
 
+#ifdef CALIPER_CPP_CUDA_READER
+#  include "caliper/live.h"
+#  include "renderer/cuda_driver.h"
+#  include <c10/cuda/CUDAStream.h>
+#  include <cuda_runtime_api.h>
+#  include <fstream>
+#  include <future>
+#  include <spawn.h>
+#  include <sstream>
+#  include <sys/socket.h>
+#  include <sys/wait.h>
+#  include <unistd.h>
+#endif
+
 // LibTorch's c10 logging defines CHECK(...); undefine it before doctest.h.
 #ifdef CHECK
 #  undef CHECK
 #endif
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include <doctest/doctest.h>
+#if defined(__linux__)
+#  define DOCTEST_CONFIG_IMPLEMENT
+#  include "../../tests/gpu_skip.h"
+CALIPER_GPU_TEST_MAIN()
+#else
+#  define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#  include <doctest/doctest.h>
+#endif
 
 #include "caliper/live_net.h"
 #include "net/json.h"
@@ -626,3 +646,423 @@ TEST_CASE("regression: WatchHandle outliving a destroyed Session does not UAF") 
     handle.remove();
     CHECK_FALSE(handle.active());
 }
+
+#if defined(__linux__)
+namespace {
+
+struct Observation {
+    std::atomic<int> host_reads{0};
+    std::array<uintptr_t, 3> addresses{};
+    bool fail_record = false;
+};
+
+// Observe the real adapter at its two boundaries. A CPU slot copier can
+// produce the same bytes, but cannot supply these CUDA destination tensors.
+struct ObservedWrite final : caliper::detail::CudaWrite {
+    std::unique_ptr<caliper::detail::CudaWrite> writer;
+    std::shared_ptr<Observation> trace;
+
+    void enqueue(const caliper::detail::CudaSlot* dst, caliper::TensorView& input,
+                 caliper::TensorView* aux) override {
+        writer->enqueue(dst, input, aux);
+        if (dst) {
+            auto& real = dynamic_cast<caliper::detail::TorchWrite&>(*writer);
+            // Simulate a failed record after a real enqueue. The writer must
+            // drain its actual stream and abandon this acquisition.
+            if (trace->fail_record) real.fence->recorded = false;
+            size_t i = 0;
+            for (const auto& t : {real.payload, real.labels, real.stats}) {
+                if (t.defined()) {
+                    REQUIRE(t.is_cuda());
+                    CHECK(t.get_device() == input.device.index);
+                    trace->addresses[i] = reinterpret_cast<uintptr_t>(t.data_ptr());
+                }
+                ++i;
+            }
+        }
+        auto track = [&](caliper::TensorView& view) {
+            view.to_cpu = [read = view.to_cpu, log = trace] {
+                ++log->host_reads;
+                return read();
+            };
+        };
+        track(input);
+        if (aux && aux->device.is_cuda()) track(*aux);
+    }
+
+    caliper::detail::Completion wait() noexcept override { return writer->wait(); }
+};
+
+caliper::TensorView observe(const torch::Tensor& x, const std::shared_ptr<Observation>& trace) {
+    auto tv = caliper::from_torch(x);
+    auto* stage = tv.to_cpu.target<caliper::detail::CudaStage>();
+    REQUIRE(stage);
+    stage->host = [trace, read = stage->host] {
+        ++trace->host_reads;
+        return read();
+    };
+    stage->begin = [trace, begin = stage->begin](const auto& input, const auto* aux) {
+        auto op = std::make_unique<ObservedWrite>();
+        op->writer = begin(input, aux);
+        op->trace = trace;
+        return op;
+    };
+    return tv;
+}
+
+}  // namespace
+
+TEST_CASE("CUDA snapshots keep immutable late subscriptions and serve active groups") {
+    if (!torch::cuda::is_available() || caliper_test::force_no_gpu() ||
+        !caliper::detail::CaptureCheck<c10::Stream>::available)
+        CALIPER_SKIP_NO_GPU("CUDA LibTorch with stream capture queries is unavailable");
+
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.write_session_file = false;  // Token-only sessions cannot admit a CUDA reader.
+    session.open_local(local);
+    session.serve();
+    auto trace = std::make_shared<Observation>();
+    auto xy = torch::arange(1, 5, torch::TensorOptions().device(torch::kCUDA).dtype(torch::kFloat)).view({2, 2});
+    auto labels = torch::arange(2, torch::TensorOptions().device(torch::kCUDA).dtype(torch::kLong));
+    caliper::PointsOptions opts;
+    opts.classes = 2;
+    opts.rate_hz = 0;
+    auto emit = [&] {
+        return session.points(observe(xy, trace), caliper::from_torch(labels), "embedding", opts);
+    };
+    REQUIRE(emit());
+    xy.add_(10);
+    labels.fill_(1);
+    CHECK(trace->host_reads.load() == 0);
+    CHECK(trace->addresses[0] == 0);
+
+    caliper_test::TestViewer viewer;
+    REQUIRE(viewer.connect(session.stream_url()));
+    CHECK_FALSE(session.local_attached());
+    wire::Views views;
+    REQUIRE(viewer.wait_for<wire::Views>(&views));
+    REQUIRE(has_view(views, "embedding"));
+    wire::Subscribe sub;
+    sub.request_id = sub.sub = 1;
+    sub.view = "embedding";
+    REQUIRE(viewer.send(sub));
+    wire::ViewReply reply;
+    REQUIRE(viewer.wait_for<wire::ViewReply>(&reply));
+    REQUIRE(reply.error.is_null());
+    REQUIRE(reply.sub == 1);
+    REQUIRE(reply.view == sub.view);
+
+    auto check = [&](const std::vector<float>& coords, const std::vector<float>& expected_labels) {
+        wire::Snapshot snap;
+        std::shared_ptr<const caliper_net::Bytes> raw;
+        REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const auto& s) { return s.sub == 1; }, 5000, &raw));
+        REQUIRE(snap.data.shape == std::vector<int64_t>{2, 2});
+        REQUIRE(snap.aux.has_value());
+        REQUIRE(snap.aux->shape == std::vector<int64_t>{2});
+        CHECK(std::memcmp(snap.data.data, coords.data(), coords.size() * sizeof(float)) == 0);
+        CHECK(std::memcmp(snap.aux->data, expected_labels.data(), expected_labels.size() * sizeof(float)) == 0);
+    };
+    check({1, 2, 3, 4}, {0, 1});
+    CHECK(trace->host_reads.load() == 2);
+#ifdef CALIPER_CPP_CUDA_READER
+    local.write_session_file = true;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+#endif
+    REQUIRE(emit());
+#ifdef CALIPER_CPP_CUDA_READER
+    if (caliper_host::cudadrv::query_device(xy.get_device()).ats_access) {
+        for (auto address : trace->addresses) CHECK(address != 0);
+    }
+#endif
+    check({11, 12, 13, 14}, {1, 1});
+    CHECK(trace->host_reads.load() == 4);
+    viewer.close();
+}
+#endif
+
+#ifdef CALIPER_CPP_CUDA_READER
+namespace {
+
+using Floats = std::vector<float>;
+struct Frame {
+    uint64_t id, seq;
+    unsigned slot;
+    std::array<Floats, 3> expected;
+};
+
+uint64_t digest(const Floats& values) {
+    uint64_t result = 14695981039346656037ULL;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(values.data());
+    for (size_t i = 0; i < values.size() * sizeof(float); ++i)
+        result = (result ^ bytes[i]) * 1099511628211ULL;
+    return result;
+}
+
+// Relate the actual producer tensor address and the reader kernel input to
+// the same inode and file offset. The processes need not share virtual addresses.
+std::pair<uint64_t, uint64_t> backing(pid_t pid, uintptr_t address) {
+    std::ifstream maps("/proc/" + std::to_string(pid) + "/maps");
+    std::string line;
+    while (std::getline(maps, line)) {
+        unsigned long start, end, offset, inode;
+        if (std::sscanf(line.c_str(), "%lx-%lx %*s %lx %*s %lu", &start, &end, &offset, &inode) == 4 &&
+            start <= address && address < end) {
+            REQUIRE(inode != 0);
+            return {inode, offset + address - start};
+        }
+    }
+    FAIL("missing slot mapping");
+    return {};
+}
+
+struct Reader {
+    int fd = -1;
+    pid_t pid = -1;
+
+    void start(const caliper::Session& session, int device) {
+        int pair[2];
+        REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+        fd = pair[0];
+        posix_spawn_file_actions_t actions;
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_addclose(&actions, fd);
+        for (int target : {STDIN_FILENO, STDOUT_FILENO})
+            posix_spawn_file_actions_adddup2(&actions, pair[1], target);
+        posix_spawn_file_actions_addclose(&actions, pair[1]);
+        auto token = session.local_session(), file = session.local_session_file(), ordinal = std::to_string(device);
+        const char* args[] = {CALIPER_CPP_CUDA_READER, "--read-cuda", token.c_str(), file.c_str(),
+                              ordinal.c_str(), nullptr};
+        int rc = posix_spawn(&pid, args[0], &actions, nullptr, const_cast<char* const*>(args), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        close(pair[1]);
+        REQUIRE(rc == 0);
+        REQUIRE(line() == "ready " + std::to_string(pid) + " " + ordinal);
+        REQUIRE(session.local_attached());
+    }
+
+    ~Reader() {
+        if (fd >= 0) close(fd);
+        if (pid > 0) {
+            int status = 0;
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+            CHECK(status == 0);
+        }
+    }
+
+    std::string line(const std::string& command = {}) {
+        if (!command.empty()) {
+            const auto request = command + "\n";
+            REQUIRE(send(fd, request.data(), request.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(request.size()));
+        }
+        std::string result;
+        char c;
+        while (recv(fd, &c, 1, 0) == 1) {
+            if (c == '\n') return result;
+            result += c;
+        }
+        FAIL("POSIX reader disconnected");
+        return {};
+    }
+
+    Frame hold(const std::string& view, uint64_t sequence, const Observation& trace,
+               Floats data, Floats stats, Floats aux = {}) {
+        REQUIRE(trace.host_reads.load() == 0);
+        REQUIRE(trace.addresses[0] != 0);
+        std::string response;
+        // The existing CTest timeout guards a producer that never publishes.
+        do { response = line(view); } while (response == "pending");
+        std::istringstream in(response);
+        Frame frame{};
+        frame.expected = {std::move(data), std::move(aux), std::move(stats)};
+        std::string state;
+        uintptr_t context, base;
+        uint64_t length;
+        REQUIRE(bool(in >> state >> frame.id >> frame.seq >> frame.slot >> context >> base >> length));
+        REQUIRE(state == "held");
+        REQUIRE(frame.seq == sequence);
+        REQUIRE(frame.slot < CALIPER_LIVE_SLOTS);
+        CHECK(context != 0);
+        for (size_t i = 0; i < frame.expected.size(); ++i) {
+            uintptr_t address;
+            uint64_t bytes;
+            REQUIRE(bool(in >> address >> bytes));
+            REQUIRE(bytes == frame.expected[i].size() * sizeof(float));
+            if (!bytes) continue;
+            REQUIRE(address >= base);
+            REQUIRE(address - base <= length);
+            REQUIRE(bytes <= length - (address - base));
+            CHECK(backing(getpid(), trace.addresses[i]) == backing(pid, address));
+        }
+        return frame;
+    }
+
+    void finish(const Frame& frame) {
+        std::istringstream in(line("finish"));
+        uint64_t id, seq;
+        REQUIRE(bool(in >> id >> seq));
+        CHECK(id == frame.id);
+        CHECK(seq == frame.seq);
+        for (const auto& region : frame.expected) {
+            uint64_t cpu, gpu;
+            REQUIRE(bool(in >> cpu >> gpu));
+            CHECK(cpu == digest(region));
+            CHECK(gpu == digest(region));
+        }
+    }
+};
+
+struct WriterGate {
+    std::promise<void> release;
+    std::shared_future<void> released = release.get_future().share();
+    explicit WriterGate(cudaStream_t stream) {
+        auto wait = [](void* p) {
+            std::unique_ptr<std::shared_future<void>> signal(static_cast<std::shared_future<void>*>(p));
+            signal->wait();
+        };
+        auto signal = std::make_unique<std::shared_future<void>>(released);
+        REQUIRE(cudaLaunchHostFunc(stream, wait, signal.get()) == cudaSuccess);
+        signal.release();
+    }
+    ~WriterGate() { release.set_value(); }
+};
+
+}  // namespace
+
+TEST_CASE("CUDA local producer writes mapped slots in order for the independent POSIX reader") {
+    if (!torch::cuda::is_available() || caliper_test::force_no_gpu() ||
+        !caliper::detail::CaptureCheck<c10::Stream>::available)
+        CALIPER_SKIP_NO_GPU("CUDA LibTorch with stream capture queries is unavailable");
+    int ordinal = -1;
+    REQUIRE(cudaGetDevice(&ordinal) == cudaSuccess);
+    if (!caliper_host::cudadrv::query_device(ordinal).ats_access)
+        CALIPER_SKIP_NO_GPU("the selected device lacks pageable access through host page tables");
+
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+    Reader reader;
+    reader.start(session, ordinal);
+    const auto device = torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kFloat);
+    const auto writer = c10::cuda::getStreamFromPool(false, ordinal);
+    REQUIRE(writer != c10::cuda::getDefaultCUDAStream(ordinal));
+    caliper::ShowOptions plain;
+    plain.rate_hz = 0;
+    auto emit = [&](float value, bool fail = false) {
+        auto trace = std::make_shared<Observation>();
+        trace->fail_record = fail;
+        REQUIRE(session.show(observe(torch::full({2, 2}, value, device), trace), "heat", plain));
+        return trace;
+    };
+    // Warm the default stream allocator before a host function holds the
+    // other stream. A cold cudaMalloc can synchronize the device.
+    auto warm = std::make_shared<Observation>();
+    REQUIRE(session.show(observe(torch::zeros({2, 2}, device), warm), "warm", plain));
+    reader.finish(reader.hold("warm", 1, *warm, Floats(4, 0), {0, 0}));
+    session.remove("warm");
+    {
+        c10::StreamGuard current(writer.unwrap());
+        auto first = reader.hold("heat", 1, *emit(1), Floats(4, 1), {1, 1});
+        std::shared_ptr<Observation> second;
+        {
+            WriterGate block(writer.stream());
+            second = emit(2);
+            CHECK(reader.line("heat") == "pending");
+        }
+        // No sender call and no network pump drives this publication.
+        auto next = reader.hold("heat", 2, *second, Floats(4, 2), {2, 2});
+        CHECK(first.id == next.id);
+        CHECK(first.slot != next.slot);
+        auto third = emit(3);
+        // Two claims and the third acquisition or publication fill the ring.
+        auto busy = emit(4);
+        CHECK(busy->addresses[0] == 0);
+        CHECK(busy->host_reads.load() == 0);
+        reader.finish(first);
+        reader.finish(next);
+        reader.finish(reader.hold("heat", 3, *third, Floats(4, 3), {3, 3}));
+        emit(5, true);
+        auto good = emit(6);
+        reader.finish(reader.hold("heat", 4, *good, Floats(4, 6), {6, 6}));
+
+        // A faster second stream cannot publish over an older pending write
+        // and then have the stale write appear as the newest observation.
+        std::shared_ptr<Observation> latest;
+        {
+            WriterGate block(writer.stream());
+            emit(7);
+            c10::StreamGuard other(c10::cuda::getDefaultCUDAStream(ordinal).unwrap());
+            latest = emit(8);
+            c10::cuda::getDefaultCUDAStream(ordinal).synchronize();
+            CHECK(reader.line("heat") == "pending");
+        }
+        // Request only the frame after sequence 5, even if 5 is visible first.
+        auto newest = reader.hold("after 5 heat", 6, *latest, Floats(4, 8), {8, 8});
+        reader.finish(newest);
+
+        auto x = torch::ones({2, 2}, device);
+        REQUIRE(cudaStreamBeginCapture(writer.stream(), cudaStreamCaptureModeThreadLocal) == cudaSuccess);
+        CHECK_THROWS_AS(caliper::from_torch(x), std::invalid_argument);
+        cudaGraph_t graph = nullptr;
+        REQUIRE(cudaStreamEndCapture(writer.stream(), &graph) == cudaSuccess);
+        REQUIRE(cudaGraphDestroy(graph) == cudaSuccess);
+        {
+            WriterGate block(writer.stream());
+            emit(9);
+            session.remove("heat");
+            CHECK(reader.line("heat") == "missing");
+        }
+    }
+
+    session.serve();  // Idle network. All three model layouts must stay on CUDA.
+    auto tiled = std::make_shared<Observation>();
+    caliper::ShowOptions show;
+    show.dims = {"filter", "height", "width"};
+    show.data_view_json = R"({"tile":"filter"})";
+    REQUIRE(session.show(observe(torch::arange(1, 13, device).view({3, 2, 2}), tiled), "conv1.filters", show));
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    auto filters = reader.hold("conv1.filters", 1, *tiled,
+        {1, 2, 5, 6, 3, 4, 7, 8, 9, 10, nan, nan, 11, 12, nan, nan}, {1, 12});
+    show.dims[0] = "channel";
+    show.data_view_json = R"({"tile":"channel"})";
+    auto act = std::make_shared<Observation>();
+    REQUIRE(session.show(observe(torch::arange(1, 9, device).view({2, 2, 2}), act), "conv1.act", show));
+    reader.finish(filters);
+    reader.finish(reader.hold("conv1.act", 1, *act, {1, 2, 5, 6, 3, 4, 7, 8}, {1, 8}));
+
+    auto points = std::make_shared<Observation>();
+    caliper::PointsOptions opts;
+    opts.classes = 2;
+    opts.rate_hz = 0;
+    REQUIRE(session.points(observe(torch::arange(1, 5, device).view({2, 2}), points),
+                           caliper::from_torch(torch::arange(2, device.dtype(torch::kLong))), "embedding", opts));
+    auto old = reader.hold("embedding", 1, *points, {1, 2, 0, 3, 4, 0}, {0, 1, 1, 3, 2, 4, 0, 0}, {0, 1});
+    auto replacement = std::make_shared<Observation>();
+    REQUIRE(session.points(observe(torch::ones({1, 3}, device), replacement),
+                           caliper::from_torch(torch::zeros({1}, torch::kLong)), "embedding", opts));
+    reader.finish(old);
+    auto fresh = reader.hold("embedding", 1, *replacement, {1, 1, 1}, {0, 0, 1, 1, 1, 1, 1, 1}, {0});
+    CHECK(old.id != fresh.id);
+    reader.finish(fresh);
+
+    auto bins = std::make_shared<Observation>();
+    caliper::HistogramOptions hist;
+    hist.bins = 4;
+    auto vals = torch::tensor({0.f, 1.f, 2.f, 4.f, nan, INFINITY}, device);
+    REQUIRE(session.histogram(observe(vals, bins), "fc1.weight.hist", hist));
+    reader.finish(reader.hold("fc1.weight.hist", 1, *bins, {1, 1, 1, 1}, {0, 4}));
+    hist.rate_hz = 0;
+    auto constant = std::make_shared<Observation>();
+    REQUIRE(session.histogram(observe(torch::full({2}, 3, device), constant), "fc1.weight.hist", hist));
+    auto last = reader.hold("fc1.weight.hist", 2, *constant, {0, 0, 2, 0}, {2, 4});
+    {
+        c10::StreamGuard current(writer.unwrap());
+        WriterGate block(writer.stream());
+        emit(10);
+        session.close_local();
+    }
+    reader.finish(last);
+}
+#endif

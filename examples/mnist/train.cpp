@@ -775,13 +775,15 @@ TrainResult run_training(mnist::Net& model,
     return {step, elapsed, last_loss, test_loss, test_acc};
 }
 
-bool wait_for_viewer(double timeout_s, const std::function<void()>& poll_cb = nullptr) {
+bool wait_for_viewer(double timeout_s, const std::function<void()>& poll_cb = nullptr,
+                     bool local_only = false) {
     const auto deadline = std::chrono::steady_clock::now() +
                           std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                               std::chrono::duration<double>((std::max)(0.0, timeout_s)));
     for (;;) {
         if (poll_cb) poll_cb();
-        if (caliper::default_session().attached() > 0) return true;
+        auto& session = caliper::default_session();
+        if (local_only ? session.local_attached() : session.attached() > 0) return true;
         if (std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
@@ -1156,12 +1158,12 @@ int main(int argc, char** argv) {
                 return 3;
             }
         } else if (args.mode == "attach") {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
             caliper::LocalOptions lopts;
             lopts.script = "mnist_train";
             caliper::open_local(lopts);
 #else
-            std::cerr << "error: --mode attach (local shared memory) is only supported on macOS\n";
+            std::cerr << "error: --mode attach (local shared memory) is supported on macOS and Linux\n";
             return 2;
 #endif
         }
@@ -1225,27 +1227,33 @@ int main(int argc, char** argv) {
                 linger_session(effective_linger, result.steps);
             }
         } else if (args.mode == "attach") {
+#if defined(__APPLE__) || defined(__linux__)
+            std::function<void()> poll;
 #if defined(__APPLE__)
             std::cout << "session " << sess.local_session() << " (pid " << current_pid()
                       << "): waiting for caliper-viewer to attach (file " << sess.local_session_file()
                       << ")" << std::endl;
             ViewerChildReaper viewer_reaper;
+            poll = [&]() { viewer_reaper.poll(); };
             if (!is_hidden) {
                 viewer_reaper.pid =
                     maybe_launch_viewer(sess.local_session(), argc > 0 ? argv[0] : nullptr);
             }
+#else
+            std::cout << "Waiting for a local reader (pid " << current_pid() << ")" << std::endl;
+#endif
             const double attach_wait = args.wait > 0.0 ? args.wait : 15.0;
-            if (!wait_for_viewer(attach_wait, [&]() { viewer_reaper.poll(); })) {
-                std::cerr << "caliper-viewer did not attach within " << std::fixed
+            if (!wait_for_viewer(attach_wait, poll, true)) {
+                std::cerr << "Local reader did not attach within " << std::fixed
                           << std::setprecision(0) << attach_wait << " s\n";
                 rc = 3;
             } else {
                 result = run_training(model, optimizer, bundle, proj, device, args, nullptr, nullptr);
                 linger_session(effective_linger, result.steps);
-                viewer_reaper.poll();
+                if (poll) poll();
             }
 #else
-            std::cerr << "error: --mode attach is only supported on macOS\n";
+            std::cerr << "error: --mode attach is supported on macOS and Linux\n";
             rc = 2;
 #endif
         } else if (args.mode == "connect") {

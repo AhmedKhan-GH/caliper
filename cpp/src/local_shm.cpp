@@ -551,6 +551,313 @@ void LocalShmClient::remove_view(const std::string& name) {
 
 }  // namespace caliper::detail
 
+#elif defined(__linux__)
+
+#include "live/live_shm.h"
+#include "renderer/cuda_driver.h"
+
+#include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <thread>
+#include <cstring>
+#include <map>
+#include <mutex>
+
+namespace caliper::detail {
+
+namespace {
+
+struct View {
+    CaliperLiveSegment* segment = nullptr;  // Borrowed from the client.
+    CaliperLiveSegmentInfo info{};
+    int ordinal = -1;
+    std::vector<int64_t> shape;
+    uint64_t total = 0;
+};
+
+CaliperLivePublish metadata(const PreparedSnapshot& snap, uint64_t stamp_ns) {
+    CaliperLivePublish m{};
+    m.struct_size = sizeof m;
+    m.stamp_ns = stamp_ns;
+    m.colormap = static_cast<int32_t>(snap.colormap);
+    m.flags = static_cast<uint32_t>(snap.flags);
+    m.vmin = static_cast<float>(snap.vmin);
+    m.vmax = static_cast<float>(snap.vmax);
+    m.points_dims = static_cast<int32_t>(snap.points_dims.value_or(0));
+    m.label_count = static_cast<int32_t>(snap.label_count.value_or(0));
+    m.stats_count = static_cast<int32_t>(snap.stats.size());
+    return m;
+}
+
+}  // namespace
+
+struct LocalShmClient::Impl {
+    mutable std::mutex mu;
+    CaliperLiveClient* client = nullptr;
+    std::map<std::string, View> views;
+
+    struct Pending {
+        std::unique_ptr<CudaWrite> work;
+        std::shared_ptr<CaliperLiveSegment> segment;
+        CaliperLivePublish meta{};
+        int slot = -1;
+    };
+    std::condition_variable wake;
+    std::deque<std::unique_ptr<Pending>> queue;
+    std::thread worker;
+    bool stopping = false;
+
+    ~Impl() {
+        if (!worker.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            stopping = true;
+        }
+        wake.notify_one();
+        worker.join();
+    }
+
+    // Keep submission order even when consecutive frames use different
+    // streams. No session lock is held during the event wait or tensor release.
+    void complete() {
+        for (;;) {
+            std::unique_ptr<Pending> p;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                wake.wait(lock, [&] { return stopping || !queue.empty(); });
+                if (queue.empty()) return;
+                p = std::move(queue.front());
+                queue.pop_front();
+            }
+            const auto status = p->work->wait();
+            if (status == Completion::Unknown) {
+                // No completion proof. Never recycle this acquisition or unmap
+                // memory that the device can still access, even at shutdown.
+                p.release();
+                continue;
+            }
+            if (p->slot < 0) continue;
+            std::lock_guard<std::mutex> lock(mu);
+            // A2 rejects publication on a removed segment. A retained pointer
+            // identifies the exact generation, even after name or row reuse.
+            if (status != Completion::Ready ||
+                !caliper_live_segment_publish(p->segment.get(), p->slot, &p->meta))
+                caliper_live_segment_abandon(p->segment.get(), p->slot);
+        }
+    }
+
+    void clear() {
+        views.clear();
+        caliper_live_client_close(client);
+        client = nullptr;
+    }
+
+    View* view(const std::string& name, const PreparedSnapshot& snap, int ordinal = -1) {
+        if (!client || snap.shape.empty() || snap.shape.size() > 4 ||
+            name.find('\0') != std::string::npos) return nullptr;
+        CaliperLiveViewDesc d{};
+        d.struct_size = sizeof d;
+        d.name = name.c_str();
+        d.kind = static_cast<uint32_t>(snap.kind);
+        d.dtype = snap.dtype == CALIPER_NET_DTYPE_U8 ? CALIPER_DT_U8 : CALIPER_DT_F32;
+        d.ndim = static_cast<int32_t>(snap.shape.size());
+        std::copy(snap.shape.begin(), snap.shape.end(), d.shape);
+        if (d.kind == CALIPER_LIVE_KIND_POINTS) {
+            d.shape[1] = 3;
+            if (snap.has_aux) d.aux_count = d.shape[0];
+        }
+        auto it = views.find(name);
+        if (it != views.end()) {
+            const auto& v = it->second;
+            if (v.ordinal == ordinal && v.info.kind == d.kind && v.shape == snap.shape &&
+                (v.info.aux_bytes != 0) == snap.has_aux)
+                return &it->second;
+            caliper_live_client_remove_view(client, v.segment);
+            views.erase(it);
+        }
+
+        View v;
+        v.shape = snap.shape;
+        v.segment = caliper_live_client_add_view(client, &d);
+        if (!v.segment) return nullptr;
+        v.info.struct_size = sizeof v.info;
+        if (!caliper_live_segment_info(v.segment, &v.info) ||
+            !caliper_live::header_ok(static_cast<CaliperLiveSegmentHeader*>(v.info.host_ptr),
+                                     v.info.segment_bytes, nullptr)) {
+            caliper_live_client_remove_view(client, v.segment);
+            return nullptr;
+        }
+        v.ordinal = ordinal;
+        if (ordinal >= 0) {
+            // A2 reserves the complete backing before mmap. Fault in only the
+            // data pages, once per generation, before the first CUDA write.
+            auto* base = static_cast<volatile uint8_t*>(v.info.host_ptr);
+            for (auto off = v.info.slot_offset[0]; off < v.info.segment_bytes; off += caliper_live::page_size())
+                base[off] = 0;
+        }
+        return &views.emplace(name, std::move(v)).first->second;
+    }
+};
+
+void LocalShmClient::submit(const std::string& name, const CudaPlan* plan, const TensorView& input,
+                            TensorView& cached, TensorView* aux, uint64_t stamp_ns) {
+    auto op = std::make_unique<Impl::Pending>();
+    op->work = cuda_stage(input)->begin(input, aux);
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    if (!impl_->worker.joinable()) impl_->worker = std::thread([this] { impl_->complete(); });
+    // Allocate the queue entry before acquiring or launching any work.
+    impl_->queue.push_back(std::move(op));
+    auto& p = *impl_->queue.back();
+    try {
+        CudaSlot dst;
+        const int ordinal = input.device.index;
+        if (plan && impl_->client && *caliper_live_client_session_file(impl_->client) &&
+            caliper_host::cudadrv::query_device(ordinal).ats_access) {
+            if (auto* v = impl_->view(name, plan->meta, ordinal)) {
+                const auto& i = v->info;
+                caliper_live_segment_retain(v->segment);
+                p.segment.reset(v->segment, caliper_live_segment_release);
+                p.meta = metadata(plan->meta, stamp_ns);
+                p.slot = caliper_live_segment_acquire(v->segment, nullptr);
+                if (p.slot >= 0) {
+                    // SegmentInfo comes from the checked, private A2 layout.
+                    // Only the meaningful stats prefix becomes an alias.
+                    if (plan->meta.stats.size() > i.stats_bytes / sizeof(float))
+                        throw std::runtime_error("CUDA stats exceed the live slot");
+                    const auto s = p.slot;
+                    auto* base = static_cast<uint8_t*>(i.host_ptr);
+                    dst = plan->slot;
+                    dst.mapping = p.segment;
+                    dst.payload = reinterpret_cast<float*>(base + i.slot_offset[s]);
+                    dst.values = static_cast<int64_t>(i.payload_bytes / sizeof(float));
+                    if (i.aux_bytes) dst.aux = reinterpret_cast<float*>(base + i.aux_offset[s]);
+                    dst.labels = static_cast<int64_t>(i.aux_bytes / sizeof(float));
+                    dst.stats = reinterpret_cast<float*>(base + i.stats_offset[s]);
+                    dst.ranges = p.meta.stats_count;
+                }
+            }
+        }
+        p.work->enqueue(p.slot >= 0 ? &dst : nullptr, cached, aux);
+    } catch (...) {
+        // Submission can throw after the first kernel but before event record.
+        auto failed = std::move(impl_->queue.back());
+        impl_->queue.pop_back();
+        if (failed->work->wait() == Completion::Unknown)
+            failed.release();
+        else if (failed->slot >= 0)
+            caliper_live_segment_abandon(failed->segment.get(), failed->slot);
+        throw;
+    }
+    impl_->wake.notify_one();
+}
+
+LocalShmClient::LocalShmClient() : impl_(std::make_unique<Impl>()) {}
+LocalShmClient::~LocalShmClient() { close(); }
+
+void LocalShmClient::open(const LocalOptions& opts) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->clear();
+    if (opts.session.find('\0') != std::string::npos) throw std::invalid_argument("invalid session token");
+    CaliperLiveClientDesc d{};
+    d.struct_size = sizeof d;
+    d.session = opts.session.c_str();
+    d.script = opts.script.empty() ? nullptr : opts.script.c_str();
+    d.data_dir = opts.data_dir.empty() ? nullptr : opts.data_dir.c_str();
+    if (!opts.write_session_file) d.flags = CALIPER_LIVE_CLIENT_NO_SESSION_FILE;
+    impl_->client = caliper_live_client_open(&d);
+    if (!impl_->client) throw std::runtime_error(caliper_live_last_error());
+}
+
+void LocalShmClient::close() {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->clear();
+}
+
+bool LocalShmClient::is_open() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->client != nullptr;
+}
+
+std::string LocalShmClient::session() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return caliper_live_client_session(impl_->client);
+}
+
+std::string LocalShmClient::session_file() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return caliper_live_client_session_file(impl_->client);
+}
+
+bool LocalShmClient::attached() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return caliper_live_client_attached(impl_->client) != 0;
+}
+
+void LocalShmClient::remove_view(const std::string& name) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    auto it = impl_->views.find(name);
+    if (it == impl_->views.end()) return;
+    caliper_live_client_remove_view(impl_->client, it->second.segment);
+    impl_->views.erase(it);
+}
+
+bool LocalShmClient::publish_snapshot(const std::string& name, const PreparedSnapshot& snap,
+                                      uint64_t stamp_ns) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    auto* v = impl_->view(name, snap);
+    if (!v) return false;
+    const auto& i = v->info;
+    const bool pad = i.kind == CALIPER_LIVE_KIND_POINTS && snap.shape[1] == 2;
+    if (snap.data.size() != (pad ? i.payload_bytes / 3 * 2 : i.payload_bytes) ||
+        snap.aux.size() != i.aux_bytes || snap.stats.size() > i.stats_bytes / sizeof(float)) return false;
+    const int slot = caliper_live_segment_acquire(v->segment, nullptr);
+    if (slot < 0) return false;
+
+    auto* base = static_cast<uint8_t*>(i.host_ptr);
+    auto* dst = base + i.slot_offset[slot];
+    if (pad) {
+        std::memset(dst, 0, i.payload_bytes);
+        for (int64_t row = 0; row < snap.shape[0]; ++row)
+            std::memcpy(dst + row * 3 * sizeof(float), snap.data.data() + row * 2 * sizeof(float),
+                        2 * sizeof(float));
+    } else {
+        std::memcpy(dst, snap.data.data(), i.payload_bytes);
+    }
+    if (i.aux_bytes) std::memcpy(base + i.aux_offset[slot], snap.aux.data(), i.aux_bytes);
+    auto* stats = reinterpret_cast<float*>(base + i.stats_offset[slot]);
+    std::memset(stats, 0, i.stats_bytes);
+    std::copy(snap.stats.begin(), snap.stats.end(), stats);
+    const auto m = metadata(snap, stamp_ns);
+    if (caliper_live_segment_publish(v->segment, slot, &m)) return true;
+    caliper_live_segment_abandon(v->segment, slot);
+    return false;
+}
+
+bool LocalShmClient::append_series(const std::string& name, const float* values, size_t count,
+                                   uint64_t stamp_ns, bool publish) {
+    if (!values || !count) return false;
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    PreparedSnapshot desc;
+    desc.kind = CALIPER_LIVE_KIND_SERIES;
+    desc.shape = {static_cast<int64_t>(kSeriesLocalCapacity)};
+    auto* v = impl_->view(name, desc);
+    if (!v) return false;
+    auto* ring = reinterpret_cast<float*>(static_cast<uint8_t*>(v->info.host_ptr) + v->info.slot_offset[0]);
+    const size_t n = std::min(count, kSeriesLocalCapacity);
+    v->total += count;
+    const size_t start = (v->total - n) % kSeriesLocalCapacity;
+    const size_t first = std::min(n, kSeriesLocalCapacity - start);
+    std::copy_n(values + (count - n), first, ring + start);
+    std::copy_n(values + (count - n) + first, n - first, ring);
+    if (!publish) return false;
+    auto m = metadata(desc, stamp_ns);
+    m.series_total = v->total;
+    return caliper_live_segment_publish(v->segment, 0, &m) != 0;
+}
+
+}  // namespace caliper::detail
+
 #else
 
 namespace caliper::detail {
@@ -561,7 +868,7 @@ LocalShmClient::LocalShmClient() : impl_(std::make_unique<Impl>()) {}
 LocalShmClient::~LocalShmClient() = default;
 
 void LocalShmClient::open(const LocalOptions&) {
-    throw std::runtime_error("local shared-memory transport is only supported on macOS");
+    throw std::runtime_error("local shared-memory transport is supported on macOS and Linux");
 }
 void LocalShmClient::close() {}
 bool LocalShmClient::is_open() const { return false; }

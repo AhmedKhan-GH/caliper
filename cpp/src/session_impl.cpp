@@ -481,6 +481,11 @@ bool SessionImpl::local_open() const {
     return local_.is_open();
 }
 
+bool SessionImpl::local_attached() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return local_.attached();
+}
+
 std::string SessionImpl::local_session() const {
     std::lock_guard<std::mutex> lk(mu_);
     return local_.session();
@@ -1203,7 +1208,7 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
     std::optional<TensorView> cached_tensor;
     std::optional<TensorView> cached_aux;
     std::optional<int> cached_classes;
-    std::optional<PreparedSnapshot> cached_snap;
+    std::function<PreparedSnapshot()> histogram;
     SourceDesc src_desc;
     int64_t kind = CALIPER_NET_KIND_HEATMAP;
     int32_t cmap = CALIPER_NET_COLORMAP_VIRIDIS;
@@ -1222,10 +1227,12 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
         vmax = vr.vmax;
         raw = vr.raw;
         seq = ++vr.seq;
-        cached_aux = vr.latest_aux;
-        cached_classes = vr.latest_classes;
-        if (vr.kind == CALIPER_NET_KIND_HISTOGRAM && vr.latest_snap.has_value()) {
-            cached_snap = vr.latest_snap;
+        if (kind == CALIPER_NET_KIND_POINTS) {
+            cached_aux = vr.latest_aux;
+            cached_classes = vr.latest_classes;
+        }
+        if (kind == CALIPER_NET_KIND_HISTOGRAM && vr.latest_histogram) {
+            histogram = vr.latest_histogram;
         } else {
             std::string src_name;
             if (const Json* sv = resolved_dv.find("source"); sv && sv->is_string()) {
@@ -1256,23 +1263,18 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
     }
 
     PreparedSnapshot ps;
-    if (cached_snap.has_value()) {
-        ps = *cached_snap;
-    } else {
-        TensorView tv;
-        if (cached_tensor.has_value()) {
-            tv = *cached_tensor;
-        } else if (getter) {
-            tv = ensure_cpu(getter(), mtl_contents_fn());
+    try {
+        if (histogram) {
+            ps = histogram();
         } else {
-            return;
-        }
-        try {
+            if (!cached_tensor && !getter) return;
+            auto tv = ensure_cpu(cached_tensor ? *cached_tensor : getter(), mtl_contents_fn());
+            if (cached_aux) cached_aux = ensure_cpu(*cached_aux, mtl_contents_fn());
             ps = apply_data_view(tv, src_desc, kind, resolved_dv, cmap, vmin, vmax, raw,
-                                 cached_aux.has_value() ? &(*cached_aux) : nullptr, cached_classes);
-        } catch (...) {
-            return;
+                                 cached_aux ? &*cached_aux : nullptr, cached_classes);
         }
+    } catch (...) {
+        return;
     }
 
     auto snap = make_net_snap(view_name, seq, mono_ns(), ps);
@@ -1281,6 +1283,26 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
 }
 
 // ---- Views & DataViews ------------------------------------------------------
+
+TensorView SessionImpl::snapshot_input(const TensorView& input) const {
+#ifdef __linux__
+    if (cuda_stage(input)) return input;
+#endif
+    return copy_cpu_owned(ensure_cpu(input, mtl_contents_fn()));
+}
+
+#ifdef __linux__
+// Submit before the network pump can see the observation. Only unsupported
+// local transforms require host work when there are no network subscribers.
+bool SessionImpl::submit_view(const ViewRecord& view, const SourceDesc& src, const TensorView& input,
+                              TensorView& cached, uint64_t now, bool local) {
+    if (!cuda_stage(input)) return local;
+    const auto plan = local ? cuda_heatmap(src, view.kind, view.offer.default_view, view.colormap,
+                                           view.vmin, view.vmax, view.raw) : std::nullopt;
+    local_.submit(view.name, plan ? &*plan : nullptr, input, cached, nullptr, now);
+    return local && !plan;
+}
+#endif
 
 bool SessionImpl::show(const TensorView& tensor, const std::string& name, const ShowOptions& opts) {
     if (!valid_view_name(name)) throw std::invalid_argument("invalid view name: '" + name + "'");
@@ -1300,9 +1322,8 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         }
     }
 
-    TensorView cpu = ensure_cpu(tensor, mtl_contents_fn());
-    if (cpu.empty()) throw std::invalid_argument("show: empty tensor");
-    TensorView owned = copy_cpu_owned(cpu);
+    TensorView owned = snapshot_input(tensor);
+    if (owned.empty()) throw std::invalid_argument("show: empty tensor");
 
     const size_t orig_rank = owned.shape.size();
     if (orig_rank == 0) {
@@ -1398,8 +1419,11 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         vr.last_emit_ns = now;
         vr.seq++;
         seq = vr.seq;
-        vr.latest_tensors["default"] = owned;
         local_active = local_.is_open();
+#ifdef __linux__
+        local_active = submit_view(vr, src, tensor, owned, now, local_active);
+#endif
+        vr.latest_tensors["default"] = owned;
 
         if (offer_changed) {
             reconcile_groups_locked(name, offer);
@@ -1417,6 +1441,7 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
     }
     if (views_changed) sync_views();
 
+    if (local_active || !targets.empty()) owned = ensure_cpu(owned);
     if (local_active) {
         try {
             PreparedSnapshot ps =
@@ -1463,13 +1488,24 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         }
     }
 
-    TensorView xyz_owned = copy_cpu_owned(ensure_cpu(xyz, mtl_contents_fn()));
+    TensorView xyz_owned = snapshot_input(xyz);
     if (xyz_owned.shape.size() != 2 || (xyz_owned.shape[1] != 2 && xyz_owned.shape[1] != 3)) {
         throw std::invalid_argument("points() expects shape (N, 2) or (N, 3)");
     }
     std::optional<TensorView> aux_owned;
     if (aux_or_labels) {
-        aux_owned = copy_cpu_owned(ensure_cpu(*aux_or_labels, mtl_contents_fn()));
+#ifdef __linux__
+        if (cuda_stage(xyz)) {
+            if (aux_or_labels->device.is_cpu()) {
+                auto values = std::make_shared<std::vector<float>>(copy_to_f32(ensure_cpu(*aux_or_labels)));
+                aux_owned = TensorView::from_cpu(values->data(), DType::F32,
+                                                 {static_cast<int64_t>(values->size())}, {}, values);
+            } else {
+                aux_owned = *aux_or_labels;
+            }
+        } else
+#endif
+            aux_owned = copy_cpu_owned(ensure_cpu(*aux_or_labels, mtl_contents_fn()));
     }
 
     SourceDesc src;
@@ -1512,10 +1548,18 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         vr.last_emit_ns = now;
         vr.seq++;
         seq = vr.seq;
+        local_active = local_.is_open();
+#ifdef __linux__
+        if (cuda_stage(xyz)) {
+            auto* aux = aux_owned ? &*aux_owned : nullptr;
+            const auto plan = cuda_points(xyz, aux, opts, cmap);
+            local_.submit(name, &plan, xyz, xyz_owned, aux, now);
+            local_active = false;
+        }
+#endif
         vr.latest_tensors["default"] = xyz_owned;
         vr.latest_aux = aux_owned;
         vr.latest_classes = opts.classes;
-        local_active = local_.is_open();
 
         if (offer_changed) {
             reconcile_groups_locked(name, offer);
@@ -1533,6 +1577,10 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
     }
     if (views_changed) sync_views();
 
+    if (!targets.empty()) {
+        xyz_owned = ensure_cpu(xyz_owned);
+        if (aux_owned) aux_owned = ensure_cpu(*aux_owned);
+    }
     if (local_active) {
         PreparedSnapshot ps = prepare_points(xyz_owned, aux_owned ? &(*aux_owned) : nullptr, opts.classes, cmap,
                                              opts.vmin, opts.vmax, /*pad_z_to_3=*/true);
@@ -1638,8 +1686,13 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
         }
     }
 
-    TensorView cpu = ensure_cpu(values, mtl_contents_fn());
-    PreparedSnapshot ps = prepare_histogram(cpu, opts.bins, opts.min, opts.max);
+    // A single fixed endpoint can invert the data-dependent range. Keep
+    // synchronous host validation in that case.
+    std::optional<PreparedSnapshot> ps;
+#ifdef __linux__
+    if (!cuda_stage(values) || opts.min.has_value() != opts.max.has_value())
+#endif
+        ps = prepare_histogram(ensure_cpu(values, mtl_contents_fn()), opts.bins, opts.min, opts.max);
 
     SourceDesc src;
     src.name = "default";
@@ -1657,6 +1710,7 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
     bool local_active = false;
     uint64_t seq = 0;
     std::vector<int64_t> target_groups;
+    std::function<PreparedSnapshot()> deferred;
 
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -1676,8 +1730,21 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
         vr.last_emit_ns = now;
         vr.seq++;
         seq = vr.seq;
-        vr.latest_snap = ps;
-        local_active = local_.is_open();
+        if (ps) {
+            vr.latest_histogram = [snapshot = *ps] { return snapshot; };
+            local_active = local_.is_open();
+        }
+#ifdef __linux__
+        else {
+            const auto plan = cuda_histogram(values, opts);
+            auto frozen = values;
+            local_.submit(name, &plan, values, frozen, nullptr, now);
+            deferred = [frozen, opts] {
+                return prepare_histogram(ensure_cpu(frozen), opts.bins, opts.min, opts.max);
+            };
+            vr.latest_histogram = deferred;
+        }
+#endif
 
         for (const auto& [gid, gr] : groups_) {
             if (gr.view == name && !gr.members.empty()) target_groups.push_back(gid);
@@ -1688,11 +1755,12 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
 
     if (local_active) {
         std::lock_guard<std::mutex> lk(mu_);
-        if (local_.is_open()) local_.publish_snapshot(name, ps, now);
+        if (local_.is_open()) local_.publish_snapshot(name, *ps, now);
     }
 
     if (!target_groups.empty()) {
-        auto snap = make_net_snap(name, seq, now, ps);
+        if (!ps) ps = deferred();
+        auto snap = make_net_snap(name, seq, now, *ps);
         std::lock_guard<std::mutex> lk(mu_);
         if (net_) {
             for (int64_t gid : target_groups) net_->publish_snap(gid, snap);
@@ -1737,6 +1805,12 @@ void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSou
         offer_desc.default_view = resolve_data_view(offer_desc, parsed, series_retain_);
     } else {
         offer_desc.default_view = auto_default_data_view(offer_desc);
+#ifdef __linux__
+        // The implicit local selection is the first source, as for a request
+        // without a source name. trigger_source and update_source use this key.
+        if (!offer_desc.sources.empty())
+            offer_desc.default_view.set("source", offer_desc.sources.front().name);
+#endif
     }
 
     {
@@ -1844,10 +1918,12 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
         }
     }
 
-    if (offer_changed) sync_views();
-    if (!local_hit && targets.empty()) return;
+    if (!local_hit && targets.empty()) {
+        if (offer_changed) sync_views();
+        return;
+    }
 
-    TensorView owned = copy_cpu_owned(ensure_cpu(tensor, mtl_contents_fn()));
+    TensorView owned = snapshot_input(tensor);
     if (kind == CALIPER_NET_KIND_HEATMAP && owned.shape != eff_shape) {
         owned.shape = eff_shape;
         owned.strides.clear();
@@ -1855,8 +1931,14 @@ void SessionImpl::update_source(const std::string& view_name, const std::string&
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto vit = views_.find(view_name);
-        if (vit != views_.end()) vit->second.latest_tensors[source_name] = owned;
+        if (vit == views_.end()) return;
+#ifdef __linux__
+        local_hit = submit_view(vit->second, src_desc, tensor, owned, now, local_hit);
+#endif
+        vit->second.latest_tensors[source_name] = owned;
     }
+    if (offer_changed) sync_views();
+    if (local_hit || !targets.empty()) owned = ensure_cpu(owned);
 
     if (local_hit) {
         try {
@@ -2709,6 +2791,7 @@ Session& Session::operator=(Session&&) noexcept = default;
 void Session::open_local(const LocalOptions& opts) { impl_->open_local(opts); }
 void Session::close_local() { impl_->close_local(); }
 bool Session::local_open() const { return impl_->local_open(); }
+bool Session::local_attached() const { return impl_->local_attached(); }
 std::string Session::local_session() const { return impl_->local_session(); }
 std::string Session::local_session_file() const { return impl_->local_session_file(); }
 

@@ -26,6 +26,11 @@ public:
     std::string session_file() const;
     bool attached() const;
 
+#ifdef __linux__
+    // Submit on the caller stream and replace the inputs with immutable views.
+    void submit(const std::string& name, const CudaPlan* plan, const TensorView& input,
+                TensorView& cached, TensorView* aux, uint64_t stamp_ns);
+#endif
     bool publish_snapshot(const std::string& name, const PreparedSnapshot& snap, uint64_t stamp_ns);
     bool append_series(const std::string& name, const float* values, size_t count, uint64_t stamp_ns,
                        bool publish = true);

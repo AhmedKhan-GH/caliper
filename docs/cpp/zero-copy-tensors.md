@@ -39,6 +39,18 @@ Two consumers read that Metal handle directly on the GPU:
 
 When a network subscription or local shared-memory snapshot needs host bytes from a Metal or CUDA `TensorView`, `libcaliper_cpp` invokes `to_cpu()` lazily. On macOS, if `libcaliper_producer.dylib` is already loaded and `to_cpu` is empty, `libcaliper_cpp` reads shared `MTLBuffer` contents directly through the producer helper.
 
+## Linux CUDA Snapshots
+
+Use the [LibTorch adapter](torch-calls.md) with a [local session](live-streaming.md#local-shared-memory). On Linux, the sender checks both CUDA pageable memory attributes on the tensor device. The GPU must support pageable memory access through the host page tables. Keep the discovery file enabled. A CUDA reader checks that file against the live producer. A token alone permits CPU access.
+
+The POSIX client reserves space before it maps a segment. The CPU touches each data page once. LibTorch imports the payload, labels and statistics as CUDA tensors through DLPack. These tensors use the mapped addresses directly. The model keeps its own storage. A GPU copy into a snapshot slot can appear as a transfer to pageable memory in a trace.
+
+Use plain heatmaps or named tiles that fit the data view budget. For example, the MNIST trainer tiles `conv1.filters` by filter and `conv1.act` by channel. Empty tiles contain NaN. Points accept two or three coordinates and optional labels on the same device or the CPU. The sender appends a zero Z coordinate to two-dimensional points. It uploads CPU labels from a private copy. Histograms support automatic bounds or two fixed bounds. The GPU excludes nonfinite samples from ranges and bin counts.
+
+Images, indexing, reductions, adaptive pooling and histograms with one fixed bound use the host transform. A series uses the single CPU ring. A CUDA series value requires a host copy. GPU programs and the embedded display have separate paths.
+
+The direct adapter skips the local CUDA snapshot when the device lacks either attribute or the session has no discovery file. A busy ring also skips that snapshot. The network route stays available. A raw CUDA pointer supplies no stream information. Generic views and older LibTorch versions without the capture query use the existing host callback.
+
 ## LibTorch Conversion
 
 The header-only adapter `<caliper/torch.hpp>` provides `caliper::from_torch(const torch::Tensor&)`. It detaches the tensor, maps native dtypes directly, and casts unsupported dtypes (`float64` to `F32`, `bool` to `U8`, other integers to `I32`).
@@ -47,9 +59,9 @@ The header-only adapter `<caliper/torch.hpp>` provides `caliper::from_torch(cons
 |---|---|---|
 | CPU | Zero bytes | Wraps `data_ptr()` and retains a `std::shared_ptr<torch::Tensor>` owner |
 | MPS (Apple Metal) | Zero bytes when contiguous | Wraps `storage().data()` as `MTLBuffer` with `storage_offset()` byte offset and attaches lazy `to_cpu` |
-| CUDA | Zero bytes | Wraps `data_ptr()` as `native_handle` and attaches lazy `to_cpu` |
+| CUDA | Zero host bytes | Retains the device tensor for direct Linux snapshots and provides lazy host access |
 
-For non-contiguous MPS tensors, `from_torch()` calls `.contiguous()` once on the GPU before it reads `storage().data()`. It never calls `.cpu()` or `.item()` during conversion. As a result, unsubscribed calls avoid GPU-to-CPU synchronization.
+For non-contiguous MPS tensors, `from_torch()` calls `.contiguous()` once on the GPU before it reads `storage().data()`. It never calls `.cpu()` or `.item()` during conversion.
 
 ## Lazy GPU Derive Programs
 

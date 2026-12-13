@@ -18,6 +18,8 @@
 #include <torch/csrc/autograd/engine.h>
 #if defined(__APPLE__)
 #  include <torch/mps.h>
+#elif defined(__linux__)
+#  include <caliper/detail/torch_cuda.hpp>
 #endif
 
 #include <algorithm>
@@ -52,6 +54,9 @@ inline TensorView from_torch(const torch::Tensor& input) {
     }
 
     torch::Tensor t = input.detach();
+#if defined(__linux__)
+    if (t.is_cuda()) detail::writer_stream(t);  // Reject capture before any dtype conversion.
+#endif
 
     auto map_dtype = [](c10::ScalarType st, DType* out) -> bool {
         switch (st) {
@@ -117,7 +122,12 @@ inline TensorView from_torch(const torch::Tensor& input) {
         tv.strides = std::move(strides);
         tv.device = Device::cuda(static_cast<int>(t.get_device()));
         tv.owner = std::move(owner);
-        tv.to_cpu = std::move(make_cpu_stage);
+#if defined(__linux__)
+        if constexpr (detail::CaptureCheck<c10::Stream>::available)
+            tv.to_cpu = detail::torch_stage(t, dt);
+        else
+#endif
+            tv.to_cpu = std::move(make_cpu_stage);
         return tv;
     }
 
