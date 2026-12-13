@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
                    '.github/workflows/pages.yml']
+  merge_group:
+    types: [checks_requested]
   pull_request:
     # Every pull request runs the scope job to publish a check result. The scope job skips the
     # native macos-15 jobs on draft pull requests and on docs-only or site-only changes.
@@ -292,8 +294,9 @@ jobs:
     # as passed when the pull request becomes ready (the same pattern as macos in build.yml).
     name: ${{ github.event.pull_request.draft == true && 'asan-draft' || 'asan' }}
     needs: [scope, asan-all]
-    # On a ready pull request the job always runs, thus a canceled run or a failed scope job reports a failure.
-    if: ${{ github.event.pull_request.draft != true &&
+    # Ready pull requests and merge groups report a result even if a dependency fails.
+    if: ${{ (github.event_name == 'merge_group' && always()) ||
+            github.event.pull_request.draft != true &&
             ((github.event_name == 'pull_request' && always()) ||
              (github.event_name != 'pull_request' && !cancelled() && needs.scope.result == 'success' &&
               needs.scope.outputs.native == 'true')) }}
@@ -311,7 +314,7 @@ jobs:
             echo "::error::The pull request path check did not provide a valid scope."
             exit 1
           fi
-          if [ "$NATIVE" = false ]; then
+          if [ "$NATIVE" = false ] && [ "$GITHUB_EVENT_NAME" != merge_group ]; then
             echo "Native sanitizer suites are outside the scope of this pull request."
             exit 0
           fi
@@ -334,7 +337,8 @@ jobs:
   tsan:
     name: ${{ github.event.pull_request.draft == true && 'tsan-draft' || 'tsan' }}
     needs: [scope, tsan-main, tsan-blueprint]
-    if: ${{ github.event.pull_request.draft != true &&
+    if: ${{ (github.event_name == 'merge_group' && always()) ||
+            github.event.pull_request.draft != true &&
             ((github.event_name == 'pull_request' && always()) ||
              (github.event_name != 'pull_request' && !cancelled() && needs.scope.result == 'success' &&
               needs.scope.outputs.native == 'true')) }}
