@@ -20,7 +20,7 @@ See [Caliper MCP](../agents/mcp-server.md) and [Caliper API](../agents/http-api.
 
 ## Group Summary
 
-The command table defines 104 commands across 28 groups: 101 MCP tools for agents and 3 session-only commands.
+The command table defines 108 commands across 28 groups: 101 MCP tools for agents and 7 session-only commands.
 
 | Group | Prefix | MCP Tools | Effects |
 |---|---|---:|---|
@@ -274,7 +274,7 @@ Event commands wait for live run, pick, and program events from the Caliper App 
 
 | MCP Tool | Command | Effect | Flags | Arguments | Brief | Summary |
 |---|---|---|---|---|---|---|
-| `events_wait` | `events.wait` | `read` | `read-only` | `cursor` (integer), `kinds` (array), `limit` (integer), `panels` (array), `timeout_s` (number) | Waits for new pick, control, run, blueprint, program, state, or cursor events. | Returns the events that came after a cursor: picks and selections in the app's views and scene panels, changes of controls, changes of the running script (state, parameters, actions, attachment), edits of the open blueprint, approvals, the compile, refusal and stop of GPU programs, writes of state variables and moves of the cursor. It answers at once when events wait, and otherwise holds the call until one comes or timeout_s ends. Pass the cursor of each result to the next call. The app keeps the last 1024 events; lost counts those that were dropped before you read them. Hovers are not events. It changes nothing. |
+| `events_wait` | `events.wait` | `read` | `read-only` | `cursor` (integer), `kinds` (array), `limit` (integer), `panels` (array), `timeout_s` (number) | Waits for new pick, control, run, blueprint, program, state, or cursor events. | Returns the events that came after a cursor: picks and selections in the app's views and scene panels, changes of controls, changes of the running script (state, parameters, actions, attachment), edits of the open blueprint, approvals, the compile, refusal and stop of GPU programs, writes of state variables, moves of the cursor and changes of the side chat's conversation. It answers at once when events wait, and otherwise holds the call until one comes or timeout_s ends. Pass the cursor of each result to the next call. The app keeps the last 1024 events; lost counts those that were dropped before you read them. Hovers are not events. It changes nothing. |
 
 ## GPU Program Commands
 
@@ -352,11 +352,15 @@ History commands inspect undo and redo steps in the session journal.
 
 ## Session-Only Commands
 
-Commands with `agents: false` belong to the person: the history moves of the desktop application and the decision on a review card, which the browser session of Caliper Web also sends.
+Commands with `agents: false` belong to the person: the history moves of the desktop application, the decision on a review card, which the browser session of Caliper Web also sends, and the side chat's conversation, which only the desktop application sends.
 The `caliper-mcp` server omits them from `tools/list` and refuses them for `mcp` and `agent` origins.
 
 | Command | Effect | Flags | Arguments | Brief | Summary |
 |---|---|---|---|---|---|
+| `chat.get` | `read` | `read-only`, `frame-thread` | `since` (integer) | Returns the side chat's header and the conversation items changed after a stamp. | Returns the side chat's header and one page of its conversation: the items that changed after the stamp since, oldest change first. Every change of an item takes the conversation's next stamp. Pass stamp of the result as since of the next call, or the stamp of the last item while more is true. A since older than the last drop of the oldest items returns the whole conversation with reset true: replace what you hold. A page holds as much JSON as a page of data.query, and at least one item. It changes nothing. |
+| `chat.send` | `change` | `read-only`, `frame-thread` | `text` (string, required) | Sends a message to the side chat's agent, as the chat's input does. | Sends the person's message to the agent of the side chat, as Enter in the chat's input does, and makes the chat when the app has not made it yet. The agent starts first when it does not run, and the message waits for its session. One turn runs at a time: during a turn, or while a message waits for the agent's start, it is refused with acp.turn_active, and with no agent with chat.no_agent. A fault of the agent's start shows in the conversation as a FAILED row, and state is failed. The input's own text and draft stay as they are. |
+| `chat.cancel` | `change` | `read-only`, `frame-thread` | None | Cancels the side chat's running turn, as the chat's Cancel button does. | Asks the side chat's agent to end its running turn, as the chat's Cancel button does: state is cancelling until the agent ends the turn, which then ends with STOPPED. Without a running turn it changes nothing and returns the state. |
+| `chat.answer` | `change` | `read-only`, `frame-thread` | `item` (integer, required), `option` (string, required) | Answers the side chat agent's own permission request with one of its options. | Answers one of the agent's own permission requests, the conversation's item whose serial is item, with the option whose id is option, as a click on that button of the request does. A request that is not open, because it was answered or withdrawn, is refused with acp.unknown_permission and its outcome in the message; an option it does not offer with acp.unknown_option. |
 | `approval.decide` | `change` | `read-only` | `approval` (string, required), `decision` (enum, required) | Approves or denies a command held on a user review card in Caliper App. | Approves or denies one command that waits for the person's approval on a review card, as the card's Approve and Deny buttons do. It answers at once; the command the card holds runs or is refused at the app's next frame, and GET /v0/approvals/{id} reads its outcome. Only the person's own UI sends it. |
 | `history.undo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Reverts one or more recent workspace steps from the session undo stack. | Undoes the most recent change to the workspace, or the given number of steps. A step is one command, several commands sent with the same group, or a run of commands merged by a merge key, such as a slider drag. Undo restores the open blueprint and the saved loader recipes; it does not undo saving an instrument or running a loader. Undo is the person's tool: the app's UI, the builder and programs over Caliper API may undo, and an agent may not; an agent takes back a change with an edit. history.list shows the steps first. |
 | `history.redo` | `change` | `mutates`, `frame-thread` | `steps` (integer) | Reapplies one or more recently undone workspace steps from the redo stack. | Redoes the step that was undone most recently, or the given number of steps. Any new change to the workspace clears what can be redone. Redo is the person's tool, as undo is: an agent may not redo. |
