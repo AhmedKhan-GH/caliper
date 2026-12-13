@@ -22,7 +22,11 @@ Settings open over the current page from any of three places:
 - The shortcut **⌘,** (Ctrl+, on Windows) on any page
 - **Setup** in the ⌘K prompt when no provider is set up, and **Model** after the model declined a request
 
-Escape or **esc Close** closes the popup. The app stores your choices in `widget-agent.json` in its app-data folder, beside the side chat settings. The file holds the provider, address, model, and effort, but never a key.
+Escape or **esc Close** closes the popup. The app stores your provider settings in `widget-agent.json` in its app-data folder, beside the side chat settings. The file holds the provider, address, model, and effort, but never a key.
+
+In Settings, click the current percentage next to **Interface Size** and choose a size from the list. The app changes the size right away and saves it separately in `desktop-zoom.json`. It restores the saved size when you reopen the app.
+
+Press **⌘+** or **⌘=** to increase the size. Press **⌘−** to decrease it or **⌘0** to reset it. On Windows and Linux, use **Ctrl++**, **Ctrl+=**, **Ctrl+-**, and **Ctrl+0**.
 
 ## Provider Choice
 
