@@ -1,6 +1,7 @@
 // web_ui_piece.cpp: WebAssembly host controller for a single UI piece panel.
 #include "web_ui_piece.h"
 #include "draw/key_mask.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
 #include "web_programs.h"
@@ -385,6 +386,7 @@ void WebUiPieceController::reset_piece() {
     // The suspended backend must recover before its scene, input or feeds go away.
     host_.reset_frames();
     active_input_.reset();
+    pending_states_.reset();
     activity_.reset();
     scene_host_.reset();
     feeds_.clear();
@@ -786,13 +788,40 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
         return false;
     }
 
-    if (!active_input_) {
+    const bool resuming = active_input_.has_value();
+    if (!resuming) {
         active_input_ = frame_input(content_min, content_max, dt);
         scene_host_.set_key_spaces(&active_input_->key_spaces);
         scene_host_.set_pixel_scale(pixel_scale);
     }
     const auto look = caliper_ui::sternbild_ui_look();
     auto out = host_.draw(content_min, content_max, *active_input_, look);
+
+    // An upload can defer the writes of a draw with complete sources. Promotion
+    // keeps its private ImGui frame. A new draw, even a scan pass, advances it.
+    auto& writes = out.state_writes;
+    const bool may_defer = out.loading && out.source_gate.total > 0 && out.source_gate.complete();
+    if (may_defer || (pending_states_ && !writes.empty())) {
+        const caliper_ui::UiPieceContextScope piece(host_);
+        const int frame = ImGui::GetFrameCount();
+        if (pending_states_ && pending_states_->frame != frame) pending_states_.reset();
+        if (may_defer && !pending_states_)
+            pending_states_ = PendingStates{frame, std::move(active_input_->states)};
+    }
+
+    // Filter before the first local write so repeated writes see the same page input.
+    if (!writes.empty() && (resuming || pending_states_)) {
+        const auto& input = pending_states_ ? pending_states_->states : active_input_->states;
+        const auto changed = [&](const caliper_ui::UiStateWrite& write) {
+            const auto before = input.find(write.id);
+            const auto now = states_.find(write.id);
+            if (before == input.end()) return now != states_.end();
+            return now == states_.end() || *before != *now;
+        };
+        writes.erase(std::remove_if(writes.begin(), writes.end(), changed), writes.end());
+    }
+    if (!out.loading) pending_states_.reset();
+
     if (out.running) {
         if (web_programs_ && (!activity_ || !activity_->running)) {
             // Include panels that the script might first use after a break.

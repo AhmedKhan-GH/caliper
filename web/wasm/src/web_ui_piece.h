@@ -68,12 +68,17 @@ public:
 
 private:
     struct FrameFeed;
+    struct PendingStates {
+        int frame;
+        nlohmann::json states;
+    };
     void reset_piece();
     caliper_ui::UiFrameInput frame_input(ImVec2 content_min, ImVec2 content_max, float dt);
     void rebuild_stats(const caliper_ui::UiPanelDrawOutput* out);
 
     std::map<std::string, std::unique_ptr<FrameFeed>> feeds_;
     std::optional<caliper_ui::UiFrameInput> active_input_;
+    std::optional<PendingStates> pending_states_;
     std::optional<caliper_ui::UiPanelDrawOutput> activity_;
     nlohmann::json displayed_masks_ = nlohmann::json::object();
     caliper_live_views::UiSceneHost scene_host_;
