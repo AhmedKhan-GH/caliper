@@ -548,6 +548,8 @@ protected:
     virtual void on_destroy(uint64_t handle) = 0;    // after its last use completed
     // in_use: a submit that uses the resource has not completed, so the write must be ordered
     // on the queue; otherwise the backend may write the memory at once.
+    // Backends that write mapped pages must first confirm that all earlier reads ended.
+    virtual bool on_prepare_buffer_write(Serial, std::string*) { return true; }
     virtual void on_write_buffer(uint32_t slot, uint64_t offset, const void* data, uint64_t size,
                                  bool in_use) = 0;
     virtual void on_write_texture(uint32_t slot, const void* data, uint32_t row_pitch, bool in_use) = 0;

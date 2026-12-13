@@ -59,3 +59,31 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     # Runs calibrated long Metal compute passes to trip the 50 ms watchdog and checks reaper timing.
     set_tests_properties(caliper_producer_tests PROPERTIES RUN_SERIAL TRUE)
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN)
+    target_sources(caliper_gfx PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../gfx/vulkan_device.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../gfx/vulkan_backend.cpp)
+    target_link_libraries(caliper_gfx PRIVATE volk::volk)
+
+    add_library(caliper_cuda_storage STATIC cuda_storage.cpp)
+    target_include_directories(caliper_cuda_storage PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
+    target_link_libraries(caliper_cuda_storage PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(caliper_cuda_storage PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+    if(TARGET caliper_producer_tests)
+        target_sources(caliper_producer_tests PRIVATE tests/test_cuda_storage.cpp)
+        target_link_libraries(caliper_producer_tests PRIVATE caliper_cuda_storage)
+    endif()
+    if(BUILD_TESTS AND TARGET caliper::wgsl)
+        add_executable(caliper_gfx_vulkan_tests ../gfx/tests/test_vulkan.cpp)
+        target_link_libraries(caliper_gfx_vulkan_tests PRIVATE
+            caliper_gfx caliper_cuda_storage caliper::wgsl volk::volk)
+        option(CALIPER_TEST_VULKAN_CUDA "Run the CUDA and Vulkan device tests" OFF)
+        if(CALIPER_TEST_VULKAN_CUDA)
+            add_test(NAME caliper_gfx_vulkan_tests COMMAND caliper_gfx_vulkan_tests)
+            set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES LABELS gfx RESOURCE_LOCK gpu
+                ENVIRONMENT "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+        endif()
+    endif()
+endif()

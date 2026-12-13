@@ -1187,6 +1187,8 @@ bool Backend::write_buffer(Buffer b, uint64_t offset, const void* data, uint64_t
     if (offset > s->info.size || size > s->info.size - offset)
         return c.fail("write_buffer: the write is past the end of the buffer");
     if (size == 0) return true;
+    std::string error;
+    if (!on_prepare_buffer_write(s->last_use, &error)) return c.fail("write_buffer: " + error);
     on_write_buffer(handle_slot(b.id), offset, data, size, s->last_use > c.through());
     c.stats.copies++;
     c.stats.bytes_copied_from_host += size;
