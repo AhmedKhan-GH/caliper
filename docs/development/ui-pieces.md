@@ -107,6 +107,16 @@ return {
 
 Before each frame, the runtime opens a clipped, scrollable Dear ImGui child region sized to the panel content rectangle. It then pushes a unique `PushID` scope for that panel and program. Widget identifiers inside one UI piece never collide with widgets in adjacent panels or Caliper App chrome. After `draw(ctx)` returns, the runtime pops the ID scope, closes the child region, and drains outbound commands once panel draw finishes.
 
+### Native Stop and Restart
+
+Each live scripted panel in Caliper App has its own thread and Luau VM. Widgets answer the script during the same draw. The app frame thread owns the window and renderer. It displays the newest complete output and applies its writes and commands once.
+
+If a script is still active at the next app frame, the panel strip shows **Held**, the elapsed time, and **Stop**. If the strip is hidden, these controls appear on the panel body. The last complete output stays visible. **Stop** is available before the panel has a complete frame and while a popup is open.
+
+Select **Stop** to cancel the active script. The panel shows **Stopped** and retains the last complete body. Select **Restart** to load the same source in a fresh VM. The new VM starts with its own script state. The visible body updates when the new VM supplies a complete frame.
+
+Caliper App applies linked results after it accepts the complete output. Other panels can read the results on their next eligible draw. Offscreen tools such as `panel.render` and `blueprint.check` use bounded synchronous execution.
+
 ### Layout and Widgets
 
 The `ui` module provides Dear ImGui layout helpers and controls styled through `sternbild::apply_style()` (`src/host/ui/sternbild_theme.h`). Callback helpers (`ui.row(fn)`, `ui.column(fn)`, `ui.group(fn)`, `ui.indent(w, fn)`, and `ui.scroll(id, w, h, fn)`) open and close Dear ImGui scopes automatically. Interactive widgets follow Dear ImGui conventions and return the updated value with a `changed` boolean.
@@ -526,7 +536,7 @@ Script-drawn marks accept optional `key`, `keys`, `key_space`, `auto_highlight`,
 
 The center form, `canvas.mark(key, x, y, opts?)`, registers a point for brush and lasso tests. The rectangle form requires `opts.key` and also supports hover, click, and automatic highlights. Both forms and the gestures use `key_space`, with the same source-slot resolution as linked picks.
 
-`BlueprintRuntime` stores shared hover and selection state per key space and increments a monotonic `version` integer on each change. A clear call on hover or selection also increments `version`, thus scripts detect every state change without stale caches. Hover and click hit tests run directly during `VectorSurface`, `plot`, `image`, and `scene` draws on the same frame. Because `BlueprintRuntime::draw` draws the pointer-hovered panel first, sibling panels highlight the active key in that exact frame.
+`BlueprintRuntime` stores shared hover and selection state per key space and increments a monotonic `version` integer on each change. A call to clear hover or selection also increments `version`. Hover and click hit tests run during `VectorSurface`, `plot`, `image`, and `scene` draws. A live panel publishes linked updates with its complete frame. Companion panels see the updates on their next eligible draw. Offscreen replay draws the pointer-hovered panel first, and siblings can highlight the active key in that frame.
 
 Every view in the same key space highlights active keys automatically with Sternbild tokens (`theme.focus` for hover and `theme.accent` for selection). Set `auto_highlight = false` on a mark option table to suppress automatic highlight while hover and click events stay active. Set `selectable = false` to emit hover events without selection writes on click. Declarative `scene` panels with entities also receive active integer keys from shared source spaces on the same frame.
 
@@ -921,7 +931,7 @@ Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explore
 
 ## Sandbox and Resource Limits
 
-Every UI piece runs inside an isolated Luau VM with strict capability removal, a bounded Luau heap, and a bounded native memory for each frame. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken script never aborts Caliper App or Caliper Web, and a frame that passes a memory guard fails inside its panel. Objects that Dear ImGui and ImPlot keep for script ids across frames, and an extra tooltip window in a hovered frame, are not counted. No time or step limit interrupts a UI piece, thus a slow piece keeps drawing and shows the slow-frame mark. A piece that never returns needs a person to stop it. The removal of the time and step limits lands together with the Stop control of M29, UI Pieces Off the UI Thread (`COR-56`). In Caliper Web, M29 has one known limit: only the unresponsive-page prompt of the browser stops a script that loops forever inside a C callback.
+Each UI piece runs in an isolated Luau VM with a restricted set of capabilities. The host limits the Luau heap and the native memory for each frame. Dear ImGui stack recovery contains script faults within the panel. The live Caliper App marks a completed slow draw with the slow-frame mark. A person can stop an endless draw with **Stop**. Synchronous tools and the current Caliper Web runtime keep loop protection. The planned Caliper Web slice runtime has a limit. A loop inside a C callback can still require the browser's unresponsive-page prompt.
 
 ### Capability Isolation
 
@@ -977,13 +987,14 @@ No agent, MCP tool, or API caller can approve a foreign piece because `provenanc
 
 ### Resource Limits
 
-The table below lists the UI guards, their limits, and the failure that each guard prevents. No guard limits the time of a frame or the number of steps, widgets, or draw primitives in it. The frame host memory guard bounds the native memory that a frame allocates. A guard marked "to be derived" protects against a real failure, but its value comes from an earlier calibration and is not derived from that failure yet.
+The table lists the UI guards, their limits, and the failure that each guard prevents. The frame host memory guard limits native allocations for a frame. The live Caliper App uses elapsed time for status and quality, with cancellation through **Stop**. Synchronous execution also has a Luau step guard. Values marked "to be derived" come from an earlier calibration.
 
 | Guard | Limit | Enforcement and Basis |
 |---|---:|---|
 | `ui.luau` source size (`kSourceBytesMax`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check`. Bounds the read of an untrusted file. To be derived (`piece_ui_source_max`) |
 | `piece.toml` manifest size (`kManifestBytes`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check` (`piece_manifest_max_bytes`) |
 | Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default declaration) | `blueprint.check` lint `piece.ui_lint_slow_frame` and the runtime slow-frame mark. Never stops a frame |
+| Synchronous Luau step guard | `16,000,000` safepoints | The existing bound for each module load and draw in tools, synchronous controls, and Caliper Web |
 | Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
 | Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`). A runaway allocation fails inside the piece, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
 | Frame host memory guard (`kFrameHostBytesMax`) | `134,217,728 B` (`128 MiB`) | Native memory that one frame allocates: draw lists, textures, staged scene data, widget records, state values, paths and transforms. Equals the cap on one resource version. To be derived (`piece_ui_frame_host_bytes_max`) |

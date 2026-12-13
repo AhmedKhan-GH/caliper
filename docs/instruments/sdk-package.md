@@ -58,7 +58,7 @@ cmake --build build
 | `caliper::ui_stack` | A static library compiled inside the build of the instrument from the pinned sources, with position-independent code and the UI-stack definitions of Caliper App. It holds no GLFW or ImGui backend. An instrument draws into the ImGui context of the app and never talks to a window or a graphics backend. |
 | `caliper::sdk_testing` | The fixture host and doctest, for the tests of an instrument without a window. See [C++ Sugar](cpp-sugar.md). |
 
-The UI stack ships as sources because a prebuilt static library would tie every instrument to the compiler, standard library, build type and runtime library of the Caliper SDK build. For example, on Windows a Release `/MD` library does not link into a Debug instrument, and ImGuiFileDialog uses the STL. The instrument compiles the sources with its own toolchain, which avoids these problems. The UI-stack hash names the commits, the `imconfig.h` and the definitions that the compile used.
+The UI stack ships as sources because a prebuilt static library would tie every instrument to the Caliper SDK toolchain. For example, on Windows a Release `/MD` library cannot link into a Debug instrument that uses ImGuiFileDialog's STL types. The instrument compiles the sources with its own toolchain. The UI-stack hash identifies the source pins, configuration headers, generated draw source, and compile definitions.
 
 ### Variables
 
@@ -135,7 +135,7 @@ A process holds one libtorch, thus an instrument links the version of Caliper Ap
 
 ## UI-Stack Hash
 
-The hash is the first 16 hexadecimal digits of the SHA-256 of these seven lines, each ending in a newline:
+The hash uses the first 16 hexadecimal digits of the SHA-256 of the recipe below. Each recipe line ends with a newline.
 
 ```text
 imgui_version=<IMGUI_VERSION_NUM from imgui.h>
@@ -144,9 +144,11 @@ implot=<commit>
 implot3d=<commit>
 ImGuiFileDialog=<commit>
 imconfig=<SHA-256 of imgui/imconfig.h>
+user_config=<SHA-256 of imgui/caliper_imgui_config.h>
+draw=<SHA-256 of imgui/caliper_imgui_draw.cpp>
 definitions=<the UI-stack definitions, sorted and joined with ",">
 ```
 
 A commit is the checked-out commit of the git checkout of the library. Without one, it is the commit that the superproject pins. Without that, it is `sha256:` followed by the SHA-256 of the main source file of the library.
 
-Thus the hash covers the ImGui version number, the committed state of each library, the content of `imconfig.h` and the definitions. An uncommitted edit to the sources of ImGui, ImPlot, ImPlot3D or ImGuiFileDialog does not change it, so commit a pin first if you change it on purpose. The core build compiles the hash into Caliper App and installs the lines as `share/caliper-sdk/ui_stack/ui_stack.txt`.
+The native host and the installed SDK use the same context configuration and draw source. Commit an updated pin when you change one of the pinned libraries. The core build embeds the hash in Caliper App and installs the recipe as `share/caliper-sdk/ui_stack/ui_stack.txt`.
