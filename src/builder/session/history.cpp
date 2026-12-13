@@ -398,7 +398,7 @@ struct StepHistory::Impl {
         std::uint64_t bytes = 0;
         std::uint64_t step_bytes = 0;         // largest value in the mixed-shape ring
         std::string note;                     // why the budget shortened it
-        bool sync_failed = false;             // sync_series() could not keep a value, so it does not retry
+        bool sync_failed = false;             // the chain cannot reduce a series value, so sync_series() does not retry
         std::vector<std::int64_t> shape;
         DType dtype = DType::f32;
     };
@@ -1118,12 +1118,18 @@ std::uint64_t StepHistory::epoch() const {
 
 SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t kind,
                                     const std::vector<std::int64_t>& steps, const std::vector<float>& values,
-                                    std::size_t changed_from, std::optional<std::int64_t> rewind) {
+                                    std::size_t changed_from, std::uint64_t seen_epoch,
+                                    std::optional<std::int64_t> rewind) {
     SeriesSync out;
     const std::size_t n = std::min(steps.size(), values.size());
     changed_from = std::min(changed_from, n);
     std::lock_guard<std::mutex> lock(impl_->mutex);
     out.suspended = impl_->pressure;
+    out.epoch = impl_->epochs;
+    if (impl_->epochs != seen_epoch) {
+        out.stale = true;
+        return out;
+    }
     if (rewind) impl_->new_epoch(*rewind);
     out.epoch = impl_->epochs;
     bool resized = false;
@@ -1184,10 +1190,7 @@ SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t
             old->second.dtype() == DType::f32 && *reinterpret_cast<const float*>(old->second.data()) == values[i])
             return;
         TensorResult one = TensorData::allocate(DType::f32, {});
-        if (one.error) {
-            r.sync_failed = true;
-            return;
-        }
+        if (one.error) return;   // the next sync finds the ring incomplete and sets the step again
         *reinterpret_cast<float*>(one.tensor.mutable_data()) = values[i];
         TensorData kept = std::move(one.tensor);
         if (!r.steps.empty()) {
@@ -1245,6 +1248,14 @@ SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t
         impl_->trim(r);
     }
     if (resized) impl_->apply_budget();
+    bool every = true;
+    for (const Impl::Ring* rp : targets) {
+        if (rp->depth > 0 && rp->values.empty()) every = false;
+        if (!rp->values.empty())
+            out.first_kept = out.first_kept ? std::max(*out.first_kept, rp->values.begin()->first)
+                                            : rp->values.begin()->first;
+    }
+    if (!every) out.first_kept.reset();
     for (const Impl::Ring* rp : targets) {
         const std::size_t wanted = std::min<std::size_t>(n, rp->plan.requested > 0 ? rp->plan.requested : 0);
         const std::size_t depth = rp->depth > 0 ? static_cast<std::size_t>(rp->depth) : 0;

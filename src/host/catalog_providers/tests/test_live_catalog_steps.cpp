@@ -819,6 +819,41 @@ TEST_CASE("a series whose first values left the stream says where its history be
     slid.series_total = 12;
     f.catalog->apply(true, "s1", {slid});
     CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{6, 7, 8, 9, 10, 11});
+    // The note names the first step that the source lacks, not the first step of the view.
+    REQUIRE(warnings_of(*f.catalog, "live:act").size() == 1);
+    CHECK(warnings_of(*f.catalog, "live:act")[0].find("The history before step 6 is unavailable") == 0);
+}
+
+TEST_CASE("the first value of a second series after a run restart starts no second epoch") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> act1{10, 15}, quiet1{1, 2};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 5}), stamped_series("quiet", 1, quiet1, {0, 8})});
+    // The run restarts at step 1. Only `act` has values of the new run yet.
+    const std::vector<float> act2{10, 15, 1, 2, 3, 4, 5, 6};
+    const auto restarted = stamped_series("act", 2, act2, {0, 5, 1, 2, 3, 4, 5, 6});
+    f.catalog->apply(true, "s1", {restarted, stamped_series("quiet", 1, quiet1, {0, 8})});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6});
+    // The first value of `quiet` in the new run is below its last stamp of the old run.
+    const std::vector<float> quiet2{1, 2, 3};
+    const auto joined = stamped_series("quiet", 2, quiet2, {0, 8, 3});
+    f.catalog->apply(true, "s1", {restarted, joined});
+    f.catalog->apply(true, "s1", {restarted, joined});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6});
+    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0, 3});
+    CHECK(f.history.cursor().latest == 6);
+}
+
+TEST_CASE("two series that restart in the same frame keep the new values of both") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> act1{10, 15}, quiet1{1, 2};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 5}), stamped_series("quiet", 1, quiet1, {0, 8})});
+    const std::vector<float> act2{10, 15, 1, 2, 3, 4}, quiet2{1, 2, 7, 8};
+    const auto a = stamped_series("act", 2, act2, {0, 5, 1, 2, 3, 4});
+    const auto q = stamped_series("quiet", 2, quiet2, {0, 8, 1, 2});
+    f.catalog->apply(true, "s1", {a, q});
+    f.catalog->apply(true, "s1", {a, q});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4});
+    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0, 1, 2});
 }
 
 TEST_CASE("a spent history budget shortens the chart, says so, and never stops the display") {
@@ -882,7 +917,7 @@ TEST_CASE("a series without step stamps says that it keeps only arriving values"
     CHECK(warnings[0].find("has no step stamps") != std::string::npos);
 }
 
-TEST_CASE("a full view that slides keeps appending without a rebuild of the ring") {
+TEST_CASE("a full view that slides keeps every step that passed through it") {
     Fixture f("history = 65536\n");
     const int window = 512;
     std::vector<float> values(window);

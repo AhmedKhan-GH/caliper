@@ -765,6 +765,7 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
     if (t.seen && t.history_epoch != history_epoch) {
         // Another source began a new epoch of the run: what the track saw is of the epoch before.
         t.epoch_start = t.total;
+        t.lost = false;
         t.steps.clear();
         t.content.clear();
         t.index.clear();
@@ -778,6 +779,8 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
     const bool fresh = !t.seen || total < t.total || first < t.first;
     if (fresh) t = SeriesTrack{};
     const std::uint64_t appended = fresh ? first : std::max(first, t.total);
+    // The view begins after the values that the track saw last, or after the start of the epoch.
+    if (first > (fresh ? t.epoch_start : t.total)) t.lost = true;
     bool rewritten = false;
     if (!fresh) {
         const std::uint64_t lo = std::max(first, t.first), hi = std::min(total, t.total);
@@ -790,7 +793,8 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
     // begins a new epoch. A rewritten value never does.
     std::uint64_t epoch = t.epoch_start;
     std::optional<std::int64_t> before;
-    for (std::uint64_t i = appended; i > first; --i)
+    // Values before the epoch's start are of another epoch and decide nothing.
+    for (std::uint64_t i = appended; i > std::max(first, t.epoch_start); --i)
         if (stamps[i - 1 - first] != absent) {
             before = stamps[i - 1 - first];
             break;
@@ -802,6 +806,7 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
         if (stamp == absent) continue;
         if (before && stamp < *before) {
             epoch = i;
+            t.lost = false;   // the new epoch begins inside the view
             if (!fresh) *rewind = stamp;
         }
         if (before && stamp <= *before) extends = false;
@@ -869,20 +874,28 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
     const caliper_builder::CursorState before = options_.history->cursor();
     for (const auto& [f, track] : series) {
         std::optional<std::int64_t> rewind;
-        const std::size_t from = track_series(*track, *f, options_.history->epoch(), &rewind);
+        const std::uint64_t epoch = options_.history->epoch();
+        const std::size_t from = track_series(*track, *f, epoch, &rewind);
         const caliper_builder::SeriesSync kept = options_.history->sync_series(
             caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name), f->kind, track->steps,
-            track->content, from, rewind);
-        track->history_epoch = kept.epoch;   // its own new epoch is not another source's
+            track->content, from, epoch, rewind);
         std::string& note = notes[f->name];
+        if (kept.stale) {
+            // The receive thread began a new epoch after the look: nothing was written. The
+            // next frame reads the view again from its start.
+            *track = SeriesTrack{};
+            continue;
+        }
+        track->history_epoch = kept.epoch;   // its own new epoch is not another source's
         if (kept.suspended) {
             note = "The history is unavailable while the system is under memory pressure. The series shows the "
                    "values that arrive.";
         } else if (kept.budget_first) {
             note = "The history before step " + std::to_string(*kept.budget_first) +
                    " is unavailable, because the history budget keeps fewer steps than the series has.";
-        } else if (!track->steps.empty() && track->first > track->epoch_start) {
-            note = "The history before step " + std::to_string(track->steps.front()) +
+        } else if (!track->steps.empty() && track->lost) {
+            note = "The history before step " +
+                   std::to_string(std::min(track->steps.front(), kept.first_kept.value_or(track->steps.front()))) +
                    " is unavailable, because the stream holds only the newest " +
                    std::to_string(track->total - track->first) + " values of the series.";
         }

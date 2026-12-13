@@ -213,6 +213,8 @@ private:
         // is below the stamp before it moves it. A rewritten value never does.
         std::uint64_t epoch_start = 0;
         std::uint64_t history_epoch = 0;       // StepHistory::epoch() at the last look
+        // Values of the epoch left the view before the track saw them, so no source has them.
+        bool lost = false;
         // The content the history must hold: one value for each step of the epoch, the one of
         // the highest index, by ascending step, with that index.
         std::vector<std::int64_t> steps;

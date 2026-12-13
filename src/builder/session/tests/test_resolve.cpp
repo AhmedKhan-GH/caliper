@@ -368,11 +368,11 @@ TEST_CASE("an implicit series reads recent raw steps after a declared source clo
     sources.set(CatalogKind::live, std::make_shared<LiveFake>());
     StepHistory history;
     history.configure(declared, "declared");
-    history.sync_series("live:act", 4, {262}, {262.0f}, 0);
+    history.sync_series("live:act", 4, {262}, {262.0f}, 0, history.epoch());
     REQUIRE(history.at("act", 262));
 
     history.configure(implicit, "implicit");
-    history.sync_series("live:act", 4, {262, 398, 399}, {262.0f, 398.0f, 399.0f}, 1);
+    history.sync_series("live:act", 4, {262, 398, 399}, {262.0f, 398.0f, 399.0f}, 1, history.epoch());
     const auto raw = history.at("live:act", 398);
     REQUIRE(raw);
     CHECK(raw->first == 398);

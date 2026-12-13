@@ -56,7 +56,7 @@ Over `caliper.serve()`, each value of a live series carries the step at which th
 
 ## Series History
 
-A chart over a stamped series shows the recorded values from the first step of the run when its instrument opens at the start of the run, during training or after the run ends. The live view of a series holds its newest 65,536 values with their steps, and `history` is at most 65,536 steps. In each frame, Caliper makes the kept steps of each source over the series equal to the values that the view holds. A source that opens late, a source whose `history` grows and a source after a memory-pressure warning thus receive every held value at its step, and the new values follow. When the script corrects an earlier value, the kept step changes with it.
+A chart over a stamped series shows the recorded values from the first step of the run. This is true when its instrument opens at the start of the run, during training or after the run ends. The live view of a series holds its newest 65,536 values with their steps, and `history` is at most 65,536 steps. In each frame, Caliper gives each source over the series every value that the view holds, at its step. A source that opens late thus receives the full series, and the new values follow. The same applies to a source whose `history` grows and to a source after a memory-pressure warning. When the script corrects an earlier value, the kept step changes with it. Steps that left the view stay in the source up to its depth. After a run restarts on the same link, the values from before the restart do not come back.
 
 The chart shows fewer steps in three cases. In each case the catalog entry of the series (`catalog.describe`) has a warning that gives the cause:
 
