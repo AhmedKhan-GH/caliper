@@ -73,6 +73,17 @@ std::string live_error(const char* what) {
 
 int64_t slot_or_minus(uint32_t s) { return s == CALIPER_LIVE_SLOT_NONE ? -1 : (int64_t)s; }
 
+// Whether the device at this CUDA ordinal can write the shared slots in place:
+// both pageable-memory attributes are 1 (Linux only).
+bool cuda_slots_supported(int ordinal) {
+#ifdef __linux__
+    return caliper_host::cudadrv::query_device(ordinal).ats_access;
+#else
+    (void)ordinal;
+    return false;
+#endif
+}
+
 // --- DLPack producer ---------------------------------------------------------
 struct CapsuleCtx {
     DLManagedTensor     managed{};
@@ -161,19 +172,13 @@ public:
         check_slot(slot);
         const DT dt = parse_dtype(dtype);
         if (shape.empty() || shape.size() > 4) throw std::invalid_argument("ndim must be 1..4");
+        // Any dtype can view the bytes of a region. The checks below keep the
+        // window inside the region.
         uint64_t off = 0, cap = 0;
-        if (role == "payload") {
-            off = info_.slot_offset[slot];
-            cap = info_.payload_bytes;
-            if ((dtype_ == CALIPER_DT_F32) != (dt.code == kDLFloat))
-                throw std::invalid_argument("payload dtype does not match the view");
-        } else if (role == "aux" || role == "stats") {
-            off = role == "aux" ? info_.aux_offset[slot] : info_.stats_offset[slot];
-            cap = role == "aux" ? info_.aux_bytes : info_.stats_bytes;
-            if (dt.code != kDLFloat) throw std::invalid_argument(role + " dtype must be float32");
-        } else {
-            throw std::invalid_argument("role must be 'payload', 'aux' or 'stats'");
-        }
+        if (role == "payload") { off = info_.slot_offset[slot]; cap = info_.payload_bytes; }
+        else if (role == "aux") { off = info_.aux_offset[slot]; cap = info_.aux_bytes; }
+        else if (role == "stats") { off = info_.stats_offset[slot]; cap = info_.stats_bytes; }
+        else throw std::invalid_argument("role must be 'payload', 'aux' or 'stats'");
         if (!info_.host_ptr || !cap || off < sizeof(CaliperLiveSegmentHeader) || off % dt.bytes ||
                 off > info_.segment_bytes || cap > info_.segment_bytes - off)
             throw std::invalid_argument("invalid " + role + " region of view '" + name_ + "'");
@@ -400,8 +405,7 @@ public:
         check();
         if (cuda_ordinal) {
 #ifdef __linux__
-            if (kind == CALIPER_LIVE_KIND_SERIES ||
-                    !caliper_host::cudadrv::query_device(*cuda_ordinal).ats_access)
+            if (kind == CALIPER_LIVE_KIND_SERIES || !cuda_slots_supported(*cuda_ordinal))
                 throw std::invalid_argument("CUDA live slots require a supported device and a snapshot view");
 #else
             throw std::invalid_argument("CUDA live slots require Linux");
@@ -538,6 +542,8 @@ NB_MODULE(_live, m) {
     m.def("list_sessions", &list_sessions, "data_root"_a = nb::none(),
           "Live sessions under <data_root>/live, newest first (stale ones are reclaimed, not listed).");
     m.def("shm_exists", &shm_exists, "name"_a, "Whether the POSIX shm name exists (tests/diagnostics).");
+    m.def("cuda_slots_supported", &cuda_slots_supported, "ordinal"_a,
+          "Whether the CUDA device at this ordinal reports both pageable memory attributes (Linux only).");
 
 #ifdef __linux__
     // The driver could not confirm completion. Keep the submission and all

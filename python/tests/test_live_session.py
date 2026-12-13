@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import json
 import math
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -120,11 +121,15 @@ def test_attached_false_and_near_free(tr):
     assert math.isfinite(loop_us) and loop_us >= 0
 
 
-def test_region_checks_extent_and_dtype(tr):
+def test_region_checks_extent(tr):
     spec = heatmap_spec(2, 4, "cpu")
     tr.alloc("region", spec, 0, _ring.ROLE_PAYLOAD, spec.shape, spec.dtype)
     seg = tr.segment("region")
-    for shape, dtype in (([2**62, 16], "float32"), ([9], "float32"), ([2, 4], "uint8")):
+    # A byte window inside a float32 payload stays valid, as in the Metal binding.
+    window = torch.from_dlpack(seg.region("payload", 0, "cpu", [4], "uint8"))
+    assert window.dtype == torch.uint8 and window.shape == (4,)
+    assert window.data_ptr() == seg.info()["host_ptr"] + seg.info()["slot_offsets"][0]
+    for shape, dtype in (([2**62, 16], "float32"), ([9], "float32"), ([33], "uint8")):
         with pytest.raises(ValueError):
             seg.region("payload", 0, "cpu", shape, dtype)
     with pytest.raises(ValueError):
@@ -415,29 +420,62 @@ def posix_exe():
     return exe
 
 
+READER_GUARD_S = 10.0  # Same hang guard as wait_for: it stops a stuck test, not a speed bar.
+
+
 @pytest.fixture
 def cpu_reader(cuda_session, posix_exe):
     proc = subprocess.Popen([posix_exe, "--read-session", cuda_session.session],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    fd = proc.stdout.fileno()
+    pending = bytearray()
+    stalled = False
+
+    def receive(size=None):
+        """One line, or ``size`` bytes, from the reader before the hang guard ends."""
+        nonlocal stalled
+        deadline = time.monotonic() + READER_GUARD_S
+        while True:
+            end = pending.find(b"\n") + 1 if size is None else (size if len(pending) >= size else -1)
+            if end > 0 or end == size == 0:
+                data = bytes(pending[:end])
+                del pending[:end]
+                return data
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                # Stop the reader so that no other thread stays blocked on it.
+                stalled = True
+                proc.kill()
+                raise TimeoutError("the session reader did not reply within the hang guard")
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                raise EOFError("the session reader closed its output")
+            pending.extend(chunk)
+
     try:
-        assert proc.stdout.readline() == b"ready\n"
+        assert receive() == b"ready\n"
 
         def read(name):
             proc.stdin.write(name.encode() + b"\n")
             proc.stdin.flush()
-            line = proc.stdout.readline()
+            line = receive()
             if line == b"pending\n":
                 return None
             seq, slot, n, aux, stats, dims, classes, total, copied = map(int, line.split())
-            values = [np.frombuffer(proc.stdout.read(size), dtype=np.float32)
-                      for size in (n, aux, stats)]
+            values = [np.frombuffer(receive(size), dtype=np.float32) for size in (n, aux, stats)]
             return (seq, slot, dims, classes, total, copied), values
 
+        read.proc = proc
         yield read
     finally:
-        proc.stdin.close()
         try:
-            assert proc.wait(timeout=10) == 0
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            # A stalled reader already failed the test with TimeoutError.
+            code = proc.wait(timeout=READER_GUARD_S)
+            assert stalled or code == 0
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -732,3 +770,70 @@ def test_cuda_local_and_network_observe_one_source(cuda_session, cuda_device, mo
         server.close()
         caliper._detach_transport(route)
         dv.REGISTRY.clear()
+
+
+@pytest.mark.gpu
+def test_cpu_reader_request_stops_at_the_hang_guard(cpu_reader):
+    import threading
+
+    errors = []
+
+    def request():
+        try:
+            cpu_reader("points")
+        except BaseException as e:  # noqa: BLE001 - the test thread checks the type
+            errors.append(e)
+
+    # A reader that stops after "ready" must fail the request, not block the worker.
+    os.kill(cpu_reader.proc.pid, signal.SIGSTOP)
+    worker = threading.Thread(target=request, daemon=True)
+    worker.start()
+    worker.join(2 * READER_GUARD_S)
+    assert not worker.is_alive(), "the reader request has no deadline"
+    assert len(errors) == 1 and isinstance(errors[0], TimeoutError)
+
+
+@pytest.mark.gpu
+def test_cuda_slots_do_not_need_the_network_module(cuda_session, cuda_device, cpu_reader, monkeypatch):
+    import caliper
+
+    # The live client has its own driver query. Thus the local route works without caliper._netio.
+    monkeypatch.setitem(sys.modules, "caliper._netio", None)
+    assert cpu_reader("tensor") is None and cuda_session.attached()
+    x = torch.arange(6, dtype=torch.float32, device=cuda_device).reshape(2, 3)
+    assert caliper.show(x, rate=0)
+    seg = cuda_session.segment("tensor")
+    assert seg is not None and wait_for(lambda: seg.published()[1] == 1)
+    (seq, *_), (payload, _, _) = cpu_reader("tensor")
+    assert seq == 1
+    np.testing.assert_array_equal(payload, np.arange(6, dtype=np.float32))
+
+
+@pytest.mark.gpu
+def test_cuda_points_classes_fit_the_slot_metadata(cuda_session, cuda_device, cpu_reader):
+    import caliper
+
+    assert cpu_reader("points") is None and cuda_session.attached()
+    z = torch.zeros((1, 2), dtype=torch.float32, device=cuda_device)
+    labels = torch.zeros(1, dtype=torch.float32, device=cuda_device)
+    # A CUDA snapshot publishes after the call returns. Thus the call itself must refuse the value.
+    with pytest.raises(ValueError, match="classes"):
+        caliper.points(z, labels, classes=2**31, rate=0)
+    assert cuda_session.segment("points") is None
+    assert caliper.points(z, labels, classes=2**31 - 1, rate=0)
+    seg = cuda_session.segment("points")
+    assert wait_for(lambda: seg.published()[1] == 1)
+    assert seg.slot_meta(seg.published()[0])["label_count"] == 2**31 - 1
+
+
+def test_cuda_call_reference_names_the_local_session():
+    import ast
+
+    import caliper
+
+    # The reference reads these docstrings from the source, and conftest wraps the two calls.
+    # The docstrings must not promise a host copy on every route.
+    tree = ast.parse(Path(caliper.__file__).read_text())
+    docs = {n.name: ast.get_docstring(n) for n in tree.body if isinstance(n, ast.FunctionDef)}
+    for name in ("show", "points"):
+        assert "zero-copy-tensors.md#linux-cuda-session" in docs[name]

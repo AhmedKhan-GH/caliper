@@ -374,9 +374,11 @@ def show(t, name: str = "tensor", cmap="viridis", vmin=None, vmax=None, rate=Non
          dims=None, data_view=None, items=None, _raw: bool = False):
     """Show or update view `name` with tensor `t` as a heatmap or an RGBA image.
 
-    When a snapshot is due, the Python snapshot plan copies a CUDA tensor to the CPU.
-    This copy can delay the call. With `dims` or `data_view`, the view shows a data view of `t`
-    instead of the layouts below ([Data Views](data-view-calls.md#data-views)).
+    When a snapshot is due, a local session on a supported Linux CUDA device keeps a CUDA tensor
+    on the device ([Linux CUDA Session](zero-copy-tensors.md#linux-cuda-session)). Other routes
+    copy a CUDA tensor to the CPU, and this copy can delay the call. With `dims` or `data_view`,
+    the view shows a data view of `t` instead of the layouts below
+    ([Data Views](data-view-calls.md#data-views)).
 
     | Input | Shown as |
     |---|---|
@@ -451,7 +453,9 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
 
     `z` is `(N, 2)` (pan and zoom) or `(N, 3)` (orbit). N must be at least 1.
     The snapshot plan casts the data to float32 and computes the bounding box for auto-fit.
-    For CUDA points, the plan first copies the data to the CPU. With `dims`
+    A local session on a supported Linux CUDA device keeps CUDA points on the device
+    ([Linux CUDA Session](zero-copy-tensors.md#linux-cuda-session)). Other routes first copy
+    CUDA points to the CPU. With `dims`
     or `data_view`, `z` is a source of data views and `labels` follows its kept dimension. Above
     the point budget, points and labels are sampled with a stride. See
     [Data Views](data-view-calls.md#data-views).
@@ -460,11 +464,12 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
         z (torch.Tensor): The points, `(N, 2)` or `(N, 3)`. With `dims`, one more leading
             dimension per name.
         labels (torch.Tensor | None): Per-point labels or values, shape `(N,)`, on the device of `z`
-            or on the CPU, also with `dims` or `data_view`. CPU labels for MPS points are copied
-            to the device without waiting for its queue, from a private copy. The caller may reuse
-            its CPU tensor at once.
-            The snapshot plan copies labels on the same CUDA device to the CPU with the points.
-            `None` draws one flat color.
+            or on the CPU, also with `dims` or `data_view`. CPU labels for MPS points, or for CUDA
+            points in a local session on a supported Linux device, are copied to the device
+            without waiting for its queue, from a private copy. The caller may reuse its CPU
+            tensor at once. Labels on the same CUDA device stay with the points. They stay on the
+            device in that local session and go to the CPU on other routes. `None` draws one flat
+            color.
         name (str): View id. The same name updates the view in place.
         classes (int | None): K categorical labels 0..K-1, drawn with a fixed 16-color palette
             (label L gets color L mod 16). Needs `labels`.
@@ -484,8 +489,9 @@ def points(z, labels=None, name: str = "points", classes=None, cmap="viridis", v
 
     Raises:
         ValueError: When `z` has a wrong shape, when the label count is not N, when `labels` is
-            on a device other than the device of `z` or the CPU, when `classes` is below 1, or when
-            `classes` is given without `labels`.
+            on a device other than the device of `z` or the CPU, when `classes` is below 1 or above
+            2147483647 (the largest 32-bit signed integer), or when `classes` is given without
+            `labels`.
         DataViewError: When `data_view` does not fit `z`.
     """
     _name_ok(name)

@@ -357,8 +357,10 @@ class SessionTransport:
 
     @staticmethod
     def _supports_cuda(device) -> bool:
-        from ._machine_budget import _cuda_device_capabilities
-        return _cuda_device_capabilities(device)[0]
+        # The live client queries the driver itself. The network module is not necessary.
+        if sys.platform != "linux" or getattr(device, "type", None) != "cuda":
+            return False
+        return bool(_ext().cuda_slots_supported(int(_device_type(device).partition(":")[2])))
 
     def reading_slot(self, name: str) -> int:
         """The slot the viewer may still be reading, or -1. A points view can

@@ -40,7 +40,7 @@ In `caliper.offscreen()` mode, `_native` runs synchronously on the calling threa
 
 ## Shared-Memory Client
 
-`caliper._live` binds the client side of the local live-session protocol (`caliper/live.h`) and backs `python/caliper/live.py`. The Linux wheel builds this module from the POSIX client. The macOS module uses a Metal bridge in `python/src/_live.mm`. It exports `Client`, `Segment`, `list_sessions`, `data_root`, `now_ns`, `registry_id_of_buffer`, and `shm_exists`.
+`caliper._live` binds the client side of the local live-session protocol (`caliper/live.h`) and backs `python/caliper/live.py`. The Linux wheel builds this module from the POSIX client. The macOS module uses a Metal bridge in `python/src/_live.mm`. It exports `Client`, `Segment`, `list_sessions`, `data_root`, `now_ns`, `registry_id_of_buffer`, `shm_exists`, and `cuda_slots_supported`. The local session uses `cuda_slots_supported` to accept a CUDA device. Thus this route does not need `caliper._netio`.
 
 `Client` creates the control shared-memory segment and writes `live/<pid>.json` with mode `0600`. Its `attached()` method reads the viewer heartbeat with one atomic load so unattached view calls return immediately. `Segment` maps one view's shared-memory segment (3 slots, or 1 for a series) and returns DLPack capsules over the segment's shared `MTLBuffer` or POSIX mapping (CPU and supported Linux CUDA devices).
 

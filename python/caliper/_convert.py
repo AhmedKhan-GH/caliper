@@ -31,6 +31,8 @@ CMAPS = dict(LIVE_COLORMAPS)
 """The colormaps of the view calls, as a dict from name to index."""
 SERIES_CAPACITY = 4096
 """Number of values a series view keeps: the last 4096 appended."""
+# The label_count field of the slot metadata is an int32_t (caliper/live.h).
+CLASSES_MAX = 2**31 - 1
 
 
 def cmap_index(cmap) -> int:
@@ -285,6 +287,9 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None,
         classes = int(classes)
         if classes < 1:
             raise ValueError("points: classes must be >= 1")
+        if classes > CLASSES_MAX:
+            # A GPU snapshot publishes after the call returns. Thus the call must refuse the value now.
+            raise ValueError(f"points: classes must be <= {CLASSES_MAX}")
         if lab is None:
             raise ValueError("points: classes= needs labels=")
     label_count = classes or 0
