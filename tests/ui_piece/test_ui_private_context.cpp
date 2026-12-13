@@ -19,6 +19,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2584,4 +2585,113 @@ return { draw = function(_ctx: UiContext) ui.text("Unreachable") end }
     CHECK(stopped.stopped);
     CHECK_FALSE(stopped.running);
     CHECK_FALSE(stopped.loading);
+}
+
+TEST_CASE("ui_piece: a renderer exception retires the live frame and permits restart") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    auto* const display = ImGui::GetCurrentContext();
+    auto* const plot = ImPlot::GetCurrentContext();
+    auto* const plot3d = ImPlot3D::GetCurrentContext();
+    struct Scene final : UiSceneProvider {
+        UiPanelHost* stop_on_exception = nullptr;
+        const std::map<std::string, UiKeySpaceSnapshot>* borrowed_spaces = nullptr;
+        bool open = false;
+        int finishes = 0;
+        int commits = 0;
+        int rollbacks = 0;
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            open = true;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override {
+            if (++finishes == 1) {
+                if (stop_on_exception)
+                    stop_on_exception->stop();
+                throw std::runtime_error("Fixture renderer failure");
+            }
+            open = false;
+            return {};
+        }
+        void abort_viewport() override { open = false; }
+        void set_key_spaces(const std::map<std::string, UiKeySpaceSnapshot>* spaces) override {
+            borrowed_spaces = spaces;
+        }
+        void finish_key_mask_frame(bool commit) override {
+            if (commit) ++commits;
+            else ++rollbacks;
+        }
+    } scene;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    SUBCASE("a renderer failure reports its diagnostic") {}
+    SUBCASE("Stop during the request takes priority over the renderer error") {
+        scene.stop_on_exception = &host;
+    }
+    host.set_piece("renderer_failure", "renderer_failure", R"luau(
+return { draw = function(_ctx: UiContext)
+    state.set("attempt", true)
+    if scene.begin("target", 120, 60) then
+        scene.finish()
+    end
+    state.set("complete", true)
+    ui.text("Render finished")
+end }
+)luau");
+
+    UiFrameInput input;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        REQUIRE(ImGui::GetCurrentContext() == display);
+        REQUIRE(ImPlot::GetCurrentContext() == plot);
+        REQUIRE(ImPlot3D::GetCurrentContext() == plot3d);
+        CHECK(scene.borrowed_spaces == nullptr);
+        surface.end();
+        return out;
+    };
+    const auto next_result = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto out = draw();
+        while (out.error.ok() && !out.published && !out.stopped &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            out = draw();
+        }
+        REQUIRE((!out.error.ok() || out.published || out.stopped));
+        return out;
+    };
+
+    const auto failed = next_result();
+    if (scene.stop_on_exception) {
+        CHECK(failed.stopped);
+        CHECK(failed.error.ok());
+    } else {
+        CHECK(failed.error_card);
+        CHECK(failed.error.code == caliper_codes::kProgramUiError);
+        CHECK(failed.error.message.find("Fixture renderer failure") != std::string::npos);
+    }
+    CHECK_FALSE(host.busy());
+    CHECK_FALSE(failed.published);
+    CHECK(failed.state_writes.empty());
+    CHECK(scene.finishes == 1);
+    CHECK(scene.commits == 0);
+    CHECK(scene.rollbacks == 1);
+    CHECK_FALSE(scene.open);
+
+    host.restart();
+    const auto restarted = next_result();
+    REQUIRE_MESSAGE(restarted.error.ok(), restarted.error.message);
+    CHECK(restarted.published);
+    CHECK(wrote(restarted, "complete"));
+    CHECK(scene.finishes == 2);
+    CHECK(scene.commits == 1);
+    CHECK_FALSE(scene.open);
 }
