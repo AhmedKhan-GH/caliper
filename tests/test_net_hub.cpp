@@ -2292,6 +2292,9 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     out.controls = p->controls_in;
     out.events = p->events;
     fs::remove_all(dir);
+    // Exit 2 means the CLI refused the input before the renderer could start.
+    if (input && app.status != -1 && WIFEXITED(app.status))
+        REQUIRE_MESSAGE(WEXITSTATUS(app.status) != 2, "the app refused the valid stream link on stdin");
     return out;
 }
 
