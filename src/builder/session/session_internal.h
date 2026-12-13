@@ -266,8 +266,8 @@ struct Session::Impl {
     // The change that another writer made (Session::permission_change()):
     // the file as the person knows it, which this app's own saves and the
     // person's Dismiss keep current, and the file as last read with no
-    // errors, both set at the first such read. `outside` is their
-    // difference, made again only when one of them moves.
+    // errors, both set at open. `outside` is their difference, made again
+    // only when one of them moves.
     AgentPermissionsFile known, seen;
     bool seen_set = false;
     AgentPermissionsChange outside;

@@ -2706,7 +2706,9 @@ TEST_CASE("app session: the notice names what another writer changed in agent-pe
                       "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
     CHECK(s.refresh_permissions());
     CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for opencode", "Revoke"}});
-    CHECK(caliper_host::permission_notice_act(s, 0));
+    // A button acts only on the line that it showed.
+    CHECK_FALSE(caliper_host::permission_notice_act(s, 0, "Always allow panel.create for opencode"));
+    CHECK(caliper_host::permission_notice_act(s, 0, "Always allow panel.patch for opencode"));
     CHECK(file_rules().empty());
     CHECK(caliper_host::permission_notice(s).empty());
     CHECK_FALSE(s.refresh_permissions());
@@ -2715,8 +2717,8 @@ TEST_CASE("app session: the notice names what another writer changed in agent-pe
     CHECK(s.refresh_permissions());
     CHECK(caliper_host::permission_notice(s) ==
           Notice{{"Side chat: Allow all, was Accept edits", "End"}, {"MCP clients: Read only, was Ask", ""}});
-    CHECK_FALSE(caliper_host::permission_notice_act(s, 1));
-    CHECK(caliper_host::permission_notice_act(s, 0));
+    CHECK_FALSE(caliper_host::permission_notice_act(s, 1, "MCP clients: Read only, was Ask"));
+    CHECK(caliper_host::permission_notice_act(s, 0, "Side chat: Allow all, was Accept edits"));
     CHECK(cb::read_agent_permissions(o.permissions_file).file.chat == cb::AgentMode::ask);
     CHECK(caliper_host::permission_notice(s) == Notice{{"MCP clients: Read only, was Ask", ""}});
     // Dismiss makes the file as read what the person knows; a removal then shows with no button.
@@ -2736,10 +2738,33 @@ TEST_CASE("app session: the notice names what another writer changed in agent-pe
                       "rules": [{"agent": "claude", "command": "panel.patch"}]})");
     REQUIRE(s.set_agent_mode(cb::AgentPrincipal::mcp, cb::AgentMode::ask).ok());
     CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for claude", "Revoke"}});
+    s.dismiss_permission_change();
+    // A rule for a command that can run Python code is no error of the file,
+    // so the other rules apply, but it never applies: the notice and the
+    // Settings note say so, and Revoke removes it.
+    write_by_hand(R"({"version": 1, "rules": [{"agent": "claude", "command": "panel.patch"},
+                                             {"agent": "claude", "command": "loader.run"}]})");
+    CHECK(s.refresh_permissions());
+    CHECK(s.permission_errors().count == 0);
+    const std::string code_line = "Not applied: Always allow loader.run for claude, which can run Python";
+    CHECK(caliper_host::permission_notice(s) == Notice{{code_line, "Revoke"}});
+    CHECK(caliper_host::permission_save_note(s) ==
+          "The agent permissions file has a rule that does not apply: loader.run for claude. Python loaders and run "
+          "starts always ask on their cards, and the other rules apply.");
+    CHECK(caliper_host::permission_notice_act(s, 0, code_line));
+    CHECK(file_rules() == std::vector<cb::AgentRule>{{"claude", "panel.patch"}});
+    CHECK(caliper_host::permission_save_note(s).empty());
     // A file with errors grants nothing and leaves the notice as it was.
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "allow_all"},
+                      "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    const Notice before = caliper_host::permission_notice(s);
+    CHECK(before == Notice{{"MCP clients: Allow all, was Ask", "End"},
+                           {"Always allow panel.patch for opencode", "Revoke"},
+                           {"Removed: Always allow panel.patch for claude", ""}});
     write_by_hand(R"({"version": 1, "extra": 1})");
     CHECK(s.refresh_permissions());
-    CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for claude", "Revoke"}});
+    CHECK(caliper_host::permission_notice(s) == before);
     s.close();
     opened.session.reset();
     std::error_code ec;

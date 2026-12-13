@@ -74,8 +74,8 @@ struct Recorder : ChatViewActions {
     void set_permission_mode(const std::string& mode) override { calls.push_back("set_permission_mode " + mode); }
     void cycle_permission_mode() override { calls.push_back("cycle_permission_mode"); }
     void set_allow_all(bool on) override { calls.push_back(std::string("set_allow_all ") + (on ? "on" : "off")); }
-    void permission_notice_act(std::size_t line) override {
-        calls.push_back("permission_notice_act " + std::to_string(line));
+    void permission_notice_act(std::size_t line, const std::string& text) override {
+        calls.push_back("permission_notice_act " + std::to_string(line) + " " + text);
     }
     void dismiss_permission_notice() override { calls.push_back("dismiss_permission_notice"); }
 };
@@ -326,21 +326,36 @@ TEST_CASE("chat view: the permissions file's notice shows each line with its but
     ui.click(Ui::middle(lay.notice_lines[2]), view, src, rec);
     ui.click(ImVec2(lay.notice.x + lay.notice.w * 0.5f, lay.notice.y + ui.m.row * 0.5f), view, src, rec);
     ui.click(Ui::middle(lay.notice_dismiss), view, src, rec);
-    CHECK(rec.calls ==
-          std::vector<std::string>{"permission_notice_act 1", "permission_notice_act 0", "dismiss_permission_notice"});
+    CHECK(rec.calls == std::vector<std::string>{"permission_notice_act 1 Always allow panel.patch for opencode",
+                                                "permission_notice_act 0 Side chat: Allow all, was Ask",
+                                                "dismiss_permission_notice"});
     // A window without the modes part reads no notice and shows none.
     ChatView bare(ChatAppParts::none());
     src.app_reads = 0;
     CHECK(ui.layout(bare, src).notice.empty());
     CHECK(src.app_reads == 0);
-    // In a short pane the lines past what fits fold into one row, and the conversation keeps a row.
+    // In a shorter pane the lines past what fits fold into one row, and the
+    // conversation keeps a row; with no room for a line, the heading alone
+    // gives the number and nothing lies under the input's row.
     src.notice.assign(40, {"Always allow panel.patch for opencode", "Revoke"});
-    const ChatPaneInput in = chat_pane_input(src, src.header(), ChatAppParts{}, "", {0, 0, Ui::kW, 300});
-    const ChatPaneLayout short_lay = layout_chat_pane(in, ui.m, chat_view_measure(ui.look));
-    CHECK(short_lay.notice_hidden > 0);
-    CHECK(short_lay.notice_lines.size() + (size_t)short_lay.notice_hidden == 40);
-    CHECK_FALSE(short_lay.notice_more.empty());
-    CHECK(short_lay.conversation.h >= ui.m.row);
+    bool folded_row = false, heading_only = false;
+    for (float h = 100; h <= Ui::kH; h += 10) {
+        CAPTURE(h);
+        const ChatPaneInput in = chat_pane_input(src, src.header(), ChatAppParts{}, "", {0, 0, Ui::kW, h});
+        const ChatPaneLayout l = layout_chat_pane(in, ui.m, chat_view_measure(ui.look));
+        CHECK(l.notice_lines.size() + (size_t)l.notice_hidden == 40);
+        if (l.notice_more.empty()) {
+            heading_only = true;
+            CHECK(l.notice_lines.empty());
+            CHECK(l.notice.h == doctest::Approx(ui.m.row));
+        } else {
+            folded_row = true;
+            CHECK(l.conversation.h >= ui.m.row);
+        }
+        CHECK(l.conversation.y == doctest::Approx(l.notice.bottom()));
+    }
+    CHECK(folded_row);
+    CHECK(heading_only);
 }
 
 TEST_CASE("chat view: a new conversation forgets the items shown in full, and keeps the input's text") {

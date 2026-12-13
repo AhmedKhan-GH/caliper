@@ -202,9 +202,10 @@ struct ChatPaneLayout {
     WidgetRect banner, banner_end;    // Allow all's strip under the header and its End; empty when off
     // The permissions file's notice under the banner and its Dismiss, empty
     // when none; the rows of the lines shown, from the first, and the button
-    // of each (empty for a line without one). The lines past what fits, with
-    // the conversation kept at one row at least, fold into the row
-    // notice_more, which says how many: notice_hidden.
+    // of each (empty for a line without one). The lines that do not fit while
+    // the conversation keeps one row fold into the row notice_more, which
+    // gives their number (notice_hidden); when no line has room, notice_more
+    // is empty and the heading gives the number.
     WidgetRect notice, notice_dismiss;
     std::vector<WidgetRect> notice_lines, notice_buttons;
     WidgetRect notice_more;
@@ -334,7 +335,8 @@ public:
     virtual void set_permission_mode(const std::string& /*mode*/) {}
     virtual void cycle_permission_mode() {}                       // modes: Shift-Tab
     virtual void set_allow_all(bool /*on*/) {}                    // modes: its menu item and the banner's End
-    virtual void permission_notice_act(std::size_t /*line*/) {}   // modes: the button of the notice's line
+    // modes: the button of the notice's line `line`, which shows `text`
+    virtual void permission_notice_act(std::size_t /*line*/, const std::string& /*text*/) {}
     virtual void dismiss_permission_notice() {}                   // modes: the notice's Dismiss
 };
 

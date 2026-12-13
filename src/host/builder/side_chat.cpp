@@ -1095,8 +1095,8 @@ public:
     }
     void cycle_permission_mode() override { chat_.cycle_permission_mode(); }
     void set_allow_all(bool on) override { chat_.set_allow_all(on); }
-    void permission_notice_act(std::size_t line) override {
-        if (chat_.hooks_.permission_notice_act) chat_.hooks_.permission_notice_act(line);
+    void permission_notice_act(std::size_t line, const std::string& text) override {
+        if (chat_.hooks_.permission_notice_act) chat_.hooks_.permission_notice_act(line, text);
     }
     void dismiss_permission_notice() override {
         if (chat_.hooks_.dismiss_permission_notice) chat_.hooks_.dismiss_permission_notice();

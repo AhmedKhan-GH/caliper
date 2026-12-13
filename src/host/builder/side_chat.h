@@ -346,7 +346,7 @@ public:
         // file (permission_notice() of app_session.h), the action of its
         // line's button, and its Dismiss.
         std::function<std::vector<std::pair<std::string, std::string>>()> permission_notice;
-        std::function<void(std::size_t line)> permission_notice_act;
+        std::function<void(std::size_t line, const std::string& text)> permission_notice_act;
         std::function<void()> dismiss_permission_notice;
         // The HTTP server binds the open turn to this chat's token.
         std::function<std::string(bool open)> set_turn;

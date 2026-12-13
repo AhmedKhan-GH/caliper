@@ -240,12 +240,9 @@ struct ChatPane::Impl final : caliper_builder::ChatControl {
             if (!session) return {};
             return caliper_host::permission_notice(*session);
         };
-        h.permission_notice_act = [this](std::size_t line) {
-            if (!session) return;
-            const std::vector<std::pair<std::string, std::string>> lines = caliper_host::permission_notice(*session);
-            if (line < lines.size() && caliper_host::permission_notice_act(*session, line))
-                log(lines[line].second == "End" ? "notice ended allow all" : "notice revoked rule", lines[line].first,
-                    "");
+        h.permission_notice_act = [this](std::size_t line, const std::string& text) {
+            if (session && caliper_host::permission_notice_act(*session, line, text))
+                log("permissions notice act", text, "");
         };
         h.dismiss_permission_notice = [this] {
             if (!session) return;

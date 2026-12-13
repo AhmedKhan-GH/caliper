@@ -78,17 +78,23 @@ bool valid_target_name(std::string_view command, std::string_view name) {
     return true;
 }
 
-// The commands whose card never offers a rule: those whose card is bound to
-// the content it shows, and the start or fork of a managed run, which runs
-// Python code (Session::approval_offers_rules()).
+// The commands whose card is bound to the content it shows: no card of
+// theirs offers a rule (Session::approval_offers_rules()), and a rule for one
+// is an error of the file.
 bool never_a_rule(std::string_view command) {
     static constexpr std::string_view kNever[] = {"instrument.copy", "instrument.rename", "instrument.remove",
                                                   "instrument.save", "blueprint.new",     "blueprint.open",
-                                                  "instrument.open", "run.start",         "run.fork"};
+                                                  "instrument.open"};
     return std::find(std::begin(kNever), std::end(kNever), command) != std::end(kNever);
 }
 
 }  // namespace
+
+bool rule_runs_code(std::string_view command) {
+    static constexpr std::string_view kCode[] = {"loader.run", "loader.create", "loader.update", "run.start",
+                                                 "run.fork"};
+    return std::find(std::begin(kCode), std::end(kCode), command) != std::end(kCode);
+}
 
 const char* agent_mode_name(AgentMode mode) {
     switch (mode) {
@@ -205,7 +211,7 @@ bool rule_command_allowed(std::string_view command) {
     const std::string_view name = command.substr(0, colon);
     if (colon != std::string_view::npos && (!rule_takes_target(name) || !valid_target_name(name, command.substr(colon + 1))))
         return false;
-    if (never_a_rule(name)) return false;
+    if (never_a_rule(name) || rule_runs_code(name)) return false;
     const CommandDescriptor* d = find_command_descriptor(name);
     return d && d->agents && d->effect != CommandEffect::read;
 }
@@ -309,6 +315,13 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
                 AgentRule rule{r["agent"].get<std::string>(), r["command"].get<std::string>()};
                 if (!valid_rule_agent(rule.agent)) {
                     fault("Ignored " + where + ", whose agent is not an agent id.");
+                    continue;
+                }
+                // A rule for a command that can run Python code stays in the
+                // file, so that a save keeps it, and never applies.
+                if (rule_runs_code(rule.command)) {
+                    if (std::find(out.file.rules.begin(), out.file.rules.end(), rule) == out.file.rules.end())
+                        out.file.rules.push_back(std::move(rule));
                     continue;
                 }
                 if (!rule_command_allowed(rule.command)) {

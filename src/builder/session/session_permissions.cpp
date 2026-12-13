@@ -216,7 +216,10 @@ void Session::Impl::load_perms() {
     const FileStamp before = file_stamp();
     AgentPermissionsRead r = read_agent_permissions(options.permissions_file);
     if (r.readable) stamp = before;
-    if (r.readable && r.errors == 0) see_file(r.file);
+    // What the app applies at open is what the person knows, also for a file
+    // with errors (no rules, no mode looser than Ask), so that the fix of an
+    // outside writer later shows its rules and modes.
+    see_file(r.file);
     perms = r.file;
     saved = std::move(r.file);
     perm_errors = r.errors;
@@ -266,9 +269,9 @@ bool Session::Impl::reload_if_changed() {
     return changed;
 }
 
-// A read of the file with no errors, at open, at a reload or at the start of
-// a save: what the file holds now. The first one is also what the person
-// knows. A file with errors grants nothing and moves neither.
+// What the file holds now: the read at open, which is also what the person
+// knows, and each later read with no errors, at a reload or at the start of a
+// save. A later read with errors grants nothing and moves neither.
 void Session::Impl::see_file(const AgentPermissionsFile& file) {
     if (!seen_set) {
         known = file;
@@ -380,7 +383,9 @@ ApprovalDecision Session::Impl::policy(const CommandDescriptor& d, const Command
     const std::string rule = permission_rule_key(inv);
     c.session_rule = (who == AgentPrincipal::chat ? chat_session_rules : mcp_session_rules).count(rule) > 0;
     const std::string agent = rule_agent(who);
-    c.saved_rule = !agent.empty() &&
+    // A rule that the file holds for a command that can run Python code
+    // never applies (rule_runs_code()), whatever the loader's reader is.
+    c.saved_rule = !agent.empty() && !rule_runs_code(rule) &&
                    std::find(perms.rules.begin(), perms.rules.end(), AgentRule{agent, rule}) != perms.rules.end();
     const PermissionVerdict v = decide_agent_permission(d, inv, base, c);
     last_note = {key, ApprovalNote{v.message, v.allowed_by}};

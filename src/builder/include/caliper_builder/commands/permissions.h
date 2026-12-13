@@ -143,17 +143,23 @@ std::string permission_rule_key(const CommandInvocation& invocation);
 // for a chat agent ("claude", "custom").
 bool valid_rule_agent(std::string_view agent);
 // A command an agent may be allowed always: in the table, open to agents,
-// one that changes something, and none of the nine whose card never offers a
-// rule. Those are the commands whose card is bound to the content it shows
-// (instrument.copy, instrument.rename, instrument.remove, instrument.save,
-// blueprint.new, blueprint.open, instrument.open) and the start or fork of a
-// managed run, which runs Python code (run.start, run.fork). A rule key with
+// one that changes something, and none of the twelve whose card never offers
+// a rule. Those are the seven commands whose card is bound to the content it
+// shows (instrument.copy, instrument.rename, instrument.remove,
+// instrument.save, blueprint.new, blueprint.open, instrument.open) and the
+// five of rule_runs_code(). A rule key with
 // a target passes when the command takes one (run.set_param, run.action,
 // intervene.set, intervene.clear) and the target is a valid name (1 to 63
 // bytes, or 1 to 255 for a point, no control characters). The bare name of
 // such a command passes too, as the check of a card's command; the saved file
 // reports a rule of it as an error, because it would allow no target.
 bool rule_command_allowed(std::string_view command);
+// The commands that can run Python code: loader.run, loader.create and
+// loader.update, which run a Python loader's script, and run.start and
+// run.fork, which start a managed run. Python loaders and run starts stay on
+// their cards: no rule applies to these commands. The file may hold a rule
+// for one, which is no error of the file, thus its other rules apply.
+bool rule_runs_code(std::string_view command);
 
 struct AgentPermissionsFile {
     AgentMode chat = AgentMode::ask;

@@ -236,13 +236,34 @@ TEST_CASE("rules allow their command; Read only, content binding and a Python ru
     CHECK_FALSE(rule_command_allowed("history.undo"));
     CHECK_FALSE(rule_command_allowed("blueprint.get"));
     CHECK_FALSE(rule_command_allowed("no.such"));
-    // No rule covers the nine commands whose card never offers one.
+    // No rule covers the twelve commands whose card never offers one: seven
+    // bound to content, and five that can run Python code.
     for (const char* never : {"instrument.copy", "instrument.rename", "instrument.remove", "instrument.save",
-                              "blueprint.new", "blueprint.open", "instrument.open", "run.start", "run.fork"}) {
+                              "blueprint.new", "blueprint.open", "instrument.open", "run.start", "run.fork",
+                              "loader.run", "loader.create", "loader.update"}) {
         INFO(never);
         REQUIRE(find_command_descriptor(never));
         CHECK_FALSE(rule_command_allowed(never));
     }
+    for (const char* code : {"run.start", "run.fork", "loader.run", "loader.create", "loader.update"})
+        CHECK(rule_runs_code(code));
+    CHECK_FALSE(rule_runs_code("loader.delete"));
+    CHECK_FALSE(rule_runs_code("instrument.save"));
+}
+
+TEST_CASE("a rule for a command that can run Python code is no error of the file and stays in it") {
+    const std::string path = dir("code-rule") + "/agent-permissions.json";
+    write(path, R"({"version": 1, "modes": {"chat": "accept_edits"},
+                    "rules": [{"agent": "claude", "command": "run.start"},
+                              {"agent": "mcp", "command": "panel.patch"}]})");
+    const AgentPermissionsRead r = read_agent_permissions(path);
+    CHECK(r.errors == 0);
+    CHECK(r.problems.empty());
+    CHECK(r.file.chat == AgentMode::accept_edits);
+    CHECK(r.file.rules == std::vector<AgentRule>{{"claude", "run.start"}, {"mcp", "panel.patch"}});
+    // A rule for a command bound to content is still an error, and the file grants nothing.
+    write(path, R"({"version": 1, "rules": [{"agent": "claude", "command": "blueprint.open"}]})");
+    CHECK(read_agent_permissions(path).errors == 1);
 }
 
 TEST_CASE("a file with an error grants nothing: no rule and no mode looser than Ask, but Read only stays") {

@@ -358,7 +358,11 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
         };
         const float x0 = b.Min.x + m.pad;
         const float x = x0 + draw_tag(dl, L, v2(x0, b.Min.y), m.row, L.accent, "PERMISSIONS") + 2.0f * m.gap;
-        text_row(b.Min.y, x, lay.notice_dismiss.x, L.secondary, "agent-permissions.json changed outside this app");
+        auto changes = [](int n) { return std::to_string(n) + (n == 1 ? " change" : " changes"); };
+        const bool folded = lay.notice_hidden > 0 && lay.notice_more.empty();
+        text_row(b.Min.y, x, lay.notice_dismiss.x, L.secondary,
+                 std::string("agent-permissions.json changed outside this app") +
+                     (folded ? ": " + changes(lay.notice_hidden) : std::string()));
         if (house_button("##chat.notice.dismiss", rr(lay.notice_dismiss), "Dismiss", "", false, false, L))
             actions.dismiss_permission_notice();
         for (size_t i = 0; i < lay.notice_lines.size() && i < in.notice.size(); ++i) {
@@ -367,12 +371,11 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
             text_row(row.y, x0, btn.empty() ? row.right() - m.pad : btn.x, L.text, in.notice[i].first);
             const std::string id = "##chat.notice." + std::to_string(i);
             if (!btn.empty() && house_button(id.c_str(), rr(btn), in.notice[i].second, "", false, false, L))
-                actions.permission_notice_act(i);
+                actions.permission_notice_act(i, in.notice[i].first);
         }
         if (!lay.notice_more.empty())
             text_row(lay.notice_more.y, x0, lay.notice_more.right() - m.pad, L.faint,
-                     std::to_string(lay.notice_hidden) + " more " + (lay.notice_hidden == 1 ? "change" : "changes") +
-                         ": Settings list the modes and the rules");
+                     std::to_string(lay.notice_hidden) + " more" + (lay.notice_hidden == 1 ? " change" : " changes"));
     }
 
     // ---- the conversation
