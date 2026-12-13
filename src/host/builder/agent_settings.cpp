@@ -3144,13 +3144,19 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
         if (!lay.zoom_label.empty())
             text_at(outer_dl, L.ui, L.ui_size, ImVec2(lay.zoom_label.x, lay.zoom_label.y + ty), L.secondary, kZoomLabel);
         const char* modifier = ImGui::GetIO().ConfigMacOSXBehaviors ? "\xe2\x8c\x98" : "Ctrl+";
-        if (house_button(L, outer_dl, lay.zoom_out, "##zoom.out", kZoomOut, zoom->half_steps > zoom->minimum))
+        const auto zoom_button = [&](const WidgetRect& r, const char* id, const char* label, bool enabled) {
+            ImGui::BeginDisabled(!enabled);
+            const bool clicked = house_button(L, outer_dl, r, id, label, enabled);
+            ImGui::EndDisabled();
+            return clicked;
+        };
+        if (zoom_button(lay.zoom_out, "##zoom.out", kZoomOut, zoom->half_steps > zoom->minimum))
             --zoom->half_steps;
         ImGui::SetItemTooltip("Zoom out (%s-)", modifier);
-        if (house_button(L, outer_dl, lay.zoom_in, "##zoom.in", "+", zoom->half_steps < zoom->maximum))
+        if (zoom_button(lay.zoom_in, "##zoom.in", "+", zoom->half_steps < zoom->maximum))
             ++zoom->half_steps;
         ImGui::SetItemTooltip("Zoom in (%s+)", modifier);
-        if (house_button(L, outer_dl, lay.zoom_reset, "##zoom.reset", "Reset", zoom->half_steps != zoom->default_steps))
+        if (zoom_button(lay.zoom_reset, "##zoom.reset", "Reset", zoom->half_steps != zoom->default_steps))
             zoom->half_steps = zoom->default_steps;
         ImGui::SetItemTooltip("Reset zoom (%s0)", modifier);
         const std::string value = std::to_string(zoom->percent()) + "%";
