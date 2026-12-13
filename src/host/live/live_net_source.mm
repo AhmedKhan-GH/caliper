@@ -675,6 +675,12 @@ public:
         return problem_;
     }
 
+    std::string display_text(const std::string& text, const std::string& fallback) const override {
+        if (!text.empty() && !contains_token(text)) return text;
+        if (!fallback.empty() && !contains_token(fallback)) return fallback;
+        return url_.display;
+    }
+
 private:
     // ---- 3.1 helpers -----------------------------------------------------------------------------
     static constexpr size_t kMaxOutgoing = 1024;   // queued for the network thread
@@ -1453,9 +1459,8 @@ private:
 
     void remember_identity(const wire::Identity& id) {
         std::lock_guard<std::mutex> g(mu_);
-        // The core and App log these names on attach and detach. Keep the wire ID for selection.
-        label_ = contains_token(id.id) ? url_.display : id.id;
-        script_ = contains_token(id.script) ? "" : id.script;
+        label_ = id.id;
+        script_ = id.script;
         pid_ = (int32_t)id.pid;
         start_ms_ = id.start_unix_ms;
     }

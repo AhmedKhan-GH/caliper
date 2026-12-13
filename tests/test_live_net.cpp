@@ -1802,7 +1802,7 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     guard.close();
 }
 
-TEST_CASE("live/net: stream diagnostics keep private link data out of the core log and status") {
+TEST_CASE("live/net: stream diagnostics keep private link data out of the core log") {
     std::string no_gpu;
     LogLines log;
     FakeProducer p;
@@ -1906,19 +1906,31 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         REQUIRE(poll_until(core, [&] { return log.has("the server reported a stream error"); }));
         CHECK_FALSE(log.has(missing));
     }
-    SUBCASE("the selected session ID contains the token") {
+    SUBCASE("session status and display names through Detach") {
+        std::string logged_id, app_name;
+        SUBCASE("the selected session ID contains the token") {
+            p.id.id = "run-" + p.token + "-1";
+            p.id.script = p.id.id + ".py";
+            logged_id = app_name = p.url().substr(0, p.url().find('?'));
+        }
+        SUBCASE("ordinary session and script names stay visible") {
+            logged_id = p.id.id;
+            app_name = p.id.script;
+        }
         // Only an ATTACH with the exact ID makes this producer send VIEWS.
-        p.id.id = "run-" + p.token + "-1";
-        p.id.script = p.id.id + ".py";
         p.views = Json::array();
         p.start();
         REQUIRE(caliper_core_live_attach_url(core, (p.url() + "&session=" + p.id.id).c_str()) == 1);
         REQUIRE(poll_until(core, [&] { return !status(core).pending; }));
         const auto st = status(core);
-        const std::string endpoint = p.url().substr(0, p.url().find('?'));
-        CHECK(st.session == endpoint);
-        CHECK(std::string(st.script).empty());
-        CHECK(log.has("attached to the stream of session '" + endpoint + "'"));
+        CHECK(st.session == p.id.id);
+        CHECK(st.script == p.id.script);
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        CHECK(net->display_text(st.script, st.session) == app_name);
+        CHECK(net->display_text("", st.session) == logged_id);
+        CHECK(log.has("attached to the stream of session '" + logged_id + "'"));
 
         // The API detach is silent. Draw the status controls on the offscreen
         // canvas and press Detach to exercise the core's detach log.
@@ -1929,8 +1941,11 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         ImGui::ActivateItemByID(window->GetID("Detach"));
         caliper_core_frame(core);
         core->canvas_mode = caliper_host::HostRenderer::CANVAS_OFFSCREEN;
+        CHECK(status(core).session == p.id.id);
         REQUIRE(caliper_core_live_poll(core) == -1);
-        CHECK(log.has("detached from session '" + endpoint + "'"));
+        CHECK(status(core).attached == 0);
+        CHECK(std::string(status(core).session).empty());
+        CHECK(log.has("detached from session '" + logged_id + "'"));
     }
     CHECK_FALSE(log.has(p.token));
     CHECK_FALSE(log.has("?token="));

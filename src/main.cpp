@@ -2688,6 +2688,15 @@ private:
         return true;
     }
 
+    // The App keeps the display name for the Event Log and stderr through Detach.
+    std::string live_display_text(const std::string& text, const std::string& fallback) const {
+#ifdef __APPLE__
+        if (auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(live_.core())))
+            return net->display_text(text, fallback);
+#endif
+        return text.empty() ? fallback : text;
+    }
+
     // After a failed attach: the session that was attached before, attached
     // again, on the page shown now.
     void restore_previous(const Previous& p) {
@@ -2704,7 +2713,7 @@ private:
         }
         caliper_live_views::set_look(live_.core(), house_view_look());
         const auto& st = live_.status();
-        live_script_ = !st.script.empty() ? st.script : p.script;
+        live_script_ = live_display_text(st.script, p.script);
         live_pid_ = st.pid ? st.pid : p.pid;
         live_url_ = p.url;
         note_live_events();   // "attached"
@@ -2828,7 +2837,7 @@ private:
         }
         caliper_live_views::set_look(live_.core(), house_view_look());
         const auto& st = live_.status();
-        live_script_ = !st.script.empty() ? st.script : !st.session.empty() ? st.session : shown;
+        live_script_ = live_display_text(st.script, st.session.empty() ? shown : st.session);
         live_pid_ = st.pid;
         live_url_ = link;
         live_frame_t_ = 0.0;

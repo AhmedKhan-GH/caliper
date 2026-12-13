@@ -595,7 +595,7 @@ int attach_url_impl(CaliperCore* core, const std::string& url) {
         return S->picker.draw(S->source.get(), key, v.name, (uint32_t)v.kind, width, look.faint, look.small_size,
                               caliper_live::now_ns());
     });
-    core->log(1, "live: attached to the stream of session '" + L->session + "'" +
+    core->log(1, "live: attached to the stream of session '" + L->net->display_text(L->session) + "'" +
                      (L->pending ? " (waiting for a session)" : ""));
     core->last_error.clear();
     return 1;
@@ -893,7 +893,8 @@ extern "C" int caliper_core_live_poll(CaliperCore* core) {
     if (L->attached && L->detach_requested) {
         // Detach clicked in the status window (performed here, between frames,
         // never inside the ImGui frame that drew the views).
-        core->log(1, "live: detached from session '" + L->session + "'");
+        const std::string name = L->net ? L->net->display_text(L->session) : L->session;
+        core->log(1, "live: detached from session '" + name + "'");
         if (L->picker_enabled) {
             teardown_attached(core, L);
             refresh_picker(L, true);
