@@ -2558,14 +2558,19 @@ void LandingScreen::draw_folder_dialog(FolderFor what) {
     ImGui::SetNextWindowSize(size);
     std::string chosen;
     bool closed = false;
-    // The dialog's rows select in the screen's teal.
-    ImGui::PushStyleColor(ImGuiCol_Header, col::selection_surface);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::selection_surface);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::selection_surface);
+    // The dialog has no selection rule. Use teal for selection and a neutral fill for hover.
+    // Both opaque blends keep the fill visible on ground and the text legible on top.
+    const ImU32 selection = ImAlphaBlendColors(col::ground, sternbild::with_alpha(col::selection_mark, 153));
+    const ImU32 hover = ImAlphaBlendColors(col::ground, sternbild::with_alpha(col::faint, 172));
+    ImGui::PushStyleColor(ImGuiCol_Header, selection);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, selection);
+    // Tiles and Content use the disabled text color for selectable folder details.
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, col::parchment);
     const bool answered = dialog->display(key, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                                  ImGuiWindowFlags_NoSavedSettings,
                         size, size);
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     if (answered) {
         if (dialog->isOk()) chosen = dialog->getCurrentPath();
         closed = true;
