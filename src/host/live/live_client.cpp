@@ -132,7 +132,9 @@ struct CaliperLiveSegment {
     int              table_index = -1;   // control-table row, -1 once removed
     uint32_t         inflight = 0;       // client-local: acquired, unpublished slots
     bool             removed = false;
-
+#ifdef __linux__
+    struct stat      identity{};         // the mapping keeps this inode alive
+#endif
 };
 
 struct CaliperLiveClient {
@@ -314,6 +316,7 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     using R = CaliperLiveSegment*;
     using D = CaliperLiveViewDesc;
     if (!c) return fail<R>(nullptr, "live_add_view: null client");
+    if (c->ctl->client_pid != getpid()) return fail<R>(nullptr, "live_add_view: inherited client");
     if (!d || d->struct_size < sizeof(D))
         return fail<R>(nullptr, "live_add_view: null/short CaliperLiveViewDesc");
     if (!d->name || !d->name[0] || std::strlen(d->name) >= CALIPER_LIVE_NAME_MAX)
@@ -384,10 +387,11 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     NewShm view;
     s->mapping = view.create(shm, L.segment_bytes, &err_no);
 #ifdef __APPLE__
-    if (!s->mapping && err_no == EEXIST) {   // leaked by a crashed owner of this session
-        shm_unlink(shm.c_str());
+    if (!s->mapping && err_no == EEXIST && reclaim_orphan_view(c->session, shm))
         s->mapping = view.create(shm, L.segment_bytes, &err_no);
-    }
+#else
+    if (s->mapping && fstat(view.fd, &s->identity) != 0)
+        return vfail(std::string("fstat(view): ") + std::strerror(errno));
 #endif
     if (!s->mapping) return vfail("cannot allocate shm '" + shm + "': " + std::strerror(err_no));
 
@@ -463,10 +467,17 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
     return c->rows[row];
 }
 
-static void unlink_row(CaliperLiveClient* c, int row) {
+static bool unlink_view(CaliperLiveSegment* s) {
+#ifdef __linux__
+    return unlink_owned_shm(s->name, s->identity);
+#else
+    return shm_unlink(s->name.c_str()) == 0 || errno == ENOENT;
+#endif
+}
+
+static void release_row(CaliperLiveClient* c, int row) {
     CaliperLiveSegment* s = c->rows[row];
     if (!s) return;
-    shm_unlink(s->name.c_str());
     s->removed = true;
     s->table_index = -1;
     c->rows[row] = nullptr;
@@ -475,13 +486,16 @@ static void unlink_row(CaliperLiveClient* c, int row) {
 
 int caliper_live_client_remove_view(CaliperLiveClient* c, CaliperLiveSegment* s) {
     if (!c || !s) return fail(0, "live_remove_view: null client/segment");
+    if (c->ctl->client_pid != getpid()) return fail(0, "live_remove_view: inherited client");
     const int row = s->table_index;
     if (row < 0 || row >= CALIPER_LIVE_MAX_VIEWS || c->rows[row] != s)
         return fail(0, "live_remove_view: segment is not in this session");
     c->table_begin();
-    std::memset(&c->ctl->views[row], 0, sizeof(CaliperLiveViewEntry));
+    const bool removed = unlink_view(s);
+    if (removed) c->ctl->views[row] = {};
     c->table_end();
-    unlink_row(c, row);
+    if (!removed) return fail(0, "live_remove_view: cannot unlink view");
+    release_row(c, row);
     c->write_file();
     live_err().clear();
     return 1;
@@ -489,22 +503,32 @@ int caliper_live_client_remove_view(CaliperLiveClient* c, CaliperLiveSegment* s)
 
 void caliper_live_client_close(CaliperLiveClient* c) {
     if (!c) return;
-    // The file goes first: a lister never sees a closing session as live.
-    if (!c->file.empty()) {
-        if (c->file_fd >= 0) {
-            remove_session_file(c->file, c->meta, c->file_fd);
-            close(c->file_fd);
+    // A fork worker owns only its local references. Its parent or a
+    // replacement can still use the names when the worker exits.
+    if (c->ctl->client_pid == getpid()) {
+        store_release(&c->ctl->state, (uint32_t)CALIPER_LIVE_SESSION_CLOSED);
+        bool complete = true;
+        c->table_begin();
+        for (int i = 0; i < CALIPER_LIVE_MAX_VIEWS; ++i) {
+            if (!c->rows[i]) continue;
+            if (unlink_view(c->rows[i])) c->ctl->views[i] = {};
+            else complete = false;
         }
-        std::lock_guard<std::mutex> lk(files_mu());
-        files_open().erase(c->file);
+        c->table_end();
+#ifdef __linux__
+        struct stat identity{};
+        complete = complete && fstat(c->ctl_fd, &identity) == 0 && unlink_owned_shm(c->ctl_shm, identity);
+#else
+        complete = complete && (shm_unlink(c->ctl_shm.c_str()) == 0 || errno == ENOENT);
+#endif
+        if (!c->file.empty()) {
+            if (complete && c->file_fd >= 0) remove_session_file(c->file, c->meta, c->file_fd);
+            std::lock_guard<std::mutex> lk(files_mu());
+            files_open().erase(c->file);
+        }
     }
-    store_release(&c->ctl->state, (uint32_t)CALIPER_LIVE_SESSION_CLOSED);
-    c->table_begin();
-    for (int i = 0; i < CALIPER_LIVE_MAX_VIEWS; ++i)
-        if (c->rows[i]) c->ctl->views[i].state = CALIPER_LIVE_ENTRY_FREE;
-    c->table_end();
-    for (int i = 0; i < CALIPER_LIVE_MAX_VIEWS; ++i) unlink_row(c, i);
-    shm_unlink(c->ctl_shm.c_str());
+    for (int i = 0; i < CALIPER_LIVE_MAX_VIEWS; ++i) release_row(c, i);
+    if (c->file_fd >= 0) close(c->file_fd);
     if (c->ctl_fd >= 0) close(c->ctl_fd);
     delete c;
 }

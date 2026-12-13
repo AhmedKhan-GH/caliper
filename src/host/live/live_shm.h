@@ -529,6 +529,19 @@ inline void remove_session_file(const std::string& path, const SessionFile& owne
     if (session_file_matches(path, identity)) unlink(path.c_str());
 }
 
+#ifdef __linux__
+// A replacement means the original name has already gone. The caller
+// keeps the original inode pinned through the comparison.
+inline bool unlink_owned_shm(const std::string& name, const struct stat& identity) {
+    struct stat current{};
+    if (lstat(("/dev/shm" + name).c_str(), &current) != 0) return errno == ENOENT;
+    if (!same_file(identity, current)) return true;
+    return shm_unlink(name.c_str()) == 0 || errno == ENOENT;
+}
+#else
+bool reclaim_orphan_view(const std::string& session, const std::string& name);
+#endif
+
 // The client and the lister use the same control ownership checks.
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale = nullptr);
 

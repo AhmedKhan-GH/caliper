@@ -501,10 +501,11 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
     const auto* h = static_cast<const CaliperLiveSegmentHeader*>(p);
     const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && h->version == CALIPER_LIVE_PROTOCOL_VERSION &&
                        h->struct_size >= sizeof(*h) && h->segment_bytes == (uint64_t)st.st_size &&
-                       h->writer_pid == pid && h->view_id == id;
+                       h->view_id == id && h->writer_pid > 0 &&
+                       (pid ? h->writer_pid == pid : !pid_alive(h->writer_pid));
     // A legacy Darwin record can pair an empty control with an empty view.
     const bool empty = ctl && !ctl->magic && !h->magic && !h->writer_pid && !h->view_id;
-    munmap(p, sizeof(*h));
+    auto mapping = own_mapping(p, sizeof(*h));
     if (!owned && !empty) return false;
 
     if (!ctl) {
@@ -513,11 +514,10 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
         if (errno != ENOENT) return false;
     }
 #ifdef __linux__
-    struct stat current{};
-    if (lstat(("/dev/shm" + name).c_str(), &current) != 0) return errno == ENOENT;
-    if (!same_file(st, current)) return false;
-#endif
+    return unlink_owned_shm(name, st);
+#else
     return shm_unlink(name.c_str()) == 0 || errno == ENOENT;
+#endif
 }
 
 bool control_is_current(const std::string& session, const struct stat& identity,
@@ -541,6 +541,15 @@ bool control_is_current(const std::string& session, const struct stat& identity,
 }
 
 }  // namespace
+
+#ifdef __APPLE__
+bool reclaim_orphan_view(const std::string& session, const std::string& name) {
+    // A new client owns the control, but a collision alone does not prove
+    // that the previous view writer died. Check the writer in the header.
+    const CtlPeek ctl = peek_ctl(session);
+    return ctl.ok && ctl.client_pid == getpid() && reclaim_view(session, name, 0, &ctl);
+}
+#endif
 
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const std::string name = ctl_name(session);

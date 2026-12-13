@@ -143,6 +143,7 @@ int producer(const char* root, const char* token) {
             // Keep the inherited descriptors open until the test releases us.
             if (!transfer(STDOUT_FILENO, &reply, true)) _exit(1);
             transfer(STDIN_FILENO, &command, false);
+            client.reset();
             _exit(0);
         }
 #endif
@@ -422,6 +423,21 @@ TEST_CASE("live/posix: discovery retries incomplete cleanup and finishes without
     CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
 }
 
+TEST_CASE("live/posix: a name collision does not confer view ownership") {
+    Session test;
+    auto client = open_client(test.root.c_str(), test.token.c_str());
+    REQUIRE(client);
+    const auto name = seg_name(test.token, 1);
+    const int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    REQUIRE(fd >= 0);
+    auto d = points(2);
+    CHECK_FALSE(caliper_live_client_add_view(client.get(), &d));
+    CHECK(shm_exists(name));
+    CHECK(shm_unlink(name.c_str()) == 0);
+    close(fd);
+    REQUIRE(caliper_live_client_add_view(client.get(), &d));
+}
+
 TEST_CASE("live/posix: close removes only its own write-only record") {
     Session test;
     REQUIRE(ensure_dir(sessions_dir(test.root)));
@@ -541,6 +557,16 @@ TEST_CASE("live/posix: a fork worker cannot pin a dead session or an unfinished 
     REQUIRE(fd >= 0);
     const bool inherited = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
     CHECK(inherited);
+    // A competing cleanup must leave the record available for a retry.
+    struct flock lock{};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    REQUIRE(fcntl(fd, F_OFD_SETLK, &lock) == 0);
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK(std::filesystem::exists(path));
+    CHECK(shm_exists(ctl_name(test.token)));
+    lock.l_type = F_UNLCK;
+    REQUIRE(fcntl(fd, F_OFD_SETLK, &lock) == 0);
     void* p = mmap(nullptr, ctl_bytes(), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     REQUIRE(p != MAP_FAILED);
@@ -560,6 +586,8 @@ TEST_CASE("live/posix: a fork worker cannot pin a dead session or an unfinished 
     child.send('q');
     char byte;
     CHECK(read(child.fd, &byte, 1) == 0);
+    CHECK(shm_exists(ctl_name(test.token)));
+    CHECK(shm_exists(seg_name(test.token, 1)));
 }
 
 TEST_CASE("live/posix: proc stat identity and allocation refusal") {
