@@ -32,6 +32,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -2302,6 +2303,10 @@ struct UiPanelHost::Impl {
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> shown_scene_sources;
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> pending_scene_sources;
     UiPanelDrawOutput pending_output;
+    // Display states at the script frame of a pending upload, and the keys
+    // that a scan staged for it.
+    nlohmann::json pending_states;
+    std::set<std::string> pending_scan_keys;
     std::int64_t upload_start = 0;
     std::function<bool()> uploads_done;
     std::optional<std::int64_t> shown_step;
@@ -2680,6 +2685,16 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_input = std::move(impl_->pending_input);
             impl_->shown_scene_sources = std::move(impl_->pending_scene_sources);
             out = std::move(impl_->pending_output);
+            // Keep display edits made while the frame waited. A scan staged
+            // its keys privately, so those inputs are not display values.
+            auto& writes = out.state_writes;
+            writes.erase(std::remove_if(writes.begin(), writes.end(), [&](const UiStateWrite& write) {
+                if (impl_->pending_scan_keys.count(write.id)) return false;
+                const auto before = impl_->pending_states.find(write.id);
+                const auto now = input.states.find(write.id);
+                if (before == impl_->pending_states.end()) return now != input.states.end();
+                return now == input.states.end() || *before != *now;
+            }), writes.end());
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;
@@ -3155,6 +3170,9 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (caliper_load::file) impl_->upload_start = caliper_load::now();
         impl_->uploads_done = std::move(done);
         out.state_writes = std::move(res.state_writes);
+        impl_->pending_states = input.states;
+        impl_->pending_scan_keys.clear();
+        for (const auto& [id, value] : impl_->scan_writes.items()) impl_->pending_scan_keys.insert(id);
         flush_scan_writes();
         out.pick_write = std::move(res.pick_write);
         out.pick_writes = std::move(res.pick_writes);
