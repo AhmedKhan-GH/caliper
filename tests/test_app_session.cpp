@@ -2654,6 +2654,18 @@ TEST_CASE("app session: the status bar and the settings say when the file still 
     REQUIRE(s.set_agent_mode(cb::AgentPrincipal::chat, cb::AgentMode::ask).ok());
     CHECK(caliper_host::allow_all_status(s) == "allow all for MCP clients");
     CHECK(caliper_host::permission_save_note(s).empty());
+    // The person edits the file and leaves errors: the note names their count
+    // and the first, and the file grants nothing, Allow all included.
+    std::ofstream(o.permissions_file, std::ios::binary | std::ios::trunc)
+        << R"({"version": 1, "extra": 1, "modes": {"mcp": "allow_all"},
+              "rules": [{"agent": "claude", "command": "blueprint.open"}]})";
+    fs::permissions(o.permissions_file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    CHECK(s.refresh_permissions());
+    const std::string errors = caliper_host::permission_save_note(s);
+    CHECK(errors.rfind("The agent permissions file has 2 errors, so it grants nothing until you fix them. "
+                       "First error: Ignored the unknown field extra.",
+                       0) == 0);
+    CHECK(caliper_host::allow_all_status(s).empty());
     s.close();
     opened.session.reset();
     fs::remove_all(root, ec);

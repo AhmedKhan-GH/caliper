@@ -883,6 +883,17 @@ struct AppSession::Impl {
 
     // ---- the frame loop ----------------------------------------------------
 
+    // Said once for each reload of the permissions file, as at open: Allow
+    // all while it is on, and the count of errors while the file has any.
+    void say_permissions_reloaded(const cb::Session& s) {
+        std::string detail = "reloaded";
+        if (const std::string allow_all = allow_all_status(s); !allow_all.empty()) detail += ", " + allow_all;
+        if (const std::size_t n = s.permission_problems().size(); n > 0)
+            detail += ", " + std::to_string(n) + (n == 1 ? " error" : " errors") + ", so it grants nothing";
+        say("agent-permissions.json " + detail);
+        log("permissions", "agent-permissions.json", detail);
+    }
+
     void note(const cb::JournalEvent& e) {
         const bool agent = e.origin == cb::CommandOrigin::agent || e.origin == cb::CommandOrigin::mcp;
         bool staged_new = false;
@@ -1034,6 +1045,9 @@ struct AppSession::Impl {
         // The run events of what the attached script changed; the ring is
         // safe while a worker holds the registry.
         if (s) run_ctl.feed(s->events());
+        // A change of agent-permissions.json on disk shows in Settings, the
+        // chat header, the banner and the status bar from this frame on.
+        if (s && s->refresh_permissions()) say_permissions_reloaded(*s);
         if (!s || worker_busy()) return;
         s->reconcile_hosts();
         for (const auto& id : requested_stops) {
@@ -1588,9 +1602,19 @@ std::string allow_all_status(const caliper_builder::Session& s) {
 
 std::string permission_save_note(const caliper_builder::Session& s) {
     namespace cb = caliper_builder;
+    // The count and the first error only: the note is measured on each
+    // frame, and a reload shows the next error at once after each fix.
+    std::string errors;
+    if (const std::vector<std::string> problems = s.permission_problems(); !problems.empty()) {
+        const std::size_t n = problems.size();
+        errors = "The agent permissions file has " + std::to_string(n) + (n == 1 ? " error" : " errors") +
+                 ", so it grants nothing until you fix them. First error: " + problems.front();
+        if (errors.back() != '.') errors += '.';
+    }
     std::string out = s.permission_save_error();
-    if (out.empty()) return out;
+    if (out.empty()) return errors;
     if (out.back() != '.') out += '.';
+    if (!errors.empty()) out = errors + " " + out;
     for (const auto& who : {std::pair<cb::AgentPrincipal, const char*>{cb::AgentPrincipal::chat, "Side chat"},
                             std::pair<cb::AgentPrincipal, const char*>{cb::AgentPrincipal::mcp, "MCP clients"}}) {
         const cb::AgentMode saved = s.saved_agent_mode(who.first);
