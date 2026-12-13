@@ -44,6 +44,9 @@ Select **Home** or press `Esc`, then select **Projects**. **Current Run** shows 
 
 The instrument's run bar shows the checkpoint as **Step**. **Batch Accuracy** and **Loss** show their sample steps when they differ from the checkpoint. Class-Axis Projection shows the test probe step, which can also differ from the cursor step.
 
+Compare the checkpoint and sample steps in [Current Run on Home](../assets/desktop/home.png) and [Class-Axis Projection at step 400](../assets/desktop/projection.png).
+The demo stores instrument blueprints in `examples/mnist/instruments/` and shared UI pieces in `examples/mnist/pieces/`.
+
 In an empty **Chat** with an agent selected, select a starter question to fill the draft. Select **Send** when the draft is ready.
 
 After the run finishes, select **Run Again** in the instrument header. Caliper starts a new run with the same launch options and keeps the earlier run in the workspace. The instrument shows a guide while it waits for the new run to connect.
