@@ -489,6 +489,233 @@ def cpu_reader(cuda_session, posix_exe):
             proc.stdout.close()
 
 
+@contextmanager
+def cuda_reader(exe, token, path, device):
+    proc = subprocess.Popen([exe, "--read-cuda", token, path, str(device.index)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+
+    def request(command=None):
+        if command is not None:
+            proc.stdin.write(command.encode() + b"\n")
+        assert select.select([proc.stdout], [], [], READER_GUARD_S)[0], "POSIX reader hung"
+        return proc.stdout.readline().decode().split()
+
+    try:
+        ready = request()
+        if not ready and proc.wait(timeout=READER_GUARD_S) == 77 and os.environ.get("CALIPER_REQUIRE_GPU") != "1":
+            pytest.skip("POSIX test binary lacks the CUDA kernel")
+        assert ready == ["ready", str(proc.pid), str(device.index)]
+        yield proc.pid, request
+        proc.stdin.close()
+        assert proc.wait(timeout=READER_GUARD_S) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc.stdin.close()
+        proc.stdout.close()
+
+
+def _second_reader(exe, token):
+    """Open a CPU reader of ``token`` in another process. True when the reader lock admits it."""
+    proc = subprocess.Popen([exe, "--read-session", token], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = proc.communicate(b"\n", timeout=READER_GUARD_S)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    if proc.returncode == 0:
+        assert out == b"ready\n"
+        return True
+    assert proc.returncode == 1 and b"one viewer per session" in err, err
+    return False
+
+
+def _mapped_slot(pid, base, info):
+    # Match both processes to file offset zero of the producer's actual inode.
+    st = os.stat("/dev/shm" + info["segment"])
+    for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+        extent, mode, offset, dev, ino, *_ = line.split()
+        start, end = (int(v, 16) for v in extent.split("-"))
+        if start == base:
+            assert end - start == st.st_size == info["segment_bytes"]
+            assert mode == "rw-s" and int(offset, 16) == 0
+            assert os.makedev(*(int(v, 16) for v in dev.split(":"))) == st.st_dev
+            assert int(ino) == st.st_ino
+            return
+    pytest.fail("slot base is not a shared mapping")
+
+
+def _publish_points(t, device, rows, value):
+    import caliper
+
+    # Independent references from the inputs, including padding and axis bounds.
+    xy = np.arange(rows * 2, dtype=np.float32).reshape(rows, 2) + value
+    labels = np.arange(rows, dtype=np.float32)[::-1].copy() - value
+    payload = np.pad(xy, ((0, 0), (0, 1)))
+    bounds = np.stack((payload.min(0), payload.max(0)), axis=1)
+    stats = np.array([labels.min(), labels.max(), *bounds.flat], dtype=np.float32)
+    old = t.segment("points")
+    before = old.published()[1] if old else 0
+    assert caliper.points(torch.tensor(xy, device=device), torch.tensor(labels, device=device), rate=0)
+    seg = t.segment("points")
+    assert wait_for(lambda: seg.published()[1] > (before if seg is old else 0))
+    idx, seq = seg.published()
+    assert seg.slot_meta(idx)["seq"] == seq
+    info = seg.info()
+    _mapped_slot(os.getpid(), info["host_ptr"], info)
+    slot = caliper._session_route.ring._views["points"].slots[idx]
+    for tensor, key in ((slot.payload, "slot_offsets"), (slot.aux, "aux_offsets"), (slot.stats, "stats_offsets")):
+        assert tensor.device == device
+        assert tensor.data_ptr() == info["host_ptr"] + info[key][idx]
+    return info, idx, seq, (payload, labels, stats)
+
+
+def _hold(reader, frame):
+    pid, request = reader
+    info, idx, published, arrays = frame
+    state, *fields = request("points")
+    assert state == "held"
+    key, seq, slot, context, base, size, *regions = map(int, fields)
+    assert (key, seq, slot) == (int(info["segment"].rsplit("-v", 1)[1]), published, idx)
+    assert context and size == info["segment_bytes"]
+    _mapped_slot(pid, base, info)
+    offsets = ("slot_offsets", "aux_offsets", "stats_offsets")
+    assert regions == [x for k, a in zip(offsets, arrays) for x in (base + info[k][slot], a.nbytes)]
+    return (key, seq), arrays
+
+
+def _finish(reader, expected):
+    _, request = reader
+    key, seq, *digests = map(int, request("finish"))
+    identity, arrays = expected
+    assert (key, seq) == identity
+    assert len(digests) == 2 * len(arrays)
+    for array, cpu, gpu in zip(arrays, digests[::2], digests[1::2]):
+        # FNV-1a 64-bit over every byte in order, independently of either reader.
+        h = 14695981039346656037
+        for b in array.tobytes():
+            h = ((h ^ b) * 1099511628211) % (1 << 64)
+        assert cpu == h == gpu
+
+
+@pytest.mark.gpu
+def test_cuda_reader_claims_and_replacement(cuda_session, cuda_device, posix_exe):
+    import caliper
+
+    t = cuda_session
+    with cuda_reader(posix_exe, t.session, t.session_file, cuda_device) as reader:
+        reader_pid, request = reader
+        first = _hold(reader, _publish_points(t, cuda_device, 4, 1))
+        old = t.segment("points")
+        a, _ = old.published()
+        assert old.claims() == (a, -1)
+        assert request("points") == ["pending"]
+        next_frame = _publish_points(t, cuda_device, 4, 11)
+        # Reject the provisional claim after the handoff. Moving the old
+        # slot back to current would let a writer miss it between loads.
+        assert request(f"after {next_frame[2]} points") == ["pending"]
+        assert old.claims() == (-1, a)
+        second = _hold(reader, next_frame)
+        b, _ = old.published()
+        assert b != a and old.claims() == (b, a)
+        # Both reads stay pending. Only the third slot is free for the writer.
+        skipped = _publish_points(t, cuda_device, 4, 21)
+        assert skipped[1] not in (a, b) and old.claims() == (b, a)
+        assert request("points") == ["pending"]
+        _finish(reader, first)
+        assert old.claims() == (b, -1)
+        latest = _publish_points(t, cuda_device, 4, 31)
+        assert latest[1] == a
+        third = _hold(reader, latest)
+        assert old.claims() == (a, b)
+        _finish(reader, second)
+        assert old.claims() == (a, -1)
+
+        replacement = _hold(reader, _publish_points(t, cuda_device, 5, 41))
+        assert replacement[0][0] != third[0][0]
+        old_name = old.info()["segment"]
+        assert not live._ext().shm_exists(old_name)
+        assert old.claims() == (a, -1)
+        _finish(reader, third)
+        assert old.claims() == (-1, -1)
+        assert f"/dev/shm{old_name} (deleted)" not in Path(f"/proc/{reader_pid}/maps").read_text()
+        current = t.segment("points")
+        claimed = (current.published()[0], -1)
+        assert current.claims() == claimed
+        assert request("detach") == ["detached"] and not t.attached()
+        # The pending read keeps its claim and the reader lock after its source
+        # goes. No reader of this or another process is admitted, and the
+        # session list names the holder.
+        assert request("attach") == ["refused"]
+        assert not _second_reader(posix_exe, t.session)
+        [entry] = [s for s in live.list_sessions() if s["session"] == t.session]
+        assert entry["viewer_pid"] == reader_pid
+        assert current.claims() == claimed
+        _finish(reader, replacement)
+        assert current.claims() == (-1, -1)
+        assert _second_reader(posix_exe, t.session)
+        assert request("attach") == ["attached"]
+        assert request("alive") == ["1"]
+        assert caliper.series(torch.tensor(1., device=cuda_device), name="history", rate=0)
+        assert request("history") == ["pending"]
+        assert t.segment("history").claims() == (-1, -1)
+
+
+def _cuda_producer(pipe, ordinal):
+    import caliper
+
+    torch.cuda.set_device(ordinal)
+    t = caliper.session(auto_launch=False)
+    pipe.send((t.session, t.session_file))
+    pipe.recv()
+    pipe.send(_publish_points(t, torch.device("cuda", ordinal), 4, 51))
+    pipe.recv()  # wait for SIGKILL with the reader event pending
+
+
+@pytest.mark.gpu
+def test_cuda_reader_survives_producer_death(root, cuda_device, posix_exe):
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    producer = ctx.Process(target=_cuda_producer, args=(child, cuda_device.index))
+    producer.start()
+    child.close()
+    try:
+        assert parent.poll(READER_GUARD_S)
+        token, path = parent.recv()
+        with cuda_reader(posix_exe, token, path, cuda_device) as reader:
+            _, request = reader
+            parent.send("publish")
+            assert parent.poll(READER_GUARD_S)
+            frame = parent.recv()
+            held = _hold(reader, frame)
+            producer.kill()
+            producer.join(READER_GUARD_S)
+            assert producer.exitcode == -signal.SIGKILL
+            assert request("alive") == ["0"]
+            assert live.list_sessions() == []
+            assert not Path(path).exists() and not live._ext().shm_exists(frame[0]["segment"])
+            with live.SessionTransport.open(session=token) as replacement:
+                slots = alloc_slots(replacement, "points", heatmap_spec(4, 4, "cpu"))
+                slots[0].payload.fill_(7)
+                replacement.publish("points", slots[0], meta(0))
+                new = replacement.segment("points")
+                assert new.info()["segment"] == frame[0]["segment"]
+                assert request("points") == ["pending"]
+                _finish(reader, held)
+                assert new.claims() == (-1, -1)
+    finally:
+        if producer.is_alive():
+            producer.kill()
+        producer.join(READER_GUARD_S)
+        parent.close()
+        live.list_sessions()  # reclaim the private names also on an assertion failure
+
+
 @pytest.mark.gpu
 def test_cuda_snapshot_waits_for_writer_stream_and_cpu_claim(cuda_session, cuda_device, cpu_reader, posix_exe):
     from concurrent.futures import ThreadPoolExecutor

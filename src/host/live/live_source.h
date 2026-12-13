@@ -375,6 +375,7 @@ struct SessionEntry {
     uint64_t    start_unix_ms = 0;
     int32_t     view_count = 0;
     int32_t     viewer_pid = 0;
+    bool        viewed = false;     // Linux: a reader holds the reader lock, with or without a PID
     bool        alive = false;      // the process runs and its session is open
     bool        starting = false;   // the process runs, its control segment is not there yet
     std::vector<std::string> views; // view names, from the session file
@@ -413,7 +414,7 @@ inline SessionState session_state(const SessionEntry& e) {
     if (e.protocol != (int32_t)CALIPER_LIVE_PROTOCOL_VERSION) return SessionState::Incompatible;
     if (e.starting) return SessionState::Starting;
     if (!e.alive) return SessionState::Closing;
-    if (e.viewer_pid) return SessionState::Viewed;
+    if (e.viewed || e.viewer_pid) return SessionState::Viewed;
     return SessionState::Running;
 }
 inline bool can_attach(const SessionEntry& e) {

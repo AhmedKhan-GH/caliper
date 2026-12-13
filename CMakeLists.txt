@@ -607,6 +607,8 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_target_properties(caliper_live_posix PROPERTIES
             OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
         target_link_libraries(caliper_live_posix PUBLIC "-framework Foundation" "-framework Metal")
+    else()
+        target_link_libraries(caliper_live_posix PUBLIC ${CMAKE_DL_LIBS})
     endif()
 endif()
 
@@ -942,6 +944,18 @@ if(BUILD_TESTS)
             add_library(caliper_live_writer_hold MODULE tests/live_writer_hold.c)
             add_dependencies(caliper_live_posix_tests caliper_live_writer_hold)
             target_link_options(caliper_live_posix_tests PRIVATE "LINKER:--wrap=posix_fallocate")
+            if(USE_CUDA AND CUDAToolkit_NVCC_EXECUTABLE AND TARGET CUDA::cudart)
+                # Only this test needs a kernel. The POSIX reader and wheel
+                # still build without the CUDA compiler, headers or runtime.
+                set(_live_kernel "${CMAKE_CURRENT_BINARY_DIR}/live_cuda.o")
+                add_custom_command(OUTPUT "${_live_kernel}"
+                    COMMAND "${CUDAToolkit_NVCC_EXECUTABLE}" -c -Xcompiler=-fPIC
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_cuda.cu" -o "${_live_kernel}"
+                    DEPENDS tests/live_cuda.cu VERBATIM)
+                target_sources(caliper_live_posix_tests PRIVATE "${_live_kernel}")
+                target_link_libraries(caliper_live_posix_tests PRIVATE CUDA::cudart)
+                target_compile_definitions(caliper_live_posix_tests PRIVATE CALIPER_TEST_LIVE_CUDA)
+            endif()
         endif()
         add_test(NAME caliper_live_posix_tests COMMAND caliper_live_posix_tests)
         set_tests_properties(caliper_live_posix_tests PROPERTIES SKIP_RETURN_CODE 77)

@@ -183,7 +183,9 @@ A lock belongs to an open file description, and a fork child shares the descript
 
 A view has no lock. The control outlives its views, and the client links only complete objects, so the control vouches for each view that its table names. Cleanup leaves an object that is not a complete view of the dead producer. When a view name is already in use, the client leaves that object in place and gives the new view the next id.
 
-The reader takes an `F_OFD_SETLK` lock on byte 1 of the control segment for as long as it is attached. This lock admits one reader, and the heartbeat reports only demand. One cleanup at a time holds the same type of lock on byte 0. Session file replacement and stale file removal take an exclusive `flock` on `<data_root>/live/.lock`. The client waits for this lock, but the session list does not wait.
+The reader takes an `F_OFD_SETLK` lock on byte 1 of the control segment for as long as it is attached. This lock admits one reader, and the heartbeat reports only demand. The session list tests the lock with `F_OFD_GETLK`, which takes no lock, and it reports a viewer while the lock has a holder. A pending CUDA read keeps the lock until it releases its slot claim, also after its source detaches. Thus a second reader cannot clear that claim while a kernel still reads the slot.
+
+One cleanup at a time holds an `F_OFD_SETLK` lock on byte 0. Session file replacement and stale file removal take an exclusive `flock` on `<data_root>/live/.lock`. The client waits for this lock, but the session list does not wait.
 
 macOS has one PID namespace and no file locks on POSIX shared memory. There, the PID in the control and the heartbeat keep their functions.
 
@@ -233,6 +235,19 @@ It initializes the header before it links the file to the POSIX name.
 The client records each view name in the control table before the link. Readers see the row only after the client completes the table update.
 The Linux client gives callers the CPU address through `host_ptr`.
 On macOS, each Metal buffer keeps its mapping until the last reference to the buffer ends.
+
+The private Linux CUDA reader requires a session file with the same token, producer PID, start time and boot identity as the control segment.
+It compares stored values and makes no process lookup.
+It checks both pageable memory attributes on the device of the active stream.
+The kernel reads the payload, optional point labels and published statistics at their addresses in the reader mapping.
+The file size, view shape and segment header bound each region.
+A series uses one unclaimed slot and stays on the CPU.
+
+The reader records an event after the last read on that stream.
+Each pending read shares the reader lock with its source.
+The claim, the view mapping and the reader lock stay valid through completion, even after detach, view replacement or producer exit.
+If an event fails, the reader tries to drain the stream.
+If the drain also fails, it keeps the claim, the mappings and the reader lock until process exit.
 
 Client calls run from one thread at a time per client and serialize under the Python GIL. `caliper_live_client_attached` and session list functions are thread-safe. Viewer calls (`caliper_core_live_*`) run on the frame thread only.
 
