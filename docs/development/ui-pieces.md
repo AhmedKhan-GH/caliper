@@ -1,6 +1,6 @@
 # UI Pieces
 
-UI pieces are sandboxed Luau scripts that draw custom interactive panels each frame in Caliper App and Caliper JS. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its script drives an immediate-mode interface over Dear ImGui, ImPlot, a clipped 2-D draw list, and GPU scene viewports. One C++17 runtime executes identical scripts natively on Metal and Vulkan and inside `caliper-views.wasm` on WebGPU. UI pieces follow [UI Principles](ui-principles.md) and share the manifest, content hash, and review gate of GPU pieces ([Graphics and Pieces](graphics-and-pieces.md)). Saved blueprints, C++ instruments over Instrument ABI, and native Caliper App chrome stay unchanged.
+UI pieces are sandboxed Luau scripts that draw custom interactive panels in Caliper App and Caliper Web. Each UI piece adds a fourth file, `ui.luau`, to the piece folder format. Its immediate-mode interface uses Dear ImGui, ImPlot, a clipped 2-D draw list, and GPU scene viewports. The same C++17 runtime executes scripts on Metal and Vulkan and in `caliper-views.wasm` on WebGPU. UI pieces share the manifest, content hash, and review gate of GPU pieces. See [UI Principles](ui-principles.md) and [Graphics and Pieces](graphics-and-pieces.md).
 
 ```mermaid
 flowchart LR
@@ -9,14 +9,14 @@ flowchart LR
     comp --> vm["Sandboxed Luau VM"]
     vm --> bind["ImGui, ImPlot, and Draw List"]
     bind --> app["Caliper App (Metal or Vulkan)"]
-    bind --> web["Caliper JS (caliper-views.wasm)"]
+    bind --> web["Caliper Web (caliper-views.wasm)"]
     vm --> out["Outbound Command Buffer"]
     out --> queue["CommandQueue"]
 ```
 
 ## Piece Format
 
-A UI piece places one optional script file, `ui.luau`, inside the piece folder beside `piece.toml`. Optional WGSL files (`common.wgsl`, `derive.wgsl`, and `draw.wgsl`) live in that same folder when the piece also runs GPU passes. In `piece.toml`, an optional `[ui]` table sets frame limits and interface metadata. Inline `[[piece]]` definitions inside a blueprint store the script under `files.ui` beside `files.common`, `files.derive`, and `files.draw`.
+A UI piece places one optional script file, `ui.luau`, inside the piece folder beside `piece.toml`. Optional WGSL files (`common.wgsl`, `derive.wgsl`, and `draw.wgsl`) live in that same folder when the piece also runs GPU passes. In `piece.toml`, an optional `[ui]` table sets the frame quality budget and interface metadata. Inline `[[piece]]` definitions inside a blueprint store the script under `files.ui` beside `files.common`, `files.derive`, and `files.draw`.
 
 ### Format Decision
 
@@ -105,17 +105,27 @@ return {
 }
 ```
 
-Before each frame, the runtime opens a clipped, scrollable Dear ImGui child region sized to the panel content rectangle. It then pushes a unique `PushID` scope for that panel and program. Widget identifiers inside one UI piece never collide with widgets in adjacent panels or Caliper App chrome. After `draw(ctx)` returns, the runtime pops the ID scope, closes the child region, and drains outbound commands once panel draw finishes.
+Before a piece draws, the runtime opens a clipped, scrollable Dear ImGui child region that fits the panel body. A unique `PushID` scope gives each panel and program its own widget IDs. After `draw(ctx)` returns, the runtime pops the ID scope and closes the child region.
+
+### Complete Frames
+
+Each live UI piece draws in a private context. Widget calls return results to the script in the same draw. The display replays complete frames, with the textures and visible overlays that belong to each frame. While the next frame is incomplete, the panel keeps the last complete frame. The runtime publishes linked state, hover, selection, and cursor updates when it accepts the complete result. A companion panel can read those updates on its next eligible draw.
+
+### Panel Controls
+
+When a script runs across display frames, the panel shows **Held**, the elapsed time for the current load or draw, and **Stop**. Elapsed time includes the time between browser slices. Select **Stop** to cancel the current load or draw. The panel discards unfinished results, keeps the last complete body, and shows **Stopped** with **Restart**. Select **Restart** to run the same source in a fresh Luau VM. The new VM starts with fresh script state.
 
 ### Native Stop and Restart
 
-Each live scripted panel in Caliper App has its own thread and Luau VM. Widgets answer the script during the same draw. The app frame thread owns the window and renderer. It displays the newest complete output and applies its writes and commands once.
+In Caliper App, a separate thread runs each live UI piece. Luau checks for a Stop request at safe points. The app frame thread owns the window and renderer. It replays complete output and applies accepted writes and commands once.
 
-If a script is still active at the next app frame, the panel strip shows **Held**, the elapsed time, and **Stop**. If the strip is hidden, these controls appear on the panel body. The last complete output stays visible. **Stop** is available before the panel has a complete frame and while a popup is open.
+The controls appear in the panel title strip or on the panel body if the strip is hidden. **Stop** is available before the first complete frame and while a popup is open. Offscreen tools such as `panel.render` and `blueprint.check` use bounded synchronous execution.
 
-Select **Stop** to cancel the active script. The panel shows **Stopped** and retains the last complete body. Select **Restart** to load the same source in a fresh VM. The new VM starts with its own script state. The visible body updates when the new VM supplies a complete frame.
+### Browser Stop and Restart
 
-Caliper App applies linked results after it accepts the complete output. Other panels can read the results on their next eligible draw. Offscreen tools such as `panel.render` and `blueprint.check` use bounded synchronous execution.
+Caliper Web runs the Luau module and draw in slices on the page's main thread. When a browser frame is due, Luau pauses at an eligible safe point and resumes in a later browser frame. The private context keeps the piece frame open between slices. The page can process input between slices. It draws the controls above the panel content, even before the first complete frame.
+
+Luau cannot pause a callback that a non-yieldable C function invokes, such as a `table.sort` comparator. If the callback returns, Luau can pause at the next eligible safe point. If it loops forever, the page cannot process **Stop**. Only the browser's unresponsive-page prompt can stop the page in this case.
 
 ### Layout and Widgets
 
@@ -536,9 +546,9 @@ Script-drawn marks accept optional `key`, `keys`, `key_space`, `auto_highlight`,
 
 The center form, `canvas.mark(key, x, y, opts?)`, registers a point for brush and lasso tests. The rectangle form requires `opts.key` and also supports hover, click, and automatic highlights. Both forms and the gestures use `key_space`, with the same source-slot resolution as linked picks.
 
-`BlueprintRuntime` stores shared hover and selection state per key space and increments a monotonic `version` integer on each change. A call to clear hover or selection also increments `version`. Hover and click hit tests run during `VectorSurface`, `plot`, `image`, and `scene` draws. A live panel publishes linked updates with its complete frame. Companion panels see the updates on their next eligible draw. Offscreen replay draws the pointer-hovered panel first, and siblings can highlight the active key in that frame.
+`BlueprintRuntime` stores shared hover and selection state per key space. It increments `version` on each update or clear. Hover and click hit tests run during `VectorSurface`, `plot`, `image`, and `scene` draws. Live companion panels can read accepted updates on their next eligible draw. In Caliper Web, hover stays local to its mount and the page shares selection updates. Offscreen replay draws the panel under the pointer first, and companion panels can highlight the active key in that frame.
 
-Every view in the same key space highlights active keys automatically with Sternbild tokens (`theme.focus` for hover and `theme.accent` for selection). Set `auto_highlight = false` on a mark option table to suppress automatic highlight while hover and click events stay active. Set `selectable = false` to emit hover events without selection writes on click. Declarative `scene` panels with entities also receive active integer keys from shared source spaces on the same frame.
+Every view in the same key space highlights active keys automatically with Sternbild tokens (`theme.focus` for hover and `theme.accent` for selection). Set `auto_highlight = false` on a mark option table to suppress automatic highlight while hover and click events stay active. Set `selectable = false` to emit hover events without selection writes on click. Declarative `scene` panels with entities also read active integer keys from shared source spaces.
 
 | Function | Signature | Behavior |
 |---|---|---|
@@ -742,11 +752,15 @@ Every furniture module uses only Sternbild `theme` tokens and checks all numeric
 
 `class_bars.draw` uses horizontal rows by default. Set `orientation = "vertical"` for a compact chart with class labels below the bars. Hover a bar for its probability.
 
-### Same-Frame Continuous Channel
+[](){#same-frame-continuous-channel}
+
+### Continuous Channel
 
 Interactive controls inside `ui.luau` drive GPU views and step history through a direct continuous channel. Caliper App previews state writes before GPU scene panels draw. A panel with stamped UI sources keeps its scene at the input step until that complete frame commits the cursor write. The next frame selects the new step for labels, images, and scene resources together. Panels without stamped UI sources can preview cursor writes before the scene draw. These direct writes create zero review cards, zero `CommandJournal` entries, and zero `CommandHistory` undo steps.
 
-Caliper Web mirrors this continuous channel inside the browser page with zero HTTP write requests. Each `panel.data` response for `ui` and `scene` panels carries `cursor_info`, thus the page knows the kept step range immediately. When a UI piece calls `state.set(id, value)`, `BlueprintPage` updates `localState` and pushes `{ op: "params" }` to `ProgramViews` synchronously. When a UI piece calls `cursor.set(target)`, `cursor.step(delta)`, or `cursor.follow()`, `BlueprintPage` updates `localCursor`, syncs sibling UI pieces, and calls `ProgramViews.setCursor`. `WebPrograms` holds a step-ordered ring of kept resource versions up to the `keep` limit of each piece (at most 4,096 steps). Both `state.set` and `cursor.*` writes thus change the WebGPU scene pixels on the next animation frame.
+Caliper Web applies continuous updates inside the page with no HTTP write requests. Each `panel.data` response for a `ui` or `scene` panel carries `cursor_info` with the kept step range.
+
+When a UI piece completes a frame, the page applies its `state.set` and `cursor.*` writes. Companion UI pieces can read the results on their next eligible draw. `ProgramViews` uses the accepted parameters and cursor on its next draw. `WebPrograms` retains resource versions in step order up to each piece's `keep` limit, with a maximum of 4,096 steps.
 
 ### Option and Record Types
 
@@ -931,7 +945,7 @@ Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explore
 
 ## Sandbox and Resource Limits
 
-Each UI piece runs in an isolated Luau VM with a restricted set of capabilities. The UI piece runtime limits the Luau heap and the native memory for each frame. Dear ImGui stack recovery contains script faults within the panel. The live Caliper App marks a completed slow draw with the slow-frame mark. A person can stop an endless draw with **Stop**. Synchronous tools and the current Caliper Web runtime keep loop protection. The planned Caliper Web slice runtime has a limit. A loop inside a C callback can still require the browser's unresponsive-page prompt.
+Each UI piece runs in an isolated Luau VM with a restricted set of capabilities. The UI piece runtime limits the Luau heap and the native memory for each frame. Dear ImGui stack recovery contains script faults within the panel. The Luau step guard applies to synchronous tools and controls. Live panels use **Stop** for cancellation. See [Browser Stop and Restart](#browser-stop-and-restart) for the limit at C callbacks.
 
 ### Capability Isolation
 
@@ -989,14 +1003,14 @@ No agent, MCP tool, or API caller can approve a foreign piece because `provenanc
 
 ### Resource Limits
 
-The table lists the UI guards, their limits, and the failure that each guard prevents. The frame host memory guard limits native allocations for a frame. The live Caliper App uses elapsed time for status and quality, with cancellation through **Stop**. Synchronous execution also has a Luau step guard. Values marked "to be derived" come from an earlier calibration.
+The table lists UI guards and their limits. The frame host memory guard limits native allocations for one frame. Live panels use elapsed time for **Held** status and frame quality. In Caliper Web, browser frame timing sets when a slice is due. Elapsed time cannot cancel a live piece. Synchronous execution has a Luau step guard. Values marked "to be derived" come from an earlier calibration.
 
 | Guard | Limit | Enforcement and Basis |
 |---|---:|---|
 | `ui.luau` source size (`kSourceBytesMax`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check`. Bounds the read of an untrusted file. To be derived (`piece_ui_source_max`) |
 | `piece.toml` manifest size (`kManifestBytes`) | `262,144 B` (`256 KiB`) | Refused at load and `piece.check` (`piece_manifest_max_bytes`) |
 | Quality frame budget (`kQualityFrameMs`) | `16.0 ms` (`4.0 ms` default declaration) | `blueprint.check` lint `piece.ui_lint_slow_frame` and the runtime slow-frame mark. Also the longest display time for one live draw inside a display frame. Never stops a frame |
-| Synchronous Luau step guard | `16,000,000` safepoints | The existing bound for each module load and draw in tools, synchronous controls, and Caliper Web |
+| Synchronous Luau step guard | `16,000,000` safe points | Bounds each module load and draw in synchronous tools and controls |
 | Baseline empty sandboxed VM heap | `257,280 B` Mac / `248,336 B` WASM | Measured on Luau `0.748` with 8 safe libraries and `luaL_sandbox` |
 | Per-VM heap guard (`kMemoryBytesMax`) | `67,108,864 B` (`64 MiB`) | Custom `lua_Alloc` (`LUA_ERRMEM`). A runaway allocation fails inside the piece, not in the app process or the `2,048 MiB` WASM heap (`piece_ui_memory_bytes_max`) |
 | Frame host memory guard (`kFrameHostBytesMax`) | `134,217,728 B` (`128 MiB`) | Native memory that one frame allocates: draw lists, textures, staged scene data, widget records, state values, paths and transforms. Equals the cap on one resource version. To be derived (`piece_ui_frame_host_bytes_max`) |
