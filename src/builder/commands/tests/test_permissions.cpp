@@ -253,16 +253,16 @@ TEST_CASE("a file with an error grants nothing: no rule and no mode looser than 
                             "Ignored rules[1], whose command is not one an agent may be allowed.",
                             "Ignored Accept edits of chat, which applies only from a file without errors.",
                             "Ignored the other 1 rule, which applies only from a file without errors."});
-    // The errors come in the order of the file.
+    // The errors of an object's keys come in sorted key order.
     write(path, R"({"version": 1, "rules": [{"agent": "../x", "command": "panel.patch"}], "extra": 1})");
-    CHECK(read_agent_permissions(path).problems == std::vector<std::string>{"Ignored rules[0], whose agent is not an agent id.",
-                                                                            "Ignored the unknown field extra."});
+    CHECK(read_agent_permissions(path).problems == std::vector<std::string>{"Ignored the unknown field extra.",
+                                                                            "Ignored rules[0], whose agent is not an agent id."});
 }
 
-TEST_CASE("a file of many errors: all are counted in the order of the file, and the first 4096 are listed") {
+TEST_CASE("a file of many errors: all are counted, and the first 4096 are listed") {
     const std::string path = dir("many-errors") + "/agent-permissions.json";
-    // A key that is no agent id, then 5000 unknown keys from k4999 down to
-    // k0000, which sorted order would turn around, then one valid rule.
+    // A key that is no agent id, 5000 unknown keys from k4999 down to k0000,
+    // and one valid rule. The errors of the keys come in sorted key order.
     std::string text = R"({"version": 1, "Odd name\u0001": 0)";
     for (int i = 4999; i >= 0; --i) {
         const std::string n = std::to_string(i);
@@ -279,8 +279,8 @@ TEST_CASE("a file of many errors: all are counted in the order of the file, and 
     CHECK(r.listed == 4096);
     REQUIRE(r.problems.size() == 4097);
     CHECK(r.problems[0] == "Ignored a field with an unusual name.");
-    CHECK(r.problems[1] == "Ignored the unknown field k4999.");
-    CHECK(r.problems[4095] == "Ignored the unknown field k0905.");
+    CHECK(r.problems[1] == "Ignored the unknown field k0000.");
+    CHECK(r.problems[4095] == "Ignored the unknown field k4094.");
     CHECK(r.problems.back() == "Ignored the other 1 rule, which applies only from a file without errors.");
     CHECK(r.file.rules.empty());
 }
@@ -293,8 +293,13 @@ TEST_CASE("the errors of a file name only keys that are agent ids") {
     ::chmod(path.c_str(), 0600);
 #endif
     CHECK(read_agent_permissions(path).problems ==
-          std::vector<std::string>{"Ignored the mode of a field with an unusual name, which is neither chat nor mcp.",
-                                   "Ignored the unknown field extra."});
+          std::vector<std::string>{"Ignored the unknown field extra.",
+                                   "Ignored the mode of a field with an unusual name, which is neither chat nor mcp."});
+    // A key twice in modes is one key, and one error.
+    write(path, R"({"version": 1, "modes": {"zz": "ask", "zz": "read_only"}})");
+    const AgentPermissionsRead twice = read_agent_permissions(path);
+    CHECK(twice.errors == 1);
+    CHECK(twice.problems == std::vector<std::string>{"Ignored the mode of zz, which is neither chat nor mcp."});
 }
 
 TEST_CASE("the saved permissions round-trip owner-only, and a bad file grants nothing") {

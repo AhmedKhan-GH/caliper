@@ -13,7 +13,6 @@
 #include <iterator>
 #include <sstream>
 #include <system_error>
-#include <utility>
 
 #ifdef _WIN32
 #include <process.h>
@@ -262,19 +261,11 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
     if (!f) return unreadable();
     std::stringstream ss;
     ss << f.rdbuf();
-    // The keys of the top-level object and of modes as the parser meets them,
-    // so that the errors come in the order of the file; json keeps its keys
-    // sorted, and the parse stays linear in the size of the file.
-    std::vector<std::string> keys, mode_keys;
-    std::string top;
-    const json::parser_callback_t order = [&](int depth, json::parse_event_t event, json& parsed) {
-        if (event == json::parse_event_t::key) {
-            if (depth == 1) keys.push_back(top = parsed.get<std::string>());
-            else if (depth == 2 && top == "modes") mode_keys.push_back(parsed.get<std::string>());
-        }
-        return true;
-    };
-    const json j = json::parse(ss.str(), order, false);
+    // A plain parse, with no callback and no ordered_json: it stays linear in
+    // the size of the file, which matters because the session reads the file
+    // under its permission lock, also from the frame thread. Object keys thus
+    // come sorted, and the errors of object keys in that order.
+    const json j = json::parse(ss.str(), nullptr, false);
     if (j.is_discarded() || !j.is_object()) return give_up("The agent permissions file is not a JSON object, so it grants nothing.");
     const auto version = j.find("version");
     if (version == j.end() || !version->is_number_integer() || version->get<long long>() != 1)
@@ -284,11 +275,11 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
             fault("Ignored modes, which is not an object.");
             return;
         }
-        for (const std::string& key : mode_keys) {
-            const auto item = modes.find(key);
-            if (item == modes.end()) continue;  // a key of an earlier "modes" that a later one replaced
+        for (const auto& item : modes.items()) {
+            const std::string& key = item.key();
             const bool known = key == "chat" || key == "mcp";
-            const auto mode = item->is_string() ? agent_mode_from_name(item->get<std::string>()) : std::nullopt;
+            const auto mode =
+                item.value().is_string() ? agent_mode_from_name(item.value().get<std::string>()) : std::nullopt;
             if (!known) {
                 fault("Ignored the mode of " + shown(key) + ", which is neither chat nor mcp.");
             } else if (!mode) {
@@ -334,13 +325,13 @@ AgentPermissionsRead read_agent_permissions(const std::string& path, long owner)
             }
         }
     };
-    bool modes_read = false, rules_read = false;
-    for (const std::string& key : keys) {
+    for (const auto& item : j.items()) {
+        const std::string& key = item.key();
         if (key == "version") continue;
         if (key == "modes") {
-            if (!std::exchange(modes_read, true)) read_modes(*j.find("modes"));
+            read_modes(item.value());
         } else if (key == "rules") {
-            if (!std::exchange(rules_read, true)) read_rules(*j.find("rules"));
+            read_rules(item.value());
         } else {
             fault(valid_rule_agent(key) ? "Ignored the unknown field " + key + "."
                                         : std::string("Ignored a field with an unusual name."));

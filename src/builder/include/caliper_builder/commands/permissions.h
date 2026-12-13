@@ -54,8 +54,8 @@
 //   {"version": 1, "modes": {"chat": "ask", "mcp": "accept_edits"},
 //    "rules": [{"agent": "claude", "command": "panel.patch"},
 //              {"agent": "mcp", "command": "run.set_param:lr"}, ...]}
-// read_agent_permissions() reports each error, one sentence each in the order
-// of the file: a malformed file, an unknown field, a mode it does not know,
+// read_agent_permissions() reports each error, one sentence each (the keys of
+// an object in sorted order, the rules in list order): a malformed file, an unknown field, a mode it does not know,
 // and a rule for an unknown agent id, for a command that no rule may cover,
 // or for run.set_param, run.action, intervene.set or intervene.clear without
 // its target. A file with any error grants nothing: none of its rules
@@ -163,11 +163,12 @@ struct AgentPermissionsFile {
 
 struct AgentPermissionsRead {
     AgentPermissionsFile file;
-    // One plain sentence for each error, in the order of the file, for the
-    // first 4096 errors (permissions_max_rules), then one for each mode and
-    // for the rules that the errors stopped. Empty when the file grants what
-    // it holds. A sentence names a key of the file only when the key is a
-    // valid agent id (valid_rule_agent()), so a sentence stays short.
+    // One plain sentence for each error, the keys of an object in sorted
+    // order and the rules in list order, for the first 4096 errors
+    // (permissions_max_rules), then one for each mode and for the rules that
+    // the errors stopped. Empty when the file grants what it holds. A sentence
+    // names a key of the file only when the key is a valid agent id
+    // (valid_rule_agent()), so a sentence stays short.
     std::vector<std::string> problems;
     std::size_t errors = 0;  // every error, also those after the sentences kept
     std::size_t listed = 0;  // how many of the problems, from the first, are errors
