@@ -41,15 +41,15 @@ When a network subscription or local shared-memory snapshot needs host bytes fro
 
 ## Linux CUDA Snapshots
 
-Use the [LibTorch adapter](torch-calls.md) with a [local session](live-streaming.md#local-shared-memory). On Linux, the sender checks both CUDA pageable memory attributes on the tensor device. The GPU must support pageable memory access through the host page tables. Keep the discovery file enabled. A CUDA reader checks that file against the live producer. A token alone permits CPU access.
+Use the [LibTorch adapter](torch-calls.md) with a [local session](live-streaming.md#local-shared-memory). On Linux, the sender checks both CUDA pageable memory attributes on the tensor device. The GPU must support pageable memory access through host page tables. Keep the discovery file enabled. A CUDA reader checks that file against the live producer. A token alone permits CPU access.
 
 The POSIX client reserves space before it maps a segment. The CPU touches each data page once. LibTorch imports the payload, labels and statistics as CUDA tensors through DLPack. These tensors use the mapped addresses directly. The model keeps its own storage. A GPU copy into a snapshot slot can appear as a transfer to pageable memory in a trace.
 
 Use plain heatmaps or named tiles that fit the data view budget. For example, the MNIST trainer tiles `conv1.filters` by filter and `conv1.act` by channel. Empty tiles contain NaN. Points accept two or three coordinates and optional labels. LibTorch labels on the point device stay on the device. The caller thread copies other labels to a private host copy, and the sender uploads that copy. The sender appends a zero Z coordinate to two-dimensional points. Histograms support automatic bounds or two fixed bounds. The GPU excludes nonfinite samples from ranges and bin counts.
 
-Images, indexing, reductions, adaptive pooling and histograms with one fixed bound use the host transform. A series uses the single CPU ring. A CUDA series value requires a host copy. GPU programs and the embedded display have separate paths.
+Images, indexing, reductions, adaptive pooling and histograms with one fixed bound use a transform in host memory. A series uses the single CPU ring. A CUDA series value requires a host copy. GPU programs and the embedded display have separate paths.
 
-The host route applies without a local session, on a device without either attribute and in a session without a discovery file. That route copies the tensor on the caller thread, as on other platforms. A busy ring skips the CUDA snapshot and starts no GPU work. If the session has a network transport, that call copies the tensor on the caller thread for its network data. A raw CUDA pointer supplies no stream information. Generic views and older LibTorch versions without the capture query use the existing host callback.
+A copy to host memory applies without a local session, on a device without either attribute and in a session without a discovery file. The caller thread makes that copy, as on other platforms. A busy ring skips the CUDA snapshot and starts no GPU work. If the session has a network transport, that call copies the tensor on the caller thread for its network data. A raw CUDA pointer supplies no stream information. Generic views and older LibTorch versions without the capture query use the existing host callback.
 
 ## LibTorch Conversion
 
