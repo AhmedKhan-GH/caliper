@@ -2666,6 +2666,17 @@ TEST_CASE("app session: the status bar and the settings say when the file still 
                        "First error: Ignored the unknown field extra.",
                        0) == 0);
     CHECK(caliper_host::allow_all_status(s).empty());
+    // A mode chosen while the file has errors is not saved. Once the person
+    // fixes the file to another mode, the note still names the file's mode.
+    CHECK(s.set_agent_mode(cb::AgentPrincipal::chat, cb::AgentMode::read_only).code == "permissions.read_failed");
+    std::ofstream(o.permissions_file, std::ios::binary | std::ios::trunc)
+        << R"({"version": 1, "modes": {"chat": "accept_edits"}})";
+    CHECK(s.refresh_permissions());
+    const std::string kept = caliper_host::permission_save_note(s);
+    CHECK(kept.find("could not be saved") == std::string::npos);
+    CHECK(kept.find("The file still says Accept edits for Side chat, which returns at the next launch.") !=
+          std::string::npos);
+    CHECK(kept.find("Choose the mode again to save it.") != std::string::npos);
     s.close();
     opened.session.reset();
     fs::remove_all(root, ec);

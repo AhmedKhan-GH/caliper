@@ -445,22 +445,22 @@ public:
     bool revoke_agent_rule(const AgentRule& rule);
     // The chat's agent id (set_chat_agent()), or "".
     std::string chat_agent() const;
-    // The errors of the permissions file, one sentence each in the order of
-    // the file, for the first 4096 (permissions.h): set at open and at each
+    // The errors of the permissions file, one sentence each in the reader's
+    // order, for the first 4096 (permissions.h): set at open and at each
     // reload, and cleared by a successful save. While there are any, the file
     // grants nothing.
     std::vector<std::string> permission_problems() const;
     // How many errors the file has, and the first, without a copy of the list.
     PermissionErrors permission_errors() const;
     // Reads the permissions file again when it changed on disk since the last
-    // read or write (its size, modification time and identity), as the
-    // policy also does before each governed decision. Memory then holds the
-    // file's modes, rules and errors, with what the person chose in this app
-    // and no save wrote yet on top; the rules of this session stay. True once
-    // after each reload, on any thread, that changed the modes, the rules or
-    // the errors. It never waits: while another thread holds the permissions,
-    // it returns false and the next call checks again. The app calls it once
-    // per frame.
+    // read or write (its size, modification time, identity, permission bits
+    // and owner), as the policy also does before each governed decision.
+    // Memory then holds the file's modes, rules and errors, with what the
+    // person chose in this app and no save wrote yet on top; the rules of
+    // this session stay. True once after each reload, on any thread, that
+    // changed the modes, the rules or the errors. It never waits: while
+    // another thread holds the permissions, it returns false and the next
+    // call checks again. The app calls it once per frame.
     bool refresh_permissions();
 
     // The open blueprint, or nothing.

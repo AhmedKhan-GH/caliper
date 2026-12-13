@@ -1610,18 +1610,23 @@ std::string permission_save_note(const caliper_builder::Session& s) {
                  ", so it grants nothing until you fix them. First error: " + e.first;
         if (errors.back() != '.') errors += '.';
     }
-    std::string out = s.permission_save_error();
-    if (out.empty()) return errors;
-    if (out.back() != '.') out += '.';
-    if (!errors.empty()) out = errors + " " + out;
+    std::string save = s.permission_save_error();
+    if (!save.empty() && save.back() != '.') save += '.';
+    // A mode in use that the file does not hold: after a failed save, and
+    // also once a reload cleared the message of a save that errors refused.
+    std::string kept;
     for (const auto& who : {std::pair<cb::AgentPrincipal, const char*>{cb::AgentPrincipal::chat, "Side chat"},
                             std::pair<cb::AgentPrincipal, const char*>{cb::AgentPrincipal::mcp, "MCP clients"}}) {
         const cb::AgentMode saved = s.saved_agent_mode(who.first);
         if (saved != s.agent_mode(who.first))
-            out += std::string(" The file still says ") + cb::agent_mode_label(saved) + " for " + who.second +
-                   ", which returns at the next launch.";
+            kept += std::string(" The file still says ") + cb::agent_mode_label(saved) + " for " + who.second +
+                    ", which returns at the next launch.";
     }
-    return out + " Choose the mode again to save it.";
+    std::string out = errors;
+    for (const std::string& part : {save, kept.empty() ? kept : kept.substr(1)})
+        if (!part.empty()) out += (out.empty() ? "" : " ") + part;
+    if (!save.empty() || !kept.empty()) out += " Choose the mode again to save it.";
+    return out;
 }
 
 #else  // !CALIPER_WITH_BUILDER

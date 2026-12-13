@@ -664,11 +664,15 @@ TEST_CASE("a save onto a file with errors fails and keeps the file, and a card's
     CHECK(f.s->registry().pending_approvals().size() == 1);
     f.s->registry().cancel_pending();
     CHECK(read_text(f.perms) == text);
-    // Once the person fixes the file, the reload clears the refused save's message.
+    // Once the person fixes the file, the reload clears the refused save's
+    // message. The person's unsaved Ask still holds, and the file holds
+    // Accept edits, which the Permissions note names.
     edit_by_hand(f.perms, R"({"version": 1, "modes": {"chat": "accept_edits"}})");
     CHECK(f.s->refresh_permissions());
     CHECK(f.s->permission_errors().count == 0);
     CHECK(f.s->permission_save_error().empty());
+    CHECK(f.s->agent_mode(AgentPrincipal::chat) == AgentMode::ask);
+    CHECK(f.s->saved_agent_mode(AgentPrincipal::chat) == AgentMode::accept_edits);
 }
 
 TEST_CASE("no rule covers a command whose card the session binds to content or that starts a managed run") {
