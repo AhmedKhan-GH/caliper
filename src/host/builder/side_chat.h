@@ -30,6 +30,9 @@
 //     polled on the frame thread in update(), drive it. start() and
 //     session/new block, so they run on a worker thread; shutting a client
 //     down also runs on one, so the frame thread never waits for an agent.
+//     Its items and header are data (chat_conversation.h): each change of an
+//     item takes the conversation's next change stamp, which the commands
+//     chat.get and the app's chat event use.
 //   - layout_chat_column() and layout_chat_pane(): the right column beside
 //     the canvas and the pane's header, conversation, draft and input row as
 //     plain rectangles, computed without ImGui from text widths the caller
@@ -94,6 +97,7 @@
 //
 // Built only with CALIPER_WITH_BUILDER.
 // ============================================================================
+#include "builder/chat_conversation.h"
 #include "builder/chat_markdown.h"
 #include "builder/widget_surface.h"
 
@@ -273,7 +277,6 @@ nlohmann::json chat_opening_block();
 
 // ---- the conversation ---------------------------------------------------------------------
 
-struct ChatItem;
 // The label of an agent's permission request: the tool's title as the agent
 // gave it, else its file, else "Tool call"; never a Caliper command read from
 // the call's _meta or its name. What the person allows there is the agent's
@@ -295,33 +298,6 @@ std::string chat_stop_word(const std::string& stop_reason, const caliper_builder
 
 // The status of a tool call in a word: pending, running, done, failed, stopped.
 std::string chat_tool_status_word(const std::string& status);
-
-struct ChatItem {
-    enum class Kind { person, agent, thought, tool, plan, permission, approval, stop, notice, applied };
-    Kind kind = Kind::agent;
-    int turn = 0;
-    std::string history_turn;  // person row: the token-scoped turn of this prompt
-    std::uint64_t serial = 0;   // unique in the conversation and growing, also after its oldest items go
-    std::string text;      // person, agent, thought: the text; stop, notice: the tag
-    std::string detail;    // stop: the error code; notice: the error code or the exit status
-    std::vector<std::string> chips;                 // person: the context sent with it
-    std::vector<std::string> lines;                 // notice: the agent's stderr tail, its login methods
-    caliper_builder::acp::ToolCallInfo tool;        // tool, permission: the call, updates merged
-    std::string command;                            // tool, permission: the Caliper command, or ""
-    std::vector<caliper_builder::acp::PlanEntry> plan;
-    std::uint64_t permission = 0;
-    std::vector<caliper_builder::acp::PermissionOption> options;   // the options offered
-    std::string answer;    // permission: the option's name, or "withdrawn"; approval: its outcome (approved,
-                           // denied, timed out, failed) or "decided"; "" while it waits; applied: "undone" or ""
-    std::string diff;      // permission, tool: the unified diff of its diff content
-    std::string diff_path; // the diff's file
-    // permission: the compact diff of a blueprint file's edit (chat_compact_diff()),
-    // empty for any other file, whose card shows the unified diff.
-    std::vector<WidgetDiffLine> compact;
-    std::string approval;  // approval: its id
-    std::uint64_t seq = 0; // applied: the journal seq of the command that ran without a card
-    bool expanded = false; // thought: shown in full; permission: the full diff instead of the compact one
-};
 
 // The conversation as it is shown: the items, with consecutive calls of
 // the same command folded into one group row. A run is the tool calls of one
@@ -433,11 +409,27 @@ public:
     bool set_local_model(bool on);
     void set_text(std::string text);
     // Enter: sends the text and the draft's blocks. The agent starts first
-    // when it is not running, and the message waits for its session.
-    void send();
-    void cancel();           // running: session/cancel
+    // when it is not running, and the message waits for its session. Refused,
+    // with nothing added, for no agent (chat.no_agent), a turn that runs or a
+    // cancel in progress (acp.turn_active), a message that already waits for
+    // the agent's start (acp.turn_active), and nothing to send
+    // (command.invalid_args). A fault of the start that follows (chat.no_api,
+    // chat.no_mcp, ...) is a FAILED row and the state failed, not an error.
+    caliper_builder::Error send();
+    // chat.send: the same turn rule for `message` alone, with no draft; the
+    // input's text and draft stay as they are.
+    caliper_builder::Error send_message(const std::string& message);
+    // Running: session/cancel. Changes nothing otherwise. The state after it.
+    ChatState cancel();
     void restart();          // a new process and a new session; the conversation stays
-    void answer_permission(std::uint64_t permission, const std::string& option_id);
+    // Answers the open permission request `permission` with one of its
+    // options. acp.unknown_option for an option it does not offer;
+    // acp.unknown_permission for a request that is closed (the message says
+    // its outcome) or that the agent has withdrawn, and for none.
+    caliper_builder::Error answer_permission(std::uint64_t permission, const std::string& option_id);
+    // chat.answer: the same for the permission item of that serial; `answer`
+    // gets the option's name.
+    caliper_builder::Error answer_item(std::uint64_t serial, const std::string& option_id, std::string* answer = nullptr);
     // The handoff: the draft goes into the input, to be sent by the person.
     void open_handoff(ChatDraft draft);
     void clear_draft();
@@ -466,6 +458,16 @@ public:
 
     // ---- what is shown
     ChatState state() const { return state_; }
+    // The header as data (chat_conversation.h).
+    ChatHeader header() const;
+    // The conversation's change stamps (chat_conversation.h): the newest
+    // change, the last trim of the oldest items (0 for none), and the newest
+    // change that the app's chat event reports: an item added, the status of
+    // an item changed (a tool call's status, the answer of a permission or an
+    // approval, an Undo), but not a text or a content that grew.
+    std::uint64_t stamp() const { return stamp_; }
+    std::uint64_t trim_stamp() const { return trimmed_; }
+    std::uint64_t event_stamp() const { return event_stamp_; }
     bool stalled() const { return stalled_; }
     const std::vector<ChatItem>& items() const { return items_; }
     const std::vector<ChatAgent>& agents() const { return agents_; }
@@ -514,6 +516,13 @@ private:
     void finish_start();
     void mirror_approvals();
     ChatItem& add(ChatItem::Kind kind);
+    // Gives `item` the next change stamp; `grew`: only its text or content
+    // grew, which the chat event leaves out.
+    void touch(ChatItem& item, bool grew = false);
+    // The turn rule of send() and send_message(), and the person's message
+    // with its draft once it passes.
+    caliper_builder::Error can_send() const;
+    void submit(const std::string& text, ChatDraft draft);
     ChatItem* find_tool(const std::string& id);
     ChatItem* last_of(ChatItem::Kind kind);
     void notice(const std::string& tag, const caliper_builder::Error& error, std::vector<std::string> lines = {});
@@ -527,6 +536,7 @@ private:
     bool stalled_ = false;
     bool offer_restart_ = false;   // a cancel the agent never answered
     std::vector<ChatItem> items_;
+    std::uint64_t stamp_ = 0, trimmed_ = 0, event_stamp_ = 0;
     int turn_ = 0;
     std::string text_;
     ChatDraft draft_;

@@ -3,16 +3,19 @@
 // allowed and denied, cancel, a stalled agent, an agent that exits in the
 // middle of a turn, a wrong protocol version, an agent that needs a login,
 // restart, protocol faults, the opening prompt, the mirrored command
-// approvals, the handoff draft, and no agent found.
+// approvals, the handoff draft, no agent found, and the conversation as
+// data: its JSON form, its change stamps and the pages of chat.get.
 #include "builder/side_chat.h"
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
+#include <set>
 #include <thread>
 
 using namespace caliper_host;
@@ -907,4 +910,196 @@ TEST_CASE("side chat: first-run local Ollama offer stays opt-in until accepted, 
     CHECK(restarted.agent_title() == "Ollama");
     CHECK(restarted.local_model());
     CHECK_FALSE(restarted.has_ollama_offer());
+}
+
+// The conversation as data (chat_conversation.h), which chat.get gives a
+// second window: what the pane holds survives its JSON form, and each change
+// of an item takes the conversation's next stamp.
+TEST_CASE("side chat data: the conversation round-trips through chat.get's JSON form") {
+    Fixture f("chat-data");
+    SideChat chat(f.options());
+    CHECK(chat.stamp() == 0);
+    say(chat, "hello");
+    REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
+    say(chat, "edit");
+    REQUIRE(pump_until(chat, [&] { return find(chat, K::permission, 2) != nullptr; }));
+    chat.note("API", "Caliper API started on 127.0.0.1:1 for this chat");
+    // Every item carries the stamp of its last change; the newest is the conversation's.
+    std::uint64_t newest = 0;
+    for (const ChatItem& it : chat.items()) {
+        CHECK(it.stamp > 0);
+        newest = std::max(newest, it.stamp);
+    }
+    CHECK(newest == chat.stamp());
+
+    const ChatSnapshot snapshot{chat.header(), chat.stamp(), chat.items()};
+    const json j = chat_snapshot_to_json(snapshot);
+    ChatSnapshot back;
+    std::string why;
+    REQUIRE_MESSAGE(chat_snapshot_from_json(j, &back, &why), why);
+    CHECK(chat_snapshot_to_json(back) == j);
+    CHECK(back.header.state == "running");
+    CHECK(back.header.agent == "Stub agent");
+    CHECK(back.header.agent_mode == "plan");
+    CHECK(back.header.tag == "RUNNING");
+    REQUIRE(back.items.size() == chat.items().size());
+    for (size_t i = 0; i < back.items.size(); ++i) {
+        const ChatItem& a = chat.items()[i];
+        const ChatItem& b = back.items[i];
+        CHECK(b.serial == a.serial);
+        CHECK(b.kind == a.kind);
+        CHECK(b.text == a.text);
+        CHECK(b.command == a.command);
+        CHECK(b.tool.title == a.tool.title);
+        CHECK(b.tool.id == a.tool.id);
+        CHECK(b.diff == a.diff);
+        CHECK(b.diff_path == a.diff_path);
+        CHECK(b.compact.size() == a.compact.size());
+        CHECK(b.plan.size() == a.plan.size());
+        CHECK(b.lines == a.lines);
+    }
+    const ChatItem* p = nullptr;
+    for (const ChatItem& it : back.items)
+        if (it.kind == K::permission) p = &it;
+    REQUIRE(p);
+    REQUIRE(p->options.size() == 2);
+    CHECK(p->options[0].id == "allow");
+    CHECK(p->options[0].name == "Allow");
+    CHECK(p->options[0].kind == "allow_once");
+    CHECK(p->answer.empty());   // open
+    // What only the agent's client needs stays out of the data.
+    CHECK(p->permission == 0);
+
+    // A value of the wrong form is refused with the reason.
+    json bad = j;
+    bad["items"][0]["kind"] = "hover";
+    CHECK_FALSE(chat_snapshot_from_json(bad, &back, &why));
+    CHECK(why == "an item has no known kind");
+    bad = j;
+    bad["items"][0].erase("serial");
+    CHECK_FALSE(chat_snapshot_from_json(bad, &back, &why));
+    CHECK(why == "serial is missing");
+}
+
+TEST_CASE("side chat data: a text that grows takes stamps, but only a new item, a status or the state marks the event") {
+    Fixture f("chat-stamps");
+    SideChat chat(f.options());
+    say(chat, "slow");
+    REQUIRE(pump_until(chat, [&] { return find(chat, K::agent, 1) != nullptr; }));
+    const auto ticks = [&] {
+        const ChatItem* a = find(chat, K::agent, 1);
+        size_t n = 0;
+        for (size_t at = a->text.find("tick "); at != std::string::npos; at = a->text.find("tick ", at + 1)) ++n;
+        return n;
+    };
+    const std::uint64_t event_stamp = chat.event_stamp(), stamp = chat.stamp();
+    const size_t items = chat.items().size(), first = ticks();
+    // Three more chunks of the same message: three more stamps for that item,
+    // the newest of the conversation, and no change that the event reports.
+    REQUIRE(pump_until(chat, [&] { return ticks() >= first + 3; }));
+    CHECK(chat.items().size() == items);
+    CHECK(chat.stamp() >= stamp + 3);
+    CHECK(find(chat, K::agent, 1)->stamp == chat.stamp());
+    CHECK(chat.event_stamp() == event_stamp);
+    // The cancel ends the turn with a stop word: a new item, which the event reports.
+    CHECK(chat.cancel() == ChatState::cancelling);
+    REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
+    CHECK(chat.event_stamp() > event_stamp);
+    CHECK(chat.event_stamp() == chat.items().back().stamp);
+}
+
+TEST_CASE("side chat data: a page of chat.get holds what changed after a stamp, and a trim resets the reader") {
+    Fixture f("chat-page");
+    SideChat chat(f.options());
+    for (int i = 0; i < 5; ++i) chat.note("API", "line " + std::to_string(i));
+    const json all = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), 0, std::size_t(1) << 20);
+    CHECK(all["header"]["state"] == "idle");
+    CHECK(all["stamp"] == chat.stamp());
+    CHECK(all["items"].size() == 5);
+    CHECK(all["more"] == false);
+    CHECK(all["reset"] == false);
+    // After the third item's stamp: the last two, oldest change first.
+    const std::uint64_t third = chat.items()[2].stamp;
+    const json later = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), third, std::size_t(1) << 20);
+    REQUIRE(later["items"].size() == 2);
+    CHECK(later["items"][0]["serial"] == chat.items()[3].serial);
+    CHECK(later["items"][1] == chat_item_to_json(chat.items()[4]));
+    // A bound below one item's JSON still gives one item a page, with more.
+    const json one = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), 0, 1);
+    CHECK(one["items"].size() == 1);
+    CHECK(one["more"] == true);
+
+    // The conversation drops its oldest items at its limit (kMaxItems,
+    // side_chat.cpp; registry/limits.toml side_chat_items_ring): a reader
+    // from before the drop starts again with reset, and its pages, one item
+    // each, end with every item of the conversation once.
+    const std::uint64_t before = chat.stamp();
+    for (int i = 0; i < 4000; ++i) chat.note("API", "more");
+    REQUIRE(chat.trim_stamp() > before);
+    std::set<std::uint64_t> seen;
+    std::uint64_t since = before;
+    bool first = true;
+    for (size_t page = 0; page <= chat.items().size(); ++page) {
+        const json r = chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), since, 1);
+        CHECK(r["reset"] == first);
+        first = false;
+        for (const json& it : r["items"]) CHECK(seen.insert(it["serial"].get<std::uint64_t>()).second);
+        if (!r["more"].get<bool>()) break;
+        since = r["items"].back()["stamp"].get<std::uint64_t>();
+    }
+    CHECK(seen.size() == chat.items().size());
+    CHECK(chat_page(chat.header(), chat.items(), chat.stamp(), chat.trim_stamp(), chat.stamp(), 1)["items"].empty());
+}
+
+TEST_CASE("side chat: the results of send, send_message, cancel and the answer of a permission request") {
+    Fixture f("chat-results");
+    SideChat chat(f.options());
+    // Nothing to send.
+    CHECK(chat.send_message("   ").code == "command.invalid_args");
+    chat.set_text("   ");
+    CHECK(chat.send().code == "command.invalid_args");
+    CHECK(chat.items().empty());
+    // No turn: cancel changes nothing.
+    CHECK(chat.cancel() == ChatState::idle);
+
+    // A message from another window leaves the input's text alone.
+    chat.set_text("a draft of the person's");
+    REQUIRE(chat.send_message("hello").ok());
+    CHECK(chat.text() == "a draft of the person's");
+    CHECK(chat.state() == ChatState::starting);
+    // One message waits for the start; a second is refused, and nothing is added.
+    const size_t items = chat.items().size();
+    CHECK(chat.send_message("again").code == "acp.turn_active");
+    CHECK(chat.send().code == "acp.turn_active");
+    CHECK(chat.items().size() == items);
+    REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
+    CHECK(find(chat, K::person, 1)->text == "hello");
+
+    REQUIRE(chat.send_message("edit").ok());
+    CHECK(chat.send_message("again").code == "acp.turn_active");   // one turn at a time
+    REQUIRE(pump_until(chat, [&] { return find(chat, K::permission, 2) != nullptr; }));
+    const std::uint64_t serial = find(chat, K::permission, 2)->serial;
+    CHECK(chat.answer_item(find(chat, K::person, 2)->serial, "allow").code == "acp.unknown_permission");
+    CHECK(chat.answer_item(serial, "no-such-option").code == "acp.unknown_option");
+    std::string answer;
+    REQUIRE(chat.answer_item(serial, "allow", &answer).ok());
+    CHECK(answer == "Allow");
+    // The double answer: the request is closed, and the message says how.
+    const caliper_builder::Error again = chat.answer_item(serial, "reject");
+    CHECK(again.code == "acp.unknown_permission");
+    CHECK(again.message.find("Allow") != std::string::npos);
+    REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
+
+    // After a cancel the agent withdraws the request before its row says so:
+    // the answer in that gap is refused as withdrawn, and the row follows.
+    REQUIRE(chat.send_message("edit").ok());
+    REQUIRE(pump_until(chat, [&] { return find(chat, K::permission, 3) != nullptr; }));
+    const std::uint64_t open = find(chat, K::permission, 3)->serial;
+    CHECK(chat.cancel() == ChatState::cancelling);
+    const caliper_builder::Error gap = chat.answer_item(open, "allow");
+    CHECK(gap.code == "acp.unknown_permission");
+    CHECK(gap.message.find("withdrawn") != std::string::npos);
+    REQUIRE(pump_until(chat, [&] { return turn_over(chat); }));
+    CHECK(find(chat, K::permission, 3)->answer == "withdrawn");
+    CHECK(chat.answer_item(open, "allow").message.find("withdrawn") != std::string::npos);
 }
