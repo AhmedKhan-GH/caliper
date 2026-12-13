@@ -431,10 +431,10 @@ async function waitUiStats(
   consoleLines: string[],
 ): Promise<UiStats> {
   try {
-    await page.waitForFunction(
+    const match = await page.waitForFunction(
       ([panelId, opts]) => {
         const s = (window as any).caliperBlueprint?.debugState();
-        const ui = s?.uiPieces?.[panelId as string]?.stats;
+        const ui: UiStats | undefined = s?.uiPieces?.[panelId as string]?.stats;
         if (!ui) return false;
         const o = opts as {
           minFrames: number;
@@ -454,16 +454,21 @@ async function waitUiStats(
             if (ui.stateValues?.[k] !== v) return false;
           }
         }
-        return true;
+        return ui;
       },
       [panelId, opts] as const,
-      { timeout: WAIT_MS, polling: 100 },
+      // The next animation frame can already show Held for a new draw.
+      { timeout: WAIT_MS, polling: opts.expectState === 'ready' ? 'raf' : 100 },
     );
+    try {
+      return await match.jsonValue() as UiStats;
+    } finally {
+      await match.dispose();
+    }
   } catch (e) {
     const diag = await page.evaluate(() => (window as any).caliperBlueprint?.debugState?.() ?? null).catch(() => null);
     throw new Error(`${e}; state=${JSON.stringify(diag)?.slice(0, 3000)}; console=${consoleLines.slice(-20).join(' | ')}`);
   }
-  return page.evaluate((panelId) => (window as any).caliperBlueprint.debugState().uiPieces[panelId].stats as UiStats, panelId);
 }
 
 async function pacedClick(
@@ -661,7 +666,7 @@ test.describe('standalone browser UI pieces', () => {
       await page.setViewportSize({ width: 1440, height: 900 });
       await openBlueprint(page, name);
       const stats = await waitUiStats(page, c.panel, {
-        minFrames: 3, expectErrorCard: false, expectStates: c.expectStates,
+        minFrames: 3, expectState: 'ready', expectErrorCard: false, expectStates: c.expectStates,
       }, errors);
       expect(stats.state).toBe('ready');
       if (c.widget) expect(stats.widgets.some((w) => w.label === c.widget)).toBe(true);
