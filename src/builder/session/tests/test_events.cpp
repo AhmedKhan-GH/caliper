@@ -15,6 +15,7 @@
 #include <future>
 #include <regex>
 #include <thread>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_builder;
 using namespace session_test;
@@ -69,7 +70,7 @@ struct FrameThread {
     // Waits until `n` more frames have run; false after 10 s.
     bool more_frames(std::uint64_t n) const {
         const std::uint64_t until = frames + n;
-        const auto deadline = Clock::now() + std::chrono::seconds(10);
+        const auto deadline = Clock::now() + std::chrono::seconds(caliper_test::scaled_wait(10));
         while (frames < until)
             if (Clock::now() > deadline) return false;
             else std::this_thread::yield();

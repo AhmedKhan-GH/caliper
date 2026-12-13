@@ -442,7 +442,7 @@ if(TARGET caliper)
         "-DBUILD_TYPE=$<CONFIG>"
         "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_new_build.cmake")
-    set_tests_properties(caliper_cli_new_builds PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 34
+    set_tests_properties(caliper_cli_new_builds PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "cli;sdk" TIMEOUT 900 COST 34
         RESOURCE_LOCK cmake_install)
 
     # `caliper build`: the template configured, built and checked against
@@ -461,7 +461,7 @@ if(TARGET caliper)
             "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}"
             "-DMACOS_MIN=$<$<PLATFORM_ID:Darwin>:${CMAKE_OSX_DEPLOYMENT_TARGET}>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cli_build.cmake")
-        set_tests_properties(caliper_cli_build PROPERTIES LABELS "cli;sdk" TIMEOUT 900 COST 27
+        set_tests_properties(caliper_cli_build PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "cli;sdk" TIMEOUT 900 COST 27
             RESOURCE_LOCK cmake_install)
     endif()
 

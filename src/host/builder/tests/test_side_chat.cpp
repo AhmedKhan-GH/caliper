@@ -17,6 +17,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include "../../../../tests/test_wait.h"
 
 using namespace caliper_host;
 namespace acp = caliper_builder::acp;
@@ -56,7 +57,7 @@ struct Fixture {
 };
 
 bool pump_until(SideChat& chat, const std::function<bool()>& cond, int ms = 20000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         chat.update();
         if (cond()) return true;

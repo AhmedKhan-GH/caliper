@@ -77,8 +77,9 @@ SKIP_TESTS='^(builder_agent_py|caliper_cpp_install)$'
 LOG=$B/sanitize-ctest-$STEP.log
 JUNIT=$W/$B/sanitize-junit-$STEP.xml
 rm -f $JUNIT
-# 1500 s matches CMake CTest's built-in DART_TESTING_TIMEOUT (Modules/CTest.cmake) and stays above
-# caliper_scaled_timeout(300) = 1200 s in CMakeLists.txt. Passing 0 for both output size limits
+# 1500 s matches CMake CTest's built-in DART_TESTING_TIMEOUT (Modules/CTest.cmake). It applies to a test with
+# no TIMEOUT of its own. CMakeLists.txt multiplies each TIMEOUT property by CALIPER_TEST_TIMEOUT_SCALE, and
+# that property takes precedence over this default. Passing 0 for both output size limits
 # disables CTest's default 1 KiB passed and 300 KiB failed JUnit truncation.
 case $STEP in
   test-gpu) ctest --test-dir $B --parallel $JOBS --timeout 1500 --output-on-failure --test-output-size-passed 0 --test-output-size-failed 0 --output-junit $JUNIT -L "$GPU_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
