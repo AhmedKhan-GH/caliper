@@ -50,8 +50,9 @@
 // without it, 0 for any free port) and needs --api. `--api-token-file <file>`
 // reads the person's session token from the first line of <file>, with the
 // checks of serve's --token-file (net/hub.h, read_token_file), and needs
-// --api. With it, the start line names the file and not the token, as Jupyter
-// Server logs no token that it did not generate.
+// --api. The parser makes <file> absolute. With it, the start line names the
+// file and not the token, as Jupyter Server logs no token that it did not
+// generate.
 //
 // `--url <link>` (or `--url=<link>`) attaches the app to a stream of wire
 // protocol v3 as soon as it starts, as the attach pane's stream link does: the
@@ -415,7 +416,13 @@ inline CommandLine parse_command_line(int argc, const char* const* argv) {
                 cl.error = "--api-token-file is given twice";
                 return cl;
             }
-            cl.api_token_file = value;
+            // Absolute now, from the folder the command started in: the app
+            // reads the file after glfwInit(), which moves a bundled app into
+            // Caliper.app/Contents/Resources (GLFW_COCOA_CHDIR_RESOURCES), as
+            // workspace_choice() makes --workspace absolute.
+            std::error_code ec;
+            const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::path(value), ec);
+            cl.api_token_file = ec ? value : abs.lexically_normal().string();
             continue;
         }
         // The options of serve: --port, --token-file, --assets.

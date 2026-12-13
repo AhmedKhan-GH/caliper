@@ -374,14 +374,17 @@ TEST_CASE("cli: wrong --api command lines are usage errors") {
 }
 
 TEST_CASE("cli: --api-token-file names the file of the person's session token and needs --api") {
+    // The parser makes the file absolute and normal, from the working folder.
+    const auto abs = [](const std::string& f) { return fs::absolute(fs::path(f)).lexically_normal().string(); };
     CHECK(parse({"--api"}).api_token_file.empty());
-    CHECK(parse({"--api", "--api-token-file", "/k/token"}).api_token_file == "/k/token");
+    CHECK(parse({"--api", "--api-token-file", "/k/token"}).api_token_file == abs("/k/token"));
+    CHECK(parse({"--api", "--api-token-file", "/k/../k/token"}).api_token_file == abs("/k/token"));
     auto dev = parse({"dev", "/a", "--api-token-file=/k/token", "--api"});
     CHECK(dev.error.empty());
-    CHECK(dev.api_token_file == "/k/token");
+    CHECK(dev.api_token_file == abs("/k/token"));
     auto shot = parse({"shot", "--launch", "x", "--out", "o.png", "--api", "--api-token-file", "t"});
     CHECK(shot.error.empty());
-    CHECK(shot.api_token_file == "t");
+    CHECK(shot.api_token_file == (fs::current_path() / "t").lexically_normal().string());
     CHECK(parse({"--api-token-file", "/k/token"}).error == "--api-token-file needs --api");
     CHECK(parse({"serve", "--api-token-file", "/k/token"}).error ==
           "--api-token-file applies only to starting the app, dev and shot");
