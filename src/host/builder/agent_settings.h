@@ -269,10 +269,12 @@ struct AgentSettingsLayoutInput {
     std::string demo_note;                              // catalog or action error note wrapped under Demos title
     std::string demo_progress;                          // live status/output line wrapped under Demos title while active
     std::vector<DemoRowLayoutInput> demos;              // demo rows
+    bool show_zoom = false;
 };
 
 struct AgentSettingsLayout {
     WidgetRect window, title, close;
+    WidgetRect zoom_label, zoom_out, zoom_value, zoom_in, zoom_reset;
     float content_h = 0.0f;                // full content height (exceeds window.h when scrollable)
     std::vector<WidgetRect> presets;       // in the presets' order
     WidgetRect note;
