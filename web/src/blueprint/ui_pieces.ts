@@ -32,6 +32,8 @@ export interface ModuleUiStats {
   message: string;
   line: number;
   frames: number;
+  heldMark?: boolean;
+  elapsedMs?: number;
   memoryBytes: number;
   widgetsDrawn: number;
   plotPointsDrawn: number;
@@ -251,17 +253,13 @@ export class UiPieceViews {
     }
     m.payload = payload;
     const piece = payload.ui_piece;
-    if (!piece) {
+    if (!piece || piece.state === 'review') {
+      // A review also replaces the old script. Never send the new source before approval.
       m.box.style.display = 'none';
       if (m.handle && m.lastPieceJson !== 'null' && m.handle.feedUiPiece(null)) {
         m.lastPieceJson = 'null';
       }
-      this.feedPrograms(m, undefined, null);
-      return;
-    }
-    if (piece.state === 'review') {
-      // Never send source to WASM while the foreign piece awaits review.
-      m.box.style.display = 'none';
+      if (!piece) this.feedPrograms(m, undefined, null);
       return;
     }
     const hasGpu = Boolean((navigator as { gpu?: unknown }).gpu);
@@ -335,7 +333,12 @@ export class UiPieceViews {
         onUiPick: (pick: UiPiecePick | null) => this.onUiPick(panel.id, pick),
         onUiCursor: (cursor: CursorInfo) => this.onUiCursor(panel.id, cursor),
       });
+      if (this.mounts.get(panel.id) !== m) {
+        m.handle.destroy();
+        return;
+      }
       void m.handle.ready.then(() => {
+        if (this.mounts.get(panel.id) !== m) return;
         m.ready = true;
         m.stage = 'first_frame';
         m.stageLabel = 'Waiting for first frame';
@@ -632,6 +635,12 @@ export class UiPieceViews {
       s.display = 'none';
       return;
     }
+    // The mount follows the progress canvas in paint order. Keep its live
+    // controls above a run cover, including before the first completed draw.
+    const state = this.moduleStatsOf(m)?.state;
+    s.zIndex = state === 'held' || state === 'stopped'
+      ? this.area.querySelector<HTMLElement>('#overlay')?.style.zIndex ?? ''
+      : '';
     s.display = 'block';
     s.left = `${content.x}px`;
     s.top = `${content.y}px`;
@@ -685,7 +694,7 @@ export class UiPieceViews {
       };
     }
     const st = this.moduleStatsOf(m);
-    if (st && (st.frames ?? 0) >= 1) return null;
+    if (st && ((st.frames ?? 0) >= 1 || st.state === 'held' || st.state === 'stopped')) return null;
     return {
       active: true,
       error: false,
