@@ -133,7 +133,12 @@ async function elementPixels(
   const png = await screenshot();
   const after = await captureBounds(page, selector);
   if (!after || !before.every((edge, i) => edge === after[i])) return;
-  const px = decodePng(png);
+  let px: Pixels;
+  try {
+    px = decodePng(png);
+  } catch {
+    return; // Use the original body clip and diagnostic screenshot.
+  }
   if (px.width !== right - left || px.height !== bottom - top) return;
   return (x, y) => px.at(x + bodyLeft - left, y + bodyTop - top);
 }
