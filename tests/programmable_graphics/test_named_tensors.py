@@ -206,8 +206,8 @@ def test_named_tensor_reaches_real_derive_and_rebinds_without_cpu_copy(monkeypat
     assert _producer.ABI_VERSION == P.PRODUCER_ABI
     model = torch.nn.Linear(2, 2)
     handle = attach(model)
-    storage = device_tensor(torch.arange(-3, 5, dtype=torch.float32), native_device)
-    tensor = storage[4:]  # A nonzero 16-byte offset, with a four-element logical range.
+    storage = device_tensor(torch.arange(-63, 5, dtype=torch.float32), native_device)
+    tensor = storage[64:]  # A nonzero 256-byte offset, with a four-element logical range.
     counts = device_tensor(torch.tensor([2, 0, 0, 0], dtype=torch.int32), native_device)
     def forbidden(*args, **kwargs):
         raise AssertionError("input publication must not copy to CPU")
