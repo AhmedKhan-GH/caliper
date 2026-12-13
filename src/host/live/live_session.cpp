@@ -454,8 +454,8 @@ bool same_process(const SessionFile& f) {
 void reclaim(const std::string& path, const SessionFile& f, const struct stat& identity) {
     const SessionDirectoryLock lock(path);
     if (!lock || !session_file_matches(path, identity)) return;
-    reclaim_shm_session(f.session, &f);
-    if (session_file_matches(path, identity)) unlink(path.c_str());
+    if (reclaim_shm_session(f.session, &f) && session_file_matches(path, identity))
+        unlink(path.c_str());
 }
 
 void remove_stale_temp(const std::string& path, const std::string& name, size_t suffix) {
@@ -471,14 +471,49 @@ void remove_stale_temp(const std::string& path, const std::string& name, size_t 
         unlink(path.c_str());
 }
 
-bool view_segment_name(const std::string& session, const std::string& name) {
+// An old record can outlive its control or name a view that another writer owns.
+// Check the view itself before unlink, including when a previous cleanup stopped.
+bool reclaim_view(const std::string& session, const std::string& name, int32_t pid,
+                  const CtlPeek* ctl) {
     const std::string prefix = seg_prefix(session) + "v";
-    if (name.compare(0, prefix.size(), prefix) != 0) return false;
+    if (name.compare(0, prefix.size(), prefix) != 0) return true;
     uint64_t id = 0;
     const char* end = name.data() + name.size();
     const auto parsed = std::from_chars(name.data() + prefix.size(), end, id);
-    return parsed.ec == std::errc{} && parsed.ptr == end && id > 0 && id <= kMaxViewId &&
-           name == seg_name(session, id);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !id || id > kMaxViewId ||
+        name != seg_name(session, id)) return true;
+
+    const int fd = shm_open(name.c_str(), O_RDONLY, 0);
+    if (fd < 0) return errno == ENOENT;
+    struct stat st{};
+    if (fstat(fd, &st) != 0 || st.st_uid != getuid() ||
+        st.st_size < (off_t)sizeof(CaliperLiveSegmentHeader) || !shm_size_ok(st, st.st_size)) {
+        close(fd);
+        return false;
+    }
+    void* p = mmap(nullptr, sizeof(CaliperLiveSegmentHeader), PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) return false;
+    const auto* h = static_cast<const CaliperLiveSegmentHeader*>(p);
+    const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && h->version == CALIPER_LIVE_PROTOCOL_VERSION &&
+                       h->struct_size >= sizeof(*h) && h->segment_bytes == (uint64_t)st.st_size &&
+                       h->writer_pid == pid && h->view_id == id;
+    // A legacy Darwin record can pair an empty control with an empty view.
+    const bool empty = ctl && !ctl->magic && !h->magic && !h->writer_pid && !h->view_id;
+    munmap(p, sizeof(*h));
+    if (!owned && !empty) return false;
+
+    if (!ctl) {
+        const int current = shm_open(ctl_name(session).c_str(), O_RDONLY, 0);
+        if (current >= 0) { close(current); return false; }
+        if (errno != ENOENT) return false;
+    }
+#ifdef __linux__
+    struct stat current{};
+    if (lstat(("/dev/shm" + name).c_str(), &current) != 0) return errno == ENOENT;
+    if (!same_file(st, current)) return false;
+#endif
+    return shm_unlink(name.c_str()) == 0 || errno == ENOENT;
 }
 
 bool control_is_current(const std::string& session, const struct stat& identity,
@@ -506,41 +541,51 @@ bool control_is_current(const std::string& session, const struct stat& identity,
 bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     const std::string name = ctl_name(session);
     const int fd = shm_open(name.c_str(), O_RDONLY, 0);
-    if (fd < 0) return false;
-#ifdef __linux__
-    // The producer holds this lock for its lifetime. Keep it until all old
-    // names are gone. A second reclaimer must also check the named inode.
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) { close(fd); return false; }
-#endif
+    if (fd < 0) {
+        if (errno != ENOENT) return false;
+        // Older Darwin listers removed the control first. Finish only the
+        // views that still identify the dead writer from this record.
+        if (stale) {
+            for (const auto& segment : stale->segments)
+                if (!reclaim_view(session, segment, stale->pid, nullptr)) return false;
+        }
+        return true;
+    }
     struct stat st{};
     if (fstat(fd, &st) != 0 || st.st_uid != getuid()) { close(fd); return false; }
+#ifdef __linux__
+    // Serialize reclaimers on the original inode. A live replacement can
+    // own the lock while its predecessor's record still needs removal.
+    const bool locked = flock(fd, LOCK_EX | LOCK_NB) == 0;
+#endif
     const CtlPeek ctl = peek_ctl(fd, st, session);
-    const bool same_owner = stale && ctl.client_pid == stale->pid && ctl.start_ms == stale->start_unix_ms;
-    // A stale record proves death or reuse only for the owner that wrote it.
-    // Without a record, absence of the original PID is the proof.
-    const bool dead = ctl.ok && (stale ? same_owner : !pid_alive(ctl.client_pid));
+    if (stale && ctl.ok && (ctl.client_pid != stale->pid || ctl.start_ms != stale->start_unix_ms)) {
+        close(fd);
+        return true;   // Only the obsolete record belongs to this cleanup.
+    }
+    const bool dead = ctl.ok && (stale || !pid_alive(ctl.client_pid));
 #ifdef __APPLE__
-    // Existing Darwin clients can replace an uninitialized name. A stale
-    // record can also name a control too small to hold the current header.
     const bool short_control = stale && st.st_size >= 0 &&
                                (uint64_t)st.st_size < sizeof(CaliperLiveControl);
     const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0) ||
                              st.st_size == 0 || short_control;
 #else
-    // The Linux producer takes the lock before allocating any backing. A
-    // backed and uninitialized object without a lock has lost its creator.
-    const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0);
+    const bool reclaimable = locked && (dead || (ctl.inspected && ctl.magic == 0));
 #endif
     if (!reclaimable || !control_is_current(session, st, ctl)) { close(fd); return false; }
 
-    if (stale) {
-        for (const auto& segment : stale->segments)
-            if (view_segment_name(session, segment)) shm_unlink(segment.c_str());
-    }
-    for (const auto& segment : ctl.segments) shm_unlink(segment.c_str());
-    const bool removed = shm_unlink(name.c_str()) == 0;
+    bool complete = true;
+    std::vector<std::string> names = ctl.segments;
+    if (stale) names.insert(names.end(), stale->segments.begin(), stale->segments.end());
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    for (const auto& segment : names)
+        if (!reclaim_view(session, segment, stale ? stale->pid : ctl.client_pid, &ctl)) complete = false;
+    // Keep the control and record for a later listing on any incomplete step.
+    complete = complete && control_is_current(session, st, ctl) &&
+               (shm_unlink(name.c_str()) == 0 || errno == ENOENT);
     close(fd);
-    return removed;
+    return complete;
 }
 
 std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_device,

@@ -375,6 +375,37 @@ TEST_CASE("live/posix: owner death unlinks names and keeps a reader's mapping") 
     CHECK_FALSE(shm_exists(ctl_name(test.token)));
 }
 
+TEST_CASE("live/posix: discovery retries incomplete cleanup and finishes without a control") {
+    Session test;
+    Producer child(test);
+    child.expect_reply();
+    const auto path = sessions_dir(test.root) + "/" + std::to_string(child.pid) + ".json";
+    REQUIRE(kill(child.pid, SIGKILL) == 0);
+    REQUIRE(child.finish() >= 0);
+    const auto control = ctl_name(test.token);
+    const auto view = seg_name(test.token, 1);
+    REQUIRE(shm_unlink(control.c_str()) == 0);
+    // Simulate a replacement with a different writer. It must survive the listing.
+    const int fd = shm_open(view.c_str(), O_RDWR, 0);
+    REQUIRE(fd >= 0);
+    void* p = mmap(nullptr, sizeof(CaliperLiveSegmentHeader), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    REQUIRE(p != MAP_FAILED);
+    auto mapping = own_mapping(p, sizeof(CaliperLiveSegmentHeader));
+    auto* h = static_cast<CaliperLiveSegmentHeader*>(p);
+    const int32_t writer = h->writer_pid;
+    h->writer_pid = getpid();
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK(std::filesystem::exists(path));
+    CHECK(shm_exists(view));
+
+    h->writer_pid = writer;
+    CHECK(caliper_live_list_sessions_in(test.root.c_str(), nullptr, 0) == 0);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK_FALSE(shm_exists(view));
+    CHECK_FALSE(shm_exists(seg_name(test.token, 2)));
+}
+
 TEST_CASE("live/posix: close removes only its own write-only record") {
     Session test;
     REQUIRE(ensure_dir(sessions_dir(test.root)));
