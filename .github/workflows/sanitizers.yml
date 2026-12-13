@@ -12,10 +12,21 @@ on:
     # native macos-15 jobs on draft pull requests and on docs-only or site-only changes.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      stress:
+        description: Run only the nightly TSan stress job
+        type: boolean
+        default: false
+  # nightly.yml calls this workflow with stress: true.
+  workflow_call:
+    inputs:
+      stress:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: sanitizers-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}
+  group: sanitizers-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}${{ inputs.stress && '-stress' || '' }}
   # A newer push cancels the older run of a pull request. A run on main has its own group, thus nothing cancels it
   # and no queued run of main is replaced.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -90,7 +101,7 @@ jobs:
   # macos-build of build.yml and views of web.yml.
   asan-all:
     needs: scope
-    if: &shard-check ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.native == 'true' }}
+    if: &shard-check ${{ !cancelled() && inputs.stress != true && needs.scope.result == 'success' && needs.scope.outputs.native == 'true' }}
     # The native suites need Apple Silicon because the libtorch archive is arm64.
     runs-on: macos-15
     # Same job limit as macos-build in build.yml.
@@ -176,7 +187,7 @@ jobs:
       # verifies the exit status, JUnit results, and sanitizer report directory, and decides the result.
       - timeout-minutes: 45
         name: CPU suites
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SHARD != 'blueprint' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (env.SHARD == 'all' || env.SHARD == 'main') }}
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-cpu
@@ -192,7 +203,7 @@ jobs:
       # --require-gpu fails the step if a core GPU suite of the shard skips or lacks native Metal evidence.
       - timeout-minutes: 45
         name: GPU suites
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SHARD != 'stress' }}
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" "$GPU_STEP"
@@ -204,13 +215,38 @@ jobs:
             --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-$GPU_STEP" \
             --require-gpu "$GPU_PART" \
             --ctest-exit-code "$rc"
+      # The nightly stress job repeats the suites of the threaded modules (tools/sanitize.sh, STRESS_LABELS) for
+      # the time of this step. A failed pass or a sanitizer report ends the passes and fails the job. The tsan
+      # rule for a plain assertion failure does not apply here: its reason is that macos and asan run the same
+      # assertion once, and an assertion that fails only under repetition needs a classification.
+      - timeout-minutes: 45
+        name: Stress suites
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SHARD == 'stress' }}
+        env:
+          # The 45 minutes of this step, in seconds. sanitize.sh starts a new pass only while two passes of the
+          # longest duration still fit.
+          CALIPER_STRESS_SECONDS: 2700
+        run: |
+          set +e
+          tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-stress
+          rc=$?
+          echo "sanitize.sh exit status $rc. The check of the last pass and of the sanitizer reports decides the result."
+          set -e
+          python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
+            "cmake-build-$SANITIZER/sanitize-junit-test-stress.xml" \
+            --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-test-stress" \
+            --ctest-exit-code "$rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=Stress suites::A pass failed. A failure under repetition needs a classification."
+            exit 1
+          fi
       # Each distinct sanitizer report with its first Caliper frame (tools/sanitize-summary.py), for each suite of the shard.
       - timeout-minutes: 45
         name: Sanitizer reports
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           suites="$GPU_STEP"
-          if [ "$SHARD" != blueprint ]; then suites="test-cpu $suites"; fi
+          if [ "$SHARD" = all ] || [ "$SHARD" = main ]; then suites="test-cpu $suites"; fi
           for suite in $suites; do
             dir="cmake-build-$SANITIZER/sanitizer-reports-$suite"
             if [ ! -d "$dir" ]; then
@@ -286,6 +322,20 @@ jobs:
       GPU_PART: blueprint
     steps: *sanitizer-steps
 
+  # The nightly lane (nightly.yml, or a manual run with stress) runs only this native job. It is not a
+  # required check.
+  tsan-stress:
+    needs: scope
+    if: ${{ !cancelled() && inputs.stress == true && needs.scope.result == 'success' }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      SANITIZER: tsan
+      SHARD: stress
+      # The step name for the report summary. The GPU suites step does not run in this job.
+      GPU_STEP: test-stress
+    steps: *sanitizer-steps
+
   # The required checks asan and tsan. Each reports the result of its native jobs, and passes when the pull
   # request path check finds no native scope.
   asan:
@@ -298,8 +348,8 @@ jobs:
     if: ${{ (github.event_name == 'merge_group' && always()) ||
             github.event.pull_request.draft != true &&
             ((github.event_name == 'pull_request' && always()) ||
-             (github.event_name != 'pull_request' && !cancelled() && needs.scope.result == 'success' &&
-              needs.scope.outputs.native == 'true')) }}
+             (github.event_name != 'pull_request' && !cancelled() && inputs.stress != true &&
+              needs.scope.result == 'success' && needs.scope.outputs.native == 'true')) }}
     runs-on: ubuntu-latest
     # Hang guard matching the scope job.
     timeout-minutes: 5
@@ -340,8 +390,8 @@ jobs:
     if: ${{ (github.event_name == 'merge_group' && always()) ||
             github.event.pull_request.draft != true &&
             ((github.event_name == 'pull_request' && always()) ||
-             (github.event_name != 'pull_request' && !cancelled() && needs.scope.result == 'success' &&
-              needs.scope.outputs.native == 'true')) }}
+             (github.event_name != 'pull_request' && !cancelled() && inputs.stress != true &&
+              needs.scope.result == 'success' && needs.scope.outputs.native == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
