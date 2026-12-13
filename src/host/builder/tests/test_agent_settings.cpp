@@ -1245,7 +1245,8 @@ TEST_CASE("agent settings: First-Launch Setup offer, skip persistence, installer
         const std::string expected_py_sum = runtime_setup_change_summary(s.setup_state());
         const auto fl_text = s.first_launch_visible_text();
         CHECK(contains(fl_text, "First-Launch Setup"));
-        CHECK(contains(fl_text, "esc Later"));
+        CHECK(contains(fl_text, "Later"));
+        CHECK_FALSE(contains(fl_text, "esc Later"));
         CHECK(contains(fl_text, "caliper Command"));
         CHECK(contains(fl_text, "Private Python Environment"));
         CHECK(contains(fl_text, expected_cli_sum));
@@ -1256,6 +1257,8 @@ TEST_CASE("agent settings: First-Launch Setup offer, skip persistence, installer
 
         // Settings also offers both setup rows before Python exists.
         const auto st_text = s.visible_text();
+        CHECK(contains(st_text, "Close"));
+        CHECK_FALSE(contains(st_text, "esc Close"));
         CHECK(contains(st_text, "Command Line & Python"));
         CHECK(contains(st_text, "caliper Command"));
         CHECK(contains(st_text, "Python Environment"));

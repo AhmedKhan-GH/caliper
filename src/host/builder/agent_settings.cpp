@@ -534,7 +534,7 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
     auto bw = [&](const std::string& label) { return std::round(measure(label, WidgetFont::label) + 2 * m.button_pad); };
 
     L.title = {W.x + m.pad, W.y + m.pad, W.w - 2 * m.pad, m.row};
-    const float close_w = bw("esc Close");
+    const float close_w = bw("Close");
     L.close = {L.title.right() - close_w, L.title.y, close_w, m.row};
 
     // Two columns when the window holds the left rows and the capabilities.
@@ -948,7 +948,7 @@ FirstLaunchLayout layout_first_launch_in_window(const FirstLaunchLayoutInput& in
 
     const float x0 = W.x + m.pad;
     const float inner = std::max(0.0f, W.w - 2 * m.pad);
-    const std::string close_label = in.close_label.empty() ? std::string("esc Later") : in.close_label;
+    const std::string close_label = in.close_label.empty() ? std::string("Later") : in.close_label;
     const float close_w = std::min(inner * 0.45f, bw(close_label));
     L.title = {x0, W.y + m.pad, std::max(0.0f, inner - close_w - m.gap), m.row};
     L.close = {x0 + inner - close_w, W.y + m.pad, close_w, m.row};
@@ -1728,7 +1728,7 @@ std::string AgentSettings::first_launch_runtime_action_text() const {
 std::string AgentSettings::first_launch_close_label() const {
     const bool cli_settled = setup_state_.has_cli || cli_skipped_;
     const bool py_settled = setup_state_.has_python || python_skipped_;
-    return (cli_settled && py_settled) ? std::string("Done") : std::string("esc Later");
+    return (cli_settled && py_settled) ? std::string("Done") : std::string("Later");
 }
 
 std::string AgentSettings::feature_action_text(const SetupFeatureStatus& feature) const {
@@ -2681,7 +2681,7 @@ std::string model_name(const AgentChoice& c, const std::string& id) {
 
 std::vector<std::string> AgentSettings::visible_text() const {
     const AgentChoice c = choice();
-    std::vector<std::string> out = {std::string(caliper_names::kProductAgentTitle), "esc Close", "Provider", "Base URL",
+    std::vector<std::string> out = {std::string(caliper_names::kProductAgentTitle), "Close", "Provider", "Base URL",
                                     "Model", "List"};
     if (options_.zoom)
         out.insert(out.end(), {kZoomLabel, zoom_percent(*options_.zoom), kZoomOut, "+", "Reset"});
@@ -3155,7 +3155,8 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
     // The title strip.
     text_at(outer_dl, L.ui, L.ui_size, ImVec2(lay.title.x, lay.title.y + ty), L.text,
             std::string(caliper_names::kProductAgentTitle));
-    if (house_button(L, outer_dl, lay.close, "##settings.close", "esc Close")) set_open(false);
+    if (house_button(L, outer_dl, lay.close, "##settings.close", "Close")) set_open(false);
+    sternbild::item_help("Esc");
     if (auto* zoom = options_.zoom) {
         text_at(outer_dl, L.ui, L.ui_size, ImVec2(lay.zoom_label.x, lay.zoom_label.y + ty), L.secondary, kZoomLabel);
         if (!lay.zoom_out.empty()) {
@@ -3702,6 +3703,7 @@ void AgentSettings::draw_first_launch(float x, float y, float w, float h, const 
     if (house_button(L, outer_dl, lay.close, "##first_launch.close", in.close_label, true, done_lit)) {
         dismiss_first_launch();
     }
+    sternbild::item_help("Esc");
     const float divider_y = lay.title.bottom() + m.gap;
     outer_dl->AddLine(ImVec2(W.x + m.pad, divider_y), ImVec2(W.right() - m.pad, divider_y), L.rule_faint);
 

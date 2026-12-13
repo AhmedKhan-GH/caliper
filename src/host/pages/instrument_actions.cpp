@@ -350,6 +350,7 @@ void InstrumentActions::draw(AppSession& app) {
     const bool submit = sternbild::solid_button(submit_label) ||
                         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
     ImGui::EndDisabled();
+    if (ready) sternbild::item_help("Enter");
     ImGui::SameLine();
     // Another document replaced the one that the Save dialog names (an
     // approved agent's blueprint.new, an outside open): the dialog closes as

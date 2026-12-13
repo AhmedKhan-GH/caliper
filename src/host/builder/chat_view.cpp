@@ -47,7 +47,7 @@ const char* chat_action_label(ChatAction action) {
     return "";
 }
 
-const char* chat_action_key(ChatAction action) { return action == ChatAction::send ? "\xE2\x8F\x8E" : ""; }   // ⏎
+const char* chat_action_key(ChatAction action) { return action == ChatAction::send ? "Enter" : ""; }
 
 ChatAction chat_input_action(ChatState state) {
     return state == ChatState::running || state == ChatState::cancelling ? ChatAction::cancel : ChatAction::send;
@@ -130,36 +130,32 @@ int resize_callback(ImGuiInputTextCallbackData* data) {
     return 0;
 }
 
-// The house's buttons: an outlined key button on a square plate, the primary in the text colour.
-bool house_button(const char* id, ImRect b, const std::string& label, const char* key, bool primary, bool keys,
+// An outlined action button. The primary outline uses the text color.
+bool house_button(const char* id, ImRect b, const std::string& label, const char* shortcut, bool primary, bool show_shortcut,
                   const BlueprintLook& L, bool enabled = true) {
     const float s = L.text_scale;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(b.Min);
     const bool clicked = ImGui::InvisibleButton(id, b.GetSize()) && enabled;
     const bool hovered = enabled && ImGui::IsItemHovered(), held = enabled && ImGui::IsItemActive();
-    ImU32 outline = primary ? L.text : L.rule, fill = 0, key_ink = primary ? L.accent : L.secondary, ink = L.text;
+    ImU32 outline = primary ? L.text : L.rule, fill = 0, ink = L.text;
     if (!enabled) {
         outline = L.rule_faint;
-        key_ink = ink = L.faint;
+        ink = L.faint;
     } else if (held && hovered) {
         fill = L.text;
         outline = fill;
-        key_ink = ink = L.deep;
+        ink = L.deep;
     } else if (hovered) {
         fill = L.plate_hover;
-        key_ink = L.accent;
     }
     if (fill) dl->AddRectFilled(b.Min, b.Max, fill);
     dl->AddRect(b.Min, b.Max, outline, 0.0f, 0, 1.0f);
-    const float ui_h = extent(L.ui, L.ui_size, "Ag").y, mono_h = extent(L.mono, L.mono_size, "Ag").y;
-    float x = b.Min.x + std::round(8.0f * s);
-    if (keys && key && key[0]) {
-        draw_str(dl, L.mono, L.mono_size, v2(x, b.Min.y + (b.GetHeight() - mono_h) * 0.5f), key_ink, key);
-        x += extent(L.mono, L.mono_size, key).x + std::round(6.0f * s);
-    }
+    const float ui_h = extent(L.ui, L.ui_size, "Ag").y;
+    const float x = b.Min.x + std::round(8.0f * s);
     draw_str(dl, L.ui, L.ui_size, v2(x, b.Min.y + (b.GetHeight() - ui_h) * 0.5f), ink,
          fit(L.ui, L.ui_size, label, b.Max.x - x - std::round(4.0f * s)));
+    if (enabled && show_shortcut) sternbild::item_help(shortcut);
     return clicked;
 }
 
@@ -258,7 +254,6 @@ ChatMeasure chat_view_measure(const BlueprintLook& look) {
     return [L = look, tracking](const std::string& t, ChatFont font) {
         switch (font) {
             case ChatFont::label: return extent(L.ui, L.ui_size, t).x;
-            case ChatFont::key:
             case ChatFont::mono: return extent(L.mono, L.mono_size, t).x;
             case ChatFont::tag: return sternbild::text_tracked_width(L.ui, L.small_size, t.c_str(), tracking);
         }
@@ -361,8 +356,7 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
         for (size_t i = 0; i < lay.header_buttons.size() && i < in.header_actions.size(); ++i) {
             const ChatAction a = in.header_actions[i];
             const std::string id = std::string("##chat.header.") + chat_action_label(a);
-            if (house_button(id.c_str(), rr(lay.header_buttons[i]), chat_action_label(a), chat_action_key(a), false,
-                             lay.keys, L))
+            if (house_button(id.c_str(), rr(lay.header_buttons[i]), chat_action_label(a), "", false, false, L))
                 act(a, actions);
         }
     }
@@ -971,7 +965,7 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
             enabled = usable && (!trimmed(text_).empty() || (parts_.draft && src.draft_blocks())) &&
                       src.state() != ChatState::starting;
         if (house_button("##chat.send", rr(lay.send), chat_action_label(a), chat_action_key(a), a == ChatAction::send,
-                         lay.keys, L, enabled))
+                         a == ChatAction::send, L, enabled))
             act(a, actions);
     }
     // Apply the click after the composer handles this frame's input and Send action.

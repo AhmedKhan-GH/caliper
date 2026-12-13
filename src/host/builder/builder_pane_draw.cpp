@@ -237,44 +237,34 @@ void caps(const BlueprintLook& L, ImDrawList* dl, ImVec2 p, ImU32 c, const std::
                             std::round(L.small_size * 0.08f));
 }
 
-// A key button drawn at `r`: the key in mono, then the action, a 1 px
-// outline; bronze outline when `on`. True when clicked.
-bool key_button_at(const BlueprintLook& L, const char* id, const ImRect& r, const std::string& key, const std::string& label,
-                   bool enabled, bool on, const std::string& tip = {}) {
+constexpr const char* kCommandLabel = "Command";
+
+// An outlined button at a fixed rectangle. The on state uses a bronze outline.
+bool button_at(const BlueprintLook& L, const char* id, const ImRect& r, const std::string& label,
+               bool enabled, bool on, const char* shortcut = nullptr, const char* detail = nullptr) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(r.Min);
     const bool clicked = ImGui::InvisibleButton(id, v2(std::max(1.0f, r.GetWidth()), std::max(1.0f, r.GetHeight())));
-    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
-    const bool held = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
     ImU32 outline = on ? L.accent : enabled ? L.rule : L.rule_faint, fill = 0;
-    ImU32 key_ink = enabled ? L.secondary : L.faint, ink = enabled ? L.text : L.faint;
+    ImU32 ink = enabled ? L.text : L.faint;
     if (enabled && held && hovered) {
         fill = L.text;
-        key_ink = ink = L.deep;
+        ink = L.deep;
     } else if (enabled && hovered) {
         fill = L.plate_hover;
-        key_ink = L.accent;
     }
     if (fill) dl->AddRectFilled(r.Min, r.Max, fill);
     dl->AddRect(r.Min, r.Max, outline, 0.0f, 0, 1.0f);
-    const float s = L.text_scale, mh = extent(L.mono, L.mono_size, "Ag").y, uh = extent(L.ui, L.ui_size, "Ag").y;
-    float x = r.Min.x + std::round(7.0f * s);
-    if (!key.empty()) {
-        put(dl, L.mono, L.mono_size, v2(x, r.Min.y + (r.GetHeight() - mh) * 0.5f), key_ink, key);
-        x += extent(L.mono, L.mono_size, key).x + (label.empty() ? 0.0f : std::round(6.0f * s));
-    }
-    put(dl, L.ui, L.ui_size, v2(x, r.Min.y + (r.GetHeight() - uh) * 0.5f), ink, label);
-    if (hovered && !tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
+    const float h = extent(L.ui, L.ui_size, "Ag").y;
+    put(dl, L.ui, L.ui_size, v2(r.Min.x + std::round(7.0f * L.text_scale), r.Min.y + (r.GetHeight() - h) * 0.5f),
+        ink, label);
+    sternbild::item_help(enabled ? shortcut : nullptr, detail);
     return clicked && enabled;
 }
 
-float key_button_width(const BlueprintLook& L, const std::string& key, const std::string& label) {
-    const float s = L.text_scale;
-    float w = 2.0f * std::round(7.0f * s);
-    if (!key.empty()) w += extent(L.mono, L.mono_size, key).x;
-    if (!key.empty() && !label.empty()) w += std::round(6.0f * s);
-    w += extent(L.ui, L.ui_size, label).x;
-    return std::round(w);
+float button_width(const BlueprintLook& L, const std::string& label) {
+    return std::round(2.0f * std::round(7.0f * L.text_scale) + extent(L.ui, L.ui_size, label).x);
 }
 
 // A ruled text field: no box, a 1 px rule under the text, parchment while
@@ -386,21 +376,7 @@ std::vector<BarItem> bar_items(bool build) {
     return items;
 }
 
-// A key button's width as sternbild::key_button lays it out, measured with
-// the current context's faces.
-float bar_button_width(const BarItem& it) {
-    const ImGuiStyle& st = ImGui::GetStyle();
-    const float key_w = it.key.empty() ? 0.0f : ImGui::CalcTextSize(it.key.c_str()).x + 6.0f;
-    return key_w + ImGui::CalcTextSize(it.label).x + 2.0f * st.FramePadding.x + 8.0f;
-}
-
 }  // namespace
-
-float BuilderPane::page_bar_width() const {
-    float w = 0.0f;
-    for (const auto& it : bar_items(build_)) w += bar_button_width(it) + 6.0f;
-    return w;
-}
 
 void BuilderPane::page_bar(float max_width) {
     if (!draw_) draw_ = std::make_unique<Draw>();
@@ -412,28 +388,29 @@ void BuilderPane::page_bar(float max_width) {
     // Where the bar is too narrow for all of them, only Build stays; the
     // others keep their keys.
     std::vector<BarItem> items = bar_items(build_);
-    if (max_width > 0.0f && page_bar_width() > max_width) items.resize(1);
+    constexpr float gap = 6.0f;
+    float width = gap * static_cast<float>(items.size() - 1);
+    for (const auto& item : items) width += sternbild::key_button_width(item.label);
+    if (width > max_width) items.resize(1);
     for (size_t i = 0; i < items.size(); ++i) {
         const BarItem& it = items[i];
-        if (i) ImGui::SameLine(0.0f, 6.0f);
+        if (i) ImGui::SameLine(0.0f, gap);
         bool enabled = true, on = false;
+        const char* detail = nullptr;
         const std::string name = it.name;
         if (name == "bar:build") on = build_;
         else if (name == "bar:lock") {
             on = layout_locked();
             enabled = open_.has_value();
+            if (enabled) detail = on ? "Layout is locked. Click to unlock." : "Lock layout and prevent closing components";
         } else if (name == "bar:text") on = text_open_;
         else if (name == "bar:undo") enabled = can_undo();
         else if (name == "bar:redo") enabled = can_redo();
         else if (name == "bar:save") enabled = open_.has_value();
-        const bool clicked = sternbild::key_button(it.key.c_str(), it.label, enabled);
+        const bool clicked = sternbild::key_button(it.key.c_str(), it.label, enabled, detail);
         const ImRect r(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         draw_->item(it.name, r);
         if (on) ImGui::GetWindowDrawList()->AddRect(r.Min, r.Max, sternbild::col::bronze, 0.0f, 0, 1.0f);
-        if (name == "bar:lock" && enabled && ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", on ? "Layout is locked — click to unlock"
-                                       : "Lock layout and prevent closing components");
-        }
         if (!clicked) continue;
         if (name == "bar:build") set_build_mode(!build_);
         else if (name == "bar:lock") set_layout_locked(!layout_locked());
@@ -1036,8 +1013,8 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
         header_strip(L, dl, head, "Sources", std::to_string(count));
         // Add: the selection as a panel of its default primitive.
         {
-            const std::string key = "\xE2\x8F\x8E", label = "Add";
-            const float w = key_button_width(L, key, label), h = std::round(d.m.header - 6.0f * s);
+            const char* label = "Add";
+            const float w = button_width(L, label), h = std::round(d.m.header - 6.0f * s);
             const ImRect b(v2(head.Max.x - std::round(6.0f * s) - w, head.Min.y + std::round(3.0f * s)),
                            v2(head.Max.x - std::round(6.0f * s), head.Min.y + std::round(3.0f * s) + h));
             const PanePlan* plan = nullptr;
@@ -1050,7 +1027,8 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
                 plan = &it->second;
             }
             const bool ok = plan && !plan->refusal;
-            if (key_button_at(L, "##sources.add", b, key, label, ok, false, plan && plan->refusal ? plan->refusal.message : std::string()))
+            const char* detail = plan && plan->refusal ? plan->refusal.message.c_str() : nullptr;
+            if (button_at(L, "##sources.add", b, label, ok, false, "Enter", detail))
                 add_selected();
             d.item("add:sources", b);
         }
@@ -1178,19 +1156,20 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
                     ImGui::Dummy(rowr.GetSize());
                     continue;
                 }
-                // A file just dropped offers ⌘K at its row's right end. Its
+                // A file just dropped offers Command at its row's right end. Its
                 // target is submitted before the row's, so that it takes the
                 // pointer there and the row everywhere else.
                 const bool cmdk = widget_.open_file && !fresh_loader(r->key).empty();
                 ImRect cmdk_r;
                 bool cmdk_clicked = false;
                 if (cmdk) {
-                    const float kw = key_button_width(L, "\xE2\x8C\x98K", "");
+                    const float kw = button_width(L, kCommandLabel);
                     cmdk_r = ImRect(v2(rowr.Max.x - pad - kw, rowr.Min.y + std::round(2.0f * s)),
                                     v2(rowr.Max.x - pad, rowr.Max.y - std::round(2.0f * s)));
                     ImGui::SetCursorScreenPos(cmdk_r.Min);
                     ImGui::PushID(r->key.c_str());
                     cmdk_clicked = ImGui::InvisibleButton("##cmdk.source", cmdk_r.GetSize());
+                    sternbild::item_help(sel ? chord("K").c_str() : nullptr, "Open the prompt for this file");
                     ImGui::PopID();
                     d.item("cmdk:source:" + r->key, cmdk_r);
                     ImGui::SetCursorScreenPos(p);
@@ -1238,7 +1217,7 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
                     // Drawn over the row's fill; its target is the one above.
                     const ImVec2 back = ImGui::GetCursorScreenPos();
                     ImGui::PushID(r->key.c_str());
-                    widget_key("##cmdk.source.draw", cmdk_r, true);
+                    button_at(L, "##cmdk.source.draw", cmdk_r, kCommandLabel, true, false);
                     ImGui::PopID();
                     ImGui::SetCursorScreenPos(back);
                     right_end = cmdk_r.Min.x - std::round(6.0f * s);
@@ -1251,7 +1230,7 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
                     const ImVec2 back = ImGui::GetCursorScreenPos();
                     const ImRect button(v2(actions_x, rowr.Min.y), rowr.Max);
                     ImGui::PushID(r->key.c_str());
-                    if (key_button_at(L, "##actions", button, "", "…", true, false, "Piece actions")) {
+                    if (button_at(L, "##actions", button, "…", true, false, nullptr, "Piece actions")) {
                         piece_menu_pin_ = r->piece;
                         open_piece_menu = true;
                     }
@@ -1414,13 +1393,7 @@ struct BuilderPane::Rows {
     }
 };
 
-// ---- ⌘K ------------------------------------------------------------------------------------
-
-bool BuilderPane::widget_key(const std::string& id, const ImRect& r, bool shown) {
-    if (!shown) return false;
-    const BlueprintLook& L = draw_->look;
-    return key_button_at(L, id.c_str(), r, "\xE2\x8C\x98K", "", true, false);
-}
+// ---- Inline prompts -----------------------------------------------------------------------
 
 void BuilderPane::widget_under(const std::string& anchor, float x, float w) {
     if (!widget_.height || !widget_.draw) return;
@@ -1433,15 +1406,15 @@ void BuilderPane::widget_under(const std::string& anchor, float x, float w) {
     ImGui::Dummy(v2(0.0f, 0.0f));
 }
 
-// A property row's ⌘K: at the right end of its label, shown while the row is
-// under the pointer or its prompt is open; then the prompt under the row. The
+// Command appears at the end of a property label while the pointer is over
+// the row or its prompt is open. The prompt opens below the row. The
 // property is the panel's, or with `source` given the blueprint source's.
 void BuilderPane::property_key(Rows& rows, const ImRect& r, const std::string& panel, const std::string& path,
                                const std::string& source) {
     if (!widget_.open_property) return;
     const std::string anchor = "prop:" + path;
     const BlueprintLook& L = draw_->look;
-    const float kw = key_button_width(L, "\xE2\x8C\x98K", "");
+    const float kw = button_width(L, kCommandLabel);
     const float rh = std::min(r.GetHeight(), draw_->m.row);
     const ImRect kr(v2(r.Min.x + rows.label_w - kw - std::round(4.0f * L.text_scale), r.Min.y + std::round(2.0f * L.text_scale)),
                     v2(r.Min.x + rows.label_w - std::round(4.0f * L.text_scale), r.Min.y + rh - std::round(2.0f * L.text_scale)));
@@ -1450,9 +1423,11 @@ void BuilderPane::property_key(Rows& rows, const ImRect& r, const std::string& p
     const bool shown = open || ImGui::IsMouseHoveringRect(r.Min, r.Max, false);
     const ImVec2 back = ImGui::GetCursorScreenPos();
     ImGui::PushID(anchor.c_str());
-    // A plate under the key, so that the label's end does not show through.
-    if (shown) rows.dl->AddRectFilled(v2(kr.Min.x - 2.0f, r.Min.y), v2(kr.Max.x + 2.0f, r.Min.y + rh), L.ground);
-    if (widget_key("##cmdk.prop", kr, shown)) widget_.open_property(panel, source, path);
+    if (shown) {
+        rows.dl->AddRectFilled(v2(kr.Min.x - 2.0f, r.Min.y), v2(kr.Max.x + 2.0f, r.Min.y + rh), L.ground);
+        if (button_at(L, "##cmdk.prop", kr, kCommandLabel, true, false, nullptr, "Open the prompt for this property"))
+            widget_.open_property(panel, source, path);
+    }
     ImGui::PopID();
     ImGui::SetCursorScreenPos(back);
     widget_under(anchor, r.Min.x, r.GetWidth());
@@ -1848,13 +1823,12 @@ void BuilderPane::draw_panel_properties(Rows& rows, const blueprint::Panel& pane
     // ---- the footer: Remove.
     ImGui::Dummy(v2(1.0f, std::round(10.0f * s)));
     const ImRect r = rows.next(d.m.row + std::round(6.0f * s));
-    const std::string key = "\xE2\x8C\xAB", label = "Remove";
+    const char* label = "Remove";
     const ImRect b(v2(r.Min.x + d.m.pad, r.Min.y + std::round(2.0f * s)),
-                   v2(r.Min.x + d.m.pad + key_button_width(L, key, label), r.Max.y - std::round(2.0f * s)));
+                   v2(r.Min.x + d.m.pad + button_width(L, label), r.Max.y - std::round(2.0f * s)));
     const bool removable = !layout_locked() && p.closable.value_or(true);
-    if (key_button_at(L, "##panel.remove", b, key, label, removable, false)) remove_focused();
-    if (!removable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", layout_locked() ? "Layout is locked" : "Panel is not closable");
+    const char* detail = removable ? nullptr : layout_locked() ? "Layout is locked" : "Panel is not closable";
+    if (button_at(L, "##panel.remove", b, label, removable, false, "Delete or Backspace", detail)) remove_focused();
     d.item("prop:remove", b);
 }
 
@@ -2131,10 +2105,10 @@ void BuilderPane::draw_source_properties(Rows& rows) {
         const struct { blueprint::TransformOp op; const char* label; } ops[] = {
             {blueprint::TransformOp::slice, "Slice"}, {blueprint::TransformOp::reduce, "Reduce"}, {blueprint::TransformOp::normalise, "Normalise"}};
         for (const auto& o : ops) {
-            const float w = key_button_width(L, "", o.label);
+            const float w = button_width(L, o.label);
             if (x + w > v.Max.x + 1.0f) break;
             const ImRect b(v2(x, r.Min.y + std::round(3.0f * s)), v2(x + w, r.Max.y - std::round(3.0f * s)));
-            if (key_button_at(L, (std::string("##add.") + o.label).c_str(), b, "", o.label, true, false))
+            if (button_at(L, (std::string("##add.") + o.label).c_str(), b, o.label, true, false))
                 add_transform(o.op);
             d.item(std::string("transform:add:") + blueprint::to_string(o.op), b);
             x += w + std::round(6.0f * s);
@@ -2147,10 +2121,10 @@ void BuilderPane::draw_source_properties(Rows& rows) {
     if (src) {
         ImGui::Dummy(v2(1.0f, std::round(10.0f * s)));
         const ImRect r = rows.next(d.m.row + std::round(6.0f * s));
-        const std::string key = "\xE2\x8C\xAB", label = "Remove";
+        const char* label = "Remove";
         const ImRect b(v2(r.Min.x + d.m.pad, r.Min.y + std::round(2.0f * s)),
-                       v2(r.Min.x + d.m.pad + key_button_width(L, key, label), r.Max.y - std::round(2.0f * s)));
-        if (key_button_at(L, "##source.remove", b, key, label, true, false)) remove_focused();
+                       v2(r.Min.x + d.m.pad + button_width(L, label), r.Max.y - std::round(2.0f * s)));
+        if (button_at(L, "##source.remove", b, label, true, false)) remove_focused();
         d.item("prop:source.remove", b);
     }
 }
@@ -2232,12 +2206,12 @@ void BuilderPane::draw_text_strip(const BlueprintRect& rect) {
             sub = std::to_string(diagnostics_.size()) + (diagnostics_.size() == 1 ? " error" : " errors");
         header_strip(L, dl, head, "Blueprint text", sub);
         {
-            const std::string key = editing_ ? "esc" : "\xE2\x8C\x98" "E";
+            const std::string shortcut = editing_ ? "Esc" : chord("E");
             const std::string label = editing_ ? "Done" : "Edit";
-            const float w = key_button_width(L, key, label), h = std::round(d.m.header - 6.0f * s);
+            const float w = button_width(L, label), h = std::round(d.m.header - 6.0f * s);
             const ImRect b(v2(head.Max.x - std::round(6.0f * s) - w, head.Min.y + std::round(3.0f * s)),
                            v2(head.Max.x - std::round(6.0f * s), head.Min.y + std::round(3.0f * s) + h));
-            if (key_button_at(L, "##text.edit", b, key, label, open_.has_value(), editing_)) set_editing(!editing_);
+            if (button_at(L, "##text.edit", b, label, open_.has_value(), editing_, shortcut.c_str())) set_editing(!editing_);
             d.item("text:edit", b);
         }
         if (!editing_ && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_E)) set_editing(true);
