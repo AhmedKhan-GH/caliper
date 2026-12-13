@@ -1092,6 +1092,17 @@ struct BlueprintPage::Impl {
             const bool recovering = restore_loading && !building();
             cb::Session* session = ses && !app->worker_busy() ? ses : nullptr;
             const auto* readout = live_sources && !building() && ses ? LoadingRun::readout() : nullptr;
+            const auto* guide = !from_file && LoadingRun::mnist_project() ? mnist_instrument_guide(instrument_id) : nullptr;
+            if (!from_file && load.replacing_run(readout)) {
+                // The runtime still owns the previous run's panels and controls until the stream changes.
+                run_status.reset();
+                load.strip(area, nullptr, readout);
+                const auto wait = load.report({caliper::LoadStageId::python, "Waiting for the new run to connect"},
+                                              nullptr, nullptr);
+                load.cover(area, wait, guide);
+                ImGui::End();
+                return;
+            }
             if (!live_sources || building() || !ses) run_status.reset();
             else if (session) run_status = load.run_status(*session);
             else if (readout && readout->state != "connected") run_status = run_action(readout->state);
@@ -1100,7 +1111,6 @@ struct BlueprintPage::Impl {
             // The stored page cover of the instrument scope (BlueprintRuntime::page_covered): while it is
             // covered the panels leave their loading surfaces to one surface for the whole instrument.
             const bool page_cover = !building() && runtime->page_covered();
-            const auto* guide = !from_file && LoadingRun::mnist_project() ? mnist_instrument_guide(instrument_id) : nullptr;
             const char* hint = guide && !page_cover && !building() && instrument_id == "stroke_evidence"
                 ? "Draw a digit in Digit Canvas or select a stamp." : nullptr;
             load.strip(area, status ? &*status : nullptr, readout, hint);

@@ -30,6 +30,7 @@
 
 #include "pages/app_icon.h"
 #if CALIPER_WITH_BUILDER
+#include "pages/loading_run.h"
 #include "pages/project_loading.h"
 #endif
 #include "ui/sternbild_fonts.h"
@@ -1112,8 +1113,13 @@ void LandingScreen::draw_command_bar() {
             }
             ImGui::SameLine(0.0f, metric::pad);
         }
-        if (sternbild::key_button("F5", compact ? nullptr : "Live page")) pending_show_live_ = true;
-        if (compact) ImGui::SetItemTooltip("Live Page");
+        const char* label = "Live Page";
+#if CALIPER_WITH_BUILDER
+        if (const auto* run = caliper_host::LoadingRun::readout(); run && run->awaiting_attachment)
+            label = "Previous Session";
+#endif
+        if (sternbild::key_button("F5", compact ? nullptr : label)) pending_show_live_ = true;
+        if (compact) ImGui::SetItemTooltip("%s", label);
         ImGui::SameLine(0.0f, metric::gap);
     }
     if (const int jobs = running_jobs(); jobs > 0 && !compact) {
@@ -1543,7 +1549,7 @@ void LandingScreen::draw_run_preview(const Context& ctx) {
     }
     if (!name.empty()) cell_wrapped(name.c_str(), ui, font_size::ui, col::parchment);
     if (!run.state.empty()) {
-        const std::string status = "Run " + title_case_word(run.state);
+        const std::string status = title_case_word(run.state);
         cell_wrapped(status.c_str(), ui, font_size::ui, active ? col::live_mark : col::secondary);
     }
     if (run.step) {

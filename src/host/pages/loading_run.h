@@ -19,6 +19,8 @@ struct RunReadout {
     std::string state;
     std::optional<std::int64_t> step;
     std::optional<RunSample> accuracy, loss;
+    // The incoming demo has a different ID. An attached stream can also report "starting".
+    bool awaiting_attachment = false;
 };
 
 // All loading cards drawn for this page share the attached run's state.

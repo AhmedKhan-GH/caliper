@@ -109,7 +109,9 @@ LoadingRun::LoadingRun(cb::RunControl* run, const caliper_live::Attachment& atta
     desktop_ = true;
     mnist_project_ = mnist_project;
     if (starting_demo) {
-        readout_ = RunReadout{"starting", {}, {}, {}};
+        auto& incoming = readout_.emplace();
+        incoming.state = "starting";
+        incoming.awaiting_attachment = true;
         return;
     }
     if (!attachment.attached()) return;
@@ -160,6 +162,14 @@ void ProjectLoading::finish(bool complete) {
     for (size_t i = 0; i < durations.size(); ++i)
         if (durations[i] > 0) values[caliper::load_stage_keys[i]] = durations[i];
     caliper_workspace::write_regular(caliper::app_data_dir(), file_, values.dump());
+}
+
+bool ProjectLoading::replacing_run(const RunReadout* run) const {
+    if (!run || !run->awaiting_attachment) return false;
+    // A detach can leave retained panels. A first launch with no prior run keeps its normal load stages.
+    if (had_attachment_) return true;
+    const auto* live = LoadingRun::snapshot();
+    return live && live->attached;
 }
 
 std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
@@ -280,10 +290,10 @@ void ProjectLoading::cover(const ImRect& area, const LoadSurface& surface, const
             const ImVec2 end(start.x + width, start.y + track_height);
             auto* draw = ImGui::GetWindowDrawList();
             draw->AddRectFilled(start, end, col::rule);
-            if (surface.stage_fraction) {
+            if (surface.stage_fraction && *surface.stage_fraction > 0.0) {
                 const float filled = width * static_cast<float>(*surface.stage_fraction);
-                if (filled > 0.0f) draw->AddRectFilled(start, ImVec2(start.x + filled, end.y), col::live_mark);
-            } else {
+                draw->AddRectFilled(start, ImVec2(start.x + filled, end.y), col::live_mark);
+            } else if (surface.activity) {
                 caliper_ui::draw_activity_mark(draw, start, end, col::live_mark, 1.0f);
             }
             ImGui::Dummy(ImVec2(width, track_height));

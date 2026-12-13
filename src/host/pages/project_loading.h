@@ -32,6 +32,7 @@ public:
     LoadSurface report(caliper::LoadStage stage, caliper_builder::Session* session,
                        const caliper_builder::blueprint::Blueprint* blueprint,
                        const std::optional<LoadSurface>& status = {});
+    bool replacing_run(const RunReadout* run) const;
     std::optional<LoadSurface> run_status(caliper_builder::Session& session);
     // The app's note for a demo whose run was not started, such as a changed script; "" for none. While it is
     // set and no run is attached, run_status() gives it as the page notice in the panels' place.
