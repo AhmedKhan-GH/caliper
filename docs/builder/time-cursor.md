@@ -64,7 +64,7 @@ The chart shows fewer steps in three cases. In each case the catalog entry of th
 - The history budget gives the source fewer steps than the series has. The source keeps the newest steps.
 - The system reports memory pressure. The source keeps the values that arrive, and Caliper restores the other steps when the pressure ends.
 
-An unstamped series has no recorded steps. Caliper keeps its newest value at the step of the run at each arrival, and its catalog entry says so. An instrument that the workspace does not hold, opened after the run detaches, reads the 64 newest steps of the series.
+An unstamped series has no recorded steps. Caliper keeps its newest value at the step of the run at each arrival, and its catalog entry says so. An instrument that the workspace does not hold, opened after the run detaches, reads the newest steps that Caliper kept for the series. That is 64 steps, or the largest `history` that an instrument of the workspace states for the series.
 
 ## Window Step
 

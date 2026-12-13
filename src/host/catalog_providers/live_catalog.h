@@ -215,6 +215,9 @@ private:
         std::uint64_t history_epoch = 0;       // StepHistory::epoch() at the last look
         // Values of the epoch left the view before the track saw them, so no source has them.
         bool lost = false;
+        std::optional<std::int64_t> lost_before;   // the first step that the track saw then
+        // The lowest step that a value had before this frame rewrote it; for the one sync.
+        std::optional<std::int64_t> erase_from;
         // Another source began the epoch. The series joins it at its first stamp below the one
         // before it, and until then its new values are taken as values of the epoch.
         bool joining = false;

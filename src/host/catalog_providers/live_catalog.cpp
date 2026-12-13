@@ -783,6 +783,8 @@ void LiveCatalog::join_epoch(SeriesTrack& t, const ViewFrame& f, std::uint64_t f
     t.joining = true;
     t.lost = t.first > from;
     rebuild_series(t, f);
+    if (!t.lost) t.lost_before.reset();
+    else if (!t.lost_before && !t.steps.empty()) t.lost_before = t.steps.front();
 }
 
 std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::uint64_t history_epoch,
@@ -803,11 +805,15 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
         t.ordered = true;
     }
     t.history_epoch = history_epoch;
+    t.erase_from.reset();
     if (t.seen && t.updates == f.updates && t.total == total && t.first == first) return t.steps.size();
     const float* data = reinterpret_cast<const float*>(f.data);
     const std::int64_t* stamps = f.series_steps.data();
-    // Indices that went back belong to a series that began again: nothing of the old one counts.
+    // Indices that went back belong to a series that began again (a view that the sender made
+    // again): nothing of the old one counts, but a first stamp below its last step is a restart.
     const bool fresh = !t.seen || total < t.total || first < t.first;
+    const std::optional<std::int64_t> ended = t.seen && fresh && !t.steps.empty() ? std::optional(t.steps.back())
+                                                                                  : std::nullopt;
     if (fresh) t = SeriesTrack{};
     const std::uint64_t appended = fresh ? first : std::max(first, t.total);
     // The view begins after the values that the track saw last, or after the start of the epoch.
@@ -819,6 +825,15 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
             rewritten = std::memcmp(data + (lo - first), t.values.data() + (lo - t.first), (hi - lo) * sizeof(float)) != 0 ||
                         std::memcmp(stamps + (lo - first), t.stamps.data() + (lo - t.first),
                                     (hi - lo) * sizeof(std::int64_t)) != 0;
+        // The lowest step that a rewritten value had: the content can lack it now, so the
+        // history erases from there.
+        for (std::uint64_t i = lo; rewritten && i < hi; ++i) {
+            const std::int64_t was = t.stamps[i - t.first];
+            if (was == absent || (was == stamps[i - first] &&
+                                  std::memcmp(&t.values[i - t.first], &data[i - first], sizeof(float)) == 0))
+                continue;
+            t.erase_from = t.erase_from ? std::min(*t.erase_from, was) : was;
+        }
     }
     // An appended value whose stamp is below the stamp before it, as the view holds it now,
     // begins a new epoch. A rewritten value never does.
@@ -837,6 +852,7 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
     for (std::uint64_t i = appended; i < total; ++i) {
         const std::int64_t stamp = stamps[i - first];
         if (stamp == absent) continue;
+        if (!before && ended && stamp < *ended) *rewind = stamp;
         if (before && stamp < *before) {
             epoch = i;
             t.lost = false;   // the new epoch begins inside the view
@@ -878,6 +894,8 @@ std::size_t LiveCatalog::track_series(SeriesTrack& t, const ViewFrame& f, std::u
         t.epoch_start = epoch;
         rebuild_series(t, f);
     }
+    if (!t.lost) t.lost_before.reset();
+    else if (!t.lost_before && !t.steps.empty()) t.lost_before = t.steps.front();
     t.seen = true;
     t.updates = f.updates;
     t.first = first;
@@ -933,7 +951,7 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
         if (!moved) {
             kept = options_.history->sync_series(
                 caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, w.f->name), w.f->kind, t.steps,
-                t.content, w.from, epoch, restart, t.joining);
+                t.content, w.from, epoch, restart, t.joining, t.erase_from);
             moved = kept.stale;
         }
         if (moved) {
@@ -952,9 +970,9 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
         } else if (kept.budget_first) {
             note = "The history before step " + std::to_string(*kept.budget_first) +
                    " is unavailable, because the history budget keeps fewer steps than the series has.";
-        } else if (!t.steps.empty() && t.lost) {
-            note = "The history before step " +
-                   std::to_string(std::min(t.steps.front(), kept.first_kept.value_or(t.steps.front()))) +
+        } else if (t.lost_before && kept.first_kept && *kept.first_kept >= *t.lost_before) {
+            // No source keeps a step from before the first value that the track saw.
+            note = "The history before step " + std::to_string(*kept.first_kept) +
                    " is unavailable, because the stream holds only the newest " + std::to_string(t.total - t.first) +
                    " values of the series.";
         }

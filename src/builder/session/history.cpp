@@ -1119,7 +1119,8 @@ std::uint64_t StepHistory::epoch() const {
 SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t kind,
                                     const std::vector<std::int64_t>& steps, const std::vector<float>& values,
                                     std::size_t changed_from, std::uint64_t seen_epoch,
-                                    std::optional<std::int64_t> rewind, bool provisional) {
+                                    std::optional<std::int64_t> rewind, bool provisional,
+                                    std::optional<std::int64_t> erase_from) {
     SeriesSync out;
     const std::size_t n = std::min(steps.size(), values.size());
     changed_from = std::min(changed_from, n);
@@ -1163,7 +1164,15 @@ SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t
     for (auto& [id, r] : impl_->rings)
         if (r.plan.catalog == catalog_id && r.plan.declared) targets.push_back(&r);
     if (targets.empty() || n == 0) {
-        if (rewind) impl_->bounds();
+        // A correction can leave no content: the steps that it took away go.
+        bool erased = false;
+        if (erase_from && !impl_->pressure)
+            for (Impl::Ring* rp : targets)
+                for (auto it = rp->values.lower_bound(*erase_from); it != rp->values.end(); erased = true) {
+                    rp->bytes -= it->second.nbytes();
+                    it = rp->values.erase(it);
+                }
+        if (rewind || erased) impl_->bounds();
         return out;
     }
     if (resized) impl_->apply_budget();
@@ -1234,7 +1243,8 @@ SeriesSync StepHistory::sync_series(const std::string& catalog_id, std::uint32_t
         }
         const std::size_t from = kept_from(r, n);
         std::size_t i = from;
-        for (auto it = r.values.lower_bound(steps[0]); it != r.values.end();) {
+        for (auto it = r.values.lower_bound(erase_from ? std::min(*erase_from, steps[0]) : steps[0]);
+             it != r.values.end();) {
             while (i < n && steps[i] < it->first) ++i;
             if (i < n && steps[i] == it->first) {
                 ++it;

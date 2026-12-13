@@ -256,30 +256,32 @@ public:
     void append_view(const std::string& catalog_id, std::int64_t step,
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
+    // How many new epochs began so far (append(), sync_series()). A series whose view still
+    // holds values from before a new epoch must not put them back: the caller compares this
+    // number with the one of its last look.
+    std::uint64_t epoch() const;
     // Makes each ring over a stamped live series (the raw ring and each source that
     // states `history`) hold the series' content: `steps` ascending without
     // repeats, one value for each step. Entries from `changed_from` on are new
     // or changed since the last call. A ring that already holds the entries
     // before `changed_from` receives the rest. Any other ring (a new or deeper
     // ring, a ring after memory pressure, a correction, another attachment) is
-    // merged with all of the content: each step is set, each kept step at or
-    // after the first step that the content lacks is erased, and older kept
-    // steps stay. `changed_from` == steps.size() only checks the rings, at the
-    // cost of a few lookups. `seen_epoch` is epoch() as the caller read it
-    // before it made the content: when a new epoch began since, the content
-    // can hold values of the epoch before, so nothing is written and the
-    // result is `stale`. `rewind`: the run restarted at that step, so a
-    // new epoch starts first, as append() describes. `provisional`: the
-    // content can still hold values of the epoch before, so it does not move
-    // the cursor's newest step.
-    // How many new epochs began so far (append(), sync_series()). A series whose view still
-    // holds values from before a new epoch must not put them back: the caller compares this
-    // number with the one of its last look.
-    std::uint64_t epoch() const;
+    // merged with all of the content: each step is set, and each kept step
+    // from the first step of the content on that the content lacks is erased.
+    // Older kept steps stay. `erase_from`: a correction took the value of that
+    // step away, so the erase begins there when it is below the first step.
+    // `changed_from` == steps.size() only checks the rings, at the cost of a
+    // few lookups. `seen_epoch` is epoch() as the caller read it before it made
+    // the content: when a new epoch began since, the content can hold values of
+    // the epoch before, so nothing is written and the result is `stale`.
+    // `rewind`: the run restarted at that step, so a new epoch starts first, as
+    // append() describes. `provisional`: the content can still hold values of
+    // the epoch before, so it does not move the cursor's newest step.
     SeriesSync sync_series(const std::string& catalog_id, std::uint32_t kind,
                            const std::vector<std::int64_t>& steps, const std::vector<float>& values,
                            std::size_t changed_from, std::uint64_t seen_epoch,
-                           std::optional<std::int64_t> rewind = std::nullopt, bool provisional = false);
+                           std::optional<std::int64_t> rewind = std::nullopt, bool provisional = false,
+                           std::optional<std::int64_t> erase_from = std::nullopt);
 
     // A new version of the resource `resource` of the program `program`, an
     // instance of a piece in the open blueprint (else the version is not kept), up

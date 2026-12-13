@@ -999,3 +999,70 @@ TEST_CASE("a series joins the epoch that a snapshot view began") {
     CHECK(f.history.window("live:snap", 0, 100).size() == 2);
     CHECK(f.history.cursor().latest == 4);
 }
+
+TEST_CASE("a correction that takes the lowest step away erases that step") {
+    for (const std::int64_t corrected : {std::int64_t(INT64_MIN), std::int64_t(1)}) {
+        CAPTURE(corrected);
+        Fixture f("history = 64\n");
+        const std::vector<float> values{10, 11, 12, 13};
+        f.catalog->apply(true, "s1", {stamped_series("act", 1, values, {0, 1, 2, 3})});
+        f.catalog->apply(true, "s1", {stamped_series("act", 2, values, {corrected, 1, 2, 3})});
+        CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{1, 2, 3});
+        CHECK(kept_steps_of(f.history, "live:act") == std::vector<std::int64_t>{1, 2, 3});
+        CHECK(f.history.at("act", 1)->second.element(0) == 11);
+    }
+    // The only value loses its stamp: no step stays.
+    Fixture f("history = 64\n");
+    const std::vector<float> one{10, 11};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, one, {4, 5})});
+    f.catalog->apply(true, "s1", {stamped_series("act", 2, one, {INT64_MIN, INT64_MIN})});
+    CHECK(kept_steps_of(f.history, "act").empty());
+}
+
+TEST_CASE("a series view that the sender made again with earlier stamps restarts the run") {
+    Fixture f("history = 64\n[[source]]\nid = 'quiet'\ncatalog = 'live:quiet'\nhistory = 64\n");
+    const std::vector<float> act1{0, 1, 2, 3, 4}, quiet1{1, 2};
+    const auto quiet = stamped_series("quiet", 1, quiet1, {0, 9});
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 1, 2, 3, 4}), quiet});
+    // The new view counts its values from 0 again.
+    const std::vector<float> act2{20, 21, 22};
+    const auto again = stamped_series("act", 2, act2, {0, 1, 2});
+    f.catalog->apply(true, "s1", {again, quiet});
+    f.catalog->apply(true, "s1", {again, quiet});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2});
+    CHECK(f.history.at("act", 0)->second.element(0) == 20);
+    CHECK(kept_steps_of(f.history, "quiet") == std::vector<std::int64_t>{0});
+    CHECK(f.history.cursor().latest == 2);
+}
+
+TEST_CASE("another attachment to a kept run keeps the older steps and gives no warning") {
+    Fixture f("history = 64\n");
+    f.history.select_run("run-1");
+    f.history.configure(series_blueprint("act", "live:act", 64));
+    const std::vector<float> early{0, 1, 2, 3, 4, 5};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, early, {0, 1, 2, 3, 4, 5})});
+    f.catalog->apply(false, "", {});
+    // The new attachment holds only the newest four of ten values.
+    const std::vector<float> late{6, 7, 8, 9};
+    auto held = stamped_series("act", 1, late, {6, 7, 8, 9});
+    held.series_total = 10;
+    f.catalog->apply(true, "s2", {held});
+    CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+    CHECK(warnings_of(*f.catalog, "live:act").empty());
+}
+
+// Known limit (issue #370, restart detection from step stamps). After another source restarts the
+// run, a series whose next stamp is not below its last stamp of the run before cannot be told
+// from a late value of that run. Its values are kept, but they do not move the cursor's newest step.
+TEST_CASE("known limit: a series that never goes below its last stamp does not move the newest step") {
+    Fixture f("history = 64\n[[source]]\nid = 'sparse'\ncatalog = 'live:sparse'\nhistory = 64\n");
+    const std::vector<float> act1{0, 1, 2, 3, 4, 5}, sparse1{1};
+    f.catalog->apply(true, "s1", {stamped_series("act", 1, act1, {0, 1, 2, 3, 4, 5}), stamped_series("sparse", 1, sparse1, {2})});
+    // The run forks at step 3. `sparse` logged last at step 2 and logs next at step 6.
+    const std::vector<float> act2{0, 1, 2, 3, 4, 5, 30}, sparse2{1, 2};
+    const auto a = stamped_series("act", 2, act2, {0, 1, 2, 3, 4, 5, 3});
+    const auto sp = stamped_series("sparse", 2, sparse2, {2, 6});
+    f.catalog->apply(true, "s1", {a, sp});
+    CHECK(kept_steps_of(f.history, "sparse") == std::vector<std::int64_t>{2, 6});
+    CHECK(f.history.cursor().latest == 3);
+}
