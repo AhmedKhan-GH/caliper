@@ -2536,7 +2536,7 @@ const Row kRows[] = {
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "since": {"type": "integer", "minimum": 0, "default": 0, "description": "The stamp of the last read; 0, the default, reads the whole conversation."}}})json",
-     R"json({"type": "object", "additionalProperties": false, "required": ["header", "stamp", "items", "more", "reset"],
+     R"json({"type": "object", "additionalProperties": false, "required": ["header", "stamp", "trim_stamp", "items", "more", "reset"],
       "properties": {
         "header": {"type": "object", "additionalProperties": false, "required": ["state", "agent", "version", "agent_mode", "tag", "stalled", "note", "caliper_mode"], "description": "What the chat's header shows.",
           "properties": {
@@ -2549,6 +2549,7 @@ const Row kRows[] = {
             "note": {"type": "string", "description": "The GPU note, Shared GPU, or empty."},
             "caliper_mode": {"type": "string", "description": "Caliper's mode for the chat's agent as the header shows it: Ask, Accept edits, Read only or Allow all; empty before the chat is made."}}},
         "stamp": {"type": "integer", "minimum": 0, "description": "The stamp of the conversation's newest change: since of the next call when more is false."},
+        "trim_stamp": {"type": "integer", "minimum": 0, "description": "The stamp of the last drop of the oldest items, 0 for none. When it changes, forget what you keep of items that the conversation no longer holds."},
         "items": {"type": "array", "description": "The items changed after since, oldest change first. Show them in the order of their serials.",
           "items": {"type": "object", "additionalProperties": false, "required": ["serial", "stamp", "turn", "kind"],
             "properties": {

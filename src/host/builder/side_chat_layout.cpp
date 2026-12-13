@@ -1,8 +1,8 @@
 // side_chat_layout.cpp: pure-rectangle column, page, and pane layout
-// computation for the side chat (side_chat.h), without ImGui.
-#include "builder/side_chat.h"
+// computation for the side chat's view (chat_view.h), without ImGui.
+#include "builder/chat_view.h"
 #include "builder/side_chat_internal.h"
-#include "builder/widget_surface.h"
+#include "builder/widget_rect.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +36,9 @@ ChatLayoutMetrics ChatLayoutMetrics::for_text_scale(float s) {
     m.min_canvas = r(480);
     m.min_upper = r(160);
     m.min_left = r(220);
+    m.item_line = r(22);
+    m.item_gap = r(8);
+    m.item_inset = m.pad + r(2);
     return m;
 }
 
@@ -102,7 +105,8 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     auto lay_input = [&](bool picker_label, bool keys) {
         out.input_row = {P.x + m.pad, P.bottom() - m.pad - row_h, std::max(0.0f, P.w - 2.0f * m.pad), row_h};
         const float by = std::round(out.input_row.bottom() - (m.row + m.button) * 0.5f);
-        const float pw = 2.0f * m.button_pad + m.picker_mark + (picker_label ? measure(in.picker, ChatFont::label) : 0.0f);
+        const float pw = !in.picker_shown ? 0.0f
+                         : 2.0f * m.button_pad + m.picker_mark + (picker_label ? measure(in.picker, ChatFont::label) : 0.0f);
         out.picker = {out.input_row.x + m.gap * 0.5f, by, std::ceil(pw), m.button};
         const float sw = button_width(in.input_action, keys, m, measure);
         out.send = {out.input_row.right() - m.gap * 0.5f - sw, by, sw, m.button};
@@ -199,22 +203,24 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     return out;
 }
 
-ChatPaneInput chat_pane_input(const SideChat& chat, const WidgetRect& pane) {
+ChatPaneInput chat_pane_input(const ChatViewSource& source, const ChatHeader& header, const ChatAppParts& parts,
+                              const std::string& input, const WidgetRect& pane) {
     ChatPaneInput in;
     in.pane = pane;
-    in.agent = chat.agent_title();
-    in.version = chat.agent_info().version;
-    in.mode = chat.mode();
-    in.permission = chat.permission_word();
-    in.allow_all = in.permission == "Allow all" || !chat.permission_note().empty();
-    in.tag = chat.tag();
-    in.note = chat.gpu_note();
-    in.header_actions = chat.header_actions();
-    in.faults = (int)chat.faults().size();
-    in.picker = chat.agent() ? chat.agent_title() : std::string("Agent");
-    in.input_lines = 1 + (int)std::count(chat.text().begin(), chat.text().end(), '\n');
-    in.chips = chat.draft().chips;
-    in.input_action = chat.input_action();
+    in.agent = header.agent;
+    in.version = header.version;
+    in.mode = header.agent_mode;
+    in.permission = header.caliper_mode;
+    in.allow_all = in.permission == "Allow all" || (parts.modes && !source.permission_note().empty());
+    in.tag = header.tag;
+    in.note = header.note;
+    if (parts.restart) in.header_actions = source.header_actions();
+    if (parts.faults) in.faults = (int)source.faults().size();
+    in.picker_shown = parts.agents;
+    if (parts.agents) in.picker = source.agents().has_agent ? header.agent : std::string("Agent");
+    in.input_lines = 1 + (int)std::count(input.begin(), input.end(), '\n');
+    if (parts.draft) in.chips = source.draft_chips();
+    in.input_action = chat_input_action(source.state());
     return in;
 }
 

@@ -11,6 +11,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "../../../../tests/test_wait.h"
 
 #ifndef _WIN32
 
@@ -34,7 +35,7 @@ void write_raw(ByteChannel& ch, const std::string& text) {
 // Hang guard: timeout_ms stops a stuck reader, not a speed bar.
 std::string read_line(ByteChannel& ch, int timeout_ms = 2000) {
     std::string line;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
     char c = 0;
     while (std::chrono::steady_clock::now() < deadline) {
         std::size_t got = 0;
@@ -67,7 +68,7 @@ struct Faults {
 // Hang guard: timeout_ms stops a stuck poll, not a speed bar.
 template <class Pred>
 bool eventually(Pred pred, int timeout_ms = 3000) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(timeout_ms));
     while (std::chrono::steady_clock::now() < deadline) {
         if (pred()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

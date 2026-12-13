@@ -123,12 +123,6 @@ void diff_of(const acp::ToolCallInfo& call, std::string* diff, std::string* path
 
 }  // namespace
 
-std::string chat_permission_label(const ChatItem& item) {
-    if (!item.tool.title.empty()) return item.tool.title;
-    if (!item.diff_path.empty()) return item.diff_path;
-    return "Tool call";
-}
-
 // ---- the handoff --------------------------------------------------------------------------
 
 ChatDraft chat_handoff_draft(const WidgetChatRequest& request, const caliper_builder::ContextBundle& bundle,
@@ -227,35 +221,6 @@ json chat_opening_block() {
 
 // ---- names --------------------------------------------------------------------------------
 
-const char* chat_state_name(ChatState state) {
-    switch (state) {
-        case ChatState::no_agent: return "no_agent";
-        case ChatState::idle: return "idle";
-        case ChatState::starting: return "starting";
-        case ChatState::ready: return "ready";
-        case ChatState::running: return "running";
-        case ChatState::cancelling: return "cancelling";
-        case ChatState::needs_login: return "needs_login";
-        case ChatState::exited: return "exited";
-        case ChatState::failed: return "failed";
-    }
-    return "?";
-}
-
-const char* chat_action_label(ChatAction action) {
-    switch (action) {
-        case ChatAction::send: return "Send";
-        case ChatAction::cancel: return "Cancel";
-        case ChatAction::restart: return "Restart";
-        case ChatAction::custom: return "Custom command";
-        case ChatAction::use_ollama: return "Use Ollama";
-        case ChatAction::clear: return "Clear";
-    }
-    return "";
-}
-
-const char* chat_action_key(ChatAction action) { return action == ChatAction::send ? "\xE2\x8F\x8E" : ""; }   // ⏎
-
 std::string chat_stop_word(const std::string& stop_reason, const Error& error) {
     if (stop_reason == "cancelled") return "STOPPED";
     if (!error.ok()) return "FAILED";
@@ -263,14 +228,6 @@ std::string chat_stop_word(const std::string& stop_reason, const Error& error) {
     if (stop_reason == "refusal") return "DECLINED";
     if (stop_reason == "max_tokens" || stop_reason == "max_turn_requests") return "LIMIT";
     return stop_reason.empty() ? std::string("DONE") : stop_reason;
-}
-
-std::string chat_tool_status_word(const std::string& status) {
-    if (status == "in_progress") return "running";
-    if (status == "completed") return "done";
-    if (status == "failed") return "failed";
-    if (status == "cancelled") return "stopped";
-    return status.empty() ? std::string("pending") : status;
 }
 
 // ---- the state machine --------------------------------------------------------------------
@@ -353,14 +310,13 @@ std::string SideChat::gpu_note() const {
     return chat_gpu_note(hooks_.live_attached && hooks_.live_attached(), local_model());
 }
 
-bool SideChat::mode_skips_permission() const {
-    return mode_ == "bypassPermissions" || mode_ == "yolo" || mode_ == "agent-full-access";
-}
+bool SideChat::mode_skips_permission() const { return chat_mode_skips_permission(mode_); }
 
 ChatItem& SideChat::add(ChatItem::Kind kind) {
     if (items_.size() >= kMaxItems) {
+        // The view forgets what it kept of the items that go at its next
+        // draw, when it sees the trim stamp.
         const auto end = items_.begin() + kMaxItems / 10;
-        markdown_.erase(markdown_.begin(), markdown_.lower_bound(end->serial));
         const int newest = undoable_turn();
         const auto remove = std::remove_if(items_.begin(), end, [&](const ChatItem& item) {
             return item.kind != ChatItem::Kind::person || (item.turn != turn_ && item.turn != newest);
@@ -512,12 +468,12 @@ bool SideChat::set_local_model(bool on) {
     return true;
 }
 
-void SideChat::set_text(std::string text) { text_ = std::move(text); }
+void SideChat::set_text(std::string text) { view_.set_text(std::move(text)); }
 
 void SideChat::open_handoff(ChatDraft draft) {
     draft_ = std::move(draft);
-    text_ = draft_.text;
-    focus_input_ = true;
+    view_.set_text(draft_.text);
+    view_.focus_input();
 }
 
 void SideChat::clear_draft() {
@@ -547,12 +503,17 @@ void SideChat::submit(const std::string& text, ChatDraft draft) {
 }
 
 Error SideChat::send() {
+    const Error e = send_text(view_.text());
+    if (e.ok()) view_.set_text({});
+    return e;
+}
+
+Error SideChat::send_text(const std::string& input) {
     if (Error e = can_send()) return e;
-    const std::string text = trimmed(text_);
+    const std::string text = trimmed(input);
     if (text.empty() && draft_.blocks.empty()) return {caliper_codes::kCommandInvalidArgs, "The message is empty."};
     ChatDraft draft = std::move(draft_);
     draft_ = {};
-    text_.clear();
     submit(text, std::move(draft));
     return {};
 }
@@ -847,17 +808,6 @@ Error SideChat::answer_item(std::uint64_t serial, const std::string& option_id, 
     return {};
 }
 
-void SideChat::act(ChatAction action) {
-    switch (action) {
-        case ChatAction::send: send(); break;
-        case ChatAction::cancel: cancel(); break;
-        case ChatAction::restart: restart(); break;
-        case ChatAction::custom: custom_open_ = true; break;
-        case ChatAction::use_ollama: use_ollama(); break;
-        case ChatAction::clear: clear_draft(); break;
-    }
-}
-
 void SideChat::update() {
     finish_start();
     if (client_ && state_ != ChatState::starting) {
@@ -1080,100 +1030,81 @@ std::vector<ChatAction> SideChat::header_actions() const {
     }
 }
 
-ChatAction SideChat::input_action() const {
-    return state_ == ChatState::running || state_ == ChatState::cancelling ? ChatAction::cancel : ChatAction::send;
-}
+ChatAction SideChat::input_action() const { return chat_input_action(state_); }
 
-// ---- the rows -----------------------------------------------------------------------------
+// ---- the view: the app's form of its source and its actions ---------------------------
 
-std::vector<ChatRow> chat_rows(const std::vector<ChatItem>& items, const std::map<std::string, bool>& open) {
-    std::vector<ChatRow> out;
-    auto key_of = [](const ChatItem& it) { return it.command.empty() ? it.tool.title : it.command; };
-    size_t i = 0;
-    while (i < items.size()) {
-        const ChatItem& it = items[i];
-        if (it.kind == ChatItem::Kind::approval && it.answer.empty()) {
-            ChatRow r;
-            r.kind = ChatRow::Kind::waiting_approval;
-            r.item = i++;
-            out.push_back(std::move(r));
-            continue;
-        }
-        if (it.kind != ChatItem::Kind::tool) {
-            ChatRow r;
-            r.item = i++;
-            out.push_back(std::move(r));
-            continue;
-        }
-        // A run of calls of one command and the decided approvals of that command.
-        const std::string key = key_of(it);
-        ChatRow g;
-        g.kind = ChatRow::Kind::group;
-        g.key = it.tool.id;
-        g.command = key;
-        g.caliper = !it.command.empty();
-        std::vector<size_t> waiting;   // waiting approvals and APPLIED rows, shown after the group
-        std::map<std::string, int> outcomes;   // a decided approval's answer, counted
-        bool failed = false, running = false, pending = false, stopped = false;
-        size_t j = i;
-        for (; j < items.size(); ++j) {
-            const ChatItem& m = items[j];
-            if (m.kind == ChatItem::Kind::tool && key_of(m) == key) {
-                g.members.push_back(j);
-                ++g.count;
-                const std::string& st = m.tool.status;
-                failed = failed || st == "failed";
-                stopped = stopped || st == "cancelled";
-                running = running || st == "in_progress";
-                pending = pending || st.empty() || st == "pending";
-            } else if (m.kind == ChatItem::Kind::applied && g.caliper && m.command == key) {
-                waiting.push_back(j);   // its own row, with Undo, after the group
-            } else if (m.kind == ChatItem::Kind::approval && g.caliper && m.command == key) {
-                if (m.answer.empty()) {
-                    waiting.push_back(j);
-                } else {
-                    g.members.push_back(j);
-                    ++outcomes[m.answer];
-                }
-            } else {
-                break;
-            }
-        }
-        const bool approvals = !outcomes.empty();
-        if (g.count == 1 && !approvals) {
-            // A lone call: a plain row, as before.
-            ChatRow r;
-            r.item = i;
-            out.push_back(std::move(r));
-        } else {
-            // "approved" when every approval was given; otherwise each outcome with its count.
-            std::string a;
-            const int approved = outcomes.count("approved") ? outcomes["approved"] : 0;
-            for (const char* o : {"denied", "timed out", "failed", "decided"})
-                if (outcomes.count(o)) a += (a.empty() ? "" : " \xC2\xB7 ") + std::to_string(outcomes[o]) + " " + o;
-            if (approved) a += a.empty() ? std::string("approved") : " \xC2\xB7 " + std::to_string(approved) + " approved";
-            g.approvals = a;
-            const bool refused = outcomes.count("denied") || outcomes.count("timed out") || outcomes.count("failed");
-            g.mark = failed ? "failed" : stopped ? "cancelled" : running ? "in_progress" : pending ? "pending" : "completed";
-            g.status = chat_tool_status_word(g.mark);
-            g.alert = failed || refused;
-            const auto o = open.find(g.key);
-            g.expanded = o != open.end() ? o->second : g.alert;
-            out.push_back(std::move(g));
-        }
-        for (size_t w : waiting) {
-            ChatRow r;
-            r.kind = items[w].kind == ChatItem::Kind::applied ? ChatRow::Kind::item : ChatRow::Kind::waiting_approval;
-            r.item = w;
-            out.push_back(std::move(r));
-        }
-        i = j;
+// The chat's own members, read when the view asks, so that a read after an
+// action of the same frame sees that action, as the drawing saw it when it
+// was a member of the chat. The items are the chat's own vector, not a copy.
+class SideChat::ViewSource final : public ChatViewSource {
+public:
+    explicit ViewSource(const SideChat& chat) : chat_(chat) {}
+    ChatHeader header() const override { return chat_.header(); }
+    ChatState state() const override { return chat_.state_; }
+    const std::vector<ChatItem>& items() const override { return chat_.items_; }
+    std::uint64_t trim_stamp() const override { return chat_.trimmed_; }
+    std::vector<ChatAction> header_actions() const override { return chat_.header_actions(); }
+    std::string permission_note() const override { return chat_.permission_note(); }
+    int undoable_turn() const override { return chat_.undoable_turn(); }
+    std::vector<std::string> draft_chips() const override { return chat_.draft_.chips; }
+    bool draft_blocks() const override { return !chat_.draft_.blocks.empty(); }
+    const std::vector<Error>& faults() const override { return chat_.faults_; }
+    ChatAgentChoice agents() const override {
+        ChatAgentChoice c;
+        for (const ChatAgent& a : chat_.agents_) c.agents.push_back({a.id, a.title, a.found, a.custom});
+        c.chosen = chat_.options_.settings.agent;
+        c.has_agent = chat_.agent() != nullptr;
+        c.local_model = chat_.local_model();
+        c.ollama_offer = chat_.has_ollama_offer();
+        c.custom_name = chat_.options_.settings.custom_name;
+        c.custom_command = chat_.options_.settings.custom_command;
+        return c;
     }
-    return out;
+
+private:
+    const SideChat& chat_;
+};
+
+// The chat's own members, as the drawing called them; the app ignores their
+// results, as the buttons did.
+class SideChat::ViewActions final : public ChatViewActions {
+public:
+    explicit ViewActions(SideChat& chat) : chat_(chat) {}
+    bool send(const std::string& text) override { return chat_.send_text(text).ok(); }
+    void cancel() override { chat_.cancel(); }
+    void answer(std::uint64_t serial, const std::string& option) override { chat_.answer_item(serial, option); }
+    void show_approval(const std::string& approval) override {
+        if (chat_.hooks_.show_approval) chat_.hooks_.show_approval(approval);
+    }
+    void restart() override { chat_.restart(); }
+    void choose_agent(const std::string& id) override { chat_.choose_agent(id); }
+    void use_ollama() override { chat_.use_ollama(); }
+    void set_local_model(bool on) override { chat_.set_local_model(on); }
+    Error set_custom_agent(const std::string& name, const std::string& line) override {
+        return chat_.set_custom_agent(name, line);
+    }
+    void clear_draft() override { chat_.clear_draft(); }
+    void undo_turn(int turn) override { chat_.undo_turn(turn); }
+    void set_permission_mode(const std::string& mode) override {
+        if (chat_.hooks_.set_permission_mode) chat_.hooks_.set_permission_mode(mode);
+    }
+    void cycle_permission_mode() override { chat_.cycle_permission_mode(); }
+    void set_allow_all(bool on) override { chat_.set_allow_all(on); }
+
+private:
+    SideChat& chat_;
+};
+
+void SideChat::draw(const ImRect& pane, const BlueprintLook& look) {
+    const ViewSource source(*this);
+    ViewActions actions(*this);
+    view_.draw(pane, look, source, actions);
 }
 
-std::string chat_group_summary(const ChatRow& row) {
-    return row.approvals.empty() ? row.status : row.approvals + " \xC2\xB7 " + row.status;
+ChatPaneInput chat_pane_input(const SideChat& chat, const WidgetRect& pane) {
+    const SideChat::ViewSource source(chat);
+    return chat_pane_input(source, chat.header(), ChatAppParts{}, chat.text(), pane);
 }
 
 }  // namespace caliper_host

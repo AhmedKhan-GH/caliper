@@ -68,6 +68,20 @@ All host chrome and instrument layouts follow [UI Principles](ui-principles.md).
 
 `scripts/check_theme_colors.py` scans `src/host/ui/sternbild_theme.h`, `src/host/ui/sternbild_theme_colors.inc`, `src/host/ui/sternbild_theme.cpp`, and `src/host/ui/sternbild_fonts.h`. It fails on any raw color literal outside the single `// BEGIN colours without a token` ... `// END colours without a token` block, and it runs `scripts/shared_colors.py --check` to verify every generated color copy.
 
+## Thread Safety Annotations
+
+A comment such as "guarded by `mu_`" is a rule that no tool checks. Clang Thread Safety Analysis checks it. `src/host/thread_safety.h` gives three macros:
+
+- **`CALIPER_GUARDED_BY(mutex)`:** On a member that code reads and writes only with the mutex held.
+- **`CALIPER_REQUIRES(mutex)`:** On a function that its caller runs under the mutex.
+- **`CALIPER_NO_THREAD_SAFETY_ANALYSIS`:** On a function that the analysis cannot follow.
+
+A source in `CALIPER_THREAD_SAFETY_SOURCES` of the top `CMakeLists.txt` compiles with `-Werror=thread-safety` on macOS. An access to a guarded member outside its mutex then fails the build, with the limits below.
+
+The analysis follows `std::mutex` with `std::lock_guard`. It does not follow `std::unique_lock`, the predicate of a condition variable, or a lambda that runs under its caller's lock. Give such a lambda `CALIPER_REQUIRES`. Mark a function that waits with `std::unique_lock` with `CALIPER_NO_THREAD_SAFETY_ANALYSIS` and a comment that names the mutex. The analysis does not check constructors, destructors, functions with that mark, or a pointer to a guarded member after the unlock. It checks the locks in the code of one process. It does not see an order between two atomic words, a member that belongs to one thread without a mutex, or shared memory between processes.
+
+The network receiver (`src/host/live/live_net_source.mm`) is the first annotated source. To add a module, annotate the members that its comments already name as guarded. Then add the source to the list and resolve each report. The list reaches the sources of targets that the top `CMakeLists.txt` creates. A source of a target in a subdirectory needs the same properties in that directory's `CMakeLists.txt`.
+
 ## Source Comments and Hygiene
 
 Every header and implementation module opens with a concise contract comment. That header block states the module purpose, data ownership, error behavior, and thread-safety guarantee (for example, frame-thread-only, mutex-guarded, or lock-free).
