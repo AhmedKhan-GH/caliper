@@ -256,15 +256,11 @@ struct Session::Impl {
     std::vector<AgentRule> pending_added, pending_revoked;
     // The permissions file's size, modification time and identity at the
     // last read or write, so that a changed file is noticed without a read.
-    struct FileStamp {
-        bool exists = false;
-        long long size = 0, mtime_ns = 0;
-        unsigned long long dev = 0, ino = 0;
-        bool operator==(const FileStamp& o) const {
-            return exists == o.exists && size == o.size && mtime_ns == o.mtime_ns && dev == o.dev && ino == o.ino;
-        }
-    };
+    using FileStamp = AgentPermissionsStamp;
     FileStamp stamp;
+    // A reload changed the modes, the rules or the problems since the last
+    // refresh_permissions() said so.
+    bool perm_reloaded = false;
     std::string chat_agent;
     std::set<std::string> chat_session_rules;
     std::set<std::string> mcp_session_rules;
@@ -407,9 +403,7 @@ struct Session::Impl {
     std::string rule_agent(AgentPrincipal who) const;
     AgentMode mode_of(AgentPrincipal who) const;
     FileStamp file_stamp() const;
-    static int strictness(AgentMode m);
-    static AgentMode stricter(AgentMode a, AgentMode b);
-    void recheck_allow_all(AgentPrincipal who);
+    bool reload_if_changed();
     Error failed_save(Error e);
     Error save_perms();
     ApprovalDecision policy(const CommandDescriptor& d, const CommandInvocation& inv);

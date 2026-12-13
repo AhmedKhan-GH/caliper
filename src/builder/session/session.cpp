@@ -701,6 +701,7 @@ Session::Open Session::open(const std::string& workspace, SessionOptions options
             im.perms = std::move(read.file);
             im.saved = im.perms;
             im.stamp = im.file_stamp();
+            read.problems.resize(read.errors);
             im.perm_problems = std::move(read.problems);
         }
         for (CommandOrigin o : {CommandOrigin::ui, CommandOrigin::builder, CommandOrigin::agent, CommandOrigin::mcp,
