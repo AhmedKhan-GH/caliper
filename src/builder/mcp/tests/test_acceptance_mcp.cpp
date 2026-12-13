@@ -156,7 +156,7 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
         if (c["agents"] == true) agents_may.push_back(c);
     table["commands"] = agents_may;
     REQUIRE(tools.size() == table["commands"].size() + 1);
-    REQUIRE(tools.size() == command_table().size() - 3 + 1);   // 101 commands plus tool_schema
+    REQUIRE(tools.size() == command_table().size() - 7 + 1);   // not undo, redo, the card decision, chat.*; plus tool_schema
     std::set<std::string> names;
     for (const auto& t : tools) names.insert(t["name"].get<std::string>());
     for (const auto& c : table["commands"]) CHECK(names.count(command_tool_name(c["name"].get<std::string>())) == 1);

@@ -4,10 +4,12 @@
 // for the app (`caliper --api`, `caliper dev <folder> --api`) and for
 // `caliper shot --api`, whose offscreen canvas is the app's windowless mode.
 //
-// start() makes a random session token for the person (origin api) and a
-// second one for outside agents (origin mcp), listens on 127.0.0.1 at
-// --api-port (7341 without it, 0 for any free port), writes the API file and
-// prints one line with the address, the person's token and the file. The API
+// start() takes the person's session token (origin api) from --api-token-file,
+// or makes a random one, and makes a second token for outside agents (origin
+// mcp). It listens on 127.0.0.1 at --api-port (7341 without it, 0 for any free
+// port), writes the API file and prints one line with the address, the
+// person's token (or, with --api-token-file, the name of its file, never the
+// token) and the API file. The API
 // file tells programs on this machine where the API is: api.json in the
 // app-data folder, written as the hub file of `caliper serve` is (owner only,
 // mode 0600, through a temporary file) and removed by stop() when it still

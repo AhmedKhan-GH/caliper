@@ -273,6 +273,11 @@ CommandOutput Session::Impl::runner_cmd(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::events_wait(const CommandContext& ctx) { return events_wait_command(ctx, *events); }
 
+// A page of chat.get holds as much JSON as a page of data.query.
+CommandOutput Session::Impl::chat_cmd(const CommandContext& ctx) {
+    return chat_command(ctx, chat_control.load(), kMaxQueryJson);
+}
+
 blueprint::Blueprint Session::Impl::open_copy() const {
     std::lock_guard<std::mutex> lock(doc_mutex);
     return doc ? doc->blueprint : blueprint::Blueprint{};
@@ -552,6 +557,8 @@ void Session::Impl::bind_all() {
     for (const char* name : {"run.list", "run.start", "run.fork", "run.stop", "run.logs"})
         bind(name, &Impl::runner_cmd);
     bind("events.wait", &Impl::events_wait);
+    // The side chat's conversation (chat_control.h), the person's own.
+    for (const char* name : {"chat.get", "chat.send", "chat.cancel", "chat.answer"}) bind(name, &Impl::chat_cmd);
     bind("preview.begin", &Impl::preview_begin);
     bind("preview.diff", &Impl::preview_diff);
     bind("preview.commit", &Impl::preview_commit);
@@ -747,6 +754,8 @@ CommandResult Session::invoke(CommandInvocation invocation) {
 void Session::set_run_control(RunControl* control) { impl_->run_control.store(control); }
 void Session::set_model_runner(ModelRunner* runner) { impl_->model_runner.store(runner); }
 ModelRunner* Session::model_runner() const { return impl_->model_runner.load(); }
+void Session::set_chat_control(ChatControl* control) { impl_->chat_control.store(control); }
+ChatControl* Session::chat_control() const { return impl_->chat_control.load(); }
 void Session::set_program_host(ProgramHost* host) {
     impl_->program_host.store(host);
     impl_->hosts_dirty.store(true, std::memory_order_release);

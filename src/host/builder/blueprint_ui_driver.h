@@ -58,6 +58,11 @@
 //   chat permissions allow|deny|manual
 //                        answers each open agent permission card with its
 //                        allow or deny option as it arrives (manual stops)
+//   chat get [<path>]    reads the conversation through the command chat.get
+//                        from the origin ui, page after page, as a second
+//                        window does, and stops the script unless every item
+//                        and the header equal the pane's own; with a path,
+//                        writes what it read there as JSON
 //   cards <n>            wait until the approval cards' strip shows at least n
 //                        waiting cards at its full height (approval_cards.h);
 //                        cards 0 fails at once if any card waits
@@ -235,6 +240,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <optional>
 
 #include <cfloat>
@@ -1028,6 +1034,15 @@ public:
                 const std::string cmd = b == "-" ? std::string() : b;
                 if (!chat->has_item(a, cmd, c)) return patience("no chat item " + s.arg);
                 next("chat " + s.arg);
+            } else if (what == "get") {
+#if CALIPER_WITH_BUILDER
+                if (chat->state() == "none") return patience("the chat is not made yet");
+                // The registry is the worker's while a long command runs on it.
+                if (app.worker_busy() || !app.session()) return patience("the session is busy or not open");
+                chat_get(*app.session(), *chat, a);
+#else
+                error_ = "chat get: the builder is not in this build";
+#endif
             } else {
                 error_ = "unknown chat step " + what;
             }
@@ -1090,6 +1105,56 @@ private:
     struct Step {
         std::string verb, arg;
     };
+
+#if CALIPER_WITH_BUILDER
+    // The `chat get` step: chat.get from the origin ui until no page is left,
+    // each item kept by its serial (a reset page starts again), then compared
+    // with the pane's items and header in this same frame, where nothing can
+    // change them between the pages.
+    void chat_get(caliper_builder::Session& session, ChatPane& pane, const std::string& path) {
+        const SideChat* sc = chat_pane_chat(pane);
+        if (!sc) return void(error_ = "chat get: the chat is not made");
+        std::map<std::uint64_t, nlohmann::json> read;
+        nlohmann::json header;
+        std::uint64_t since = 0, stamp = 0;
+        for (size_t page = 0;; ++page) {
+            if (page > sc->items().size()) return void(error_ = "chat get: the pages do not end");
+            caliper_builder::CommandInvocation inv;
+            inv.name = "chat.get";
+            inv.args = {{"since", since}};
+            inv.origin = caliper_builder::CommandOrigin::ui;
+            const caliper_builder::CommandResult r = session.invoke(std::move(inv));
+            if (!r.ok) return void(error_ = "chat get: " + r.error.code + ": " + r.error.message);
+            if (r.result.value("reset", false)) {
+                if (page > 0) return void(error_ = "chat get: a later page was a reset");
+                read.clear();
+            }
+            for (const nlohmann::json& it : r.result["items"]) read[it["serial"].get<std::uint64_t>()] = it;
+            header = r.result["header"];
+            stamp = r.result["stamp"].get<std::uint64_t>();
+            if (!r.result.value("more", false)) break;
+            since = r.result["items"].back()["stamp"].get<std::uint64_t>();
+        }
+        const std::vector<ChatItem>& items = sc->items();
+        if (read.size() != items.size())
+            return void(error_ = "chat get: read " + std::to_string(read.size()) + " items, the pane has " +
+                                 std::to_string(items.size()));
+        for (const ChatItem& it : items) {
+            const auto got = read.find(it.serial);
+            if (got == read.end() || got->second != chat_item_to_json(it))
+                return void(error_ = "chat get: item " + std::to_string(it.serial) + " differs from the pane's");
+        }
+        if (header != chat_header_to_json(sc->header())) return void(error_ = "chat get: the header differs from the pane's");
+        if (stamp != sc->stamp()) return void(error_ = "chat get: the stamp differs from the pane's");
+        if (!path.empty()) {
+            nlohmann::json out = {{"header", header}, {"stamp", stamp}, {"items", nlohmann::json::array()}};
+            for (auto& kv : read) out["items"].push_back(std::move(kv.second));
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << out.dump(2) << "\n";
+        }
+        next("chat get: " + std::to_string(items.size()) + " items and the header equal the pane's, stamp " +
+             std::to_string(stamp) + ", state " + header.value("state", std::string()));
+    }
+#endif
 
     void next(const std::string& what) {
         const std::string& verb = steps_[at_].verb;

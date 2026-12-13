@@ -340,7 +340,7 @@ const std::pair<const char*, const char*> kFragments[] = {
       "properties": {
         "seq": {"type": "integer", "minimum": 1, "description": "The event's number; it grows by one with each event the app records."},
         "time": {"type": "string", "description": "When the app recorded it, in UTC ISO 8601 with milliseconds."},
-        "kind": {"type": "string", "enum": ["pick", "select", "control", "run", "blueprint", "approval", "program", "state", "cursor"], "description": "What happened."},
+        "kind": {"type": "string", "enum": ["pick", "select", "control", "run", "blueprint", "approval", "program", "state", "cursor", "chat"], "description": "What happened."},
         "panel": {"type": ["string", "null"], "description": "The blueprint panel or control it happened in, or null."},
         "view": {"type": ["string", "null"], "description": "pick and select: the live view, such as the scene's name; null otherwise."},
         "origin": {"type": "string", "enum": ["ui", "builder", "agent", "mcp", "api", "script"], "description": "Who caused it: ui for the person in the app, script for the running script, else the origin of the command."},
@@ -365,7 +365,8 @@ const std::pair<const char*, const char*> kFragments[] = {
         "control": {"type": "string", "description": "control: the control's id."},
         "bind": {"type": "string", "description": "control: the control's target, such as param:lr."},
         "change": {"type": "string", "enum": ["state", "param", "action", "attach", "runner", "intervene", "compiled", "warned", "failed", "refused", "stopped", "live", "held", "playing", "moved", "clamped"], "description": "cursor: what changed: live, held, playing, moved (by a command, a step or a key) or clamped (to the nearest kept step); run: what changed: the run's state, a parameter applied at a step, the end of an action, the attachment of a script, the state of a managed run (runner), or an intervention applied at a step (intervene); program: compiled, warned over its budget, failed on a pass, refused by a check, or stopped by a limit."},
-        "state": {"type": "string", "description": "state: the state variable's id; run with change state: the run's new state; approval: pending, approved, denied or expired."},
+        "state": {"type": "string", "description": "state: the state variable's id; run with change state: the run's new state; approval: pending, approved, denied or expired; chat: the side chat's state, as chat.get gives it."},
+        "stamp": {"type": "integer", "minimum": 0, "description": "chat: the stamp of the conversation's newest change; chat.get with an older since reads what changed."},
         "step": {"type": ["integer", "null"], "description": "run: the script's step when it changed, or null before the first step; cursor: the step that the cursor shows; pick of a piece's item: the step of the resource version that the frame showed."},
         "first": {"type": "integer", "description": "cursor: the first kept step."},
         "latest": {"type": "integer", "description": "cursor: the newest kept step."},
@@ -654,6 +655,9 @@ const std::pair<const char*, const char*> kFragments[] = {
     {"dry_run", R"json({"type": "boolean", "default": false, "description": "Whether to check the change and return its diff without applying it, so that it can be shown for approval first; false when absent."})json"},
 
     {"loader_outputs", R"json({"type": "array", "items": {"type": "string"}})json"},
+
+    // The side chat's state (docs/agents/side-chat.md).
+    {"chat_state", R"json({"type": "string", "enum": ["none", "no_agent", "idle", "starting", "ready", "running", "cancelling", "needs_login", "exited", "failed"], "description": "The side chat's state: none before the app made the chat, no_agent with no agent to start, idle before the agent starts, starting while it starts and opens its session, ready between turns, running while a turn runs, cancelling while a cancel waits for the agent, needs_login when the agent needs its own login, exited when its process ended, failed when it could not start."})json"},
 };
 
 struct Row {
@@ -666,6 +670,7 @@ struct Row {
     const char* args;
     const char* result;
     const char* example;
+    bool agents = true;   // false: the person's own command, which no agent runs and no agent is shown
 };
 
 constexpr const char* kNoArgs = R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {}})json";
@@ -2246,15 +2251,15 @@ const Row kRows[] = {
      "Waits for new pick, control, run, blueprint, program, state, or cursor events.",
      "Returns the events that came after a cursor: picks and selections in the app's views and scene panels, "
      "changes of controls, changes of the running script (state, parameters, actions, attachment), edits of the open "
-     "blueprint, approvals, the compile, refusal and stop of GPU programs, writes of state variables and "
-     "moves of the cursor. It answers at once when events "
+     "blueprint, approvals, the compile, refusal and stop of GPU programs, writes of state variables, "
+     "moves of the cursor and changes of the side chat's conversation. It answers at once when events "
      "wait, and otherwise holds the call until one comes or "
      "timeout_s ends. Pass the cursor of each result to the next call. The app keeps the last 1024 events; lost "
      "counts those that were dropped before you read them. Hovers are not events. It changes nothing.",
      R"json({"type": "object", "additionalProperties": false, "required": [],
       "properties": {
         "cursor": {"type": "integer", "minimum": 0, "default": 0, "description": "The cursor of the previous result; 0, the default, returns the oldest events the app still keeps."},
-        "kinds": {"type": "array", "minItems": 1, "maxItems": 9, "items": {"type": "string", "enum": ["pick", "select", "control", "run", "blueprint", "approval", "program", "state", "cursor"]}, "description": "Only these kinds; every kind when absent."},
+        "kinds": {"type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "string", "enum": ["pick", "select", "control", "run", "blueprint", "approval", "program", "state", "cursor", "chat"]}, "description": "Only these kinds; every kind when absent."},
         "panels": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$use": "id"}, "description": "Only events of these panels or controls; events of every panel and of none when absent."},
         "timeout_s": {"type": "number", "minimum": 0, "maximum": 60, "default": 10, "description": "How long to wait for a first event, in seconds, at most 60; 10 when absent, 0 to answer at once."},
         "limit": {"type": "integer", "minimum": 1, "maximum": 256, "default": 64, "description": "The most events returned; 64 when absent."}}})json",
@@ -2518,6 +2523,111 @@ const Row kRows[] = {
       "properties": {
         "interventions": {"type": "array", "items": {"$use": "intervention"}, "description": "The interventions, oldest first."}}})json",
      "{}"},
+    // The side chat (docs/agents/side-chat.md): the person's conversation with
+    // their own agent, for a second window of it. Only the person's own UI
+    // sends these (origin ui, registry.cpp); agents are not shown them.
+    {"chat.get", false, false, true,
+     "Returns the side chat's header and the conversation items changed after a stamp.",
+     "Returns the side chat's header and one page of its conversation: the items that changed after the stamp since, "
+     "oldest change first. Every change of an item takes the conversation's next stamp. Pass stamp of the result as "
+     "since of the next call, or the stamp of the last item while more is true. A since older than the last drop of "
+     "the oldest items returns the whole conversation with reset true: replace what you hold. A page holds as much "
+     "JSON as a page of data.query, and at least one item. It changes nothing.",
+     R"json({"type": "object", "additionalProperties": false, "required": [],
+      "properties": {
+        "since": {"type": "integer", "minimum": 0, "default": 0, "description": "The stamp of the last read; 0, the default, reads the whole conversation."}}})json",
+     R"json({"type": "object", "additionalProperties": false, "required": ["header", "stamp", "items", "more", "reset"],
+      "properties": {
+        "header": {"type": "object", "additionalProperties": false, "required": ["state", "agent", "version", "agent_mode", "tag", "stalled", "note", "caliper_mode"], "description": "What the chat's header shows.",
+          "properties": {
+            "state": {"$use": "chat_state"},
+            "agent": {"type": "string", "description": "The chosen agent's name, or empty."},
+            "version": {"type": "string", "description": "The agent's version, or empty."},
+            "agent_mode": {"type": "string", "description": "The agent's own mode id, such as default or plan, or empty."},
+            "tag": {"type": "string", "description": "The state's tag on the pane, such as RUNNING, STALLED or LOGIN, or empty."},
+            "stalled": {"type": "boolean", "description": "Whether a turn runs and the agent has sent nothing past its silence limit."},
+            "note": {"type": "string", "description": "The GPU note, Shared GPU, or empty."},
+            "caliper_mode": {"type": "string", "description": "Caliper's mode for the chat's agent as the header shows it: Ask, Accept edits, Read only or Allow all; empty before the chat is made."}}},
+        "stamp": {"type": "integer", "minimum": 0, "description": "The stamp of the conversation's newest change: since of the next call when more is false."},
+        "items": {"type": "array", "description": "The items changed after since, oldest change first. Show them in the order of their serials.",
+          "items": {"type": "object", "additionalProperties": false, "required": ["serial", "stamp", "turn", "kind"],
+            "properties": {
+              "serial": {"type": "integer", "minimum": 1, "description": "The item's number; it grows, and orders the items as the pane shows them."},
+              "stamp": {"type": "integer", "minimum": 1, "description": "The stamp of the item's last change."},
+              "turn": {"type": "integer", "minimum": 0, "description": "The turn of the item: the count of the person's messages up to it."},
+              "kind": {"type": "string", "enum": ["person", "agent", "thought", "tool", "plan", "permission", "approval", "stop", "notice", "applied"], "description": "person: a message of the person; agent and thought: the agent's text and its thoughts; tool: a tool call; plan: the agent's plan; permission: the agent's own permission request; approval: a command that waits on an approval card; stop: the end of a turn; notice: a state of the agent or a line of the app; applied: a command that ran without a card."},
+              "text": {"type": "string", "description": "person, agent and thought: the text; stop: the stop word, such as DONE; notice: its tag, such as EXITED; applied: what let it run, such as Accept edits."},
+              "status": {"type": "string", "description": "tool: the call's status, pending, in_progress, completed, failed or cancelled; permission: the name of the option chosen, or withdrawn; approval: approved, denied, timed out, failed, reissued or decided; applied: undone. Absent while a request is open or an approval waits."},
+              "chips": {"type": "array", "items": {"type": "string"}, "description": "person: the context sent with it, one noun for each block."},
+              "detail": {"type": "string", "description": "stop: the error code of the turn; notice: the error code or the exit status."},
+              "lines": {"type": "array", "items": {"type": "string"}, "description": "notice: the lines under its tag, such as the agent's last line of standard error or its login methods."},
+              "command": {"type": "string", "description": "tool, permission, approval and applied: the Caliper command, such as panel.create."},
+              "title": {"type": "string", "description": "tool and permission: the call's title as the agent gave it."},
+              "call": {"type": "string", "description": "tool and permission: the agent's id of the tool call."},
+              "diff": {"type": "string", "description": "tool and permission: the unified diff of the call's first file change."},
+              "diff_path": {"type": "string", "description": "The name of the file that diff changes."},
+              "compact": {"type": "array", "description": "permission: the compact diff of an edit of a blueprint file, one line for each changed key, as the approval cards show it.",
+                "items": {"type": "object", "additionalProperties": false, "required": ["kind", "key", "before", "after"],
+                  "properties": {
+                    "kind": {"type": "string", "enum": ["changed", "added", "removed"], "description": "How the key changed."},
+                    "key": {"type": "string", "description": "The changed key."},
+                    "before": {"type": "string", "description": "The old value, compact; empty when added."},
+                    "after": {"type": "string", "description": "The new value, compact; empty when removed."}}}},
+              "plan": {"type": "array", "description": "plan: the entries of the agent's plan.",
+                "items": {"type": "object", "additionalProperties": false, "required": ["content", "priority", "status"],
+                  "properties": {
+                    "content": {"type": "string", "description": "The entry's text."},
+                    "priority": {"type": "string", "description": "high, medium or low."},
+                    "status": {"type": "string", "description": "pending, in_progress or completed."}}}},
+              "options": {"type": "array", "description": "permission: the options that the pane offers as buttons; chat.answer takes an id.",
+                "items": {"type": "object", "additionalProperties": false, "required": ["id", "name", "kind"],
+                  "properties": {
+                    "id": {"type": "string", "description": "The option's id."},
+                    "name": {"type": "string", "description": "The option's name on its button."},
+                    "kind": {"type": "string", "description": "allow_once, allow_always, reject_once or reject_always."}}}},
+              "approval": {"type": "string", "description": "approval: the id of the approval card that it points at."}}}},
+        "more": {"type": "boolean", "description": "Whether more changed items wait after this page."},
+        "reset": {"type": "boolean", "description": "Whether since was older than the last drop of the oldest items, so that this page starts the whole conversation again."}}})json",
+     R"json({"since": 0})json", false},
+    {"chat.send", false, false, true,
+     "Sends a message to the side chat's agent, as the chat's input does.",
+     "Sends the person's message to the agent of the side chat, as Enter in the chat's input does, and makes the chat "
+     "when the app has not made it yet. The agent starts first when it does not run, and the message waits for its "
+     "session. One turn runs at a time: during a turn, or while a message waits for the agent's start, it is refused "
+     "with acp.turn_active, and with no agent with chat.no_agent. A fault of the agent's start shows in the "
+     "conversation as a FAILED row, and state is failed. The input's own text and draft stay as they are.",
+     R"json({"type": "object", "additionalProperties": false, "required": ["text"],
+      "properties": {
+        "text": {"type": "string", "minLength": 1, "description": "The message; leading and trailing white space is trimmed, and a message that is then empty is refused."}}})json",
+     R"json({"type": "object", "additionalProperties": false, "required": ["state"],
+      "properties": {
+        "state": {"$use": "chat_state"}}})json",
+     R"json({"text": "Plot the loss of each layer while it trains."})json", false},
+    {"chat.cancel", false, false, true,
+     "Cancels the side chat's running turn, as the chat's Cancel button does.",
+     "Asks the side chat's agent to end its running turn, as the chat's Cancel button does: state is cancelling until "
+     "the agent ends the turn, which then ends with STOPPED. Without a running turn it changes nothing and returns the "
+     "state.",
+     kNoArgs,
+     R"json({"type": "object", "additionalProperties": false, "required": ["state"],
+      "properties": {
+        "state": {"$use": "chat_state"}}})json",
+     "{}", false},
+    {"chat.answer", false, false, true,
+     "Answers the side chat agent's own permission request with one of its options.",
+     "Answers one of the agent's own permission requests, the conversation's item whose serial is item, with the "
+     "option whose id is option, as a click on that button of the request does. A request that is not open, because "
+     "it was answered or withdrawn, is refused with acp.unknown_permission and its outcome in the message; an option "
+     "it does not offer with acp.unknown_option.",
+     R"json({"type": "object", "additionalProperties": false, "required": ["item", "option"],
+      "properties": {
+        "item": {"type": "integer", "minimum": 1, "description": "The serial of the permission item, from chat.get."},
+        "option": {"type": "string", "minLength": 1, "description": "The id of one of the item's options."}}})json",
+     R"json({"type": "object", "additionalProperties": false, "required": ["item", "answer"],
+      "properties": {
+        "item": {"type": "integer", "minimum": 1, "description": "The serial of the item answered."},
+        "answer": {"type": "string", "description": "The name of the option chosen, as the item's status now says."}}})json",
+     R"json({"item": 12, "option": "allow"})json", false},
 };
 
 // Turns an object schema into the schema of its merge patch: nothing is
@@ -2694,6 +2804,10 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"history.redo", E::change},
     {"history.list", E::read},
     {"approval.decide", E::change},  // runs or refuses the command a card holds
+    {"chat.get", E::read},
+    {"chat.send", E::change},    // the conversation and the agent's turn; no journal entry
+    {"chat.cancel", E::change},
+    {"chat.answer", E::change},  // the agent's own permission request
 };
 
 struct Table {
@@ -2747,6 +2861,7 @@ Table build() {
             d.mutates = row.mutates;
             d.destructive = row.destructive;
             d.frame_thread = row.frame_thread;
+            d.agents = row.agents;
             d.args = expand(parse_or_note(row.args, d.name + " args", t.errors), fragments, t.errors);
             d.result = expand(parse_or_note(row.result, d.name + " result", t.errors), fragments, t.errors);
             d.examples.push_back(parse_or_note(row.example, d.name + " example", t.errors));

@@ -35,6 +35,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -120,7 +121,7 @@ META = {
     "io.modelcontextprotocol/clientCapabilities": {},
     "io.modelcontextprotocol/clientInfo": {"name": "m17-demo", "version": "1"},
 }
-API_LINE = re.compile(r"\[api\] Caliper API on (http://127\.0\.0\.1:\d+/v0) with the session token (\S+)")
+API_LINE = re.compile(r"\[api\] Caliper API on (http://127\.0\.0\.1:\d+/v0) with the session token from ")
 
 
 class Fail(Exception):
@@ -264,11 +265,20 @@ class App:
         self.budget = budget
         self.log_path = work / f"app-{label}.log"
         self.api_file = work / "data" / "api.json"
+        # The person's session token, in a file only its owner can read: the
+        # app reads it (--api-token-file) and never prints it into the log.
+        self.token_file = work / f"api-token-{label}"
+        self.token_file.unlink(missing_ok=True)
+        self.token = secrets.token_urlsafe(24)
+        fd = os.open(self.token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(self.token + "\n")
         self.instrument_host = Path(a.app).resolve().with_name("caliper-instrument-host")
         budget.timeout(f"launch caliper ({label})")
         self.api_file.unlink(missing_ok=True)
         with self.log_path.open("w", encoding="utf-8") as log:
-            self.p = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0", *extra_args],
+            self.p = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0",
+                                       "--api-token-file", str(self.token_file), *extra_args],
                                       env=env, stdout=log, stderr=subprocess.STDOUT, text=True,
                                       start_new_session=True)
 
@@ -318,7 +328,10 @@ class App:
         renderer = re.search(r"\[renderer\] (\S+)", self.log_path.read_text(errors="replace"))
         if renderer and renderer.group(1).lower() != "metal":
             raise Skip(f"the renderer is {renderer.group(1)}, not Metal")
-        self.base, self.token = m.group(1), m.group(2)
+        log = self.log_path.read_text(errors="replace")
+        if f"with the session token from {os.path.abspath(self.token_file)}" not in log:
+            raise Fail(f"caliper ({self.label}) does not name its token file {self.token_file}")
+        self.base = m.group(1)
 
     def wait_for_ui(self, marker: Path, what: str) -> None:
         def reached():
@@ -358,6 +371,9 @@ class App:
         if code != 0:
             raise Fail(f"caliper ({self.label}) exited with {code} after SIGTERM")
         self.clean_descendants(self.budget.timeout(f"clean up caliper ({self.label}) descendants"))
+        # The whole log, to the exit, never holds the session token.
+        if self.token in self.log_path.read_text(errors="replace"):
+            raise Fail(f"caliper ({self.label}) printed the session token into its log")
         return code
 
 
