@@ -458,6 +458,14 @@ def test_cuda_network_install_waits_for_the_model_thread(attached):
     from concurrent.futures import ThreadPoolExecutor
 
     with ThreadPoolExecutor(max_workers=1) as network:
+        manifest = {"inputs": [], "resources": [{"id": "result", "kind": "buffer", "element": "f32", "count": 1}],
+                    "derive": {"passes": [{"entry": "fill", "workgroups": [1, 1, 1], "writes": ["result"]}]}}
+        item = network.submit(P.install_piece, "constant", piece=dict(PIN, name="constant"), manifest=manifest,
+                              derive="@compute @workgroup_size(1) fn fill() { result[0] = 1.0; }").result()
+        assert item["state"] == "waiting" and item["error"] is None, item
+        P.at_step(0, capture=True)
+        constant = P._PROGS["constant"]
+        assert constant.state == "running" and constant.last_step == 0, constant.error
         for step in (1, 2):
             item = network.submit(_install, bind={"attn0": "live:attn0", "attn1": "live:attn0"}).result()
             assert item["state"] == "waiting" and item["error"] is None
