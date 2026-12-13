@@ -1707,7 +1707,7 @@ private:
         if (idx == kNone) return;   // cannot happen with kSlots = 4 (two claims, one published)
         Slot& slot = v.slot[idx];
         if (slot.cap < need) {
-            const uint64_t cap = align_up(need, 64 * 1024);
+            const uint64_t cap = align_up(need, kSlotGrain);
             id<MTLBuffer> b = [device_ newBufferWithLength:(NSUInteger)cap options:MTLResourceStorageModeShared];
             if (b == nil) {
                 std::lock_guard<std::mutex> g(mu_);
