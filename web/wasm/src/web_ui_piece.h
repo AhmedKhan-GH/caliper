@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -54,9 +55,8 @@ public:
     // the panel's active state map.
     bool feed_state(const char* state_json);
 
-    // Executes and renders one frame inside [content_min, content_max], applies
-    // any emitted state, pick, and cursor writes locally, populates the output
-    // parameters, and updates stats_json(). Returns true if published diagnostics changed.
+    // Advance the piece for one display tick. Publish local writes only when
+    // a complete frame replaces the replay. Return true if diagnostics changed.
     bool draw(ImVec2 content_min, ImVec2 content_max, float dt, float pixel_scale,
               std::vector<caliper_ui::UiStateWrite>* state_writes_out,
               std::optional<caliper_ui::UiPickWrite>* pick_write_out = nullptr,
@@ -67,10 +67,17 @@ public:
     bool has_piece() const { return has_piece_; }
 
 private:
+    struct FrameFeed;
+    void reset_piece();
+    caliper_ui::UiFrameInput frame_input(ImVec2 content_min, ImVec2 content_max, float dt);
     void rebuild_stats(const caliper_ui::UiPanelDrawOutput* out);
 
+    std::map<std::string, std::unique_ptr<FrameFeed>> feeds_;
+    std::optional<caliper_ui::UiFrameInput> active_input_;
+    std::optional<caliper_ui::UiPanelDrawOutput> activity_;
+    nlohmann::json displayed_masks_ = nlohmann::json::object();
     caliper_live_views::UiSceneHost scene_host_;
-    caliper_ui::UiPanelHost host_;
+    caliper_ui::UiPanelHost host_{caliper_ui::UiPanelHost::Mode::Live};
     WebPrograms* web_programs_ = nullptr;
     bool has_piece_ = false;
     std::string panel_id_;
