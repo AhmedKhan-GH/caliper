@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import math
+import sys
 
 from . import _controls
 from ._codes_gen import PROGRAM_OVER_BUDGET, PROGRAM_SLOW_PASS
@@ -407,9 +408,64 @@ def _program_every(p: _Program) -> int:
     return min(_mod.EVERY_MAX, max(p.every_min, p.slow_every * (cad.n or cad.n_min())))
 
 
+def _has_unserved_subscriber(p: _Program) -> bool:
+    """Whether an attached network ring holds a subscribed group for ``p``'s output view that
+    has not staged its first snapshot yet."""
+    if p.kind in ("pixels", "tensor"):
+        view_name = f"program.{p.id}"
+    elif p.kind == "scene" and p.scene:
+        view_name = p.scene
+    else:
+        return False
+
+    from . import _programs as _mod
+
+    seen = set()
+    rings = []
+    ring = _mod._VIEWS.get("ring")
+    if ring is not None:
+        seen.add(id(ring))
+        rings.append(ring)
+    pkg = sys.modules.get(__package__)
+    if pkg is not None:
+        for route in getattr(pkg, "_routes", ()):
+            r = getattr(route, "ring", None)
+            if r is not None and id(r) not in seen:
+                seen.add(id(r))
+                rings.append(r)
+
+    for r in rings:
+        if getattr(r, "closed", False):
+            continue
+        views = getattr(r, "views", None)
+        if not isinstance(views, dict):
+            continue
+        lock = getattr(r, "lock", None)
+        if lock is not None:
+            with lock:
+                v = views.get(view_name)
+                groups = getattr(v, "groups", None) if v is not None else None
+                if groups and any(g.subs and not math.isfinite(g.last) for g in groups.values()):
+                    return True
+        else:
+            v = views.get(view_name)
+            groups = getattr(v, "groups", None) if v is not None else None
+            if groups and any(g.subs and not math.isfinite(g.last) for g in list(groups.values())):
+                return True
+    return False
+
+
 def _every_ok(p: _Program, step: int) -> bool:
     """Whether ``every`` and the program's own rate let program ``p`` run at ``step``."""
-    return p.last_attempt is None or step < p.last_attempt or step - p.last_attempt >= _program_every(p)
+    if p.last_attempt is None or step < p.last_attempt or step - p.last_attempt >= _program_every(p):
+        return True
+    from . import _programs as _mod
+
+    cad = _mod._CAD
+    slow_period = min(_mod.EVERY_MAX, p.slow_every * (cad.n or cad.n_min()))
+    if step - p.last_attempt < slow_period:
+        return False
+    return _has_unserved_subscriber(p)
 
 
 def _note_pass_time(p: _Program) -> None:
