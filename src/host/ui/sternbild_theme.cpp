@@ -75,7 +75,7 @@ struct StatusLine {
     int frame = -1;
     ImGuiID window = 0;
 };
-StatusLine g_status_line;
+thread_local StatusLine g_status_line;
 
 // Colour through the style alpha, as ImGui's own widgets do, so BeginDisabled
 // (DisabledAlpha) and window fades apply to the house widgets too.
@@ -96,7 +96,7 @@ PrimaryColors primary_colors(bool disabled, bool hovered, bool held) {
 }
 
 // The accent roles in force (AccentScope); frame thread, as every control here.
-const AccentRoles* g_accent = &kHouseAccent;
+thread_local const AccentRoles* g_accent = &kHouseAccent;
 
 void set(ImGuiStyle& st, ImGuiCol idx, ImU32 c) { st.Colors[idx] = to_vec4(c); }
 

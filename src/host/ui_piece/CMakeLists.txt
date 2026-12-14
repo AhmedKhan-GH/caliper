@@ -139,3 +139,9 @@ elseif(TARGET caliper_view_layer)
         POSITION_INDEPENDENT_CODE ON
     )
 endif()
+
+if(TARGET caliper_ui_imgui AND NOT EMSCRIPTEN)
+    find_package(Threads REQUIRED)
+    target_sources(caliper_ui_imgui PRIVATE ui_piece_service.cpp ui_piece_live.cpp)
+    target_link_libraries(caliper_ui_imgui PRIVATE Threads::Threads)
+endif()
