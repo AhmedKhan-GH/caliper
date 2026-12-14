@@ -67,12 +67,14 @@ struct AudioEnvGuard {
     }
 };
 
+#ifndef CALIPER_TEST_WITH_TORCH
 int64_t json_i64(const Json* v) {
     int64_t out = -1;
     REQUIRE(v != nullptr);
     REQUIRE(v->get_i64(&out));
     return out;
 }
+#endif
 
 }  // namespace
 
@@ -424,16 +426,22 @@ TEST_CASE("cpp audio: local shared-memory writes CALIPER_LIVE_KIND_AUDIO and slo
 
 #else  // CALIPER_TEST_WITH_TORCH
 
-TEST_CASE("cpp torch audio: Condition 3 off-gate skips conversion on non-contiguous float64 tensor") {
+TEST_CASE("cpp torch audio: Condition 3 off-gate skips conversion on non-contiguous and MPS tensors") {
     AudioEnvGuard env;
     env.unset();
 
     caliper::Session sess;
     REQUIRE_FALSE(sess.audio_enabled());
 
+    // Non-contiguous float64 CPU tensor with NaN must return false when off (proves no value scan or copy).
     torch::Tensor non_contig = torch::randn({2, 32}, torch::kFloat64).transpose(0, 1);
     REQUIRE_FALSE(non_contig.is_contiguous());
     CHECK_FALSE(caliper::audio(sess, "torch_audio", non_contig, 48000));
+
+    torch::Tensor nan_non_contig = torch::full({2, 16}, std::numeric_limits<double>::quiet_NaN(), torch::kFloat64)
+                                       .transpose(0, 1);
+    REQUIRE_FALSE(nan_non_contig.is_contiguous());
+    CHECK_FALSE(caliper::audio(sess, "torch_nan_off", nan_non_contig, 48000));
 
     // Invalid metadata still throws when off.
     CHECK_THROWS_AS(caliper::audio(sess, "int_audio", torch::zeros({32}, torch::kInt32), 48000),
@@ -441,9 +449,88 @@ TEST_CASE("cpp torch audio: Condition 3 off-gate skips conversion on non-contigu
     CHECK_THROWS_AS(caliper::audio(sess, "ch_first", torch::zeros({2, 32}, torch::kFloat32), 48000),
                     std::invalid_argument);
 
-    // Enabled accepts non-contiguous float64 tensor and converts to CPU float32.
+#if defined(__APPLE__)
+    if (torch::mps::is_available()) {
+        // Non-contiguous MPS tensor containing NaN returns false when off with zero GPU sync or host copy.
+        torch::Tensor mps_nan =
+            torch::full({2, 16}, std::numeric_limits<float>::quiet_NaN(),
+                        torch::TensorOptions().dtype(torch::kFloat32).device(torch::kMPS))
+                .transpose(0, 1);
+        REQUIRE_FALSE(mps_nan.is_contiguous());
+        CHECK_FALSE(caliper::audio(sess, "mps_nan_off", mps_nan, 16000));
+    }
+#endif
+
+    // Enabled accepts non-contiguous float64 CPU tensor, rejects NaN, and streams bit-exact PCM.
+#if !defined(_WIN32)
+    caliper::ServeOptions so;
+    so.port = 0;
+    so.audio = true;
+    sess.serve(so);
+    REQUIRE(sess.serving());
+    REQUIRE(sess.audio_enabled());
+
+    CHECK_THROWS_AS(caliper::audio(sess, "torch_nan_on", nan_non_contig, 48000), std::invalid_argument);
+    REQUIRE(caliper::audio(sess, "torch_audio", non_contig, 48000));
+
+    caliper_test::TestViewer viewer({CALIPER_NET_CAP_AUDIO, CALIPER_NET_CAP_TIMELINES});
+    REQUIRE(viewer.connect(sess.stream_url()));
+    wire::Views views;
+    REQUIRE(viewer.wait_for<wire::Views>(&views, [](const wire::Views& v) { return v.views.size() >= 1; }));
+
+    {
+        wire::Subscribe sub;
+        sub.request_id = 1;
+        sub.sub = 1;
+        sub.view = "torch_audio";
+        sub.data_view = Json::object();
+        REQUIRE(viewer.send(sub));
+        wire::Snapshot snap;
+        std::shared_ptr<const caliper_net::Bytes> keep;
+        REQUIRE(viewer.wait_for<wire::Snapshot>(
+            &snap, [](const wire::Snapshot& s) { return s.view == "torch_audio"; }, 5000, &keep));
+        CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
+        CHECK(snap.sample_rate == 48000);
+        CHECK(snap.data.shape == std::vector<int64_t>{32, 2});
+        torch::Tensor expected_cpu = non_contig.to(torch::kFloat32).contiguous();
+        REQUIRE(snap.data.size == static_cast<size_t>(expected_cpu.numel()) * sizeof(float));
+        CHECK(std::memcmp(snap.data.data, expected_cpu.data_ptr<float>(), snap.data.size) == 0);
+    }
+
+#  if defined(__APPLE__)
+    if (torch::mps::is_available()) {
+        torch::Tensor expected_mps_cpu = torch::linspace(-0.75f, 0.75f, 32, torch::kFloat32).reshape({16, 2});
+        torch::Tensor mps_non_contig = expected_mps_cpu.transpose(0, 1).contiguous().to(torch::kMPS).transpose(0, 1);
+        REQUIRE_FALSE(mps_non_contig.is_contiguous());
+        REQUIRE(caliper::audio(sess, "mps_audio", mps_non_contig, 16000));
+
+        wire::Views v2;
+        REQUIRE(viewer.wait_for<wire::Views>(&v2, [](const wire::Views& v) { return v.views.size() == 2; }));
+
+        wire::Subscribe sub;
+        sub.request_id = 2;
+        sub.sub = 2;
+        sub.view = "mps_audio";
+        sub.data_view = Json::object();
+        REQUIRE(viewer.send(sub));
+        wire::Snapshot snap;
+        std::shared_ptr<const caliper_net::Bytes> keep;
+        REQUIRE(viewer.wait_for<wire::Snapshot>(
+            &snap, [](const wire::Snapshot& s) { return s.view == "mps_audio"; }, 5000, &keep));
+        CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
+        CHECK(snap.sample_rate == 16000);
+        CHECK(snap.data.shape == std::vector<int64_t>{16, 2});
+        REQUIRE(snap.data.size == static_cast<size_t>(expected_mps_cpu.numel()) * sizeof(float));
+        CHECK(std::memcmp(snap.data.data, expected_mps_cpu.data_ptr<float>(), snap.data.size) == 0);
+    }
+#  endif
+
+    viewer.close();
+    sess.close();
+#else
     sess.enable_audio(true);
     CHECK(caliper::audio(sess, "torch_audio", non_contig, 48000));
+#endif
 }
 
 #endif  // CALIPER_TEST_WITH_TORCH
