@@ -73,6 +73,7 @@ interface UiHandle {
     cursor?: CursorInfo;
   }): boolean;
   feedUiState(state: Record<string, unknown>): boolean;
+  feedUiAudio?(infoJson: string): boolean;
   feedProgram?(p: Record<string, unknown>): boolean;
   feedResource?(r: Omit<ViewerResource, 'base64'> & { program: string }, bytes: Uint8Array): boolean;
   select?(picks: { program: string; item: number; index: number[]; newest: boolean }[]): boolean;
@@ -166,6 +167,8 @@ export class UiPieceViews {
   private localCursor: { step: number; live: boolean; playing: boolean; speed: number } | null = null;
   private externalCursor: { step: number; live: boolean } | null = null;
   private runState = '';
+  private audioEnabled = false;
+  private lastAudioJson = '';
   /** Page-local picks emitted by UI pieces (null marks a cleared selection). */
   readonly localPicks: Record<string, UiPiecePick | null> = {};
 
@@ -179,7 +182,26 @@ export class UiPieceViews {
     private readonly onChange: () => void,
     private readonly programPicks: Record<string, unknown> = {},
     private readonly onLocalCursorChange?: (cursor: CursorInfo) => void,
+    private readonly onUiAudio?: (panelId: string, actionsJson: string) => void,
   ) {}
+
+  setAudioEnabled(enabled: boolean): void {
+    this.audioEnabled = enabled === true;
+  }
+
+  feedUiAudio(infoJson: string): void {
+    if (!this.audioEnabled) return;
+    this.lastAudioJson = infoJson;
+    for (const m of this.mounts.values()) {
+      if (m.handle && m.ready) m.handle.feedUiAudio?.(infoJson);
+    }
+  }
+
+  pinCursor(step: number): void {
+    if (!Number.isFinite(step)) return;
+    this.localCursor = { step: Math.trunc(step), live: false, playing: false, speed: this.localCursor?.speed ?? 10 };
+    this.syncStates();
+  }
 
   setRunState(state: string): void {
     this.runState = state;
@@ -334,6 +356,10 @@ export class UiPieceViews {
         onUiState: (id: string, value: unknown) => this.onUiState(panel.id, id, value),
         onUiPick: (pick: UiPiecePick | null) => this.onUiPick(panel.id, pick),
         onUiCursor: (cursor: CursorInfo) => this.onUiCursor(panel.id, cursor),
+        ...(this.audioEnabled ? {
+          audio: true,
+          onUiAudio: (panelId: string, actionsJson: string) => this.onUiAudio?.(panelId, actionsJson),
+        } : {}),
       });
       void m.handle.ready.then(() => {
         m.ready = true;
@@ -341,6 +367,7 @@ export class UiPieceViews {
         m.stageLabel = 'Waiting for first frame';
         m.stageDone = null;
         m.stageTotal = null;
+        if (this.audioEnabled && this.lastAudioJson) m.handle?.feedUiAudio?.(this.lastAudioJson);
         this.feed(m);
         this.onChange();
       });
