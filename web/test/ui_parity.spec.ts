@@ -1119,8 +1119,8 @@ end }
   test.describe('Sliced Browser UI Pieces', () => {
     const panel = 'slice';
     const instrument = 'sliced_luau';
-    const finiteTotal = 200_000_000;
-    // Keep the accumulator from the former step guard fixture.
+    // Cross the synchronous VM's 16 million step limit even with one interrupt per iteration.
+    const finiteTotal = 16_000_001;
     const finiteAccumulator = `local total = 0
 for _i = 1, ${finiteTotal} do
     total += 1
@@ -1194,10 +1194,10 @@ end }
 
       const { consoleLines, pageErrors } = await openPiece(page, source);
       const complete = await waitUiStats(page, panel, {
-        minFrames: 1, expectState: 'ready', expectErrorCard: false, expectStates: { slice_total: 200_000_000 },
+        minFrames: 1, expectState: 'ready', expectErrorCard: false, expectStates: { slice_total: finiteTotal },
       }, consoleLines);
       expect(await page.evaluate(() => (window as any).__heldBeforeFirstDraw), 'Held before the first result').toBe(true);
-      expect(complete.widgets.some((w) => w.label === 'Result 200000000')).toBe(true);
+      expect(complete.widgets.some((w) => w.label === `Result ${finiteTotal}`)).toBe(true);
       expect(pageErrors).toEqual([]);
     });
 
