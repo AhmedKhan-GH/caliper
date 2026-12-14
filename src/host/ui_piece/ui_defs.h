@@ -30,6 +30,7 @@ export type TensorData = {
     values: { number },
     truncated: boolean?,
     generation: number?,
+    steps: { number }?,
 }
 
 export type TableData = {
@@ -821,6 +822,7 @@ declare sources: {
     series_nearest: (slot: string, x: number) -> (number?, number?),
     tensor: (slot: string) -> TensorData?,
     tensor_step: (slot: string) -> number?,
+    tensor_generation: ((slot: string) -> number?)?,
     evaluation_id: (slot: string) -> (string?, string?),
     table: (slot: string) -> TableData?,
     resource: (name: string) -> ResourceData?,
