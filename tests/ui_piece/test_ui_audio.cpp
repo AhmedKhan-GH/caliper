@@ -60,6 +60,14 @@ public:
     void text(std::string_view content, bool /*muted*/, bool /*mono*/) override {
         texts.emplace_back(content);
     }
+    bool button(std::string_view /*label*/, float /*width*/, float /*height*/) override { return false; }
+    std::pair<double, bool> slider(std::string_view /*label*/, double value, double /*min_v*/, double /*max_v*/) override {
+        return {value, false};
+    }
+    std::pair<bool, bool> checkbox(std::string_view /*label*/, bool value) override { return {value, false}; }
+    bool plot_begin(std::string_view /*title*/, const caliper_ui::UiPlotOptions& /*opts*/) override { return false; }
+    void plot_line(std::string_view /*label*/, const double* /*xs*/, const double* /*ys*/, std::size_t /*count*/) override {}
+    void plot_finish() override {}
 };
 
 struct HeadlessImGuiSurface {
