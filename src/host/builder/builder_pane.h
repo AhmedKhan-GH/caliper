@@ -267,6 +267,8 @@ public:
         std::string group_prefix;
         // Without a file revision, refresh pieces when the port version changes.
         std::function<uint64_t()> piece_files_revision;
+        // Override CALIPER_NODE_EDITOR feature gate (unset reads environment, default off).
+        std::optional<bool> node_editor;
     };
     explicit BuilderPane(std::unique_ptr<BuilderPort> port, Options options = {});
     ~BuilderPane();
@@ -280,6 +282,10 @@ public:
     void set_build_mode(bool on);
     bool text_open() const { return text_open_; }
     void set_text_open(bool on) { text_open_ = on; }
+    bool node_editor_enabled() const;
+    bool graph_mode() const;
+    void set_graph_mode(bool on);
+    const std::string& selected_graph_node() const;
     bool layout_locked() const;
     bool set_layout_locked(bool locked);
 
@@ -526,6 +532,7 @@ public:
 private:
     friend struct Draw;
     void draw_body(const ImRect& area, BlueprintRuntime& runtime, const BlueprintLook& look);
+    void draw_graph(const BlueprintRect& rect);
     void draw_sources(const BlueprintRect& rect);
     void draw_piece_actions();
     bool run_piece_command(const char* name, nlohmann::json args, nlohmann::json* result = nullptr);
@@ -592,6 +599,7 @@ private:
     Options options_;
     bool build_ = false;
     bool text_open_ = false;
+    bool graph_mode_ = false;
     bool chat_open_ = false;
     std::function<void(const BlueprintRect&)> chat_draw_;
     LayoutRule layout_rule_;
@@ -604,6 +612,7 @@ private:
     bool pieces_dirty_ = true, piece_removed_ = false;
     std::optional<std::future<caliper_builder::CommandResult>> piece_list_, piece_removal_;
     nlohmann::json pieces_;                              // Last successful piece.list result.
+    std::uint64_t pieces_revision_ = 0;
     std::vector<PaneSource> rows_;
     std::string filter_;
     std::set<std::string> expanded_;
