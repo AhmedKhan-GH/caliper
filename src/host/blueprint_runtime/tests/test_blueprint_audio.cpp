@@ -111,7 +111,7 @@ struct HistoryAudioSource final : BlueprintPanelSource {
         return d;
     }
 
-    std::uint64_t generation(const blueprint::Blueprint&, std::string_view) const override {
+    std::uint64_t generation(const blueprint::Blueprint&, std::string_view) override {
         const cb::CursorState cur = history->cursor();
         const std::int64_t qstep = cur.live ? cur.latest : cur.step;
         return rev * 1000003ull + static_cast<std::uint64_t>(qstep + 17);
@@ -226,7 +226,7 @@ bind = { speech_audio = "speech_audio" }
 )toml";
 
     blueprint::ParseResult pr = blueprint::parse_toml(kBpToml);
-    REQUIRE_MESSAGE(pr.ok(), pr.error.message);
+    REQUIRE(pr.ok());
     blueprint::Blueprint bp = pr.blueprint;
 
     const std::string luau = R"luau(
