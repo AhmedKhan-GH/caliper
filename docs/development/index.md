@@ -30,14 +30,18 @@ Verification and platform pages explain how changes stay portable, fast, and com
 
 ## Automated Workflows
 
-Seven GitHub Actions workflows in `.github/workflows/` verify native builds, Caliper JS, shaders, the WGSL library, interpretability fixtures, and documentation. Each workflow runs on targeted path triggers to give fast feedback without unnecessary rebuilds. Pull requests trigger build, browser, shader, interpretability, and documentation gates before merge. Pushes to the default branch also build the Caliper Py wheel and publish the documentation site.
+Eleven GitHub Actions workflows in `.github/workflows/` verify native builds, sanitizers, Caliper JS, nightly suites, shaders, the WGSL library, interpretability, releases, the landing site, and docs. Each workflow runs on targeted path triggers to give fast feedback without unnecessary rebuilds. Ready pull requests merge into `sternbild-org/caliper` through the GitHub merge queue with `gh pr merge <n> -R sternbild-org/caliper --merge --auto`. In the merge queue, `merge_group` triggers run required checks across `Build`, `Sanitizers`, and `Browser views` on the combined tree. Pushes to `main` also build the Caliper Py wheel and publish the documentation site.
 
 | Workflow | File | Platforms | Scope |
 |---|---|---|---|
 | Build | `.github/workflows/build.yml` | `macos-15`, `windows-latest` | Native C++, Caliper SDK and Caliper C++ probes, Caliper Py modules, acceptance, draw parity |
+| Sanitizers | `.github/workflows/sanitizers.yml` | `macos-15` | ASan/UBSan (`asan-all`), TSan shards (`tsan-main`, `tsan-blueprint`), and nightly `tsan-stress` |
 | `Browser views` | `.github/workflows/web.yml` | `macos-15` | WebAssembly `caliper-views`, Caliper JS Playwright suites, bundle check, wheel |
+| Nightly Tests | `.github/workflows/nightly.yml` | `macos-15`, `windows-latest`, `ubuntu-latest` | Daily nightly native suites, browser parity, packaged install, and TSan stress runs |
 | Shaders | `.github/workflows/shaders.yml` | `ubuntu-24.04` | Pinned `naga-driver` check, SPIR-V validation, header syntax |
-| WGSL Library | `.github/workflows/wgsl.yml` | `macos-15`, `windows-latest` | Static `caliper-wgsl` Rust build, tests, release publish |
+| WGSL Library | `.github/workflows/wgsl.yml` | `macos-15`, `windows-latest`, `ubuntu-24.04` | Static `caliper-wgsl` Rust build, tests, release publish |
 | Interpretability | `.github/workflows/interp.yml` | `macos-15`, `windows-latest` | Offline CPU fixture tests for TransformerLens and pieces |
-| Docs | `.github/workflows/docs.yml` | `ubuntu-latest` | Roadmap, headings, public symbol and reference checks, strict MkDocs builds |
+| Release | `.github/workflows/release.yml` | `macos-15` | Packaged `Caliper.app`, C++ archive, wheel, WebAssembly views, `install.sh`, draft release |
+| Docs | `.github/workflows/docs.yml` | `ubuntu-latest` | Roadmap, headings, generated reference checks, doc reference checks, strict MkDocs builds |
+| Site | `.github/workflows/site.yml` | `ubuntu-latest` | Landing site examples build, script and file checks, headless Chrome smoke test |
 | Deploy Pages | `.github/workflows/pages.yml` | `ubuntu-latest` | Strict docs builds and GitHub Pages deploy |

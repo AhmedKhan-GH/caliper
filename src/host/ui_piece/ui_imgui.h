@@ -145,7 +145,6 @@ struct UiPanelDrawOutput {
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
     std::uint64_t frames = 0;
-    std::uint64_t steps_used = 0;
     std::size_t memory_bytes = 0;
     std::size_t peak_memory_bytes = 0;
     std::size_t widgets_drawn = 0;
@@ -156,6 +155,10 @@ struct UiPanelDrawOutput {
     bool anim_settled = true;
     bool slow_frame = false;
     bool kept_last_good_frame = false;
+    bool running = false;
+    bool stopped = false;
+    bool published = false;
+    double elapsed_ms = 0.0;
     // The retained frame shows another step than the requested one, and its plate says so.
     bool held_mark = false;
     caliper::LoadStage held_stage{caliper::LoadStageId::sources, {}};
@@ -262,11 +265,20 @@ public:
     virtual UiSceneInput finish_viewport(ImDrawList* dl) = 0;
     virtual std::shared_ptr<const void> take_viewport_texture_lease() { return {}; }
     virtual void abort_viewport() = 0;
+    virtual void retire_piece() {}
 };
 
 class UiPanelHost {
 public:
-    UiPanelHost();
+    enum class Mode { Synchronous, Live };
+    explicit UiPanelHost(Mode mode = Mode::Synchronous);
+#ifndef __EMSCRIPTEN__
+    void stop();
+    void restart();
+    bool busy() const;
+    bool stopped() const;
+    bool control_press();
+#endif
     ~UiPanelHost();
     UiPanelHost(const UiPanelHost&) = delete;
     UiPanelHost& operator=(const UiPanelHost&) = delete;

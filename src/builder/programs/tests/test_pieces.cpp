@@ -841,13 +841,12 @@ TEST_CASE("an r32uint texture declares at most one scalar item field") {
 }
 
 TEST_CASE("ui piece manifest, hash pinning, Luau :: preservation and UI refusal codes") {
-    // All 7 UI refusal code constants are exposed and distinct.
+    // All 5 UI refusal code constants are exposed and distinct.
     const std::set<std::string> ui_codes = {
-        cp::kPieceUiParseError,   cp::kPieceUiTypeError,
-        cp::kProgramUiError,      cp::kProgramUiOverMemory, cp::kProgramUiOverSteps,
-        cp::kProgramUiOverTime,   cp::kProgramUiOverLimits,
+        cp::kPieceUiParseError, cp::kPieceUiTypeError,
+        cp::kProgramUiError, cp::kProgramUiOverMemory, cp::kProgramUiOverLimits,
     };
-    CHECK(ui_codes.size() == 7);
+    CHECK(ui_codes.size() == 5);
 
     cs::Piece p;
     p.name = "slider_demo";

@@ -328,7 +328,7 @@ std::map<std::string, double> slow_program_panels(const caliper_builder::bluepri
 
 class BlueprintRuntime {
 public:
-    explicit BlueprintRuntime(BlueprintTextures& textures);
+    explicit BlueprintRuntime(BlueprintTextures& textures, bool live_pieces = false);
     ~BlueprintRuntime();
     BlueprintRuntime(const BlueprintRuntime&) = delete;
     BlueprintRuntime& operator=(const BlueprintRuntime&) = delete;

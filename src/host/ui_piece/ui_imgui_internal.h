@@ -48,20 +48,23 @@ struct UiTextureRetirement;
 class UiImageTexturePool {
 public:
     UiImageTexturePool() = default;
-    ~UiImageTexturePool();
+    virtual ~UiImageTexturePool();
     UiImageTexturePool(const UiImageTexturePool&) = delete;
     UiImageTexturePool& operator=(const UiImageTexturePool&) = delete;
 
     void prepare(ImGuiContext* destination);
     void begin_frame();
-    ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
-    ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
+    virtual ImTextureData* acquire(int w, int h, const std::uint32_t* rgba_pixels);
+    virtual ImTextureData* resolve(std::string_view widget_key, const UiSourceImageRequest& req, int* out_w, int* out_h);
     void end_frame(bool keep_existing_pins = false, bool pin_used = false);
     void unpin_all();
     void promote_pending();
     void discard_pending();
     bool uploads_ready() const;
-    unsigned int source_texture_bank() const { return source_texture_bank_; }
+    // Bytes of the pixel data of the textures that the current frame uses. Every place that marks a
+    // texture as used in the frame adds to it, and begin_frame resets it.
+    virtual std::size_t frame_bytes() const { return frame_bytes_; }
+    virtual unsigned int source_texture_bank() const { return source_texture_bank_; }
     void retain_source_texture(std::shared_ptr<const void> lease);
     void clear();
 
@@ -81,8 +84,10 @@ private:
     std::vector<std::shared_ptr<const void>> used_source_textures_;
     std::vector<std::shared_ptr<const void>> pinned_source_textures_;
     std::vector<std::shared_ptr<const void>> pending_source_textures_;
+    void mark_used(Entry& e);
     std::vector<Entry> live_;
     std::vector<ImTextureData*> dying_;
+    std::size_t frame_bytes_ = 0;
     std::shared_ptr<UiTextureRetirement> retirement_;
 };
 
@@ -112,6 +117,24 @@ struct UiPlotAppearance {
 
 using UiPlotAppearanceHistory = std::map<std::pair<ImGuiID, ImGuiID>, UiPlotAppearance>;
 
+// Record the vertices submitted between child decorations. Draw channels can
+// reorder indices and merge commands, but they do not move these vertices.
+class UiPieceBody {
+public:
+    void start(ImGuiWindow& root);
+    void pause();
+    void resume();
+    bool visible(const ImDrawData& data) const;
+    std::size_t bytes() const { return bytes_; }
+
+private:
+    struct Span { unsigned first, end; };
+    ImGuiWindow* root_ = nullptr;
+    unsigned first_ = 0;
+    std::map<const ImDrawList*, std::vector<Span>> spans_;
+    std::size_t bytes_ = 0;
+};
+
 class ImGuiUiBackend final : public UiBackend {
 public:
     ImGuiUiBackend(
@@ -122,26 +145,16 @@ public:
         std::string panel_id = {},
         UiSceneProvider* scene_provider = nullptr,
         UiImageTexturePool* image_pool = nullptr,
-        const VectorLimits& vector_limits = {});
+        bool include_overlays = false);
     ~ImGuiUiBackend() override;
 
+    UiPieceBody body_capture;
     void set_scene_provider(UiSceneProvider* provider) { scene_provider_ = provider; }
+    std::size_t frame_host_bytes(bool exact) const override;
+    std::size_t quad_bytes() const override;
+    std::size_t text_bytes(std::string_view content, bool mono) override;
+    std::size_t marker_bytes(const UiPlotSpec& style, bool scatter) const override;
     void set_image_pool(UiImageTexturePool* pool) { image_pool_ = pool; }
-    void set_vector_limits(const VectorLimits& limits) { vector_surface_.set_limits(limits); }
-    bool vector_guard_exceeded() const override { return vector_usage_.exceeded; }
-
-    std::size_t peak_vector_primitives() const {
-        return vector_usage_.primitives;
-    }
-    std::size_t peak_vector_path_points() const {
-        return vector_usage_.path_points;
-    }
-    std::size_t peak_vector_subpaths() const {
-        return vector_usage_.subpaths;
-    }
-    std::size_t peak_vector_transform_depth() const {
-        return std::max(peak_vector_transform_depth_, vector_surface_.peak_transform_depth());
-    }
     void set_plot_overlay_hook(const std::function<void()>* hook) { plot_overlay_hook_ = hook; }
     void set_plot_appearance_history(UiPlotAppearanceHistory& history, ImGuiID body) {
         plot_appearance_history_ = &history;
@@ -695,7 +708,6 @@ public:
     bool theme_colormap(std::string_view name, double t, std::uint32_t* out_rgba) const override;
 
     // Shared helpers implemented in ui_imgui.cpp and ui_imgui_graphics.cpp
-    void record_vector_high_water();
     void finish_open_canvas_for_imgui();
     void restore_plot_input_map();
     bool require_active_vector_surface(std::string* error_out) const;
@@ -904,6 +916,16 @@ public:
     ImVec2 panel_min_;
     ImVec2 panel_max_;
     std::vector<UiWidgetRect>& widgets_;
+    bool include_overlays_ = false;
+    // The panel window that this backend draws into, and its draw data before the frame.
+    ImGuiWindow* root_window_ = nullptr;
+    std::size_t root_base_bytes_ = 0;
+    // Cache the draw bytes of the current window between checks. The final walk also counts
+    // draw bytes that a host call adds to a window it opens and closes.
+    mutable std::map<const ImGuiWindow*, std::size_t> seen_draw_bytes_;
+    mutable std::size_t draw_bytes_ = 0;
+    std::size_t scene_staged_bytes_ = 0;
+    std::size_t widget_bytes_ = 0;
 
     struct TableScope {
         bool pushed_style = false;
@@ -967,12 +989,7 @@ public:
     ImVec2 canvas_clip_min_{0.0f, 0.0f};
     ImVec2 canvas_clip_max_{0.0f, 0.0f};
     UiCanvasInput last_canvas_input_{};
-    VectorFrameUsage vector_usage_;
     VectorSurface vector_surface_;
-    std::size_t peak_vector_primitives_ = 0;
-    std::size_t peak_vector_path_points_ = 0;
-    std::size_t peak_vector_subpaths_ = 0;
-    std::size_t peak_vector_transform_depth_ = 0;
 
     std::string panel_id_;
     UiSceneProvider* scene_provider_ = nullptr;

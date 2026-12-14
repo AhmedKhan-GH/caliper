@@ -139,6 +139,9 @@ struct UiPieceInput::State {
     ImGuiID popup_viewport_id = 0;
     bool popup_measuring = false;
     ImGuiWindow* private_body = nullptr;
+    bool live = false;
+    int captured_button = -1;
+    std::uint64_t dismissal = 0;
     ImGuiID nav_body_id = 0;
     short nav_layers = 0;
     bool nav_scroll_y = false;
@@ -337,6 +340,7 @@ struct UiPieceInput::Host {
     std::uint64_t sequence = 0;
     bool focused = true;
     bool host_popup_at_start = false;
+    int control_press = -1;
     bool piece_text_input = false;
     Hit wheel_target;
     State* scroll_lock = nullptr;
@@ -685,6 +689,8 @@ struct UiPieceInput::Host {
         if (button.captures_body || (button.released_frame == context.FrameCount && button.captured_on_release))
             return true;
         const auto* state = button.hit.state;
+        if (state && state->live)
+            return state->captured_button >= 0 && &button == &buttons[state->captured_button];
         const auto* piece = state && state->private_body ? state->private_body->Ctx :
             button.hit.region == Region::host ? &context : nullptr;
         if (!piece || !piece->ActiveId || piece->ActiveIdSource != ImGuiInputSource_Mouse)
@@ -743,6 +749,18 @@ struct UiPieceInput::Host {
     }
 
     void send(State& state, const ImGuiInputEvent& event) const {
+        // Collapse adjacent motion only. Never cross a button, wheel,
+        // focus, key or text boundary, including a short press and release.
+        if (state.live && event.Type == ImGuiInputEventType_MousePos && !state.batches.empty()) {
+            auto& last = state.batches.back();
+            if (!last.blur && !last.dismiss_popup && last.events.size() == 1 &&
+                last.events.front().Type == ImGuiInputEventType_MousePos) {
+                last.events.front() = event;
+                last.frame = context.FrameCount;
+                last.time = context.Time;
+                return;
+            }
+        }
         batch(state).events.push_back(event);
     }
 
@@ -1195,6 +1213,9 @@ void UiPieceInput::Host::collect(bool final) {
         Hit target;
         if (event.Type == ImGuiInputEventType_MouseWheel) {
             target = wheel_target;
+        } else if (press && control_press == context.FrameCount &&
+                   event.MouseButton.Button == ImGuiMouseButton_Left) {
+            target = {nullptr, Region::outside_popup};
         } else if (press) {
             const auto* held = first_press(false, true);
             if (held && !open_popup())
@@ -1378,6 +1399,54 @@ void UiPieceInput::close_popups(ImGuiContext& piece) {
     if (!piece.OpenPopupStack.empty()) {
         const CurrentContext current(piece);
         ImGui::ClosePopupToLevel(0, true);
+    }
+}
+
+void UiPieceInput::claim_control(ImGuiContext& host) {
+    auto& router = Host::get(host);
+    router.control_press = host.FrameCount;
+    // Keep the release with chrome even if Stop removes the piece.
+    auto& press = router.buttons[ImGuiMouseButton_Left];
+    if (press.pressed_frame == host.FrameCount)
+        press.hit = {nullptr, Host::Region::outside_popup};
+    ImGui::SetKeyOwner(ImGuiKey_MouseLeft, ImGuiKeyOwner_Any, ImGuiInputFlags_LockUntilRelease);
+}
+
+std::uint64_t UiPieceInput::dismissal() const {
+    return state_->dismissal;
+}
+
+void UiPieceInput::collect_live(ImGuiContext& host, bool clipped) {
+    auto& state = *state_;
+    state.live = true;
+    auto& router = Host::get(host);
+    router.collect();
+    if (clipped) {
+        release();
+        return;
+    }
+    if (!state.popup_order) return;
+
+    bool dismiss = host.IO.AppFocusLost;
+    for (auto it = state.batches.begin(); it != state.batches.end();) {
+        auto& batch = *it;
+        dismiss |= std::exchange(batch.dismiss_popup, false);
+        auto& events = batch.events;
+        events.erase(std::remove_if(events.begin(), events.end(), [&](const auto& event) {
+            if (event.Type != ImGuiInputEventType_Key || event.Key.Key != ImGuiKey_Escape)
+                return false;
+            dismiss |= event.Key.Down;
+            return true;
+        }), events.end());
+        if (events.empty() && !batch.blur) it = state.batches.erase(it);
+        else ++it;
+    }
+    if (dismiss) {
+        if (auto& key = router.keys[key_index(ImGuiKey_Escape)]; key.owner == &state)
+            key.cancelled = true;
+        state.dismiss_popup = true;
+        ++state.dismissal;
+        update_popup_hits({}, UiPiecePopup::None);
     }
 }
 
@@ -1565,7 +1634,7 @@ void UiPieceInput::begin(ImGuiContext& host, ImGuiContext& piece) {
     }
 
     const auto* press = router.first_press();
-    if (press && press->hit.state == &state && press->hit.region == Host::Region::body &&
+    if (!state.live && press && press->hit.state == &state && press->hit.region == Host::Region::body &&
         input_time == host.Time && state.batches.empty() && !host.InputEventsQueue.empty() &&
         !host.IO.WantSetMousePos) {
         ImGuiContextHook hook;
@@ -1606,6 +1675,8 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
     auto& state = *state_;
     auto* router = state.host && &state.host->context == &host ? state.host : nullptr;
     auto* body = state.private_body;
+    state.captured_button = piece.ActiveId && piece.ActiveIdSource == ImGuiInputSource_Mouse
+        ? std::max(0, int(piece.ActiveIdMouseButton)) : -1;
     // NavUpdateCancelRequest first clears an active item, leaves the menu
     // layer, or closes a popup. It selects the body item only when it exits.
     if (router && body && piece.NavWindow == body->ParentWindow && piece.NavId == body->ChildId)
@@ -1689,6 +1760,7 @@ void UiPieceInput::discard_hits() {
     state.nav_layers = 0;
     state.nav_scroll_y = false;
     state.dismiss_popup = true;
+    ++state.dismissal;
     if (state.host) {
         auto& host = state.host->context;
         if (state.host->wheel_target.state == &state)
@@ -1712,6 +1784,7 @@ void UiPieceInput::release() {
     state.observed_frame = -1;
     state.held_piece = nullptr;
     state.private_body = nullptr;
+    state.captured_button = -1;
     state.activate_body = false;
     state.batches.clear();
     state.pointer = no_pointer;

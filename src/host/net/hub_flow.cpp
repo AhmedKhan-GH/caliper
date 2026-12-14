@@ -59,15 +59,17 @@ void Hub::Impl::offer_views(Peer& p, const Session* s) {
     offer_views(p, std::make_shared<const Bytes>(std::move(b)));
 }
 
-void Hub::Impl::offer_controls(Peer& p, const SharedBytes& frame) {
+void Hub::Impl::offer_controls(Peer& p, const SharedBytes& frame, uint64_t points_rev) {
     if (!p.cap_controls || p.closing || !frame) return;
     if (!p.pending_sessions && !p.pending_views && !p.pending_controls &&
         server.queued_bytes(p.conn) < kMetaQueueLimit && can_queue(p.conn, frame->size()) &&
         server.send(p.conn, frame)) {
+        p.sent_points_rev = points_rev;
         ++c.controls_out;
         return;
     }
     p.pending_controls = frame;
+    p.pending_controls_rev = points_rev;
     if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
     ++c.backpressured;
 }
@@ -144,6 +146,8 @@ void Hub::Impl::flush_meta(Peer& p) {
             ++c.backpressured;
             return;
         }
+        p.sent_points_rev = p.pending_controls_rev;
+        p.pending_controls_rev = 0;
         p.pending_controls.reset();
         ++c.controls_out;
     }
@@ -191,7 +195,7 @@ void Hub::Impl::flush_meta(Peer& p) {
 // never waits for the viewer to drain: while data streams, an echo waits
 // for at most one message per subscription. kOrderWaitUs after the first
 // CONTROLS held for a viewer it goes anyway, with any newer one in its place.
-void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame) {
+void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame, uint64_t points_rev) {
     if (!p.cap_controls || !frame) return;
     if (Session* s = session_of(p))
         for (const auto& kv : p.subs) {
@@ -207,7 +211,7 @@ void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame) {
             }
         }
     if (!p.held_controls && p.held_snaps.empty() && p.held_series.empty()) {
-        offer_controls(p, frame);
+        offer_controls(p, frame, points_rev);
         return;
     }
     if (!p.held_controls) {
@@ -215,6 +219,7 @@ void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame) {
         ++c.controls_held;
     }
     p.held_controls = frame;
+    p.held_controls_rev = points_rev;
     p.dirty = true;
 }
 
@@ -242,20 +247,30 @@ void Hub::Impl::release_controls(Peer& p, uint64_t now) {
     if (waits && now < p.held_since_us + kOrderWaitUs) return;
     if (waits) ++c.controls_hold_expired;
     SharedBytes frame = std::move(p.held_controls);
+    const uint64_t rev = p.held_controls_rev;
     drop_held_controls(p);
-    offer_controls(p, frame);
+    offer_controls(p, frame, rev);
 }
 
 void Hub::Impl::drop_held_controls(Peer& p) {
     p.held_controls.reset();
+    p.held_controls_rev = 0;
     p.held_snaps.clear();
     p.held_series.clear();
     p.held_since_us = 0;
 }
 
 // The session's latest CONTROLS as one viewer may see it, limited to its capabilities.
-SharedBytes Hub::Impl::controls_for(const Peer& p, const Session& s) {
-    const auto frame = (!p.cap_interventions && s.controls_plain) ? s.controls_plain : s.controls;
+SharedBytes Hub::Impl::controls_for(const Peer& p, const Session& s, const SharedBytes& compact) {
+    SharedBytes frame;
+    if (!p.cap_interventions && s.controls_plain) {
+        frame = s.controls_plain;
+    } else if (p.cap_interventions && compact &&
+               s.has_controls_points && p.sent_points_rev == s.controls_points_rev) {
+        frame = compact;
+    } else {
+        frame = s.controls;
+    }
     if ((p.cap_text_params && p.cap_finished_runs) || !frame) return frame;
     wire::Message message;
     if (wire::decode(frame->data(), frame->size(), &message).status != wire::DecodeResult::Status::Ok) return {};
@@ -279,7 +294,8 @@ SharedBytes Hub::Impl::controls_for(const Peer& p, const Session& s) {
 // every item space's selection that is not empty. A new attachment has no
 // data pending, so its CONTROLS goes at once, before any SUBSCRIBE.
 void Hub::Impl::send_state(Peer& p, const Session& s) {
-    if (p.cap_controls && s.controls) deliver_controls(p, controls_for(p, s));
+    const uint64_t rev = p.cap_interventions ? s.controls_points_rev : 0;
+    if (p.cap_controls && s.controls) deliver_controls(p, controls_for(p, s), rev);
     if (p.cap_programs && s.program_state) offer_program_state(p, s.program_state);
     if (p.cap_selection)
         for (const auto& kv : s.selections)

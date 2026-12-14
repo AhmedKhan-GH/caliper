@@ -869,8 +869,8 @@ export interface InterveneRequest {
   clear?: string | null;
   clear_all?: true | null;
 }
-/** CONTROLS "interventions": the points an intervention may use and the interventions in force. Re-emitted unchanged. */
-export interface InterventionsInfo { points: Record<string, unknown>[]; active: InterventionStatus[] }
+/** CONTROLS "interventions": the optional points an intervention may use and the interventions in force. Re-emitted unchanged. */
+export interface InterventionsInfo { points?: Record<string, unknown>[]; active: InterventionStatus[] }
 
 /** Viewer to producer: install or replace (op set), remove (op remove) or change the parameters of (op params) one GPU program. A set carries the declaration without its source, the scene of a geometry output, the SHA-256 of the source and the section "wgsl". */
 export interface ProgramMsg {

@@ -245,11 +245,17 @@ struct Session {
     uint32_t next_control = 1;
     // 3.2 draft. `controls_plain` is `controls` without the key "interventions",
     // for viewers that did not announce it; null when `controls` has no such key
-    // (then `controls` goes to every viewer). `program_state` is the latest
+    // (then `controls` goes to every viewer). `controls_points` caches the latest
+    // `interventions.points` table so compact CONTROLS frames can still populate
+    // `controls` for late joiners. `program_state` is the latest
     // unrequested PROGRAM_STATE, kept for a viewer with programs that attaches
     // later; `program_routes` are the PROGRAMs waiting for the producer's
     // PROGRAM_STATE, by the hub's own request_id.
     SharedBytes controls_plain;
+    Json controls_points;
+    bool has_controls_points = false;
+    uint64_t controls_points_rev = 0;
+    uint64_t next_controls_points_rev = 0;
     SharedBytes program_state;
     std::map<uint32_t, ProgramRoute> program_routes;
     uint32_t next_program = 1;
@@ -361,6 +367,8 @@ struct Peer {
     bool pending_sessions = false;
     bool pending_views = false;
     SharedBytes pending_controls;
+    uint64_t sent_points_rev = 0;
+    uint64_t pending_controls_rev = 0;
     SharedBytes pending_program_state;
     std::map<std::string, SharedBytes> pending_selections;
     std::map<std::string, SharedBytes> pending_draw_halves;
@@ -370,6 +378,7 @@ struct Peer {
     // per subscription, the pending snapshot (its pending_n) and the series
     // index to reach. A newer CONTROLS replaces it and adds what it waits for.
     SharedBytes held_controls;
+    uint64_t held_controls_rev = 0;
     uint64_t held_since_us = 0;
     std::map<uint32_t, uint64_t> held_snaps, held_series;
     // producer
@@ -524,15 +533,16 @@ struct Hub::Impl {
     void offer_sessions(hub_detail::Peer& p, const SharedBytes& frame);
     void offer_views(hub_detail::Peer& p, const SharedBytes& frame);
     void offer_views(hub_detail::Peer& p, const hub_detail::Session* s);
-    void offer_controls(hub_detail::Peer& p, const SharedBytes& frame);
+    void offer_controls(hub_detail::Peer& p, const SharedBytes& frame, uint64_t points_rev = 0);
     void offer_program_state(hub_detail::Peer& p, const SharedBytes& frame);
     void offer_selection(hub_detail::Peer& p, const std::string& space, const SharedBytes& frame);
     void offer_draw_half(hub_detail::Peer& p, const std::string& id, const SharedBytes& frame);
     void flush_meta(hub_detail::Peer& p);
-    void deliver_controls(hub_detail::Peer& p, const SharedBytes& frame);
+    void deliver_controls(hub_detail::Peer& p, const SharedBytes& frame, uint64_t points_rev = 0);
     void release_controls(hub_detail::Peer& p, uint64_t now);
     void drop_held_controls(hub_detail::Peer& p);
-    static SharedBytes controls_for(const hub_detail::Peer& p, const hub_detail::Session& s);
+    static SharedBytes controls_for(const hub_detail::Peer& p, const hub_detail::Session& s,
+                                    const SharedBytes& compact = {});
     void send_state(hub_detail::Peer& p, const hub_detail::Session& s);
     void offer_resource(hub_detail::Peer& p, const std::string& key, const hub_detail::ResourceVersion& buf);
     static void stop_sending_resource(hub_detail::Peer& p);

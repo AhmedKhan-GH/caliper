@@ -26,6 +26,10 @@
 #include "live/live_shm.h"
 #include "live/live_source.h"
 #include "net/json.h"
+#ifdef __linux__
+#include "live/live_cuda.h"
+#include "renderer/cuda_driver.h"
+#endif
 
 #include <caliper/tensor.h>
 
@@ -84,6 +88,118 @@ std::shared_ptr<void> map_view_segment(const char* name, uint64_t len) {
 
 std::string cstr(const char* p, size_t cap) { return std::string(p, strnlen(p, cap)); }
 
+#ifdef __linux__
+// The admission of one Linux reader: the reader lock and the control mapping.
+// The source shares it with the claim of each pending CUDA read. The lock thus
+// closes only after the source and the last such claim have gone, and each
+// claim clears its word before it drops its reference. A second reader clears
+// all claims when it first maps a view, so it must not be admitted while a
+// kernel still reads a claimed slot. A fork child has the object but not the
+// lock (LockFd), and then neither the child nor its claims write a reader word.
+struct Admission {
+    explicit Admission(std::shared_ptr<void> mapping) : control(std::move(mapping)) {}
+    ~Admission() {
+        // The PID reports the holder of the lock, so it goes just before the lock.
+        auto* ctl = static_cast<CaliperLiveControl*>(control.get());
+        if (held() && load_acquire(&ctl->viewer_pid) == (int32_t)getpid())
+            store_release(&ctl->viewer_pid, (int32_t)0);
+    }
+    bool held() const { return lock.get() >= 0; }
+
+    std::shared_ptr<void> control;
+    LockFd lock;
+};
+
+// The claim of one pending CUDA read, on the view mapping that it reads. The
+// reader moves a claim only forward, from the reading word to the previous
+// word, so the claim clears the word that still holds its slot.
+struct Claim {
+    std::shared_ptr<Admission> admission;
+    std::shared_ptr<void> mapping;
+    uint32_t slot;
+
+    ~Claim() {
+        if (!admission->held()) return;
+        auto* h = static_cast<CaliperLiveSegmentHeader*>(mapping.get());
+        if (load_seqcst(&h->viewer_reading_slot) == slot)
+            store_seqcst(&h->viewer_reading_slot, CALIPER_LIVE_SLOT_NONE);
+        else if (load_seqcst(&h->viewer_prev_slot) == slot)
+            store_seqcst(&h->viewer_prev_slot, CALIPER_LIVE_SLOT_NONE);
+    }
+};
+
+// The POSIX objects also ship in the SDK-free Python wheel.
+struct Events {
+    void* driver = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL);
+    template<class T> T symbol(const char* name) {
+        return driver ? reinterpret_cast<T>(dlsym(driver, name)) : nullptr;
+    }
+    using Unary = int (*)(void*);
+    int (*current)(void**) = symbol<decltype(current)>("cuCtxGetCurrent");
+    int (*device)(int*) = symbol<decltype(device)>("cuCtxGetDevice");
+    int (*context)(void*, void**) = symbol<decltype(context)>("cuStreamGetCtx");
+    int (*capturing)(void*, int*) = symbol<decltype(capturing)>("cuStreamIsCapturing");
+    int (*create)(void**, unsigned) = symbol<decltype(create)>("cuEventCreate");
+    int (*record)(void*, void*) = symbol<decltype(record)>("cuEventRecord");
+    Unary query = symbol<Unary>("cuEventQuery");
+    Unary wait = symbol<Unary>("cuEventSynchronize");
+    Unary destroy = symbol<Unary>("cuEventDestroy_v2");
+    Unary drain = symbol<Unary>("cuStreamSynchronize");
+
+    bool supports(void* stream, void** ctx, int* ordinal) const {
+        void* active = nullptr;
+        int capture = 0;
+        return stream && current && device && context && capturing && create && record &&
+               query && wait && destroy && drain && !current(&active) && active &&
+               !context(stream, ctx) && *ctx == active && !capturing(stream, &capture) && !capture &&
+               !device(ordinal) && caliper_host::cudadrv::query_device(*ordinal).ats_access;
+    }
+};
+
+struct PendingRead final : CudaRead {
+    explicit PendingRead(const Events& api) : cu(api) {}
+    const Events& cu;
+    void* context = nullptr;
+    void* stream = nullptr;
+    void* event = nullptr;
+    std::unique_ptr<Claim> claim;
+    bool recorded = false;
+    ReadStatus status = ReadStatus::Pending;
+
+    bool current() const {
+        void* active = nullptr;
+        return claim->admission->held() && !cu.current(&active) && active == context;
+    }
+
+    ReadStatus poll() override {
+        if (status != ReadStatus::Pending) return status;
+        if (!current()) return ReadStatus::Failed;
+        constexpr int not_ready = 600;  // CUDA_ERROR_NOT_READY in cuda.h
+        const int result = cu.query(event);
+        if (result != not_ready) status = result ? ReadStatus::Failed : ReadStatus::Complete;
+        return status;
+    }
+
+    bool wait() override {
+        if (status == ReadStatus::Pending && recorded && current())
+            status = cu.wait(event) ? ReadStatus::Failed : ReadStatus::Complete;
+        return status == ReadStatus::Complete;
+    }
+
+    ~PendingRead() override {
+        if (!event) return;
+        // A failed submission can already have queued reads. An event error
+        // gives no completion proof either. Keep the claim, and with it the
+        // mappings and the reader lock, if the drain fails.
+        if (!wait() && (!current() || cu.drain(stream))) {
+            claim.release();
+            return;
+        }
+        cu.destroy(event);
+    }
+};
+#endif
+
 class ShmSource final : public Source {
 public:
     ShmSource(std::string session, std::shared_ptr<void> control, std::shared_ptr<void> device)
@@ -96,24 +212,36 @@ public:
 
 #ifdef __linux__
     // Take the reader lock on the control from the open call.
-    void adopt(LockFd& reader) { lock_.take(reader); }
+    void adopt(LockFd& reader) {
+        admission_ = std::make_shared<Admission>(control_);
+        admission_->lock.take(reader);
+    }
 #endif
 
     ~ShmSource() override {
 #ifdef __linux__
         // A fork child has no reader lock. The claims belong to its parent.
-        // The lock goes with lock_, after the claims below.
-        if (lock_.get() < 0) return;
+        // The lock goes with the last reference to admission_, after the claims.
+        if (!admitted()) return;
+        // The claims of a CUDA source belong to its pending reads (claim_cuda).
+        const bool own_claims = !cuda_;
+#else
+        const bool own_claims = true;
 #endif
         // Give the producer every slot back and stop the heartbeat at once: its
         // attached() turns false now, not a window later.
-        for (auto& m : maps_) {
-            store_seqcst(&m.hdr->viewer_prev_slot, CALIPER_LIVE_SLOT_NONE);
-            store_seqcst(&m.hdr->viewer_reading_slot, CALIPER_LIVE_SLOT_NONE);
+        if (own_claims) {
+            for (auto& m : maps_) {
+                store_seqcst(&m.hdr->viewer_prev_slot, CALIPER_LIVE_SLOT_NONE);
+                store_seqcst(&m.hdr->viewer_reading_slot, CALIPER_LIVE_SLOT_NONE);
+            }
         }
         if (load_acquire(&ctl_->viewer_pid) == (int32_t)getpid()) {
             store_release(&ctl_->viewer_heartbeat_ns, (uint64_t)0);
+#ifndef __linux__
+            // On Linux the admission clears the PID when the reader lock goes.
             store_release(&ctl_->viewer_pid, (int32_t)0);
+#endif
         }
     }
 
@@ -126,7 +254,7 @@ public:
         if (load_acquire(&ctl_->state) == CALIPER_LIVE_SESSION_CLOSED) return false;
 #ifdef __linux__
         // The producer lock is valid in every PID namespace. A PID is not.
-        return lock_.get() >= 0 && producer_lock_held(lock_.get());
+        return admitted() && producer_lock_held(admission_->lock.get());
 #else
         return pid_alive(pid_);
 #endif
@@ -137,6 +265,55 @@ public:
         store_release(&ctl_->viewer_pid, (int32_t)getpid());
         store_release(&ctl_->viewer_heartbeat_ns, now_ns());
     }
+
+#ifdef __linux__
+    // The session file must name the producer of this control. The test
+    // compares stored values, as the session list does, and makes no process
+    // lookup. Call it before the first sync, while the source has no claim.
+    bool enable_cuda(const SessionFile& file) {
+        cuda_ = file.session == session_ && file.pid == pid_ &&
+                file.protocol == (int32_t)CALIPER_LIVE_PROTOCOL_VERSION && file.start_unix_ms &&
+                file.start_unix_ms == start_ms_ && !file.boot.empty() && file.boot == boot_id() &&
+                producer_alive();
+        return cuda_;
+    }
+
+    std::unique_ptr<Claim> claim_cuda(uint64_t key, uint64_t after_seq, CudaSlot* out) {
+        Mapped* m = find(key);
+        if (!cuda_ || !m || m->layout.slot_count == 1 || !admitted()) return {};
+        auto* h = m->hdr;
+        const uint32_t s = load_seqcst(&h->published_slot);
+        const uint32_t old = load_seqcst(&h->viewer_reading_slot);
+        const uint32_t prev = load_seqcst(&h->viewer_prev_slot);
+        if (s >= m->layout.slot_count || s == old || s == prev ||
+            (old != CALIPER_LIVE_SLOT_NONE && prev != CALIPER_LIVE_SLOT_NONE)) return {};
+
+        std::unique_ptr<Claim> claim(new Claim{admission_, m->mapping, s});
+        // Writers load reading before previous. Never reverse this transfer,
+        // even when a concurrent publish invalidates the provisional claim.
+        if (old != CALIPER_LIVE_SLOT_NONE) store_seqcst(&h->viewer_prev_slot, old);
+        store_seqcst(&h->viewer_reading_slot, s);
+        if (load_seqcst(&h->published_slot) != s) return {};
+        const CaliperLiveSlotMeta meta = h->slot[s];
+        if (m->kind == CALIPER_LIVE_KIND_POINTS &&
+            ((meta.points_dims != 2 && meta.points_dims != 3) || meta.label_count < 0 ||
+             (meta.label_count && !m->aux_count))) return {};
+        if (meta.seq <= after_seq || meta.stats_count < 0 ||
+            (uint64_t)meta.stats_count > m->layout.stats_bytes / sizeof(float)) return {};
+
+        // header_ok checked all regions together against the backed mapping.
+        // Only the claimed metadata can narrow the meaningful stats extent.
+        out->key = key;
+        fill(*m, s, meta, &out->snapshot);
+        const auto& snap = out->snapshot;
+        const auto* base = static_cast<const uint8_t*>(snap.host_base);
+        out->segment_bytes = m->layout.segment_bytes;
+        out->payload = {base + snap.byte_offset, m->layout.payload_bytes};
+        if (snap.aux_count) out->aux = {base + snap.aux_offset, (size_t)snap.aux_count * sizeof(float)};
+        out->stats = {snap.stats, (size_t)snap.stats_count * sizeof(float)};
+        return claim;
+    }
+#endif
 
     bool sync(std::vector<SourceView>* views) override {
         // Seqlock read of the table: equal, even generations around the copy.
@@ -176,6 +353,10 @@ public:
     bool take(uint64_t key, uint64_t after_seq, Snapshot* out) override {
         Mapped* m = find(key);
         if (!m || !admitted()) return false;
+#ifdef __linux__
+        // A CUDA source claims a snapshot slot only for a read (read_cuda).
+        if (cuda_ && m->layout.slot_count != 1) return false;
+#endif
         CaliperLiveSegmentHeader* h = m->hdr;
         uint64_t seq = load_acquire(&h->seq);
         if (seq == 0 || seq == after_seq) return false;
@@ -238,6 +419,9 @@ public:
     }
 
     void unclaim(uint64_t key) override {
+#ifdef __linux__
+        if (cuda_) return;   // each pending read releases its own claim
+#endif
         Mapped* m = find(key);
         if (!m || m->layout.slot_count == 1 || !admitted()) return;
         restore(*m);
@@ -260,7 +444,7 @@ private:
     // reader lock. A fork child has the object but not the lock.
     bool admitted() const {
 #ifdef __linux__
-        return lock_.get() >= 0;
+        return admission_ && admission_->held();
 #else
         return true;
 #endif
@@ -273,7 +457,7 @@ private:
     // opened before a true result thus belongs to this control's producer.
     bool control_has_name() const {
         struct stat mine{}, named{};
-        return fstat(lock_.get(), &mine) == 0 &&
+        return admitted() && fstat(admission_->lock.get(), &mine) == 0 &&
                lstat(("/dev/shm" + ctl_name(session_)).c_str(), &named) == 0 && same_file(mine, named);
     }
 #endif
@@ -424,6 +608,8 @@ private:
         for (int i = 0; i < 4; ++i) m->shape[i] = e.shape[i];
         m->aux_count = e.aux_count;
         m->layout.slot_count = layout.slot_count;
+        m->layout.segment_bytes = layout.segment_bytes;
+        m->layout.payload_bytes = layout.payload_bytes;
         m->layout.stats_bytes = layout.stats_bytes;
         std::copy_n(layout.slot_offset, CALIPER_LIVE_SLOTS, m->layout.slot_offset);
         std::copy_n(layout.aux_offset, CALIPER_LIVE_SLOTS, m->layout.aux_offset);
@@ -440,7 +626,8 @@ private:
     std::shared_ptr<void> device_;
     int32_t             pid_ = 0;
 #ifdef __linux__
-    LockFd              lock_;
+    std::shared_ptr<Admission> admission_;   // the reader lock, shared with pending CUDA reads
+    bool                cuda_ = false;
 #endif
     uint64_t            gen_seen_ = UINT64_MAX;
     std::vector<Mapped> maps_;
@@ -461,6 +648,7 @@ struct CtlPeek {
     int32_t  views = 0;
     int32_t  viewer_pid = 0;
     uint64_t heartbeat_age_ns = UINT64_MAX;
+    bool     reader = false;            // Linux: a reader holds the reader lock
     std::vector<std::string> segments;
 };
 
@@ -511,6 +699,9 @@ CtlPeek peek_ctl(const std::string& session) {
     struct stat st{};
     CtlPeek result;
     if (fstat(fd, &st) == 0) result = peek_ctl(fd, st, session);
+#ifdef __linux__
+    result.reader = result.ok && reader_lock_held(fd);
+#endif
     close(fd);
     return result;
 }
@@ -888,6 +1079,41 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
     return source;
 }
 
+#ifdef __linux__
+std::unique_ptr<Source> open_cuda_source(const std::string& session, const std::string& file,
+                                         std::string* error) {
+    SessionFile owner;
+    if (!read_session_file(file, &owner)) {
+        *error = "CUDA reads require the live session file";
+        return {};
+    }
+    auto source = open_shm_source(session, nullptr, error, nullptr);
+    if (!source) return {};
+    if (!static_cast<ShmSource&>(*source).enable_cuda(owner)) {
+        *error = "session file does not identify the live producer";
+        return {};
+    }
+    return source;
+}
+
+std::unique_ptr<CudaRead> read_cuda(Source& source, uint64_t key, uint64_t after_seq,
+                                    void* stream, const CudaSubmit& submit) {
+    if (!stream || !submit) return {};
+    auto* shm = dynamic_cast<ShmSource*>(&source);
+    static const Events cu;
+    auto read = std::make_unique<PendingRead>(cu);
+    CudaSlot slot;
+    if (!shm || !cu.supports(stream, &read->context, &slot.device)) return {};
+    slot.context = read->context;
+    read->claim = shm->claim_cuda(key, after_seq, &slot);
+    if (!read->claim || cu.create(&read->event, 0)) return {};
+    read->stream = stream;
+    if (!submit(slot, stream) || !read->current() || cu.record(read->event, stream)) return {};
+    read->recorded = true;
+    return read;
+}
+#endif
+
 bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std::string* err) {
     out->clear();
     const std::string dir = sessions_dir(root);
@@ -938,9 +1164,16 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
             e.alive = owned && c.state == CALIPER_LIVE_SESSION_OPEN;
             e.starting = !c.ok;   // absent or not initialised yet
             if (owned) e.view_count = c.views;
+#ifdef __linux__
+            // The reader lock decides, as it does for an attach. The PID only
+            // names the reader that holds the lock.
+            e.viewed = owned && c.reader;
+            if (e.viewed && c.viewer_pid > 0) e.viewer_pid = c.viewer_pid;
+#else
             if (owned && c.viewer_pid > 0 && c.heartbeat_age_ns < CALIPER_LIVE_ATTACH_WINDOW_NS &&
                 pid_alive(c.viewer_pid))
                 e.viewer_pid = c.viewer_pid;
+#endif
         } else {
             e.alive = true;   // its process runs; this viewer cannot attach (compatible = 0)
         }

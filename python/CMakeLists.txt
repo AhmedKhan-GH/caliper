@@ -48,22 +48,25 @@ if(APPLE)
     target_link_options(_native PRIVATE "LINKER:-exported_symbol,_PyInit__native")
 
     install(TARGETS _native LIBRARY DESTINATION caliper COMPONENT python)
+endif()
 
-    # caliper._live — the live-streaming client (shared-memory snapshot segments the
-    # viewer process maps; python/src/_live.mm). Same link set as _native.
-    nanobind_add_module(_live NB_STATIC src/_live.mm)
-    target_include_directories(_live PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_compile_options(_live PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
-    set_target_properties(_live PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
-        OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
-    target_link_libraries(_live PRIVATE
-        libcaliper
-        caliper::sdk
-        "-framework Cocoa"
-        "-framework QuartzCore"
-        "-framework Metal"
-        "-framework IOKit")
-    target_link_options(_live PRIVATE "LINKER:-exported_symbol,_PyInit__live")
+# caliper._live — POSIX client with a Metal device bridge on macOS.
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    nanobind_add_module(_live NB_STATIC src/_live.cpp)
+    set_target_properties(_live PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    if(APPLE)
+        target_sources(_live PRIVATE src/_live.mm)
+        target_compile_options(_live PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+        set_target_properties(_live PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(_live PRIVATE libcaliper caliper::sdk "-framework Metal" "-framework Foundation")
+        target_link_options(_live PRIVATE "LINKER:-exported_symbol,_PyInit__live")
+    else()
+        target_link_libraries(_live PRIVATE caliper_live_posix ${CMAKE_DL_LIBS})
+        set(live_exports "${CMAKE_CURRENT_BINARY_DIR}/live.exports")
+        file(GENERATE OUTPUT "${live_exports}" CONTENT "{ global: PyInit__live; local: *; };\n")
+        target_link_options(_live PRIVATE "LINKER:--version-script=${live_exports}")
+        set_property(TARGET _live APPEND PROPERTY LINK_DEPENDS "${live_exports}")
+    endif()
     install(TARGETS _live LIBRARY DESTINATION caliper COMPONENT python)
 endif()
 

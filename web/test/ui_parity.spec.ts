@@ -28,9 +28,8 @@ import zlib from 'node:zlib';
 import {
   PIECE_UI_TYPE_ERROR,
   PROGRAM_UI_ERROR,
+  PROGRAM_UI_OVER_LIMITS,
   PROGRAM_UI_OVER_MEMORY,
-  PROGRAM_UI_OVER_STEPS,
-  PROGRAM_UI_OVER_TIME,
 } from '../src/codes.gen.js';
 import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
@@ -93,12 +92,13 @@ interface UiStats {
   message: string;
   line: number;
   frames: number;
-  stepsUsed: number;
   memoryBytes: number;
   widgetsDrawn: number;
   plotPointsDrawn: number;
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
+  frameMs?: number;
+  slowFrame?: boolean;
   errorCard: boolean;
   partialFrame?: boolean;
   heldMark?: boolean;
@@ -1049,19 +1049,26 @@ end }
     page.on('pageerror', (e) => pageErrors.push(e.message));
     page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
 
-    const cases: { id: string; codes: string[]; source: string }[] = [
+    const cases: { id: string; codes: string[]; source: string; message?: string }[] = [
       {
         id: 'err_type',
         codes: [PIECE_UI_TYPE_ERROR],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local bad: number = "oops"\n    ui.text(tostring(bad))\nend\nreturn { draw = draw }\n',
       },
       {
-        id: 'err_steps',
-        // On a contended hosted runner, OS thread preemption during the busy loop can trip
-        // the 100 ms runaway frame watchdog before reaching 16,000,000 steps; both codes prove
-        // the execution-budget sandbox interrupted the infinite loop and recovered cleanly.
-        codes: [PROGRAM_UI_OVER_STEPS, PROGRAM_UI_OVER_TIME],
-        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    while true do end\nend\nreturn { draw = draw }\n',
+        id: 'err_image_size',
+        // 32,768 x 32,768 pixels reserve 4 GiB of texture before they allocate, which also wraps the 32-bit
+        // size_t of wasm32; the reservation refuses the call before any allocation.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        message: 'native memory limit',
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _i = ui.image("huge", { shape = { 32768, 32768, 4 }, dtype = "f32", values = { 0.5 } })\nend\nreturn { draw = draw }\n',
+      },
+      {
+        id: 'err_draw_memory',
+        // Up to 1,500,000 rectangles grow the draw list past the 128 MiB frame host budget, which stops the
+        // frame long before the wasm32 heap could see an unchecked allocation failure.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    canvas.begin("flood", 400, 300)\n    for i = 1, 1500000 do\n        canvas.rect_filled(i % 380, (i // 380) % 280, 6, 6, theme.accent)\n    end\n    canvas.finish()\nend\nreturn { draw = draw }\n',
       },
       {
         id: 'err_memory',
@@ -1086,6 +1093,7 @@ end }
       const stats = await waitUiStats(page, 'panel', { minFrames: 1, expectErrorCard: true, expectCodes: c.codes }, consoleLines);
       expect(stats.errorCard, `${c.id}: errorCard`).toBe(true);
       expect(c.codes, `${c.id}: error code`).toContain(stats.code);
+      if (c.message) expect(stats.message, `${c.id}: error message`).toContain(c.message);
 
       const shot = await captureComposite(page, { minFrames: stats.frames + 1, expectErrorCard: true, expectClicks: null }, consoleLines);
       const px = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
@@ -1098,6 +1106,36 @@ end }
       }
       expect(errorPixels, `${c.id}: expected Sternbild statusError (#ff664d) pixels on error card`).toBeGreaterThan(200);
     }
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('the synchronous browser draw retains its step guard', async ({ page }, info) => {
+    // Use a finite loop above the guard so a regression still returns control to the page.
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(180_000);
+
+    const pageErrors: string[] = [];
+    const consoleLines: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+
+    const source = '--!strict\nlocal function draw(_ctx: UiContext): ()\n' +
+      '    local acc = 0\n    for _i = 1, 200000000 do\n        acc += 1\n    end\n' +
+      '    ui.text("Result " .. tostring(acc))\nend\n' +
+      'return { draw = draw }\n';
+    const mock = standaloneUiMock('slow_luau', 'panel', 'Bounded Luau', source, {}, false);
+    await mockApp(page, mock, WASM);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openBlueprint(page, 'slow_luau');
+    const stats = await waitUiStats(page, 'panel', {
+      minFrames: 1,
+      expectErrorCard: true,
+      expectCodes: [PROGRAM_UI_OVER_LIMITS],
+    }, consoleLines);
+    expect(stats.message).toContain('step limit');
     expect(pageErrors).toEqual([]);
   });
 

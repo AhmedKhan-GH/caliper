@@ -79,7 +79,9 @@ bool load_fonts(const FontPaths& paths = default_font_paths());
 bool load_fonts_from_memory(const void* ui_ttf, size_t ui_size, const void* mono_ttf,
                             size_t mono_size);
 
-// The loaded faces; all null until load_fonts() has run.
+// Each frame thread owns the faces that it loads.
+void release_fonts();
+
 const Fonts& fonts();
 
 // Horizontal OpenType GPOS PairPos kerning adjustment between two Unicode code

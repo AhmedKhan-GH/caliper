@@ -41,7 +41,9 @@ struct ViewRecord {
     std::map<std::string, TensorView> latest_tensors;
     std::optional<TensorView> latest_aux;
     std::optional<int> latest_classes;
-    std::optional<PreparedSnapshot> latest_snap;
+    std::function<PreparedSnapshot()> latest_histogram;
+    // The device observation that latest_histogram reads on the slot route.
+    std::optional<TensorView> latest_histogram_input;
     int32_t colormap = CALIPER_NET_COLORMAP_VIRIDIS;
     std::optional<double> vmin;
     std::optional<double> vmax;
@@ -49,6 +51,8 @@ struct ViewRecord {
     double rate_hz = kDefaultRateHz;
     uint64_t last_emit_ns = 0;
     uint64_t seq = 0;
+    // Changes when the record is created or replaced and at each offer().
+    uint64_t epoch = 0;
     bool is_offer = false;
     bool is_scene = false;
     std::shared_ptr<SceneRecord> scene;
@@ -97,6 +101,8 @@ struct SessionImpl : public std::enable_shared_from_this<SessionImpl> {
     void open_local(const LocalOptions& opts);
     void close_local();
     bool local_open() const;
+    // Only the local reader heartbeat counts here, even when serve() is active.
+    bool local_attached() const;
     std::string local_session() const;
     std::string local_session_file() const;
 
@@ -194,6 +200,26 @@ private:
     static uint64_t wall_ms();
     static std::string random_hex(size_t bytes);
     static TensorView copy_cpu_owned(const TensorView& cpu);
+#ifdef __linux__
+    // Whether a call writes the CUDA slot of a local session. Every other call
+    // prepares its host data on the caller thread.
+    bool local_cuda(const TensorView& input) const;
+#endif
+
+    // The identity of one publication call: the generation of the local
+    // session and the epoch of the view (0 while no record exists). A call
+    // reads it in its first block under mu_. A later block of the call
+    // continues only while both values still match. Thus a call that waited
+    // outside the lock cannot publish to a reopened session or to a view that
+    // was removed or offered again.
+    struct CallEpoch {
+        uint64_t local = 0;
+        uint64_t view = 0;
+    };
+    CallEpoch call_epoch_locked(const std::string& name) const;
+    bool call_current_locked(const std::string& name, const CallEpoch& call) const;
+    void update_source(const std::string& view_name, const std::string& source_name, const TensorView& tensor,
+                       const CallEpoch* started);
 
     std::string build_identity_json_locked() const;
     std::string build_software_json() const;
@@ -221,6 +247,9 @@ private:
                                                                 const PreparedSnapshot& ps) const;
     void publish_group_snapshot(int64_t group_id, const std::string& view_name,
                                 const caliper_net::Json& resolved_dv);
+    // Publish the group snapshots that waited for a slot write. Return whether
+    // one still waits.
+    bool retry_deferred_snapshots();
     bool emit_scene_batch(const std::string& scene_name, const std::string& path, const std::string& part,
                           bool is_static, std::optional<double> rate_hz,
                           const std::function<SceneBatch(int dims, const std::string& prog_id, uint64_t seq,
@@ -251,6 +280,8 @@ private:
     size_t series_retain_ = kSeriesNetworkRetain;
 
     uint64_t next_view_id_ = 1;
+    uint64_t next_epoch_ = 1;
+    uint64_t local_gen_ = 0;  // open_local(), close_local() and close() change it.
     int64_t next_group_id_ = 1;
     uint64_t next_scene_prog_ = 1;
     uint64_t next_split_version_ = 1;
@@ -261,6 +292,9 @@ private:
     std::map<std::pair<std::string, std::string>, int64_t> group_by_key_;
     std::map<std::pair<caliper_net::ConnId, uint32_t>, ActiveSub> subs_;
     std::map<caliper_net::ConnId, PeerInfo> peers_;
+    // Group snapshots whose observation is not complete on the device: group
+    // id to view name and data view. The pump tries them again at each pass.
+    std::map<int64_t, std::pair<std::string, caliper_net::Json>> deferred_snaps_;
 };
 
 }  // namespace caliper::detail

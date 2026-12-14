@@ -509,6 +509,17 @@ inline bool ofd_try_lock(int fd, off_t byte) {
     return fcntl(fd, F_OFD_SETLK, &lock) == 0;
 }
 
+// True when another open file description holds the reader lock. F_OFD_GETLK
+// takes no lock, so the session list never refuses a reader that it probes.
+inline bool reader_lock_held(int fd) {
+    struct flock lock{};
+    lock.l_type = F_WRLCK;
+    lock.l_whence = SEEK_SET;
+    lock.l_start = kReaderLockByte;
+    lock.l_len = 1;
+    return fcntl(fd, F_OFD_GETLK, &lock) == 0 && lock.l_type != F_UNLCK;
+}
+
 // True when another open file description holds the producer lock. The probe
 // takes a shared lock for an instant when the producer has gone.
 inline bool producer_lock_held(int fd) {

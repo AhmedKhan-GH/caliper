@@ -31,6 +31,8 @@ CMAPS = dict(LIVE_COLORMAPS)
 """The colormaps of the view calls, as a dict from name to index."""
 SERIES_CAPACITY = 4096
 """Number of values a series view keeps: the last 4096 appended."""
+# The label_count field of the slot metadata is an int32_t (caliper/live.h).
+CLASSES_MAX = 2**31 - 1
 
 
 def cmap_index(cmap) -> int:
@@ -76,13 +78,13 @@ class Plan:
 # ---------------------------------------------------------------------------
 # normalisation
 # ---------------------------------------------------------------------------
-def _as_tensor(t):
+def _as_tensor(t, *, cuda=False):
     import torch
     if not isinstance(t, torch.Tensor):
         t = torch.as_tensor(t)
     t = t.detach()
-    if t.device.type not in ("cpu", "mps"):
-        # The snapshot plan uses a host copy for CUDA and other devices.
+    if t.device.type not in ("cpu", "mps") and not (cuda and t.device.type == "cuda"):
+        # Routes without CUDA slots use a host copy.
         t = t.to("cpu")
     if t.is_complex():
         t = t.abs()
@@ -190,7 +192,7 @@ def _image_plan(x, raw):
                 write, init, flags=FLAG_RAW if raw else 0, stats_count=0)
 
 
-def plan_show(t, cm: int, vmin=None, vmax=None, raw: bool = False) -> Plan:
+def plan_show(t, cm: int, vmin=None, vmax=None, raw: bool = False, *, cuda=False) -> Plan:
     """Map any tensor/array onto a heatmap or an RGBA image, on its own device.
 
     2-D -> heatmap; (H,W,3|4) and (C,H,W) with C in (3, 4) -> RGBA; (1,H,W) ->
@@ -198,7 +200,7 @@ def plan_show(t, cm: int, vmin=None, vmax=None, raw: bool = False) -> Plan:
     range from the channels); (N,C,H,W) -> item 0; more dims stacked as channels;
     0-/1-D -> a 1xN strip."""
     import torch
-    t = _as_tensor(t)
+    t = _as_tensor(t, cuda=cuda)
     if t.dtype == torch.bool:
         t = t.to(torch.uint8) if t.ndim == 3 and _is_image_hwc(t) else t.float()
     if t.ndim == 0:
@@ -248,7 +250,7 @@ def _upload(t, device):
     return out
 
 
-def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None) -> Plan:
+def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None, *, cuda=False) -> Plan:
     """(N, 2|3) positions -> (N, 3) float32 payload (z = 0 for 2-D input);
     labels (N,) -> aux float32 (cast on the device). ``classes`` = number of
     categorical labels 0..classes-1 (categorical palette); without it labels
@@ -256,7 +258,7 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
     stats[2:8] = per-axis (min, max), one aminmax on the device."""
     import torch
     source_device = z.device if isinstance(z, torch.Tensor) else None
-    z = _as_tensor(z)
+    z = _as_tensor(z, cuda=cuda)
     if source_device is None:
         source_device = z.device
     if z.ndim != 2 or z.shape[1] not in (2, 3):
@@ -276,7 +278,8 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
             if source_device.type == "cuda" and lab.device == source_device:
                 lab = lab.to(z.device)
             elif lab.device.type == "cpu":
-                lab = _upload(lab, z.device)
+                if not cuda:
+                    lab = _upload(lab, z.device)
             else:
                 points_device = z.device if lab.device == source_device else source_device
                 raise ValueError(f"points: labels on {lab.device} but points on {points_device}")
@@ -284,6 +287,9 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
         classes = int(classes)
         if classes < 1:
             raise ValueError("points: classes must be >= 1")
+        if classes > CLASSES_MAX:
+            # A GPU snapshot publishes after the call returns. Thus the call must refuse the value now.
+            raise ValueError(f"points: classes must be <= {CLASSES_MAX}")
         if lab is None:
             raise ValueError("points: classes= needs labels=")
     label_count = classes or 0
@@ -303,7 +309,14 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
             slot.payload[:, :2].copy_(z)
         torch.aminmax(z, dim=0, out=(slot.axis_min[:d], slot.axis_max[:d]))
         if lab is not None:
-            slot.aux.copy_(lab)
+            src = lab
+            if cuda and lab.device.type == "cpu":
+                # Own the upload's host bytes even if the caller reuses its labels.
+                host = lab.clone()
+                slot.cuda_inputs.append(host)
+                src = host.to(z.device, non_blocking=True)
+                slot.cuda_inputs.append(src)
+            slot.aux.copy_(src)
             if auto:
                 torch.aminmax(slot.aux, out=(slot.lo, slot.hi))
 
@@ -320,7 +333,7 @@ def plan_points(z, labels=None, classes=None, cm: int = 0, vmin=None, vmax=None)
 _ONES: dict = {}
 
 
-def plan_histogram(t, bins: int = 64) -> Plan:
+def plan_histogram(t, bins: int = 64, *, cuda=False) -> Plan:
     """(bins,) float32 counts of every element of ``t`` over [min, max]
     (constant data: [v - 1, v + 1], as torch.histc). The range is written to
     stats[0:2] by aminmax on the device.
@@ -333,7 +346,7 @@ def plan_histogram(t, bins: int = 64) -> Plan:
     bins = int(bins)
     if not 1 <= bins <= 1 << 16:
         raise ValueError("histogram: bins must be in [1, 65536]")
-    x = _as_tensor(t)
+    x = _as_tensor(t, cuda=cuda)
     if x.dtype != torch.float32:
         x = x.float()
     x = x.reshape(-1)
@@ -354,9 +367,12 @@ def plan_histogram(t, bins: int = 64) -> Plan:
                 return
             except RuntimeError:       # non-finite range: fall through to the binning rule
                 pass
-        one = _ONES.get(dev)
-        if one is None:
-            one = _ONES[dev] = torch.ones(1, dtype=torch.float32, device=dev)
+        if dev.type == "cuda":
+            one = torch.ones(1, dtype=torch.float32, device=dev)
+        else:
+            one = _ONES.get(dev)
+            if one is None:
+                one = _ONES[dev] = torch.ones(1, dtype=torch.float32, device=dev)
         idx = (x - lo).mul_(bins / (hi - lo)).nan_to_num_(0.0, bins - 1, 0.0)
         idx = idx.clamp_(0, bins - 1).to(torch.int64)
         slot.payload.zero_()

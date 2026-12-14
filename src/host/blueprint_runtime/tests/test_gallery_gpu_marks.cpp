@@ -568,7 +568,7 @@ return { draw = function(_ctx)
         picks.select({key = 10, space = "sparse"})
         assert(picks.count("sparse") == 1)
         assert(picks.is_selected(10, "sparse"))
-        while true do end
+        local _big = buffer.create(65 * 1024 * 1024)
     end
 end }
 )luau";

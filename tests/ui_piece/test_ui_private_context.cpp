@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
 #include "caliper_codes.gen.h"
+#include "test_clock.h"
 #include "test_tooltip_output.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_piece_input.h"
+#include "ui_piece/ui_piece_render_owner.h"
 #include "ui_piece/ui_piece_replay.h"
 
 #include <imgui_internal.h>
@@ -13,11 +15,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -846,14 +853,12 @@ end }
 TEST_CASE("ui_piece: an empty private frame permits the same-frame guard retry") {
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
-    caliper_ui::UiFrameLimits limits;
-    limits.max_steps = 5000;
     host.set_piece("guard", "guard", R"luau(
 return { draw = function(ctx: UiContext)
     if ctx.frame == 1 then return end
-    while true do end
+    local _big = buffer.create(65 * 1024 * 1024)
 end }
-)luau", limits);
+)luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
     const auto draw = [&] {
@@ -868,52 +873,144 @@ end }
     CHECK_FALSE(empty.loading);
     CHECK_FALSE(empty.partial_frame);
     const auto failed = draw();
-    CHECK(failed.error.code == caliper_codes::kProgramUiOverSteps);
+    CHECK(failed.error.code == caliper_codes::kProgramUiOverMemory);
     CHECK(failed.retried_after_gc);
     CHECK_FALSE(failed.kept_last_good_frame);
     CHECK(failed.error_card);
 }
 
+static constexpr char kScrollSource[] = R"luau(
+local function rows()
+    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
+end
+return { draw = function(_ctx: UiContext)
+    if state.get("nested") then
+        if state.get("overlap") then
+            ui.area("behind", 0, 0, 0.5, 0.5, { interactive = false }, function() end)
+        end
+        ui.area("nested", 0.1, 0.1, 0.55, 0.65, { scroll = true }, function()
+            if state.get("clipped") then
+                canvas.reserve("clipped", 40, 40)
+                canvas.rect_filled(-60, -60, 10, 10, 0xFF228844)
+                canvas.finish()
+            elseif not state.get("empty") then
+                rows()
+            end
+        end)
+        if state.get("paint") then
+            canvas.reserve("paint", 220, 110)
+            canvas.rect_filled(state.get("x") :: number, state.get("y") :: number, 2, 2, 0xFF228844)
+            canvas.finish()
+        end
+        ui.dummy(1, 400)
+    elseif not state.get("empty") then
+        ui.button("Visible Content")
+        rows()
+    end
+end }
+)luau";
+
 TEST_CASE("ui_piece: a scrollbar cannot retain an empty frame for a new bound source") {
+    enum class Case { Outer, ParentList, ChildList, Clipped, Paint };
+    Case example = Case::Outer;
+    SUBCASE("the wheel scrolls the outer body") { example = Case::Outer; }
+    SUBCASE("the wheel scrolls an area with its bar on the parent list") { example = Case::ParentList; }
+    SUBCASE("an overlapping sibling keeps the wheel target's bar on the child list") { example = Case::ChildList; }
+    SUBCASE("the canvas clip excludes the entire rectangle") { example = Case::Clipped; }
+    SUBCASE("the parent paints inside the child track") { example = Case::Paint; }
+
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
-    host.set_piece("scroll source", "scroll source", R"luau(
-return { draw = function(_ctx: UiContext)
-    if state.get("empty") then return end
-    ui.button("Visible Content")
-    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
-end }
-)luau");
+    host.set_piece("scroll source", "scroll source", kScrollSource);
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
+    const bool nested = example != Case::Outer;
+    const bool wheel = example != Case::Clipped && example != Case::Paint;
+    input.states["nested"] = nested;
+    input.states["overlap"] = example == Case::ChildList;
     const auto draw = [&] {
-        surface.begin({3, 3}, false);
+        surface.begin({80, 60}, false);
         ++input.frame;
         const auto result = host.draw({12, 12}, {280, 162}, input, {});
         surface.end();
         REQUIRE_MESSAGE(result.error.ok(), result.error.message);
         return result;
     };
-    const auto scrollbar_draws = [&] {
-        const caliper_ui::UiPieceContextScope scope(host);
-        for (const auto* window : ImGui::GetCurrentContext()->Windows) {
-            if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
-                return window->ScrollbarY && !window->DrawList->IdxBuffer.empty();
-        }
-        return false;
-    };
 
     draw();
-    const auto shown = draw();
-    REQUIRE_FALSE(shown.widgets.empty());
-    REQUIRE(scrollbar_draws());
-    input.states["empty"] = true;
+    draw();
+    if (wheel) ImGui::GetIO().AddMouseWheelEvent(0, -1);
     input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
-    const auto empty = draw();
-    REQUIRE(scrollbar_draws());
-    CHECK(empty.partial_frame);
-    CHECK(empty.source_gate.unavailable);
-    CHECK(empty.source_gate.missing == "View Frame Cache Unavailable");
+    const auto shown = draw();
+    REQUIRE_FALSE(shown.partial_frame);
+    REQUIRE(shown.shown_step == 1);
+    REQUIRE_FALSE(shown.widgets.empty());
+
+    const auto check_bar = [&] {
+        const caliper_ui::UiPieceContextScope scope(host);
+        ImGuiWindow* target = nullptr;
+        for (auto* window : ImGui::GetCurrentContext()->Windows) {
+            const std::string_view name(window->Name);
+            if (window->Active && name.find(nested ? "##area_nested" : "##ui_piece_body") != name.npos)
+                target = window;
+        }
+        REQUIRE(target);
+        REQUIRE(target->ScrollbarY);
+        auto* outer = nested ? target->ParentWindow : target;
+        REQUIRE(outer->ScrollbarY);
+        const ImRect track = ImGui::GetWindowScrollbarRect(target, ImGuiAxis_Y);
+        const auto has_track = [&](const ImDrawList* list) {
+            for (const auto& v : list->VtxBuffer)
+                if (v.col == ImGui::GetColorU32(ImGuiCol_ScrollbarBg) && track.Contains(v.pos)) return true;
+            return false;
+        };
+        REQUIRE(has_track(example == Case::ChildList ? target->DrawList : outer->DrawList));
+        if (wheel) CHECK(target->Scroll.y > 0);
+        return track;
+    };
+    const auto track = check_bar();
+    input.states["empty"] = true;
+    input.states["clipped"] = example == Case::Clipped;
+    input.states["paint"] = example == Case::Paint;
+    input.states["x"] = track.GetCenter().x - 1;
+    input.states["y"] = track.GetCenter().y - 1;
+    input.bound_sources.front().step = 2;
+    const auto next = draw();
+    const auto current = check_bar();
+    if (!wheel) {
+        const caliper_ui::UiPieceContextScope scope(host);
+        bool found = false;
+        for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+            for (const auto& cmd : list->CmdBuffer) {
+                const ImRect clip(cmd.ClipRect);
+                for (unsigned i = 0; i < cmd.ElemCount; ++i) {
+                    const auto& v = list->VtxBuffer[cmd.VtxOffset + list->IdxBuffer[cmd.IdxOffset + i]];
+                    if (v.col != 0xFF228844u) continue;
+                    found = true;
+                    REQUIRE(clip.GetWidth() > 0);
+                    REQUIRE(clip.GetHeight() > 0);
+                    if (example == Case::Paint) {
+                        CHECK(clip.Contains(v.pos));
+                        CHECK(current.Contains(v.pos));
+                    } else {
+                        CHECK(v.pos.x < clip.Min.x);
+                        CHECK(v.pos.y < clip.Min.y);
+                    }
+                }
+            }
+        }
+        REQUIRE(found);
+    }
+    if (example == Case::Paint) {
+        CHECK_FALSE(next.partial_frame);
+        CHECK(next.shown_step == 2);
+        CHECK(drew_color(0xFF228844u));
+    } else {
+        CHECK(next.partial_frame);
+        CHECK(next.source_gate.unavailable);
+        CHECK(next.source_gate.missing == "View Frame Cache Unavailable");
+        CHECK(next.shown_step != 2);
+    }
 }
 
 TEST_CASE("ui_piece: overlay-only output cannot retain a new bound source") {
@@ -978,8 +1075,6 @@ end }
 TEST_CASE("ui_piece: a same-frame guard retry drops the failed tooltip") {
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
-    caliper_ui::UiFrameLimits limits;
-    limits.max_steps = 5000;
     host.set_piece("retry", "retry", R"luau(
 local attempts = 0
 return { draw = function(ctx: UiContext)
@@ -996,10 +1091,10 @@ return { draw = function(ctx: UiContext)
     ui.tooltip("Discard this tooltip")
     if ctx.frame == 4 then
         if plot.begin("Checkpoint", { width = 120, height = 80 }) then plot.finish() end
-        while true do end
+        local _big = buffer.create(65 * 1024 * 1024)
     end
 end }
-)luau", limits);
+)luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
     bool failed_attempt_painted_tooltip = false;
@@ -1182,7 +1277,7 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     CHECK(frame.cacheable());
 
     REQUIRE(capture_at_budget(retained_body_cap + vertices_per_rect, false) == 0);
-    CHECK_FALSE(frame.cacheable());
+    CHECK(frame.cacheable());
 }
 
 TEST_CASE("ui_piece: a first image upload preserves the host press") {
@@ -2394,4 +2489,643 @@ end }
     CHECK(scroll->Scroll.y == 0.0f);
     CHECK_FALSE(wrote(draw(true, true), "clicked"));
     CHECK(wrote(draw(false, true), "clicked"));
+}
+
+TEST_CASE("ui_piece: simultaneous cold contexts draw text and plots") {
+    std::promise<void> start;
+    const auto go = start.get_future().share();
+    const auto draw = [&](std::promise<void>& ready) {
+        ready.set_value();
+        go.wait();
+        PanelSurface surface(false);
+        surface.begin({3, 3}, false);
+        ImGui::TextUnformatted("Cold fallback atlas");
+        constexpr double samples[] = {0.0, 1.0};
+        const bool plot = ImPlot::BeginPlot("Two axes", {180, 110});
+        if (plot) {
+            ImPlot::PlotScatter("Points", samples, samples, 2);
+            ImPlot::EndPlot();
+        }
+        const bool plot3d = ImPlot3D::BeginPlot("Three axes", {180, 110});
+        if (plot3d) {
+            ImPlot3D::PlotScatter("Points", samples, samples, samples, 2);
+            ImPlot3D::EndPlot();
+        }
+        surface.end();
+        return plot && plot3d && ImGui::GetDrawData()->TotalVtxCount > 0;
+    };
+
+    std::promise<void> first_ready, second_ready;
+    auto first = std::async(std::launch::async, [&] { return draw(first_ready); });
+    auto second = std::async(std::launch::async, [&] { return draw(second_ready); });
+    first_ready.get_future().wait();
+    second_ready.get_future().wait();
+    start.set_value();
+    CHECK(first.get());
+    CHECK(second.get());
+}
+
+// Use the GPU scene fixture's hang guard, independent of the frame clock.
+template<class Draw, class Ready>
+static auto draw_live_until(const Draw& draw, const Ready& ready) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto output = draw();
+    while (!ready(output) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        output = draw();
+    }
+    REQUIRE(ready(output));
+    return output;
+}
+
+TEST_CASE("ui_piece: live publication preserves newer state edits") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    // Without a quality budget the display does not wait for a draw, so an
+    // edit can arrive between the submission and the collection.
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 0;
+    host.set_piece("probe", "probe", R"luau(
+return { draw = function(_ctx: UiContext)
+    local x = state.get("probe_x") :: number
+    local y = state.get("probe_y") :: number
+    local w = state.get("cover_width") :: number
+    local h = state.get("cover_height") :: number
+    ui.text("Probe")
+    state.set("cover_width", w)
+    state.set("cover_height", h)
+    state.set("probe_x", x)
+    state.set("probe_y", y)
+    state.set("score_case", y * (29 - w) + x + 1)
+    state.set("positions", (29 - w) * (29 - h))
+end }
+)luau", limits);
+    UiFrameInput input;
+    input.states = {{"probe_x", 9}, {"probe_y", 21}, {"cover_width", 6}, {"cover_height", 6}};
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto publish = [&] {
+        auto out = draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+
+    publish();
+    REQUIRE(input.states["score_case"] == 493);
+    REQUIRE(input.states["positions"] == 529);
+    // The next draw takes the old coordinates. Edit only x before collection.
+    REQUIRE_FALSE(draw().published);
+    input.states["probe_x"] = 10;
+    const auto previous = publish();
+    CHECK_FALSE(wrote(previous, "probe_x"));
+    CHECK(wrote(previous, "probe_y"));
+    CHECK(input.states["probe_x"] == 10);
+    publish();
+    CHECK(input.states["score_case"] == 494);
+
+    REQUIRE_FALSE(draw().published);
+    input.states["cover_width"] = 9;
+    input.states["cover_height"] = 5;
+    publish();
+    CHECK(input.states["cover_width"] == 9);
+    CHECK(input.states["cover_height"] == 5);
+    publish();
+    CHECK(input.states["positions"] == 480);
+}
+
+TEST_CASE("ui_piece: a live nested scrollbar preserves the last complete bound body") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_piece("live scroll", "live scroll", kScrollSource);
+    UiFrameInput input;
+    input.states["nested"] = true;
+    UiLookColors look;
+    look.text = 0xFF12AB34u;
+    const auto collect = [&] {
+        return draw_live_until([&] {
+            surface.begin({80, 60}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {280, 162}, input, look);
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        }, [](const auto& out) { return out.published || out.partial_frame; });
+    };
+
+    REQUIRE(collect().published);
+    input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
+    const auto shown = collect();
+    REQUIRE(shown.published);
+    REQUIRE(shown.shown_step == 1);
+    REQUIRE(drew_color(look.text));
+    REQUIRE(drew_color(ImGui::GetColorU32(ImGuiCol_ScrollbarBg)));
+    input.states["empty"] = true;
+    input.bound_sources.front().step = 2;
+    const auto refused = collect();
+    CHECK(refused.source_gate.missing == "View Frame Cache Unavailable");
+    CHECK_FALSE(refused.published);
+    CHECK(refused.kept_last_good_frame);
+    CHECK(refused.shown_step == 1);
+    CHECK(drew_color(look.text));
+}
+
+TEST_CASE("ui_piece: late collection preserves live frame quality") {
+    using namespace caliper_ui;
+    // CTest fixes the worker clock. Only the display clock advances after completion.
+    ScopedUiClock display_clock;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    // A budget below one tick of the wait clock keeps the collection late:
+    // the display does not wait for the draw inside its frame.
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 1e-7;
+    host.set_piece("quality", "quality", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Simple frame") end }
+)luau", limits);
+    UiFrameInput input;
+    UiLookColors look;
+    look.plate = 0xFF12AB34u;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, look);
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto check_frame = [&] {
+        const auto out = draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        CHECK(out.frame_ms == 0.0);
+        CHECK_FALSE(out.slow_frame);
+        CHECK_FALSE(drew_color(look.plate));
+    };
+    check_frame();
+    REQUIRE_FALSE(draw().published);
+    draw_live_until([&] { return host.busy(); }, [](bool busy) { return !busy; });
+    const auto budget = std::chrono::duration<double, std::milli>(limits.quality_frame_ms);
+    display_clock.time += std::chrono::duration_cast<UiClock::Clock::duration>(budget) + UiClock::Clock::duration{1};
+    check_frame();
+}
+
+TEST_CASE("ui_piece: live coordinate reads use the current viewport projection") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct Projection final : UiPieceProjection {
+        explicit Projection(float origin) : offset(origin) {}
+        float offset;
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+            return {float(x) + offset, float(y)};
+        }
+        std::tuple<double, double, double> pixels_to_world(float x, float y, double z) const override {
+            return {x - offset, y, z};
+        }
+    };
+    struct Scene final : UiSceneProvider, UiPieceProjectionSource {
+        bool owned = false;
+        float offset = 0;
+        BeginResult begin_viewport(std::string_view, std::string_view id, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            owned = id == "owned";
+            offset = 10;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override { offset = 20; }
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::unique_ptr<const UiPieceProjection> piece_projection() const override {
+            if (!owned) return {};
+            return std::make_unique<Projection>(offset);
+        }
+        std::pair<float, float> world_to_pixels(double, double, double) const override {
+            CHECK_FALSE(owned);
+            return {31, 2};
+        }
+        std::tuple<double, double, double> pixels_to_world(float, float, double z) const override {
+            CHECK_FALSE(owned);
+            return {1, 2, z};
+        }
+        UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } scene;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    host.set_piece("projection", "projection", R"luau(
+return { draw = function(_ctx: UiContext)
+    if scene.begin("owned", 120, 60) then
+        local x = scene.world_to_pixels(1, 2)
+        scene.points("anchor", {xs = {1}, ys = {2}})
+        local px, py = scene.world_to_pixels(1, 2)
+        local wx, wy, wz = scene.pixels_to_world(px, py, 3)
+        scene.finish()
+        if x == 11 and px == 21 and wx == 1 and wy == 2 and wz == 3 then state.set("updated", true) end
+    end
+    if scene.begin("borrowed", 120, 60) then
+        local x, y = scene.world_to_pixels(1, 2)
+        local wx = scene.pixels_to_world(x, y, 3)
+        scene.finish()
+        if x == 31 and wx == 1 then state.set("direct", true) end
+    end
+end }
+)luau");
+    UiFrameInput input;
+    const auto out = draw_live_until([&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto output = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(output.error.ok(), output.error.message);
+        return output;
+    }, [](const auto& output) { return output.published; });
+    CHECK(wrote(out, "updated"));
+    CHECK(wrote(out, "direct"));
+}
+
+TEST_CASE("ui_piece: a quick live draw with scene requests publishes in its display frame") {
+    using namespace caliper_ui;
+    struct Scene final : UiSceneProvider {
+        int requests = 0;
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            ++requests;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override { ++requests; }
+        void stage_lines(std::string_view, const UiSceneLines&) override { ++requests; }
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override { return {float(x), float(y)}; }
+        std::tuple<double, double, double> pixels_to_world(float x, float y, double z) const override { return {x, y, z}; }
+        UiSceneInput finish_viewport(ImDrawList*) override {
+            ++requests;
+            return {};
+        }
+        void abort_viewport() override {}
+    };
+    const char* source = R"luau(
+return { draw = function(_ctx: UiContext)
+    if scene.begin("axes", 120, 60) then
+        scene.lines("grid", {xs = {0, 1}, ys = {0, 1}})
+        scene.points("digits", {xs = {1}, ys = {2}})
+        scene.lines("trajectory", {xs = {0, 2}, ys = {0, 2}})
+        scene.finish()
+    end
+    state.set("echo", state.get("turn"))
+end }
+)luau";
+    // Each live draw posts five renderer requests.
+    const auto run = [&](double quality_frame_ms, const auto& check) {
+        PanelSurface surface;
+        Scene scene;
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = quality_frame_ms;
+        host.set_piece("axes", "axes", source, limits);
+        UiFrameInput input;
+        input.states = {{"turn", 0}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        check(scene, input, draw);
+    };
+
+    SUBCASE("the display serves all requests of a draw within the wait") {
+        // The wait is long so that a sanitizer or a busy machine cannot hold the draw.
+        run(10000, [](Scene& scene, UiFrameInput& input, const auto& draw) {
+            for (int turn = 1; turn <= 4; ++turn) {
+                input.states["turn"] = turn;
+                const int before = scene.requests;
+                const auto out = draw();
+                REQUIRE(out.published);
+                CHECK_FALSE(out.kept_last_good_frame);
+                CHECK(scene.requests == before + 5);
+                REQUIRE(wrote(out, "echo"));
+                for (const auto& write : out.state_writes)
+                    if (write.id == "echo") CHECK(write.value == turn);
+            }
+        });
+    }
+    SUBCASE("without a wait the display serves one request in each frame") {
+        run(0, [](Scene& scene, UiFrameInput&, const auto& draw) {
+            int draws = 0;
+            const int before = scene.requests;
+            draw_live_until([&] {
+                const int served = scene.requests;
+                auto out = draw();
+                ++draws;
+                CHECK(scene.requests <= served + 1);
+                return out;
+            }, [](const auto& frame) { return frame.published; });
+            CHECK(scene.requests == before + 5);
+            CHECK(draws >= 6);
+        });
+    }
+}
+
+TEST_CASE("ui_piece: native Stop retains output and Restart starts a new VM") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct LoopScene final : UiSceneProvider {
+        std::promise<std::thread::id> began;
+        std::atomic<unsigned> calls{0};
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            if (calls.fetch_add(1) == 0)
+                began.set_value(std::this_thread::get_id());
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    auto began = provider.began.get_future();
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&provider);
+    host.set_piece("live_stop", "live_stop", R"luau(
+local first = true
+return { draw = function(_ctx: UiContext)
+    ui.combo("Mode", 1, {"One", "Two", "Three"})
+    if ui.button("Loop", 120, 36) or state.get("loop_with_popup") then
+        state.set("uncommitted", true)
+        if scene.begin("attempt", 120, 60) then scene.finish() end
+        while true do end
+    end
+    if first then
+        state.set("fresh", true)
+        first = false
+    end
+    canvas.begin("mark", 60, 40)
+    canvas.rect_filled(0, 0, 50, 30, 0xFF228844)
+    canvas.finish()
+end }
+)luau");
+
+    UiFrameInput input;
+    ImVec2 pointer{3, 3};
+    const auto draw = [&](bool down = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        host.control_press();
+        auto output = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(output.error.ok(), output.error.message);
+        CHECK_FALSE(wrote(output, "uncommitted"));
+        return output;
+    };
+    const auto first = draw_live_until(draw, [](const auto& out) { return out.published; });
+    CHECK(wrote(first, "fresh"));
+    const auto widget_point = [](const auto& out, std::string_view label) {
+        const auto item = std::find_if(out.widgets.begin(), out.widgets.end(),
+            [&](const auto& widget) { return widget.label == label; });
+        REQUIRE(item != out.widgets.end());
+        const auto& rect = item->rect;
+        return ImVec2{rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    };
+    bool popup_open = false;
+    SUBCASE("a short press and release reaches the live widget in order") {
+        pointer = widget_point(first, "Loop");
+        draw();
+        draw(true);
+        draw();
+    }
+    SUBCASE("the held popup keeps its pixels and yields to Stop") {
+        pointer = widget_point(first, "Mode");
+        draw();
+        draw(true);
+        draw();
+        draw_live_until(draw, [](const auto&) { return popup_clip().GetHeight() > 0; });
+        popup_open = true;
+        input.states["loop_with_popup"] = true;
+    }
+
+    const auto held = draw_live_until(draw, [&](const auto& out) {
+        return out.running && began.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+    CHECK(began.get() == std::this_thread::get_id());
+    CHECK(held.kept_last_good_frame);
+    CHECK(drew_color(0xFF228844u));
+    if (popup_open)
+        CHECK(popup_clip().GetHeight() > 0);
+
+    pointer = widget_point(held, "Stop");
+    const auto stopped = draw(true);
+    REQUIRE(stopped.stopped);
+    CHECK(stopped.kept_last_good_frame);
+    CHECK(stopped.state_writes.empty());
+    CHECK(drew_color(0xFF228844u));
+    CHECK(popup_clip().GetHeight() == 0);
+    draw();
+
+    input.states.erase("loop_with_popup");
+    pointer = widget_point(stopped, "Restart");
+    CHECK_FALSE(draw(true).stopped);
+    draw();
+    const auto fresh = draw_live_until(draw, [](const auto& out) { return out.published; });
+    CHECK(wrote(fresh, "fresh"));
+    CHECK_FALSE(fresh.stopped);
+    CHECK(drew_color(0xFF228844u));
+    CHECK(provider.calls.load() == 1);
+}
+
+TEST_CASE("ui_piece: native Stop reaches the first-load cover") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host{caliper_ui::UiPanelHost::Mode::Live};
+    host.set_piece("first_load", "first_load", R"luau(
+while true do end
+return { draw = function(_ctx: UiContext) ui.text("Unreachable") end }
+)luau");
+    caliper_ui::UiFrameInput input;
+    input.held_mark_in_chrome = false;
+    ImVec2 pointer{3, 3};
+    caliper_ui::UiLookColors look;
+    look.accent = 0xFF319462u;
+    ImDrawList* menu_list = nullptr;
+    ImRect row;
+    bool clicked = false;
+    const auto draw = [&](bool down = false, bool open_menu = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        host.control_press();
+        const auto out = host.draw({12, 12}, {300, 250}, input, look);
+        // The page submits its panel menu after it draws all the panels.
+        if (open_menu) ImGui::OpenPopup("##panel.menu");
+        if (ImGui::IsPopupOpen("##panel.menu"))
+            ImGui::SetNextWindowPos({pointer.x - 12, pointer.y - 8});
+        if (ImGui::BeginPopup("##panel.menu")) {
+            menu_list = ImGui::GetWindowDrawList();
+            if (ImGui::InvisibleButton("Remove panel", {160, 26})) {
+                clicked = true;
+                ImGui::CloseCurrentPopup();
+            }
+            row = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            menu_list->AddText(row.Min, IM_COL32_WHITE, "Remove panel");
+            ImGui::EndPopup();
+        }
+        surface.end();
+        CHECK_MESSAGE(out.error.ok(), out.error.message);
+        CHECK_FALSE(out.published);
+        CHECK_FALSE(out.kept_last_good_frame);
+        return out;
+    };
+    draw();
+    const auto held = draw();
+    REQUIRE(held.running);
+    REQUIRE(held.loading);
+    const auto stop = std::find_if(held.widgets.begin(), held.widgets.end(),
+        [](const auto& widget) { return widget.label == "Stop"; });
+    REQUIRE(stop != held.widgets.end());
+    const auto& rect = stop->rect;
+    pointer = {rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    SUBCASE("Stop on the uncovered chip") {}
+    SUBCASE("the host menu paints above Stop and owns the overlapping press") {
+        draw(false, true);
+        const auto visible = draw();
+        REQUIRE(visible.running);
+        REQUIRE_FALSE(visible.widgets.empty());
+        REQUIRE(visible.widgets.back().label == "Stop");
+        const auto& button = visible.widgets.back().rect;
+        REQUIRE(ImRect(button[0], button[1], button[0] + button[2], button[1] + button[3]).Contains(pointer));
+        REQUIRE(row.Contains(pointer));
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        const auto menu = std::find(lists.begin(), lists.end(), menu_list);
+        REQUIRE(menu != lists.end());
+        const auto chip = std::find_if(lists.begin(), lists.end(), [&](const ImDrawList* list) {
+            return std::any_of(list->VtxBuffer.begin(), list->VtxBuffer.end(),
+                [&](const ImDrawVert& vertex) { return vertex.col == look.accent; });
+        });
+        REQUIRE(chip != lists.end());
+        CHECK(chip < menu);
+        CHECK(draw(true).running);
+        CHECK(draw().running);
+        REQUIRE(clicked);
+        draw();
+    }
+    const auto stopped = draw(true);
+    CHECK(stopped.stopped);
+    CHECK_FALSE(stopped.running);
+    CHECK_FALSE(stopped.loading);
+}
+
+TEST_CASE("ui_piece: a renderer exception retires the live frame and permits restart") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    auto* const display = ImGui::GetCurrentContext();
+    auto* const plot = ImPlot::GetCurrentContext();
+    auto* const plot3d = ImPlot3D::GetCurrentContext();
+    struct Scene final : UiSceneProvider {
+        UiPanelHost* stop_on_exception = nullptr;
+        const std::map<std::string, UiKeySpaceSnapshot>* borrowed_spaces = nullptr;
+        bool open = false;
+        int finishes = 0;
+        int commits = 0;
+        int rollbacks = 0;
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            open = true;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override {
+            if (++finishes == 1) {
+                if (stop_on_exception)
+                    stop_on_exception->stop();
+                throw std::runtime_error("Fixture renderer failure");
+            }
+            open = false;
+            return {};
+        }
+        void abort_viewport() override { open = false; }
+        void set_key_spaces(const std::map<std::string, UiKeySpaceSnapshot>* spaces) override {
+            borrowed_spaces = spaces;
+        }
+        void finish_key_mask_frame(bool commit) override {
+            if (commit) ++commits;
+            else ++rollbacks;
+        }
+    } scene;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    SUBCASE("a renderer failure reports its diagnostic") {}
+    SUBCASE("Stop during the request takes priority over the renderer error") {
+        scene.stop_on_exception = &host;
+    }
+    host.set_piece("renderer_failure", "renderer_failure", R"luau(
+return { draw = function(_ctx: UiContext)
+    state.set("attempt", true)
+    if scene.begin("target", 120, 60) then
+        scene.finish()
+    end
+    state.set("complete", true)
+    ui.text("Render finished")
+end }
+)luau");
+
+    UiFrameInput input;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        REQUIRE(ImGui::GetCurrentContext() == display);
+        REQUIRE(ImPlot::GetCurrentContext() == plot);
+        REQUIRE(ImPlot3D::GetCurrentContext() == plot3d);
+        CHECK(scene.borrowed_spaces == nullptr);
+        surface.end();
+        return out;
+    };
+    const auto next_result = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto out = draw();
+        while (out.error.ok() && !out.published && !out.stopped &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            out = draw();
+        }
+        REQUIRE((!out.error.ok() || out.published || out.stopped));
+        return out;
+    };
+
+    const auto failed = next_result();
+    if (scene.stop_on_exception) {
+        CHECK(failed.stopped);
+        CHECK(failed.error.ok());
+    } else {
+        CHECK(failed.error_card);
+        CHECK(failed.error.code == caliper_codes::kProgramUiError);
+        CHECK(failed.error.message.find("Fixture renderer failure") != std::string::npos);
+    }
+    CHECK_FALSE(host.busy());
+    CHECK_FALSE(failed.published);
+    CHECK(failed.state_writes.empty());
+    CHECK(scene.finishes == 1);
+    CHECK(scene.commits == 0);
+    CHECK(scene.rollbacks == 1);
+    CHECK_FALSE(scene.open);
+
+    host.restart();
+    const auto restarted = next_result();
+    REQUIRE_MESSAGE(restarted.error.ok(), restarted.error.message);
+    CHECK(restarted.published);
+    CHECK(wrote(restarted, "complete"));
+    CHECK(scene.finishes == 2);
+    CHECK(scene.commits == 1);
+    CHECK_FALSE(scene.open);
 }

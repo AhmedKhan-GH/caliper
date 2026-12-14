@@ -127,9 +127,8 @@ endif()
 
 # Definitions that change how ImGui, ImPlot or ImPlot3D are compiled. The
 # host's imgui target and every instrument's caliper::ui_stack get the same list,
-# and it is an input of the UI-stack hash (cmake/CaliperUiStack.cmake). None
-# are needed today.
-set(CALIPER_UI_STACK_DEFINITIONS "")
+# and it is an input of the UI-stack hash (cmake/CaliperUiStack.cmake).
+set(CALIPER_UI_STACK_DEFINITIONS "IMGUI_USER_CONFIG=<caliper_imgui_config.h>")
 
 # This file handles all third-party dependencies
 include(cmake/Dependencies.cmake)
@@ -611,6 +610,8 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_target_properties(caliper_live_posix PROPERTIES
             OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
         target_link_libraries(caliper_live_posix PUBLIC "-framework Foundation" "-framework Metal")
+    else()
+        target_link_libraries(caliper_live_posix PUBLIC ${CMAKE_DL_LIBS})
     endif()
 endif()
 
@@ -956,7 +957,27 @@ if(BUILD_TESTS)
             caliper_live_posix doctest::doctest)
         set_target_properties(caliper_live_posix_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # The Python writer test loads this host function beside the POSIX reader.
+            add_library(caliper_live_writer_hold MODULE tests/live_writer_hold.c)
+            add_dependencies(caliper_live_posix_tests caliper_live_writer_hold)
             target_link_options(caliper_live_posix_tests PRIVATE "LINKER:--wrap=posix_fallocate")
+            if(USE_CUDA AND CUDAToolkit_NVCC_EXECUTABLE AND TARGET CUDA::cudart)
+                # Only this test needs a kernel. The POSIX reader and wheel
+                # still build without the CUDA compiler, headers or runtime.
+                # The rule passes the configured CUDA flags and host compiler.
+                separate_arguments(_live_cuda_flags UNIX_COMMAND "${CMAKE_CUDA_FLAGS}")
+                if(CMAKE_CUDA_HOST_COMPILER)
+                    list(APPEND _live_cuda_flags -ccbin "${CMAKE_CUDA_HOST_COMPILER}")
+                endif()
+                set(_live_kernel "${CMAKE_CURRENT_BINARY_DIR}/live_cuda.o")
+                add_custom_command(OUTPUT "${_live_kernel}"
+                    COMMAND "${CUDAToolkit_NVCC_EXECUTABLE}" ${_live_cuda_flags} -c -Xcompiler=-fPIC
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_cuda.cu" -o "${_live_kernel}"
+                    DEPENDS tests/live_cuda.cu VERBATIM)
+                target_sources(caliper_live_posix_tests PRIVATE "${_live_kernel}")
+                target_link_libraries(caliper_live_posix_tests PRIVATE CUDA::cudart)
+                target_compile_definitions(caliper_live_posix_tests PRIVATE CALIPER_TEST_LIVE_CUDA)
+            endif()
         endif()
         add_test(NAME caliper_live_posix_tests COMMAND caliper_live_posix_tests)
         set_tests_properties(caliper_live_posix_tests PROPERTIES SKIP_RETURN_CODE 77)

@@ -32,11 +32,12 @@ void open_local(const LocalOptions& opts = {});
 void close_local();
 
 bool Session::local_open() const;
+bool Session::local_attached() const;
 std::string Session::local_session() const;
 std::string Session::local_session_file() const;
 ```
 
-`open_local()` opens a POSIX shared-memory live session on macOS and throws `std::runtime_error` on other platforms. `close_local()` closes the local segments and leaves any active WebSocket transport open. Status queries (`local_open()`, `local_session()`, and `local_session_file()`) are methods on `Session`.
+`open_local()` opens a POSIX shared-memory live session on macOS and Linux. It throws `std::runtime_error` on other platforms. `close_local()` closes the local segments and leaves any active WebSocket transport open. Use `local_attached()` to check the local heartbeat independently of network viewers. The Linux trainer uses this check in `--mode attach`.
 
 | Field in `LocalOptions` | Type | Default | Purpose |
 |---|---|---|---|

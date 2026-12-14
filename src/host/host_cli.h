@@ -6,9 +6,9 @@
 // starting it, so it never shows a window. `shot` draws the app's instrument page
 // into an offscreen canvas (shot.h) and opens no window either.
 //
-//   caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]] [--hidden]
+//   caliper [--instruments <dir>]... [--url <link|->] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]] [--hidden]
 //           [--workspace <dir>]               start the app
-//   caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]
+//   caliper dev <folder> [--instruments <dir>]... [--url <link|->] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]
 //               [--hidden] [--workspace <dir>] start the app, <folder> searched first
 //   caliper list [--instruments <dir>]... [--workspace <dir>]
 //                                             list the instruments in search order
@@ -57,6 +57,8 @@
 // `--url <link>` (or `--url=<link>`) attaches the app to a stream of wire
 // protocol v3 as soon as it starts, as the attach pane's stream link does: the
 // ws:// link of a viewer or the http:// page link, holding the session token.
+// On macOS, `--url -` (or `--url=-`) reads one link from non-interactive stdin.
+// The app validates that link before startup and omits it from input errors.
 // It applies to starting the app and to dev; a link that does not attach
 // leaves the app on its landing page and says why in Activity.
 //
@@ -136,7 +138,7 @@ struct CommandLine {
     int api_port = -1;                      // --api-port; -1: caliper_api::kDefaultPort
     std::string api_token_file;             // --api-token-file: the person's session token
     bool hidden = false;                    // --hidden: the app's window is never shown
-    std::string url;                        // --url: a stream link to attach to at start
+    std::string url;                        // --url: a stream link, or "-" for stdin
     bool allow_control = false;             // --allow-control: the hub forwards controls
     std::string workspace;                  // --workspace: the builder's workspace folder
     std::string error;                      // set: print it and the usage, exit 2
@@ -150,9 +152,9 @@ struct CommandLine {
 };
 
 inline const char* usage_text() {
-    return "usage: caliper [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]] [--hidden]\n"
+    return "usage: caliper [--instruments <dir>]... [--url <link|->] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]] [--hidden]\n"
            "               [--workspace <dir>]\n"
-           "       caliper dev <folder> [--instruments <dir>]... [--url <link>] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]\n"
+           "       caliper dev <folder> [--instruments <dir>]... [--url <link|->] [--api [--api-port <n>] [--api-token-file <file>] [--allow-control]]\n"
            "                   [--hidden] [--workspace <dir>]\n"
            "       caliper list [--instruments <dir>]... [--workspace <dir>]\n"
            "       caliper check <folder>\n"
@@ -167,7 +169,8 @@ inline const char* usage_text() {
            "       caliper setup [<feature>...] [--list] [--python] [--json]\n"
            "       caliper setup --remove <feature>...\n"
            "       caliper demo [list | install <id> | update [<id>] | remove <id>] [--accept-license] [--no-models] [--json]\n"
-           "       caliper --help\n";
+           "       caliper --help\n"
+           "       On macOS, --url - reads one stream link from non-interactive stdin.\n";
 }
 
 namespace cli_detail {
