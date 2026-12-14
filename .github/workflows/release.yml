@@ -9,8 +9,14 @@ on:
         description: 'Release tag for draft release'
         required: true
         type: string
+      unsigned_dry_run:
+        description: 'Skip Windows Authenticode signing for workflow_dispatch dry runs (tag pushes always require signing)'
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: write
+  id-token: write
 concurrency:
   group: release-${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
@@ -23,6 +29,8 @@ jobs:
   macos-arm64:
     runs-on: macos-15
     timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/source-cache
@@ -117,7 +125,228 @@ jobs:
           name: caliper-macos-arm64
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
-      - name: Create or update draft GitHub release
+      - if: always()
+        run: sccache --show-stats
+      - if: ${{ success() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ success() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save
+
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: choco install ninja -y --no-progress
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
+      - run: ./init-submodules.sh
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install Python packaging tools
+        run: python -m pip install --upgrade pip uv Pillow
+      - id: emscripten-pin
+        run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
+      - name: Install Emscripten
+        env:
+          EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$HOME/emsdk/emsdk.py" ]; then
+            git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          fi
+          python "$HOME/emsdk/emsdk.py" install "$EMSCRIPTEN_VERSION"
+          python "$HOME/emsdk/emsdk.py" activate "$EMSCRIPTEN_VERSION"
+          echo "EMSDK=$(cygpath -w "$HOME/emsdk")" >> "$GITHUB_ENV"
+      - name: Check the Rust toolchain
+        run: |
+          if ! command -v rustc >/dev/null || ! command -v cargo >/dev/null; then
+            echo "::error::The runner image has no Rust toolchain (rustc and cargo), which the WGSL compiler build needs"
+            exit 1
+          fi
+          rustc --version
+          cargo --version
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/shaders/caliper-wgsl/target
+          key: caliper-wgsl-win-x64-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
+          restore-keys: |
+            caliper-wgsl-win-x64-
+      - name: Build caliper_wgsl library
+        run: |
+          set -euo pipefail
+          python tools/shaders/caliper-wgsl/build_library.py \
+            --out "$RUNNER_TEMP/wgsl-release" \
+            --target-dir tools/shaders/caliper-wgsl/target
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+      - name: Build browser and WebAssembly views
+        run: |
+          set -euo pipefail
+          python scripts/build_web.py
+          python scripts/build_wasm.py
+      - name: Determine Authenticode signing mode
+        id: signing-mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          UNSIGNED_DRY_RUN: ${{ inputs.unsigned_dry_run }}
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          AZURE_SIGNING_CERT_PROFILE_NAME: ${{ vars.AZURE_SIGNING_CERT_PROFILE_NAME }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$UNSIGNED_DRY_RUN" = "true" ]; then
+            echo "unsigned=true" >> "$GITHUB_OUTPUT"
+            echo "Windows release dry run: Authenticode signing skipped by explicit workflow_dispatch input"
+            exit 0
+          fi
+          missing=""
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID \
+                      AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT_NAME AZURE_SIGNING_CERT_PROFILE_NAME; do
+            if [ -z "${!name:-}" ]; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Tag and signed releases require Azure Artifact Signing repository variables:$missing"
+            exit 1
+          fi
+          echo "unsigned=false" >> "$GITHUB_OUTPUT"
+      - name: Azure login (OIDC)
+        if: ${{ steps.signing-mode.outputs.unsigned != 'true' }}
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Prepare Azure Artifact Signing client and metadata
+        if: ${{ steps.signing-mode.outputs.unsigned != 'true' }}
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          AZURE_SIGNING_CERT_PROFILE_NAME: ${{ vars.AZURE_SIGNING_CERT_PROFILE_NAME }}
+        run: |
+          set -euo pipefail
+          NUPKG_URL="https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/1.0.151/microsoft.artifactsigning.client.1.0.151.nupkg"
+          NUPKG_SHA256="35375a4bc4e1102da729fc3d8d9925f774c3baae6b8b7ff6398d948ca9ab0d8a"
+          client_dir="$RUNNER_TEMP/artifact-signing-client"
+          rm -rf "$client_dir"
+          mkdir -p "$client_dir"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$RUNNER_TEMP/artifact-signing-client.nupkg" "$NUPKG_URL"
+          python - "$RUNNER_TEMP/artifact-signing-client.nupkg" "$NUPKG_SHA256" "$client_dir" "$RUNNER_TEMP/signing-metadata.json" <<'PY'
+          import hashlib, json, os, sys, zipfile
+          from pathlib import Path
+
+          nupkg_path, expected_sha, out_dir, meta_path = sys.argv[1:5]
+          digest = hashlib.sha256(Path(nupkg_path).read_bytes()).hexdigest()
+          if digest != expected_sha:
+              raise SystemExit(f"SHA-256 mismatch for Artifact Signing client nupkg: {digest} != {expected_sha}")
+          with zipfile.ZipFile(nupkg_path) as zf:
+              zf.extractall(out_dir)
+          dlib = Path(out_dir) / "bin" / "x64" / "Azure.CodeSigning.Dlib.dll"
+          if not dlib.is_file():
+              raise SystemExit(f"Azure.CodeSigning.Dlib.dll not found at {dlib}")
+          metadata = {
+              "Endpoint": os.environ["AZURE_SIGNING_ENDPOINT"],
+              "CodeSigningAccountName": os.environ["AZURE_SIGNING_ACCOUNT_NAME"],
+              "CertificateProfileName": os.environ["AZURE_SIGNING_CERT_PROFILE_NAME"],
+          }
+          Path(meta_path).write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+          PY
+          rm -f "$RUNNER_TEMP/artifact-signing-client.nupkg"
+      - name: Package and sign Windows release artifacts
+        env:
+          CMAKE_GENERATOR: Ninja
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+          CMAKE_ARGS: >-
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          UNSIGNED_MODE: ${{ steps.signing-mode.outputs.unsigned }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          set -euo pipefail
+          publisher="${AZURE_SIGNING_PUBLISHER:-CN=Sternbild}"
+          wgsl_lib="$(cygpath -w "$RUNNER_TEMP/wgsl-release/lib/caliper_wgsl.lib")"
+          extra_args=()
+          if [ "$UNSIGNED_MODE" = "true" ]; then
+            extra_args+=(--unsigned)
+          else
+            extra_args+=(
+              --dlib "$(cygpath -w "$RUNNER_TEMP/artifact-signing-client/bin/x64/Azure.CodeSigning.Dlib.dll")"
+              --dmdf "$(cygpath -w "$RUNNER_TEMP/signing-metadata.json")"
+              --timestamp-url "http://timestamp.acs.microsoft.com"
+            )
+          fi
+          python scripts/package_windows.py \
+            --out-dir "$RUNNER_TEMP/dist-win" \
+            --work-dir "$RUNNER_TEMP/pkg-win" \
+            --wgsl-library "$wgsl_lib" \
+            --publisher "$publisher" \
+            "${extra_args[@]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: caliper-windows-x64
+          path: ${{ runner.temp }}/dist-win/*
+          if-no-files-found: error
+      - if: always()
+        run: sccache --show-stats
+      - if: ${{ success() }}
+        uses: ./.github/actions/source-cache
+        with:
+          mode: save
+      - if: ${{ success() }}
+        uses: ./.github/actions/submodule-cache
+        with:
+          mode: save
+
+  publish:
+    needs: [macos-arm64, windows-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: caliper-macos-arm64
+          path: dist/macos-arm64
+      - uses: actions/download-artifact@v8
+        with:
+          name: caliper-windows-x64
+          path: dist/windows-x64
+      - name: Merge checksums and publish draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -132,26 +361,48 @@ jobs:
             exit 1
           fi
 
-          DIST_DIR="$RUNNER_TEMP/dist"
-          WHEELS=("$DIST_DIR"/caliper-*.whl)
-          if [ "${#WHEELS[@]}" -eq 0 ]; then
-            echo "::error::No caliper-*.whl found in $DIST_DIR"
+          PUBLISH_DIR="$RUNNER_TEMP/release-publish"
+          rm -rf "$PUBLISH_DIR"
+          mkdir -p "$PUBLISH_DIR"
+
+          MAC_DIR="dist/macos-arm64"
+          WIN_DIR="dist/windows-x64"
+
+          MAC_WHEELS=("$MAC_DIR"/caliper-*.whl)
+          WIN_WHEELS=("$WIN_DIR"/caliper-*-win_amd64.whl)
+          if [ "${#MAC_WHEELS[@]}" -eq 0 ]; then
+            echo "::error::No macOS caliper-*.whl found in $MAC_DIR"
             exit 1
           fi
-          ASSETS=(
-            "$DIST_DIR/Caliper-macos-arm64.dmg"
-            "$DIST_DIR/Caliper-macos-arm64.tar.gz"
-            "$DIST_DIR/Caliper-cpp-macos-arm64.tar.gz"
-            "$DIST_DIR/install.sh"
-            "${WHEELS[@]}"
-            "$DIST_DIR/SHA256SUMS"
+          if [ "${#WIN_WHEELS[@]}" -eq 0 ]; then
+            echo "::error::No Windows caliper-*-win_amd64.whl found in $WIN_DIR"
+            exit 1
+          fi
+
+          RAW_ASSETS=(
+            "$MAC_DIR/Caliper-macos-arm64.dmg"
+            "$MAC_DIR/Caliper-macos-arm64.tar.gz"
+            "$MAC_DIR/Caliper-cpp-macos-arm64.tar.gz"
+            "$MAC_DIR/install.sh"
+            "${MAC_WHEELS[@]}"
+            "$WIN_DIR/Caliper-windows-x64.zip"
+            "$WIN_DIR/Caliper-windows-x64.msix"
+            "$WIN_DIR/Caliper-cpp-windows-x64.zip"
+            "$WIN_DIR/Caliper.winget.yaml"
+            "${WIN_WHEELS[@]}"
           )
-          for asset in "${ASSETS[@]}"; do
+          for asset in "${RAW_ASSETS[@]}"; do
             if [ ! -f "$asset" ]; then
               echo "::error::Missing expected release artifact: $asset"
               exit 1
             fi
+            cp "$asset" "$PUBLISH_DIR/"
           done
+
+          cat "$MAC_DIR/SHA256SUMS" "$WIN_DIR/SHA256SUMS" | tr -d '\r' > "$PUBLISH_DIR/SHA256SUMS"
+          (cd "$PUBLISH_DIR" && sha256sum -c SHA256SUMS)
+
+          ASSETS=("$PUBLISH_DIR"/*)
 
           if gh release view "$TAG" --json isDraft >/dev/null 2>&1; then
             IS_DRAFT="$(gh release view "$TAG" --json isDraft -q .isDraft)"
@@ -169,13 +420,3 @@ jobs:
           fi
 
           test "$(gh release view "$TAG" --json isDraft -q .isDraft)" = "true"
-      - if: always()
-        run: sccache --show-stats
-      - if: ${{ success() }}
-        uses: ./.github/actions/source-cache
-        with:
-          mode: save
-      - if: ${{ success() }}
-        uses: ./.github/actions/submodule-cache
-        with:
-          mode: save
