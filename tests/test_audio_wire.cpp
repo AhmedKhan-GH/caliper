@@ -7,12 +7,12 @@
 #include "env_gen.h"
 #include "net/json.h"
 #include "net/wire.h"
+#include "net/ws.h"
 
 #if !defined(_WIN32)
 #  include "api/api_server.h"
 #  include "net/hub.h"
 #  include "net/net_sender.h"
-#  include "net/ws.h"
 #  include "test_wait.h"
 #  if defined(CALIPER_TESTS_HAVE_LIVE_POSIX)
 #    include "caliper/live.h"
