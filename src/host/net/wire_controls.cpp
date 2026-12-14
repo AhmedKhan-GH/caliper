@@ -358,10 +358,12 @@ bool interventions_ok(const Json& v) {
     if (!v.is_object()) return false;
     const Json* points = v.find("points");
     const Json* active = v.find("active");
-    if (!(points && points->is_array() && points->size() <= CALIPER_NET_MAX_POINTS_LISTED)) return false;
+    if (points != nullptr) {
+        if (!points->is_array() || points->size() > CALIPER_NET_MAX_POINTS_LISTED) return false;
+        for (const Json& p : points->items())
+            if (!point_entry(p)) return false;
+    }
     if (!(active && active->is_array() && active->size() <= CALIPER_NET_MAX_INTERVENTIONS)) return false;
-    for (const Json& p : points->items())
-        if (!point_entry(p)) return false;
     for (const Json& a : active->items())
         if (!active_entry(a)) return false;
     return true;

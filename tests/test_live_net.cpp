@@ -30,6 +30,7 @@
 #include "live/probe_history_series.h"
 #include "live/scene_piece_form.h"     // the piece form of scene batches (protocol 3.2 draft)
 #include "live/scene_queue.h"          // what a source keeps of a scene while the display is paused
+#include "net/net_sender.h"
 #include "net/sha1.h"
 #include "net/wire.h"
 #include "net/ws.h"
@@ -83,6 +84,9 @@ public:
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
     bool exited = false;                // the script ended: a viewer that connects again finds the session ended
+    std::string close_on_hello;         // a refusal before WELCOME
+    bool drop_on_hello = false;
+    bool malformed_upgrade = false;
 
     // Producer-thread state (read through call()).
     caliper_net::ConnId conn = 0;
@@ -454,6 +458,14 @@ private:
         if (auto* hh = std::get_if<wire::Hello>(&m)) {
             ++hellos;
             hello_caps = hh->capabilities;
+            if (drop_on_hello) {
+                server_.shutdown(caliper_net::kCloseGoingAway, 0);   // Drop the socket before the close frame goes out.
+                return;
+            }
+            if (!close_on_hello.empty()) {
+                server_.close(conn, caliper_net::kClosePolicy, close_on_hello);
+                return;
+            }
             wire::Welcome w;
             w.role = CALIPER_NET_ROLE_PRODUCER;
             w.session = id.to_json();
@@ -524,6 +536,7 @@ private:
                 if (e.type == T::Request) {
                     const int st = wire::upgrade_status(e.request, token, port());
                     if (st) server_.reject(e.conn, st);
+                    else if (malformed_upgrade) server_.accept(e.conn, {{"bad header", "test"}});
                     else server_.accept(e.conn);
                 } else if (e.type == T::Open) {
                     conn = e.conn;
@@ -2062,6 +2075,8 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     }
     why = refused("ws://127.0.0.1:" + std::to_string(dead) + "/v3/stream?token=" + p.token);
     CHECK(why.find("cannot connect") != std::string::npos);
+    CHECK(why.find("Connection refused") != std::string::npos);
+    CHECK(why.find(p.token) == std::string::npos);
     why = refused("ws://192.168.1.2:" + port + "/v3/stream?token=" + p.token);
     CHECK(why.find("loopback") != std::string::npos);
     why = refused("ws://127.0.0.1:" + port + "/v3/stream?token=short");
@@ -2096,8 +2111,277 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     REQUIRE_MESSAGE(caliper_core_live_attach_url(
                         core, (p.url() + "&session=" + p.id.id).c_str()) == 1, caliper_core_last_error(core));
     CHECK(status(core).pending == 0);
+    CHECK(status(core).session == p.id.id);
     CHECK(poll_until(core, [&] { return status(core).views == 5; }));
     guard.close();
+}
+
+TEST_CASE("live/net: stream diagnostics keep private link data out of the core log") {
+    std::string no_gpu;
+    LogLines log;
+    FakeProducer p;
+    p.auto_attach = false;
+    CaliperCore* core = net_core(640, 480, &no_gpu, &log);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+
+    SUBCASE("a malformed upgrade reports the local cause and endpoint") {
+        p.malformed_upgrade = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find(p.url().substr(0, p.url().find('?')) + ": malformed upgrade response") != std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("the connection drops after HELLO without a close frame") {
+        p.drop_on_hello = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("without a close frame") != std::string::npos);
+        CHECK(why.find("the server closed") == std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("the peer quotes the request target before attachment") {
+        p.close_on_hello = "refused /v3/stream?token=" + p.token;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find(p.token) == std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("a peer close reason that resembles a socket error stays private") {
+        p.close_on_hello = "recv: synthetic peer text";
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find("synthetic peer text") == std::string::npos);
+        CHECK_FALSE(log.has("synthetic peer text"));
+    }
+    SUBCASE("control results retain literal query markers while the App filters its log") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERPRETATION};
+        p.welcome_control = true;
+        p.script31 = true;
+        p.defer_controls = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(rc != nullptr);
+        REQUIRE(poll_until(core, [&] { return rc->have(); }));
+        REQUIRE(rc->pause());
+        REQUIRE(rc->step(1));
+        REQUIRE(rc->run("save"));
+        const auto queued = rc->interpret("trace.status", Json::object(), 0);
+        REQUIRE(queued.find("request_id"));
+        const auto request = uint32_t(queued.find("request_id")->as_double());
+        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 4; }); }));
+        const std::string saved = "saved the example with the literal ?token=";
+        const auto error = Json::object_of({{"code", "missing&token="}, {"message", "expected the label ?token="}});
+        p.call([&](FakeProducer& f) {
+            wire::ControlReply pause;
+            pause.request_id = f.controls_in[0].request_id;
+            pause.op = CALIPER_NET_OP_PAUSE;
+            pause.status = CALIPER_NET_STATUS_ERROR;
+            pause.error = Json::object();
+            pause.error.set("code", CALIPER_NET_ERR_FORBIDDEN);
+            pause.error.set("message", "cannot pause " + f.url());
+            f.send(pause);
+
+            wire::Error step;
+            step.in_reply_to = CALIPER_NET_MSG_CONTROL;
+            step.request_id = f.controls_in[1].request_id;
+            step.code = f.token;
+            step.message = "cannot step " + f.url();
+            f.send(step);
+
+            wire::ControlReply trace;
+            trace.request_id = f.controls_in[3].request_id;
+            trace.op = CALIPER_NET_OP_INTERPRET;
+            trace.status = CALIPER_NET_STATUS_ERROR;
+            trace.error = error;
+            f.send(trace);
+
+            wire::ControlReply save;
+            save.request_id = f.controls_in[2].request_id;
+            save.op = CALIPER_NET_OP_RUN;
+            save.status = CALIPER_NET_STATUS_OK;
+            save.message = saved;
+            f.send(save);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->action_result("save") != nullptr; }));
+        CHECK(rc->counts().refused == 2);
+        CHECK(rc->notice().text == "step: " + p.token + ": cannot step " + p.url());
+        CHECK_FALSE(rc->action_result("save")->error);
+        CHECK(rc->action_result("save")->text == saved);
+        const auto result = rc->interpret("trace.status", Json::object(), request);
+        REQUIRE(result.find("error"));
+        CHECK(*result.find("error") == error);
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        auto lines = rc->take_log();
+        CHECK(std::count(lines.begin(), lines.end(), "refused pause: forbidden: cannot pause " + p.url()) == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "refused " + rc->notice().text) == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "save: " + saved) == 1);
+        for (auto& line : lines) line = net->display_text(line, "control update (private)");
+        CHECK(std::count(lines.begin(), lines.end(), "control update (private)") == 3);
+        for (const auto& line : lines) {
+            CHECK(line.find(p.token) == std::string::npos);
+            CHECK(line.find("?token=") == std::string::npos);
+        }
+    }
+    SUBCASE("selection details and program refusals retain literal query markers") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_SELECTION, CALIPER_NET_CAP_PROGRAMS};
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(net != nullptr);
+        REQUIRE(rc != nullptr);
+        wire::Error refusal;
+        refusal.in_reply_to = CALIPER_NET_MSG_PROGRAM;
+        refusal.request_id = 1;
+        refusal.code = "unknown&token=";
+        refusal.message = "unknown label ?token=";
+        p.call([&](FakeProducer& f) {
+            f.send(refusal);
+            wire::Selection selection;
+            selection.space = "samples";
+            selection.items.push(1);
+            selection.details_error = "no details for the label ?token=";
+            f.send(selection);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->details() != nullptr; }));
+        CHECK(rc->details()->details_error == "no details for the label ?token=");
+        const auto answers = net->take_program_answers();
+        REQUIRE(answers.size() == 1);
+        CHECK(answers.front().request_id == refusal.request_id);
+        CHECK(answers.front().error_code == refusal.code);
+        CHECK(answers.front().error_message == refusal.message);
+    }
+    SUBCASE("text controls keep their values while the App omits private log text") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_TEXT_PARAMS};
+        p.welcome_control = true;
+        p.defer_controls = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(rc != nullptr);
+        const std::string current = "run-" + p.token;
+        const std::string pending = "next&token=another-synthetic-marker";
+        p.call([&](FakeProducer& f) {
+            wire::Controls c;
+            c.run.set("state", CALIPER_NET_RUN_RUNNING);
+            Json param = Json::object();
+            param.set("name", "prompt");
+            param.set("type", CALIPER_NET_PARAM_TEXT);
+            param.set("value", current);
+            param.set("pending", pending);
+            c.params.push(param);
+            param.set("name", "caption");
+            param.set("value", "ordinary text");
+            param.set("pending", "next caption");
+            c.params.push(param);
+            f.send(c);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->have(); }));
+        REQUIRE(rc->state().params.size() == 2);
+        CHECK(rc->state().params.front().value == Json(current));
+        CHECK(rc->state().params.front().pending == Json(pending));
+        REQUIRE(rc->set("prompt", Json("new text")));
+        REQUIRE(rc->set("caption", Json("new caption")));
+        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 2; }); }));
+        p.call([](FakeProducer& f) {
+            for (const auto& request : f.controls_in) {
+                wire::ControlReply reply;
+                reply.request_id = request.request_id;
+                reply.op = request.op;
+                reply.status = CALIPER_NET_STATUS_OK;
+                reply.value = request.name == "prompt" ? Json(f.url()) : request.value;
+                f.send(reply);
+            }
+        });
+        REQUIRE(poll_until(core, [&] { return rc->counts().replies == 2; }));
+        CHECK(rc->shown_value(rc->state().params.front()) == Json(p.url()));
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        auto lines = rc->take_log();
+        for (auto& line : lines) line = net->display_text(line, "control update (private)");
+        CHECK(std::count(lines.begin(), lines.end(), "control update (private)") == 3);
+        CHECK(std::count(lines.begin(), lines.end(), "param caption = ordinary text") == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "param caption pending next caption") == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "set caption = new caption") == 1);
+        for (const auto& line : lines) {
+            CHECK(line.find(p.token) == std::string::npos);
+            CHECK(line.find("token=") == std::string::npos);
+        }
+    }
+    SUBCASE("the requested session is absent and the server quotes it in an error") {
+        const std::string missing = "private-missing-run";
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, (p.url() + "&session=" + missing).c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return log.has("the server does not have the requested session"); }));
+        CHECK(status(core).pending == 1);
+        wire::Error e;
+        e.in_reply_to = CALIPER_NET_MSG_ATTACH;
+        e.code = CALIPER_NET_ERR_UNKNOWN_SESSION;
+        e.message = "no session '" + missing + "'";
+        p.call([&](FakeProducer& f) { f.send(e); });
+        REQUIRE(poll_until(core, [&] { return log.has(CALIPER_NET_ERR_UNKNOWN_SESSION); }));
+        e.code = missing;   // Even the code can contain peer text.
+        p.call([&](FakeProducer& f) { f.send(e); });
+        REQUIRE(poll_until(core, [&] { return log.has("the server reported a stream error"); }));
+        CHECK_FALSE(log.has(missing));
+    }
+    SUBCASE("session status and display names through Detach") {
+        std::string logged_id, app_name;
+        SUBCASE("the selected session ID contains the token") {
+            p.id.id = "run-" + p.token + "-1";
+            p.id.script = p.id.id + ".py";
+            logged_id = app_name = p.url().substr(0, p.url().find('?'));
+        }
+        SUBCASE("ordinary session and script names stay visible") {
+            logged_id = p.id.id;
+            app_name = p.id.script;
+        }
+        // Only an ATTACH with the exact ID makes this producer send VIEWS.
+        p.views = Json::array();
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, (p.url() + "&session=" + p.id.id).c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return !status(core).pending; }));
+        const auto st = status(core);
+        CHECK(st.session == p.id.id);
+        CHECK(st.script == p.id.script);
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        CHECK(net->display_text(st.script, st.session) == app_name);
+        CHECK(net->display_text("", st.session) == logged_id);
+        CHECK(log.has("attached to the stream of session '" + logged_id + "'"));
+
+        // The API detach is silent. Draw the status controls on the offscreen
+        // canvas and press Detach to exercise the core's detach log.
+        core->canvas_mode = caliper_host::HostRenderer::CANVAS_WINDOW;
+        caliper_core_frame(core);
+        auto* window = ImGui::FindWindowByName("live###caliper.live.status");
+        REQUIRE(window != nullptr);
+        ImGui::ActivateItemByID(window->GetID("Detach"));
+        caliper_core_frame(core);
+        core->canvas_mode = caliper_host::HostRenderer::CANVAS_OFFSCREEN;
+        CHECK(status(core).session == p.id.id);
+        REQUIRE(caliper_core_live_poll(core) == -1);
+        CHECK(status(core).attached == 0);
+        CHECK(std::string(status(core).session).empty());
+        CHECK(log.has("detached from session '" + logged_id + "'"));
+    }
+    CHECK_FALSE(log.has(p.token));
+    CHECK_FALSE(log.has("?token="));
 }
 
 TEST_CASE("live/net: after a dropped connection the stream reconnects; views and the series continue") {
@@ -5018,4 +5302,449 @@ TEST_CASE("live/net: stamped series deltas fill per-value steps and view step wh
     REQUIRE(caliper_live_stream(core)->series_steps("loss", 0, 8, &steps));
     CHECK(steps == std::vector<int64_t>{0, 1, 5, 8, INT64_MIN, INT64_MIN, INT64_MIN, 12});
     CHECK(view_info(core, "loss").step == 12);
+}
+
+TEST_CASE("live/net: compact CONTROLS retains session intervention points and clears them on session change") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+
+    FakeProducer p;
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS};
+    p.welcome_control = true;
+    p.start();
+    REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
+    caliper_live::Source* src = caliper_live_stream(core);
+    REQUIRE(src != nullptr);
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
+
+    auto make_point = [](const char* name) {
+        Json pt = Json::object();
+        pt.set("point", name);
+        pt.set("module", name);
+        pt.set("kind", "module");
+        return pt;
+    };
+    auto make_active = [](const char* name, uint64_t since) {
+        Json act = Json::object();
+        act.set("point", name);
+        act.set("op", "ablate");
+        act.set("state", "active");
+        act.set("since_step", since);
+        return act;
+    };
+
+    // 1. Full CONTROLS with 2 points.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(1));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        Json pts = Json::array();
+        pts.push(make_point("conv1"));
+        pts.push(make_point("fc1"));
+        c.interventions.set("points", pts);
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    caliper_live::Controls st;
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 1; }));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 2);
+
+    // 2. Compact CONTROLS omitting points retains prior points and updates active/step.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(2));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        Json act = Json::array();
+        act.push(make_active("conv1", 2));
+        c.interventions.set("active", act);
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 2; }));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 2);
+    CHECK(st.interventions.find("points")->at(0).find("point")->as_string() == "conv1");
+    REQUIRE(st.interventions.find("active") != nullptr);
+    CHECK(st.interventions.find("active")->size() == 1);
+
+    // 3. Explicit empty points replaces retained points.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(3));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        c.interventions.set("points", Json::array());
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 3; }));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 0);
+
+    // 4. Populate points again, reconnect to the same session ID, and verify no UI flicker and no stale points.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(4));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        Json pts = Json::array();
+        pts.push(make_point("conv1"));
+        c.interventions.set("points", pts);
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 4; }));
+    REQUIRE(st.interventions.find("points")->size() == 1);
+
+    p.call([](FakeProducer& f) {
+        f.close(CALIPER_NET_CLOSE_GOING_AWAY);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] {
+        return p.call([](FakeProducer& f) { return f.hellos == 2 && f.sub_of.size() == 5; }) &&
+               status(core).client_alive == 1;
+    }));
+    // Before the first post-reconnect CONTROLS arrives, controls remain visible without UI flicker.
+    REQUIRE(src->controls(&st));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 1);
+
+    // If the first post-reconnect CONTROLS omits points, it must not inherit pre-disconnect points.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(5));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 5; }));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 0);
+
+    // 5. Repopulate points, then switch sessions via VIEWS: stale points must not carry over.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(6));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        Json pts = Json::array();
+        pts.push(make_point("conv1"));
+        c.interventions.set("points", pts);
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 6; }));
+    REQUIRE(st.interventions.find("points")->size() == 1);
+
+    p.call([&](FakeProducer& f) {
+        wire::Views next;
+        next.session = "clp-test-next";
+        next.views = f.views;
+        f.send(next);
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(1));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 1 && st.interventions.is_object(); }));
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 0);
+    guard.close();
+}
+
+TEST_CASE("live/net: NetSender coalescing compact CONTROLS onto unsent full CONTROLS preserves points") {
+    const std::string token = "sender_coalesce_token-0123456789";
+    caliper_net::NetSender sender(
+        0, token, R"({"id":"clp-sender-coalesce","script":"train.py","pid":123,"start_unix_ms":1763200000000})",
+        R"({"name":"caliper","version":"0"})", {}, 4, 1024, 5000, 30000, 60000);
+    sender.enable_controls(true);
+    sender.enable_interventions(true);
+
+    Json views = Json::array();
+    {
+        Json heat = Json::object();
+        heat.set("id", 1);
+        heat.set("name", "heat");
+        heat.set("kind", (int)CALIPER_NET_KIND_HEATMAP);
+        Json src = Json::object();
+        src.set("name", "w");
+        src.set("dtype", "f32");
+        Json dims = Json::array();
+        for (const char* d : {"rows", "cols"}) {
+            Json e = Json::object();
+            e.set("name", d);
+            e.set("size", 256);
+            dims.push(e);
+        }
+        src.set("dims", dims);
+        Json sources = Json::array();
+        sources.push(src);
+        heat.set("sources", sources);
+        views.push(heat);
+    }
+    sender.set_views_json(views);
+
+    const std::string url =
+        "ws://127.0.0.1:" + std::to_string(sender.port()) + "/v3/stream?token=" + token;
+
+    struct TestViewer {
+        caliper_net::Client client;
+        bool open = false;
+        std::vector<wire::Message> inbox;
+        void poll() {
+            for (auto& e : client.poll(0)) {
+                if (e.type == caliper_net::Event::Type::Open) {
+                    open = true;
+                } else if (e.type == caliper_net::Event::Type::Message) {
+                    wire::Message m;
+                    if (wire::decode(e.data.data(), e.data.size(), &m).ok()) inbox.push_back(std::move(m));
+                }
+            }
+        }
+        void send(const wire::Message& m) {
+            std::vector<uint8_t> b;
+            REQUIRE(wire::encode(m, &b));
+            client.send(b.data(), b.size());
+        }
+        size_t count_views() const {
+            size_t n = 0;
+            for (const auto& m : inbox)
+                if (std::holds_alternative<wire::Views>(m)) ++n;
+            return n;
+        }
+        const wire::ControlReply* find_reply(uint32_t rid) const {
+            for (const auto& m : inbox)
+                if (const auto* r = std::get_if<wire::ControlReply>(&m); r && r->request_id == rid) return r;
+            return nullptr;
+        }
+    };
+
+    auto connect_viewer = [&](TestViewer& tv) {
+        std::string err;
+        REQUIRE_MESSAGE(tv.client.connect(url, &err), err);
+        REQUIRE(wait_until([&] {
+            tv.poll();
+            return tv.open;
+        }));
+        wire::Hello hello;
+        hello.role = CALIPER_NET_ROLE_VIEWER;
+        hello.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS};
+        tv.send(hello);
+        REQUIRE(wait_until([&] {
+            tv.poll();
+            return tv.count_views() >= 1;
+        }));
+    };
+
+    // Connect slow before probe so slow_conn < probe_conn; NetSender::loop pumps slow before probe.
+    TestViewer slow, probe;
+    std::vector<caliper_net::ConnId> attached;
+    auto drain_attached = [&] {
+        for (auto& c : sender.wait_control(0))
+            if (c.kind == "attached") attached.push_back(c.conn);
+    };
+    connect_viewer(slow);
+    REQUIRE(wait_until([&] {
+        drain_attached();
+        return attached.size() == 1;
+    }));
+    const caliper_net::ConnId slow_conn = attached[0];
+
+    connect_viewer(probe);
+    REQUIRE(wait_until([&] {
+        drain_attached();
+        return attached.size() == 2;
+    }));
+    const caliper_net::ConnId probe_conn = attached[1];
+    REQUIRE(slow_conn < probe_conn);
+
+    uint32_t fence_id = 0;
+    auto probe_fence = [&] {
+        wire::ControlReply rep;
+        rep.request_id = ++fence_id;
+        rep.op = CALIPER_NET_OP_PAUSE;
+        rep.status = CALIPER_NET_STATUS_OK;
+        REQUIRE(sender.send_message(probe_conn, rep));
+        REQUIRE(wait_until([&] {
+            probe.poll();
+            return probe.find_reply(fence_id) != nullptr;
+        }));
+    };
+
+    // Stop polling slow and fill its socket queue past kRoom (64 KiB) with 256 KiB snapshots.
+    REQUIRE(sender.sub_open_json(slow_conn, 1, "heat", CALIPER_NET_KIND_HEATMAP, 1, Json::object(), 1e9, 0));
+    auto make_snap = [](uint64_t seq) {
+        auto s = std::make_shared<caliper_net::NetSender::Snap>();
+        s->view = "heat";
+        s->seq = seq;
+        s->stamp_ns = seq;
+        s->kind = CALIPER_NET_KIND_HEATMAP;
+        s->flags = CALIPER_NET_SNAP_AUTO_VMIN | CALIPER_NET_SNAP_AUTO_VMAX;
+        s->stats = {0.0, 0.0};
+        s->dtype = CALIPER_NET_DTYPE_F32;
+        s->shape = {256, 256};
+        s->data.assign(256u * 256u * 4u, 0u);
+        return s;
+    };
+    for (uint64_t seq = 1; seq <= 256; ++seq) {
+        sender.publish_snap(1, make_snap(seq));
+        probe_fence();
+        if (sender.data_pending()) break;
+    }
+    REQUIRE(sender.data_pending());
+
+    auto make_point = [](const char* name) {
+        Json pt = Json::object();
+        pt.set("point", name);
+        pt.set("module", name);
+        pt.set("kind", "module");
+        return pt;
+    };
+    auto encode_controls = [](const wire::Controls& c) {
+        std::vector<uint8_t> b;
+        REQUIRE(wire::encode(wire::Message(c), &b));
+        return std::string(reinterpret_cast<const char*>(b.data()), b.size());
+    };
+
+    // Queue a full CONTROLS via send_after_views, then coalesce a compact CONTROLS via send before drain.
+    sender.set_views_json(views);
+    wire::Controls full;
+    full.run = Json::object();
+    full.run.set("state", CALIPER_NET_RUN_RUNNING);
+    full.run.set("step", uint64_t(10));
+    full.params = Json::array();
+    full.actions = Json::array();
+    full.interventions = Json::object();
+    Json pts = Json::array();
+    pts.push(make_point("conv1"));
+    pts.push(make_point("fc1"));
+    full.interventions.set("points", pts);
+    full.interventions.set("active", Json::array());
+    const std::string full_frame = encode_controls(full);
+
+    wire::Controls compact;
+    compact.run = Json::object();
+    compact.run.set("state", CALIPER_NET_RUN_RUNNING);
+    compact.run.set("step", uint64_t(11));
+    compact.params = Json::array();
+    compact.actions = Json::array();
+    compact.interventions = Json::object();
+    Json act = Json::array();
+    Json active_item = Json::object();
+    active_item.set("point", "conv1");
+    active_item.set("op", "ablate");
+    active_item.set("state", "active");
+    active_item.set("since_step", uint64_t(11));
+    act.push(active_item);
+    compact.interventions.set("active", act);
+    const std::string compact_frame = encode_controls(compact);
+
+    REQUIRE(sender.send_after_views(slow_conn, full_frame));
+    probe_fence();
+    REQUIRE(sender.queued(slow_conn) == 1);
+
+    REQUIRE(sender.send(slow_conn, compact_frame));
+    probe_fence();
+    CHECK(sender.queued(slow_conn) == 1);
+    CHECK(sender.control_bytes(slow_conn) > compact_frame.size());
+
+    // Stop streaming snapshots and drain slow; it must receive the merged step-11 CONTROLS with points.
+    sender.sub_close(slow_conn, 1);
+    const size_t views_before = slow.count_views();
+    REQUIRE(wait_until([&] {
+        slow.poll();
+        for (const auto& m : slow.inbox)
+            if (const auto* c = std::get_if<wire::Controls>(&m))
+                if (const Json* st = c->run.find("step"); st && st->as_double() == 11.0) return true;
+        return false;
+    }, 15000));
+
+    std::vector<const wire::Controls*> controls_seen;
+    size_t views_seen = 0;
+    size_t views2_idx = slow.inbox.size();
+    size_t ctl11_idx = slow.inbox.size();
+    for (size_t i = 0; i < slow.inbox.size(); ++i) {
+        if (std::holds_alternative<wire::Views>(slow.inbox[i])) {
+            ++views_seen;
+            if (views_seen == views_before + 1) views2_idx = i;
+        } else if (const auto* c = std::get_if<wire::Controls>(&slow.inbox[i])) {
+            controls_seen.push_back(c);
+            if (const Json* st = c->run.find("step"); st && st->as_double() == 11.0) ctl11_idx = i;
+        }
+    }
+    REQUIRE(views2_idx < slow.inbox.size());
+    REQUIRE(ctl11_idx < slow.inbox.size());
+    CHECK(views2_idx < ctl11_idx);
+    REQUIRE(controls_seen.size() == 1);
+    REQUIRE(controls_seen[0]->interventions.is_object());
+    REQUIRE(controls_seen[0]->interventions.find("points") != nullptr);
+    REQUIRE(controls_seen[0]->interventions.find("points")->size() == 2);
+    CHECK(controls_seen[0]->interventions.find("points")->at(0).find("point")->as_string() == "conv1");
+    CHECK(controls_seen[0]->interventions.find("points")->at(1).find("point")->as_string() == "fc1");
+    REQUIRE(controls_seen[0]->interventions.find("active") != nullptr);
+    CHECK(controls_seen[0]->interventions.find("active")->size() == 1);
+
+    // Once drained, a standalone compact CONTROLS stays compact without points.
+    REQUIRE(wait_until([&] {
+        slow.poll();
+        return sender.queued(slow_conn) == 0;
+    }));
+    compact.run.set("step", uint64_t(12));
+    REQUIRE(sender.send(slow_conn, encode_controls(compact)));
+    REQUIRE(wait_until([&] {
+        slow.poll();
+        for (const auto& m : slow.inbox)
+            if (const auto* c = std::get_if<wire::Controls>(&m))
+                if (const Json* st = c->run.find("step"); st && st->as_double() == 12.0) return true;
+        return false;
+    }));
+    const wire::Controls* ctl12 = nullptr;
+    for (const auto& m : slow.inbox)
+        if (const auto* c = std::get_if<wire::Controls>(&m))
+            if (const Json* st = c->run.find("step"); st && st->as_double() == 12.0) ctl12 = c;
+    REQUIRE(ctl12 != nullptr);
+    REQUIRE(ctl12->interventions.is_object());
+    CHECK(ctl12->interventions.find("points") == nullptr);
+    sender.close();
 }

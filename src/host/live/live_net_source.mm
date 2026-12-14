@@ -682,6 +682,12 @@ public:
         return problem_;
     }
 
+    std::string display_text(const std::string& text, const std::string& fallback) const override {
+        if (!text.empty() && !contains_token(text)) return text;
+        if (!fallback.empty() && !contains_token(fallback)) return fallback;
+        return url_.display;
+    }
+
 private:
     // ---- 3.1 helpers -----------------------------------------------------------------------------
     static constexpr size_t kMaxOutgoing = 1024;   // queued for the network thread
@@ -811,9 +817,16 @@ private:
     }
 
     // ---- the network thread ---------------------------------------------------------------------
+    bool contains_token(const std::string& text) const {
+        return text.find(url_.token) != std::string::npos ||
+               text.find("?" CALIPER_NET_TOKEN_PARAM "=") != std::string::npos ||
+               text.find("&" CALIPER_NET_TOKEN_PARAM "=") != std::string::npos;
+    }
+
     void set_problem(const std::string& p) {
         std::lock_guard<std::mutex> g(mu_);
-        problem_ = p;
+        // The core logs this text even while it waits for a session.
+        problem_ = contains_token(p) ? "the server reported a stream error" : p;
     }
 
     bool send(const wire::Message& m) {
@@ -932,7 +945,7 @@ private:
 
     bool fail_final(const std::string& why) {
         std::lock_guard<std::mutex> g(mu_);
-        problem_ = why;
+        problem_ = contains_token(why) ? "the stream connection failed" : why;
         if (!ever_attached_) failed_ = true;
         ended_ = true;
         connected_ = false;
@@ -970,11 +983,25 @@ private:
             ever = ever_attached_;
         }
         if (!ever) {
-            // Nothing was ever attached: report why and stop (the attach fails).
             std::string why = problem();
-            if (why.empty())
-                why = was_open ? "the server closed the connection (code " + std::to_string(e.code) + ": " + e.reason + ")"
-                               : "cannot connect to " + url_.display + ": " + e.reason;
+            if (!why.empty()) return fail_final(why);
+            const auto& reason = e.reason;
+            const bool io_error = reason.rfind("send: ", 0) == 0 || reason.rfind("recv: ", 0) == 0;
+            // ws.cpp rejects 1006 in peer frames and supplies local socket errors for this code.
+            if (was_open && e.code == caliper_net::kCloseAbnormal)
+                return fail_final(io_error ? reason : "the connection ended without a close frame");
+            if (was_open) return fail_final("the server closed the connection (code " + std::to_string(e.code) + ")");
+
+            // Before Open, ws.cpp supplies socket errors from strerror and fixed
+            // upgrade diagnostics. A refused HTTP status line can include peer text.
+            why = "cannot connect to " + url_.display;
+            if (reason.rfind("connect: ", 0) == 0 || io_error ||
+                reason == "connect timed out" || reason == "upgrade response timed out" ||
+                reason == "upgrade response head too large" || reason == "malformed upgrade response" ||
+                reason == "bad upgrade response (Upgrade, Connection or Sec-WebSocket-Accept)" ||
+                reason == "the server chose an extension or a subprotocol nobody offered" ||
+                reason == "the peer closed the connection without a close frame")
+                why += ": " + reason;
             return fail_final(why);
         }
         set_problem(bye_reason_.empty() ? "disconnected (code " + std::to_string(e.code) + "); reconnecting"
@@ -1176,6 +1203,7 @@ private:
         resource_parts_ = wire::SplitResources();   // a new connection holds no part of a version
         scene_inbox_.clear();
         program_fresh_ = true;   // a new connection: the next attachment is a new epoch
+        controls_points_fresh_ = true;   // a new connection must not inherit pre-disconnect points
         welcome_control_ = w.control.value_or(false);
         // A server that is itself the producer (caliper.serve()) names its own
         // capabilities; a hub's session list names the session's.
@@ -1186,6 +1214,13 @@ private:
     void on_controls(const wire::Controls& c) {
         Controls parsed = parse_controls(c);
         std::lock_guard<std::mutex> g(mu_);
+        if (parsed.interventions.is_object() && parsed.interventions.find("points") == nullptr) {
+            const Json* prev = (!controls_points_fresh_ && controls_.interventions.is_object())
+                                   ? controls_.interventions.find("points")
+                                   : nullptr;
+            parsed.interventions.set("points", (prev && prev->is_array()) ? *prev : Json::array());
+        }
+        controls_points_fresh_ = false;
         parsed.version = controls_.version + 1;
         controls_ = std::move(parsed);
         have_controls_ = true;
@@ -1471,6 +1506,16 @@ private:
             push_program_answer(std::move(a));
             return;
         }
+        if (session_id_.empty() || e.in_reply_to == CALIPER_NET_MSG_ATTACH) {
+            // Both ERROR fields are free text. Show only known codes during attachment.
+            if (e.code == CALIPER_NET_ERR_UNKNOWN_SESSION || e.code == CALIPER_NET_ERR_BAD_REQUEST ||
+                e.code == CALIPER_NET_ERR_NOT_ATTACHED || e.code == CALIPER_NET_ERR_LIMIT ||
+                e.code == CALIPER_NET_ERR_UNSUPPORTED || e.code == CALIPER_NET_ERR_INTERNAL)
+                set_problem("the server reported " + e.code);
+            else
+                set_problem("the server reported a stream error");
+            return;
+        }
         set_problem("the server reported " + e.code + (e.message.empty() ? "" : ": " + e.message));
     }
 
@@ -1482,7 +1527,7 @@ private:
             const auto it = std::find_if(sessions_.begin(), sessions_.end(),
                                          [&](const wire::SessionInfo& x) { return x.identity.id == want; });
             if (it == sessions_.end()) {
-                set_problem("the server holds no session '" + want + "'");
+                set_problem("the server does not have the requested session");
             } else if (session_id_ != want && !attach_sent_) {
                 attach_sent_ = true;
                 send(wire::Attach{want});
@@ -1867,7 +1912,7 @@ private:
     std::string views_session_;  // Network thread only, kept across reconnects.
     // 3.1, guarded by mu_.
     bool server_controls_ CALIPER_GUARDED_BY(mu_) = false, welcome_control_ CALIPER_GUARDED_BY(mu_) = false,
-         have_controls_ CALIPER_GUARDED_BY(mu_) = false;
+         have_controls_ CALIPER_GUARDED_BY(mu_) = false, controls_points_fresh_ CALIPER_GUARDED_BY(mu_) = false;
     bool server_selection_ = false;   // network thread only after WELCOME
     std::vector<std::string> session_caps_ CALIPER_GUARDED_BY(mu_);
     // 3.2 draft, GPU programs; guarded by mu_.

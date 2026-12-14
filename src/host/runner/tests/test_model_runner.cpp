@@ -2198,3 +2198,114 @@ TEST_CASE("runner: the interpreter that a card names is the one that the start r
     CHECK(relative_path.path.empty());
     CHECK(error.find("python3 was not found on PATH") != std::string::npos);
 }
+
+TEST_CASE("runner: RunConnection retains intervention points across compact CONTROLS and resets on session change") {
+    namespace wire = caliper_net::wire;
+    caliper_net::Server server;
+    std::string why;
+    REQUIRE(server.listen(0, &why));
+    cr::RunConnection connection;
+    REQUIRE(connection.open("ws://127.0.0.1:" + std::to_string(server.port()) +
+        "/v3/stream?token=runner_compact_0123456789", &why));
+    caliper_net::ConnId peer = 0;
+    const auto send = [&](const wire::Message& message) {
+        std::vector<std::uint8_t> bytes;
+        REQUIRE(wire::encode(message, &bytes, nullptr, CALIPER_NET_MINOR_3_2));
+        REQUIRE(server.send(peer, bytes.data(), bytes.size()));
+    };
+    const auto pump = [&] {
+        connection.poll(0);
+        for (auto& event : server.poll(5)) {
+            if (event.type == caliper_net::Event::Type::Request) REQUIRE(server.accept(event.conn));
+            if (event.type != caliper_net::Event::Type::Message) continue;
+            peer = event.conn;
+            wire::Message message;
+            REQUIRE(wire::decode(event.data.data(), event.data.size(), &message).ok());
+            if (std::holds_alternative<wire::Hello>(message)) {
+                wire::Welcome welcome;
+                welcome.role = CALIPER_NET_ROLE_PRODUCER;
+                welcome.session = wire::Identity{"session-a", "fixture.py", 1, 1}.to_json();
+                welcome.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS};
+                welcome.control = true;
+                send(welcome);
+                wire::Views views;
+                views.session = "session-a";
+                views.views = caliper_net::Json::array();
+                send(views);
+            }
+        }
+        connection.poll(5);
+    };
+    const auto until = [&](const std::function<bool()>& ready) {
+        for (unsigned i = 0; i < 200 && !ready(); ++i) pump();
+        REQUIRE(ready());
+    };
+    until([&] { return connection.session() == "session-a"; });
+
+    auto pt = [](const char* name) {
+        caliper_net::Json p = caliper_net::Json::object();
+        p.set("point", name);
+        p.set("module", name);
+        p.set("kind", "module");
+        return p;
+    };
+
+    wire::Controls full;
+    full.run = caliper_net::Json::object();
+    full.run.set("state", CALIPER_NET_RUN_RUNNING);
+    full.run.set("step", std::uint64_t(1));
+    full.interventions = caliper_net::Json::object();
+    caliper_net::Json pts = caliper_net::Json::array();
+    pts.push(pt("conv1"));
+    pts.push(pt("fc1"));
+    full.interventions.set("points", pts);
+    full.interventions.set("active", caliper_net::Json::array());
+    send(full);
+    until([&] { return connection.controls().is_object() && connection.controls()["run"].value("step", 0) == 1; });
+    REQUIRE(connection.controls()["interventions"]["points"].size() == 2);
+
+    // Compact CONTROLS without points keeps the 2 points while updating step and active.
+    wire::Controls compact;
+    compact.run = caliper_net::Json::object();
+    compact.run.set("state", CALIPER_NET_RUN_RUNNING);
+    compact.run.set("step", std::uint64_t(2));
+    compact.interventions = caliper_net::Json::object();
+    caliper_net::Json act = caliper_net::Json::array();
+    caliper_net::Json entry = caliper_net::Json::object();
+    entry.set("point", "conv1");
+    entry.set("op", "ablate");
+    entry.set("state", "active");
+    entry.set("since_step", std::uint64_t(2));
+    act.push(entry);
+    compact.interventions.set("active", act);
+    send(compact);
+    until([&] { return connection.controls()["run"].value("step", 0) == 2; });
+    REQUIRE(connection.controls()["interventions"]["points"].size() == 2);
+    CHECK(connection.controls()["interventions"]["points"][0]["point"] == "conv1");
+    CHECK(connection.controls()["interventions"]["active"].size() == 1);
+
+    // Explicit empty points clears points.
+    wire::Controls cleared = compact;
+    cleared.run.set("step", std::uint64_t(3));
+    cleared.interventions.set("points", caliper_net::Json::array());
+    send(cleared);
+    until([&] { return connection.controls()["run"].value("step", 0) == 3; });
+    CHECK(connection.controls()["interventions"]["points"].empty());
+
+    // Restore points, then switch session via VIEWS: compact CONTROLS in new session gets empty points.
+    full.run.set("step", std::uint64_t(4));
+    send(full);
+    until([&] { return connection.controls()["run"].value("step", 0) == 4; });
+    REQUIRE(connection.controls()["interventions"]["points"].size() == 2);
+
+    wire::Views next_views;
+    next_views.session = "session-b";
+    next_views.views = caliper_net::Json::array();
+    send(next_views);
+    compact.run.set("step", std::uint64_t(1));
+    send(compact);
+    until([&] { return connection.session() == "session-b" && connection.controls().is_object() &&
+                       connection.controls()["run"].value("step", 0) == 1; });
+    CHECK(connection.controls()["interventions"]["points"].empty());
+    connection.close();
+}

@@ -757,8 +757,8 @@ TEST_CASE("a long pass is waited for until the GPU ends it") {
     using clock = std::chrono::steady_clock;
     Fixture f;
     if (f.device == nil) { MESSAGE("no Metal device"); return; }
-    // One invocation that loops w[1] times: the case sets the count so that the pass lasts
-    // about 400 ms, longer than the old wait of max(100 ms, 10 x 1 ms).
+    // One invocation that loops w[1] times: the case calibrates the count so that the pass lasts
+    // about 450 ms, longer than the old wait of max(100 ms, 10 x 1 ms).
     Desc d(R"(@group(0) @binding(0) var<storage, read> w: array<f32>;
 @group(0) @binding(1) var<storage, read_write> positions: array<f32>;
 @group(0) @binding(2) var<storage, read_write> count: atomic<u32>;
@@ -776,8 +776,12 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     d.d.max_count = 1;
     d.d.time_limit_ms = 1.0;
     d.d.workgroups[0] = d.d.workgroups[1] = d.d.workgroups[2] = 1;
+    constexpr uint32_t kShortN = 100000u;
+    constexpr uint32_t kMidMinN = 400000u;
+    constexpr uint32_t kMidMaxN = 50000000u;
+    constexpr uint32_t kLongMaxN = 3000000000u;
     auto* w = static_cast<float*>([f.tensor contents]);
-    w[1] = 100000.0f;
+    w[1] = static_cast<float>(kShortN);
     uint32_t prog = 0;
     caliper_producer_error e{};
     if (!compile_or_skip(f.rt, d.d, &prog, &e)) { caliper_producer_error_free(&e); return; }
@@ -795,9 +799,9 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     CHECK(cal_pass.gpu_ms == st.last_pass_ms);
     CHECK(cal_pass.wall_ms >= st.last_pass_ms);
 
-    // Warm calibration across 3 passes, matching test_producer_derive_metal.mm:719 and
-    // test_producer_metal.mm:743, so first-submit GPU residency and idle clocks do not
-    // under-scale w[1] for the 400 ms target pass.
+    // Stage 1: complete 3 short warmup passes and keep the minimum GPU time so brief contention
+    // does not inflate the baseline.
+    double t_short = st.last_pass_ms;
     for (int64_t step = 2; step <= 3; ++step) {
         frame.step = step;
         REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &cal_pass, &e) == CALIPER_PRODUCER_OK);
@@ -807,11 +811,54 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
         REQUIRE(st.last_pass_ms > 0.0);
         CHECK(cal_pass.gpu_ms == st.last_pass_ms);
         CHECK(cal_pass.wall_ms >= st.last_pass_ms);
+        t_short = std::min(t_short, st.last_pass_ms);
     }
-    w[1] = float(std::min(1e9, 100000.0 * 400.0 / st.last_pass_ms));
-    MESSAGE("100000 iterations took ", st.last_pass_ms, " ms; the long pass runs ", w[1], " of them");
 
-    frame.step = 4;
+    // Stage 2: run 2 warm intermediate (~40 ms) passes so GPU clocks boost and settle, then
+    // re-measure kShortN while boosted so cold Stage 1 clocks cannot collapse the marginal slope.
+    const uint32_t raw_mid_n = static_cast<uint32_t>(std::clamp(
+        std::ceil(static_cast<double>(kShortN) * 40.0 / std::max(t_short, 1e-3)),
+        static_cast<double>(kMidMinN), static_cast<double>(kMidMaxN)));
+    w[1] = static_cast<float>(raw_mid_n);
+    const uint32_t n_mid = static_cast<uint32_t>(w[1]);
+    double t_mid = 0.0;
+    for (int64_t step = 4; step <= 5; ++step) {
+        frame.step = step;
+        REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &cal_pass, &e) == CALIPER_PRODUCER_OK);
+        REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+        CHECK(cal_pass.ran == 1);
+        REQUIRE(st.runs == static_cast<uint64_t>(step));
+        REQUIRE(st.last_pass_ms > 0.0);
+        CHECK(cal_pass.gpu_ms == st.last_pass_ms);
+        CHECK(cal_pass.wall_ms >= st.last_pass_ms);
+        t_mid = (step == 4) ? st.last_pass_ms : std::min(t_mid, st.last_pass_ms);
+    }
+
+    w[1] = static_cast<float>(kShortN);
+    frame.step = 6;
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &cal_pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(cal_pass.ran == 1);
+    REQUIRE(st.runs == 6);
+    REQUIRE(st.last_pass_ms > 0.0);
+    CHECK(cal_pass.gpu_ms == st.last_pass_ms);
+    CHECK(cal_pass.wall_ms >= st.last_pass_ms);
+    const double t_warm_short = st.last_pass_ms;
+    const double t_base = std::min(t_short, t_warm_short);
+
+    const double avg_slope = std::max(t_mid, 0.05) / static_cast<double>(n_mid);
+    const double raw_slope = (n_mid > kShortN && t_mid > t_base + 1.0)
+                                 ? (t_mid - t_base) / static_cast<double>(n_mid - kShortN)
+                                 : avg_slope;
+    const double slope = std::max(0.5 * avg_slope, raw_slope);
+    const double raw_long = static_cast<double>(n_mid) + std::ceil(std::max(0.0, 450.0 - t_mid) / slope);
+    const uint32_t n_long = static_cast<uint32_t>(std::clamp(
+        raw_long, static_cast<double>(n_mid), static_cast<double>(kLongMaxN)));
+    w[1] = static_cast<float>(n_long);
+    MESSAGE("calibration: ", kShortN, " iterations=", t_short, " ms (warm=", t_warm_short, " ms, base=", t_base,
+            " ms), ", n_mid, " iterations=", t_mid, " ms; the long pass runs ", w[1], " of them");
+
+    frame.step = 7;
     caliper_producer_pass pass{};
     const auto t0 = clock::now();
     REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
@@ -820,6 +867,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
     MESSAGE("the long pass took ", st.last_pass_ms, " ms of GPU time; the run waited ", waited_ms, " ms");
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
+    CHECK(st.runs == 7);
     CHECK(st.stop_code == nullptr);
     CHECK(st.last_pass_ms >= 300.0);
     CHECK(pass.wall_ms >= st.last_pass_ms);
