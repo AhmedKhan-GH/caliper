@@ -41,6 +41,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 namespace caliper_host {
@@ -230,6 +231,10 @@ public:
             if (canvas_mode_ == CANVAS_OFFSCREEN) {
                 rp.colorAttachments[0].texture = canvas_tex_;
             } else {
+                if (canvas_inflight_cmds_[canvas_inflight_slot_] != nil) {
+                    [canvas_inflight_cmds_[canvas_inflight_slot_] waitUntilCompleted];
+                    canvas_inflight_cmds_[canvas_inflight_slot_] = nil;
+                }
                 canvas_drawable_ = [canvas_layer_ nextDrawable];   // may be nil under load
                 rp.colorAttachments[0].texture =
                     canvas_drawable_ ? canvas_drawable_.texture : nil;
@@ -238,11 +243,13 @@ public:
             rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             rp.colorAttachments[0].clearColor = MTLClearColorMake(0.05, 0.05, 0.08, 1.0);
 
-            canvas_cmd_ = [queue_ commandBuffer];
-            if (canvas_mode_ == CANVAS_OFFSCREEN || canvas_drawable_ != nil)
+            if (canvas_mode_ == CANVAS_OFFSCREEN || canvas_drawable_ != nil) {
+                canvas_cmd_ = [queue_ commandBuffer];
                 canvas_enc_ = [canvas_cmd_ renderCommandEncoderWithDescriptor:rp];
-            else
+            } else {
+                canvas_cmd_ = nil;
                 canvas_enc_ = nil;   // window with no drawable; keep frame balanced
+            }
 
             ImGui_ImplMetal_NewFrame(rp);
             ImGui::NewFrame();
@@ -253,7 +260,7 @@ public:
         @autoreleasepool {
             ImGui::Render();   // consume the frame regardless (matches render())
             if (!canvas_ready_) return;
-            if (canvas_enc_ != nil) {
+            if (canvas_enc_ != nil && canvas_cmd_ != nil) {
                 auto* draw_data = ImGui::GetDrawData();
                 caliper_host::draw_with_texture_timings(draw_data, ImGui_ImplMetal_UpdateTexture, [&] {
                     ImGui_ImplMetal_RenderDrawData(draw_data, canvas_cmd_, canvas_enc_);
@@ -261,14 +268,20 @@ public:
                 [canvas_enc_ endEncoding];
                 if (canvas_mode_ == CANVAS_WINDOW && canvas_drawable_ != nil)
                     [canvas_cmd_ presentDrawable:canvas_drawable_];
+                log_frame_errors(canvas_cmd_, "canvas frame", frame_error_logs_);
                 stats_gpu_time(canvas_cmd_, kGpuFrame);
                 [canvas_cmd_ commit];
                 // Offscreen readback must observe THIS frame, so drain it (no
-                // swapchain to pace us). Window mode presents and rides on.
-                if (canvas_mode_ == CANVAS_OFFSCREEN)
+                // swapchain to pace us). Window mode bounds in-flight command
+                // buffers to the layer's drawable pool.
+                if (canvas_mode_ == CANVAS_OFFSCREEN) {
                     [canvas_cmd_ waitUntilCompleted];
-            } else if (canvas_cmd_ != nil) {
-                [canvas_cmd_ commit];   // nothing to draw; flush
+                } else {
+                    canvas_inflight_cmds_[canvas_inflight_slot_] = canvas_cmd_;
+                    canvas_inflight_slot_ = (canvas_inflight_slot_ + 1) % kMaxFramesInFlight;
+                }
+            } else if (canvas_mode_ == CANVAS_WINDOW && canvas_drawable_ == nil) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             canvas_enc_ = nil;
             canvas_cmd_ = nil;
@@ -324,6 +337,8 @@ public:
         canvas_cmd_ = nil;
         canvas_enc_ = nil;
         canvas_drawable_ = nil;
+        for (size_t i = 0; i < kMaxFramesInFlight; ++i) canvas_inflight_cmds_[i] = nil;
+        canvas_inflight_slot_ = 0;
         queue_ = nil;
         device_ = nil;
         canvas_ready_ = false;
@@ -370,6 +385,18 @@ public:
 
     void new_frame_with_input(const std::function<void()>& input) override {
         @autoreleasepool {
+            // Hidden windows have no display swapchain vsync to pace nextDrawable();
+            // drain the previous submission so at most one frame is in flight while
+            // CPU work between frames still overlaps GPU execution. Keep
+            // last_submission_ intact so last_frame_submission() still reports it.
+            if (window_ != nullptr && !glfwGetWindowAttrib(window_, GLFW_VISIBLE) && last_submission_ != nil) {
+                [last_submission_ waitUntilCompleted];
+            }
+            if (inflight_cmds_[inflight_slot_] != nil) {
+                [inflight_cmds_[inflight_slot_] waitUntilCompleted];
+                inflight_cmds_[inflight_slot_] = nil;
+            }
+
             int w = 0, h = 0;
             glfwGetFramebufferSize(window_, &w, &h);
             if (w > 0 && h > 0)
@@ -386,20 +413,21 @@ public:
             pass_desc_.colorAttachments[0].clearColor =
                 MTLClearColorMake(0.05, 0.05, 0.08, 1.0);   // == GL glClearColor
 
-            // A frame with an armed read-back asks its command buffer for each encoder's state on
-            // an error, so that a failed read-back names the pass that failed.
-            const bool capture = cap_->state.load() == kCapArmed;
-            if (capture) {
-                MTLCommandBufferDescriptor* d = [MTLCommandBufferDescriptor new];
-                d.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
-                frame_cmd_ = [queue_ commandBufferWithDescriptor:d];
-            } else {
-                frame_cmd_ = [queue_ commandBuffer];
-            }
-            if (drawable_) {
+            if (drawable_ != nil) {
+                // A frame with an armed read-back asks its command buffer for each encoder's state on
+                // an error, so that a failed read-back names the pass that failed.
+                const bool capture = cap_->state.load() == kCapArmed;
+                if (capture) {
+                    MTLCommandBufferDescriptor* d = [MTLCommandBufferDescriptor new];
+                    d.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+                    frame_cmd_ = [queue_ commandBufferWithDescriptor:d];
+                } else {
+                    frame_cmd_ = [queue_ commandBuffer];
+                }
                 frame_enc_ = [frame_cmd_ renderCommandEncoderWithDescriptor:pass_desc_];
-                if (capture) frame_enc_.label = @"window frame";
+                if (capture && frame_enc_ != nil) frame_enc_.label = @"window frame";
             } else {
+                frame_cmd_ = nil;
                 frame_enc_ = nil;   // still keep ImGui frame balanced below
             }
 
@@ -413,21 +441,26 @@ public:
     void render(int /*fb_w*/, int /*fb_h*/) override {
         @autoreleasepool {
             ImGui::Render();                       // consume the frame regardless
-            if (frame_enc_ && drawable_) {
+            if (frame_enc_ != nil && drawable_ != nil && frame_cmd_ != nil) {
                 auto* draw_data = ImGui::GetDrawData();
                 caliper_host::draw_with_texture_timings(draw_data, ImGui_ImplMetal_UpdateTexture, [&] {
                     ImGui_ImplMetal_RenderDrawData(draw_data, frame_cmd_, frame_enc_);
                 });
                 [frame_enc_ endEncoding];
-                copy_for_capture();                // before present, in the same command buffer
+                const bool captured = copy_for_capture();   // before present, in the same command buffer
+                if (!captured) {
+                    log_frame_errors(frame_cmd_, "window frame", frame_error_logs_);
+                }
                 [frame_cmd_ presentDrawable:drawable_];
                 stats_gpu_time(frame_cmd_, kGpuFrame);
                 [frame_cmd_ commit];
+                inflight_cmds_[inflight_slot_] = frame_cmd_;
+                inflight_slot_ = (inflight_slot_ + 1) % kMaxFramesInFlight;
+                last_submission_ = frame_cmd_;
                 if (caliper_load::file) caliper_host::load_frame().submitted(ImGui::GetFrameCount());
-            } else if (frame_cmd_) {
-                [frame_cmd_ commit];               // nothing to draw; flush
+            } else if (drawable_ == nil) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
-            if (frame_cmd_) last_submission_ = frame_cmd_;
             frame_enc_ = nil;
             frame_cmd_ = nil;
             drawable_ = nil;
@@ -490,17 +523,18 @@ public:
     // In render(), for an armed capture: blit this frame's drawable into a
     // shared buffer before it is presented. A drawable still framebuffer-only
     // (made before the request) leaves the capture armed for the next frame.
-    void copy_for_capture() {
-        if (cap_->state.load() != kCapArmed || drawable_ == nil) return;
+    // Returns true when this frame's command buffer received a capture completion handler.
+    bool copy_for_capture() {
+        if (cap_->state.load() != kCapArmed || drawable_ == nil) return false;
         id<MTLTexture> t = drawable_.texture;
-        if (t == nil || t.framebufferOnly || t.pixelFormat != MTLPixelFormatBGRA8Unorm) return;
+        if (t == nil || t.framebufferOnly || t.pixelFormat != MTLPixelFormatBGRA8Unorm) return false;
         const NSUInteger w = t.width, h = t.height, bpr = w * 4;
         id<MTLBuffer> buf = [device_ newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
         if (buf == nil) {
             cap_->failure = "no shared buffer of " + std::to_string(bpr * h) + " bytes for the " + std::to_string(w) +
                             "x" + std::to_string(h) + " frame";
             cap_->state.store(kCapFailed);
-            return;
+            return false;
         }
         id<MTLBlitCommandEncoder> blit = [frame_cmd_ blitCommandEncoder];
         blit.label = @"window capture";
@@ -526,6 +560,7 @@ public:
                            caliper_gfx::metal_command_buffer_failure((__bridge void*)cb);
             cap->state.store(kCapFailed);
         }];
+        return true;
     }
 
     void shutdown() override {
@@ -540,6 +575,12 @@ public:
         textures_ = nil;
         imported_.clear();
         last_update_cb_ = nil;
+        last_submission_ = nil;
+        for (size_t i = 0; i < kMaxFramesInFlight; ++i) inflight_cmds_[i] = nil;
+        inflight_slot_ = 0;
+        frame_enc_ = nil;
+        frame_cmd_ = nil;
+        drawable_ = nil;
         cmap_pipeline_ = nil;
         pass_desc_ = nil;
         queue_ = nil;
@@ -752,6 +793,22 @@ public:
     }
 
 private:
+    static constexpr size_t kMaxFramesInFlight = 3;
+    static constexpr uint32_t kMaxLoggedFrameErrors = 8;
+
+    // Log a failed uncaptured frame command buffer once on completion, capped so a
+    // revoked device never floods stderr. Static so the completion block cannot capture `this`.
+    static void log_frame_errors(id<MTLCommandBuffer> cb, const char* kind,
+                                 std::shared_ptr<std::atomic<uint32_t>> logs) {
+        if (cb == nil) return;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            if (done.status == MTLCommandBufferStatusCompleted) return;
+            if (logs->fetch_add(1, std::memory_order_relaxed) >= kMaxLoggedFrameErrors) return;
+            const std::string why = caliper_gfx::metal_command_buffer_failure((__bridge void*)done);
+            std::fprintf(stderr, "[metal] %s command buffer ended with %s\n", kind, why.c_str());
+        }];
+    }
+
     // ---- CALIPER_METAL_STATS (docs/instruments/rendering.md, "Copy Counters
     // and Frame Statistics"): frame times, GPU times from the command buffers'
     // GPUStartTime and GPUEndTime, and updates by path, over a window that
@@ -1034,6 +1091,8 @@ private:
     // Per-frame transients created in new_frame(), consumed in render().
     id<CAMetalDrawable>          drawable_  = nil;
     id<MTLCommandBuffer>         last_submission_ = nil;
+    id<MTLCommandBuffer>         inflight_cmds_[kMaxFramesInFlight] = {nil, nil, nil};
+    size_t                       inflight_slot_ = 0;
     id<MTLCommandBuffer>         frame_cmd_ = nil;
     id<MTLRenderCommandEncoder>  frame_enc_ = nil;
 
@@ -1044,9 +1103,13 @@ private:
     int                          canvas_w_ = 0, canvas_h_ = 0;
     id<MTLTexture>               canvas_tex_ = nil;    // offscreen target (readable)
     CAMetalLayer*                canvas_layer_ = nil;  // window mode
+    id<MTLCommandBuffer>         canvas_inflight_cmds_[kMaxFramesInFlight] = {nil, nil, nil};
+    size_t                       canvas_inflight_slot_ = 0;
     id<MTLCommandBuffer>         canvas_cmd_ = nil;
     id<MTLRenderCommandEncoder>  canvas_enc_ = nil;
     id<CAMetalDrawable>          canvas_drawable_ = nil;
+
+    std::shared_ptr<std::atomic<uint32_t>> frame_error_logs_ = std::make_shared<std::atomic<uint32_t>>(0);
 
     NSMutableDictionary<NSNumber*, id<MTLTexture>>* textures_ = nil;
 
