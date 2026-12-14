@@ -381,10 +381,18 @@ print("OK_NO_TORCH")
 # ---------------------------------------------------------------------------
 # End-to-end Wire 3.2 round-trip over caliper.serve()
 # ---------------------------------------------------------------------------
-def test_e2e_wire_32_round_trip_gating_and_errors(isolated_env, monkeypatch):
+@pytest.mark.parametrize("netio", ["0", "1"], ids=["python_net", "native_netio"])
+def test_e2e_wire_32_round_trip_gating_and_errors(isolated_env, monkeypatch, netio):
+    if netio == "1":
+        pytest.importorskip("caliper._netio")
+    monkeypatch.setenv("CALIPER_NETIO", netio)
     monkeypatch.setenv("CALIPER_AUDIO", "1")
     s = caliper.serve(port=0)
     try:
+        if netio == "1":
+            assert type(s).__name__ == "NativeServer"
+        else:
+            assert type(s).__name__ == "NetServer"
         pcm = np.array([[0.5, -0.5], [0.25, -0.25], [-0.5, 0.5], [-0.25, 0.25]], dtype=np.float32)
         expected_rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
         assert caliper.audio("speech_audio", pcm, 16000) is True
