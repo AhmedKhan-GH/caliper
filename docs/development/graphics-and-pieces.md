@@ -41,7 +41,7 @@ The Linux backend selects the Vulkan device with the same UUID as the CUDA devic
 
 For a CUDA memory pool, Vulkan allocates device memory and exports it to CUDA. The model thread limits the pool to the tensors that programs need. External semaphores and queue ownership transfers order CUDA writes and Vulkan reads. The producer never maps pool storage for CPU access.
 
-For the host memory path, the producer owns each host allocation and registers its pages with CUDA. Vulkan checks the address, size, storage usage and memory type before it imports those pages. The allocation must cover the full buffer, including alignment. A descriptor exposes only the requested range. Packed inputs include the last complete word. The producer refuses an unknown owner or an incompatible view.
+For tensors in host memory, the producer owns the allocation and registers its pages with CUDA. Vulkan checks the address, size, storage usage and memory type before it imports those pages. The allocation must cover the full buffer, including alignment. A descriptor exposes only the requested range. Packed inputs include the last complete word. The producer refuses an unknown owner or an incompatible view.
 
 The caller must complete all CUDA writes before submission. The backend orders compute passes with barriers and retains each allocation until the queue fence signals completion. Check `submit_failure()` after `wait()` before use of a result. A rejected submission has no serial.
 
