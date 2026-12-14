@@ -447,7 +447,9 @@ class Snapshot(_Msg):
         if kind == Kind.AUDIO:                                                # 3.2 draft
             rate_ok = _int_in(AUDIO_MIN_RATE_HZ, AUDIO_MAX_RATE_HZ)
             what = f"an integer from {AUDIO_MIN_RATE_HZ} to {AUDIO_MAX_RATE_HZ}"
-            snap.sample_rate = (_opt if empty else _req)(m, "sample_rate", rate_ok, what)
+            snap.sample_rate = _req(m, "sample_rate", rate_ok, what)
+            if snap.stats and (len(snap.stats) != 3 or not all(math.isfinite(x) for x in snap.stats)):
+                _bad("audio 'stats' must be [min, max, rms] of 3 finite floats")
         if not empty:
             _check_payload(snap)
         _snapshot_32(f, snap)                                                 # 3.2 draft
@@ -475,8 +477,6 @@ def _check_payload(s: Snapshot) -> None:
                 and frames * channels <= AUDIO_MAX_FRAMES):
             _bad(f"audio 'data' must be (F, C) f32 with 1 <= F, 1 <= C <= {AUDIO_MAX_CHANNELS}, "
                  f"and F * C <= {AUDIO_MAX_FRAMES}, got {list(d.shape)}")
-        if s.stats and (len(s.stats) != 3 or not all(math.isfinite(x) for x in s.stats)):
-            _bad("audio 'stats' must be [min, max, rms] of 3 finite floats")
     if s.kind == Kind.POINTS:
         if d.shape[1] not in (2, 3) or (s.points_dims not in (None, d.shape[1])):
             _bad("points 'data' is (N, points_dims) with points_dims 2 or 3")
