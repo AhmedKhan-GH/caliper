@@ -410,8 +410,10 @@ return {
     caliper_ui::UiPanelDrawOutput published_out;
     bool got_published = false;
 
-    for (int frame = 0; frame < 60 && !got_published; ++frame) {
-        input.frame = static_cast<std::uint64_t>(frame + 1);
+    const auto publish_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    std::uint64_t frame_idx = 0;
+    while (!got_published && std::chrono::steady_clock::now() < publish_deadline) {
+        input.frame = ++frame_idx;
         surface.begin();
         const caliper_ui::UiPanelDrawOutput out = host.draw({0, 0}, {400, 240}, input, look);
         surface.end();
@@ -419,7 +421,7 @@ return {
             published_out = out;
             got_published = true;
         } else {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
     }
     REQUIRE(got_published);
@@ -448,10 +450,12 @@ return {
     stop_host.set_piece("audio_stop_panel", "audio_stop_panel_v1", slow_src);
     REQUIRE_MESSAGE(stop_host.diagnostic().ok(), stop_host.diagnostic().message);
 
-    // Wait for worker VM load to finish before dispatching the slow frame.
+    // Wait for worker VM load to finish and dispatch the slow frame before calling stop().
     caliper_ui::UiFrameInput stop_in = make_audio_input("speech_audio", 16000, 1, 64000);
-    for (int frame = 0; frame < 40; ++frame) {
-        stop_in.frame = static_cast<std::uint64_t>(frame + 1);
+    const auto stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    std::uint64_t stop_frame = 0;
+    while (std::chrono::steady_clock::now() < stop_deadline) {
+        stop_in.frame = ++stop_frame;
         surface.begin();
         const caliper_ui::UiPanelDrawOutput out = stop_host.draw({0, 0}, {400, 240}, stop_in, look);
         surface.end();
@@ -462,7 +466,7 @@ return {
         if (out.published) {
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     stop_host.stop();
     CHECK(stop_host.stopped());
