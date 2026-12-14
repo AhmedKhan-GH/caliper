@@ -15913,6 +15913,37 @@
                 "maxItems": 8,
                 "type": "array"
               },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
               "name": {
                 "description": "The piece's name, at most 32 characters; its workspace folder is pieces/<name>/<version>/.",
                 "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -18479,6 +18510,37 @@
                 "maxItems": 8,
                 "type": "array"
               },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
               "name": {
                 "description": "The piece's name, at most 32 characters; its workspace folder is pieces/<name>/<version>/.",
                 "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -19687,6 +19749,37 @@
                 "maxItems": 8,
                 "type": "array"
               },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
               "name": {
                 "description": "The piece's name, at most 32 characters; its workspace folder is pieces/<name>/<version>/.",
                 "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -20766,6 +20859,37 @@
                   "required": [
                     "name",
                     "kind"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
                   ],
                   "type": "object"
                 },
