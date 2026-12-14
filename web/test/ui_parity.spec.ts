@@ -430,6 +430,8 @@ async function waitUiStats(
   },
   consoleLines: string[],
 ): Promise<UiStats> {
+  // A held panel can have completed frames but expose only the Stop button.
+  const expectState = opts.expectState ?? (opts.expectErrorCard === false ? 'ready' : undefined);
   try {
     const match = await page.waitForFunction(
       ([panelId, opts]) => {
@@ -456,9 +458,9 @@ async function waitUiStats(
         }
         return ui;
       },
-      [panelId, opts] as const,
+      [panelId, { ...opts, expectState }] as const,
       // The next animation frame can already show Held for a new draw.
-      { timeout: WAIT_MS, polling: opts.expectState === 'ready' ? 'raf' : 100 },
+      { timeout: WAIT_MS, polling: expectState === 'ready' ? 'raf' : 100 },
     );
     try {
       return await match.jsonValue() as UiStats;
