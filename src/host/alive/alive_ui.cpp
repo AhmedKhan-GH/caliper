@@ -200,8 +200,8 @@ ImRect draw_square_status_plate(const char* id_salt,
     const ImRect bb(pos, ImVec2(pos.x + width, pos.y + height));
 
     ImGui::ItemSize(ImVec2(width, height + drop), text_offset_y + drop);
-    ImGui::PushID(id_salt);
-    const ImGuiID item_id = window->GetID(label_text.data(), label_text.data() + label_text.size());
+    ImGui::PushID((id_salt && id_salt[0] != '\0') ? id_salt : "##alive_status_plate");
+    const ImGuiID item_id = window->GetID("##alive_status_plate");
     ImGui::PopID();
     if (!ImGui::ItemAdd(bb, item_id)) return bb;
 
@@ -263,9 +263,7 @@ ImRect draw_status_heartbeat(const HeartbeatSnapshot& snap) {
     const ImRect bb(pos, ImVec2(pos.x + width, pos.y + height));
 
     ImGui::ItemSize(ImVec2(width, height + drop), text_offset_y + drop);
-    ImGui::PushID("##alive_status_heartbeat");
-    const ImGuiID id = window->GetID(text.data(), text.data() + text.size());
-    ImGui::PopID();
+    const ImGuiID id = window->GetID("##alive_heartbeat");
     if (!ImGui::ItemAdd(bb, id)) return bb;
 
     ImDrawList* dl = window->DrawList;
@@ -453,9 +451,7 @@ ImRect draw_run_sparkline(const SparklineModel& model, ImVec2 plot_size) {
     const ImRect plot_bb(ImVec2(pos.x, plot_y), ImVec2(pos.x + plot_w, plot_y + plot_h));
 
     ImGui::ItemSize(ImVec2(total_w, total_h + drop), text_offset_y + drop);
-    ImGui::PushID("##alive_run_sparkline");
-    const ImGuiID id = window->GetID(readout.data(), readout.data() + readout.size());
-    ImGui::PopID();
+    const ImGuiID id = window->GetID("##alive_sparkline");
     if (!ImGui::ItemAdd(total_bb, id)) return total_bb;
 
     ImDrawList* dl = window->DrawList;

@@ -70,6 +70,7 @@ public:
 
 private:
     LaunchStageEntry& stage_mut(LaunchStageKey key);
+    void close_active_earlier_stages(std::int64_t close_ns);
     void merge_span(LaunchStageEntry& entry, std::int64_t start_ns, std::int64_t end_ns);
     void update_gpu_programs_detail();
     void note_timestamp(std::int64_t start_ns);
@@ -79,6 +80,7 @@ private:
     bool first_launch_torch_ = false;
     std::int64_t launch_start_ns_ = 0;
     std::int64_t launch_end_ns_ = 0;
+    std::string last_path_;
     std::uint64_t file_offset_ = 0;
     std::set<std::string> gpu_program_ids_;
     int gpu_program_count_ = 0;

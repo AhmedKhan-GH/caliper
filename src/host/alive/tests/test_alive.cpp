@@ -13,6 +13,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -109,7 +110,7 @@ int run_python_script(const std::string& python_exe,
     if (rc != 0) return -rc;
 
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0) {
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return -1;
@@ -283,6 +284,72 @@ TEST_CASE("alive heartbeat: no pulse when attaching to paused or finished run, p
     CHECK(from_ctl.step == 42);
 }
 
+TEST_CASE("alive heartbeat: allowlist rejects idle/unknown pulses, handles now_ns == 0 and INT64_MIN safely") {
+    HeartbeatTracker tracker;
+
+    // Real step arrival at now_ns == 0 must pulse cleanly and decay without relying on > 0 sentinel.
+    HeartbeatInput zero_in;
+    zero_in.run_state = "running";
+    zero_in.attached = true;
+    zero_in.producer_alive = true;
+    zero_in.has_step = true;
+    zero_in.step = 1;
+    zero_in.now_ns = 0;
+    HeartbeatSnapshot snap = tracker.update(zero_in);
+    CHECK(snap.pulse == doctest::Approx(1.0f));
+    CHECK(tracker.pulse_intensity(HeartbeatTracker::kStepPulseDecayNs / 2) == doctest::Approx(0.5f));
+    CHECK(tracker.pulse_intensity(HeartbeatTracker::kStepPulseDecayNs) == doctest::Approx(0.0f));
+
+    // Transitioning to "idle", "pausing", or unknown state clears prior active pulse immediately,
+    // and step advances in those states never pulse.
+    HeartbeatInput run_pulse = zero_in;
+    run_pulse.step = 2;
+    run_pulse.now_ns = 5 * kNsPerSec;
+    CHECK(tracker.update(run_pulse).pulse == doctest::Approx(1.0f));
+
+    for (const char* non_stepping : {"idle", "pausing", "warming_up", "unknown_state"}) {
+        HeartbeatInput still_in = run_pulse;
+        still_in.run_state = non_stepping;
+        still_in.now_ns += 10 * kNsPerMs;
+        snap = tracker.update(still_in);
+        CHECK(snap.pulse == doctest::Approx(0.0f));
+        CHECK(tracker.pulse_intensity(still_in.now_ns) == doctest::Approx(0.0f));
+
+        // Even if a step advances while non-stepping, pulse remains 0.0f.
+        still_in.step += 1;
+        still_in.now_ns += 10 * kNsPerMs;
+        snap = tracker.update(still_in);
+        CHECK(snap.pulse == doctest::Approx(0.0f));
+        CHECK_FALSE(snap.has_rate);
+
+        // Re-arm running pulse before testing the next non-stepping state.
+        run_pulse.step = still_in.step + 1;
+        run_pulse.now_ns = still_in.now_ns + 10 * kNsPerMs;
+        CHECK(tracker.update(run_pulse).pulse == doctest::Approx(1.0f));
+    }
+
+    // Extreme negative step/timestamp (INT64_MIN) followed by positive values must not overflow.
+    tracker.reset();
+    HeartbeatInput min_in;
+    min_in.run_state = "running";
+    min_in.attached = true;
+    min_in.producer_alive = true;
+    min_in.has_step = true;
+    min_in.step = std::numeric_limits<std::int64_t>::min();
+    min_in.now_ns = std::numeric_limits<std::int64_t>::min();
+    snap = tracker.update(min_in);
+    CHECK(snap.pulse == doctest::Approx(1.0f));
+
+    HeartbeatInput pos_in = min_in;
+    pos_in.step = 100;
+    pos_in.now_ns = kNsPerSec;
+    snap = tracker.update(pos_in);
+    CHECK(snap.pulse == doctest::Approx(1.0f));
+    CHECK(snap.has_rate);
+    CHECK(std::isfinite(snap.steps_per_sec));
+    CHECK(snap.steps_per_sec > 0.0);
+}
+
 // ---- 2. Per-View Freshness --------------------------------------------------
 
 TEST_CASE("alive freshness: wall_ns stamps, UTC ISO-8601 parsing, positive skew, and multi-source oldest stamp") {
@@ -406,6 +473,29 @@ TEST_CASE("alive tab activity: unread dots, focus clearing, and persistent #351 
     CHECK_FALSE(tracker.mark_for("tab_str").has_snapshot_loss);
     CHECK_FALSE(tracker.mark_for("tab_occ").has_snapshot_loss);
     CHECK(tracker.mark_for("tab_str").loss_tooltip.empty());
+
+    // Rebinding tab sources prunes unbound loss entries and recomputes unread state.
+    tracker.set_active_tab("tab_sep");
+    tracker.bind_tab_sources("tab_occ", {"live:occlusion_map", "live:aux_map"});
+    tracker.observe_source_revision("live:occlusion_map", 1);
+    tracker.observe_source_revision("live:aux_map", 1);
+    tracker.observe_source_revision("live:occlusion_map", 7);
+
+    SourceLossReport rebind_loss;
+    rebind_loss.source_key = "live:occlusion_map";
+    rebind_loss.loss_seq = 55;
+    rebind_loss.dropped_count = 2;
+    tracker.observe_source_loss(rebind_loss);
+    REQUIRE(tracker.mark_for("tab_occ").has_unread_data);
+    REQUIRE(tracker.mark_for("tab_occ").has_snapshot_loss);
+
+    // Drop live:occlusion_map and keep only untouched live:aux_map -> both unread and loss clear.
+    tracker.bind_tab_sources("tab_occ", {"live:aux_map"});
+    const TabMark rebound = tracker.mark_for("tab_occ");
+    CHECK_FALSE(rebound.has_unread_data);
+    CHECK_FALSE(rebound.has_snapshot_loss);
+    CHECK(rebound.lost_events == 0);
+    CHECK(rebound.loss_tooltip.empty());
 }
 
 // ---- 4. Run Sparkline (Real MetricsStore DuckDB + Min-Max + NaN Gaps) -------
@@ -486,6 +576,38 @@ TEST_CASE("alive run sparkline: queries real MetricsStore DuckDB, preserves spik
         if (v.segment_break) ++break_count;
     }
     CHECK(break_count >= 1);
+
+    // Downsampling final bucket with spike, trough, and intermediate last sample preserves exact terminal vertex.
+    std::vector<LossSample> tail_series;
+    tail_series.reserve(40);
+    for (int s = 0; s < 35; ++s) {
+        tail_series.push_back(LossSample{s, 2.0f});
+    }
+    // Final bucket (count=40, max_columns=8 -> bucket 7 spans indices [35, 40)):
+    // high spike (35), low trough (36), intermediate values, ending at step 39 with value 1.25f.
+    tail_series.push_back(LossSample{35, 9.0f});
+    tail_series.push_back(LossSample{36, 0.1f});
+    tail_series.push_back(LossSample{37, 2.5f});
+    tail_series.push_back(LossSample{38, 1.8f});
+    tail_series.push_back(LossSample{39, 1.25f});
+    const SparklineModel tail_ds = build_run_sparkline("train/loss", tail_series, 8);
+    REQUIRE(tail_ds.has_data);
+    REQUIRE_FALSE(tail_ds.vertices.empty());
+    CHECK(tail_ds.latest_step == 39);
+    CHECK(tail_ds.latest_value == doctest::Approx(1.25f));
+    CHECK(tail_ds.vertices.back().step == tail_ds.latest_step);
+    CHECK(tail_ds.vertices.back().value == doctest::Approx(tail_ds.latest_value));
+    CHECK_FALSE(tail_ds.vertices.back().segment_break);
+
+    // If a NaN sits between the last bucket extremum and the final finite sample, terminal vertex breaks segment.
+    std::vector<LossSample> tail_nan_series = tail_series;
+    tail_nan_series[38].value = qnan;
+    const SparklineModel tail_nan_ds = build_run_sparkline("train/loss", tail_nan_series, 8);
+    REQUIRE(tail_nan_ds.has_data);
+    REQUIRE_FALSE(tail_nan_ds.vertices.empty());
+    CHECK(tail_nan_ds.vertices.back().step == 39);
+    CHECK(tail_nan_ds.vertices.back().value == doctest::Approx(1.25f));
+    CHECK(tail_nan_ds.vertices.back().segment_break);
 }
 
 // ---- 5. Agent Presence ------------------------------------------------------
@@ -621,6 +743,31 @@ TEST_CASE("alive connection pill: exact GB10 live, Mac Metal local, and reconnec
     pill = evaluate_connection_pill(local_in);
     CHECK(pill.state == ConnectionRouteState::local);
     CHECK(pill.text == "Mac \xC2\xB7 Metal \xC2\xB7 local");
+
+    // Dead producer with attached == true and pending == false must never display live/local teal.
+    ConnectionInput net_dead;
+    net_dead.device_name = "NVIDIA GB10";
+    net_dead.backend_name = "CUDA";
+    net_dead.attached = true;
+    net_dead.is_network_stream = true;
+    net_dead.producer_alive = false;
+    net_dead.pending = false;
+    net_dead.ended = false;
+    net_dead.on_apple_host = false;
+    pill = evaluate_connection_pill(net_dead);
+    CHECK(pill.state == ConnectionRouteState::reconnecting);
+    CHECK(pill.route_short == "reconnecting\xE2\x80\xA6");
+    CHECK(pill.text == "reconnecting\xE2\x80\xA6");
+
+    ConnectionInput local_dead = local_in;
+    local_dead.attached = true;
+    local_dead.producer_alive = false;
+    local_dead.pending = false;
+    local_dead.ended = false;
+    pill = evaluate_connection_pill(local_dead);
+    CHECK(pill.state == ConnectionRouteState::disconnected);
+    CHECK(pill.route_short == "offline");
+    CHECK(pill.text == "Mac \xC2\xB7 Metal \xC2\xB7 offline");
 }
 
 // ---- 7. Launch Log + Real Python Subprocess Integration ---------------------
@@ -684,8 +831,8 @@ TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details 
         write_bytes(fake_site / "torch" / "__init__.py", "FAKE_TORCH = True\n");
 
         const std::string script =
-            "import sys, time\n"
-            "sys.path.insert(0, '" + fake_site.u8string() + "')\n"
+            "import os, sys, time\n"
+            "sys.path.insert(0, os.environ['CALIPER_ALIVE_FAKE_SITE'])\n"
             "import caliper._launch_stages as ls\n"
             "rec = ls.LaunchStageRecorder(platform_override='darwin')\n"
             "rec.record_python_ready()\n"
@@ -702,6 +849,7 @@ TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details 
         const int rc1 = run_python_script(
             py_exe, script,
             {{"PYTHONPATH", py_path},
+             {"CALIPER_ALIVE_FAKE_SITE", fake_site.u8string()},
              {"CALIPER_DATA_DIR", data_dir.u8string()},
              {"CALIPER_LOAD_LOG", log1.u8string()}});
         REQUIRE(rc1 == 0);
@@ -730,6 +878,7 @@ TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details 
         const int rc2 = run_python_script(
             py_exe, script,
             {{"PYTHONPATH", py_path},
+             {"CALIPER_ALIVE_FAKE_SITE", fake_site.u8string()},
              {"CALIPER_DATA_DIR", data_dir.u8string()},
              {"CALIPER_LOAD_LOG", log2.u8string()}});
         REQUIRE(rc2 == 0);
@@ -751,6 +900,76 @@ TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details 
         CHECK_FALSE(host_log2.first_launch_torch());
     }
 #endif
+}
+
+TEST_CASE("alive launch log: uint64 tid parsing, closing earlier stages on run.step, chunked polling, and bounds") {
+    // Column 6 tid above INT64_MAX (up to UINT64_MAX) must parse cleanly and close prior active stages on run.step.
+    LaunchLog log;
+    log.note_launch_started(10'000'000'000LL, "MPS");
+    REQUIRE(log.ingest_tsv_line(
+        "launch.torch_import.begin\tfirst_launch=1\t10200000000\t10200000000\t-1\t4201\t18446744073709551615"));
+    CHECK(log.first_launch_scan_active());
+    CHECK(log.stage(LaunchStageKey::python).state == LaunchStageState::done);
+    CHECK(log.stage(LaunchStageKey::pytorch_import).state == LaunchStageState::active);
+
+    // Jump straight to run.step with an unsigned 64-bit tid > INT64_MAX (no explicit torch_import end row).
+    REQUIRE(log.ingest_tsv_line(
+        "run.step\tstep=1\t15200000000\t15400000000\t1\t4201\t18446744073709551615"));
+    CHECK(log.complete());
+    CHECK_FALSE(log.first_launch_scan_active());
+    CHECK(log.stage(LaunchStageKey::pytorch_import).state == LaunchStageState::done);
+    CHECK(log.stage(LaunchStageKey::pytorch_import).label == "PyTorch import");
+    CHECK(log.stage(LaunchStageKey::pytorch_import).detail == "verified (first launch)");
+    CHECK(log.stage(LaunchStageKey::first_step).detail == "step 1");
+
+    // Also verify active device_warmup and python close when run.step arrives directly.
+    LaunchLog direct_log;
+    direct_log.note_launch_started(1'000'000'000LL, "CUDA");
+    REQUIRE(direct_log.ingest_tsv_line("launch.device_warmup.begin\tcuda\t1200000000\t1200000000\t-1\t9\t9223372036854775808"));
+    REQUIRE(direct_log.ingest_tsv_line("run.first_publish\tstep=0\t2200000000\t2300000000\t0\t9\t9223372036854775808"));
+    CHECK(direct_log.stage(LaunchStageKey::python).state == LaunchStageState::done);
+    CHECK(direct_log.stage(LaunchStageKey::device_warmup).state == LaunchStageState::done);
+    CHECK(direct_log.stage(LaunchStageKey::first_step).state == LaunchStageState::done);
+
+    // Chunked polling (> 64 KiB) across chunk boundaries + path switch resets offset.
+    const fs::path tmp = fresh_test_dir("launch-log-chunked");
+    const fs::path big_file = tmp / "big.tsv";
+    const fs::path other_file = tmp / "other.tsv";
+    std::string payload;
+    payload.reserve(90 * 1024);
+    for (int i = 0; i < 1500; ++i) {
+        const std::int64_t t = 10'000'000'000LL + static_cast<std::int64_t>(i) * 1'000'000LL;
+        payload += "run.cadence\tframe_" + std::to_string(i) + "\t" + std::to_string(t) + "\t" +
+                   std::to_string(t + 500'000LL) + "\t" + std::to_string(i) +
+                   "\t100\t18446744073709551615\n";
+    }
+    payload += "launch.first_step\tstep=1\t20000000000\t20100000000\t1\t100\t18446744073709551615\n";
+    REQUIRE(payload.size() > 70 * 1024);
+    write_bytes(big_file, payload);
+
+    LaunchLog chunk_log;
+    CHECK(chunk_log.poll_load_log_file(big_file.u8string()) == 1501);
+    CHECK(chunk_log.complete());
+    CHECK(chunk_log.file_offset() == payload.size());
+
+    write_bytes(other_file, "launch.python\tready\t1000\t2000\t-1\t1\t18446744073709551615\n");
+    CHECK(chunk_log.poll_load_log_file(other_file.u8string()) == 1);
+    CHECK(chunk_log.file_offset() < payload.size());
+
+    // Bounds safety for format_elapsed_seconds and LaunchStageEntry::elapsed_seconds.
+    CHECK(format_elapsed_seconds(-5.0) == "0 ms");
+    CHECK(format_elapsed_seconds(std::numeric_limits<double>::quiet_NaN()) == "0 ms");
+    CHECK(format_elapsed_seconds(std::numeric_limits<double>::infinity()) == "0 ms");
+    CHECK_FALSE(format_elapsed_seconds(1.0e300).empty());
+
+    LaunchStageEntry entry;
+    entry.state = LaunchStageState::done;
+    entry.start_ns = std::numeric_limits<std::int64_t>::min();
+    entry.end_ns = 1000;
+    CHECK(entry.elapsed_seconds(0) > 0.0);
+    entry.start_ns = 5000;
+    entry.end_ns = 1000;
+    CHECK(entry.elapsed_seconds(0) == doctest::Approx(0.0));
 }
 
 // ---- 8. View Loading Reason Lines -------------------------------------------
@@ -781,6 +1000,15 @@ TEST_CASE("alive reason lines: exact strings and all-at-once reveal once ready")
     g = evaluate_view_reason(in);
     CHECK_FALSE(g.covered);
     CHECK(g.reason_line.empty());
+
+    // Negative total_pieces must not overflow signed arithmetic.
+    ReasonLineInput neg_in;
+    neg_in.total_pieces = std::numeric_limits<int>::min();
+    neg_in.compiled_pieces = 5;
+    neg_in.installing_gpu_programs = 1;
+    g = evaluate_view_reason(neg_in);
+    CHECK(g.covered);
+    CHECK(g.reason_line == "installing GPU programs");
 }
 
 // ---- 9. Headless Dear ImGui Render + Click Interaction + Zero ImGui Errors --

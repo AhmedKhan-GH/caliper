@@ -4,6 +4,8 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <vector>
@@ -52,6 +54,24 @@ bool parse_i64(std::string_view token, std::int64_t* out) {
     if (res.ec != std::errc{} || res.ptr != end) return false;
     *out = val;
     return true;
+}
+
+bool parse_u64(std::string_view token, std::uint64_t* out) {
+    if (token.empty() || !out) return false;
+    std::uint64_t val = 0;
+    const char* begin = token.data();
+    const char* end = token.data() + token.size();
+    const auto res = std::from_chars(begin, end, val);
+    if (res.ec != std::errc{} || res.ptr != end) return false;
+    *out = val;
+    return true;
+}
+
+double diff_ns_to_seconds(std::int64_t end_ns, std::int64_t start_ns) {
+    if (end_ns <= start_ns) return 0.0;
+    const std::uint64_t delta =
+        static_cast<std::uint64_t>(end_ns) - static_cast<std::uint64_t>(start_ns);
+    return static_cast<double>(delta) * 1e-9;
 }
 
 bool item_has_first_launch_true(std::string_view item) {
@@ -106,21 +126,25 @@ std::string format_two_digits(std::int64_t value) {
 }  // namespace
 
 std::string format_elapsed_seconds(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0.0) seconds = 0.0;
-    const auto ms = static_cast<std::int64_t>(std::llround(seconds * 1000.0));
-    if (ms < 1000) {
-        return std::to_string(ms) + " ms";
-    }
-    if (ms < 10000) {
-        const auto hundredths = static_cast<std::int64_t>(std::llround(seconds * 100.0));
-        if (hundredths < 1000) {
-            return std::to_string(hundredths / 100) + "." + format_two_digits(hundredths % 100) + " s";
+    if (!std::isfinite(seconds) || seconds <= 0.0) return "0 ms";
+    constexpr double kMaxFormatSeconds = 1.0e12;
+    if (seconds > kMaxFormatSeconds) seconds = kMaxFormatSeconds;
+    if (seconds < 60.0) {
+        const auto ms = static_cast<std::int64_t>(std::llround(seconds * 1000.0));
+        if (ms < 1000) {
+            return std::to_string(ms) + " ms";
         }
-    }
-    if (ms < 60000) {
-        const auto tenths = static_cast<std::int64_t>(std::llround(seconds * 10.0));
-        if (tenths < 600) {
-            return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " s";
+        if (ms < 10000) {
+            const auto hundredths = static_cast<std::int64_t>(std::llround(seconds * 100.0));
+            if (hundredths < 1000) {
+                return std::to_string(hundredths / 100) + "." + format_two_digits(hundredths % 100) + " s";
+            }
+        }
+        if (ms < 60000) {
+            const auto tenths = static_cast<std::int64_t>(std::llround(seconds * 10.0));
+            if (tenths < 600) {
+                return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " s";
+            }
         }
     }
     const auto whole_seconds = static_cast<std::int64_t>(std::llround(seconds));
@@ -135,11 +159,11 @@ double LaunchStageEntry::elapsed_seconds(std::int64_t now_ns) const {
             return 0.0;
         case LaunchStageState::active:
             if (start_ns <= 0 || now_ns <= start_ns) return 0.0;
-            return static_cast<double>(now_ns - start_ns) * 1e-9;
+            return diff_ns_to_seconds(now_ns, start_ns);
         case LaunchStageState::done:
         case LaunchStageState::failed:
-            if (end_ns <= start_ns) return 0.0;
-            return static_cast<double>(end_ns - start_ns) * 1e-9;
+            if (end_ns < start_ns) return 0.0;
+            return diff_ns_to_seconds(end_ns, start_ns);
     }
     return 0.0;
 }
@@ -163,6 +187,7 @@ void LaunchLog::reset(std::string_view device_backend) {
     first_launch_torch_ = false;
     launch_start_ns_ = 0;
     launch_end_ns_ = 0;
+    last_path_.clear();
     file_offset_ = 0;
     gpu_program_ids_.clear();
     gpu_program_count_ = 0;
@@ -188,20 +213,27 @@ void LaunchLog::note_host_python_started(std::int64_t now_ns) {
     }
 }
 
+void LaunchLog::close_active_earlier_stages(std::int64_t close_ns) {
+    for (std::size_t i = 0; i < static_cast<std::size_t>(LaunchStageKey::first_step); ++i) {
+        if (stages_[i].state == LaunchStageState::active) {
+            stages_[i].state = LaunchStageState::done;
+            stages_[i].end_ns = std::max({stages_[i].start_ns, stages_[i].end_ns, close_ns});
+            if (stages_[i].key == LaunchStageKey::pytorch_import) {
+                stages_[i].label = "PyTorch import";
+                if (first_launch_torch_ && stages_[i].detail.empty()) {
+                    stages_[i].detail = "verified (first launch)";
+                }
+            }
+        }
+    }
+}
+
 void LaunchLog::note_first_step_received(std::int64_t step, std::int64_t now_ns) {
     LaunchStageEntry& fs = stage_mut(LaunchStageKey::first_step);
     if (fs.state == LaunchStageState::done) return;
 
     // Close any still-active earlier stage cleanly once the first step lands.
-    for (std::size_t i = 0; i < static_cast<std::size_t>(LaunchStageKey::first_step); ++i) {
-        if (stages_[i].state == LaunchStageState::active) {
-            stages_[i].state = LaunchStageState::done;
-            stages_[i].end_ns = std::max(stages_[i].start_ns, now_ns);
-            if (stages_[i].key == LaunchStageKey::pytorch_import) {
-                stages_[i].label = "PyTorch import";
-            }
-        }
-    }
+    close_active_earlier_stages(now_ns);
 
     std::int64_t prev_end = launch_start_ns_;
     for (std::size_t i = 0; i < static_cast<std::size_t>(LaunchStageKey::first_step); ++i) {
@@ -283,9 +315,9 @@ bool LaunchLog::ingest_tsv_line(std::string_view line) {
     std::int64_t end_ns = 0;
     std::int64_t step = -1;
     std::int64_t pid = 0;
-    std::int64_t tid = 0;
+    std::uint64_t tid = 0;
     if (stage_name.empty() || !parse_i64(cols[2], &start_ns) || !parse_i64(cols[3], &end_ns) ||
-        !parse_i64(cols[4], &step) || !parse_i64(cols[5], &pid) || !parse_i64(cols[6], &tid)) {
+        !parse_i64(cols[4], &step) || !parse_i64(cols[5], &pid) || !parse_u64(cols[6], &tid)) {
         return false;
     }
     if (start_ns <= 0 || end_ns < start_ns) return false;
@@ -453,11 +485,7 @@ bool LaunchLog::ingest_tsv_line(std::string_view line) {
     if (stage_name == "launch.first_step" || stage_name == "run.step" || stage_name == "run.first_publish") {
         LaunchStageEntry& fs = stage_mut(LaunchStageKey::first_step);
         if (fs.state != LaunchStageState::done) {
-            LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
-            if (gpu.state == LaunchStageState::active) {
-                gpu.state = LaunchStageState::done;
-                gpu.end_ns = std::max(gpu.end_ns, end_ns);
-            }
+            close_active_earlier_stages(start_ns);
             fs.state = LaunchStageState::done;
             fs.start_ns = start_ns;
             fs.end_ns = end_ns;
@@ -481,7 +509,12 @@ std::size_t LaunchLog::poll_load_log_file(const std::string& path, std::int64_t 
     (void)now_ns;
     if (path.empty()) return 0;
 
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    if (path != last_path_) {
+        last_path_ = path;
+        file_offset_ = 0;
+    }
+
+    std::ifstream stream(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!stream.is_open()) return 0;
 
     const std::ifstream::pos_type end_pos = stream.tellg();
@@ -491,32 +524,76 @@ std::size_t LaunchLog::poll_load_log_file(const std::string& path, std::int64_t 
         file_offset_ = 0;
     }
     if (file_size == file_offset_) return 0;
-
-    const auto to_read = static_cast<std::size_t>(file_size - file_offset_);
-    stream.seekg(static_cast<std::streamoff>(file_offset_), std::ios::beg);
-    std::string buffer(to_read, '\0');
-    stream.read(buffer.data(), static_cast<std::streamsize>(to_read));
-    const auto bytes_read = static_cast<std::size_t>(stream.gcount());
-    buffer.resize(bytes_read);
-
-    std::size_t consumed_bytes = 0;
-    std::size_t ingested_lines = 0;
-    std::size_t line_start = 0;
-    while (line_start < buffer.size()) {
-        const std::size_t nl = buffer.find('\n', line_start);
-        if (nl == std::string::npos) {
-            // Incomplete append in progress: leave unconsumed for the next poll.
-            break;
-        }
-        const std::string_view line(buffer.data() + line_start, nl - line_start);
-        if (ingest_tsv_line(line)) {
-            ++ingested_lines;
-        }
-        consumed_bytes = nl + 1;
-        line_start = consumed_bytes;
+    if (file_offset_ > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+        return 0;
     }
 
-    file_offset_ += static_cast<std::uint64_t>(consumed_bytes);
+    stream.seekg(static_cast<std::streamoff>(file_offset_), std::ios::beg);
+    if (!stream.good()) return 0;
+
+    constexpr std::size_t kChunkBytes = 64 * 1024;
+    constexpr std::size_t kMaxLineBytes = 1024 * 1024;
+    std::array<char, kChunkBytes> chunk{};
+    std::string pending;
+    std::uint64_t remaining = file_size - file_offset_;
+    std::uint64_t consumed_bytes = 0;
+    std::size_t ingested_lines = 0;
+    bool skipping_oversized_line = false;
+    std::uint64_t skipped_bytes = 0;
+
+    while (remaining > 0) {
+        const std::size_t to_read = static_cast<std::size_t>(
+            std::min<std::uint64_t>(remaining, static_cast<std::uint64_t>(kChunkBytes)));
+        stream.read(chunk.data(), static_cast<std::streamsize>(to_read));
+        const auto bytes_read = static_cast<std::size_t>(stream.gcount());
+        if (bytes_read == 0) break;
+        remaining -= static_cast<std::uint64_t>(bytes_read);
+
+        std::size_t pos = 0;
+        while (pos < bytes_read) {
+            const void* nl_ptr = std::memchr(chunk.data() + pos, '\n', bytes_read - pos);
+            if (!nl_ptr) {
+                const std::size_t tail = bytes_read - pos;
+                if (skipping_oversized_line) {
+                    skipped_bytes += static_cast<std::uint64_t>(tail);
+                } else if (pending.size() + tail > kMaxLineBytes) {
+                    skipping_oversized_line = true;
+                    skipped_bytes = static_cast<std::uint64_t>(pending.size() + tail);
+                    pending.clear();
+                } else {
+                    pending.append(chunk.data() + pos, tail);
+                }
+                break;
+            }
+            const std::size_t nl_offset =
+                static_cast<std::size_t>(static_cast<const char*>(nl_ptr) - chunk.data());
+            const std::size_t seg_len = nl_offset - pos;
+            if (skipping_oversized_line) {
+                consumed_bytes += skipped_bytes + static_cast<std::uint64_t>(seg_len + 1);
+                skipping_oversized_line = false;
+                skipped_bytes = 0;
+            } else if (pending.empty()) {
+                const std::string_view line(chunk.data() + pos, seg_len);
+                if (ingest_tsv_line(line)) {
+                    ++ingested_lines;
+                }
+                consumed_bytes += static_cast<std::uint64_t>(seg_len + 1);
+            } else {
+                const std::size_t prev_pending = pending.size();
+                if (prev_pending + seg_len <= kMaxLineBytes) {
+                    pending.append(chunk.data() + pos, seg_len);
+                    if (ingest_tsv_line(pending)) {
+                        ++ingested_lines;
+                    }
+                }
+                consumed_bytes += static_cast<std::uint64_t>(prev_pending + seg_len + 1);
+                pending.clear();
+            }
+            pos = nl_offset + 1;
+        }
+    }
+
+    file_offset_ += consumed_bytes;
     return ingested_lines;
 }
 
@@ -531,7 +608,7 @@ bool LaunchLog::complete() const {
 double LaunchLog::total_elapsed_seconds(std::int64_t now_ns) const {
     if (complete()) {
         if (launch_start_ns_ > 0 && launch_end_ns_ >= launch_start_ns_) {
-            return static_cast<double>(launch_end_ns_ - launch_start_ns_) * 1e-9;
+            return diff_ns_to_seconds(launch_end_ns_, launch_start_ns_);
         }
         double sum = 0.0;
         for (const auto& entry : stages_) {
@@ -540,7 +617,7 @@ double LaunchLog::total_elapsed_seconds(std::int64_t now_ns) const {
         return sum;
     }
     if (launch_start_ns_ > 0 && now_ns > launch_start_ns_) {
-        return static_cast<double>(now_ns - launch_start_ns_) * 1e-9;
+        return diff_ns_to_seconds(now_ns, launch_start_ns_);
     }
     return 0.0;
 }

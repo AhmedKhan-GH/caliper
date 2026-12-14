@@ -48,13 +48,15 @@ ViewGateStatus evaluate_view_reason(const ReasonLineInput& in) {
         return {true, "starting Python"};
     }
 
-    const int compiled = std::max(0, in.compiled_pieces);
-    const int uncompiled = in.total_pieces - compiled;
-    if (in.total_pieces > 0 && uncompiled > 0) {
-        if (uncompiled == 1) {
-            return {true, "compiling 1 piece"};
+    if (in.total_pieces > 0) {
+        const int compiled = std::max(0, in.compiled_pieces);
+        const int uncompiled = in.total_pieces - compiled;
+        if (uncompiled > 0) {
+            if (uncompiled == 1) {
+                return {true, "compiling 1 piece"};
+            }
+            return {true, "compiling " + std::to_string(uncompiled) + " pieces"};
         }
-        return {true, "compiling " + std::to_string(uncompiled) + " pieces"};
     }
 
     if (in.installing_gpu_programs > 0) {

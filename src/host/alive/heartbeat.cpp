@@ -34,10 +34,6 @@ bool is_active_stepping_state(std::string_view raw_state) {
     return raw_state == "running" || raw_state == "stepping";
 }
 
-bool is_still_pulse_state(std::string_view raw_state) {
-    return raw_state == "paused" || raw_state == "finished" || raw_state == "none" || raw_state.empty();
-}
-
 std::string normalize_display_state(std::string_view raw_state, bool attached, bool producer_alive) {
     if (!attached) return "idle";
     if (!producer_alive) {
@@ -109,6 +105,7 @@ HeartbeatSnapshot HeartbeatTracker::update(const HeartbeatInput& input) {
     if (!input.attached) {
         has_last_step_ = false;
         last_step_ = 0;
+        has_last_pulse_ = false;
         last_pulse_ns_ = 0;
         arrivals_.clear();
         return snapshot(input.now_ns);
@@ -116,14 +113,14 @@ HeartbeatSnapshot HeartbeatTracker::update(const HeartbeatInput& input) {
 
     if (!active_stepping) {
         arrivals_.clear();
-    }
-    if (!input.producer_alive || is_still_pulse_state(raw)) {
+        has_last_pulse_ = false;
         last_pulse_ns_ = 0;
     }
 
     if (!input.has_step) {
         has_last_step_ = false;
         last_step_ = 0;
+        has_last_pulse_ = false;
         last_pulse_ns_ = 0;
         arrivals_.clear();
         return snapshot(input.now_ns);
@@ -151,12 +148,10 @@ HeartbeatSnapshot HeartbeatTracker::update(const HeartbeatInput& input) {
             }
             arrivals_.push_back(Arrival{input.now_ns, input.step});
             ++received_steps_;
+            has_last_pulse_ = true;
             last_pulse_ns_ = input.now_ns;
         } else if (step_advanced && input.producer_alive) {
             ++received_steps_;
-            if (!is_still_pulse_state(raw)) {
-                last_pulse_ns_ = input.now_ns;
-            }
         }
     }
 
@@ -174,10 +169,13 @@ HeartbeatSnapshot HeartbeatTracker::snapshot(std::int64_t now_ns) const {
     if (attached_ && producer_alive_ && is_active_stepping_state(raw_state_) && arrivals_.size() >= 2) {
         const Arrival& oldest = arrivals_.front();
         const Arrival& newest = arrivals_.back();
-        const std::int64_t dt_ns = newest.t_ns - oldest.t_ns;
-        const std::int64_t dstep = newest.step - oldest.step;
-        if (dt_ns > 0 && dstep > 0) {
-            const double rate = static_cast<double>(dstep) / (static_cast<double>(dt_ns) * 1e-9);
+        if (newest.t_ns > oldest.t_ns && newest.step > oldest.step) {
+            const std::uint64_t dt_ns =
+                static_cast<std::uint64_t>(newest.t_ns) - static_cast<std::uint64_t>(oldest.t_ns);
+            const std::uint64_t dstep =
+                static_cast<std::uint64_t>(newest.step) - static_cast<std::uint64_t>(oldest.step);
+            const double dt_s = static_cast<double>(dt_ns) * 1e-9;
+            const double rate = static_cast<double>(dstep) / dt_s;
             if (std::isfinite(rate) && rate > 0.0) {
                 snap.has_rate = true;
                 snap.steps_per_sec = rate;
@@ -190,14 +188,15 @@ HeartbeatSnapshot HeartbeatTracker::snapshot(std::int64_t now_ns) const {
 }
 
 float HeartbeatTracker::pulse_intensity(std::int64_t now_ns) const {
-    if (!attached_ || !producer_alive_ || is_still_pulse_state(raw_state_)) {
+    if (!attached_ || !producer_alive_ || !is_active_stepping_state(raw_state_)) {
         return 0.0f;
     }
-    if (last_pulse_ns_ <= 0 || now_ns < last_pulse_ns_) {
+    if (!has_last_pulse_ || now_ns < last_pulse_ns_) {
         return 0.0f;
     }
-    const std::int64_t elapsed_ns = now_ns - last_pulse_ns_;
-    if (elapsed_ns >= kStepPulseDecayNs) {
+    const std::uint64_t elapsed_ns =
+        static_cast<std::uint64_t>(now_ns) - static_cast<std::uint64_t>(last_pulse_ns_);
+    if (elapsed_ns >= static_cast<std::uint64_t>(kStepPulseDecayNs)) {
         return 0.0f;
     }
     const float progress = static_cast<float>(elapsed_ns) / static_cast<float>(kStepPulseDecayNs);
@@ -212,6 +211,7 @@ void HeartbeatTracker::reset() {
     has_last_step_ = false;
     last_step_ = 0;
     received_steps_ = 0;
+    has_last_pulse_ = false;
     last_pulse_ns_ = 0;
     arrivals_.clear();
 }

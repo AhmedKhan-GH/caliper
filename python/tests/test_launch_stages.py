@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
-import importlib
 import importlib.util
 import json
 import os
@@ -15,7 +13,7 @@ import time
 import pytest
 
 
-MODULE_PATH = Path(__file__).resolve().parents[2] / "python" / "caliper" / "_launch_stages.py"
+MODULE_PATH = Path(__file__).resolve().parents[1] / "caliper" / "_launch_stages.py"
 
 
 def _load_launch_stages_standalone():
@@ -204,55 +202,50 @@ def test_non_darwin_always_reports_first_launch_zero(tmp_path: Path):
     assert not (data_dir / "torch-verified.json").exists()
 
 
-def test_all_stage_emitters_and_m27_tsv_format(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_all_stage_emitters_and_m27_tsv_format(tmp_path: Path):
     """Every stage emitter writes valid 7-column M27 TSV rows with end_ns >= start_ns."""
-    ls = _load_launch_stages_standalone()
     fake_site = tmp_path / "site"
     _make_fake_torch_package(fake_site, b"fake-macho-all-stages")
     data_dir = tmp_path / "data"
     log_path = tmp_path / "load.tsv"
 
-    monkeypatch.setenv("CALIPER_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("CALIPER_LOAD_LOG", str(log_path))
-    monkeypatch.syspath_prepend(str(fake_site))
-    monkeypatch.delitem(sys.modules, "torch", raising=False)
-    importlib.invalidate_caches()
-
-    orig_import = builtins.__import__
-    try:
-        spawn_ns = time.monotonic_ns()
-        recorder = ls.LaunchStageRecorder(
-            log_path=log_path,
-            stamp_path=data_dir / "torch-verified.json",
-            platform_override="darwin",
-            spawn_ns=spawn_ns,
-        )
-
-        # 1. Python ready
-        py_ready_ns = recorder.record_python_ready()
-        assert py_ready_ns >= spawn_ns
-
-        # 2. Torch import hook (idempotent install)
-        assert recorder.install_torch_import_hook() is True
-        assert recorder.install_torch_import_hook() is False
-        import torch  # noqa: F401
-        assert builtins.__import__ is orig_import
-
-        # 3. MPS device warm-up
-        with recorder.device_warmup("mps"):
-            pass
-
-        # 4. GPU programs installed
-        prog_start = time.monotonic_ns()
-        recorder.record_gpu_programs_installed(count=4, start_ns=prog_start)
-
-        # 5. First step (recorder ignores duplicate first-step calls)
-        step_start = time.monotonic_ns()
-        recorder.record_first_step(step=1, start_ns=step_start)
-        recorder.record_first_step(step=2, start_ns=step_start)
-    finally:
-        ls.uninstall_torch_import_hook()
-        builtins.__import__ = orig_import
+    script = (
+        "import builtins, importlib.util, os, sys, time\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, os.environ['CALIPER_TEST_FAKE_SITE'])\n"
+        "spec = importlib.util.spec_from_file_location('_ls', os.environ['CALIPER_TEST_MODULE_PATH'])\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "orig_import = builtins.__import__\n"
+        "spawn_ns = time.monotonic_ns()\n"
+        "recorder = ls.LaunchStageRecorder(\n"
+        "    log_path=Path(os.environ['CALIPER_LOAD_LOG']),\n"
+        "    stamp_path=Path(os.environ['CALIPER_DATA_DIR']) / 'torch-verified.json',\n"
+        "    platform_override='darwin',\n"
+        "    spawn_ns=spawn_ns,\n"
+        ")\n"
+        "py_ready_ns = recorder.record_python_ready()\n"
+        "assert py_ready_ns >= spawn_ns\n"
+        "assert recorder.install_torch_import_hook() is True\n"
+        "assert recorder.install_torch_import_hook() is False\n"
+        "import torch\n"
+        "assert getattr(torch, 'FAKE_TORCH', False) is True\n"
+        "assert builtins.__import__ is orig_import\n"
+        "with recorder.device_warmup('mps'):\n"
+        "    pass\n"
+        "prog_start = time.monotonic_ns()\n"
+        "recorder.record_gpu_programs_installed(count=4, start_ns=prog_start)\n"
+        "step_start = time.monotonic_ns()\n"
+        "recorder.record_first_step(step=1, start_ns=step_start)\n"
+        "recorder.record_first_step(step=2, start_ns=step_start)\n"
+    )
+    env = os.environ.copy()
+    env["CALIPER_DATA_DIR"] = str(data_dir)
+    env["CALIPER_LOAD_LOG"] = str(log_path)
+    env["CALIPER_TEST_FAKE_SITE"] = str(fake_site)
+    env["CALIPER_TEST_MODULE_PATH"] = str(MODULE_PATH)
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
     rows = _parse_m27_tsv(log_path)
     stages = [r["stage"] for r in rows]
@@ -279,9 +272,8 @@ def test_all_stage_emitters_and_m27_tsv_format(tmp_path: Path, monkeypatch: pyte
     assert rows[6]["step"] == 1
 
 
-def test_torch_import_hook_restores_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_torch_import_hook_restores_on_failure(tmp_path: Path):
     """A failing import torch must restore builtins.__import__ and must not write a stamp."""
-    ls = _load_launch_stages_standalone()
     fake_site = tmp_path / "broken_site"
     pkg = fake_site / "torch"
     pkg.mkdir(parents=True)
@@ -290,28 +282,180 @@ def test_torch_import_hook_restores_on_failure(tmp_path: Path, monkeypatch: pyte
     stamp_path = tmp_path / "torch-verified.json"
     log_path = tmp_path / "fail.tsv"
 
-    monkeypatch.syspath_prepend(str(fake_site))
-    monkeypatch.delitem(sys.modules, "torch", raising=False)
-    importlib.invalidate_caches()
+    script = (
+        "import builtins, importlib.util, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, os.environ['CALIPER_TEST_FAKE_SITE'])\n"
+        "spec = importlib.util.spec_from_file_location('_ls', os.environ['CALIPER_TEST_MODULE_PATH'])\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "orig_import = builtins.__import__\n"
+        "assert ls.install_torch_import_hook(\n"
+        "    log_path=Path(os.environ['CALIPER_LOAD_LOG']),\n"
+        "    stamp_path=Path(os.environ['CALIPER_TEST_STAMP']),\n"
+        "    platform_override='darwin',\n"
+        ") is True\n"
+        "raised = False\n"
+        "try:\n"
+        "    import torch\n"
+        "except RuntimeError as exc:\n"
+        "    assert 'broken torch binary' in str(exc)\n"
+        "    raised = True\n"
+        "assert raised\n"
+        "assert builtins.__import__ is orig_import\n"
+        "assert ls._ACTIVE_HOOK is None\n"
+    )
+    env = os.environ.copy()
+    env["CALIPER_LOAD_LOG"] = str(log_path)
+    env["CALIPER_TEST_FAKE_SITE"] = str(fake_site)
+    env["CALIPER_TEST_STAMP"] = str(stamp_path)
+    env["CALIPER_TEST_MODULE_PATH"] = str(MODULE_PATH)
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
-    orig_import = builtins.__import__
-    try:
-        assert ls.install_torch_import_hook(
-            log_path=log_path,
-            stamp_path=stamp_path,
-            platform_override="darwin",
-        ) is True
-        with pytest.raises(RuntimeError, match="broken torch binary"):
-            import torch  # noqa: F401
-        assert builtins.__import__ is orig_import
-        assert not stamp_path.exists()
-    finally:
-        ls.uninstall_torch_import_hook()
-        builtins.__import__ = orig_import
-
+    assert not stamp_path.exists()
     rows = _parse_m27_tsv(log_path)
     assert [r["stage"] for r in rows] == ["launch.torch_import.begin", "launch.torch_import.failed"]
     assert rows[1]["item"] == "RuntimeError"
+
+
+def test_torch_import_hook_restores_when_find_spec_raises(tmp_path: Path):
+    """An unexpected exception inside find_spec during _hooked_import must restore builtins.__import__."""
+    fake_site = tmp_path / "finder_site"
+    _make_fake_torch_package(fake_site, b"fake-macho-finder")
+    stamp_path = tmp_path / "torch-verified.json"
+    log_path = tmp_path / "finder_error.tsv"
+
+    script = (
+        "import builtins, importlib.util, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, os.environ['CALIPER_TEST_FAKE_SITE'])\n"
+        "spec = importlib.util.spec_from_file_location('_ls', os.environ['CALIPER_TEST_MODULE_PATH'])\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "orig_import = builtins.__import__\n"
+        "def exploding_find_spec(name, package=None):\n"
+        "    raise RuntimeError('custom meta_path finder failure')\n"
+        "importlib.util.find_spec = exploding_find_spec\n"
+        "assert ls.install_torch_import_hook(\n"
+        "    log_path=Path(os.environ['CALIPER_LOAD_LOG']),\n"
+        "    stamp_path=Path(os.environ['CALIPER_TEST_STAMP']),\n"
+        "    platform_override='darwin',\n"
+        ") is True\n"
+        "raised = False\n"
+        "try:\n"
+        "    import torch\n"
+        "except RuntimeError as exc:\n"
+        "    assert 'custom meta_path finder failure' in str(exc)\n"
+        "    raised = True\n"
+        "assert raised, 'expected RuntimeError from exploding find_spec'\n"
+        "assert builtins.__import__ is orig_import, 'builtins.__import__ stayed wrapped after find_spec error'\n"
+        "assert ls._ACTIVE_HOOK is None, '_ACTIVE_HOOK was not cleared after find_spec error'\n"
+        "import json\n"
+        "assert json is not None\n"
+    )
+    env = os.environ.copy()
+    env["CALIPER_LOAD_LOG"] = str(log_path)
+    env["CALIPER_TEST_FAKE_SITE"] = str(fake_site)
+    env["CALIPER_TEST_STAMP"] = str(stamp_path)
+    env["CALIPER_TEST_MODULE_PATH"] = str(MODULE_PATH)
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert not stamp_path.exists()
+    assert not log_path.exists()
+
+
+def test_pre_imported_torch_skips_bogus_span(tmp_path: Path):
+    """Pre-imported torch skips hook install and avoids emitting bogus spans on torch.nn imports."""
+    fake_site = tmp_path / "preloaded_site"
+    pkg = fake_site / "torch"
+    (pkg / "lib").mkdir(parents=True)
+    (pkg / "lib" / "libtorch_cpu.dylib").write_bytes(b"fake-macho-preloaded")
+    (pkg / "nn.py").write_text("SUBMOD = True\n", encoding="utf-8")
+    (pkg / "__init__.py").write_text("PRELOADED = True\n", encoding="utf-8")
+
+    stamp_path = tmp_path / "torch-verified.json"
+    log_path = tmp_path / "preloaded.tsv"
+
+    # Case 1: torch already in sys.modules before install_torch_import_hook().
+    script1 = (
+        "import builtins, importlib.util, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, os.environ['CALIPER_TEST_FAKE_SITE'])\n"
+        "import torch\n"
+        "spec = importlib.util.spec_from_file_location('_ls', os.environ['CALIPER_TEST_MODULE_PATH'])\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "orig_import = builtins.__import__\n"
+        "installed = ls.install_torch_import_hook(\n"
+        "    log_path=Path(os.environ['CALIPER_LOAD_LOG']),\n"
+        "    stamp_path=Path(os.environ['CALIPER_TEST_STAMP']),\n"
+        "    platform_override='darwin',\n"
+        ")\n"
+        "assert installed is False\n"
+        "assert builtins.__import__ is orig_import\n"
+        "import torch.nn\n"
+        "assert torch.nn.SUBMOD is True\n"
+    )
+    env = os.environ.copy()
+    env["CALIPER_LOAD_LOG"] = str(log_path)
+    env["CALIPER_TEST_FAKE_SITE"] = str(fake_site)
+    env["CALIPER_TEST_STAMP"] = str(stamp_path)
+    env["CALIPER_TEST_MODULE_PATH"] = str(MODULE_PATH)
+    proc1 = subprocess.run([sys.executable, "-c", script1], env=env, capture_output=True, text=True, check=False)
+    assert proc1.returncode == 0, f"Case 1 failed:\nSTDOUT:\n{proc1.stdout}\nSTDERR:\n{proc1.stderr}"
+    assert not log_path.exists()
+    assert not stamp_path.exists()
+
+    # Case 2: torch populated in sys.modules after hook install before importing torch.nn.
+    script2 = (
+        "import builtins, importlib.util, os, sys, types\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, os.environ['CALIPER_TEST_FAKE_SITE'])\n"
+        "spec = importlib.util.spec_from_file_location('_ls', os.environ['CALIPER_TEST_MODULE_PATH'])\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "orig_import = builtins.__import__\n"
+        "assert ls.install_torch_import_hook(\n"
+        "    log_path=Path(os.environ['CALIPER_LOAD_LOG']),\n"
+        "    stamp_path=Path(os.environ['CALIPER_TEST_STAMP']),\n"
+        "    platform_override='darwin',\n"
+        ") is True\n"
+        "stub_pkg = types.ModuleType('torch')\n"
+        "stub_pkg.__path__ = [str(Path(os.environ['CALIPER_TEST_FAKE_SITE']) / 'torch')]\n"
+        "sys.modules['torch'] = stub_pkg\n"
+        "import torch.nn\n"
+        "assert torch.nn.SUBMOD is True\n"
+        "assert builtins.__import__ is orig_import\n"
+        "assert ls._ACTIVE_HOOK is None\n"
+    )
+    proc2 = subprocess.run([sys.executable, "-c", script2], env=env, capture_output=True, text=True, check=False)
+    assert proc2.returncode == 0, f"Case 2 failed:\nSTDOUT:\n{proc2.stdout}\nSTDERR:\n{proc2.stderr}"
+    assert not log_path.exists()
+    assert not stamp_path.exists()
+
+
+def test_record_stage_loops_on_short_os_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Short os.write calls must loop until every UTF-8 byte of the M27 row is written."""
+    ls = _load_launch_stages_standalone()
+    log_path = tmp_path / "short_write.tsv"
+    real_write = os.write
+    calls = 0
+
+    def short_write(fd: int, data) -> int:
+        nonlocal calls
+        calls += 1
+        chunk = bytes(data)[:5]
+        return real_write(fd, chunk)
+
+    monkeypatch.setattr(os, "write", short_write)
+    t0 = time.monotonic_ns()
+    assert ls.record_stage("launch.device_warmup", "mps-check-\u00b7-ok", t0, t0 + 1000, -1, log_path=log_path) is True
+    assert calls > 3
+    rows = _parse_m27_tsv(log_path)
+    assert len(rows) == 1
+    assert rows[0]["stage"] == "launch.device_warmup"
+    assert rows[0]["item"] == "mps-check-\u00b7-ok"
 
 
 def test_sanitize_and_unset_log_path_are_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -338,9 +482,8 @@ def test_fallback_stamp_path_uses_sys_prefix(tmp_path: Path, monkeypatch: pytest
     assert ls.resolve_torch_stamp_path() == tmp_path / "torch-verified.json"
 
 
-def test_nested_torch_imports_emit_single_span(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_nested_torch_imports_emit_single_span(tmp_path: Path):
     """Nested imports inside torch/__init__.py must emit exactly one begin/end pair."""
-    ls = _load_launch_stages_standalone()
     fake_site = tmp_path / "nested_site"
     pkg = fake_site / "torch"
     (pkg / "lib").mkdir(parents=True)
@@ -350,24 +493,31 @@ def test_nested_torch_imports_emit_single_span(tmp_path: Path, monkeypatch: pyte
 
     stamp_path = tmp_path / "torch-verified.json"
     log_path = tmp_path / "nested.tsv"
-    monkeypatch.syspath_prepend(str(fake_site))
-    monkeypatch.delitem(sys.modules, "torch", raising=False)
-    monkeypatch.delitem(sys.modules, "torch.nn", raising=False)
-    importlib.invalidate_caches()
 
-    orig_import = builtins.__import__
-    try:
-        ls.install_torch_import_hook(
-            log_path=log_path,
-            stamp_path=stamp_path,
-            platform_override="darwin",
-        )
-        import torch
-        assert torch.ANSWER == 42
-        assert builtins.__import__ is orig_import
-    finally:
-        ls.uninstall_torch_import_hook()
-        builtins.__import__ = orig_import
+    script = (
+        "import builtins, importlib.util, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, os.environ['CALIPER_TEST_FAKE_SITE'])\n"
+        "spec = importlib.util.spec_from_file_location('_ls', os.environ['CALIPER_TEST_MODULE_PATH'])\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "orig_import = builtins.__import__\n"
+        "assert ls.install_torch_import_hook(\n"
+        "    log_path=Path(os.environ['CALIPER_LOAD_LOG']),\n"
+        "    stamp_path=Path(os.environ['CALIPER_TEST_STAMP']),\n"
+        "    platform_override='darwin',\n"
+        ") is True\n"
+        "import torch\n"
+        "assert torch.ANSWER == 42\n"
+        "assert builtins.__import__ is orig_import\n"
+    )
+    env = os.environ.copy()
+    env["CALIPER_LOAD_LOG"] = str(log_path)
+    env["CALIPER_TEST_FAKE_SITE"] = str(fake_site)
+    env["CALIPER_TEST_STAMP"] = str(stamp_path)
+    env["CALIPER_TEST_MODULE_PATH"] = str(MODULE_PATH)
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
     rows = _parse_m27_tsv(log_path)
     assert [r["stage"] for r in rows] == ["launch.torch_import.begin", "launch.torch_import"]

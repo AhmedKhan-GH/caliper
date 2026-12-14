@@ -89,7 +89,13 @@ def record_stage(
             parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(os.fspath(target), os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
         try:
-            os.write(fd, payload)
+            view = memoryview(payload)
+            written = 0
+            while written < len(view):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    return False
+                written += n
         finally:
             os.close(fd)
         return True
@@ -271,6 +277,11 @@ def install_torch_import_hook(
     """
     global _ACTIVE_HOOK
     with _HOOK_LOCK:
+        if sys.modules.get("torch") is not None:
+            if _ACTIVE_HOOK is not None:
+                _restore_import_hook_locked(_ACTIVE_HOOK)
+            return False
+
         if _ACTIVE_HOOK is not None and not _ACTIVE_HOOK.done:
             _ACTIVE_HOOK.log_path = log_path
             _ACTIVE_HOOK.stamp_path = stamp_path
@@ -293,39 +304,43 @@ def install_torch_import_hook(
             with _HOOK_LOCK:
                 if state.done or state.in_progress:
                     return state.orig_import(name, globals, locals, fromlist, level)
+                if sys.modules.get("torch") is not None:
+                    _restore_import_hook_locked(state)
+                    return state.orig_import(name, globals, locals, fromlist, level)
                 state.in_progress = True
                 active_log = state.log_path
                 active_stamp = state.stamp_path
                 active_platform = state.platform_override
 
-            plat = active_platform if active_platform is not None else sys.platform
-            first = check_torch_first_launch(
-                platform_override=plat,
-                stamp_path=active_stamp,
-            )
-            item = f"first_launch={1 if first else 0}"
-            t0 = time.monotonic_ns()
-            record_stage("launch.torch_import.begin", item, t0, t0, -1, log_path=active_log)
-
             try:
-                module = state.orig_import(name, globals, locals, fromlist, level)
-            except BaseException as exc:
-                t1 = time.monotonic_ns()
-                record_stage(
-                    "launch.torch_import.failed",
-                    exc.__class__.__name__,
-                    t0,
-                    t1,
-                    -1,
-                    log_path=active_log,
+                plat = active_platform if active_platform is not None else sys.platform
+                first = check_torch_first_launch(
+                    platform_override=plat,
+                    stamp_path=active_stamp,
                 )
-                raise
-            else:
-                t1 = time.monotonic_ns()
-                if plat == "darwin":
-                    mark_torch_verified(stamp_path=active_stamp)
-                record_stage("launch.torch_import", item, t0, t1, -1, log_path=active_log)
-                return module
+                item = f"first_launch={1 if first else 0}"
+                t0 = time.monotonic_ns()
+                record_stage("launch.torch_import.begin", item, t0, t0, -1, log_path=active_log)
+
+                try:
+                    module = state.orig_import(name, globals, locals, fromlist, level)
+                except BaseException as exc:
+                    t1 = time.monotonic_ns()
+                    record_stage(
+                        "launch.torch_import.failed",
+                        exc.__class__.__name__,
+                        t0,
+                        t1,
+                        -1,
+                        log_path=active_log,
+                    )
+                    raise
+                else:
+                    t1 = time.monotonic_ns()
+                    if plat == "darwin":
+                        mark_torch_verified(stamp_path=active_stamp)
+                    record_stage("launch.torch_import", item, t0, t1, -1, log_path=active_log)
+                    return module
             finally:
                 with _HOOK_LOCK:
                     _restore_import_hook_locked(state)

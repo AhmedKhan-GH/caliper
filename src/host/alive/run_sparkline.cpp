@@ -152,6 +152,7 @@ SparklineModel build_run_sparkline(std::string_view tag,
     if (max_columns == 0) max_columns = 1;
 
     std::size_t finite_count = 0;
+    std::size_t last_finite_idx = 0;
     float min_value = std::numeric_limits<float>::infinity();
     float max_value = -std::numeric_limits<float>::infinity();
     float latest_value = 0.0f;
@@ -174,6 +175,7 @@ SparklineModel build_run_sparkline(std::string_view tag,
             if (s < min_step) min_step = s;
             if (s > max_step) max_step = s;
         }
+        last_finite_idx = i;
         latest_step = s;
         latest_value = v;
         ++finite_count;
@@ -231,8 +233,10 @@ SparklineModel build_run_sparkline(std::string_view tag,
             pending_break = false;
         }
     } else {
-        model.vertices.reserve(max_columns * 2);
+        model.vertices.reserve(max_columns * 2 + 1);
         bool pending_break = false;
+        bool has_emitted = false;
+        std::size_t last_emitted_idx = 0;
         for (std::size_t b = 0; b < max_columns; ++b) {
             const std::size_t start = (b * count) / max_columns;
             const std::size_t end = ((b + 1) * count) / max_columns;
@@ -272,6 +276,8 @@ SparklineModel build_run_sparkline(std::string_view tag,
             }
             const bool first_break = !model.vertices.empty() && (pending_break || nonfinite_before_emit);
             model.vertices.push_back(make_vertex(first_idx, first_break));
+            has_emitted = true;
+            last_emitted_idx = first_idx;
             pending_break = false;
 
             if (second_idx != first_idx) {
@@ -283,6 +289,7 @@ SparklineModel build_run_sparkline(std::string_view tag,
                     }
                 }
                 model.vertices.push_back(make_vertex(second_idx, nonfinite_between));
+                last_emitted_idx = second_idx;
             }
 
             for (std::size_t i = second_idx + 1; i < end; ++i) {
@@ -291,6 +298,19 @@ SparklineModel build_run_sparkline(std::string_view tag,
                     break;
                 }
             }
+        }
+
+        if (!has_emitted || last_emitted_idx < last_finite_idx) {
+            bool break_before_last = false;
+            if (has_emitted) {
+                for (std::size_t i = last_emitted_idx + 1; i < last_finite_idx; ++i) {
+                    if (!std::isfinite(values[i])) {
+                        break_before_last = true;
+                        break;
+                    }
+                }
+            }
+            model.vertices.push_back(make_vertex(last_finite_idx, break_before_last));
         }
     }
 

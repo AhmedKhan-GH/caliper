@@ -130,7 +130,14 @@ void TabActivityTracker::bind_tab_sources(std::string_view tab_id, std::vector<s
         }
     }
 
-    bool adopted_loss = false;
+    for (auto it = tab.losses.begin(); it != tab.losses.end();) {
+        if (next_sources.find(it->first) == next_sources.end()) {
+            it = tab.losses.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
     for (const std::string& key : next_sources) {
         const bool was_bound = tab.bound_sources.find(key) != tab.bound_sources.end();
         if (!was_bound) {
@@ -144,7 +151,6 @@ void TabActivityTracker::bind_tab_sources(std::string_view tab_id, std::vector<s
                 if (loss_it->second.last_loss_seq > tab_loss.last_loss_seq ||
                     loss_it->second.last_dropped_count > tab_loss.last_dropped_count) {
                     tab_loss = loss_it->second;
-                    adopted_loss = true;
                 }
             }
         }
@@ -153,10 +159,22 @@ void TabActivityTracker::bind_tab_sources(std::string_view tab_id, std::vector<s
     tab.bound_sources = std::move(next_sources);
     if (tab_id == active_tab_) {
         tab.has_unread_data = false;
+    } else {
+        bool unread = tab.has_direct_revision && tab.current_direct_revision > tab.seen_direct_revision;
+        if (!unread) {
+            for (const std::string& key : tab.bound_sources) {
+                const auto rev_it = source_revisions_.find(key);
+                if (rev_it == source_revisions_.end()) continue;
+                const auto seen_it = tab.seen_source_revisions.find(key);
+                if (seen_it == tab.seen_source_revisions.end() || rev_it->second > seen_it->second) {
+                    unread = true;
+                    break;
+                }
+            }
+        }
+        tab.has_unread_data = unread;
     }
-    if (adopted_loss) {
-        rebuild_loss_summary(tab);
-    }
+    rebuild_loss_summary(tab);
 }
 
 void TabActivityTracker::observe_source_revision(std::string_view source_key, std::uint64_t revision) {

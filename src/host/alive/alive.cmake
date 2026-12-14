@@ -54,6 +54,13 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         --out ${CMAKE_CURRENT_BINARY_DIR}/alive-overview-shot.png)
     set_tests_properties(caliper_alive_shot PROPERTIES LABELS "builder" TIMEOUT 120 RESOURCE_LOCK gpu
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1" SKIP_REGULAR_EXPRESSION "caliper_alive_shot skipped")
+    if(_alive_python AND EXISTS "${_alive_python}")
+        add_test(NAME caliper_launch_stages_py
+            COMMAND "${_alive_python}" -m pytest "${CMAKE_SOURCE_DIR}/python/tests/test_launch_stages.py" -q
+                -o "cache_dir=${CMAKE_CURRENT_BINARY_DIR}/pytest-cache-launch-stages")
+        set_tests_properties(caliper_launch_stages_py PROPERTIES LABELS "builder" TIMEOUT 120
+            ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/python;CALIPER_AGENT_OFFLINE=1")
+    endif()
 endif()
 
 if(TARGET caliper)

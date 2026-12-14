@@ -203,9 +203,13 @@ void draw_loss_curve_plot(ImDrawList* dl, const ImRect& body, const SparklineMod
     seg.reserve(model.vertices.size());
     ImVec2 last_pt(well.Min.x + inset_x, well.Min.y + inset_y + ih * 0.5f);
     for (const SparklineVertex& v : model.vertices) {
-        if (v.segment_break && seg.size() >= 2) {
-            dl->AddPolyline(seg.data(), static_cast<int>(seg.size()), sternbild::col::plot_highlight,
-                            ImDrawFlags_None, 2.0f);
+        if (v.segment_break) {
+            if (seg.size() >= 2) {
+                dl->AddPolyline(seg.data(), static_cast<int>(seg.size()), sternbild::col::plot_highlight,
+                                ImDrawFlags_None, 2.0f);
+            } else if (seg.size() == 1) {
+                dl->AddCircleFilled(seg[0], 2.5f, sternbild::col::plot_highlight, 8);
+            }
             seg.clear();
         }
         last_pt = ImVec2(well.Min.x + inset_x + v.norm_x * iw,
@@ -216,7 +220,9 @@ void draw_loss_curve_plot(ImDrawList* dl, const ImRect& body, const SparklineMod
         dl->AddPolyline(seg.data(), static_cast<int>(seg.size()), sternbild::col::plot_highlight,
                         ImDrawFlags_None, 2.0f);
     }
-    dl->AddCircleFilled(last_pt, 4.0f, sternbild::col::plot_highlight, 12);
+    if (!model.vertices.empty()) {
+        dl->AddCircleFilled(last_pt, 4.0f, sternbild::col::plot_highlight, 12);
+    }
 
     ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::ui_small);
     const ImVec2 ro_sz = ImGui::CalcTextSize(model.readout_text.c_str());
@@ -329,6 +335,18 @@ ConnectionPillModel make_local_metal_pill() {
     in.is_network_stream = false;
     in.is_local_managed_run = true;
     in.producer_alive = true;
+    in.on_apple_host = true;
+    return evaluate_connection_pill(in);
+}
+
+ConnectionPillModel make_local_metal_offline_pill() {
+    ConnectionInput in;
+    in.device_name = "Apple M4 Max";
+    in.backend_name = "Metal";
+    in.attached = false;
+    in.is_network_stream = false;
+    in.is_local_managed_run = true;
+    in.producer_alive = false;
     in.on_apple_host = true;
     return evaluate_connection_pill(in);
 }
@@ -945,7 +963,7 @@ void render_launch_first_macos(const ImRect& area, std::vector<std::string>* lab
     hb_in.now_ns = now_ns;
     HeartbeatTracker hb_tracker;
     const HeartbeatSnapshot hb = hb_tracker.update(hb_in);
-    const ConnectionPillModel pill = make_local_metal_pill();
+    const ConnectionPillModel pill = make_local_metal_offline_pill();
 
     ShellConfig shell;
     shell.status_heartbeat = &hb;
@@ -965,7 +983,8 @@ void render_launch_first_macos(const ImRect& area, std::vector<std::string>* lab
     const ImRect view_rect(ImVec2(work.Min.x + pad, log_bb.Max.y + pad),
                            ImVec2(work.Max.x - pad, work.Max.y - pad));
     ReasonLineInput r_in;
-    r_in.starting_python = true;
+    r_in.pending_sources = {"live:embeddings"};
+    r_in.target_step = 1;
     const ViewGateStatus gate = evaluate_view_reason(r_in);
     draw_view_loading_cover(view_rect, 0.24f, gate, "Class Separation");
     record_label(labels, gate.reason_line);

@@ -211,7 +211,7 @@ ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in) {
 
     const bool is_reconnecting =
         in.is_network_stream && !in.ended && !in.producer_alive &&
-        (contains_icase(problem, "reconnect") || (in.attached && in.pending));
+        (in.attached || in.pending || contains_icase(problem, "reconnect"));
 
     if (is_reconnecting) {
         out.state = ConnectionRouteState::reconnecting;
@@ -237,7 +237,7 @@ ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in) {
         return out;
     }
 
-    if (in.attached || in.producer_alive) {
+    if (in.producer_alive) {
         if (!in.is_network_stream || in.is_local_managed_run) {
             out.state = ConnectionRouteState::local;
             out.route_short = "local";

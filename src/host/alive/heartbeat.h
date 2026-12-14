@@ -62,6 +62,7 @@ private:
     bool has_last_step_ = false;
     std::int64_t last_step_ = 0;
     std::uint64_t received_steps_ = 0;
+    bool has_last_pulse_ = false;
     std::int64_t last_pulse_ns_ = 0;
     std::deque<Arrival> arrivals_;
 };
