@@ -61,7 +61,7 @@ endif()
 if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN) OR WIN32)
     add_library(caliper_cuda_storage STATIC cuda_storage.cpp)
     target_include_directories(caliper_cuda_storage PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-    target_link_libraries(caliper_cuda_storage PUBLIC caliper_cuda_driver)
+    target_link_libraries(caliper_cuda_storage PUBLIC caliper_cuda_driver PRIVATE caliper_gfx)
     set_target_properties(caliper_cuda_storage PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 
