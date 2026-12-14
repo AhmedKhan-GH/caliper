@@ -1,5 +1,6 @@
 // web_ui_piece.cpp: WebAssembly host controller for a single UI piece panel.
 #include "web_ui_piece.h"
+#include "audio/audio_gate.h"
 #include "draw/key_mask.h"
 
 #include "caliper_codes.gen.h"
@@ -21,6 +22,7 @@ namespace {
 constexpr std::size_t kMaxPieceJsonBytes = 4u << 20;
 constexpr std::size_t kMaxDataJsonBytes = 64u << 20;
 constexpr std::size_t kMaxStateJsonBytes = 4u << 20;
+constexpr std::size_t kMaxAudioJsonBytes = 1u << 20;
 constexpr std::size_t kMaxBase64Bytes = 32u << 20;
 
 std::vector<std::uint8_t> decode_base64(std::string_view s) {
@@ -664,6 +666,47 @@ bool WebUiPieceController::feed_state(const char* state_json) {
     return true;
 }
 
+bool WebUiPieceController::feed_audio(const char* audio_json) {
+    if (!audio_json) return false;
+    const std::size_t len = std::strlen(audio_json);
+    if (len > kMaxAudioJsonBytes) return false;
+    const nlohmann::json j = nlohmann::json::parse(audio_json, audio_json + len, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) return false;
+
+    caliper_ui::UiAudioInfo next;
+    next.enabled = caliper_audio::enabled() && bool_field(j, "enabled", false);
+    if (next.enabled) {
+        next.playing = bool_field(j, "playing", false);
+        if (const auto pit = j.find("position_s"); pit != j.end() && pit->is_number()) {
+            const double pos = pit->get<double>();
+            if (std::isfinite(pos) && pos >= 0.0) next.position_s = pos;
+        }
+        next.active_source = string_field(j, "active_source");
+        if (const auto cit = j.find("clips"); cit != j.end() && cit->is_object()) {
+            for (const auto& [slot, entry] : cit->items()) {
+                if (slot.empty() || !entry.is_object()) continue;
+                caliper_ui::UiAudioClipMeta meta;
+                meta.sample_rate = uint32_field(entry, "sample_rate", 0);
+                meta.channels = uint32_field(entry, "channels", 0);
+                meta.frames = uint64_field(entry, "frames", 0);
+                if (meta.sample_rate == 0 || (meta.channels != 1 && meta.channels != 2) || meta.frames == 0) {
+                    continue;
+                }
+                if (const auto dit = entry.find("duration_s"); dit != entry.end() && dit->is_number()) {
+                    const double dur = dit->get<double>();
+                    if (std::isfinite(dur) && dur >= 0.0) meta.duration_s = dur;
+                }
+                if (meta.duration_s <= 0.0) {
+                    meta.duration_s = static_cast<double>(meta.frames) / static_cast<double>(meta.sample_rate);
+                }
+                next.clips[slot] = meta;
+            }
+        }
+    }
+    audio_ = std::move(next);
+    return true;
+}
+
 std::string WebUiPieceController::cursor_json() const {
     return cursor_info_json(cursor_).dump();
 }
@@ -671,10 +714,12 @@ std::string WebUiPieceController::cursor_json() const {
 bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt, float pixel_scale,
                                 std::vector<caliper_ui::UiStateWrite>* state_writes_out,
                                 std::optional<caliper_ui::UiPickWrite>* pick_write_out,
-                                std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out) {
+                                std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out,
+                                std::vector<caliper_ui::UiAudioAction>* audio_actions_out) {
     if (state_writes_out) state_writes_out->clear();
     if (pick_write_out) pick_write_out->reset();
     if (cursor_writes_out) cursor_writes_out->clear();
+    if (audio_actions_out) audio_actions_out->clear();
     if (!has_piece_) return false;
 
     caliper_ui::UiFrameInput input;
@@ -739,6 +784,21 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
     input.picks_global_version = picks_global_version_;
     input.picks_next_seq = picks_next_seq_;
     input.cursor = cursor_;
+    if (caliper_audio::enabled()) {
+        input.audio = audio_;
+        input.audio.enabled = true;
+        if (!bound_sources_.empty()) {
+            for (auto it = input.audio.clips.begin(); it != input.audio.clips.end();) {
+                const bool bound = std::any_of(
+                    input.bound_sources.begin(), input.bound_sources.end(),
+                    [&slot = it->first](const caliper::BoundSource& bs) {
+                        return bs.slot == slot && bs.state == caliper::SourceState::ready;
+                    });
+                if (!bound) it = input.audio.clips.erase(it);
+                else ++it;
+            }
+        }
+    }
 
     scene_host_.set_key_spaces(&input.key_spaces);
     scene_host_.set_pixel_scale(pixel_scale);
@@ -946,6 +1006,15 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
 
     // Viewer mode never forwards outbound commands to the host.
     out.commands.clear();
+
+    // Audio playback stays local to the browser viewer and is kept separate
+    // from out.commands; emit only when the frame finished completely so
+    // suspended slices or failed frames never trigger audio actions.
+    if (audio_actions_out && caliper_audio::enabled() &&
+        out.error.ok() && !out.error_card && !out.partial_frame && out.frames > 0 &&
+        !out.audio_actions.empty()) {
+        *audio_actions_out = out.audio_actions;
+    }
 
     last_output_ = std::move(out);
     ++rendered_frames_;
