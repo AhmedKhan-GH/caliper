@@ -1090,7 +1090,7 @@
         "derive": {"$ref": "#/$defs/piece_derive"},
         "draw": {"$ref": "#/$defs/piece_draw"},
         "ui": {"$ref": "#/$defs/piece_ui"},
-        "modules": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/piece_module"}},
+        "modules": {"type": "array", "items": {"$ref": "#/$defs/piece_module"}},
         "sample": {
           "type": "array",
           "maxItems": 8,

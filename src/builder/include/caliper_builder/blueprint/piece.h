@@ -44,7 +44,6 @@ inline constexpr std::size_t kInputs = 8;                        // tensors and 
 inline constexpr std::size_t kParams = 16;
 inline constexpr std::size_t kResources = 8;                     // published or private resources of a piece
 inline constexpr std::size_t kImports = 8;                       // lib modules
-inline constexpr std::size_t kModules = 8;                       // compiled WebAssembly modules of a piece
 inline constexpr std::size_t kDepends = 8;
 inline constexpr std::size_t kFields = 16;                       // fields of one layout
 inline constexpr std::uint32_t kStrideMax = 256;                 // bytes of one element

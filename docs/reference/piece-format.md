@@ -32,7 +32,7 @@ Top-level keys in `piece.toml` or an inline `[[piece]]` table.
 | `derive` | `piece_derive` | No | None |
 | `draw` | `piece_draw` | No | None |
 | `ui` | `piece_ui` | No | None |
-| `modules` | array of `piece_module` | No | max items `8` |
+| `modules` | array of `piece_module` | No | None |
 | `sample` | array of `object` | No | max items `8` |
 | `hash` | `string` | No | pattern `^sha256:\[0-9a-f\]{64}$` |
 | `files` | `object` | No | None |
@@ -175,7 +175,6 @@ The manifest validator in `src/builder/programs/piece_checks.cpp` checks every p
 | `kParams` | `16` | Piece limit |
 | `kResources` | `8` | published or private resources of a piece |
 | `kImports` | `8` | lib modules |
-| `kModules` | `8` | compiled WebAssembly modules of a piece |
 | `kDepends` | `8` | Piece limit |
 | `kFields` | `16` | fields of one layout |
 | `kStrideMax` | `256` | bytes of one element |

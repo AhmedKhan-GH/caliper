@@ -247,9 +247,26 @@ endif()
 
 # The loader and the demo page sit beside the module in the build directory,
 # which is the set of files a server hands out (README.md, "Serving").
+# With compiled modules, the loader gains feedUiModule (caliper-views-loader-modules.js), inserted
+# before feedUiPiece; without them it is the source file unchanged.
+set(_caliper_loader ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js)
+if(CALIPER_WEB_WASM_MODULES)
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js _loader_text)
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader-modules.js _loader_modules)
+    string(REGEX REPLACE "^(//[^\n]*\n)+" "" _loader_modules "${_loader_modules}")
+    string(FIND "${_loader_text}" "    feedUiPiece(pieceObj) {" _anchor)
+    if(_anchor EQUAL -1)
+        message(FATAL_ERROR "caliper-views-loader.js has no feedUiPiece for the module feed")
+    endif()
+    string(REPLACE "    feedUiPiece(pieceObj) {" "${_loader_modules}    feedUiPiece(pieceObj) {" _loader_text "${_loader_text}")
+    set(_caliper_loader ${CMAKE_CURRENT_BINARY_DIR}/loader-modules/caliper-views-loader.js)
+    file(WRITE ${_caliper_loader} "${_loader_text}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader-modules.js)
+endif()
 add_custom_command(TARGET caliper-views POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js
+            ${_caliper_loader}
             ${CMAKE_CURRENT_SOURCE_DIR}/demo.html
             $<TARGET_FILE_DIR:caliper-views>/)
 

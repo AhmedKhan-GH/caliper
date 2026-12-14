@@ -15995,7 +15995,6 @@
                   ],
                   "type": "object"
                 },
-                "maxItems": 8,
                 "type": "array"
               },
               "name": {
@@ -18592,7 +18591,6 @@
                   ],
                   "type": "object"
                 },
-                "maxItems": 8,
                 "type": "array"
               },
               "name": {
@@ -19831,7 +19829,6 @@
                   ],
                   "type": "object"
                 },
-                "maxItems": 8,
                 "type": "array"
               },
               "name": {
@@ -20947,7 +20944,6 @@
                   ],
                   "type": "object"
                 },
-                "maxItems": 8,
                 "type": "array"
               },
               "name": {

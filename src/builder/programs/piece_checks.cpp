@@ -795,9 +795,6 @@ private:
         if (!p_.ui)
             return fail(kPieceBadManifest, "A piece with modules also has a ui table, because its modules serve ui.luau.",
                         "modules");
-        if (p_.modules.size() > pl::kModules)
-            return fail(kPieceBadManifest,
-                        "A piece declares at most " + std::to_string(pl::kModules) + " modules.", "modules");
         std::set<std::string> seen;
         for (std::size_t i = 0; i < p_.modules.size(); ++i) {
             const blueprint::PieceModule& m = p_.modules[i];

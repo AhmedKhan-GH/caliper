@@ -465,14 +465,26 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
                 modules.push_back(caliper_ui::UiModuleFile{string_field(m, "name"), bytes->second});
             }
         }
+#if CALIPER_HAVE_WASM_MODULES
+        if (missing.empty()) {
+            host_.set_piece(id, hash, source, limits, modules);
+        } else {
+            // The page feeds only fetched bytes whose SHA-256 equals the descriptor's hash.
+            caliper_ui::UiDiagnostic diag;
+            diag.code = caliper_codes::kProgramUiModuleRefused;
+            diag.message = "The page has no verified bytes for the module " + missing + ".";
+            host_.set_refused(id, std::move(diag));
+        }
+#else
         if (missing.empty()) {
             host_.set_piece(id, hash, source, limits, modules);
         } else {
             caliper_ui::UiDiagnostic diag;
-            diag.code = caliper_codes::kProgramUiModuleRefused;
-            diag.message = "The page has no bytes for the module " + missing + ".";
+            diag.code = caliper_codes::kProgramUiModulesUnavailable;
+            diag.message = "This piece uses compiled modules, and this build of Caliper Web has no module support.";
             host_.set_refused(id, std::move(diag));
         }
+#endif
     }
 
     if (changed_piece) {

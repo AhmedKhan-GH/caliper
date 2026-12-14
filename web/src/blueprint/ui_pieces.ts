@@ -17,6 +17,7 @@ import type { PanelProgress } from './draw.js';
 import type { Rect } from './layout.js';
 import type { ModuleProgram, ViewerProgram, ViewerResource } from './programs.js';
 import type { Blueprint, BlueprintPanel, CursorInfo, UiPieceDescriptor, UiPieceModule, UiPiecePayload, UiPiecePick } from './types.js';
+import { moduleBytesMatch } from './module_bytes.js';
 
 export interface ModuleUiWidget {
   kind: string;
@@ -484,7 +485,8 @@ export class UiPieceViews {
   /**
    * Feeds each compiled module that a piece names to the handle before the piece itself. Returns
    * false while a module is still being fetched; the fetch feeds every mount again when it ends. A
-   * module that cannot be fetched is left out, and the views module then refuses the piece.
+   * module that cannot be fetched, or whose bytes do not have the SHA-256 that the descriptor names,
+   * is left out, and the views module then refuses the piece.
    */
   private feedModules(h: UiHandle, modules: UiPieceModule[] | undefined): boolean {
     if (!modules?.length || typeof h.feedUiModule !== 'function') return true;
@@ -506,7 +508,11 @@ export class UiPieceViews {
         this.base);
       fetch(url.href)
         .then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then(b => { this.moduleBytes.set(mod.hash, new Uint8Array(b)); })
+        .then(async b => {
+          const fetched = new Uint8Array(b);
+          if (!(await moduleBytesMatch(fetched, mod.hash))) throw new Error('the bytes do not match their SHA-256');
+          this.moduleBytes.set(mod.hash, fetched);
+        })
         .catch(() => { this.moduleFailed.add(mod.hash); })
         .finally(() => {
           this.moduleFetches.delete(mod.hash);
