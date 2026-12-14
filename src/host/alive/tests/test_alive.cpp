@@ -1,0 +1,948 @@
+// Behavioral unit tests, Python launch-stage subprocess integration, and headless
+// Dear ImGui render tests for src/host/alive/*.
+#include "alive/alive_ui.h"
+
+#include "device_query.h"
+#include "live/live_source.h"
+#include "metrics_store.h"
+#include "ui/sternbild_fonts.h"
+#include "ui/sternbild_theme.h"
+
+#include <doctest/doctest.h>
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
+
+namespace fs = std::filesystem;
+using namespace caliper_alive;
+
+namespace {
+
+constexpr std::int64_t kNsPerMs = 1'000'000LL;
+constexpr std::int64_t kNsPerSec = 1'000'000'000LL;
+
+fs::path fresh_test_dir(const std::string& name) {
+    const fs::path dir = fs::path(CALIPER_ALIVE_TEST_TMP) / name;
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+void write_bytes(const fs::path& p, const std::string& content) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    std::ofstream out(p, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.is_open());
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    REQUIRE(out.good());
+}
+
+void append_bytes(const fs::path& p, const std::string& content) {
+    std::ofstream out(p, std::ios::binary | std::ios::app);
+    REQUIRE(out.is_open());
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    REQUIRE(out.good());
+}
+
+std::string read_text(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    REQUIRE(in.is_open());
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+#if !defined(_WIN32)
+int run_python_script(const std::string& python_exe,
+                      const std::string& script,
+                      const std::vector<std::pair<std::string, std::string>>& env_overrides) {
+    std::vector<std::string> env_storage;
+    if (environ) {
+        for (char** p = environ; *p; ++p) {
+            const std::string entry(*p);
+            const std::size_t eq = entry.find('=');
+            const std::string key = (eq == std::string::npos) ? entry : entry.substr(0, eq);
+            bool overridden = false;
+            for (const auto& kv : env_overrides) {
+                if (kv.first == key) {
+                    overridden = true;
+                    break;
+                }
+            }
+            if (!overridden) env_storage.push_back(entry);
+        }
+    }
+    for (const auto& kv : env_overrides) {
+        env_storage.push_back(kv.first + "=" + kv.second);
+    }
+
+    std::vector<char*> envp;
+    envp.reserve(env_storage.size() + 1);
+    for (std::string& s : env_storage) envp.push_back(s.data());
+    envp.push_back(nullptr);
+
+    std::string arg0 = python_exe;
+    std::string arg1 = "-c";
+    std::string arg2 = script;
+    char* argv[] = {arg0.data(), arg1.data(), arg2.data(), nullptr};
+
+    pid_t pid = 0;
+    const int rc = posix_spawn(&pid, python_exe.c_str(), nullptr, nullptr, argv, envp.data());
+    if (rc != 0) return -rc;
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return -1;
+}
+#endif
+
+struct HeadlessImGuiHarness {
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+    std::vector<std::string> errors;
+
+    HeadlessImGuiHarness() {
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.DisplaySize = ImVec2(1280.0f, 800.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+
+        ctx->ErrorCallback = [](ImGuiContext*, void* user, const char* msg) {
+            auto* self = static_cast<HeadlessImGuiHarness*>(user);
+            self->errors.emplace_back(msg ? msg : "unknown imgui error");
+        };
+        ctx->ErrorCallbackUserData = this;
+
+        if (!sternbild::load_fonts(sternbild::default_font_paths())) {
+            sternbild::load_fonts_from_memory(nullptr, 0, nullptr, 0);
+        }
+        sternbild::apply_style();
+    }
+
+    ~HeadlessImGuiHarness() {
+        ctx->ErrorCallback = nullptr;
+        ctx->ErrorCallbackUserData = nullptr;
+        sternbild::load_fonts_from_memory(nullptr, 0, nullptr, 0);
+        ImGui::DestroyContext(ctx);
+        ImGui::SetCurrentContext(prev);
+    }
+
+    void frame(const std::function<void()>& draw,
+               const std::function<void(ImGuiIO&)>& input = nullptr) {
+        ImGuiIO& io = ImGui::GetIO();
+        if (input) input(io);
+        ImGui::NewFrame();
+        draw();
+        ImGui::Render();
+        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+            if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+                tex->SetTexID(static_cast<ImTextureID>(static_cast<intptr_t>(1)));
+                tex->SetStatus(ImTextureStatus_OK);
+            } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                tex->SetTexID(ImTextureID_Invalid);
+                tex->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+};
+
+}  // namespace
+
+// ---- 1. Status-bar Heartbeat ------------------------------------------------
+
+TEST_CASE("alive heartbeat: no pulse when attaching to paused or finished run, pulses only on real step advance") {
+    HeartbeatTracker tracker;
+    const std::int64_t t0 = 10 * kNsPerSec;
+
+    // Attach to a paused run at step 50: pulse must remain 0.0f.
+    HeartbeatInput paused_in;
+    paused_in.run_state = "paused";
+    paused_in.attached = true;
+    paused_in.producer_alive = true;
+    paused_in.has_step = true;
+    paused_in.step = 50;
+    paused_in.now_ns = t0;
+    HeartbeatSnapshot snap = tracker.update(paused_in);
+    CHECK(snap.run_state == "paused");
+    CHECK(snap.has_step);
+    CHECK(snap.step == 50);
+    CHECK(snap.pulse == doctest::Approx(0.0f));
+    CHECK_FALSE(snap.has_rate);
+    CHECK(snap.summary_text == "paused \xC2\xB7 step 50");
+
+    // Attach to a finished run: pulse stays 0.0f.
+    HeartbeatInput finished_in = paused_in;
+    finished_in.run_state = "finished";
+    finished_in.step = 100;
+    finished_in.now_ns = t0 + kNsPerSec;
+    snap = tracker.update(finished_in);
+    CHECK(snap.run_state == "finished");
+    CHECK(snap.pulse == doctest::Approx(0.0f));
+
+    // Reset and run with exact synthetic arrivals: 10 steps over 250 ms -> 40.0 steps/s.
+    tracker.reset();
+    std::int64_t t = 20 * kNsPerSec;
+    for (int i = 0; i <= 10; ++i) {
+        HeartbeatInput run_in;
+        run_in.run_state = "running";
+        run_in.attached = true;
+        run_in.producer_alive = true;
+        run_in.has_step = true;
+        run_in.step = 100 + i;
+        run_in.now_ns = t + i * 25 * kNsPerMs;
+        snap = tracker.update(run_in);
+        CHECK(snap.pulse == doctest::Approx(1.0f));
+    }
+    const std::int64_t t_last = t + 10 * 25 * kNsPerMs;
+    CHECK(snap.run_state == "running");
+    CHECK(snap.step == 110);
+    CHECK(snap.has_rate);
+    CHECK(snap.steps_per_sec == doctest::Approx(40.0).epsilon(1e-6));
+    CHECK(snap.summary_text == "running \xC2\xB7 step 110 \xC2\xB7 40.0 steps/s");
+
+    // Decay cleanly without another step arrival.
+    CHECK(tracker.pulse_intensity(t_last + HeartbeatTracker::kStepPulseDecayNs / 2) == doctest::Approx(0.5f));
+    CHECK(tracker.pulse_intensity(t_last + HeartbeatTracker::kStepPulseDecayNs) == doctest::Approx(0.0f));
+    CHECK(tracker.pulse_intensity(t_last + 5 * kNsPerSec) == doctest::Approx(0.0f));
+
+    // Repeated poll at identical step does not re-trigger pulse.
+    HeartbeatInput same_step;
+    same_step.run_state = "running";
+    same_step.attached = true;
+    same_step.producer_alive = true;
+    same_step.has_step = true;
+    same_step.step = 110;
+    same_step.now_ns = t_last + 2 * HeartbeatTracker::kStepPulseDecayNs;
+    snap = tracker.update(same_step);
+    CHECK(snap.pulse == doctest::Approx(0.0f));
+
+    // Pause clears pulse and rate cleanly.
+    HeartbeatInput pause_after = same_step;
+    pause_after.run_state = "paused";
+    pause_after.now_ns = t_last + 3 * HeartbeatTracker::kStepPulseDecayNs;
+    snap = tracker.update(pause_after);
+    CHECK(snap.pulse == doctest::Approx(0.0f));
+    CHECK_FALSE(snap.has_rate);
+
+    // Step reset starts a fresh arrival stretch (epoch boundary).
+    HeartbeatInput epoch2;
+    epoch2.run_state = "running";
+    epoch2.attached = true;
+    epoch2.producer_alive = true;
+    epoch2.has_step = true;
+    epoch2.step = 1;
+    epoch2.now_ns = t_last + 5 * kNsPerSec;
+    snap = tracker.update(epoch2);
+    CHECK(snap.pulse == doctest::Approx(1.0f));
+    CHECK_FALSE(snap.has_rate);
+
+    epoch2.step = 6;
+    epoch2.now_ns += 500 * kNsPerMs;
+    snap = tracker.update(epoch2);
+    CHECK(snap.has_rate);
+    CHECK(snap.steps_per_sec == doctest::Approx(10.0).epsilon(1e-6));
+
+    // Disconnected producer zeroes pulse.
+    epoch2.producer_alive = false;
+    epoch2.now_ns += 10 * kNsPerMs;
+    snap = tracker.update(epoch2);
+    CHECK(snap.run_state == "disconnected");
+    CHECK(snap.pulse == doctest::Approx(0.0f));
+
+    // Adapter from real caliper_live::Controls.
+    caliper_live::Controls ctl;
+    ctl.run_state = "stepping";
+    ctl.has_step = true;
+    ctl.step = 42;
+    const HeartbeatInput from_ctl = heartbeat_from_live(ctl, true, true, t0);
+    CHECK(from_ctl.run_state == "stepping");
+    CHECK(from_ctl.has_step);
+    CHECK(from_ctl.step == 42);
+}
+
+// ---- 2. Per-View Freshness --------------------------------------------------
+
+TEST_CASE("alive freshness: wall_ns stamps, UTC ISO-8601 parsing, positive skew, and multi-source oldest stamp") {
+    FreshnessTracker tracker;
+    const std::int64_t viewer_ns = 1'765'000'100LL * kNsPerSec;
+
+    // Exact [step, wall_ns] formatting.
+    tracker.observe_stamp("live_view", ViewStamp{148, viewer_ns}, viewer_ns);
+    ViewFreshness f = tracker.evaluate("live_view", viewer_ns);
+    CHECK(f.has_data);
+    CHECK(f.step == 148);
+    CHECK(f.age_seconds == 0);
+    CHECK(f.age_text == "updated 0 s ago");
+    CHECK(f.header_text == "step 148 \xC2\xB7 updated 0 s ago");
+
+    f = tracker.evaluate("live_view", viewer_ns + 24 * kNsPerSec + 900 * kNsPerMs);
+    CHECK(f.age_seconds == 24);
+    CHECK(f.age_text == "updated 24 s ago");
+    CHECK(f.header_text == "step 148 \xC2\xB7 updated 24 s ago");
+
+    // Positive remote clock skew (remote stamp 15 s ahead of viewer): starts at 0 s, never negative, then ages accurately.
+    const std::int64_t skewed_remote_ns = viewer_ns + 15 * kNsPerSec;
+    tracker.observe_stamp("remote_view", ViewStamp{77, skewed_remote_ns}, viewer_ns);
+    CHECK(tracker.evaluate("remote_view", viewer_ns).age_seconds == 0);
+    CHECK(tracker.format_age("remote_view", viewer_ns) == "updated 0 s ago");
+    CHECK(tracker.evaluate("remote_view", viewer_ns + 7 * kNsPerSec).age_seconds == 7);
+    CHECK(tracker.format_age("remote_view", viewer_ns + 7 * kNsPerSec) == "updated 7 s ago");
+
+    // ISO-8601 UTC parsing (Z, fractional seconds, timezone offset, invalid rejection).
+    const auto parsed_epoch = parse_utc_iso8601_ns("1970-01-01T00:00:10.500Z");
+    REQUIRE(parsed_epoch.has_value());
+    CHECK(*parsed_epoch == 10 * kNsPerSec + 500 * kNsPerMs);
+
+    const auto parsed_offset = parse_utc_iso8601_ns("2026-12-14T10:00:00-02:00");
+    const auto parsed_utc = parse_utc_iso8601_ns("2026-12-14T12:00:00Z");
+    REQUIRE(parsed_offset.has_value());
+    REQUIRE(parsed_utc.has_value());
+    CHECK(*parsed_offset == *parsed_utc);
+    CHECK_FALSE(parse_utc_iso8601_ns("not-a-timestamp").has_value());
+
+    tracker.observe_utc("utc_view", 12, "2026-12-14T12:00:00Z", *parsed_utc + 5 * kNsPerSec);
+    const ViewFreshness utc_f = tracker.evaluate("utc_view", *parsed_utc + 5 * kNsPerSec);
+    CHECK(utc_f.has_data);
+    CHECK(utc_f.step == 12);
+    CHECK(utc_f.age_seconds == 5);
+    CHECK(utc_f.header_text == "step 12 \xC2\xB7 updated 5 s ago");
+
+    // Multi-source panel reports the oldest bound source so one stalled input surfaces clearly.
+    tracker.observe_panel_sources("probe_panel",
+                                  {ViewStamp{148, viewer_ns},
+                                   ViewStamp{90, viewer_ns - 24 * kNsPerSec},
+                                   ViewStamp{kStampAbsent, kStampAbsent}},
+                                  viewer_ns);
+    const ViewFreshness panel_f = tracker.evaluate("probe_panel", viewer_ns);
+    CHECK(panel_f.has_data);
+    CHECK(panel_f.step == 90);
+    CHECK(panel_f.age_seconds == 24);
+    CHECK(panel_f.header_text == "step 90 \xC2\xB7 updated 24 s ago");
+}
+
+// ---- 3. Tab Activity and Lost Snapshots -------------------------------------
+
+TEST_CASE("alive tab activity: unread dots, focus clearing, and persistent #351 snapshot loss") {
+    TabActivityTracker tracker;
+    tracker.set_active_tab("tab_sep");
+    tracker.bind_tab_sources("tab_sep", {"live:embeddings"});
+    tracker.bind_tab_sources("tab_occ", {"live:occlusion_map"});
+    tracker.bind_tab_sources("tab_str", {"live:stroke_grid"});
+
+    // Baseline revisions must NOT trigger unread dots.
+    tracker.observe_source_revision("live:embeddings", 1);
+    tracker.observe_source_revision("live:occlusion_map", 1);
+    tracker.observe_source_revision("live:stroke_grid", 1);
+    CHECK_FALSE(tracker.mark_for("tab_sep").has_unread_data);
+    CHECK_FALSE(tracker.mark_for("tab_occ").has_unread_data);
+    CHECK_FALSE(tracker.mark_for("tab_str").has_unread_data);
+
+    // Active tab source advance never sets unread dot.
+    tracker.observe_source_revision("live:embeddings", 5);
+    CHECK_FALSE(tracker.mark_for("tab_sep").has_unread_data);
+
+    // Hidden tab source advance sets unread dot.
+    tracker.observe_source_revision("live:occlusion_map", 4);
+    CHECK(tracker.mark_for("tab_occ").has_unread_data);
+    CHECK_FALSE(tracker.mark_for("tab_occ").is_active);
+
+    // Focusing hidden tab clears unread dot immediately.
+    tracker.set_active_tab("tab_occ");
+    CHECK(tracker.mark_for("tab_occ").is_active);
+    CHECK_FALSE(tracker.mark_for("tab_occ").has_unread_data);
+
+    // #351 SnapshotLoss on a bound source sets honest tooltip and persists across tab switches.
+    caliper_live::SnapshotLoss loss{};
+    loss.sub = 2;
+    loss.seq = 42;
+    tracker.observe_source_loss(loss_report_from_snapshot_loss("live:stroke_grid", loss));
+
+    TabMark str_mark = tracker.mark_for("tab_str");
+    CHECK(str_mark.has_snapshot_loss);
+    CHECK(str_mark.lost_events == 1);
+    CHECK(str_mark.loss_tooltip == "Snapshots lost on live:stroke_grid (seq 42)");
+
+    // Switching focus to tab_str and back away must NOT clear snapshot loss.
+    tracker.set_active_tab("tab_str");
+    CHECK(tracker.mark_for("tab_str").has_snapshot_loss);
+    tracker.set_active_tab("tab_sep");
+    CHECK(tracker.mark_for("tab_str").has_snapshot_loss);
+
+    // Explicit dropped_count also accumulates and formats honestly.
+    SourceLossReport drop_rep;
+    drop_rep.source_key = "live:occlusion_map";
+    drop_rep.dropped_count = 3;
+    drop_rep.loss_seq = 9;
+    tracker.observe_source_loss(drop_rep);
+    CHECK(tracker.mark_for("tab_occ").has_snapshot_loss);
+    CHECK(tracker.mark_for("tab_occ").lost_events == 3);
+    CHECK(tracker.mark_for("tab_occ").loss_tooltip == "3 snapshots lost on live:occlusion_map (seq 9)");
+
+    // New run epoch clears unread state and snapshot loss flags.
+    tracker.reset_run_epoch();
+    CHECK_FALSE(tracker.mark_for("tab_str").has_snapshot_loss);
+    CHECK_FALSE(tracker.mark_for("tab_occ").has_snapshot_loss);
+    CHECK(tracker.mark_for("tab_str").loss_tooltip.empty());
+}
+
+// ---- 4. Run Sparkline (Real MetricsStore DuckDB + Min-Max + NaN Gaps) -------
+
+TEST_CASE("alive run sparkline: queries real MetricsStore DuckDB, preserves spikes, and breaks on NaN") {
+    caliper_host::MetricsStore store;
+    REQUIRE(store.open(":memory:"));
+
+    const std::uint64_t run_id = store.begin_run("mnist", "run-spark-1");
+    REQUIRE(run_id != 0);
+    for (int s = 1; s <= 120; ++s) {
+        store.scalar(run_id, "accuracy", s, 0.5 + 0.004 * s);
+        store.scalar(run_id, "val/loss", s, 0.9 - 0.002 * s);
+        const double train_loss = (s == 120) ? 0.184 : (1.5 - 0.01 * s);
+        store.scalar(run_id, "train/loss", s, train_loss);
+    }
+
+    const SparklineModel from_id = build_run_sparkline_from_store(store, run_id, 64);
+    CHECK(from_id.has_data);
+    CHECK(from_id.tag == "train/loss");
+    CHECK(from_id.latest_step == 120);
+    CHECK(from_id.latest_value == doctest::Approx(0.184f));
+    CHECK(from_id.readout_text == "Loss 0.184");
+    CHECK(from_id.tooltip_text.find("train/loss") != std::string::npos);
+
+    const SparklineModel from_name = build_run_sparkline_from_store(store, "run-spark-1", 64);
+    CHECK(from_name.has_data);
+    CHECK(from_name.readout_text == "Loss 0.184");
+    store.close();
+
+    // Min-max downsampling preserves isolated spikes inside wide series.
+    std::vector<LossSample> wide;
+    wide.reserve(512);
+    for (int s = 0; s < 512; ++s) {
+        float v = 1.0f;
+        if (s == 251) v = 9.5f;   // narrow spike
+        if (s == 310) v = 0.05f;  // narrow trough
+        wide.push_back(LossSample{s, v});
+    }
+    const SparklineModel down = build_run_sparkline("train/loss", wide, 32);
+    REQUIRE(down.has_data);
+    bool saw_spike = false;
+    bool saw_trough = false;
+    for (const SparklineVertex& v : down.vertices) {
+        if (v.step == 251 && v.value == doctest::Approx(9.5f)) {
+            saw_spike = true;
+            CHECK(v.norm_y == doctest::Approx(1.0f));
+        }
+        if (v.step == 310 && v.value == doctest::Approx(0.05f)) {
+            saw_trough = true;
+            CHECK(v.norm_y == doctest::Approx(0.0f));
+        }
+    }
+    CHECK(saw_spike);
+    CHECK(saw_trough);
+
+    // NaN gaps emit segment_break = true (raw mode).
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<LossSample> gapped = {
+        {1, 1.0f}, {2, 0.8f}, {3, qnan}, {4, qnan}, {5, 0.6f}, {6, 0.4f},
+    };
+    const SparklineModel raw_gap = build_run_sparkline("loss", gapped, 32);
+    REQUIRE(raw_gap.vertices.size() == 4);
+    CHECK_FALSE(raw_gap.vertices[0].segment_break);
+    CHECK_FALSE(raw_gap.vertices[1].segment_break);
+    CHECK(raw_gap.vertices[2].step == 5);
+    CHECK(raw_gap.vertices[2].segment_break);
+    CHECK_FALSE(raw_gap.vertices[3].segment_break);
+
+    // NaN gaps also break segments when downsampling (count > max_columns).
+    std::vector<LossSample> wide_gap;
+    for (int s = 0; s < 100; ++s) {
+        wide_gap.push_back(LossSample{s, (s >= 45 && s <= 55) ? qnan : (1.0f - 0.005f * s)});
+    }
+    const SparklineModel ds_gap = build_run_sparkline("loss", wide_gap, 20);
+    int break_count = 0;
+    for (const SparklineVertex& v : ds_gap.vertices) {
+        if (v.segment_break) ++break_count;
+    }
+    CHECK(break_count >= 1);
+}
+
+// ---- 5. Agent Presence ------------------------------------------------------
+
+TEST_CASE("alive agent presence: strict priority across PendingApproval, ChatItem, and ChatHeader") {
+    using caliper_builder::CommandOrigin;
+    using caliper_builder::PendingApproval;
+    using caliper_host::ChatHeader;
+    using caliper_host::ChatItem;
+
+    ChatHeader hdr;
+    hdr.agent = "Caliper Builder";
+    hdr.state = "no_agent";
+    auto snap = summarize_agent_presence(hdr, {});
+    CHECK(snap.kind == AgentActivityKind::none);
+    CHECK(snap.text.empty());
+
+    hdr.state = "ready";
+    snap = summarize_agent_presence(hdr, {});
+    CHECK(snap.kind == AgentActivityKind::idle);
+    CHECK(snap.text == "Agent idle");
+    CHECK_FALSE(snap.active);
+
+    // Active tool call while running.
+    hdr.state = "running";
+    std::vector<ChatItem> items;
+    ChatItem tool;
+    tool.kind = ChatItem::Kind::tool;
+    tool.command = "blueprint.patch";
+    tool.tool.status = "in_progress";
+    items.push_back(tool);
+    snap = summarize_agent_presence(hdr, items);
+    CHECK(snap.kind == AgentActivityKind::running_command);
+    CHECK(snap.text == "Running blueprint.patch");
+    CHECK(snap.active);
+
+    // Pending approval from CommandOrigin::ui is ignored; agent origin takes priority #1 over active tool!
+    PendingApproval ui_pa;
+    ui_pa.invocation.name = "run.stop";
+    ui_pa.invocation.origin = CommandOrigin::ui;
+    snap = summarize_agent_presence(hdr, items, {ui_pa});
+    CHECK(snap.kind == AgentActivityKind::running_command);
+
+    PendingApproval agent_pa;
+    agent_pa.invocation.name = "run.start";
+    agent_pa.invocation.origin = CommandOrigin::agent;
+    snap = summarize_agent_presence(hdr, items, {ui_pa, agent_pa});
+    CHECK(snap.kind == AgentActivityKind::waiting_approval);
+    CHECK(snap.text == "Waiting for approval \xC2\xB7 run.start");
+    CHECK(snap.attention_needed);
+
+    // Unanswered permission ChatItem also triggers waiting_approval.
+    ChatItem perm;
+    perm.kind = ChatItem::Kind::permission;
+    perm.tool.title = "shell.exec";
+    items.push_back(perm);
+    snap = summarize_agent_presence(hdr, items);
+    CHECK(snap.kind == AgentActivityKind::waiting_approval);
+    CHECK(snap.text == "Waiting for approval \xC2\xB7 shell.exec");
+
+    // Once answered, falls back to active tool; once tool completes, thought / agent rows govern.
+    items.back().answer = "allow";
+    items[0].tool.status = "completed";
+    ChatItem thought;
+    thought.kind = ChatItem::Kind::thought;
+    items.push_back(thought);
+    snap = summarize_agent_presence(hdr, items);
+    CHECK(snap.kind == AgentActivityKind::thinking);
+    CHECK(snap.text == "Thinking");
+
+    ChatItem reply;
+    reply.kind = ChatItem::Kind::agent;
+    items.push_back(reply);
+    snap = summarize_agent_presence(hdr, items);
+    CHECK(snap.kind == AgentActivityKind::writing_reply);
+    CHECK(snap.text == "Writing reply");
+
+    // Stop item closes prior open turn items.
+    ChatItem stop_item;
+    stop_item.kind = ChatItem::Kind::stop;
+    items.push_back(stop_item);
+    snap = summarize_agent_presence(hdr, items);
+    CHECK(snap.kind == AgentActivityKind::working);
+
+    // Stalled overrides active turn items (except unanswered approval).
+    hdr.stalled = true;
+    snap = summarize_agent_presence(hdr, items);
+    CHECK(snap.kind == AgentActivityKind::stalled);
+    CHECK(snap.text == "Agent stalled");
+
+    hdr.stalled = false;
+    hdr.state = "needs_login";
+    CHECK(summarize_agent_presence(hdr, {}).text == "Agent needs login");
+    hdr.state = "exited";
+    CHECK(summarize_agent_presence(hdr, {}).text == "Agent exited");
+    hdr.state = "failed";
+    CHECK(summarize_agent_presence(hdr, {}).text == "Agent failed");
+}
+
+// ---- 6. Connection Pill -----------------------------------------------------
+
+TEST_CASE("alive connection pill: exact GB10 live, Mac Metal local, and reconnecting transitions") {
+    ConnectionInput gb10;
+    gb10.device_name = "NVIDIA GB10";
+    gb10.backend_name = "CUDA";
+    gb10.attached = true;
+    gb10.is_network_stream = true;
+    gb10.producer_alive = true;
+    gb10.on_apple_host = false;
+    auto pill = evaluate_connection_pill(gb10);
+    CHECK(pill.state == ConnectionRouteState::live);
+    CHECK(pill.text == "GB10 \xC2\xB7 CUDA \xC2\xB7 live");
+
+    // Network drops while attached + pending -> reconnecting…
+    gb10.producer_alive = false;
+    gb10.pending = true;
+    pill = evaluate_connection_pill(gb10);
+    CHECK(pill.state == ConnectionRouteState::reconnecting);
+    CHECK(pill.text == "reconnecting\xE2\x80\xA6");
+
+    // Network ends cleanly -> ended.
+    gb10.ended = true;
+    pill = evaluate_connection_pill(gb10);
+    CHECK(pill.state == ConnectionRouteState::ended);
+    CHECK(pill.text == "GB10 \xC2\xB7 CUDA \xC2\xB7 ended");
+
+    // Local Mac Metal via DeviceInfo adapter.
+    caliper_host::DeviceInfo dev;
+    dev.kind = CALIPER_DEV_METAL;
+    dev.name = "Apple M4 Max";
+    ConnectionInput local_in = connection_from_host_device(dev, true, false, true, true, false, false);
+    local_in.on_apple_host = true;
+    pill = evaluate_connection_pill(local_in);
+    CHECK(pill.state == ConnectionRouteState::local);
+    CHECK(pill.text == "Mac \xC2\xB7 Metal \xC2\xB7 local");
+}
+
+// ---- 7. Launch Log + Real Python Subprocess Integration ---------------------
+
+TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details toggle, and Python _launch_stages") {
+    const fs::path tmp = fresh_test_dir("launch-log");
+
+    // Test incremental polling including an incomplete line without newline.
+    const fs::path poll_file = tmp / "incremental.tsv";
+    LaunchLog poll_log;
+    poll_log.note_launch_started(10'000'000'000LL, "MPS");
+    CHECK_FALSE(poll_log.details_open());
+    poll_log.toggle_details();
+    CHECK(poll_log.details_open());
+    poll_log.toggle_details();
+    CHECK_FALSE(poll_log.details_open());
+
+    write_bytes(poll_file,
+                "launch.python\tready\t10000000000\t10150000000\t-1\t100\t1\n"
+                "launch.torch_import.begin\tfirst_launch=1\t10150000000\t10150000000");  // partial line!
+    CHECK(poll_log.poll_load_log_file(poll_file.u8string()) == 1);
+    CHECK(poll_log.stage(LaunchStageKey::python).state == LaunchStageState::done);
+    CHECK(poll_log.stage(LaunchStageKey::pytorch_import).state == LaunchStageState::pending);
+
+    append_bytes(poll_file, "\t-1\t100\t1\n");
+    CHECK(poll_log.poll_load_log_file(poll_file.u8string()) == 1);
+    CHECK(poll_log.first_launch_scan_active());
+    CHECK(poll_log.one_line_summary(14'950'000'000LL) ==
+          "macOS is verifying PyTorch (first launch only) \xC2\xB7 4.80 s");
+
+    // Append M27 run.warmup, run.compile, run.install, run.step.
+    append_bytes(poll_file,
+                 "launch.torch_import\tfirst_launch=1\t10150000000\t14950000000\t-1\t100\t1\n"
+                 "run.warmup\tmps\t14950000000\t15550000000\t-1\t100\t1\n"
+                 "run.compile\tmnist_probe\t15550000000\t15800000000\t-1\t100\t1\n"
+                 "run.install\tmnist_probe\t15800000000\t16050000000\t-1\t100\t1\n"
+                 "run.step\tstep=1\t16050000000\t16250000000\t1\t100\t1\n");
+    CHECK(poll_log.poll_load_log_file(poll_file.u8string()) == 5);
+    CHECK_FALSE(poll_log.first_launch_scan_active());
+    CHECK(poll_log.complete());
+    CHECK(poll_log.stage(LaunchStageKey::pytorch_import).label == "PyTorch import");
+    CHECK(poll_log.stage(LaunchStageKey::pytorch_import).detail == "verified (first launch)");
+    CHECK(poll_log.stage(LaunchStageKey::device_warmup).state == LaunchStageState::done);
+    CHECK(poll_log.stage(LaunchStageKey::gpu_programs).state == LaunchStageState::done);
+    CHECK(poll_log.stage(LaunchStageKey::gpu_programs).detail == "1 program");
+    CHECK(poll_log.stage(LaunchStageKey::first_step).state == LaunchStageState::done);
+    CHECK(poll_log.stage(LaunchStageKey::first_step).detail == "step 1");
+    CHECK(poll_log.one_line_summary(16'250'000'000LL) == "First step ready \xC2\xB7 6.25 s");
+
+#if !defined(_WIN32)
+    // Real Python subprocess integration testing caliper._launch_stages end-to-end.
+    const std::string py_exe = CALIPER_ALIVE_TEST_PYTHON;
+    const std::string py_path = CALIPER_ALIVE_PYTHONPATH;
+    if (!py_exe.empty() && fs::exists(fs::u8path(py_exe))) {
+        const fs::path fake_site = tmp / "fake_site";
+        const fs::path data_dir = tmp / "isolated_data_dir";
+        const fs::path log1 = tmp / "py_launch1.tsv";
+        const fs::path log2 = tmp / "py_launch2.tsv";
+
+        write_bytes(fake_site / "torch" / "lib" / "libtorch_cpu.dylib", "fake-macho-v1");
+        write_bytes(fake_site / "torch" / "__init__.py", "FAKE_TORCH = True\n");
+
+        const std::string script =
+            "import sys, time\n"
+            "sys.path.insert(0, '" + fake_site.u8string() + "')\n"
+            "import caliper._launch_stages as ls\n"
+            "rec = ls.LaunchStageRecorder(platform_override='darwin')\n"
+            "rec.record_python_ready()\n"
+            "rec.install_torch_import_hook()\n"
+            "import torch\n"
+            "assert getattr(torch, 'FAKE_TORCH', False)\n"
+            "with rec.device_warmup('mps'):\n"
+            "    pass\n"
+            "t_gpu = time.monotonic_ns()\n"
+            "rec.record_gpu_programs_installed(3, t_gpu)\n"
+            "rec.record_first_step(1, t_gpu)\n";
+
+        // Launch 1: fresh CALIPER_DATA_DIR -> first_launch=1 and stamp created.
+        const int rc1 = run_python_script(
+            py_exe, script,
+            {{"PYTHONPATH", py_path},
+             {"CALIPER_DATA_DIR", data_dir.u8string()},
+             {"CALIPER_LOAD_LOG", log1.u8string()}});
+        REQUIRE(rc1 == 0);
+        REQUIRE(fs::exists(data_dir / "torch-verified.json"));
+
+        // Verify active first-launch banner by feeding lines incrementally up to torch_import.begin.
+        const std::string text1 = read_text(log1);
+        std::istringstream ss1(text1);
+        std::string line;
+        LaunchLog host_log1;
+        bool saw_first_launch_banner = false;
+        while (std::getline(ss1, line)) {
+            REQUIRE(host_log1.ingest_tsv_line(line));
+            if (host_log1.first_launch_scan_active()) {
+                const std::int64_t t_mid = host_log1.stage(LaunchStageKey::pytorch_import).start_ns + 4'800'000'000LL;
+                CHECK(host_log1.one_line_summary(t_mid).find("macOS is verifying PyTorch (first launch only)") !=
+                      std::string::npos);
+                saw_first_launch_banner = true;
+            }
+        }
+        CHECK(saw_first_launch_banner);
+        CHECK(host_log1.complete());
+        CHECK(host_log1.stage(LaunchStageKey::gpu_programs).detail == "3 programs");
+
+        // Launch 2: same inode + existing verification stamp -> first_launch=0 -> "PyTorch import".
+        const int rc2 = run_python_script(
+            py_exe, script,
+            {{"PYTHONPATH", py_path},
+             {"CALIPER_DATA_DIR", data_dir.u8string()},
+             {"CALIPER_LOAD_LOG", log2.u8string()}});
+        REQUIRE(rc2 == 0);
+
+        const std::string text2 = read_text(log2);
+        std::istringstream ss2(text2);
+        LaunchLog host_log2;
+        bool saw_plain_torch_import = false;
+        while (std::getline(ss2, line)) {
+            REQUIRE(host_log2.ingest_tsv_line(line));
+            if (host_log2.stage(LaunchStageKey::pytorch_import).state == LaunchStageState::active) {
+                CHECK_FALSE(host_log2.first_launch_scan_active());
+                CHECK(host_log2.stage(LaunchStageKey::pytorch_import).label == "PyTorch import");
+                saw_plain_torch_import = true;
+            }
+        }
+        CHECK(saw_plain_torch_import);
+        CHECK(host_log2.complete());
+        CHECK_FALSE(host_log2.first_launch_torch());
+    }
+#endif
+}
+
+// ---- 8. View Loading Reason Lines -------------------------------------------
+
+TEST_CASE("alive reason lines: exact strings and all-at-once reveal once ready") {
+    ReasonLineInput in;
+    in.total_pieces = 8;
+    in.compiled_pieces = 3;
+    ViewGateStatus g = evaluate_view_reason(in);
+    CHECK(g.covered);
+    CHECK(g.reason_line == "compiling 5 pieces");
+
+    in.compiled_pieces = 8;
+    in.installing_gpu_programs = 2;
+    g = evaluate_view_reason(in);
+    CHECK(g.covered);
+    CHECK(g.reason_line == "installing GPU programs");
+
+    in.installing_gpu_programs = 0;
+    in.pending_sources = {"live:probe_images"};
+    in.target_step = 20;
+    g = evaluate_view_reason(in);
+    CHECK(g.covered);
+    CHECK(g.reason_line == "waiting for probe images, step 20");
+
+    in.pending_sources.clear();
+    in.target_step.reset();
+    g = evaluate_view_reason(in);
+    CHECK_FALSE(g.covered);
+    CHECK(g.reason_line.empty());
+}
+
+// ---- 9. Headless Dear ImGui Render + Click Interaction + Zero ImGui Errors --
+
+TEST_CASE("alive ui: renders all eight widgets headlessly with positive rects, clickable Details, and zero errors") {
+    HeadlessImGuiHarness ui;
+
+    HeartbeatSnapshot hb;
+    hb.run_state = "running";
+    hb.has_step = true;
+    hb.step = 148;
+    hb.has_rate = true;
+    hb.steps_per_sec = 42.3;
+    hb.pulse = 0.75f;
+    hb.summary_text = "running \xC2\xB7 step 148 \xC2\xB7 42.3 steps/s";
+
+    ViewFreshness fresh;
+    fresh.has_data = true;
+    fresh.step = 148;
+    fresh.age_seconds = 0;
+    fresh.age_text = "updated 0 s ago";
+    fresh.header_text = "step 148 \xC2\xB7 updated 0 s ago";
+
+    TabMark tab_unread;
+    tab_unread.tab_id = "digit_occ";
+    tab_unread.is_active = false;
+    tab_unread.has_unread_data = true;
+
+    TabMark tab_loss;
+    tab_loss.tab_id = "stroke_ev";
+    tab_loss.is_active = false;
+    tab_loss.has_snapshot_loss = true;
+    tab_loss.lost_events = 1;
+    tab_loss.loss_tooltip = "Snapshots lost on live:stroke_grid (seq 42)";
+
+    const std::vector<LossSample> samples = {{1, 1.4f}, {2, 0.9f}, {3, 0.4f}, {4, 0.184f}};
+    const SparklineModel spark = build_run_sparkline("train/loss", samples, 64);
+
+    AgentPresenceSnapshot presence;
+    presence.kind = AgentActivityKind::waiting_approval;
+    presence.agent_title = "Caliper Builder";
+    presence.active_target = "run.start";
+    presence.text = "Waiting for approval \xC2\xB7 run.start";
+    presence.active = true;
+    presence.attention_needed = true;
+
+    ConnectionInput conn_in;
+    conn_in.device_name = "NVIDIA GB10";
+    conn_in.backend_name = "CUDA";
+    conn_in.attached = true;
+    conn_in.is_network_stream = true;
+    conn_in.producer_alive = true;
+    const ConnectionPillModel pill = evaluate_connection_pill(conn_in);
+
+    LaunchLog log;
+    log.note_launch_started(10'000'000'000LL, "MPS");
+    log.ingest_tsv_line("launch.python\tready\t10000000000\t10150000000\t-1\t1\t1");
+    log.ingest_tsv_line("launch.torch_import.begin\tfirst_launch=1\t10150000000\t10150000000\t-1\t1\t1");
+    const std::int64_t now_ns = 14'950'000'000LL;
+
+    ReasonLineInput r_in;
+    r_in.total_pieces = 8;
+    r_in.compiled_pieces = 3;
+    const ViewGateStatus covered_gate = evaluate_view_reason(r_in);
+    const ViewGateStatus ready_gate{false, ""};
+
+    ImRect r_hb, r_fresh_hdr, r_fresh_inline, r_tab1, r_tab2, r_spark, r_pres, r_pill;
+    ImRect r_log_closed, r_details_btn, r_cover, r_ready_cover;
+    bool tab_clicked = false;
+
+    auto draw_all = [&]() {
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(1280.0f, 800.0f));
+        ImGui::Begin("##alive_headless_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+
+        r_hb = draw_status_heartbeat(hb);
+        r_fresh_inline = draw_view_freshness_inline(fresh);
+        r_fresh_hdr = draw_view_freshness_in_header(ImGui::GetWindowDrawList(),
+                                                    ImRect(ImVec2(400.0f, 10.0f), ImVec2(900.0f, 34.0f)),
+                                                    fresh);
+        r_tab1 = draw_instrument_tab_item("tab_occ", "Digit Occlusion", tab_unread, &tab_clicked);
+        ImGui::SameLine(0.0f, 0.0f);
+        r_tab2 = draw_instrument_tab_item("tab_str", "Stroke Evidence", tab_loss);
+        r_spark = draw_run_sparkline(spark);
+        r_pres = draw_agent_presence(presence);
+        r_pill = draw_connection_pill(pill);
+        r_log_closed = draw_launch_log(log, now_ns, 640.0f, &r_details_btn);
+
+        r_cover = draw_view_loading_cover(ImRect(ImVec2(20.0f, 420.0f), ImVec2(420.0f, 700.0f)),
+                                          0.375f, covered_gate, "Class Separation");
+        r_ready_cover = draw_view_loading_cover(ImRect(ImVec2(440.0f, 420.0f), ImVec2(840.0f, 700.0f)),
+                                                1.0f, ready_gate, "Training Loss");
+
+        ImGui::End();
+    };
+
+    // Frame 1: settle layout and verify every widget reports positive bounds.
+    ui.frame(draw_all);
+    CHECK(r_hb.GetWidth() > 0.0f);
+    CHECK(r_hb.GetHeight() > 0.0f);
+    CHECK(r_fresh_inline.GetWidth() > 0.0f);
+    CHECK(r_fresh_hdr.GetWidth() > 0.0f);
+    CHECK(r_tab1.GetWidth() > 0.0f);
+    CHECK(r_tab2.GetWidth() > 0.0f);
+    CHECK(r_spark.GetWidth() > 96.0f);
+    CHECK(r_pres.GetWidth() > 0.0f);
+    CHECK(r_pill.GetWidth() > 0.0f);
+    CHECK(r_log_closed.GetWidth() == doctest::Approx(640.0f));
+    CHECK(r_details_btn.GetWidth() > 0.0f);
+    CHECK(r_details_btn.GetHeight() > 0.0f);
+    // Name-only "Details" button must stay compact (no shortcut key prefix such as "⌘L Details" or "F3 Details").
+    CHECK(r_details_btn.GetWidth() < 90.0f);
+    CHECK(r_cover.GetWidth() == doctest::Approx(400.0f));
+    CHECK(r_ready_cover.GetWidth() == doctest::Approx(0.0f));
+    CHECK_FALSE(log.details_open());
+    CHECK_FALSE(tab_clicked);
+
+    // Clicking the name-only "Details" button toggles details_open() and expands total height.
+    const float closed_height = r_log_closed.GetHeight();
+    const ImVec2 click_pt = r_details_btn.GetCenter();
+    ui.frame(draw_all, [&](ImGuiIO& io) {
+        io.AddMousePosEvent(click_pt.x, click_pt.y);
+    });
+    ui.frame(draw_all, [&](ImGuiIO& io) {
+        io.AddMousePosEvent(click_pt.x, click_pt.y);
+        io.AddMouseButtonEvent(0, true);
+    });
+    ui.frame(draw_all, [&](ImGuiIO& io) {
+        io.AddMousePosEvent(click_pt.x, click_pt.y);
+        io.AddMouseButtonEvent(0, false);
+    });
+    CHECK(log.details_open());
+
+    ui.frame(draw_all);
+    CHECK(r_log_closed.GetHeight() > closed_height + 80.0f);
+
+    // Clicking an instrument tab fires its clicked output.
+    const ImVec2 tab_pt = r_tab1.GetCenter();
+    ui.frame(draw_all, [&](ImGuiIO& io) {
+        io.AddMousePosEvent(tab_pt.x, tab_pt.y);
+    });
+    ui.frame(draw_all, [&](ImGuiIO& io) {
+        io.AddMousePosEvent(tab_pt.x, tab_pt.y);
+        io.AddMouseButtonEvent(0, true);
+    });
+    ui.frame(draw_all, [&](ImGuiIO& io) {
+        io.AddMousePosEvent(tab_pt.x, tab_pt.y);
+        io.AddMouseButtonEvent(0, false);
+    });
+    CHECK(tab_clicked);
+
+    // AgentActivityKind::none renders nothing (empty ImRect).
+    ImRect r_none_pres;
+    ui.frame([&]() {
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(400.0f, 200.0f));
+        ImGui::Begin("##alive_none_test", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        r_none_pres = draw_agent_presence(AgentPresenceSnapshot{});
+        ImGui::End();
+    });
+    CHECK(r_none_pres.GetWidth() == doctest::Approx(0.0f));
+
+    // Zero ImGui errors across all rendered frames.
+    CHECK(ui.errors.empty());
+}
