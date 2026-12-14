@@ -133,6 +133,14 @@ private:
         wasmtime_config_wasm_custom_page_sizes_set(config, false);
         wasmtime_config_wasm_stack_switching_set(config, false);
         wasmtime_config_wasm_component_model_set(config, false);
+#if defined(__linux__)
+        // On Linux wasmtime turns guest faults into traps with signal handlers, and a handler that
+        // another component installs later (the crash guard, a test framework, a sanitizer) sees a
+        // guest fault first and does not pass it on. The Spark gate showed this. Thus Linux uses
+        // explicit bounds checks and trap calls. macOS keeps Mach exception ports, which see a
+        // fault before any signal handler (tests/ui_piece/test_ui_wasm_faults.cpp).
+        wasmtime_config_signals_based_traps_set(config, false);
+#endif
         engine_ = wasm_engine_new_with_config(config);
         watchdog_ = std::thread([this] { watch(); });
         watchdog_.detach();

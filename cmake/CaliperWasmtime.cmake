@@ -76,4 +76,9 @@ set_target_properties(caliper::wasmtime PROPERTIES
 if(_wasmtime_implib)
     set_property(TARGET caliper::wasmtime PROPERTY IMPORTED_IMPLIB "${wasmtime_c_api_SOURCE_DIR}/${_wasmtime_implib}")
 endif()
+if(_wasmtime_os STREQUAL "linux")
+    # The release's libwasmtime.so has no SONAME. Link it by name, so the binary records
+    # "libwasmtime.so" and finds it through its RPATH, not a path relative to the working folder.
+    set_property(TARGET caliper::wasmtime PROPERTY IMPORTED_NO_SONAME TRUE)
+endif()
 message(STATUS "Compiled WebAssembly modules: wasmtime ${CALIPER_WASMTIME_VERSION} (${_wasmtime_platform})")
