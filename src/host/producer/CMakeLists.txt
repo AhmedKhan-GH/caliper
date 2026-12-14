@@ -83,7 +83,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN)
         if(CALIPER_TEST_VULKAN_CUDA)
             add_test(NAME caliper_gfx_vulkan_tests COMMAND caliper_gfx_vulkan_tests)
             set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES LABELS gfx RESOURCE_LOCK gpu
-                ENVIRONMENT "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+                ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
         endif()
     endif()
 endif()
