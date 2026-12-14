@@ -34,10 +34,16 @@ jobs:
       - run: ./init-submodules.sh
       - name: Configure with compiled modules
         run: cmake --preset release-notorch -DCALIPER_WITH_WASM_MODULES=ON
-      - name: Build the UI tests
-        run: cmake --build cmake-build-notorch --target caliper_ui_tests
+      - name: Build the UI tests and the blueprint runtime tests
+        run: cmake --build cmake-build-notorch --target caliper_ui_tests caliper_blueprint_runtime_tests
       - name: Run the UI tests and the fault-handler tests
         run: ctest --test-dir cmake-build-notorch -R '^(caliper_ui_tests|caliper_ui_wasm_faults_.*)$' --output-on-failure
+      # The Live UMAP instrument opened by path (pin hash, module load, a replayed drag). It is in the
+      # GPU suite: like the other GPU suites here it reports a skip when the runner has no Metal device.
+      - name: Run the Live UMAP instrument test
+        run: |
+          test_bin="$(find cmake-build-notorch -name caliper_blueprint_runtime_tests -type f -perm -u+x | head -1)"
+          "$test_bin" --test-case='live_umap:*'
       # The committed demo module must match a build of its source with the pinned Rust release
       # (examples/mnist/modules/umap/rust-toolchain.toml, which rustup installs on first use).
       - name: Check the committed modules against their sources
