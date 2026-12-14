@@ -141,8 +141,25 @@ struct HeadlessRuntimeContext {
     void draw_frame(BlueprintRuntime& rt) {
         ImGui::NewFrame();
         const ImVec2 sz = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(sz);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::Begin("##audio_runtime_host", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
         rt.draw(ImRect(ImVec2(0, 0), sz), BlueprintLook{});
+        ImGui::End();
+        ImGui::PopStyleVar();
         ImGui::Render();
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
     }
 };
 
@@ -291,6 +308,9 @@ return {
     // Frame 1: UI piece calls audio.play("speech_audio") while cursor is live at step 20.
     // Host must pin cursor (live = false, playing = false, step = 20) and start AudioEngine.
     ctx.draw_frame(runtime);
+    const auto out1 = runtime.ui_panel_output("speech");
+    REQUIRE(out1.has_value());
+    REQUIRE_MESSAGE(out1->error.ok(), out1->error.code << ": " << out1->error.message);
     CHECK(runtime.audio_playing());
     CHECK_FALSE(history.cursor().live);
     CHECK_FALSE(history.cursor().playing);
@@ -299,10 +319,8 @@ return {
 
     // While audio is playing, even if StepHistory cursor has playing=true, tick_transport is suppressed
     // so step does not auto-advance across large dt frames.
-    cb::CursorState transport_play = history.cursor();
-    transport_play.step = 10;  // Keep at 20 first to verify no auto-advance from 20 -> 30.
     history.append("live:speech_audio", 30, make_audio_tensor(16000, 1, 32000));
-    transport_play = history.cursor();
+    cb::CursorState transport_play = history.cursor();
     transport_play.playing = true;
     transport_play.speed = 100.0;
     history.set_cursor(transport_play);
