@@ -32,7 +32,7 @@ blueprint::Blueprint audio_blueprint(const std::string& extra = {}) {
         "history = 64\n" +
         extra;
     auto r = blueprint::parse_toml(toml);
-    REQUIRE_MESSAGE(r.ok(), r.error.message);
+    REQUIRE(r.ok());
     return std::move(r.blueprint);
 }
 
@@ -71,10 +71,9 @@ TEST_CASE("audio retention: Condition 1 default StepHistory evicts at 128 MiB pe
         snap.shape[1] = kChannels;
         snap.sample_rate = 48000;
         snap.seq = static_cast<std::uint64_t>(step);
-        snap.data = pcm.data();
-        snap.payload_bytes = kClipBytes;
-        snap.has_stamp = true;
-        snap.stamp_step = step;
+        snap.host_base = pcm.data();
+        snap.byte_offset = 0;
+        snap.step = step;
 
         catalog->retain_snapshot("speech", snap);
 
@@ -88,7 +87,7 @@ TEST_CASE("audio retention: Condition 1 default StepHistory evicts at 128 MiB pe
 
     const auto kept = history.kept();
     REQUIRE(kept.size() == 1);
-    CHECK(kept[0].source == "speech");
+    CHECK(kept[0].id == "speech");
     CHECK(kept[0].steps == 8);
     CHECK(kept[0].first == 33);
     CHECK(kept[0].last == 40);
@@ -139,10 +138,9 @@ TEST_CASE("audio retention: Condition 1 smaller 64 MiB global StepHistory budget
         snap.shape[1] = kChannels;
         snap.sample_rate = 48000;
         snap.seq = static_cast<std::uint64_t>(step);
-        snap.data = pcm.data();
-        snap.payload_bytes = kClipBytes;
-        snap.has_stamp = true;
-        snap.stamp_step = step;
+        snap.host_base = pcm.data();
+        snap.byte_offset = 0;
+        snap.step = step;
 
         catalog->retain_snapshot("speech", snap);
 
