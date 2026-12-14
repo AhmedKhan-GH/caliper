@@ -229,8 +229,10 @@ std::string folder_name(const std::string& path) {
 }  // namespace
 
 struct BlueprintPage::Impl {
+    explicit Impl(bool live_pieces) : runtime(std::make_unique<BlueprintRuntime>(*textures, live_pieces)) {}
+
     std::unique_ptr<BlueprintTextures> textures = std::make_unique<BlueprintTextures>();
-    std::unique_ptr<BlueprintRuntime> runtime = std::make_unique<BlueprintRuntime>(*textures, /*live_pieces=*/true);
+    std::unique_ptr<BlueprintRuntime> runtime;
     std::unique_ptr<PageSource> source;
     cb::Session* bound = nullptr;   // the session `source` reads
 
@@ -1284,7 +1286,9 @@ struct BlueprintPage::Impl {
     }
 };
 
-BlueprintPage::BlueprintPage() : impl_(std::make_unique<Impl>()) { impl_->install_overlay(); }
+BlueprintPage::BlueprintPage(bool live_pieces) : impl_(std::make_unique<Impl>(live_pieces)) {
+    impl_->install_overlay();
+}
 
 BlueprintPage::~BlueprintPage() = default;
 
@@ -1853,7 +1857,7 @@ struct BlueprintPage::Impl {
     std::string focused;
 };
 
-BlueprintPage::BlueprintPage() : impl_(std::make_unique<Impl>()) {}
+BlueprintPage::BlueprintPage(bool) : impl_(std::make_unique<Impl>()) {}
 BlueprintPage::~BlueprintPage() = default;
 bool BlueprintPage::built() { return false; }
 void BlueprintPage::draw_opening(bool, bool) {}
