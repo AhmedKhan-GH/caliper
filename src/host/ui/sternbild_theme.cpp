@@ -294,7 +294,7 @@ float DesktopZoom::factor() const {
 }
 
 int DesktopZoom::percent() const {
-    return static_cast<int>(std::round(100.0f * factor()));
+    return static_cast<int>(std::round(100.0f * (factor() / DesktopZoom{}.factor())));
 }
 
 ImVec2 DesktopZoom::apply(ImGuiIO& io) const {

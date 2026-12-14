@@ -24,11 +24,11 @@ Settings open over the current page from any of three places:
 
 Escape or **esc Close** closes the popup. The app stores your provider settings in `widget-agent.json` in its app-data folder, beside the side chat settings. The file holds the provider, address, model, and effort, but never a key.
 
-In Settings, click the current percentage next to **Interface Size** and choose a size from the list. The app changes the size right away and saves it separately in `desktop-zoom.json`. It restores the saved size when you reopen the app.
+In Settings, click the percentage next to **Interface Size** and select 83%, 91%, 100%, 110%, or 120%. The percentages use the default size, 100%, as their reference. The app changes the size immediately and saves it in `desktop-zoom.json`. It restores the saved size when you reopen the app.
 
 ![Settings with the Interface Size menu open](../assets/desktop/settings-size.png)
 
-Press **⌘+** or **⌘=** to increase the size. Press **⌘−** to decrease it or **⌘0** to reset it. On Windows and Linux, use **Ctrl++**, **Ctrl+=**, **Ctrl+-**, and **Ctrl+0**.
+Press **⌘+** or **⌘=** to increase the size. Press **⌘−** to decrease it. Select **Reset** or press **⌘0** to return to 100%. On Windows and Linux, use **Ctrl++**, **Ctrl+=**, **Ctrl+-**, and **Ctrl+0**.
 
 ## Provider Choice
 

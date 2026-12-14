@@ -102,8 +102,7 @@ constexpr float key_button  = tokens::app::key_button;    // key_button height: 
 constexpr float tracking    = tokens::tracking::ui_label; // em tracking for uppercase labels
 }  // namespace metric
 
-// The desktop uses half levels of VS Code's 1.2^level scale. One full
-// level on either side of the default spans the original size to 144%.
+// The desktop uses half levels of VS Code's 1.2^level scale.
 // The app owns this choice. Other ImGui contexts keep their own metrics.
 struct DesktopZoom {
     static constexpr int minimum = 0;
@@ -112,7 +111,7 @@ struct DesktopZoom {
     int half_steps = default_steps;
 
     float factor() const;
-    int percent() const;
+    int percent() const;  // Relative to the default size.
     // Call once per frame after the platform supplies fresh window metrics,
     // before ImGui consumes input. Returns logical units per window point.
     ImVec2 apply(ImGuiIO& io) const;

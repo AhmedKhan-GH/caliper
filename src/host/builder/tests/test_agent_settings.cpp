@@ -685,6 +685,8 @@ TEST_CASE("agent settings: the layout at two sizes") {
 TEST_CASE("agent settings: Interface Size maps both axes to the full framebuffer at one density") {
     ImGuiIO io;
     sternbild::DesktopZoom zoom;
+    const std::vector<float> factors{1.0f, 1.0954451f, 1.2f, 1.3145341f, 1.44f};
+    CHECK(zoom.factor() == doctest::Approx(1.2f));
     const auto check = [&](int w, int h, int fw, int fh) {
         io.DisplaySize = ImVec2(float(w), float(h));
         io.DisplayFramebufferScale = ImVec2(float(fw) / w, float(fh) / h);
@@ -700,6 +702,7 @@ TEST_CASE("agent settings: Interface Size maps both axes to the full framebuffer
     };
     for (zoom.half_steps = zoom.minimum; zoom.half_steps <= zoom.maximum; ++zoom.half_steps) {
         CAPTURE(zoom.half_steps);
+        CHECK(zoom.factor() == doctest::Approx(factors.at(zoom.half_steps - zoom.minimum)));
         check(800, 1000, 1600, 2000);
         check(1201, 741, 1201, 741);
         check(1001, 701, 1251, 876);
@@ -802,17 +805,15 @@ TEST_CASE("agent settings: Interface Size selects the shared desktop zoom") {
     };
     const auto input = s.layout_input(area);
     const auto layout = layout_agent_settings(input, AgentSettingsMetrics::for_text_scale(look.text_scale), measure);
-    REQUIRE(input.zoom_choices.size() == 5);
+    const std::vector<std::string> labels{"83%", "91%", "100%", "110%", "120%"};
+    REQUIRE(input.zoom_choices == labels);
     REQUIRE_FALSE(layout.zoom_combo.empty());
     const float combo_x = layout.zoom_combo.x + layout.zoom_combo.w * 0.5f;
     const float combo_y = layout.zoom_combo.y + layout.zoom_combo.h * 0.5f;
     const float row_height = look.ui_size + ImGui::GetStyle().ItemSpacing.y;
     for (int step = zoom.minimum; step <= zoom.maximum; ++step) {
         CAPTURE(step);
-        auto expected = zoom;
-        expected.half_steps = step;
-        const std::string percent = std::to_string(expected.percent()) + "%";
-        CHECK(input.zoom_choices[step - zoom.minimum] == percent);
+        const auto& percent = labels.at(step - zoom.minimum);
 
         click(combo_x, combo_y);
         draw();
@@ -832,7 +833,7 @@ TEST_CASE("agent settings: Interface Size selects the shared desktop zoom") {
         CHECK(draw(true).find(percent) != std::string::npos);
     }
     zoom.half_steps = zoom.default_steps;
-    CHECK(draw(true).find(std::to_string(zoom.percent()) + "%") != std::string::npos);
+    CHECK(draw(true).find("100%") != std::string::npos);
 
     // The popup starts on the current step and accepts a keyboard selection.
     click(combo_x, combo_y);
