@@ -1992,9 +1992,9 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         CHECK(why.find("synthetic peer text") == std::string::npos);
         CHECK_FALSE(log.has("synthetic peer text"));
     }
-    SUBCASE("control refusals and action results omit private links from the run bar and its log") {
+    SUBCASE("control results retain literal query markers while the App filters its log") {
         p.auto_attach = true;
-        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS};
+        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERPRETATION};
         p.welcome_control = true;
         p.script31 = true;
         p.defer_controls = true;
@@ -2006,8 +2006,13 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         REQUIRE(rc->pause());
         REQUIRE(rc->step(1));
         REQUIRE(rc->run("save"));
-        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 3; }); }));
-        p.call([](FakeProducer& f) {
+        const auto queued = rc->interpret("trace.status", Json::object(), 0);
+        REQUIRE(queued.find("request_id"));
+        const auto request = uint32_t(queued.find("request_id")->as_double());
+        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 4; }); }));
+        const std::string saved = "saved the example with the literal ?token=";
+        const auto error = Json::object_of({{"code", "missing&token="}, {"message", "expected the label ?token="}});
+        p.call([&](FakeProducer& f) {
             wire::ControlReply pause;
             pause.request_id = f.controls_in[0].request_id;
             pause.op = CALIPER_NET_OP_PAUSE;
@@ -2024,25 +2029,71 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
             step.message = "cannot step " + f.url();
             f.send(step);
 
+            wire::ControlReply trace;
+            trace.request_id = f.controls_in[3].request_id;
+            trace.op = CALIPER_NET_OP_INTERPRET;
+            trace.status = CALIPER_NET_STATUS_ERROR;
+            trace.error = error;
+            f.send(trace);
+
             wire::ControlReply save;
             save.request_id = f.controls_in[2].request_id;
             save.op = CALIPER_NET_OP_RUN;
             save.status = CALIPER_NET_STATUS_OK;
-            save.message = "saved from /v3/stream?token=another-synthetic-marker";
+            save.message = saved;
             f.send(save);
         });
         REQUIRE(poll_until(core, [&] { return rc->action_result("save") != nullptr; }));
         CHECK(rc->counts().refused == 2);
-        CHECK(rc->notice().text == "step: refused");
+        CHECK(rc->notice().text == "step: " + p.token + ": cannot step " + p.url());
         CHECK_FALSE(rc->action_result("save")->error);
-        CHECK(rc->action_result("save")->text == "done");
-        const auto lines = rc->take_log();   // The App writes these lines to stderr.
-        CHECK(std::count(lines.begin(), lines.end(), "refused pause: forbidden") == 1);
-        CHECK(std::count(lines.begin(), lines.end(), "refused step: refused") == 1);
+        CHECK(rc->action_result("save")->text == saved);
+        const auto result = rc->interpret("trace.status", Json::object(), request);
+        REQUIRE(result.find("error"));
+        CHECK(*result.find("error") == error);
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        auto lines = rc->take_log();
+        CHECK(std::count(lines.begin(), lines.end(), "refused pause: forbidden: cannot pause " + p.url()) == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "refused " + rc->notice().text) == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "save: " + saved) == 1);
+        for (auto& line : lines) line = net->display_text(line, "control update (private)");
+        CHECK(std::count(lines.begin(), lines.end(), "control update (private)") == 3);
         for (const auto& line : lines) {
             CHECK(line.find(p.token) == std::string::npos);
             CHECK(line.find("?token=") == std::string::npos);
         }
+    }
+    SUBCASE("selection details and program refusals retain literal query markers") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_SELECTION, CALIPER_NET_CAP_PROGRAMS};
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(net != nullptr);
+        REQUIRE(rc != nullptr);
+        wire::Error refusal;
+        refusal.in_reply_to = CALIPER_NET_MSG_PROGRAM;
+        refusal.request_id = 1;
+        refusal.code = "unknown&token=";
+        refusal.message = "unknown label ?token=";
+        p.call([&](FakeProducer& f) {
+            f.send(refusal);
+            wire::Selection selection;
+            selection.space = "samples";
+            selection.items.push(1);
+            selection.details_error = "no details for the label ?token=";
+            f.send(selection);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->details() != nullptr; }));
+        CHECK(rc->details()->details_error == "no details for the label ?token=");
+        const auto answers = net->take_program_answers();
+        REQUIRE(answers.size() == 1);
+        CHECK(answers.front().request_id == refusal.request_id);
+        CHECK(answers.front().error_code == refusal.code);
+        CHECK(answers.front().error_message == refusal.message);
     }
     SUBCASE("text controls keep their values while the App omits private log text") {
         p.auto_attach = true;
