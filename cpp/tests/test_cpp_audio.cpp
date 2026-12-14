@@ -19,7 +19,7 @@
 #if !defined(_WIN32)
 #  include "test_viewer_helper.h"
 #endif
-#if defined(__APPLE__) && !defined(CALIPER_TEST_WITH_TORCH)
+#if (defined(__APPLE__) || defined(__linux__)) && !defined(CALIPER_TEST_WITH_TORCH)
 #  include "caliper/live.h"
 #  include "live/live_shm.h"
 #  include <fcntl.h>
@@ -352,7 +352,7 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
 
 #endif  // !defined(_WIN32)
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
 
 TEST_CASE("cpp audio: local shared-memory writes CALIPER_LIVE_KIND_AUDIO and slot sample_rate") {
     AudioEnvGuard env;
@@ -422,7 +422,7 @@ TEST_CASE("cpp audio: local shared-memory writes CALIPER_LIVE_KIND_AUDIO and slo
     sess.close();
 }
 
-#endif  // defined(__APPLE__)
+#endif  // defined(__APPLE__) || defined(__linux__)
 
 #else  // CALIPER_TEST_WITH_TORCH
 

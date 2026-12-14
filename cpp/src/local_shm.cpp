@@ -1030,6 +1030,36 @@ bool LocalShmClient::publish_snapshot(const std::string& name, const PreparedSna
     return false;
 }
 
+bool LocalShmClient::publish_audio_snapshot(const std::string& name, const PreparedSnapshot& snap,
+                                            uint64_t stamp_ns, uint32_t sample_rate) {
+    if (snap.kind != CALIPER_LIVE_KIND_AUDIO ||
+        sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    auto* v = impl_->view(name, snap);
+    if (!v) return false;
+    const auto& i = v->info;
+    if (snap.data.size() != i.payload_bytes || snap.stats.size() > i.stats_bytes / sizeof(float))
+        return false;
+    const int slot = caliper_live_segment_acquire(v->segment, nullptr);
+    if (slot < 0) return false;
+
+    auto* base = static_cast<uint8_t*>(i.host_ptr);
+    if (i.payload_bytes) std::memcpy(base + i.slot_offset[slot], snap.data.data(), i.payload_bytes);
+    auto* stats = reinterpret_cast<float*>(base + i.stats_offset[slot]);
+    std::memset(stats, 0, i.stats_bytes);
+    for (size_t k = 0; k < snap.stats.size(); ++k) stats[k] = static_cast<float>(snap.stats[k]);
+    if (!caliper_live_segment_set_audio_rate(v->segment, slot, sample_rate)) {
+        caliper_live_segment_abandon(v->segment, slot);
+        return false;
+    }
+    const auto m = metadata(snap, stamp_ns);
+    if (caliper_live_segment_publish(v->segment, slot, &m)) return true;
+    caliper_live_segment_abandon(v->segment, slot);
+    return false;
+}
+
 bool LocalShmClient::append_series(const std::string& name, const float* values, size_t count,
                                    uint64_t stamp_ns, bool publish) {
     if (!values || !count) return false;
