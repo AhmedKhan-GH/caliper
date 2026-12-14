@@ -793,7 +793,7 @@ bool audio_apply(CaliperCore* core, const std::string& name, const caliper_live:
     };
     if (!core) return afail("audio_apply: null core");
     if (name.empty()) return afail("audio_apply: name must be non-empty");
-    if (snap.kind != CALIPER_LIVE_KIND_AUDIO) return afail("audio_apply: kind must be CALIPER_LIVE_KIND_AUDIO");
+    if (snap.kind != CALIPER_LIVE_KIND_AUDIO) return afail("audio_apply: snapshot kind must be audio");
     if (snap.dtype != CALIPER_DT_F32 || snap.ndim != 2)
         return afail("audio_apply: audio payload must be 2-D f32 (F, C)");
     const int64_t frames = snap.shape[0];
@@ -802,7 +802,7 @@ bool audio_apply(CaliperCore* core, const std::string& name, const caliper_live:
         channels < 1 || channels > (int64_t)CALIPER_NET_AUDIO_MAX_CHANNELS)
         return afail("audio_apply: invalid frames or channels");
     if ((uint64_t)frames > CALIPER_NET_RESOURCE_MAX_BYTES / ((uint64_t)channels * sizeof(float)))
-        return afail("audio_apply: payload exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+        return afail("audio_apply: payload exceeds maximum byte limit");
     if (snap.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || snap.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)
         return afail("audio_apply: sample_rate must be in 8000..192000");
     if (!snap.host_base) return afail("audio_apply: host_base is null");

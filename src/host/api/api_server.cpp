@@ -782,12 +782,12 @@ struct Server::Impl {
         }
         const uint64_t frame_bytes = static_cast<uint64_t>(clip.channels) * sizeof(float);
         if (static_cast<uint64_t>(clip.frames) > UINT64_MAX / frame_bytes) {
-            answer_error(c, 413, "audio clip exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+            answer_error(c, 413, "audio clip exceeds maximum byte limit");
             return;
         }
         const uint64_t total_bytes = static_cast<uint64_t>(clip.frames) * frame_bytes;
         if (total_bytes > CALIPER_NET_RESOURCE_MAX_BYTES || clip.pcm_bytes.size() > CALIPER_NET_RESOURCE_MAX_BYTES) {
-            answer_error(c, 413, "audio clip exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+            answer_error(c, 413, "audio clip exceeds maximum byte limit");
             return;
         }
         if (clip.pcm_bytes.size() != total_bytes) {

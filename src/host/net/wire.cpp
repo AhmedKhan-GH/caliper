@@ -292,7 +292,7 @@ void check_payload(Snapshot& s) {
             bad("audio 'data' must be frames-first (F, C) with 1 or 2 channels");
         if ((uint64_t)frames > CALIPER_NET_RESOURCE_MAX_BYTES / ((uint64_t)channels * 4ull) ||
             d.size > CALIPER_NET_RESOURCE_MAX_BYTES)
-            bad("audio 'data' exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+            bad("audio 'data' exceeds maximum byte limit");
     }
     if (s.kind == CALIPER_NET_KIND_IMAGE && d.shape[2] != 4) bad("an image's 'data' is (H, W, 4)");
     if (s.kind == CALIPER_NET_KIND_BARS && (d.shape[0] < 1 || d.shape[0] > (int64_t)CALIPER_NET_MAX_BARS))

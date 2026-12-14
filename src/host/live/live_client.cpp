@@ -390,7 +390,7 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
                 d->shape[1] < 1 || d->shape[1] > (int64_t)CALIPER_NET_AUDIO_MAX_CHANNELS)
                 return vfail("audio is a 2-D f32 (F,C) with F >= 1 and C in {1, 2}");
             if ((uint64_t)d->shape[0] > CALIPER_NET_RESOURCE_MAX_BYTES / ((uint64_t)d->shape[1] * sizeof(float)))
-                return vfail("audio payload exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+                return vfail("audio payload exceeds maximum byte limit");
             break;
         default:
             return vfail("unknown view kind " + std::to_string(d->kind));
