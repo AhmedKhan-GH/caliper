@@ -74,24 +74,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-// volk shims the Win32 types vulkan_win32.h needs instead of pulling in
-// <windows.h> (deliberate, see volk.h) — so declare the one kernel32 call we
-// use the same way rather than dragging the whole header in after the shims.
-extern "C" __declspec(dllimport) int __stdcall CloseHandle(void* hObject);
-// import_external_allocation dups the instrument's shareable handle so the host
-// owns a lifetime-independent copy (closed at release). Same declare-not-
-// include discipline as CloseHandle above.
-extern "C" __declspec(dllimport) void* __stdcall GetCurrentProcess(void);
-extern "C" __declspec(dllimport) int __stdcall DuplicateHandle(
-    void* hSourceProcessHandle, void* hSourceHandle,
-    void* hTargetProcessHandle, void** lpTargetHandle,
-    unsigned long dwDesiredAccess, int bInheritHandle, unsigned long dwOptions);
-// The embed CANVAS_WINDOW path needs the module HINSTANCE for the Win32
-// surface. Same declare-not-include discipline as CloseHandle above (avoids
-// dragging <windows.h> in past volk's Win32 type shims).
-extern "C" __declspec(dllimport) void* __stdcall GetModuleHandleW(const wchar_t*);
-#endif
+#include "../gfx/vulkan_win32.h"
 
 // Build-time SPIR-V of shaders/colormap.comp (glslang -V --vn kColormapSpv),
 // byte-identical index math to the CPU reference (§16).
@@ -263,7 +246,7 @@ public:
             if (a.buf) vkDestroyBuffer(device_, a.buf, nullptr);
             if (a.memory) vkFreeMemory(device_, a.memory, nullptr);
 #ifdef _WIN32
-            if (a.handle_dup) CloseHandle((HANDLE)a.handle_dup);
+            if (a.handle_dup) caliper_gfx::close_win32_handle(a.handle_dup);
 #endif
         }
         imported_.clear();
@@ -318,7 +301,7 @@ public:
         if (mode == CANVAS_WINDOW) {
             if (native_view == nullptr) return fail("no window to draw into");
             VkWin32SurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-            sci.hinstance = (HINSTANCE)GetModuleHandleW(nullptr);
+            sci.hinstance = (HINSTANCE)caliper_gfx::current_module_handle();
             sci.hwnd = (HWND)native_view;
             if (vkCreateWin32SurfaceKHR(instance_, &sci, nullptr, &surface_) != VK_SUCCESS)
                 return fail("no Vulkan surface for the window");
@@ -733,15 +716,10 @@ public:
 
         // Own our own copy of the shareable handle (DUPLICATE_SAME_ACCESS);
         // the instrument/adapter keeps and closes theirs independently.
-        HANDLE dup = nullptr;
-        if (!DuplicateHandle(GetCurrentProcess(), (HANDLE)os_handle,
-                             GetCurrentProcess(), &dup, 0, /*bInheritHandle=*/0,
-                             /*DUPLICATE_SAME_ACCESS=*/0x00000002u) ||
-            dup == nullptr)
-            return 0;
+        caliper_gfx::Win32Handle dup = caliper_gfx::duplicate_win32_handle(os_handle);
+        if (!dup) return 0;
 
         ImportedAlloc a{};
-        a.handle_dup = dup;
         a.size = (VkDeviceSize)size_bytes;
 
         VkExternalMemoryBufferCreateInfo emci{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
@@ -751,10 +729,8 @@ public:
         ci.size = size_bytes;
         ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (vkCreateBuffer(device_, &ci, nullptr, &a.buf) != VK_SUCCESS) {
-            CloseHandle(dup);
+        if (vkCreateBuffer(device_, &ci, nullptr, &a.buf) != VK_SUCCESS)
             return 0;
-        }
 
         VkMemoryRequirements mr;
         vkGetBufferMemoryRequirements(device_, a.buf, &mr);
@@ -769,12 +745,11 @@ public:
                          (unsigned long long)mr.size,
                          (unsigned long long)size_bytes);
             vkDestroyBuffer(device_, a.buf, nullptr);
-            CloseHandle(dup);
             return 0;
         }
         VkImportMemoryWin32HandleInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR};
         imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
-        imp.handle = dup;
+        imp.handle = (HANDLE)dup.get();
         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         mai.pNext = &imp;
         mai.allocationSize = size_bytes;   // the instrument's padded allocation size
@@ -782,16 +757,15 @@ public:
                            &mai.memoryTypeIndex) ||
             vkAllocateMemory(device_, &mai, nullptr, &a.memory) != VK_SUCCESS) {
             vkDestroyBuffer(device_, a.buf, nullptr);
-            CloseHandle(dup);
             return 0;
         }
         if (vkBindBufferMemory(device_, a.buf, a.memory, 0) != VK_SUCCESS) {
             vkFreeMemory(device_, a.memory, nullptr);
             vkDestroyBuffer(device_, a.buf, nullptr);
-            CloseHandle(dup);
             return 0;
         }
 
+        a.handle_dup = dup.release();
         const uint64_t id = next_import_id_++;   // 0 invalid; never reused
         imported_[id] = a;
         return id;
@@ -813,7 +787,7 @@ public:
         if (a.buf) vkDestroyBuffer(device_, a.buf, nullptr);
         if (a.memory) vkFreeMemory(device_, a.memory, nullptr);
 #ifdef _WIN32
-        if (a.handle_dup) CloseHandle((HANDLE)a.handle_dup);
+        if (a.handle_dup) caliper_gfx::close_win32_handle(a.handle_dup);
 #endif
         imported_.erase(it);
     }
@@ -1135,7 +1109,7 @@ private:
                 if (a.buf) vkDestroyBuffer(device_, a.buf, nullptr);
                 if (a.memory) vkFreeMemory(device_, a.memory, nullptr);
 #ifdef _WIN32
-                if (a.handle_dup) CloseHandle((HANDLE)a.handle_dup);
+                if (a.handle_dup) caliper_gfx::close_win32_handle(a.handle_dup);
 #endif
             }
             imported_.clear();
@@ -1558,7 +1532,7 @@ private:
         }
         if (io.sem_handle) {
 #ifdef _WIN32
-            CloseHandle((HANDLE)io.sem_handle);
+            caliper_gfx::close_win32_handle(io.sem_handle);
 #endif
             io.sem_handle = nullptr;
         }
@@ -1581,7 +1555,7 @@ private:
         io.cuda_ptr = 0;
         if (io.win32_handle) {
 #ifdef _WIN32
-            CloseHandle((HANDLE)io.win32_handle);
+            caliper_gfx::close_win32_handle(io.win32_handle);
 #endif
             io.win32_handle = nullptr;
         }
@@ -1686,7 +1660,7 @@ private:
         }
         d.surf = 0; d.mip = nullptr; d.ext = nullptr;
 #ifdef _WIN32
-        if (d.win32_handle) CloseHandle((HANDLE)d.win32_handle);
+        if (d.win32_handle) caliper_gfx::close_win32_handle(d.win32_handle);
 #endif
         d.win32_handle = nullptr;
     }
@@ -2204,7 +2178,7 @@ private:
         if (cuda_frame_sem_ && cu) cu->cuDestroyExternalSemaphore(cuda_frame_sem_);
         cuda_frame_sem_ = nullptr;
 #ifdef _WIN32
-        if (frame_sem_handle_) CloseHandle((HANDLE)frame_sem_handle_);
+        if (frame_sem_handle_) caliper_gfx::close_win32_handle(frame_sem_handle_);
 #endif
         frame_sem_handle_ = nullptr;
         if (direct_frame_timeline_) vkDestroySemaphore(device_, direct_frame_timeline_, nullptr);
