@@ -611,10 +611,17 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
         s.view = "speech";
         s.data_view = Json::object();
         audio_viewer.send(s);
-        REQUIRE(pump_until({&producer, &audio_viewer}, [&] { return producer.last<wire::Subscribe>() != nullptr; }));
-        const uint32_t upstream_sub = producer.last<wire::Subscribe>()->sub;
+        auto find_speech_sub = [&]() -> const wire::Subscribe* {
+            for (auto it = producer.inbox.rbegin(); it != producer.inbox.rend(); ++it) {
+                if (auto* sub = std::get_if<wire::Subscribe>(&it->msg); sub && sub->view == "speech") return sub;
+            }
+            return nullptr;
+        };
+        REQUIRE(pump_until({&producer, &audio_viewer}, [&] { return find_speech_sub() != nullptr; }));
+        const wire::Subscribe* up = find_speech_sub();
+        const uint32_t upstream_sub = up->sub;
         wire::ViewReply ok_rep;
-        ok_rep.request_id = producer.last<wire::Subscribe>()->request_id;
+        ok_rep.request_id = up->request_id;
         ok_rep.sub = upstream_sub;
         ok_rep.view = "speech";
         ok_rep.data_view = Json::object();
