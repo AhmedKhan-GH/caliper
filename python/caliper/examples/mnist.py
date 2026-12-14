@@ -55,6 +55,7 @@ DEFAULT_DATA_DIR = Path(
 _CLASS_PROBE_LABELS_VIEW = "probe.class_separation.labels"
 _CLASS_PROBE_IMAGES_VIEW = "probe.class_separation.images"
 _CLASS_PROBE_LOGITS_VIEW = "probe.class_separation.logits"
+_CLASS_PROBE_LOGITS_HISTORY = "probe.class_separation.logits_history"
 
 
 # --8<-- [start:model]
@@ -205,6 +206,8 @@ def robustness(
     probe_y: torch.Tensor,
     seed: int,
     step: int,
+    *,
+    logits: torch.Tensor | None = None,
 ) -> tuple[float, float, float, torch.Tensor]:
     """Natural, random and worst-of-10 accuracy over the probe digits, and the draws for each digit.
 
@@ -228,7 +231,7 @@ def robustness(
     model.eval()
     try:
         with torch.no_grad():
-            natural = model(probe_x).argmax(dim=1) == probe_y
+            natural = (model(probe_x) if logits is None else logits).argmax(dim=1) == probe_y
             images = probe_x.repeat_interleave(ROBUST_DRAWS, dim=0)
             triples = [(float(a), float(b), float(c)) for a, b, c in draws.reshape(-1, 3).tolist()]
             moved = affine_rows(images, triples, fill)
@@ -288,6 +291,15 @@ def train(
     probe_views = (_CLASS_PROBE_LABELS_VIEW, _CLASS_PROBE_IMAGES_VIEW, _CLASS_PROBE_LOGITS_VIEW)
     pending = set(probe_views) if ring is not None else set()
 
+    def archive_probe(logits: torch.Tensor) -> None:
+        if ring is None:
+            return
+        # The ring can hold tensor references until a later flush.
+        values = logits[:LIMIT_MAX_EXTENT].detach().T.to(dtype=torch.float32, copy=True, memory_format=torch.contiguous_format)
+        count = values.shape[1]
+        for c in range(values.shape[0]):
+            ring.tap(f"{_CLASS_PROBE_LOGITS_HISTORY}.{count}.{c}", values[c])
+
     def publish_initial(names):
         with ring.immediate_publish(step=initial_step) if ring is not None else nullcontext():
             for name in names:
@@ -295,6 +307,9 @@ def train(
                     pending.discard(name)
 
     publish_initial(probe_views)
+    if ring is not None:
+        with ring.immediate_publish(step=initial_step):
+            archive_probe(probe_logits)
 
     def save_conv1(_mod, _inp, out):
         if capturing:
@@ -307,9 +322,11 @@ def train(
     h_conv1 = model.conv1.register_forward_hook(save_conv1)
     h_fc1 = model.fc1.register_forward_hook(save_hidden)
 
-    def publish_robustness() -> None:
+    def publish_robustness(logits: torch.Tensor) -> None:
         model_step = initial_step + step
-        natural, random_accuracy, worst_accuracy, draws = robustness(model, probe_x, probe_y, seed, model_step)
+        natural, random_accuracy, worst_accuracy, draws = robustness(
+            model, probe_x, probe_y, seed, model_step, logits=logits
+        )
         caliper.series(natural, "robust.natural")
         caliper.series(random_accuracy, "robust.random")
         caliper.series(worst_accuracy, "robust.worst10")
@@ -330,12 +347,13 @@ def train(
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
         publish_tensor("probe.logits", probe_out.contiguous())
+        archive_probe(probe_out)
         # Keep the initial buffer intact until its first subscriber can receive it.
         # The live history interprets a lower stamp after a newer one as a new run.
         if _CLASS_PROBE_LOGITS_VIEW not in pending:
             probe_logits.copy_(probe_out)
             caliper.update(_CLASS_PROBE_LOGITS_VIEW)
-        publish_robustness()
+        publish_robustness(probe_out)
         if probe_series:
             preds = probe_out.argmax(dim=1)
             for d in range(4):
@@ -346,7 +364,7 @@ def train(
     step = 0
     # The untrained model at step 0, before the first checkpoint: the three accuracy series and the draws exist from
     # the start of the run, while the app still waits for the run's first views.
-    publish_robustness()
+    publish_robustness(probe_logits)
     last_loss = float("nan")
     last_lr: float | None = None
     t0 = time.perf_counter()
