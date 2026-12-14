@@ -53,18 +53,17 @@ const wchar_t* skip_argv0(const wchar_t* cmdline) {
     while (*p == L' ' || *p == L'\t') {
         ++p;
     }
-    if (*p == L'"') {
-        ++p;
-        while (*p != L'\0' && *p != L'"') {
-            ++p;
-        }
+    bool in_quotes = false;
+    while (*p != L'\0') {
         if (*p == L'"') {
+            in_quotes = !in_quotes;
             ++p;
+            continue;
         }
-    } else {
-        while (*p != L'\0' && *p != L' ' && *p != L'\t') {
-            ++p;
+        if (!in_quotes && (*p == L' ' || *p == L'\t')) {
+            break;
         }
+        ++p;
     }
     return p;
 }
@@ -80,8 +79,9 @@ int main() {
     }
 
     const std::size_t sep = self_path.find_last_of(L"\\/");
-    const std::wstring exe_path =
-        (sep == std::wstring::npos) ? std::wstring(L"caliper.exe") : (self_path.substr(0, sep + 1) + L"caliper.exe");
+    std::wstring exe_path = (sep == std::wstring::npos) ? std::wstring() : self_path.substr(0, sep + 1);
+    exe_path += L"caliper";
+    exe_path += L".exe";
 
     const wchar_t* rest = skip_argv0(GetCommandLineW());
 

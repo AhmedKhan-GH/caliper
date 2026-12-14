@@ -110,7 +110,7 @@ MSIX_ICON_SPECS = (
     ("Square150x150Logo.png", 150, 150),
 )
 
-BUILD_TARGETS = ("caliper", "caliper_cli", "caliper_cpp", "caliper_embed")
+BUILD_TARGETS = ("caliper", "caliper-cli", "caliper_cpp", "caliper_embed")
 CPP_REQUIRED_FILES = (
     Path("bin/caliper_cpp.dll"),
     Path("lib/caliper_cpp.lib"),
