@@ -85,6 +85,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_pixels.cpp
         tests/test_blueprint_entities.cpp
         tests/test_blueprint_transport.cpp
+        tests/test_blueprint_audio.cpp
         tests/test_blueprint_annotations.cpp
         tests/test_component_kit.cpp
         tests/test_label_layout.cpp
