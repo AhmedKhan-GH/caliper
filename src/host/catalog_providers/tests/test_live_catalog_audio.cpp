@@ -78,7 +78,9 @@ TEST_CASE("audio retention: Condition 1 default StepHistory evicts at 128 MiB pe
         catalog->retain_snapshot("speech", snap);
 
         CHECK(history.retained_bytes() <= history.budget_bytes());
-        CHECK(history.retained_bytes() <= kHistorySourceBytes);
+        const auto step_kept = history.kept();
+        REQUIRE(step_kept.size() == 1);
+        CHECK(step_kept[0].bytes <= kHistorySourceBytes);
     }
 
     // Oldest steps evicted; newest 8 steps (33..40) retained within 128 MiB.
@@ -169,9 +171,7 @@ TEST_CASE("audio retention: LiveCatalog apply fallback and panel_data encode_ui 
         "[[panel]]\n"
         "id = \"stage\"\n"
         "primitive = \"ui\"\n"
-        "piece = \"demo\"\n"
-        "speech_audio = \"speech\"\n"
-        "mel = \"mel\"\n");
+        "bind = { speech_audio = \"speech\", mel = \"mel\" }\n");
     history.configure(bp);
 
     LiveCatalog::Options opt;

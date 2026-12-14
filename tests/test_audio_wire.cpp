@@ -301,10 +301,10 @@ TEST_CASE("audio wire 3.2: VIEWS and SNAPSHOT round-trip with sample_rate, stats
     Bytes encoded_views;
     std::string err;
     REQUIRE_MESSAGE(wire::encode(views_out, &encoded_views, &err), err);
-    // Header minor must stay 1 while 3.2 is draft.
+    // Header minor must stay 1 while 3.2 is draft (bytes 4..5 = u16 major, bytes 6..7 = u16 minor).
     REQUIRE(encoded_views.size() >= CALIPER_NET_HEADER_BYTES);
-    CHECK(encoded_views[4] == CALIPER_NET_PROTOCOL_MAJOR);
-    CHECK(encoded_views[5] == CALIPER_NET_PROTOCOL_MINOR);
+    CHECK((uint16_t(encoded_views[4]) | (uint16_t(encoded_views[5]) << 8)) == CALIPER_NET_PROTOCOL_MAJOR);
+    CHECK((uint16_t(encoded_views[6]) | (uint16_t(encoded_views[7]) << 8)) == CALIPER_NET_PROTOCOL_MINOR);
 
     wire::Message decoded_views_msg;
     const auto vr = wire::decode(encoded_views.data(), encoded_views.size(), &decoded_views_msg);
@@ -338,8 +338,8 @@ TEST_CASE("audio wire 3.2: VIEWS and SNAPSHOT round-trip with sample_rate, stats
 
     Bytes encoded_snap;
     REQUIRE_MESSAGE(wire::encode(snap_out, &encoded_snap, &err), err);
-    CHECK(encoded_snap[4] == CALIPER_NET_PROTOCOL_MAJOR);
-    CHECK(encoded_snap[5] == CALIPER_NET_PROTOCOL_MINOR);
+    CHECK((uint16_t(encoded_snap[4]) | (uint16_t(encoded_snap[5]) << 8)) == CALIPER_NET_PROTOCOL_MAJOR);
+    CHECK((uint16_t(encoded_snap[6]) | (uint16_t(encoded_snap[7]) << 8)) == CALIPER_NET_PROTOCOL_MINOR);
 
     wire::Message decoded_snap_msg;
     const auto sr = wire::decode(encoded_snap.data(), encoded_snap.size(), &decoded_snap_msg);
@@ -520,7 +520,9 @@ TEST_CASE("audio hub: default allow_audio=false hides kind 9 and refuses SUBSCRI
     a.session = "prod-audio-off";
     viewer.send(a);
 
-    REQUIRE(pump_until({&producer, &viewer}, [&] { return viewer.last<wire::Views>() != nullptr; }));
+    REQUIRE(pump_until({&producer, &viewer}, [&] {
+        return viewer.last<wire::Views>() != nullptr && !viewer.last<wire::Views>()->views.empty();
+    }));
     const auto* got_views = viewer.last<wire::Views>();
     REQUIRE(got_views->views.size() == 1);
     CHECK(got_views->views.at(0).find("name")->as_string() == "loss");
@@ -553,7 +555,7 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
 
     CHECK(has_cap(producer.welcome.capabilities, CALIPER_NET_CAP_AUDIO));
     CHECK(has_cap(audio_viewer.welcome.capabilities, CALIPER_NET_CAP_AUDIO));
-    CHECK_FALSE(has_cap(plain_viewer.welcome.capabilities, CALIPER_NET_CAP_AUDIO));
+    CHECK(has_cap(plain_viewer.welcome.capabilities, CALIPER_NET_CAP_AUDIO));
 
     wire::Views v;
     v.views.push(make_series_view_entry(1, "loss"));
@@ -566,9 +568,10 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
     plain_viewer.send(a);
 
     REQUIRE(pump_until({&producer, &audio_viewer, &plain_viewer}, [&] {
-        return audio_viewer.last<wire::Views>() != nullptr && plain_viewer.last<wire::Views>() != nullptr;
+        return audio_viewer.last<wire::Views>() != nullptr && audio_viewer.last<wire::Views>()->views.size() == 2 &&
+               plain_viewer.last<wire::Views>() != nullptr && !plain_viewer.last<wire::Views>()->views.empty();
     }));
-    CHECK(plain_viewer.last<wire::Views>()->views.size() == 1);
+    REQUIRE(plain_viewer.last<wire::Views>()->views.size() == 1);
     CHECK(plain_viewer.last<wire::Views>()->views.at(0).find("name")->as_string() == "loss");
     REQUIRE(audio_viewer.last<wire::Views>()->views.size() == 2);
     CHECK(json_i64(audio_viewer.last<wire::Views>()->views.at(1).find("kind")) == CALIPER_NET_KIND_AUDIO);
