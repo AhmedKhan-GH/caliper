@@ -19,7 +19,7 @@
 #if !defined(_WIN32)
 #  include "test_viewer_helper.h"
 #endif
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(CALIPER_TEST_WITH_TORCH)
 #  include "caliper/live.h"
 #  include "live/live_shm.h"
 #  include <fcntl.h>
