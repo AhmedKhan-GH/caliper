@@ -69,6 +69,7 @@
 // ============================================================================
 #include "builder/builder_pane_edits.h"
 #include "builder/builder_pane_layout.h"
+#include "builder/node_editor_live.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/error.h>
@@ -126,6 +127,9 @@ public:
         (void)catalog_id;
         return {};
     }
+    // Live instrument telemetry snapshot for the Node Editor (read-only;
+    // empty when running on a headless mock port without a live Session).
+    virtual NodeEditorLiveSnapshot live_snapshot() const { return {}; }
 
 private:
     mutable uint64_t calls_ = 0;
@@ -149,6 +153,7 @@ public:
     bool can_undo() const override;
     bool can_redo() const override;
     std::vector<std::string> dim_names(const std::string& catalog_id) const override;
+    NodeEditorLiveSnapshot live_snapshot() const override;
     // Where dim_names() reads the names: the app's live views
     // (AppProviders::dim_names()); none without it.
     void set_dim_names(std::function<std::vector<std::string>(const std::string&)> names) { names_ = std::move(names); }
@@ -299,6 +304,9 @@ public:
     bool graph_delete_selection();
     bool graph_commit_positions(const std::map<std::string, std::pair<double, double>>& positions);
     bool graph_auto_layout();
+    bool graph_set_live_state(const std::string& state_id, const nlohmann::json& value);
+    bool graph_set_live_control(const std::string& control_id, const nlohmann::json& value);
+    bool graph_trigger_live_control(const std::string& control_id);
     bool layout_locked() const;
     bool set_layout_locked(bool locked);
 

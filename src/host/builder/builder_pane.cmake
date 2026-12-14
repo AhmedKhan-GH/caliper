@@ -37,6 +37,7 @@ add_library(caliper_builder_pane STATIC
     ${_pane_dir}/node_editor_model.cpp
     ${_pane_dir}/node_editor_layout.cpp
     ${_pane_dir}/node_editor_edit.cpp
+    ${_pane_dir}/node_editor_live.cpp
     ${_pane_dir}/node_editor_draw.cpp)
 target_include_directories(caliper_builder_pane PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_builder_pane PUBLIC caliper_blueprint_runtime caliper_builder_session)

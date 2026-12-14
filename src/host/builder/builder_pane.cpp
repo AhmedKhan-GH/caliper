@@ -58,6 +58,10 @@ std::vector<std::string> SessionBuilderPort::dim_names(const std::string& catalo
     return names_ ? names_(catalog_id) : std::vector<std::string>();
 }
 
+NodeEditorLiveSnapshot SessionBuilderPort::live_snapshot() const {
+    return capture_node_editor_live_snapshot(session_);
+}
+
 // ---- rows -------------------------------------------------------------------------------
 
 const char* pane_group_label(PaneSource::Group g) {

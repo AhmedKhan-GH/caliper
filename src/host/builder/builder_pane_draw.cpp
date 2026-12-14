@@ -123,6 +123,7 @@ struct BuilderPane::Draw {
     float strip_px = 0.0f;
     bool canvas_hovered = false;
     NodeEditorState graph;
+    NodeEditorLiveSnapshot live_snapshot;
 
     void item(const std::string& name, const ImRect& r) { items[name] = sr(r); }
     float ui_h() const { return extent(look.ui, look.ui_size, "Ag").y; }
@@ -569,14 +570,16 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         size_t node_count = 0;
         size_t edge_count = 0;
         const bool has_saved_layout = open_ && blueprint_has_node_editor_layout(open_->blueprint);
+        d.live_snapshot = (graph_mode() && port_->ready()) ? port_->live_snapshot() : NodeEditorLiveSnapshot{};
         if (graph_mode() && open_) {
             d.graph.ensure_projected(open_->blueprint, open_->text, &pieces_, pieces_revision_, look.text_scale,
                                      open_->document_id, open_->id.value_or(""));
             node_count = d.graph.model.nodes.size();
             edge_count = d.graph.model.edges.size();
         }
-        const NodeEditorBarResult bar = draw_node_editor_mode_bar(L.canvas, look, graph_mode(), node_count, edge_count,
-                                                                  d.items, has_saved_layout);
+        const NodeEditorBarResult bar =
+            draw_node_editor_mode_bar(L.canvas, look, graph_mode(), node_count, edge_count, d.items, has_saved_layout,
+                                      d.live_snapshot.attached ? &d.live_snapshot : nullptr);
         if (bar.set_graph_mode) set_graph_mode(bar.next_graph_mode);
         if (bar.reset_view) d.graph.reset_view();
         if (bar.open_add_menu) {
@@ -860,6 +863,15 @@ void BuilderPane::draw_graph(const BlueprintRect& rect) {
         return graph_commit_positions(pos);
     };
     cb.add_node = [this](const NodeAddRequest& req) { return graph_add_node(req); };
+    cb.set_live_state = [this](const std::string& state_id, const nlohmann::json& value) {
+        return graph_set_live_state(state_id, value);
+    };
+    cb.set_live_control = [this](const std::string& control_id, const nlohmann::json& value) {
+        return graph_set_live_control(control_id, value);
+    };
+    cb.trigger_live_control = [this](const std::string& control_id) {
+        return graph_trigger_live_control(control_id);
+    };
     for (const auto& r : rows_) {
         if (r.group != PaneSource::Group::blueprint && r.group != PaneSource::Group::piece && !r.catalog.empty()) {
             cb.catalog_ids.push_back(r.catalog);
@@ -870,7 +882,7 @@ void BuilderPane::draw_graph(const BlueprintRect& rect) {
     const std::uint64_t doc_id = open_ ? open_->document_id : 0;
     const std::string open_id = open_ ? open_->id.value_or("") : std::string();
     draw_node_editor_graph(d.graph, bp, text, &pieces_, pieces_revision_, rect, d.look, focus_panel_, focus_source_,
-                           cb, d.items, doc_id, open_id);
+                           cb, d.items, doc_id, open_id, d.live_snapshot.attached ? &d.live_snapshot : nullptr);
 }
 
 bool BuilderPane::run_graph_plan(NodeEditPlan plan, const std::string& merge) {
@@ -1006,6 +1018,62 @@ bool BuilderPane::graph_auto_layout() {
     const bool ok = run_graph_plan(plan_auto_layout(open_->blueprint));
     if (ok && draw_) draw_->graph.reset_view();
     return ok;
+}
+
+bool BuilderPane::graph_set_live_state(const std::string& state_id, const nlohmann::json& value) {
+    if (!port_->ready()) return refuse(cb::Error(caliper_codes::kBuilderBusy, "A loader is running.", ""));
+    if (!open_) return refuse(cb::Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", ""));
+    cb::CommandInvocation inv;
+    inv.name = "state.set";
+    inv.args = {{"id", state_id}, {"value", value}};
+    inv.origin = cb::CommandOrigin::ui;
+    record_sent(inv);
+    const cb::CommandResult r = port_->run(std::move(inv));
+    if (!r.ok) return refuse(r.error);
+    error_ = {};
+    return true;
+}
+
+bool BuilderPane::graph_set_live_control(const std::string& control_id, const nlohmann::json& value) {
+    if (!port_->ready()) return refuse(cb::Error(caliper_codes::kBuilderBusy, "A loader is running.", ""));
+    if (!open_) return refuse(cb::Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", ""));
+    cb::CommandInvocation inv;
+    inv.name = "control.set";
+    inv.args = {{"id", control_id}, {"value", value}};
+    inv.origin = cb::CommandOrigin::ui;
+    record_sent(inv);
+    const cb::CommandResult r = port_->run(std::move(inv));
+    if (!r.ok) return refuse(r.error);
+    error_ = {};
+    return true;
+}
+
+bool BuilderPane::graph_trigger_live_control(const std::string& control_id) {
+    if (!port_->ready()) return refuse(cb::Error(caliper_codes::kBuilderBusy, "A loader is running.", ""));
+    if (!open_) return refuse(cb::Error(caliper_codes::kBlueprintNoOpenBlueprint, "No blueprint is open.", ""));
+    const blueprint::Control* ctl = open_->blueprint.find_control(control_id);
+    if (!ctl) {
+        return refuse(cb::Error(caliper_codes::kControlNotFound,
+                                "The open blueprint has no control " + control_id + ".", "id"));
+    }
+    cb::CommandInvocation inv;
+    inv.origin = cb::CommandOrigin::ui;
+    if (ctl->bind == "run:pause") {
+        const std::string state = draw_ ? draw_->live_snapshot.run_state : port_->live_snapshot().run_state;
+        inv.name = "run.pause";
+        inv.args = {{"op", state == "paused" ? "resume" : "pause"}};
+    } else if (ctl->bind.rfind("action:", 0) == 0) {
+        inv.name = "run.action";
+        inv.args = {{"name", ctl->bind.substr(7)}};
+    } else {
+        return refuse(cb::Error(caliper_codes::kControlNotSettable,
+                                "The control " + control_id + " cannot be triggered directly.", "id"));
+    }
+    record_sent(inv);
+    const cb::CommandResult r = port_->run(std::move(inv));
+    if (!r.ok) return refuse(r.error);
+    error_ = {};
+    return true;
 }
 
 // ---- Sources ------------------------------------------------------------------------------
