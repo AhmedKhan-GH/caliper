@@ -347,7 +347,6 @@ TEST_CASE("cancelling answers an open permission request as cancelled") {
     REQUIRE(c.prompt("edit").ok());
     auto events = run_turn(c, [&](const AcpEvent&) {
         CHECK(c.cancel().ok());
-        CHECK(c.cancel().ok());  // a second cancel is harmless
         return std::string();
     });
     CHECK(count(events, AcpEventKind::permission_withdrawn) == 1);
@@ -426,6 +425,7 @@ TEST_CASE("an agent that ignores the cancel gets a synthetic end of turn") {
     REQUIRE(c.prompt("hang").ok());
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     REQUIRE(c.cancel().ok());
+    CHECK(c.cancel().ok());  // a second cancel is harmless
     auto events = run_turn(c, nullptr, 5000);
     const AcpEvent* end = find(events, AcpEventKind::turn_ended);
     REQUIRE(end);
