@@ -3142,14 +3142,17 @@ end }
         CHECK(out.state_writes.front().value == 7);
     }
 
-    SUBCASE("held upload defers key-mask commit across wait and rolls back on stale promotion or cleanup (F3, F7)") {
-        struct MaskUploadProvider final : caliper_ui::UiSceneProvider {
+    SUBCASE("held upload closes key-mask frame immediately on shared host and promotes or discards snapshots (R2-F1)") {
+        struct SharedMaskUploadProvider final : caliper_ui::UiSceneProvider {
             bool complete = false;
+            bool frame_active = false;
             int begins = 0;
             int commits = 0;
             int rollbacks = 0;
             std::set<std::string> skipped;
-            std::set<std::string> mutated_spaces;
+            std::set<std::string> next_mutated_spaces;
+            std::map<std::string, std::shared_ptr<const caliper_pick::MaskSnapshot>> snapshots;
+            std::map<std::string, caliper_pick::MaskSnapshot> applied_snapshots;
 
             std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
             BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
@@ -3161,21 +3164,176 @@ end }
             std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
             caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
             void abort_viewport() override {}
-            bool begin_key_mask_frame() override { ++begins; return true; }
+            bool begin_key_mask_frame() override {
+                if (frame_active) return false;
+                frame_active = true;
+                ++begins;
+                return true;
+            }
             void finish_key_mask_frame(bool commit) override {
+                frame_active = false;
                 if (commit) ++commits;
                 else ++rollbacks;
             }
             void skip_key_mask_merge(const std::set<std::string>& spaces) override {
                 skipped.insert(spaces.begin(), spaces.end());
             }
-            std::set<std::string> mutated_key_mask_spaces() const override { return mutated_spaces; }
+            std::set<std::string> mutated_key_mask_spaces() const override { return next_mutated_spaces; }
+            std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override {
+                const auto it = snapshots.find(std::string(space));
+                return it == snapshots.end() ? nullptr : it->second;
+            }
+            void apply_key_mask_snapshot(const std::string& space,
+                                         const caliper_pick::MaskSnapshot& snapshot) override {
+                applied_snapshots[space] = snapshot;
+            }
         };
 
-        // 1) Stale promotion rolls back deferred key masks and skips conflicting spaces.
+        auto make_snapshot = [](std::uint32_t key, std::uint64_t version) {
+            auto s = std::make_shared<caliper_pick::MaskSnapshot>();
+            s->capacity = 32;
+            s->count = 1;
+            s->version = version;
+            s->bits = {1u << key};
+            return s;
+        };
+
+        // 1) Shared synchronous host: Panel A enters wait_for_sources with NO mutated GPU masks;
+        //    frame closes immediately (commit), sibling Panel B draws cleanly with no error card.
         {
-            MaskUploadProvider provider;
-            provider.mutated_spaces = {"items"};
+            SharedMaskUploadProvider provider;
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost panel_a;
+            caliper_ui::UiPanelHost panel_b;
+            panel_a.set_scene_provider(&provider);
+            panel_b.set_scene_provider(&provider);
+            panel_a.set_piece("shared_a_nomask", "shared_a_nomask", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local gain = params.get("gain") or 0
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("y", gain * 2)
+    cursor.set({ step = 7 })
+end }
+)luau");
+            panel_b.set_piece("shared_b", "shared_b", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    ui.text("Sibling B")
+    state.set("b_ok", 1)
+end }
+)luau");
+            caliper_ui::UiFrameInput input_a;
+            input_a.panel_id = "panel_a";
+            input_a.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            input_a.params = {{"gain", 2.0}, {"other", 1.0}};
+            input_a.cursor.has_history = true;
+            input_a.cursor.steps = {4, 7};
+            input_a.cursor.step = 4;
+            input_a.cursor.live = false;
+
+            caliper_ui::UiFrameInput input_b;
+            input_b.panel_id = "panel_b";
+
+            ui.new_frame();
+            ImGui::Begin("Shared No Mask");
+            const auto wait_a = panel_a.draw(ImVec2(20, 30), ImVec2(300, 220), input_a, caliper_ui::sternbild_ui_look());
+            CHECK(wait_a.loading);
+            CHECK_FALSE(provider.frame_active);
+            CHECK(provider.begins == 1);
+            CHECK(provider.commits == 1);
+            CHECK(provider.rollbacks == 0);
+            const auto draw_b = panel_b.draw(ImVec2(320, 30), ImVec2(600, 220), input_b, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            CHECK(draw_b.error.ok());
+            CHECK_FALSE(draw_b.error_card);
+            CHECK_FALSE(provider.frame_active);
+            REQUIRE(draw_b.state_writes.size() == 1);
+            CHECK(draw_b.state_writes.front().id == "b_ok");
+
+            input_a.params["other"] = 9.0;
+            provider.complete = true;
+            ui.new_frame();
+            ImGui::Begin("Shared No Mask Promote");
+            const auto promoted = panel_a.draw(ImVec2(20, 30), ImVec2(300, 220), input_a, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_FALSE(promoted.loading);
+            CHECK(promoted.state_writes.size() == 1);
+            REQUIRE(promoted.cursor_writes.size() == 1);
+            CHECK(promoted.cursor_writes.front().step == 7);
+            CHECK(provider.applied_snapshots.empty());
+        }
+
+        // 2) Shared synchronous host: Panel A mutates GPU mask "items" during wait_for_sources.
+        //    Mask rolls back immediately on Frame 1 so Panel B draws cleanly; clean promotion re-applies snapshot.
+        {
+            SharedMaskUploadProvider provider;
+            provider.next_mutated_spaces = {"items"};
+            provider.snapshots["items"] = make_snapshot(5, 7);
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost panel_a;
+            caliper_ui::UiPanelHost panel_b;
+            panel_a.set_scene_provider(&provider);
+            panel_b.set_scene_provider(&provider);
+            panel_a.set_piece("shared_a_mask_ok", "shared_a_mask_ok", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("from_a", 1)
+end }
+)luau");
+            panel_b.set_piece("shared_b_mask", "shared_b_mask", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    ui.text("Sibling B")
+end }
+)luau");
+            caliper_ui::UiFrameInput input_a;
+            input_a.panel_id = "panel_a";
+            input_a.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            caliper_ui::UiFrameInput input_b;
+            input_b.panel_id = "panel_b";
+
+            ui.new_frame();
+            ImGui::Begin("Shared Mutated Promote");
+            const auto wait_a = panel_a.draw(ImVec2(20, 30), ImVec2(300, 220), input_a, caliper_ui::sternbild_ui_look());
+            CHECK(wait_a.loading);
+            CHECK_FALSE(provider.frame_active);
+            CHECK(provider.commits == 0);
+            CHECK(provider.rollbacks == 1);
+            provider.next_mutated_spaces.clear();
+            const auto draw_b = panel_b.draw(ImVec2(320, 30), ImVec2(600, 220), input_b, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            CHECK(draw_b.error.ok());
+            CHECK_FALSE(draw_b.error_card);
+            CHECK(provider.commits == 1);
+
+            // Clean promotion re-applies the captured post-gesture snapshot for "items".
+            provider.complete = true;
+            ui.new_frame();
+            ImGui::Begin("Shared Mutated Promote 2");
+            const auto promoted = panel_a.draw(ImVec2(20, 30), ImVec2(300, 220), input_a, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            REQUIRE_FALSE(promoted.loading);
+            CHECK(promoted.state_writes.size() == 1);
+            REQUIRE(provider.applied_snapshots.count("items") == 1);
+            CHECK(provider.applied_snapshots["items"].selected(5));
+            CHECK(provider.applied_snapshots["items"].count == 1);
+        }
+
+        // 3) Stale promotion discards pending mask snapshot without modifying provider or setting skip-all.
+        {
+            SharedMaskUploadProvider provider;
+            provider.next_mutated_spaces = {"items"};
+            provider.snapshots["items"] = make_snapshot(5, 7);
             HeadlessImGui ui;
             caliper_ui::UiPanelHost host;
             host.set_scene_provider(&provider);
@@ -3211,9 +3369,10 @@ end }
 
             const auto waiting = draw();
             REQUIRE(waiting.loading);
+            CHECK_FALSE(provider.frame_active);
             CHECK(provider.begins == 1);
             CHECK(provider.commits == 0);
-            CHECK(provider.rollbacks == 0);
+            CHECK(provider.rollbacks == 1);
 
             // External edit to read param "gain" while upload waits.
             input.params["gain"] = 5.0;
@@ -3224,67 +3383,67 @@ end }
             CHECK(promoted.cursor_writes.empty());
             CHECK(promoted.commands.empty());
             CHECK(promoted.commands_queued == 0);
-            CHECK(provider.commits == 0);
-            CHECK(provider.rollbacks == 1);
-            CHECK(provider.skipped.count("items") == 1);
+            CHECK(provider.applied_snapshots.empty());
+            CHECK(provider.skipped.count("") == 0);
         }
 
-        // 2) Clean promotion commits deferred key masks and keeps cursor_writes/commands.
+        // 4) set_scene_provider(nullptr) or swap during a held upload discards the pending frame and snapshot.
         {
-            MaskUploadProvider provider;
+            SharedMaskUploadProvider old_provider;
+            SharedMaskUploadProvider new_provider;
+            old_provider.next_mutated_spaces = {"items"};
+            old_provider.snapshots["items"] = make_snapshot(5, 7);
+            new_provider.complete = true;
             HeadlessImGui ui;
             caliper_ui::UiPanelHost host;
-            host.set_scene_provider(&provider);
-            host.set_piece("upload_mask_clean", "upload_mask_clean", R"luau(
+            host.set_scene_provider(&old_provider);
+            host.set_piece("upload_swap_provider", "upload_swap_provider", R"luau(
 --!strict
 return { draw = function(_ctx: UiContext): ()
-    local gain = params.get("gain") or 0
+    local tag = state.get("tag") :: number
     canvas.begin("candidate", 200, 120)
     canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
     canvas.finish()
-    state.set("y", gain * 2)
-    cursor.set({ step = 7 })
+    state.set("out_tag", tag)
 end }
 )luau");
             caliper_ui::UiFrameInput input;
-            input.panel_id = "mask_clean";
             input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
-            input.params = {{"gain", 2.0}, {"other", 1.0}};
-            input.cursor.has_history = true;
-            input.cursor.steps = {4, 7};
-            input.cursor.step = 4;
-            input.cursor.live = false;
+            input.states = {{"tag", 1}};
+
             auto draw = [&] {
                 ui.new_frame();
-                ImGui::Begin("Mask Clean");
+                ImGui::Begin("Swap Provider");
                 auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
                 ImGui::End();
                 ui.end_frame();
                 return out;
             };
 
-            REQUIRE(draw().loading);
-            CHECK(provider.commits == 0);
-            CHECK(provider.rollbacks == 0);
-            input.params["other"] = 9.0;
-            input.key_spaces["unrelated"].selection = make_pick("unrelated", 11);
-            input.key_spaces["unrelated"].selection_seq = 2;
-            provider.complete = true;
-            const auto promoted = draw();
-            REQUIRE_FALSE(promoted.loading);
-            CHECK(promoted.state_writes.size() == 1);
-            REQUIRE(promoted.cursor_writes.size() == 1);
-            CHECK(promoted.cursor_writes.front().step == 7);
-            CHECK(provider.commits == 1);
-            CHECK(provider.rollbacks == 0);
-            CHECK(provider.skipped.count("unrelated") == 1);
+            const auto waiting = draw();
+            REQUIRE(waiting.loading);
+            CHECK_FALSE(old_provider.frame_active);
+            CHECK(old_provider.rollbacks == 1);
+
+            // Detach provider while upload is held; pending frame & mask snapshot must be cleared.
+            host.set_scene_provider(nullptr);
+            host.set_scene_provider(&new_provider);
+            input.states["tag"] = 2;
+            const auto fresh = draw();
+            REQUIRE_FALSE(fresh.loading);
+            CHECK(new_provider.applied_snapshots.empty());
+            REQUIRE(fresh.state_writes.size() == 1);
+            CHECK(fresh.state_writes.front().id == "out_tag");
+            CHECK(fresh.state_writes.front().value == 2);
         }
 
-        // 3) Teardown/reset paths (reset_frames, set_piece, set_refused, set_foreign_review, ~UiPanelHost)
-        //    roll back an open deferred key-mask frame without leaking it (F3, F7).
+        // 5) Teardown/reset paths (reset_frames, set_piece, set_refused, set_foreign_review, ~UiPanelHost)
+        //    never leave an open key-mask frame on the provider.
         for (const int teardown : {0, 1, 2, 3, 4}) {
             CAPTURE(teardown);
-            MaskUploadProvider provider;
+            SharedMaskUploadProvider provider;
+            provider.next_mutated_spaces = {"items"};
+            provider.snapshots["items"] = make_snapshot(5, 7);
             HeadlessImGui ui;
             {
                 caliper_ui::UiPanelHost host;
@@ -3305,8 +3464,9 @@ end }
                 ImGui::End();
                 ui.end_frame();
                 REQUIRE(waiting.loading);
+                CHECK_FALSE(provider.frame_active);
                 CHECK(provider.commits == 0);
-                CHECK(provider.rollbacks == 0);
+                CHECK(provider.rollbacks == 1);
 
                 if (teardown == 0) host.reset_frames();
                 else if (teardown == 1) host.set_piece("other", "other", "return { draw = function(_ctx: UiContext) end }");
@@ -3316,11 +3476,119 @@ end }
                     info.program_id = "foreign";
                     host.set_foreign_review(std::move(info));
                 }
-                // teardown == 4 tests ~UiPanelHost().
             }
+            CHECK_FALSE(provider.frame_active);
             CHECK(provider.commits == 0);
             CHECK(provider.rollbacks == 1);
+            CHECK(provider.applied_snapshots.empty());
         }
+    }
+
+    SUBCASE("synchronous multi-stage scan uses first-touch per-dependency baselines without false reset (R2-F2)") {
+        HeadlessImGui ui;
+        caliper_ui::UiPanelHost host;
+        host.set_piece("sync_multistage_baseline", "sync_multistage_baseline", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local stage = (state.get("scan_stage") :: number?) or 0
+    if stage == 0 then
+        local ka = state.get("k_a") :: number
+        state.set("scan_stage", 1)
+        state.set("seen_a", ka)
+        cmd.run("run.eval", { stage = 0 })
+        ui.scan_progress(1, 3)
+        return
+    elseif stage == 1 then
+        local kb = state.get("k_b") :: number
+        local pb = params.get("p_b") or 0
+        local sel = picks.selection("ks_b")
+        local sel_key = if sel and sel.key then sel.key else -1
+        state.set("scan_stage", 2)
+        state.set("seen_b", kb)
+        state.set("seen_p", pb)
+        state.set("seen_ks", sel_key)
+        cmd.run("run.eval", { stage = 1 })
+        ui.scan_progress(2, 3)
+        return
+    end
+    local seen_a = state.get("seen_a") :: number
+    local seen_b = state.get("seen_b") :: number
+    local seen_p = state.get("seen_p") :: number
+    local seen_ks = state.get("seen_ks") :: number
+    state.set("summary", seen_a * 1000 + seen_b * 10 + seen_p + seen_ks)
+    ui.text("Done")
+end }
+)luau");
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "sync_scan_panel";
+        input.run = "run_a";
+        input.states = {{"k_a", 1}, {"k_b", 10}};
+        input.params = {{"p_b", 1.0}};
+        input.key_spaces["ks_b"].selection = make_pick("ks_b", 1);
+        input.key_spaces["ks_b"].selection_seq = 1;
+
+        auto draw = [&] {
+            ui.new_frame();
+            ImGui::Begin("Sync MultiStage");
+            auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            return out;
+        };
+
+        // Stage 0 reads only k_a (not k_b, p_b, or ks_b).
+        const auto s0 = draw();
+        REQUIRE(s0.loading);
+        REQUIRE(s0.commands.size() == 1);
+        CHECK(s0.commands.front().args["stage"] == 0);
+
+        // Between Stage 0 and Stage 1, edit k_b, p_b, and ks_b externally before Stage 1 touches them.
+        input.states["k_b"] = 20;
+        input.params["p_b"] = 2.0;
+        input.key_spaces["ks_b"].selection = make_pick("ks_b", 3);
+        input.key_spaces["ks_b"].selection_seq = 2;
+
+        // Stage 1 reads k_b=20, p_b=2.0, ks_b=3 and must record those as first-touch baselines.
+        const auto s1 = draw();
+        REQUIRE(s1.loading);
+        REQUIRE(s1.commands.size() == 1);
+        CHECK(s1.commands.front().args["stage"] == 1);
+
+        // Stage 2 completes cleanly without falsely resetting back to Stage 0.
+        const auto done = draw();
+        REQUIRE_FALSE(done.loading);
+        bool saw_summary = false;
+        for (const auto& w : done.state_writes) {
+            if (w.id == "seen_b") CHECK(w.value == 20);
+            if (w.id == "seen_p") CHECK(w.value == 2.0);
+            if (w.id == "seen_ks") CHECK(w.value == 3);
+            if (w.id == "summary") {
+                saw_summary = true;
+                CHECK(w.value == 1000 + 200 + 2 + 3);
+            }
+        }
+        CHECK(saw_summary);
+
+        // Now verify that changing k_b AFTER Stage 1 touched it DOES invalidate before Stage 2.
+        const auto s0_b = draw();
+        REQUIRE(s0_b.loading);
+        REQUIRE(s0_b.commands.size() == 1);
+        CHECK(s0_b.commands.front().args["stage"] == 0);
+
+        input.states["k_b"] = 25;
+        const auto s1_b = draw();
+        REQUIRE(s1_b.loading);
+        REQUIRE(s1_b.commands.size() == 1);
+        CHECK(s1_b.commands.front().args["stage"] == 1);
+
+        // External edit to k_b after Stage 1 read it must reset back to Stage 0.
+        input.states["k_b"] = 30;
+        const auto restarted = draw();
+        REQUIRE(restarted.loading);
+        REQUIRE(restarted.commands.size() == 1);
+        CHECK(restarted.commands.front().args["stage"] == 0);
     }
 
     SUBCASE("held upload cross-run scan invalidation, final-frame overwrite, and external scan edit (F4)") {

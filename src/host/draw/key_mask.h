@@ -42,6 +42,7 @@ public:
     std::shared_ptr<const caliper_pick::MaskSnapshot> snapshot(const std::string& name);
     void mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy, std::uint64_t hover_seq, std::uint64_t selection_seq,
                 bool mirror_hover = true, bool mirror_selection = true);
+    void apply_selection_snapshot(const std::string& name, const caliper_pick::MaskSnapshot& copy);
     std::uint64_t change(Space& space, bool selection = false, bool from_mirror = false);
     const std::set<std::string>& mutated_selection_spaces() const { return frame_mutated_selection_spaces_; }
     bool operation(Space& space, std::uint32_t operation, caliper_gfx::Texture ids = {},

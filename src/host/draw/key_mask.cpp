@@ -122,6 +122,32 @@ void KeyMasks::mirror(const std::string& name, const caliper_pick::MaskSnapshot&
     gfx_.write_buffer(space->buffer, 12, &version, 4);
 }
 
+void KeyMasks::apply_selection_snapshot(const std::string& name, const caliper_pick::MaskSnapshot& copy) {
+    const std::uint32_t needed_cap = copy.capacity
+        ? copy.capacity
+        : std::uint32_t(std::min<std::size_t>(copy.bits.size() * 32u, caliper_pick::kMaskKeysMax));
+    auto* space = ensure(name, needed_cap);
+    if (!space) return;
+    if (space->pending) {
+        gfx_.release(space->pending);
+        space->pending = {};
+    }
+    std::vector<std::uint32_t> words((space->capacity + 31u) / 32u, 0);
+    std::copy_n(copy.bits.begin(), std::min(copy.bits.size(), words.size()), words.begin());
+    if (!gfx_.write_buffer(space->buffer, 4, &copy.count, 4)) return;
+    if (!words.empty() && !gfx_.write_buffer(space->buffer, 16, words.data(), words.size() * 4)) return;
+    change(*space, true, false);
+    const auto version = std::uint32_t(space->version);
+    gfx_.write_buffer(space->buffer, 12, &version, 4);
+    auto snap = std::make_shared<caliper_pick::MaskSnapshot>();
+    snap->hovered = space->snapshot ? space->snapshot->hovered : caliper_pick::kNoKey;
+    snap->count = copy.count;
+    snap->capacity = space->capacity;
+    snap->bits = std::move(words);
+    snap->version = space->version;
+    space->snapshot = std::move(snap);
+}
+
 bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids, std::uint32_t pick_id, int x, int y,
                          gfx::Buffer keys) {
     if (!pipeline_ || !space.buffer) return false;

@@ -670,9 +670,13 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
                 candidate_.output.commands,
                 candidate_.output.commands_queued,
                 candidate_.mutated_mask_spaces);
-            finish_masks(!(filter.dropped_effects || filter.dropped_picks || filter.key_space_conflict));
-            if (provider_ && !filter.skipped_mask_spaces.empty())
-                provider_->skip_key_mask_merge(filter.skipped_mask_spaces);
+            const bool commit_masks = !(filter.dropped_effects || filter.dropped_picks || filter.key_space_conflict);
+            finish_masks(commit_masks);
+            if (provider_) {
+                if (!commit_masks) provider_->skip_key_mask_merge({""});
+                if (!filter.skipped_mask_spaces.empty())
+                    provider_->skip_key_mask_merge(filter.skipped_mask_spaces);
+            }
             shown_ = std::move(candidate_);
             candidate_ = {};
             std::vector<UiPieceOverlay> overlays;
@@ -705,9 +709,8 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
                 scan.state_writes)) {
             scan_.clear();
         } else {
-            if (!scan_.has_origin) scan_.capture_origin(stage_snapshot);
-            scan_.record_reads(scan.state_reads, scan.param_reads, scan.key_space_reads);
-            for (const auto& write : scan.state_writes) scan_.writes[write.id] = write.value;
+            scan_.record_stage(stage_snapshot, scan.state_reads, scan.param_reads,
+                               scan.key_space_reads, scan.state_writes);
             for (auto& command : scan.commands)
                 if (command.name == "run.eval") out.commands.push_back(std::move(command));
             out.commands_queued = out.commands.size();

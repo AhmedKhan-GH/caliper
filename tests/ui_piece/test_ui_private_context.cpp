@@ -3876,7 +3876,11 @@ end }
     SUBCASE("discarding a post-scan candidate on run or cursor change clears scan state") {
         struct UploadGateScene final : UiSceneProvider {
             bool ready = true;
-            std::function<bool()> end_panel_frame() override { return [this] { return ready; }; }
+            bool upload_requested = false;
+            std::function<bool()> end_panel_frame() override {
+                upload_requested = true;
+                return [this] { return ready; };
+            }
             BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
                                        const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
                 return {true, {}};
@@ -3892,6 +3896,7 @@ end }
         for (const bool change_run : {true, false}) {
             CAPTURE(change_run);
             scene.ready = true;
+            scene.upload_requested = false;
             UiPanelHost host{UiPanelHost::Mode::Live};
             host.set_scene_provider(&scene);
             UiFrameLimits limits;
@@ -3933,6 +3938,7 @@ end }
             REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
 
             // Stage 0 completes with scan_tag = "run_a:5", and holds final frame upload.
+            scene.upload_requested = false;
             input.states["active"] = true;
             scene.ready = false;
             REQUIRE_FALSE(draw().published);
@@ -3940,13 +3946,9 @@ end }
                 return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
             }).held_mark);
 
-            // Wait until candidate_ is captured and blocked on scene.ready == false.
-            for (int i = 0; i < 40; ++i) {
-                const auto f = draw();
-                REQUIRE_FALSE(f.published);
-                if (!f.held_mark) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
+            // Wait deterministically until candidate_ is captured and blocked on scene.ready == false.
+            const auto waiting = draw_live_until(draw, [&](const auto&) { return scene.upload_requested; });
+            REQUIRE_FALSE(waiting.published);
 
             // Switch run or cursor step so candidate_ is discarded on the if (stale) path.
             if (change_run) input.run = "run_b";
@@ -4367,6 +4369,76 @@ TEST_CASE("ui_piece: snapshot filter avoids legacy selection and string/duplicat
             before.key_spaces, before.selections, now.key_spaces, now.selections, "items"));
     }
 
+    SUBCASE("string-key CPU selection detects non-empty GPU mask conflict and checks mixed int keys (R2-F3)") {
+        // String-only CPU selection conflicts with a later non-empty GPU region selection.
+        {
+            UiFrameInput before;
+            UiPickData str_pick;
+            str_pick.space = "items";
+            str_pick.key = UiPickKey::from_string("alpha");
+            str_pick.keys = {*str_pick.key};
+            before.key_spaces["items"].selection = str_pick;
+            before.key_spaces["items"].selection_seq = 1;
+
+            UiFrameInput now = before;
+            auto gpu_mask = std::make_shared<caliper_pick::MaskSnapshot>();
+            gpu_mask->version = 1;
+            gpu_mask->count = 1;
+            gpu_mask->capacity = 32;
+            gpu_mask->bits = {1u << 4};
+            now.key_spaces["items"].mask = gpu_mask;
+
+            CHECK(selection_space_changed(
+                before.key_spaces, before.selections, now.key_spaces, now.selections, "items"));
+        }
+
+        // Mixed string + integer CPU selection matches mirrored integer keys and rejects mismatches.
+        {
+            UiFrameInput before;
+            UiPickData mixed;
+            mixed.space = "items";
+            mixed.key = UiPickKey::from_string("alpha");
+            mixed.keys = {
+                UiPickKey::from_string("alpha"),
+                UiPickKey::from_int(2),
+                UiPickKey::from_int(5),
+                UiPickKey::from_int(-1),
+            };
+            before.key_spaces["items"].selection = mixed;
+            before.key_spaces["items"].selection_seq = 1;
+
+            UiFrameInput now_match = before;
+            auto mask_match = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask_match->version = 1;
+            mask_match->count = 2;
+            mask_match->capacity = 32;
+            mask_match->bits = {(1u << 2) | (1u << 5)};
+            now_match.key_spaces["items"].mask = mask_match;
+            CHECK_FALSE(selection_space_changed(
+                before.key_spaces, before.selections, now_match.key_spaces, now_match.selections, "items"));
+
+            UiFrameInput now_mismatch = before;
+            auto mask_mismatch = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask_mismatch->version = 1;
+            mask_mismatch->count = 2;
+            mask_mismatch->capacity = 32;
+            mask_mismatch->bits = {(1u << 2) | (1u << 6)};
+            now_mismatch.key_spaces["items"].mask = mask_mismatch;
+            CHECK(selection_space_changed(
+                before.key_spaces, before.selections, now_mismatch.key_spaces, now_mismatch.selections, "items"));
+
+            UiFrameInput now_count = before;
+            auto mask_count = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask_count->version = 1;
+            mask_count->count = 1;
+            mask_count->capacity = 32;
+            mask_count->bits = {1u << 2};
+            now_count.key_spaces["items"].mask = mask_count;
+            CHECK(selection_space_changed(
+                before.key_spaces, before.selections, now_count.key_spaces, now_count.selections, "items"));
+        }
+    }
+
     SUBCASE("duplicate integer keys in CPU selection match deduplicated GPU mask count") {
         UiFrameInput before;
         before.key_spaces["items"].selection = make_int_pick("items", {2, 2, 5, 2});
@@ -4503,5 +4575,163 @@ end }
         });
         REQUIRE(after_restart.commands.size() == 1);
         CHECK(after_restart.commands.front().args["stage"] == 0);
+    }
+}
+
+TEST_CASE("ui_piece: live multi-stage scan records per-dependency first-touch baselines without false reset (R2-F2)") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+
+    auto make_pick = [](std::string space, std::int64_t key) {
+        UiPickData pk;
+        pk.space = std::move(space);
+        pk.key = UiPickKey::from_int(key);
+        pk.keys = {*pk.key};
+        pk.index = key;
+        return pk;
+    };
+
+    SUBCASE("changes to untouched key, param, and key space between Stage 0 and Stage 1 complete without reset") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_multistage_baseline", "live_multistage_baseline", R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local stage = (state.get("scan_stage") :: number?) or 0
+    if stage == 0 then
+        local ka = state.get("k_a") :: number
+        state.set("scan_stage", 1)
+        state.set("seen_a", ka)
+        cmd.run("run.eval", { stage = 0 })
+        ui.scan_progress(1, 3)
+        return
+    elseif stage == 1 then
+        local kb = state.get("k_b") :: number
+        local pb = params.get("p_b") or 0
+        local sel = picks.selection("ks_b")
+        local sel_key = if sel and sel.key then sel.key else -1
+        state.set("scan_stage", 2)
+        state.set("seen_b", kb)
+        state.set("seen_p", pb)
+        state.set("seen_ks", sel_key)
+        cmd.run("run.eval", { stage = 1 })
+        ui.scan_progress(2, 3)
+        return
+    end
+    local seen_a = state.get("seen_a") :: number
+    local seen_b = state.get("seen_b") :: number
+    local seen_p = state.get("seen_p") :: number
+    local seen_ks = state.get("seen_ks") :: number
+    state.set("summary", seen_a * 1000 + seen_b * 10 + seen_p + seen_ks)
+    ui.text("Done")
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.panel_id = "live_scan_baseline_panel";
+        input.run = "run_a";
+        input.states = {{"active", false}, {"k_a", 1}, {"k_b", 10}};
+        input.params = {{"p_b", 1.0}};
+        input.key_spaces["ks_b"].selection = make_pick("ks_b", 1);
+        input.key_spaces["ks_b"].selection_seq = 1;
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        // Dispatch Stage 0 with k_b=10, p_b=1.0, ks_b=1.
+        input.states["active"] = true;
+        REQUIRE_FALSE(draw().published);
+
+        // Before Stage 0 finishes (so Stage 1 will be dispatched with the updated values),
+        // update k_b, p_b, and ks_b externally. Stage 0 never touched any of them.
+        input.states["k_b"] = 20;
+        input.params["p_b"] = 2.0;
+        input.key_spaces["ks_b"].selection = make_pick("ks_b", 3);
+        input.key_spaces["ks_b"].selection_seq = 2;
+
+        // Stage 0 completes and immediately dispatches Stage 1 with k_b=20, p_b=2.0, ks_b=3.
+        const auto s0 = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan && !f.commands.empty();
+        });
+        REQUIRE(s0.commands.size() == 1);
+        CHECK(s0.commands.front().args["stage"] == 0);
+
+        // Stage 1 completes, records first-touch baselines (20, 2.0, 3), and dispatches Final without resetting!
+        int stage0_count = 1;
+        int stage1_count = 0;
+        const auto done = draw_live_until(draw, [&](const auto& f) {
+            for (const auto& cmd : f.commands) {
+                if (cmd.name == "run.eval") {
+                    if (cmd.args["stage"] == 0) ++stage0_count;
+                    if (cmd.args["stage"] == 1) ++stage1_count;
+                }
+            }
+            return f.published;
+        });
+        CHECK(stage0_count == 1);
+        CHECK(stage1_count == 1);
+        REQUIRE(wrote(done, "summary"));
+        for (const auto& w : done.state_writes) {
+            if (w.id == "seen_b") CHECK(w.value == 20);
+            if (w.id == "seen_p") CHECK(w.value == 2.0);
+            if (w.id == "seen_ks") CHECK(w.value == 3);
+            if (w.id == "summary") CHECK(w.value == 1000 + 200 + 2 + 3);
+        }
+    }
+
+    SUBCASE("editing a Stage-1 first-touch dependency after Stage 1 invalidates the scan cleanly") {
+        UiStagedScan scan;
+        UiFrameInput stage0_in;
+        stage0_in.run = "run_a";
+        stage0_in.states = {{"k_a", 1}, {"k_b", 10}};
+        stage0_in.params = {{"p_b", 1.0}};
+        stage0_in.key_spaces["ks_b"].selection = make_pick("ks_b", 1);
+        stage0_in.key_spaces["ks_b"].selection_seq = 1;
+
+        scan.record_stage(make_dispatch_snapshot(stage0_in), {"k_a"}, {}, {}, {{"stage", 1}});
+
+        // Edit k_b, p_b, ks_b between Stage 0 and Stage 1 before Stage 1 touches them.
+        UiFrameInput stage1_in = stage0_in;
+        stage1_in.states["k_b"] = 20;
+        stage1_in.params["p_b"] = 2.0;
+        stage1_in.key_spaces["ks_b"].selection = make_pick("ks_b", 3);
+        stage1_in.key_spaces["ks_b"].selection_seq = 2;
+
+        CHECK_FALSE(staged_scan_stale(scan, make_dispatch_snapshot(stage1_in)));
+        scan.record_stage(make_dispatch_snapshot(stage1_in), {"k_b"}, {"p_b"}, {"ks_b"}, {{"stage", 2}, {"seen_b", 20}});
+        CHECK_FALSE(staged_scan_stale(scan, make_dispatch_snapshot(stage1_in)));
+
+        // Mutating k_b after Stage 1 read it must invalidate.
+        UiFrameInput after_kb = stage1_in;
+        after_kb.states["k_b"] = 30;
+        CHECK(staged_scan_stale(scan, make_dispatch_snapshot(after_kb)));
+
+        // Mutating p_b after Stage 1 read it must invalidate.
+        UiFrameInput after_pb = stage1_in;
+        after_pb.params["p_b"] = 3.0;
+        CHECK(staged_scan_stale(scan, make_dispatch_snapshot(after_pb)));
+
+        // Mutating ks_b after Stage 1 read it must invalidate with key_space_conflict.
+        UiFrameInput after_ks = stage1_in;
+        after_ks.key_spaces["ks_b"].selection = make_pick("ks_b", 4);
+        after_ks.key_spaces["ks_b"].selection_seq = 3;
+        bool ks_conflict = false;
+        std::set<std::string> changed;
+        CHECK(staged_scan_stale(scan, make_dispatch_snapshot(after_ks), &ks_conflict, &changed));
+        CHECK(ks_conflict);
+        CHECK(changed.count("ks_b") == 1);
     }
 }

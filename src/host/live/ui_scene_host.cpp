@@ -2069,8 +2069,7 @@ caliper_draw::KeyMasks* UiSceneHost::ensure_key_masks() {
 }
 
 bool UiSceneHost::begin_key_mask_frame() {
-    impl_->skipped_merge_spaces.clear();
-    impl_->skip_all_mask_merges = false;
+    if (impl_->mask_frame_active) return false;
     impl_->saved_highlight_count = impl_->highlight_frame == caliper_ui::UiPieceRenderOwner::frame()
         ? impl_->cpu_highlights.size() : 0;
 #if defined(CALIPER_HAVE_DRAW)
@@ -2082,7 +2081,6 @@ bool UiSceneHost::begin_key_mask_frame() {
 
 void UiSceneHost::finish_key_mask_frame(bool commit) {
     impl_->mask_frame_active = false;
-    if (!commit) impl_->skip_all_mask_merges = true;
 #if defined(CALIPER_HAVE_DRAW)
     if (impl_->masks) impl_->masks->finish_frame(commit);
     if (!commit) {
@@ -2106,6 +2104,26 @@ std::set<std::string> UiSceneHost::mutated_key_mask_spaces() const {
     if (impl_->masks) return impl_->masks->mutated_selection_spaces();
 #endif
     return {};
+}
+
+void UiSceneHost::apply_key_mask_snapshot(const std::string& space,
+                                          const caliper_pick::MaskSnapshot& snapshot) {
+#if defined(CALIPER_HAVE_DRAW)
+    auto* masks = ensure_key_masks();
+    if (!masks) return;
+    const std::uint32_t needed_cap = snapshot.capacity
+        ? snapshot.capacity
+        : std::uint32_t(std::min<std::size_t>(snapshot.bits.size() * 32u, caliper_pick::kMaskKeysMax));
+    if (!masks->ensure(space, needed_cap)) return;
+    impl_->sync_cpu_masks();
+    masks->apply_selection_snapshot(space, snapshot);
+    for (auto& [key, viewport] : impl_->viewports)
+        if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
+    impl_->refresh_cpu_highlights();
+#else
+    (void)space;
+    (void)snapshot;
+#endif
 }
 
 std::uint64_t UiSceneHost::key_mask_readback_bytes() const {
@@ -2154,6 +2172,7 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> UiSceneHost::key_mask_snapshot
 }
 
 void UiSceneHost::merge_key_masks(std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces) {
+    if (impl_->mask_frame_active) return;
 #if defined(CALIPER_HAVE_DRAW)
     if (impl_->masks && spaces) {
         impl_->masks->readback(caliper_ui::UiPieceRenderOwner::frame());

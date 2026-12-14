@@ -892,13 +892,49 @@ TEST_CASE("ui_scene_host: mask rollback and clear-all skip never clobber sibling
     REQUIRE(masks->operation(*space_a, 0));
     CHECK(scene_host.mutated_key_mask_spaces() == std::set<std::string>{"a"});
 
-    // Roll back: finish_key_mask_frame(false) restores saved_spaces_ and sets skip_all_mask_merges.
+    // Roll back: finish_key_mask_frame(false) restores saved_spaces_ WITHOUT implicitly setting
+    // skip_all_mask_merges; an isolated live caller explicitly calls skip_key_mask_merge({""}).
+    // Also verify merge_key_masks is a no-op while mask_frame_active is true.
+    scene_host.merge_key_masks(&global_spaces);
+    CHECK(global_spaces["a"].mask->selected(1));
+    CHECK(global_spaces["b"].mask->selected(3));
+
     scene_host.finish_key_mask_frame(false);
     CHECK(scene_host.mutated_key_mask_spaces().empty());
+    scene_host.skip_key_mask_merge({""});
     scene_host.merge_key_masks(&global_spaces);
     REQUIRE(global_spaces["b"].mask != nullptr);
     CHECK(global_spaces["b"].mask->selected(3));
     CHECK_FALSE(global_spaces["b"].mask->selected(2));
+
+    // Shared synchronous host: Panel 1 commits "b" (key 4), then Panel 2 mutates "a" and rolls back
+    // without skip_key_mask_merge({""}); merge_key_masks must still publish Panel 1's committed "b".
+    REQUIRE(scene_host.begin_key_mask_frame());
+    auto snap_b_committed = make_mask(4, 6);
+    masks->mirror("b", *snap_b_committed, 4, 4, false, true);
+    scene_host.finish_key_mask_frame(true);
+
+    REQUIRE(scene_host.begin_key_mask_frame());
+    space_a = masks->ensure("a", 32);
+    REQUIRE(space_a != nullptr);
+    masks->change(*space_a, true);
+    REQUIRE(masks->operation(*space_a, 0));
+    scene_host.finish_key_mask_frame(false);
+    scene_host.merge_key_masks(&global_spaces);
+    CHECK(global_spaces["a"].mask->selected(1));
+    CHECK(global_spaces["b"].mask->selected(4));
+
+    // Skip markers persist across subsequent begin_key_mask_frame() until merge_key_masks() runs.
+    scene_host.skip_key_mask_merge({"b"});
+    REQUIRE(scene_host.begin_key_mask_frame());
+    auto snap_a_new = make_mask(6, 10);
+    auto snap_b_skipped = make_mask(7, 11);
+    masks->mirror("a", *snap_a_new, 5, 5, false, true);
+    masks->mirror("b", *snap_b_skipped, 5, 5, false, true);
+    scene_host.finish_key_mask_frame(true);
+    scene_host.merge_key_masks(&global_spaces);
+    CHECK(global_spaces["a"].mask->selected(6));
+    CHECK(global_spaces["b"].mask->selected(4));
 
     // Clear-all skip ("") suppresses merge for all spaces even after commit.
     REQUIRE(scene_host.begin_key_mask_frame());
@@ -909,20 +945,272 @@ TEST_CASE("ui_scene_host: mask rollback and clear-all skip never clobber sibling
     scene_host.finish_key_mask_frame(true);
     scene_host.skip_key_mask_merge({""});
     scene_host.merge_key_masks(&global_spaces);
-    CHECK(global_spaces["a"].mask->selected(1));
-    CHECK(global_spaces["b"].mask->selected(3));
-
-    // Subsequent clean commit resets skip_all_mask_merges and merges "a" (while skipping "b").
-    REQUIRE(scene_host.begin_key_mask_frame());
-    auto snap_a_new = make_mask(6, 10);
-    masks->mirror("a", *snap_a_new, 3, 3, false, true);
-    scene_host.finish_key_mask_frame(true);
-    scene_host.skip_key_mask_merge({"b"});
-    scene_host.merge_key_masks(&global_spaces);
     CHECK(global_spaces["a"].mask->selected(6));
-    CHECK(global_spaces["b"].mask->selected(3));
+    CHECK(global_spaces["b"].mask->selected(4));
+
+    // apply_key_mask_snapshot re-applies a captured post-gesture snapshot cleanly and survives
+    // set_key_spaces(&read_spaces) .. set_key_spaces(nullptr) flush.
+    std::map<std::string, caliper_ui::UiKeySpaceSnapshot> read_spaces;
+    caliper_ui::UiPickData cpu_sel;
+    cpu_sel.space = "a";
+    cpu_sel.key = caliper_ui::UiPickKey::from_int(6);
+    cpu_sel.keys = {*cpu_sel.key};
+    read_spaces["a"].selection = cpu_sel;
+    read_spaces["a"].selection_seq = 9;
+    scene_host.set_key_spaces(&read_spaces);
+    auto promoted_a = make_mask(9, 20);
+    scene_host.apply_key_mask_snapshot("a", *promoted_a);
+    scene_host.set_key_spaces(nullptr);
+    scene_host.merge_key_masks(&global_spaces);
+    REQUIRE(global_spaces["a"].mask != nullptr);
+    CHECK(global_spaces["a"].mask->selected(9));
+    CHECK_FALSE(global_spaces["a"].mask->selected(6));
 
     scene_host.reset();
+    });
+}
+
+TEST_CASE("ui_scene_host: two synchronous panels share one Metal UiSceneHost across held upload mask promotion and rollback (R2-F1)") {
+    Pool pool;
+    auto* offscreen = canvas();
+    if (!offscreen) {
+        MESSAGE("Skipping Metal shared UiSceneHost synchronous test: no Metal device");
+        return;
+    }
+    auto backend = caliper_gfx::make_metal_backend(offscreen->native_device(), offscreen->native_queue());
+    REQUIRE(backend != nullptr);
+
+    struct SharedMetalGate final : caliper_ui::UiSceneProvider {
+        caliper_live_views::UiSceneHost& host;
+        bool upload_ready = false;
+        bool mutate_a_on_viewport = false;
+        bool mutate_b_on_viewport = false;
+        std::uint32_t target_key_a = 5;
+
+        explicit SharedMetalGate(caliper_live_views::UiSceneHost& h) : host(h) {}
+
+        void begin_panel_frame() override { host.begin_panel_frame(); }
+        std::function<bool()> end_panel_frame() override { return [this] { return upload_ready; }; }
+        BeginResult begin_viewport(std::string_view panel_id, std::string_view, ImVec2, ImVec2,
+                                   const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+                                   const caliper_ui::UiLookColors&) override {
+            if (auto* masks = host.ensure_key_masks()) {
+                if (panel_id == "panel_a" && mutate_a_on_viewport) {
+                    mutate_a_on_viewport = false;
+                    if (auto* sp = masks->ensure("a", 32)) {
+                        const std::uint32_t one = 1;
+                        const std::uint32_t bits = 1u << target_key_a;
+                        backend_write_mask(*masks, *sp, one, bits);
+                    }
+                }
+                if (panel_id == "panel_b" && mutate_b_on_viewport) {
+                    mutate_b_on_viewport = false;
+                    if (auto* sp = masks->ensure("b", 32)) {
+                        masks->change(*sp, true);
+                        masks->operation(*sp, 0);
+                    }
+                }
+            }
+            return {true, {}};
+        }
+        void backend_write_mask(caliper_draw::KeyMasks& masks, caliper_draw::KeyMasks::Space& sp,
+                                std::uint32_t count, std::uint32_t bits) {
+            caliper_pick::MaskSnapshot snap;
+            snap.capacity = 32;
+            snap.count = count;
+            snap.bits = {bits};
+            // Write directly into GPU selection without modifying cpu_selection_seq, then mark GPU mutation.
+            masks.apply_selection_snapshot("a", snap);
+            // apply_selection_snapshot clears pending and marks change while frame_active_ is true.
+            (void)sp;
+        }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+        void set_key_spaces(const std::map<std::string, caliper_ui::UiKeySpaceSnapshot>* spaces) override {
+            host.set_key_spaces(spaces);
+        }
+        bool begin_key_mask_frame() override { return host.begin_key_mask_frame(); }
+        void finish_key_mask_frame(bool commit) override { host.finish_key_mask_frame(commit); }
+        void skip_key_mask_merge(const std::set<std::string>& spaces) override { host.skip_key_mask_merge(spaces); }
+        std::set<std::string> mutated_key_mask_spaces() const override { return host.mutated_key_mask_spaces(); }
+        std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override {
+            return host.key_mask_snapshot(space);
+        }
+        void apply_key_mask_snapshot(const std::string& space,
+                                     const caliper_pick::MaskSnapshot& snapshot) override {
+            host.apply_key_mask_snapshot(space, snapshot);
+        }
+        std::uint64_t key_mask_memory() const override { return host.key_mask_memory(); }
+    };
+
+    REQUIRE(offscreen->resize(800, 420));
+
+    caliper_live_views::UiSceneHost scene_host;
+    std::shared_ptr<const int> keep_a;
+    std::shared_ptr<const int> keep_b;
+    std::map<std::string, caliper_ui::UiKeySpaceSnapshot> global_spaces;
+
+    auto make_mask = [](std::uint32_t key, std::uint64_t version) {
+        auto m = std::make_shared<caliper_pick::MaskSnapshot>();
+        m->capacity = 32;
+        m->count = 1;
+        m->version = version;
+        m->bits = {1u << key};
+        return m;
+    };
+
+    offscreen->with_context([&] {
+        scene_host.set_backend(backend.get(), caliper_gfx::shaders::kMetalPrograms);
+        auto* masks = scene_host.ensure_key_masks();
+        REQUIRE(masks != nullptr);
+
+        // Initial GPU state: "a" selects key 1, "b" selects key 2 (keeping cpu_selection_seq = 0
+        // so set_key_spaces with GPU-only global_spaces never clobbers the GPU mask).
+        masks->apply_selection_snapshot("a", *make_mask(1, 1));
+        masks->apply_selection_snapshot("b", *make_mask(2, 1));
+        auto* space_a = masks->ensure("a", 32);
+        auto* space_b = masks->ensure("b", 32);
+        REQUIRE(space_a != nullptr);
+        REQUIRE(space_b != nullptr);
+        keep_a = space_a->consumer;
+        keep_b = space_b->consumer;
+
+        scene_host.merge_key_masks(&global_spaces);
+        REQUIRE(global_spaces["a"].mask->selected(1));
+        REQUIRE(global_spaces["b"].mask->selected(2));
+    });
+
+    SharedMetalGate gate(scene_host);
+    std::unique_ptr<caliper_ui::UiPanelHost> panel_a;
+    std::unique_ptr<caliper_ui::UiPanelHost> panel_b;
+    offscreen->with_context([&] {
+        panel_a = std::make_unique<caliper_ui::UiPanelHost>();
+        panel_b = std::make_unique<caliper_ui::UiPanelHost>();
+        panel_a->set_scene_provider(&gate);
+        panel_b->set_scene_provider(&gate);
+        panel_a->set_piece("metal_sync_a", "metal_sync_a", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    if scene.begin("vp_a", 120, 60) then
+        scene.finish()
+    end
+    canvas.begin("candidate", 160, 80)
+    canvas.rect_filled(8, 8, 60, 30, 0xFF228844)
+    canvas.finish()
+    state.set("from_a", 1)
+end }
+)luau");
+        panel_b->set_piece("metal_sync_b", "metal_sync_b", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    if scene.begin("vp_b", 120, 60) then
+        scene.finish()
+    end
+    ui.text("Panel B")
+    state.set("from_b", 1)
+end }
+)luau");
+    });
+
+    caliper_ui::UiFrameInput input_a;
+    input_a.panel_id = "panel_a";
+    input_a.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+    input_a.key_spaces = global_spaces;
+    caliper_ui::UiFrameInput input_b;
+    input_b.panel_id = "panel_b";
+    input_b.key_spaces = global_spaces;
+
+    auto draw_both = [&](bool run_b) {
+        Pool frame_pool;
+        caliper_ui::UiPanelDrawOutput out_a;
+        caliper_ui::UiPanelDrawOutput out_b;
+        std::vector<std::uint8_t> rgba;
+        std::string why;
+        REQUIRE_MESSAGE(offscreen->render_step(1.0f / 60.0f, nullptr, [&](const ImRect& area) {
+            scene_host.set_key_spaces(&input_a.key_spaces);
+            out_a = panel_a->draw(
+                ImVec2(area.Min.x + 10, area.Min.y + 10),
+                ImVec2(area.Min.x + 360, area.Min.y + 300),
+                input_a, caliper_ui::sternbild_ui_look());
+            scene_host.set_key_spaces(nullptr);
+            if (run_b) {
+                scene_host.set_key_spaces(&input_b.key_spaces);
+                out_b = panel_b->draw(
+                    ImVec2(area.Min.x + 380, area.Min.y + 10),
+                    ImVec2(area.Min.x + 760, area.Min.y + 300),
+                    input_b, caliper_ui::sternbild_ui_look());
+                scene_host.set_key_spaces(nullptr);
+            }
+        }, &rgba, &why), why);
+        return std::pair{std::move(out_a), std::move(out_b)};
+    };
+
+    // Frame 1: Panel A mutates "a" -> key 5 while holding upload; rolls back immediately so
+    // Panel B draws on the SAME UiSceneHost with zero error card and commits clearing "b".
+    gate.upload_ready = false;
+    gate.mutate_a_on_viewport = true;
+    gate.mutate_b_on_viewport = true;
+    gate.target_key_a = 5;
+    auto [a1, b1] = draw_both(true);
+    REQUIRE(a1.loading);
+    CHECK(b1.error.ok());
+    CHECK_FALSE(b1.error_card);
+
+    // Merge while Panel A is still waiting: "a" stays rolled back (key 1), "b" gets Panel B's clear!
+    offscreen->with_context([&] { scene_host.merge_key_masks(&global_spaces); });
+    CHECK(global_spaces["a"].mask->selected(1));
+    CHECK_FALSE(global_spaces["a"].mask->selected(5));
+    CHECK(global_spaces["b"].mask->count == 0);
+
+    // Frame 2: Clean promotion of Panel A re-applies "a" -> key 5 without clobbering Panel B's "b".
+    input_a.key_spaces = global_spaces;
+    gate.upload_ready = true;
+    auto [a2, _b2] = draw_both(false);
+    REQUIRE_FALSE(a2.loading);
+    CHECK(a2.state_writes.size() == 1);
+    offscreen->with_context([&] { scene_host.merge_key_masks(&global_spaces); });
+    CHECK(global_spaces["a"].mask->selected(5));
+    CHECK(global_spaces["b"].mask->count == 0);
+
+    // Frame 3-4: Stale promotion — Panel A mutates "a" -> key 8 while holding upload,
+    // external edit changes "a" -> key 9 before promotion; stale Panel A discards key 8.
+    input_a.source_revision = 2;
+    input_a.key_spaces = global_spaces;
+    gate.upload_ready = false;
+    gate.mutate_a_on_viewport = true;
+    gate.target_key_a = 8;
+    auto [a3, _b3] = draw_both(false);
+    REQUIRE(a3.loading);
+    offscreen->with_context([&] { scene_host.merge_key_masks(&global_spaces); });
+    CHECK(global_spaces["a"].mask->selected(5));
+
+    // External edit updates "a" to key 9 before Panel A promotes.
+    auto ext_a = make_mask(9, 40);
+    offscreen->with_context([&] {
+        scene_host.apply_key_mask_snapshot("a", *ext_a);
+        scene_host.merge_key_masks(&global_spaces);
+    });
+    REQUIRE(global_spaces["a"].mask->selected(9));
+
+    input_a.key_spaces = global_spaces;
+    gate.upload_ready = true;
+    auto [a4, _b4] = draw_both(false);
+    REQUIRE_FALSE(a4.loading);
+    CHECK(a4.state_writes.empty());
+    offscreen->with_context([&] { scene_host.merge_key_masks(&global_spaces); });
+    CHECK(global_spaces["a"].mask->selected(9));
+    CHECK_FALSE(global_spaces["a"].mask->selected(8));
+
+    offscreen->with_context([&] {
+        panel_a->set_scene_provider(nullptr);
+        panel_b->set_scene_provider(nullptr);
+        panel_a.reset();
+        panel_b.reset();
+        scene_host.reset();
     });
 }
 #endif
