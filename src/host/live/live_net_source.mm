@@ -980,16 +980,17 @@ private:
         if (!ever) {
             std::string why = problem();
             if (!why.empty()) return fail_final(why);
-            // The socket reports 1006 locally. A peer close frame can contain arbitrary text.
+            const auto& reason = e.reason;
+            const bool io_error = reason.rfind("send: ", 0) == 0 || reason.rfind("recv: ", 0) == 0;
+            // ws.cpp rejects 1006 in peer frames and supplies local socket errors for this code.
             if (was_open && e.code == caliper_net::kCloseAbnormal)
-                return fail_final("the connection ended without a close frame");
+                return fail_final(io_error ? reason : "the connection ended without a close frame");
             if (was_open) return fail_final("the server closed the connection (code " + std::to_string(e.code) + ")");
 
             // Before Open, ws.cpp supplies socket errors from strerror and fixed
             // upgrade diagnostics. A refused HTTP status line can include peer text.
             why = "cannot connect to " + url_.display;
-            const auto& reason = e.reason;
-            if (reason.rfind("connect: ", 0) == 0 || reason.rfind("send: ", 0) == 0 || reason.rfind("recv: ", 0) == 0 ||
+            if (reason.rfind("connect: ", 0) == 0 || io_error ||
                 reason == "connect timed out" || reason == "upgrade response timed out" ||
                 reason == "upgrade response head too large" || reason == "malformed upgrade response" ||
                 reason == "bad upgrade response (Upgrade, Connection or Sec-WebSocket-Accept)" ||

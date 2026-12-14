@@ -1984,7 +1984,7 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         CHECK(log.has(why));
     }
     SUBCASE("a peer close reason that resembles a socket error stays private") {
-        p.close_on_hello = "connect: synthetic peer text";
+        p.close_on_hello = "recv: synthetic peer text";
         p.start();
         REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
         const std::string why = caliper_core_last_error(core);
