@@ -3,6 +3,7 @@
 // Properties, the blueprint text strip and the canvas's overlays, with the mouse
 // and the keys turned into the pane's gestures.
 #include "builder/builder_pane.h"
+#include "builder/node_editor_draw.h"
 
 #include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
@@ -120,6 +121,7 @@ struct BuilderPane::Draw {
     std::string popup;   // the binding row whose choices are open
     float strip_px = 0.0f;
     bool canvas_hovered = false;
+    NodeEditorState graph;
 
     void item(const std::string& name, const ImRect& r) { items[name] = sr(r); }
     float ui_h() const { return extent(look.ui, look.ui_size, "Ag").y; }
@@ -140,6 +142,11 @@ BuilderPane::BuilderPane(std::unique_ptr<BuilderPort> port, Options options)
 }
 
 BuilderPane::~BuilderPane() = default;
+
+const std::string& BuilderPane::selected_graph_node() const {
+    static const std::string kEmpty;
+    return draw_ ? draw_->graph.selected_node_key : kEmpty;
+}
 
 void BuilderPane::piece_item(const std::string& name) {
     draw_->item(name, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
@@ -433,10 +440,12 @@ bool BuilderPane::keys(bool escape) {
         return false;
     }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_T)) text_open_ = !text_open_;
+    if (node_editor_enabled() && !typing && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_G))
+        set_graph_mode(!graph_mode_);
     if (!typing && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z)) redo();
     else if (!typing && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) undo();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) save();
-    if (!typing && !focus_panel_.empty() &&
+    if (!typing && !graph_mode() && !focus_panel_.empty() &&
         (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false)))
         remove_focused();
     if (!escape) return false;
@@ -510,7 +519,7 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
     d.look = look;
     d.m = BuilderPaneMetrics::for_text_scale(look.text_scale);
     for (auto it = d.items.begin(); it != d.items.end();) {
-        if (it->first.rfind("bar:", 0) == 0) ++it;   // page_bar()'s, drawn before
+        if (it->first.rfind("bar:", 0) == 0 && it->first != "bar:canvas" && it->first != "bar:graph") ++it;   // page_bar()'s, drawn before
         else it = d.items.erase(it);
     }
     update();
@@ -528,11 +537,31 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
     const BuilderPaneLayout L = layout(area, look.text_scale);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     for (const auto& r : L.rules) dl->AddRectFilled(v2(r.x, r.y), v2(r.right(), r.bottom()), look.rule);
-    const BlueprintRect canvas = L.canvas;
+    BlueprintRect canvas = L.canvas;
+    const bool graph_enabled = node_editor_enabled();
+    if (graph_enabled) {
+        size_t node_count = 0;
+        size_t edge_count = 0;
+        if (graph_mode() && open_) {
+            d.graph.ensure_projected(open_->blueprint, open_->text, &pieces_, look.text_scale);
+            node_count = d.graph.model.nodes.size();
+            edge_count = d.graph.model.edges.size();
+        }
+        const NodeEditorBarResult bar =
+            draw_node_editor_mode_bar(L.canvas, look, graph_mode(), node_count, edge_count, d.items);
+        if (bar.set_graph_mode) set_graph_mode(bar.next_graph_mode);
+        if (bar.reset_view) d.graph.reset_view();
+        canvas = bar.body;
+    }
     const float strip = blueprint_panel_strip_height(look, true, 1000.0f);
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 mouse = io.MousePos;
 
+    if (graph_mode()) {
+        claims_.clear();
+        d.item("canvas", rr(canvas));
+        draw_graph(canvas);
+    } else {
     // ---- the canvas: the runtime's own drawing; the page's controls over
     // its panels claim their rectangles while it draws (claim_canvas()).
     claims_.clear();
@@ -754,6 +783,7 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();
+    }
 
     // ---- the columns and the strip.
     if (L.left) {
@@ -778,6 +808,17 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         fg->AddRect(p, v2(p.x + ts.x + 2.0f * pad, p.y + ts.y + pad), look.accent, 0.0f, 0, 1.0f);
         put(fg, look.mono, look.mono_size, v2(p.x + pad, p.y + pad * 0.5f), look.text, label);
     }
+}
+
+void BuilderPane::draw_graph(const BlueprintRect& rect) {
+    Draw& d = *draw_;
+    NodeEditorCallbacks cb;
+    cb.focus_panel = [this](const std::string& id) { focus_panel(id); };
+    cb.focus_source = [this](const std::string& key) { select(key); };
+    cb.clear_focus = [this]() { clear_focus(); };
+    const blueprint::Blueprint* bp = open_ ? &open_->blueprint : nullptr;
+    const std::string text = open_ ? open_->text : std::string();
+    draw_node_editor_graph(d.graph, bp, text, &pieces_, rect, d.look, focus_panel_, focus_source_, cb, d.items);
 }
 
 // ---- Sources ------------------------------------------------------------------------------

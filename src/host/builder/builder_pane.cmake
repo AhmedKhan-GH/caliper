@@ -17,14 +17,29 @@ if(NOT TARGET caliper_blueprint_runtime)
 endif()
 
 set(_pane_dir ${CMAKE_SOURCE_DIR}/src/host/builder)
+
+add_library(caliper_imnodes STATIC EXCLUDE_FROM_ALL
+    ${CMAKE_SOURCE_DIR}/third_party/imnodes/imnodes.cpp)
+target_compile_definitions(caliper_imnodes PRIVATE IMGUI_DEFINE_MATH_OPERATORS)
+target_include_directories(caliper_imnodes PUBLIC ${CMAKE_SOURCE_DIR}/third_party/imnodes)
+target_link_libraries(caliper_imnodes PUBLIC imgui)
+set_target_properties(caliper_imnodes PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+if(NOT MSVC)
+    target_compile_options(caliper_imnodes PRIVATE -Wall -Wextra)
+endif()
+
 add_library(caliper_builder_pane STATIC
     ${_pane_dir}/builder_pane.cpp
     ${_pane_dir}/builder_pane_draw.cpp
     ${_pane_dir}/builder_pane_pieces.cpp
     ${_pane_dir}/builder_pane_edits.cpp
-    ${_pane_dir}/builder_pane_layout.cpp)
+    ${_pane_dir}/builder_pane_layout.cpp
+    ${_pane_dir}/node_editor_model.cpp
+    ${_pane_dir}/node_editor_layout.cpp
+    ${_pane_dir}/node_editor_draw.cpp)
 target_include_directories(caliper_builder_pane PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_builder_pane PUBLIC caliper_blueprint_runtime caliper_builder_session)
+target_link_libraries(caliper_builder_pane PRIVATE caliper_imnodes)
 set_target_properties(caliper_builder_pane PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
     target_compile_options(caliper_builder_pane PRIVATE -Wall -Wextra)
@@ -109,4 +124,21 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
             ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>"
             SKIP_REGULAR_EXPRESSION "caliper_builder_app skipped")
     endif()
+
+    add_executable(caliper_node_editor_tests
+        ${_pane_dir}/tests/test_main.cpp
+        ${_pane_dir}/tests/test_node_editor.cpp)
+    target_link_libraries(caliper_node_editor_tests PRIVATE caliper_builder_pane doctest::doctest)
+    target_include_directories(caliper_node_editor_tests PRIVATE ${THIRD_PARTY_DIR}/stb)
+    target_compile_definitions(caliper_node_editor_tests PRIVATE
+        CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
+        CALIPER_MNIST_INSTRUMENTS="${CMAKE_SOURCE_DIR}/examples/mnist/instruments"
+        CALIPER_NODE_EDITOR_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/node-editor-test-tmp")
+    set_target_properties(caliper_node_editor_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    if(NOT MSVC)
+        target_compile_options(caliper_node_editor_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME caliper_node_editor COMMAND caliper_node_editor_tests)
+    set_tests_properties(caliper_node_editor PROPERTIES LABELS "builder;builder_pane;node_editor"
+        ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_node_editor")
 endif()

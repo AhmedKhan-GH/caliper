@@ -3,6 +3,7 @@
 #include "builder/builder_pane.h"
 
 #include "../../caliper_codes.gen.h"
+#include "env_gen.h"
 
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/session/blueprint_edit.h>
@@ -10,6 +11,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <random>
 
 namespace caliper_host {
@@ -186,6 +189,29 @@ void BuilderPane::set_build_mode(bool on) {
         hit_ = {};
         end_gesture();
     }
+}
+
+bool BuilderPane::node_editor_enabled() const {
+    if (options_.node_editor.has_value()) return *options_.node_editor;
+    if (const char* v = std::getenv(caliper_env::kNodeEditor); v && *v) {
+        return std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 || std::strcmp(v, "TRUE") == 0 ||
+               std::strcmp(v, "yes") == 0 || std::strcmp(v, "on") == 0;
+    }
+    return false;
+}
+
+bool BuilderPane::graph_mode() const { return node_editor_enabled() && graph_mode_; }
+
+void BuilderPane::set_graph_mode(bool on) {
+    if (!on) {
+        graph_mode_ = false;
+        return;
+    }
+    if (!node_editor_enabled()) return;
+    graph_mode_ = true;
+    drag_ = {};
+    hit_ = {};
+    end_gesture();
 }
 
 std::string BuilderPane::next_group() { return prefix_ + "-" + std::to_string(++groups_); }
