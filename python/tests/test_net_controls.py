@@ -1090,9 +1090,12 @@ def test_finished_state_is_paused_for_a_peer_without_finished_runs():
 
 
 def test_interventions_points_dedup_step1_shapes_and_late_joiner(server, ctl):
+    from caliper import _net_programs as NP
+
     model = torch.nn.Sequential(torch.nn.Linear(4, 6), torch.nn.ReLU(), torch.nn.Linear(6, 2))
     x = torch.randn(2, 4)
     lr = ctl.param("lr", 0.1, min=0.0, max=1.0)
+    NP.enable()
     svc = ctl.interventions_on(model)
     iv_caps = CAPS + [w.CAP_INTERVENTIONS]
 
@@ -1179,6 +1182,7 @@ def test_interventions_points_dedup_step1_shapes_and_late_joiner(server, ctl):
         run(go())
     finally:
         svc.remove()
+        NP.disable()
 
 
 def test_controls_port_held_frame_does_not_mark_points_sent():
