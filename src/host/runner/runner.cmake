@@ -40,6 +40,10 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         CALIPER_RUNNER_STAND_IN="${_runner_dir}/tests/stand_in_run.py"
         CALIPER_RUNNER_TEST_TMP="${CMAKE_CURRENT_BINARY_DIR}/runner-test-tmp")
     set_target_properties(caliper_runner_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    if(NOT MSVC)
+        set_source_files_properties(${_runner_dir}/tests/test_model_runner_startup_poll.cpp
+            PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+    endif()
     add_test(NAME caliper_runner COMMAND caliper_runner_tests)
     # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
     set_tests_properties(caliper_runner PROPERTIES LABELS "builder" TIMEOUT 300 COST 42

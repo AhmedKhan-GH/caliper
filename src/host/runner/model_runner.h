@@ -56,6 +56,7 @@ public:
         // Workspace-specific values, such as an installed demo's model caches.
         std::vector<std::pair<std::string, std::string>> environment;
         double start_limit_s = 120.0;          // the wait for a link file, and for a fork's checkpoint
+        double startup_fast_poll_s = 15.0;     // cap on fast attach polling while waiting for link.txt or initial CONTROLS
         double kill_grace_s = 2.0;             // from the request to end to the forced end
         std::size_t max_series_values = 262144;   // the newest values kept for each series
         // The size at which output.log moves to output.log.1 and starts again
@@ -66,6 +67,10 @@ public:
         // order of events, such as a child's exit and its last reply seen in
         // one pass. It must return before shutdown() can end the thread.
         std::function<void()> before_pass;
+        // Tests only: the runner's thread calls it before each loop wait, without
+        // the runner's lock, with the chosen wait duration in milliseconds. It
+        // must return before shutdown() can end the thread.
+        std::function<void(int)> on_poll_wait;
     };
 
     explicit ModelRunner(Options options);

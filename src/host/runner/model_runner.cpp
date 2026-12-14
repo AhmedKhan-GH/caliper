@@ -46,9 +46,6 @@ constexpr int kDrainMs = 250;
 // link file, WebSocket upgrade, or initial CONTROLS frame, then idle.
 constexpr int kStartupPollMs = 2;
 constexpr int kIdlePollMs = 20;
-// Upper bound on fast polling after a connection opens without sending CONTROLS,
-// so a non-control stream still returns to kIdlePollMs.
-constexpr auto kStartupControlsWindow = std::chrono::seconds(15);
 
 cb::Error fail(std::string code, std::string message, std::string where = {}) {
     return cb::Error(std::move(code), std::move(message), std::move(where));
@@ -251,6 +248,7 @@ struct RunnerState {
     std::uint64_t generation = 0;     // of the run sources
     std::uint64_t revision = 1;       // of the run sources' list
     std::uint64_t changes = 0;        // counts the passes of the runner's thread that changed something
+    std::uint64_t wakes = 0;          // counts explicit wakeups of the runner's thread
     // The app (frame thread).
     bool attached = false;
     std::string attached_link;
@@ -410,6 +408,7 @@ cb::CommandOutput ConnectionControl::interpret(const std::string& method, const 
     const auto result = run->conn->interpret(method, params, request);
     if (result.contains("error"))
         return cb::CommandOutput::fail(fail(result["error"]["code"], result["error"]["message"]));
+    ++state_->wakes;
     state_->wake.notify_all();
     return cb::CommandOutput::ok(result);
 }
@@ -428,6 +427,7 @@ cb::CommandOutput ConnectionControl::interpret_with_binary(
     const auto result = run->conn->interpret(method, params, request, payload.shape, payload.bytes);
     if (result.contains("error"))
         return cb::CommandOutput::fail(fail(result["error"]["code"], result["error"]["message"]));
+    ++state_->wakes;
     state_->wake.notify_all();
     return cb::CommandOutput::ok(result);
 }
@@ -439,6 +439,7 @@ cb::Error ConnectionControl::send(const std::string& op, const std::string& name
     if (!r || !r->conn) return fail(cb::kRunNotAttached, "The run " + id_ + " has no connection.");
     std::string err;
     if (!r->conn->send_control(op, name, value, count, &err)) return fail(cb::kRunRefused, err);
+    ++state_->wakes;
     state_->wake.notify_all();
     return {};
 }
@@ -1106,6 +1107,7 @@ cb::Error ModelRunner::start(const cb::RunStartRequest& request, cb::RunEntry* o
         s.runs[id] = std::move(run);
         ++s.revision;
         ++s.changes;
+        ++s.wakes;
         s.changed.notify_all();
     }
     s.wake.notify_all();
@@ -1263,6 +1265,7 @@ cb::Error ModelRunner::fork(const cb::RunForkRequest& request, cb::RunEntry* out
         s.runs[id] = std::move(run);
         ++s.revision;
         ++s.changes;
+        ++s.wakes;
         s.changed.notify_all();
     }
     s.wake.notify_all();
@@ -1298,6 +1301,7 @@ cb::Error ModelRunner::stop(const std::string& id, double kill_after_s, cb::RunE
             if (!r->end_at || now + limit < *r->end_at) r->end_at = now + limit;
         }
         *out = s.entry_of(*r);
+        ++s.wakes;
     }
     s.wake.notify_all();
     s.push_events(std::move(events));
@@ -1363,6 +1367,7 @@ void ModelRunner::shutdown() {
         if (s.shut) return;
         s.shut = true;
         s.stopping = true;
+        ++s.wakes;
     }
     s.wake.notify_all();
     if (s.thread.joinable()) s.thread.join();
@@ -1438,6 +1443,8 @@ void ModelRunner::loop() {
         std::vector<cb::Event> events;
         const auto now = Clock::now();
         const auto limit = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(s.options.start_limit_s));
+        const auto fast_window = std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double>(std::max(0.0, s.options.startup_fast_poll_s)));
         auto set_state = [&](Run& r, const std::string& state) {
             if (r.entry.state == state) return;
             r.entry.state = state;
@@ -1627,11 +1634,11 @@ void ModelRunner::loop() {
             // its loopback WebSocket handshake, or awaits its initial CONTROLS frame.
             if (r.proc && !r.terminated_at && !r.end_at && !r.entry.stopping) {
                 if (!r.conn) {
-                    if (now - r.started <= limit) starting_handshake = true;
+                    if (now - r.started <= limit && now - r.started < fast_window) starting_handshake = true;
                 } else if (r.conn->state() == RunConnection::State::connecting) {
                     starting_handshake = true;
                 } else if (r.conn->state() == RunConnection::State::open && r.conn->controls().is_null() &&
-                           r.opened_at && now - *r.opened_at < kStartupControlsWindow) {
+                           r.opened_at && now - *r.opened_at < fast_window) {
                     starting_handshake = true;
                 }
             }
@@ -1646,7 +1653,17 @@ void ModelRunner::loop() {
             lock.lock();
             continue;
         }
-        s.wake.wait_for(lock, std::chrono::milliseconds(starting_handshake ? kStartupPollMs : kIdlePollMs));
+        const int wait_ms = starting_handshake ? kStartupPollMs : kIdlePollMs;
+        const std::uint64_t wakes_before = s.wakes;
+        if (s.options.on_poll_wait) {
+            lock.unlock();
+            s.options.on_poll_wait(wait_ms);
+            lock.lock();
+            if (s.stopping) break;
+            if (s.wakes != wakes_before) continue;
+        }
+        s.wake.wait_for(lock, std::chrono::milliseconds(wait_ms),
+                        [&] { return s.stopping || s.wakes != wakes_before; });
     }
 }
 
