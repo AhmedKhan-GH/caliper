@@ -67,8 +67,22 @@ EM_JS(int, caliper_wasm_call,
        int err_len),
       {
           const e = Module['caliperWasm']['instances'][id];
+          // The same trap texts as wasmtime's trap codes (src/host/ui_piece/ui_wasm_wasmtime.cpp), from
+          // the messages of V8, SpiderMonkey and JavaScriptCore.
+          const canon = (m) => {
+              const t = m.toLowerCase();
+              if (t.includes('unreachable')) return 'unreachable instruction';
+              if (t.includes('table') && (t.includes('out of bounds') || t.includes('bounds'))) return 'out-of-bounds table access';
+              if (t.includes('out of bounds') || t.includes('index out of')) return 'out-of-bounds memory access';
+              if (t.includes('divide by zero') || t.includes('division by zero')) return 'integer divide by zero';
+              if (t.includes('integer overflow')) return 'integer overflow';
+              if (t.includes('unrepresentable') || t.includes('invalid conversion')) return 'invalid conversion to integer';
+              if (t.includes('call stack') || t.includes('too much recursion')) return 'call stack exhausted';
+              if (t.includes('signature') || t.includes('null function')) return 'indirect call signature mismatch';
+              return m;
+          };
           const fail = (x) => {
-              const b = new TextEncoder().encode(String((x && x.message) || x)).subarray(0, err_len - 1);
+              const b = new TextEncoder().encode(canon(String((x && x.message) || x))).subarray(0, err_len - 1);
               HEAPU8.set(b, err);
               HEAPU8[err + b.length] = 0;
               return 0;
