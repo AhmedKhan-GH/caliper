@@ -62,6 +62,7 @@ def _assert_f32_bit_equal(actual: torch.Tensor, expected: torch.Tensor) -> None:
 
 
 def test_synthetic_idx_matches_torchvision_bit_for_bit_across_all_256_bytes(tmp_path: Path) -> None:
+    pytest.importorskip("torchvision")
     from torchvision import datasets, transforms
 
     train_images = (torch.arange(10 * 28 * 28, dtype=torch.int64) % 256).to(torch.uint8).reshape(10, 28, 28)
@@ -105,6 +106,7 @@ def test_synthetic_idx_matches_torchvision_bit_for_bit_across_all_256_bytes(tmp_
 
 
 def test_real_mnist_70k_bit_identity_probe_order_and_rng_invariance() -> None:
+    pytest.importorskip("torchvision")
     data_dir = _real_mnist_data_dir()
     if not _has_real_mnist(data_dir):
         pytest.skip("local MNIST IDX cache is not present")
@@ -252,6 +254,7 @@ def test_download_fallback_uses_torchvision_when_raw_files_absent(
     monkeypatch: pytest.MonkeyPatch,
     scenario: str,
 ) -> None:
+    pytest.importorskip("torchvision")
     from PIL import Image
     from torchvision import datasets, transforms
 
