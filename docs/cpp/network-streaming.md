@@ -47,6 +47,16 @@ Scalar curves cannot drop samples without plot gaps. Every `series()` call appen
 
 The default capacity is `kSeriesNetworkRetain` (`1,048,576` floats), and `ServeOptions::series_retain` or `ConnectOptions::series_retain` can adjust it down to the protocol floor of `4,096`. Each series wire message carries an absolute start index and all unsent values after the previous delta. A late viewer receives the retained history first and then continues seamlessly with live deltas.
 
+## Remote CUDA Streams
+
+On Linux, CMake builds `libcaliper_cpp.so` for headless network sessions with `caliper::Session::serve()` and `caliper::Session::connect()`. Tensors wrapped through `<caliper/torch.hpp>` on CUDA synchronize when `libcaliper_cpp.so` copies them into host wire buffers for subscribed viewers. Because the sender binds only to `127.0.0.1`, a remote Linux machine with CUDA or NVIDIA GB10 streams through an SSH tunnel. Run `ssh -L <port>:127.0.0.1:<port> <user>@<host>` on your local machine to forward the remote loopback port.
+
+```sh
+ssh -L <port>:127.0.0.1:<port> <user>@<host>
+```
+
+After the tunnel opens, attach Caliper App on macOS with `caliper --url <http-url>` or open the same URL in Caliper Web. The remote `libcaliper_cpp.so` binary still binds only to loopback while SSH encrypts traffic between both machines. Headless Linux sessions support views, scenes, and run control, while `Caliper::Embed` targets macOS and Windows and `libcaliper_producer.dylib` targets macOS only.
+
 ## Security and Limits
 
 The network sender binds exclusively to `127.0.0.1` and accepts loopback connections only. HTTP requests must supply a loopback `Host` header, and WebSocket upgrades must supply both a valid session token and an allowed loopback `Origin` header.

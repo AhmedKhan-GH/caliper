@@ -26,9 +26,11 @@ flowchart LR
 
 With no viewer attached, a view call skips network snapshot work and returns without a wait. Optional headers add LibTorch support (`<caliper/torch.hpp>`) and C++17 RAII wrappers for embedded canvases (`<caliper/embed.hpp>`). On macOS, `libcaliper_cpp` loads `libcaliper_producer.dylib` on demand only when a viewer sends a GPU program.
 
+On Linux, CMake builds `libcaliper_cpp.so` for headless network sessions (`caliper::Session::serve()` and `connect()`) and CUDA tensor sends. Remote Linux sessions bridge to Caliper App on macOS (`caliper --url`) or Caliper Web through SSH port forwarding (`ssh -L`). `Caliper::Embed` builds on macOS and Windows, while `libcaliper_producer.dylib` builds on macOS only. Neither target runs on Linux.
+
 ## View Part Runtime Boundary
 
-The Caliper C++ view part packages the runtime core (`libcaliper`) as one shared library (`libcaliper_embed.dylib` on macOS or `caliper_embed.dll` on Windows). It bundles `HostRenderer`, Dear ImGui, ImPlot, DuckDB, GLFW, the instrument loader, and the tensor bridge behind exported C symbols only. Metal runs on macOS and Vulkan runs on Windows.
+The Caliper C++ view part packages the runtime core (`libcaliper`) as one shared library (`libcaliper_embed.dylib` on macOS or `caliper_embed.dll` on Windows). It bundles `HostRenderer`, Dear ImGui, ImPlot, DuckDB, GLFW, the instrument loader, and the tensor bridge behind exported C symbols only. Metal runs on macOS and Vulkan runs on Windows. Linux omits `Caliper::Embed` and `libcaliper_embed` and supports headless network streaming through `libcaliper_cpp.so`.
 
 An embedding program owns the process event loop and native window handle (`NSView*` or `HWND`), and it drives one frame per tick. The view part owns the instrument canvas, ImGui context, crash guard, and host services (metrics, jobs, data, and artifacts). One process holds at most one live `CaliperCore` at a time, and one core holds one attached canvas.
 
@@ -50,7 +52,7 @@ The concept pages explain the target layout, transports, zero-copy tensor views,
 Each guide shows one focused task with verified C++17, C, and CMake examples:
 
 - [CMake Setup](cmake-setup.md): Install `--component cpp` (`Caliper` `0.1.0`), link `Caliper::Caliper`, `Caliper::Embed`, optional LibTorch, and the standalone `caliper-embed` package.
-- [Tensor Views](tensor-views.md): Publish heatmaps, scalar series, point clouds, and histograms from CPU or Metal tensors.
+- [Tensor Views](tensor-views.md): Publish heatmaps, scalar series, point clouds, and histograms from CPU, Metal, or CUDA tensors.
 - [Model Watching](model-watching.md): Attach `caliper::watch()` to a LibTorch module and optimizer with one line.
 - [Network Streams](stream-links.md): Start a loopback server with `serve()` or connect to a `caliper serve` hub with `connect()`.
 - [Program Control](program-control.md): Add checkpoints, live parameters, actions, pauses, and linked selections to a C++ loop.

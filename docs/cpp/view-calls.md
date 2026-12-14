@@ -94,4 +94,6 @@ void Session::set_pre_program_sync(std::function<void()> fn);
 bool producer_loaded();
 ```
 
-`publish()` registers a `TensorView` as `live:<name>` for sandboxed GPU derive programs without a host copy. `unpublish()` removes that name. `enable_programs()` and `enable_interventions()` toggle wire capability flags on `Session`. `set_pre_program_sync()` registers a callback invoked inside `Session::step()` right before GPU passes run. `producer_loaded()` returns `true` only after `libcaliper_producer.dylib` loads on demand.
+`publish()` registers a `TensorView` as `live:<name>` for sandboxed GPU derive programs without a host copy, and `unpublish()` removes that name. `enable_programs()` and `enable_interventions()` toggle wire capability flags on `Session`. `set_pre_program_sync()` registers a callback that `Session::step()` calls before GPU passes run, such as `torch::mps::commit()` on Apple Silicon MPS. `producer_loaded()` returns `true` only after `libcaliper_producer.dylib` loads on demand.
+
+On Linux, `libcaliper_cpp.so` sends CPU and CUDA views over headless network sessions (`caliper::Session::serve()` and `connect()`). CUDA tensors synchronize when `libcaliper_cpp.so` copies them into host wire buffers for subscribed viewers. Attach Caliper App on macOS (`caliper --url`) or Caliper Web to a remote Linux session over SSH port forwarding (`ssh -L`). `Caliper::Embed` targets macOS and Windows, and `libcaliper_producer.dylib` targets macOS only, so `producer_loaded()` stays `false` on Linux.

@@ -1,7 +1,6 @@
 # Torch per Platform
 
-A training tensor reaches the screen without a copy through the CPU. Six steps make up that path, and the table shows
-what each step is on macOS and on Windows. Instrument code is the same on both platforms. Only the layers underneath differ.
+On macOS and Windows, a training tensor reaches Caliper App without a copy through the CPU. Six steps make up that native bridge path, and the table compares both platforms. Instrument code stays the same on both platforms, and only the layers underneath differ. On Linux, Caliper streams CUDA tensors over Caliper Net instead of native desktop rendering, as [Linux CUDA Streaming](#linux-cuda-streaming) explains.
 
 | Step | macOS · Metal | Windows · Vulkan + CUDA |
 |---|---|---|
@@ -50,6 +49,14 @@ On macOS, neither route needs an allocator change because the storage of an MPS 
 the memory of the texture in place. On macOS it returns a CPU vector in unified memory. CPU writers use it without a
 copy, but a device writer goes through the normal update path. See
 [caliper.tensor_bridge.v1](services/caliper-tensor-bridge-v1.md#alloc_shared).
+
+## Linux CUDA Streaming
+
+Linux supports headless streams for CUDA training in Caliper Py and Caliper C++. The Python 3.12 wheel for Linux `aarch64` ships `caliper._netio` as its native extension. CMake builds the headless shared library `libcaliper_cpp.so` and resolves `CALIPER_WITH_TORCH` through `CALIPER_TORCH_DIR`. Linux builds use the prefix of the installed PyTorch wheel with no hardcoded SM pins. NVIDIA GB10 verification covers Python 3.12 with PyTorch `2.15.0+cu132` and `torchvision` `0.29.1+cu132` ([Linux Training Build](../development/setup-and-build.md#linux-training-build)).
+
+In Caliper Py, `python/caliper/_convert.py` detaches CUDA tensors before data views and wire encoding. It copies each CUDA tensor and its same-device point labels to the CPU for host snapshot buffers. Caliper C++ wraps CUDA tensors in `caliper::TensorView` and copies them to host buffers when a viewer subscribes. Native desktop windows, `Caliper::Embed`, `caliper._producer`, and `libcaliper_producer.dylib` do not run on Linux. Attach from Caliper App on macOS or a browser over SSH port forwarding instead ([Network Streaming](../python/network-streaming.md)).
+
+Linux queries CUDA devices without a CUDA context through `libcuda.so.1` (`src/host/renderer/cuda_driver.h`). The probe reads `integrated`, `pageable_memory_access`, and `uses_host_page_tables` to distinguish unified memory from discrete VRAM. On an integrated GPU such as NVIDIA GB10, `MemoryGuard` and `MachineBudget` enforce one shared RAM budget. That budget caps combined process and CUDA allocations at 80 percent of physical RAM after cgroup `memory.max`. Both components also monitor Linux PSI pressure and cgroup events to shrink caches or trigger `CleanStop` ([Interpretability Memory Budgets](../development/platform-and-memory.md#interpretability-memory-budgets)).
 
 ## `ExportablePool` Opt-In
 

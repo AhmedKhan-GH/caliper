@@ -84,6 +84,16 @@ Open the printed `viewer` link in a browser on the same machine. The viewer page
 
 Because the script calls `caliper.step()` and registers `gain` with `caliper.param()`, the page also renders `<caliper-controls>` above the grid. Drag the `gain` slider to change the heatmap amplitude, or click Pause and Step to control the loop.
 
+## Remote Linux Streams
+
+On a remote Linux machine with CUDA or NVIDIA GB10, `caliper.serve()` and `caliper serve` still bind to `127.0.0.1`. Open an SSH port tunnel from your workstation to map that remote port onto local loopback. Replace `<port>`, `<user>`, and `<host>` with the printed server port and your remote SSH login:
+
+```sh
+ssh -L <port>:127.0.0.1:<port> <user>@<host>
+```
+
+Keep the SSH terminal open and paste the printed `http://127.0.0.1:<port>/?token=<token>` link into your local browser. Caliper Web loads the viewer page and connects over `127.0.0.1` while SSH encrypts traffic to the remote machine. Because the browser sees `127.0.0.1`, loopback `Host` checks, `Origin` checks, and WebGPU stay active with no firewall changes.
+
 ## Custom Page Check
 
 You can place the same live views inside your own HTML page. Save the file below as `custom.html` and replace `<port>` and `<token>` with values from your script output:
