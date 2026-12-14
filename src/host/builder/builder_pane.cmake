@@ -36,6 +36,7 @@ add_library(caliper_builder_pane STATIC
     ${_pane_dir}/builder_pane_layout.cpp
     ${_pane_dir}/node_editor_model.cpp
     ${_pane_dir}/node_editor_layout.cpp
+    ${_pane_dir}/node_editor_edit.cpp
     ${_pane_dir}/node_editor_draw.cpp)
 target_include_directories(caliper_builder_pane PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_builder_pane PUBLIC caliper_blueprint_runtime caliper_builder_session)
@@ -128,7 +129,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     add_executable(caliper_node_editor_tests
         ${_pane_dir}/tests/test_main.cpp
         ${_pane_dir}/tests/test_node_editor.cpp)
-    target_link_libraries(caliper_node_editor_tests PRIVATE caliper_builder_pane caliper_imnodes doctest::doctest)
+    target_link_libraries(caliper_node_editor_tests PRIVATE caliper_builder_pane caliper_imnodes doctest::doctest
+        caliper_builder_duckdb)
     target_include_directories(caliper_node_editor_tests PRIVATE ${THIRD_PARTY_DIR}/stb)
     target_compile_definitions(caliper_node_editor_tests PRIVATE
         CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"

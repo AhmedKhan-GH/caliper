@@ -98,16 +98,24 @@ struct GraphEdge {
     int imnodes_id = 0;
 };
 
+struct NodePinRef {
+    size_t node_index = 0;
+    size_t pin_index = 0;
+    PinDirection direction = PinDirection::input;
+};
+
 struct NodeGraphModel {
     std::vector<GraphNode> nodes;
     std::vector<GraphEdge> edges;
     std::map<std::string, size_t> node_index;
     std::map<int, size_t> node_by_id;
     std::map<int, size_t> edge_by_id;
+    std::map<int, NodePinRef> pin_by_id;
 
     const GraphNode* find_node(std::string_view key) const;
     const GraphNode* find_node_by_id(int imnodes_id) const;
     const GraphEdge* find_edge_by_id(int imnodes_id) const;
+    bool find_pin_by_id(int imnodes_id, const GraphNode** out_node, const NodePin** out_pin) const;
     bool has_edge(std::string_view from_node, std::string_view from_port, std::string_view to_node,
                   std::string_view to_port) const;
     size_t count_category(NodeCategory category) const;
