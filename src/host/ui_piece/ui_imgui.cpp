@@ -2503,6 +2503,11 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
 }
 
 #ifndef __EMSCRIPTEN__
+bool UiPanelHost::has_ready_live_frame() const {
+    return impl_->live && impl_->has_piece && !impl_->refused && !impl_->foreign_review.has_value() &&
+        impl_->live->ready_to_publish();
+}
+
 bool UiPanelHost::kick_live(
     ImVec2 content_min,
     ImVec2 content_max,

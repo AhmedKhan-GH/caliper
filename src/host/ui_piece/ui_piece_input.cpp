@@ -912,6 +912,9 @@ struct UiPieceInput::Host {
     void lock_host_input() const;
     void lock_host_mouse_buttons() const;
     void forget(State& state);
+    bool has_modifier_transition() const;
+    bool has_named_key_transition(const State* owner_only = nullptr) const;
+    bool has_held_non_alias_key() const;
 };
 
 void UiPieceInput::Host::claim_navigation() {
@@ -1883,6 +1886,245 @@ bool UiPieceInput::keyboard_captured(ImGuiContext& host) {
         return true;
     const auto* owner = router->keyboard_target();
     return owner && (owner->active_text || owner->ime.WantTextInput);
+}
+
+bool UiPieceInput::Host::has_modifier_transition() const {
+    const auto& io = context.IO;
+    const bool modifier_flags[]{io.KeyCtrl, io.KeyShift, io.KeyAlt, io.KeySuper};
+    for (int i = 0; i < IM_COUNTOF(modifiers); ++i) {
+        const auto mod = modifiers[i];
+        const int index = key_index(mod);
+        const bool merged = (io.KeyMods & mod) != 0;
+        const bool named = io.KeysData[index].Down;
+        bool down = modifier_flags[i] || merged || named;
+        if (sampled_modifiers_frame == context.FrameCount) {
+            const bool sampled = (sampled_modifiers & mod) != 0;
+            down = modifier_flags[i] != sampled ? modifier_flags[i]
+                : merged != sampled ? merged : named;
+        }
+        if (keys[index].down != down)
+            return true;
+    }
+    return false;
+}
+
+bool UiPieceInput::Host::has_named_key_transition(const State* owner_only) const {
+    const auto& io = context.IO;
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
+        const auto code = static_cast<ImGuiKey>(key);
+        const int index = key - ImGuiKey_NamedKey_BEGIN;
+        if (ImGui::IsAliasKey(code) ||
+            (code >= ImGuiKey_ReservedForModCtrl && code <= ImGuiKey_ReservedForModSuper)) {
+            continue;
+        }
+        if (owner_only && keys[index].owner != owner_only)
+            continue;
+        const auto& data = io.KeysData[index];
+        if (keys[index].down != data.Down || keys[index].analog != data.AnalogValue)
+            return true;
+    }
+    return false;
+}
+
+bool UiPieceInput::Host::has_held_non_alias_key() const {
+    const auto& io = context.IO;
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
+        const auto code = static_cast<ImGuiKey>(key);
+        if (ImGui::IsAliasKey(code) ||
+            (code >= ImGuiKey_ReservedForModCtrl && code <= ImGuiKey_ReservedForModSuper)) {
+            continue;
+        }
+        if (io.KeysData[key - ImGuiKey_NamedKey_BEGIN].Down)
+            return true;
+    }
+    return false;
+}
+
+bool UiPieceInput::can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 clip_min, ImVec2 clip_max) const {
+    const auto* router = Host::find(host);
+    const auto& state = *state_;
+    if (!router || state.host != router)
+        return false;
+    if (host.FrameCount <= 0 || state.observed_frame != host.FrameCount - 1)
+        return false;
+    if (state.cancel_input || state.activate_body || state.dismiss_popup ||
+        state.popup_order != 0 || state.popup_measuring) {
+        return false;
+    }
+    if (state.display_origin.x != content_origin.x || state.display_origin.y != content_origin.y)
+        return false;
+    if (state.body.Min.x != clip_min.x || state.body.Min.y != clip_min.y ||
+        state.body.Max.x != clip_max.x || state.body.Max.y != clip_max.y) {
+        return false;
+    }
+    if (host.CurrentWindow && host.CurrentWindow->Viewport &&
+        state.viewport_id != host.CurrentWindow->Viewport->ID) {
+        return false;
+    }
+    const auto& io = host.IO;
+    if (io.AppFocusLost || router->host_popup() || router->open_popup())
+        return false;
+    if (host.NavActivateId != 0)
+        return false;
+    if (router->focused == io.AppFocusLost)
+        return false;
+
+    const bool uncollected = router->sampled_frame != host.FrameCount;
+    const ImRect clip(clip_min, clip_max);
+    const bool pointer_in = ImGui::IsMousePosValid(&io.MousePos) && clip.Contains(io.MousePos);
+    const auto pointer_hit = router->pointer_hit();
+    const bool pointer_is_this = pointer_in || pointer_hit.state == &state;
+
+    const bool has_claimed_wheel = router->claimed_wheel.x != 0.0f || router->claimed_wheel.y != 0.0f;
+    const bool has_raw_wheel = io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f;
+    if (has_claimed_wheel && (router->wheel_target.state == &state || uncollected))
+        return false;
+    if (has_raw_wheel && (router->wheel_target.state == &state || pointer_is_this ||
+                          router->scroll_lock == &state || uncollected)) {
+        return false;
+    }
+
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        if (io.MouseDown[button] || io.MouseClicked[button] || io.MouseReleased[button]) {
+            if (pointer_is_this || router->buttons[button].hit.state == &state)
+                return false;
+        }
+    }
+
+    for (const auto& batch : state.batches) {
+        if (batch.blur || batch.dismiss_popup || ImGui::IsMousePosValid(&batch.wheel_position))
+            return false;
+        for (const auto& ev : batch.events) {
+            if (ev.Type != ImGuiInputEventType_MousePos)
+                return false;
+        }
+    }
+
+    const bool targets_keyboard = router->keyboard_target() == &state || router->navigation == &state;
+    if (router->has_modifier_transition())
+        return false;
+    if (targets_keyboard) {
+        if (!io.InputQueueCharacters.empty() || router->has_named_key_transition(nullptr) ||
+            router->has_held_non_alias_key()) {
+            return false;
+        }
+    } else if (router->has_named_key_transition(&state)) {
+        return false;
+    }
+
+    const auto event_blocks_kick = [&](const ImGuiInputEvent& ev) {
+        switch (ev.Type) {
+        case ImGuiInputEventType_Focus:
+        case ImGuiInputEventType_MouseWheel:
+            return true;
+        case ImGuiInputEventType_MouseButton: {
+            const int button = ev.MouseButton.Button;
+            const bool owns_button = button >= 0 && button < ImGuiMouseButton_COUNT &&
+                router->buttons[button].hit.state == &state;
+            return pointer_is_this || owns_button;
+        }
+        case ImGuiInputEventType_Text:
+            return targets_keyboard;
+        case ImGuiInputEventType_Key: {
+            if (ev.Key.Key & ImGuiMod_Mask_)
+                return true;
+            if (targets_keyboard)
+                return true;
+            const int idx = key_index(ev.Key.Key);
+            return idx >= 0 && idx < ImGuiKey_NamedKey_COUNT && router->keys[idx].owner == &state;
+        }
+        default:
+            return false;
+        }
+    };
+
+    if (uncollected) {
+        for (const auto& ev : host.InputEventsTrail)
+            if (event_blocks_kick(ev))
+                return false;
+    }
+    for (const auto& ev : host.InputEventsQueue)
+        if (event_blocks_kick(ev))
+            return false;
+    for (std::size_t i = router->next_event; i < router->pending_events.size(); ++i)
+        if (event_blocks_kick(router->pending_events[i]))
+            return false;
+
+    return true;
+}
+
+const UiPieceInput* UiPieceInput::wheel_owner(ImGuiContext& host) {
+    const auto* router = Host::find(host);
+    if (!router || host.IO.AppFocusLost || !router->wheel_target.state)
+        return nullptr;
+    const auto& io = host.IO;
+    const bool has_wheel = router->claimed_wheel.x != 0.0f || router->claimed_wheel.y != 0.0f ||
+        io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f;
+    return has_wheel ? &router->wheel_target.state->input : nullptr;
+}
+
+const UiPieceInput* UiPieceInput::keyboard_owner(ImGuiContext& host) {
+    if (const auto* router = Host::find(host))
+        if (const auto* target = router->keyboard_target())
+            return &target->input;
+    return nullptr;
+}
+
+bool UiPieceInput::has_pending_input(ImGuiContext& host) {
+    const auto& io = host.IO;
+    if (host.NavActivateId != 0)
+        return true;
+    if (wheel_owner(host) != nullptr)
+        return true;
+    if (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f)
+        return true;
+    if (!io.InputQueueCharacters.empty())
+        return true;
+    if (keyboard_captured(host))
+        return true;
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        if (io.MouseDown[button] || io.MouseClicked[button] || io.MouseReleased[button])
+            return true;
+    }
+    const auto is_pending_event = [](const ImGuiInputEvent& ev) {
+        return ev.Type == ImGuiInputEventType_Key || ev.Type == ImGuiInputEventType_Text ||
+            ev.Type == ImGuiInputEventType_Focus || ev.Type == ImGuiInputEventType_MouseButton ||
+            ev.Type == ImGuiInputEventType_MouseWheel;
+    };
+    for (const auto& ev : host.InputEventsQueue)
+        if (is_pending_event(ev))
+            return true;
+    const auto* router = Host::find(host);
+    if (!router || router->sampled_frame != host.FrameCount) {
+        for (const auto& ev : host.InputEventsTrail)
+            if (is_pending_event(ev))
+                return true;
+    }
+    if (router) {
+        if (router->focused == io.AppFocusLost)
+            return true;
+        if (router->has_modifier_transition() || router->has_named_key_transition(nullptr))
+            return true;
+        for (std::size_t i = router->next_event; i < router->pending_events.size(); ++i)
+            if (is_pending_event(router->pending_events[i]))
+                return true;
+        if (router->keyboard_target() != nullptr && router->has_held_non_alias_key())
+            return true;
+        return false;
+    }
+    if (io.KeyCtrl || io.KeyShift || io.KeyAlt || io.KeySuper || io.KeyMods != 0 || io.AppFocusLost)
+        return true;
+    for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
+        const auto code = static_cast<ImGuiKey>(key);
+        if (ImGui::IsAliasKey(code) ||
+            (code >= ImGuiKey_ReservedForModCtrl && code <= ImGuiKey_ReservedForModSuper)) {
+            continue;
+        }
+        const auto& data = io.KeysData[key - ImGuiKey_NamedKey_BEGIN];
+        if (data.Down || data.AnalogValue != 0.0f)
+            return true;
+    }
+    return false;
 }
 
 }  // namespace caliper_ui

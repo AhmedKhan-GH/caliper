@@ -315,6 +315,10 @@ bool UiLivePanel::busy() const {
     return phase == Generation::Loading || phase == Generation::Drawing || candidate_.pixels.valid();
 }
 
+bool UiLivePanel::ready_to_publish() const {
+    return candidate_.pixels.valid() || (worker_ && worker_->phase.load() == Generation::Complete);
+}
+
 void UiLivePanel::dispatch(const UiPieceContextScope& parent, const ImGuiViewport& viewport, const ImRect& clip,
                            ImVec2 min, ImVec2 max, const UiLookColors& look, UiFrameInput input, bool retained) {
     auto& job = *worker_;
@@ -536,25 +540,18 @@ bool UiLivePanel::kick(ImVec2 min, ImVec2 max, const UiFrameInput& input, const 
     UiPieceContextScope parent;
     auto& display = *parent.imgui;
     ImGuiWindow* host_window = display.CurrentWindow;
-    if (!host_window || host_window->Hidden || display.IO.AppFocusLost) return false;
-    const ImRect bounds(min, ImVec2(std::max(min.x + 1.f, max.x), std::max(min.y + 1.f, max.y)));
-    ImRect clip = bounds;
+    if (!host_window || host_window->Hidden || host_window->SkipItems || host_window->Collapsed ||
+        display.Style.Alpha <= 0.0f || display.IO.AppFocusLost) {
+        return false;
+    }
+    const ImVec2 pos = ImTrunc(min);
+    const ImVec2 size = ImTrunc(ImVec2(std::max(1.f, max.x - min.x), std::max(1.f, max.y - min.y)));
+    ImRect clip(pos, ImVec2(pos.x + size.x, pos.y + size.y));
     clip.ClipWith(host_window->ClipRect);
     if (clip.GetWidth() <= 0 || clip.GetHeight() <= 0) return false;
-    // Defer to draw() when an overlay or active pointer/keyboard event needs observe() first.
-    if (UiPieceInput::popup_owner(display) || UiPieceInput::keyboard_captured(display) ||
-        !display.IO.InputQueueCharacters.empty())
-        return false;
-    const auto& io = display.IO;
-    auto any_of_mouse = [](const bool (&flags)[ImGuiMouseButton_COUNT]) {
-        for (bool f : flags)
-            if (f) return true;
-        return false;
-    };
-    const bool pointer_event = io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
-        any_of_mouse(io.MouseDown) || any_of_mouse(io.MouseClicked) || any_of_mouse(io.MouseReleased);
-    const bool pointer_in = ImGui::IsMousePosValid(&io.MousePos) && clip.Contains(io.MousePos);
-    if (pointer_event && (pointer_in || UiPieceInput::pointer_owner(display) == &input_)) return false;
+    // Defer to draw() whenever input routing, focus, navigation, popups, or geometry
+    // require observe() to run before begin().
+    if (!input_.can_kick(display, min, clip.Min, clip.Max)) return false;
     UiPieceRenderOwner owner(&display);
     const auto& viewport = *ImGui::GetWindowViewport();
     const ImRect surface(viewport.Pos, ImVec2(viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y));
@@ -686,52 +683,77 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             // and a budget below one clock tick get no wait.
             using Wait = std::chrono::steady_clock;
             struct DisplayFrameWait {
-                const ImGuiContext* context = nullptr;
                 int frame = -1;
-                double time = -1.0;
                 double spent_ms = 0.0;
+
+                static void new_frame(ImGuiContext* context, ImGuiContextHook* hook) {
+                    auto* wait = static_cast<DisplayFrameWait*>(hook->UserData);
+                    wait->frame = context->FrameCount;
+                    wait->spent_ms = 0.0;
+                }
+
+                static void shutdown(ImGuiContext*, ImGuiContextHook* hook) {
+                    delete static_cast<DisplayFrameWait*>(hook->UserData);
+                }
+
+                static DisplayFrameWait& get(ImGuiContext& context) {
+                    for (const auto& hook : context.Hooks) {
+                        if (hook.Type == ImGuiContextHookType_NewFramePost && hook.Callback == new_frame) {
+                            auto& wait = *static_cast<DisplayFrameWait*>(hook.UserData);
+                            if (wait.frame != context.FrameCount) {
+                                wait.frame = context.FrameCount;
+                                wait.spent_ms = 0.0;
+                            }
+                            return wait;
+                        }
+                    }
+                    auto* wait = new DisplayFrameWait{context.FrameCount, 0.0};
+                    ImGuiContextHook hook;
+                    hook.UserData = wait;
+                    hook.Type = ImGuiContextHookType_NewFramePost;
+                    hook.Callback = new_frame;
+                    ImGui::AddContextHook(&context, &hook);
+                    hook.Type = ImGuiContextHookType_Shutdown;
+                    hook.Callback = shutdown;
+                    ImGui::AddContextHook(&context, &hook);
+                    return *wait;
+                }
             };
-            thread_local DisplayFrameWait display_wait;
-            if (display_wait.context != &display || display_wait.frame != display.FrameCount ||
-                display_wait.time != display.Time) {
-                display_wait = {&display, display.FrameCount, display.Time, 0.0};
-            }
+            auto& ctx_wait = DisplayFrameWait::get(display);
+            const double context_left_ms = std::max(0.0, limits_.quality_frame_ms - ctx_wait.spent_ms);
             const double shared_left_ms = display_budget
-                ? std::max(0.0, display_budget->remaining_ms)
-                : std::max(0.0, limits_.quality_frame_ms - display_wait.spent_ms);
+                ? std::min(std::max(0.0, display_budget->remaining_ms), context_left_ms)
+                : context_left_ms;
             const double panel_left_ms = std::max(0.0, wait_left_.count());
             const double allowed_ms = hidden ? 0.0 : std::min(panel_left_ms, shared_left_ms);
             const auto budget = std::chrono::duration_cast<Wait::duration>(
                 std::chrono::duration<double, std::milli>(allowed_ms));
-            const auto& override_clock = UiClock::override_now();
-            const auto entered = override_clock ? override_clock() : Wait::now();
+            UiLiveWaitClock* const wait_clock = UiLiveWaitClock::current();
+            const auto wait_now = [&] {
+                return wait_clock && wait_clock->now ? wait_clock->now() : Wait::now();
+            };
+            const auto entered = wait_now();
             bool waited = false;
-            bool timed_out = false;
             for (;;) {
                 if (auto failure = generation->service.poll(renderer)) {
                     if (generation == worker_) cancel(failure);
                     break;
                 }
-                const auto now = override_clock ? override_clock() : Wait::now();
-                const auto spent = now - entered;
+                const auto spent = wait_now() - entered;
                 if (generation != worker_ || budget <= budget.zero() || spent >= budget) break;
-                const auto deadline = override_clock ? (Wait::now() + (budget - spent)) : (entered + budget);
+                const auto remaining = budget - spent;
+                if (wait_clock && wait_clock->on_await && !wait_clock->on_await(remaining)) break;
+                const auto deadline = wait_clock ? (Wait::now() + wait_clock->await_grace) : (entered + budget);
                 const bool more = generation->service.await_request(
                     deadline, [&] { return generation->phase != Generation::Drawing; });
                 waited = true;
-                if (!more) {
-                    if (generation == worker_ && generation->phase == Generation::Drawing) timed_out = true;
-                    break;
-                }
+                if (!more) break;
             }
-            if (budget > budget.zero()) {
-                const auto now = override_clock ? override_clock() : Wait::now();
-                auto elapsed = now - entered;
-                if (override_clock && timed_out && elapsed < budget) elapsed = budget;
-                if (elapsed < Wait::duration::zero()) elapsed = Wait::duration::zero();
-                const auto elapsed_ms = std::chrono::duration<double, std::milli>(elapsed);
+            const auto elapsed = std::max(Wait::duration::zero(), wait_now() - entered);
+            const auto elapsed_ms = std::chrono::duration<double, std::milli>(elapsed);
+            if (elapsed_ms.count() > 0.0) {
                 wait_left_ = std::max(std::chrono::duration<double, std::milli>::zero(), wait_left_ - elapsed_ms);
-                display_wait.spent_ms += elapsed_ms.count();
+                ctx_wait.spent_ms += elapsed_ms.count();
                 if (display_budget)
                     display_budget->remaining_ms = std::max(0.0, display_budget->remaining_ms - elapsed_ms.count());
             }

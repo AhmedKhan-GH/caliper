@@ -9,6 +9,7 @@
 #include <implot3d.h>
 
 #include <array>
+#include <cfloat>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -91,8 +92,9 @@ bool read_state_int(const caliper_ui::UiPanelDrawOutput& out, std::string_view i
 }
 
 struct ClockScene final : caliper_ui::UiSceneProvider {
-    ScopedUiClock* clock = nullptr;
+    ScopedLiveWaitClock* wait_clock = nullptr;
     int step_ms = 0;
+    int sleep_ms = 0;
     int requests = 0;
     int aborts = 0;
     int mask_begins = 0;
@@ -113,7 +115,8 @@ struct ClockScene final : caliper_ui::UiSceneProvider {
     void record(const char* name) {
         ++requests;
         log.emplace_back(name);
-        if (clock && step_ms > 0) clock->advance(step_ms);
+        if (sleep_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+        if (wait_clock && step_ms > 0) wait_clock->advance(step_ms);
     }
 
     bool begin_key_mask_frame() override {
@@ -184,7 +187,7 @@ end }
 
 TEST_CASE("ui_piece: shared display-frame budget caps multi-panel waits deterministically") {
     using namespace caliper_ui;
-    ScopedUiClock clock(0);
+    ScopedLiveWaitClock wait_clock;
     BudgetSurface surface;
     std::array<ClockScene, 4> scenes;
     std::array<std::unique_ptr<UiPanelHost>, 4> hosts;
@@ -198,8 +201,8 @@ TEST_CASE("ui_piece: shared display-frame budget caps multi-panel waits determin
     UiFrameLimits limits;
     limits.quality_frame_ms = limits::kQualityFrameMs;
     for (int i = 0; i < 4; ++i) {
-        scenes[i].clock = &clock;
-        scenes[i].step_ms = 0;  // Zero cost during initial warmup.
+        scenes[i].wait_clock = &wait_clock;
+        scenes[i].step_ms = 0;
         hosts[i] = std::make_unique<UiPanelHost>(UiPanelHost::Mode::Live);
         hosts[i]->set_scene_provider(&scenes[i]);
         const std::string id = "shared_p" + std::to_string(i);
@@ -271,7 +274,7 @@ TEST_CASE("ui_piece: shared display-frame budget caps multi-panel waits determin
 
 TEST_CASE("ui_piece: automatic per-frame display budget caps direct live panels without explicit budget") {
     using namespace caliper_ui;
-    ScopedUiClock clock(0);
+    ScopedLiveWaitClock wait_clock;
     BudgetSurface surface;
     std::array<ClockScene, 4> scenes;
     std::array<std::unique_ptr<UiPanelHost>, 4> hosts;
@@ -285,7 +288,7 @@ TEST_CASE("ui_piece: automatic per-frame display budget caps direct live panels 
     UiFrameLimits limits;
     limits.quality_frame_ms = limits::kQualityFrameMs;
     for (int i = 0; i < 4; ++i) {
-        scenes[i].clock = &clock;
+        scenes[i].wait_clock = &wait_clock;
         scenes[i].step_ms = 0;
         hosts[i] = std::make_unique<UiPanelHost>(UiPanelHost::Mode::Live);
         hosts[i]->set_scene_provider(&scenes[i]);
@@ -344,10 +347,10 @@ TEST_CASE("ui_piece: automatic per-frame display budget caps direct live panels 
 
 TEST_CASE("ui_piece: kick_live runs multiple live panels concurrently so fast siblings publish on the same frame") {
     using namespace caliper_ui;
-    ScopedUiClock clock(0);
+    ScopedLiveWaitClock wait_clock;
     BudgetSurface surface;
     ClockScene slow_scene;
-    slow_scene.clock = &clock;
+    slow_scene.wait_clock = &wait_clock;
     slow_scene.step_ms = 0;
 
     std::array<std::unique_ptr<UiPanelHost>, 4> hosts;
@@ -380,13 +383,15 @@ end }
         inputs[i].states = {{"turn", 0}};
     }
 
-    auto draw_kicked = [&](double frame_budget_ms, UiLiveFrameBudget* out_budget = nullptr) {
+    auto draw_kicked = [&](double frame_budget_ms, UiLiveFrameBudget* out_budget = nullptr,
+                           std::array<bool, 4>* out_kicked = nullptr) {
         UiLiveFrameBudget budget{frame_budget_ms};
         std::array<UiPanelDrawOutput, 4> outs;
         surface.begin();
         for (int i = 0; i < 4; ++i) {
             ++inputs[i].frame;
-            hosts[i]->kick_live(rects[i].Min, rects[i].Max, inputs[i], {});
+            const bool k = hosts[i]->kick_live(rects[i].Min, rects[i].Max, inputs[i], {});
+            if (out_kicked) (*out_kicked)[i] = k;
         }
         for (int i = 0; i < 4; ++i) {
             outs[i] = hosts[i]->draw(rects[i].Min, rects[i].Max, inputs[i], {}, false, &budget);
@@ -397,7 +402,8 @@ end }
         return outs;
     };
 
-    // Warm up all four panels to frame 2 so font atlas glyphs are uploaded and workers are Idle.
+    // Warm up all four panels to frame 2 so observe() has run, font glyphs are uploaded,
+    // and all workers are Idle.
     draw_until([&] {
         draw_kicked(1000.0);
         for (int i = 0; i < 4; ++i)
@@ -414,7 +420,8 @@ end }
     slow_scene.on_begin = [&] {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline) {
-            if (!hosts[1]->busy() && !hosts[2]->busy() && !hosts[3]->busy()) {
+            if (hosts[1]->has_ready_live_frame() && hosts[2]->has_ready_live_frame() &&
+                hosts[3]->has_ready_live_frame()) {
                 siblings_finished_during_panel0 = true;
                 break;
             }
@@ -424,7 +431,9 @@ end }
     for (int i = 0; i < 4; ++i) inputs[i].states["turn"] = 30 + i;
 
     UiLiveFrameBudget remaining;
-    const auto outs = draw_kicked(16.0, &remaining);
+    std::array<bool, 4> kicked = {false, false, false, false};
+    const auto outs = draw_kicked(16.0, &remaining, &kicked);
+    for (int i = 0; i < 4; ++i) CHECK(kicked[i]);
     CHECK(siblings_finished_during_panel0);
     CHECK_FALSE(outs[0].published);
     CHECK(remaining.remaining_ms == doctest::Approx(0.0));
@@ -451,10 +460,10 @@ end }
 
 TEST_CASE("ui_piece: mid-draw budget expiry across multiple renderer requests completes without corruption") {
     using namespace caliper_ui;
-    ScopedUiClock clock(0);
+    ScopedLiveWaitClock wait_clock;
     BudgetSurface surface;
     ClockScene scene;
-    scene.clock = &clock;
+    scene.wait_clock = &wait_clock;
     scene.step_ms = 0;
 
     UiPanelHost host{UiPanelHost::Mode::Live};
@@ -595,4 +604,686 @@ end }
                                          [](const auto& out) { return out.published; });
     REQUIRE(read_state_int(second_click, "clicks", &clicks));
     CHECK(clicks == 2);
+}
+
+TEST_CASE("ui_piece: ScopedUiClock does not interfere with UiLivePanel wait budgets") {
+    using namespace caliper_ui;
+    REQUIRE(UiLiveWaitClock::current() == nullptr);
+    BudgetSurface surface;
+    ClockScene scene;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 500.0;
+    host.set_piece("clock_isolation", "clock_isolation", kThreeRequestScenePiece, limits);
+
+    UiFrameInput input;
+    input.panel_id = "clock_isolation";
+    input.states = {{"turn", 0}};
+
+    auto draw_once = [&](double frame_budget_ms, UiLiveFrameBudget* out_budget = nullptr) {
+        UiLiveFrameBudget budget{frame_budget_ms};
+        surface.begin();
+        ++input.frame;
+        auto out = host.draw({10, 10}, {300, 220}, input, {}, false, &budget);
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        if (out_budget) *out_budget = budget;
+        return out;
+    };
+
+    draw_until([&] { return draw_once(500.0); }, [](const auto& out) { return out.published; });
+
+    // Constant ScopedUiClock(0) must still charge real monotonic wait time.
+    {
+        ScopedUiClock zero_clock(0);
+        scene.reset_counts();
+        scene.sleep_ms = 3;
+        input.states["turn"] = 1;
+        UiLiveFrameBudget budget;
+        const auto out = draw_once(500.0, &budget);
+        CHECK(out.published);
+        CHECK(scene.requests == 3);
+        CHECK(budget.remaining_ms < 495.0);
+    }
+
+    // Stepped ScopedUiClock(600) larger than the 500 ms budget must not burn virtual ticks
+    // before await_request or skip waiting on the live panel.
+    {
+        ScopedUiClock stepped_clock(600);
+        scene.reset_counts();
+        scene.sleep_ms = 0;
+        input.states["turn"] = 2;
+        UiLiveFrameBudget budget;
+        const auto out = draw_once(500.0, &budget);
+        CHECK(out.published);
+        CHECK(scene.requests == 3);
+        CHECK(budget.remaining_ms > 0.0);
+    }
+}
+
+TEST_CASE("ui_piece: claimed wheel input defers kick_live and preserves wheel routing") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    BudgetSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+    host.set_piece("wheel_kick", "wheel_kick", R"luau(
+return { draw = function(_ctx: UiContext)
+    ui.scroll("WheelScroll", 220, 80, function()
+        ui.button("Marker", 120, 24)
+        for i = 1, 24 do
+            ui.text("Row " .. tostring(i))
+        end
+    end)
+end }
+)luau", limits);
+
+    UiFrameInput input;
+    input.panel_id = "wheel_kick";
+    const ImRect rect({10, 10}, {300, 220});
+
+    auto marker_y = [](const UiPanelDrawOutput& out, float* y) {
+        for (const auto& w : out.widgets) {
+            if (w.kind == "button" && w.label == "Marker") {
+                *y = w.rect[1];
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const ImVec2 scroll_pos{80.0f, 60.0f};
+    const auto warmed = draw_until([&] {
+        surface.begin(scroll_pos, false);
+        ++input.frame;
+        auto out = host.draw(rect.Min, rect.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    }, [](const auto& out) { return out.published && out.frames >= 2; });
+
+    float y_before = 0.0f;
+    REQUIRE(marker_y(warmed, &y_before));
+
+    // On an idle steady frame with stationary pointer, kick_live succeeds.
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK(host.kick_live(rect.Min, rect.Max, input, {}));
+        auto out = host.draw(rect.Min, rect.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+
+    // Queue a wheel delta before NewFrame(): Host::new_frame claims the wheel axis and zeroes
+    // io.MouseWheel, yet wheel_owner, has_pending_input, and kick_live must still detect it.
+    ImGui::GetIO().AddMouseWheelEvent(0.0f, -3.0f);
+    surface.begin();
+    auto& ctx = *ImGui::GetCurrentContext();
+    CHECK(ctx.IO.MouseWheel == 0.0f);
+    CHECK(UiPieceInput::wheel_owner(ctx) == &host.piece_input());
+    CHECK(UiPieceInput::has_pending_input(ctx));
+    CHECK_FALSE(host.kick_live(rect.Min, rect.Max, input, {}));
+    ++input.frame;
+    const auto scrolled = host.draw(rect.Min, rect.Max, input, {});
+    surface.end();
+    REQUIRE_MESSAGE(scrolled.error.ok(), scrolled.error.message);
+    CHECK(scrolled.published);
+
+    // Draw one follow-up frame to observe the scrolled button layout.
+    surface.begin();
+    ++input.frame;
+    const auto after_scroll = host.draw(rect.Min, rect.Max, input, {});
+    surface.end();
+    REQUIRE_MESSAGE(after_scroll.error.ok(), after_scroll.error.message);
+    CHECK(after_scroll.published);
+    float y_after = 0.0f;
+    REQUIRE(marker_y(after_scroll, &y_after));
+    CHECK(y_after < y_before);
+}
+
+TEST_CASE("ui_piece: keyboard navigation activation and non-character keys defer kick_live") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    BudgetSurface surface;
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+    host.set_piece("nav_kick", "nav_kick", R"luau(
+local clicks = 0
+return { draw = function(_ctx: UiContext)
+    if ui.button("Trigger", 120, 30) then
+        clicks += 1
+    end
+    state.set("clicks", clicks)
+end }
+)luau", limits);
+
+    UiFrameInput input;
+    input.panel_id = "nav_kick";
+    const ImRect rect({12, 50}, {320, 210});
+    ImGuiID before_id = 0;
+    ImGuiID body_id = 0;
+
+    auto draw_frame = [&](bool focus_before = false, bool try_kick = false, bool* kicked_out = nullptr,
+                          const std::function<void(ImGuiContext&)>& before_kick = nullptr) {
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        if (focus_before) ImGui::SetKeyboardFocusHere();
+        ImGui::Button("Before");
+        before_id = ImGui::GetItemID();
+        if (before_kick) before_kick(ctx);
+        ++input.frame;
+        if (try_kick) {
+            const bool k = host.kick_live(rect.Min, rect.Max, input, {});
+            if (kicked_out) *kicked_out = k;
+        }
+        auto out = host.draw(rect.Min, rect.Max, input, {});
+        body_id = ImGui::GetItemID();
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+
+    draw_until([&] { return draw_frame(true); }, [](const auto& out) { return out.published && out.frames >= 2; });
+    draw_frame();
+    REQUIRE(ImGui::GetCurrentContext()->NavId == before_id);
+
+    // Steady idle frame allows kick_live.
+    bool idle_kicked = false;
+    draw_frame(false, true, &idle_kicked);
+    CHECK(idle_kicked);
+
+    // Tab onto the piece placeholder body.
+    ImGui::SetNavCursorVisible(true);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Tab, true);
+    draw_frame();
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Tab, false);
+    draw_frame();
+    REQUIRE(ImGui::GetCurrentContext()->NavId == body_id);
+
+    // Enter activates host navigation into the piece body (NavActivateId == body_id):
+    // kick_live must return false so observe() runs enter_navigation() before begin().
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+    bool nav_kicked = true;
+    draw_frame(false, true, &nav_kicked, [&](ImGuiContext& ctx) {
+        CHECK(ctx.NavActivateId == body_id);
+        CHECK(UiPieceInput::has_pending_input(ctx));
+    });
+    CHECK_FALSE(nav_kicked);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+    draw_frame();
+    REQUIRE(ImGui::GetCurrentContext()->NavWindow != nullptr);
+    CHECK(ImGui::GetCurrentContext()->NavWindow->ChildId == body_id);
+    CHECK(UiPieceInput::keyboard_owner(*ImGui::GetCurrentContext()) == &host.piece_input());
+
+    // Press non-character key Space while focused on the Trigger button (not text input):
+    // InputQueueCharacters is empty and keyboard_captured is false, yet kick_live must defer
+    // and the button activation must not be dropped.
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Space, true);
+    bool key_kicked = true;
+    const auto pressed = draw_frame(false, true, &key_kicked, [&](ImGuiContext& ctx) {
+        CHECK(ctx.IO.InputQueueCharacters.empty());
+        CHECK_FALSE(UiPieceInput::keyboard_captured(ctx));
+        CHECK(UiPieceInput::keyboard_owner(ctx) == &host.piece_input());
+        CHECK(UiPieceInput::has_pending_input(ctx));
+    });
+    CHECK_FALSE(key_kicked);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Space, false);
+    const auto released = draw_frame();
+
+    int clicks = 0;
+    if (!read_state_int(released, "clicks", &clicks)) read_state_int(pressed, "clicks", &clicks);
+    CHECK(clicks == 1);
+
+    // Next idle frame resumes kick_live cleanly.
+    bool resumed_kicked = false;
+    draw_frame(false, true, &resumed_kicked);
+    CHECK(resumed_kicked);
+}
+
+TEST_CASE("ui_piece: hidden-tab return and rect move defer kick_live on transition frames") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    BudgetSurface surface;
+    ClockScene scene;
+    scene.wait_clock = &wait_clock;
+    scene.step_ms = 0;
+
+    float observed_private_dt = -1.0f;
+    scene.on_begin = [&] { observed_private_dt = ImGui::GetIO().DeltaTime; };
+
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+    host.set_piece("transition_kick", "transition_kick", kThreeRequestScenePiece, limits);
+
+    UiFrameInput input;
+    input.panel_id = "transition_kick";
+    input.states = {{"turn", 0}};
+
+    const ImRect rect_a({10, 10}, {300, 220});
+    const ImRect rect_b({48, 26}, {338, 236});
+    const ImRect rect_c({48, 26}, {380, 260});
+
+    // Frame 1 (never observed yet): kick_live must return false.
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK_FALSE(host.kick_live(rect_a.Min, rect_a.Max, input, {}));
+        auto out = host.draw(rect_a.Min, rect_a.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+    }
+
+    draw_until([&] {
+        surface.begin();
+        ++input.frame;
+        auto out = host.draw(rect_a.Min, rect_a.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    }, [](const auto& out) { return out.published && out.frames >= 2; });
+
+    // Steady frame at rect_a: kick_live succeeds.
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK(host.kick_live(rect_a.Min, rect_a.Max, input, {}));
+        auto out = host.draw(rect_a.Min, rect_a.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+
+    // Moved rect_b: kick_live defers on transition frame, then resumes on steady frame.
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK_FALSE(host.kick_live(rect_b.Min, rect_b.Max, input, {}));
+        auto out = host.draw(rect_b.Min, rect_b.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK(host.kick_live(rect_b.Min, rect_b.Max, input, {}));
+        auto out = host.draw(rect_b.Min, rect_b.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+
+    // Resized rect_c (same origin, changed max): kick_live defers on transition frame, then resumes.
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK_FALSE(host.kick_live(rect_c.Min, rect_c.Max, input, {}));
+        auto out = host.draw(rect_c.Min, rect_c.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK(host.kick_live(rect_c.Min, rect_c.Max, input, {}));
+        auto out = host.draw(rect_c.Min, rect_c.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+
+    // Simulate hidden tab for 20 frames (0.333 s elapsed): end_frame calls release().
+    for (int f = 0; f < 20; ++f) {
+        surface.begin();
+        surface.end();
+    }
+
+    // Return frame after hidden tab: kick_live must defer so observe() resets input_time
+    // and private DeltaTime stays at one display frame (~1/60 s), not the 20-frame gap.
+    observed_private_dt = -1.0f;
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK_FALSE(host.kick_live(rect_c.Min, rect_c.Max, input, {}));
+        auto out = host.draw(rect_c.Min, rect_c.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+    CHECK(observed_private_dt == doctest::Approx(1.0f / 60.0f).epsilon(0.01));
+
+    // Following steady frame resumes kick_live.
+    {
+        surface.begin();
+        ++input.frame;
+        CHECK(host.kick_live(rect_c.Min, rect_c.Max, input, {}));
+        auto out = host.draw(rect_c.Min, rect_c.Max, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        CHECK(out.published);
+    }
+}
+
+TEST_CASE("ui_piece: per-context wait hook resets across context recreation, combines caps, and charges zero-budget poll") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+
+    // Part A: Context destroy and recreate resets per-context frame wait tracking (no ABA).
+    {
+        ClockScene panel_scene;
+        ClockScene burner_scene;
+        panel_scene.wait_clock = &wait_clock;
+        burner_scene.wait_clock = &wait_clock;
+
+        UiPanelHost panel{UiPanelHost::Mode::Live};
+        UiPanelHost burner{UiPanelHost::Mode::Live};
+        panel.set_scene_provider(&panel_scene);
+        burner.set_scene_provider(&burner_scene);
+        panel.set_piece("aba_panel", "aba_panel", kThreeRequestScenePiece, limits);
+        burner.set_piece("aba_burner", "aba_burner", kFiveRequestScenePiece, limits);
+        UiFrameInput panel_in;
+        panel_in.panel_id = "aba_panel";
+        panel_in.states = {{"turn", 0}};
+        UiFrameInput burner_in;
+        burner_in.panel_id = "aba_burner";
+        burner_in.states = {{"turn", 0}};
+
+        // Warm up both workers so both are Idle before the Frame 1 ABA cycles.
+        {
+            BudgetSurface warmup;
+            draw_until([&] {
+                warmup.begin();
+                ++panel_in.frame;
+                ++burner_in.frame;
+                auto r0 = panel.draw({10, 10}, {300, 220}, panel_in, {});
+                auto r1 = burner.draw({320, 10}, {610, 220}, burner_in, {});
+                warmup.end();
+                REQUIRE_MESSAGE(r0.error.ok(), r0.error.message);
+                REQUIRE_MESSAGE(r1.error.ok(), r1.error.message);
+                return panel.frames_drawn() >= 1 && !panel.busy() &&
+                       burner.frames_drawn() >= 1 && !burner.busy();
+            }, [](bool ready) { return ready; });
+        }
+
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            // Context 1: FrameCount == 1 burns the full 16 ms context wait budget (3 x 6 ms = 18 ms),
+            // then Context 1 is destroyed immediately.
+            {
+                BudgetSurface burned_ctx;
+                burner_scene.reset_counts();
+                burner_scene.step_ms = 6;
+                burner_in.states["turn"] = cycle;
+                burned_ctx.begin();
+                REQUIRE(ImGui::GetFrameCount() == 1);
+                ++burner_in.frame;
+                const auto burned = burner.draw({320, 10}, {610, 220}, burner_in, {});
+                burned_ctx.end();
+                REQUIRE_MESSAGE(burned.error.ok(), burned.error.message);
+                CHECK_FALSE(burned.published);
+                CHECK(burner_scene.requests == 3);
+            }
+            // Context 2 (likely reusing Context 1's address) starts at FrameCount == 1 with a fresh
+            // per-context wait hook and must publish 12 ms (3 x 4 ms) on Frame 1 without starvation.
+            {
+                BudgetSurface fresh_ctx;
+                panel_scene.reset_counts();
+                panel_scene.step_ms = 4;
+                panel_in.states["turn"] = cycle + 1;
+                fresh_ctx.begin();
+                REQUIRE(ImGui::GetFrameCount() == 1);
+                ++panel_in.frame;
+                const auto fresh = panel.draw({10, 10}, {300, 220}, panel_in, {});
+                fresh_ctx.end();
+                REQUIRE_MESSAGE(fresh.error.ok(), fresh.error.message);
+                CHECK(fresh.published);
+                CHECK(panel_scene.requests == 3);
+                // Drain burner cleanly before the next cycle.
+                burner_scene.step_ms = 0;
+                draw_until([&] {
+                    fresh_ctx.begin();
+                    ++burner_in.frame;
+                    auto r = burner.draw({320, 10}, {610, 220}, burner_in, {});
+                    fresh_ctx.end();
+                    REQUIRE_MESSAGE(r.error.ok(), r.error.message);
+                    return !burner.busy();
+                }, [](bool idle) { return idle; });
+            }
+        }
+    }
+
+    // Part B: Combined cap across direct UiPanelHost draw and a separate UiLiveFrameBudget in one frame.
+    {
+        BudgetSurface surface;
+        std::array<ClockScene, 2> scenes;
+        std::array<std::unique_ptr<UiPanelHost>, 2> hosts;
+        std::array<UiFrameInput, 2> inputs;
+        const std::array<ImRect, 2> rects = {
+            ImRect({10, 10}, {300, 220}),
+            ImRect({320, 10}, {610, 220}),
+        };
+        for (int i = 0; i < 2; ++i) {
+            scenes[i].wait_clock = &wait_clock;
+            scenes[i].step_ms = 0;
+            hosts[i] = std::make_unique<UiPanelHost>(UiPanelHost::Mode::Live);
+            hosts[i]->set_scene_provider(&scenes[i]);
+            const std::string id = "split_cap_" + std::to_string(i);
+            hosts[i]->set_piece(id, id, kFiveRequestScenePiece, limits);
+            inputs[i].panel_id = id;
+            inputs[i].states = {{"turn", 0}};
+        }
+        draw_until([&] {
+            surface.begin();
+            for (int i = 0; i < 2; ++i) {
+                ++inputs[i].frame;
+                auto r = hosts[i]->draw(rects[i].Min, rects[i].Max, inputs[i], {});
+                REQUIRE_MESSAGE(r.error.ok(), r.error.message);
+            }
+            surface.end();
+            return hosts[0]->frames_drawn() >= 1 && !hosts[0]->busy() &&
+                   hosts[1]->frames_drawn() >= 1 && !hosts[1]->busy();
+        }, [](bool ready) { return ready; });
+
+        // Panel 0 draws without explicit display_budget and burns 18 ms (3 requests x 6 ms).
+        // Panel 1 draws on the SAME ImGui frame with a fresh UiLiveFrameBudget{16.0},
+        // which must still be capped by context_left_ms == 0.0.
+        scenes[0].step_ms = 6;
+        scenes[1].step_ms = 6;
+        scenes[0].reset_counts();
+        scenes[1].reset_counts();
+        UiLiveFrameBudget fresh_budget{16.0};
+        surface.begin();
+        ++inputs[0].frame;
+        const auto out0 = hosts[0]->draw(rects[0].Min, rects[0].Max, inputs[0], {});
+        ++inputs[1].frame;
+        const auto out1 = hosts[1]->draw(rects[1].Min, rects[1].Max, inputs[1], {}, false, &fresh_budget);
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        CHECK_FALSE(out0.published);
+        CHECK(scenes[0].requests == 3);
+        CHECK_FALSE(out1.published);
+        CHECK(scenes[1].requests <= 1);
+    }
+
+    // Part C: Zero-budget poll(renderer) time deducts from the shared display budget.
+    {
+        BudgetSurface surface;
+        ClockScene slow_scene;
+        ClockScene sibling_scene;
+        slow_scene.wait_clock = &wait_clock;
+        sibling_scene.wait_clock = &wait_clock;
+
+        UiPanelHost slow{UiPanelHost::Mode::Live};
+        UiPanelHost sibling{UiPanelHost::Mode::Live};
+        slow.set_scene_provider(&slow_scene);
+        sibling.set_scene_provider(&sibling_scene);
+        slow.set_piece("zero_poll_slow", "zero_poll_slow", kFiveRequestScenePiece, limits);
+        sibling.set_piece("zero_poll_sib", "zero_poll_sib", kThreeRequestScenePiece, limits);
+
+        UiFrameInput slow_in;
+        slow_in.panel_id = "zero_poll_slow";
+        slow_in.states = {{"turn", 0}};
+        UiFrameInput sib_in;
+        sib_in.panel_id = "zero_poll_sib";
+        sib_in.states = {{"turn", 0}};
+
+        draw_until([&] {
+            surface.begin();
+            ++slow_in.frame;
+            ++sib_in.frame;
+            auto r0 = slow.draw({10, 10}, {300, 220}, slow_in, {});
+            auto r1 = sibling.draw({320, 10}, {610, 220}, sib_in, {});
+            surface.end();
+            REQUIRE_MESSAGE(r0.error.ok(), r0.error.message);
+            REQUIRE_MESSAGE(r1.error.ok(), r1.error.message);
+            return slow.frames_drawn() >= 1 && !slow.busy() && sibling.frames_drawn() >= 1 && !sibling.busy();
+        }, [](bool ready) { return ready; });
+
+        // Frame 1: slow panel burns its full 16 ms wait_left_ on 2 requests (8 ms each), leaving wait_left_ == 0.
+        slow_scene.step_ms = 8;
+        slow_scene.reset_counts();
+        {
+            UiLiveFrameBudget b1{16.0};
+            surface.begin();
+            ++slow_in.frame;
+            const auto out = slow.draw({10, 10}, {300, 220}, slow_in, {}, false, &b1);
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            CHECK_FALSE(out.published);
+            CHECK(slow_scene.requests == 2);
+            CHECK(b1.remaining_ms == doctest::Approx(0.0));
+        }
+
+        // Wait briefly so slow worker posts Request 3 ("points") before Frame 2's zero-budget poll.
+        // We draw Frame 2 once Request 3 is served (if worker hasn't posted yet, keep polling with fresh budget).
+        sibling_scene.step_ms = 4;
+        sibling_scene.reset_counts();
+        bool charged_zero_budget_poll = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!charged_zero_budget_poll && std::chrono::steady_clock::now() < deadline) {
+            const int prev_reqs = slow_scene.requests;
+            UiLiveFrameBudget b2{16.0};
+            surface.begin();
+            ++slow_in.frame;
+            const auto out0 = slow.draw({10, 10}, {300, 220}, slow_in, {}, false, &b2);
+            REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+            if (slow_scene.requests > prev_reqs) {
+                // Slow panel had wait_left_ == 0 (budget == 0), yet poll(renderer) spent 8 ms.
+                CHECK(b2.remaining_ms == doctest::Approx(8.0));
+                ++sib_in.frame;
+                const auto out1 = sibling.draw({320, 10}, {610, 220}, sib_in, {}, false, &b2);
+                REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+                // Sibling only got the remaining 8 ms (2 requests x 4 ms), so it pauses instead of publishing.
+                CHECK_FALSE(out1.published);
+                CHECK(sibling_scene.requests == 2);
+                CHECK(b2.remaining_ms == doctest::Approx(0.0));
+                charged_zero_budget_poll = true;
+            }
+            surface.end();
+            if (!charged_zero_budget_poll) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(charged_zero_budget_poll);
+    }
+}
+
+TEST_CASE("ui_piece: collapsed host window skips kick_live with zero leaked GPU masks") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    BudgetSurface surface;
+    ClockScene scene;
+    scene.wait_clock = &wait_clock;
+    scene.step_ms = 0;
+
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+    host.set_piece("collapsed_panel", "collapsed_panel", kThreeRequestScenePiece, limits);
+
+    UiFrameInput input;
+    input.panel_id = "collapsed_panel";
+    input.states = {{"turn", 0}};
+    const ImRect rect({20, 40}, {300, 220});
+
+    auto draw_in_collapsible = [&](bool collapsed, bool try_kick, bool* kicked_out = nullptr) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({10, 10}, ImGuiCond_Always);
+        ImGui::SetNextWindowSize({400, 300}, ImGuiCond_Always);
+        ImGui::SetNextWindowCollapsed(collapsed, ImGuiCond_Always);
+        const bool visible = ImGui::Begin("##collapsible_live_host", nullptr, ImGuiWindowFlags_NoSavedSettings);
+        ImGuiWindow* win = ImGui::GetCurrentWindow();
+        if (collapsed) {
+            CHECK_FALSE(visible);
+            CHECK(win->SkipItems);
+            CHECK_FALSE(win->Hidden);
+        }
+        UiPanelDrawOutput out;
+        ++input.frame;
+        if (try_kick) {
+            const bool k = host.kick_live(rect.Min, rect.Max, input, {});
+            if (kicked_out) *kicked_out = k;
+        }
+        if (visible) {
+            out = host.draw(rect.Min, rect.Max, input, {});
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        }
+        ImGui::End();
+        ImGui::Render();
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+        return out;
+    };
+
+    // Warm up while expanded.
+    draw_until([&] { return draw_in_collapsible(false, false); },
+               [](const auto& out) { return out.published && out.frames >= 2; });
+
+    // Expanded steady frame kicks normally with balanced masks.
+    scene.reset_counts();
+    bool expanded_kicked = false;
+    const auto expanded_out = draw_in_collapsible(false, true, &expanded_kicked);
+    CHECK(expanded_kicked);
+    CHECK(expanded_out.published);
+    CHECK(scene.mask_begins == 1);
+    CHECK(scene.mask_commits == 1);
+    CHECK(scene.mask_aborts == 0);
+
+    // Collapsed frame: SkipItems == true while Hidden == false. kick_live must return false
+    // without starting the worker or opening a GPU key-mask frame.
+    scene.reset_counts();
+    bool collapsed_kicked = true;
+    draw_in_collapsible(true, true, &collapsed_kicked);
+    CHECK_FALSE(collapsed_kicked);
+    CHECK_FALSE(host.busy());
+    CHECK(scene.mask_begins == 0);
+    CHECK(scene.mask_commits == 0);
+    CHECK(scene.mask_aborts == 0);
+
+    // Expanding again resumes cleanly without stale masks.
+    const auto reopened = draw_in_collapsible(false, true, &expanded_kicked);
+    CHECK_FALSE(expanded_kicked);  // Transition frame after release() defers kick_live (F3).
+    CHECK(reopened.published);
+    CHECK(scene.mask_begins == 1);
+    CHECK(scene.mask_commits == 1);
+    CHECK(scene.mask_aborts == 0);
 }

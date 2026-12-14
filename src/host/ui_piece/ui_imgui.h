@@ -301,6 +301,7 @@ public:
     void set_foreign_review(UiForeignReviewInfo info);
 
 #ifndef __EMSCRIPTEN__
+    bool has_ready_live_frame() const;
     bool kick_live(
         ImVec2 content_min,
         ImVec2 content_max,

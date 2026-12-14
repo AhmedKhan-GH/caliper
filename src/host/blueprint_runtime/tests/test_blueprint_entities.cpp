@@ -15,6 +15,7 @@
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "blueprint_runtime/component_kit.h"
 #include "ui_piece/ui_imgui_internal.h"
+#include "ui_piece/ui_piece_input.h"
 
 #include "export_service.h"
 #include <caliper/embed.h>
@@ -45,6 +46,7 @@
 #include "draw/draw_runtime.h"
 #include "gfx/recording_backend.h"
 #include "../../../../tests/gfx/example_pieces.h"   // the attention arcs piece and its resources
+#include "../../../../tests/ui_piece/test_clock.h"
 
 #include <algorithm>
 #include <array>
@@ -60,6 +62,7 @@
 #include <memory>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace blueprint_test;
@@ -2860,18 +2863,21 @@ title = "Control"
     ImGui::DestroyContext(ctx);
 }
 
-#include <thread>
-
 TEST_CASE("live blueprint runtime: multi-panel page shares display budget, overlaps idle workers, and keeps interactive writes") {
     const std::string writer_src = R"luau(
 --!strict
 return {
     draw = function(ctx: UiContext): ()
         local g = state.get("gain") :: number
+        local spin = state.get("spin_p0") :: number
+        local acc = 0.0
+        for i = 1, spin do
+            acc += ((i * 1.0001) % 7.0) * 0.001
+        end
         if ui.button("Bump") then
             state.set("gain", g + 0.25)
         end
-        ui.text(string.format("writer frame=%d gain=%.2f", ctx.frame, g))
+        ui.text(string.format("writer 0123456789 frame=%d gain=%.2f acc=%.1f", ctx.frame, g, acc))
     end,
 }
 )luau";
@@ -2880,7 +2886,7 @@ return {
 return {
     draw = function(ctx: UiContext): ()
         local g = state.get("gain") :: number
-        ui.text(string.format("reader frame=%d gain=%.2f", ctx.frame, g))
+        ui.text(string.format("reader 0123456789 frame=%d gain=%.2f", ctx.frame, g))
         state.set("seen", g)
     end,
 }
@@ -2905,6 +2911,13 @@ type = "number"
 default = 0.0
 min = 0.0
 max = 2.0
+
+[[state]]
+id = "spin_p0"
+type = "number"
+default = 0
+min = 0
+max = 5000000
 
 [[panel]]
 id = "p0"
@@ -2943,14 +2956,26 @@ title = "Reader 3"
     ok(*ses, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}});
     const blueprint::Blueprint open_bp = ses->open_blueprint()->blueprint;
 
-    ImGuiContext* ctx = ImGui::CreateContext();
-    ImPlotContext* plot_ctx = ImPlot::CreateContext();
-    ImPlot3DContext* plot3d_ctx = ImPlot3D::CreateContext();
+    struct ScopedImGuiContexts {
+        ImGuiContext* imgui = ImGui::CreateContext();
+        ImPlotContext* plot = ImPlot::CreateContext();
+        ImPlot3DContext* plot3d = ImPlot3D::CreateContext();
+
+        ~ScopedImGuiContexts() {
+            ImPlot3D::DestroyContext(plot3d);
+            ImPlot::DestroyContext(plot);
+            ImGui::DestroyContext(imgui);
+        }
+    };
+    ScopedLiveWaitClock wait_clock;
+    // Declared before BlueprintRuntime so rt destructs before the ImGui contexts on every exit path.
+    ScopedImGuiContexts contexts;
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     io.DisplaySize = ImVec2(960.0f, 540.0f);
     io.DeltaTime = 1.0f / 60.0f;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
 
     caliper_host::BlueprintTextures textures;
@@ -2961,10 +2986,17 @@ title = "Reader 3"
     rt.set_instrument_state(&ses->values(), &ses->history());
     rt.set_blueprint(open_bp);
 
-    auto draw_frame = [&](ImVec2 mouse = ImVec2(-1.0f, -1.0f), bool down = false) {
+    std::map<std::string, int> reserve_calls;
+    rt.set_reserve([&](const caliper_host::BlueprintPanelFrame& frame) -> float {
+        ++reserve_calls[frame.id];
+        return 0.0f;
+    });
+
+    auto draw_frame = [&](ImVec2 mouse = ImVec2(-1.0f, -1.0f), bool set_button = false, bool down = false) {
+        reserve_calls.clear();
         if (mouse.x >= 0.0f && mouse.y >= 0.0f) {
             io.AddMousePosEvent(mouse.x, mouse.y);
-            io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+            if (set_button) io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
         }
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
@@ -2995,17 +3027,74 @@ title = "Reader 3"
         REQUIRE(pred());
     };
 
-    // All four live panels load and publish through BlueprintRuntime::draw (exercising kick_live).
+    // Warm up until all four live panels have published at least 2 frames and are Idle.
     wait_until([&] {
         for (int i = 0; i < 4; ++i) {
-            const auto out = rt.ui_panel_output("p" + std::to_string(i));
-            if (!out || !out->error.ok() || out->frames < 3) return false;
+            const std::string id = "p" + std::to_string(i);
+            const auto out = rt.ui_panel_output(id);
+            const auto* host = rt.ui_panel_host(id);
+            if (!out || !out->error.ok() || out->frames < 2 || !host || host->busy() || host->has_ready_live_frame())
+                return false;
         }
         return true;
     });
 
-    // Find the "Bump" button on panel p0 and click it: priority_ui_panel still handles input
-    // and updates shared state for sibling live panels.
+    // 1. Verify multi-panel worker overlap, shared display-frame budget capping, and single reserve_() per panel.
+    auto set_spin = [&](int iters) {
+        const auto err = ses->values().set_state(
+            "spin_p0", nlohmann::json(iters), "test", caliper_builder::CommandOrigin::ui, nullptr);
+        REQUIRE_MESSAGE(err.ok(), err.message);
+    };
+    {
+        set_spin(600000);
+        int await_calls = 0;
+        double first_budget_ms = 0.0;
+        bool siblings_ready_during_p0 = false;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration remaining) {
+            ++await_calls;
+            first_budget_ms = std::chrono::duration<double, std::milli>(remaining).count();
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < deadline) {
+                const auto* h1 = rt.ui_panel_host("p1");
+                const auto* h2 = rt.ui_panel_host("p2");
+                const auto* h3 = rt.ui_panel_host("p3");
+                if (h1 && h1->has_ready_live_frame() && h2 && h2->has_ready_live_frame() &&
+                    h3 && h3->has_ready_live_frame()) {
+                    siblings_ready_during_p0 = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            // Burn the entire 16 ms shared display-frame budget in p0.
+            wait_clock.advance(remaining);
+            return false;
+        };
+        draw_frame();
+        wait_clock.clock.on_await = nullptr;
+        set_spin(0);
+
+        CHECK(await_calls == 1);
+        CHECK(first_budget_ms == doctest::Approx(caliper_ui::limits::kQualityFrameMs));
+        CHECK(siblings_ready_during_p0);
+        CHECK_FALSE(rt.ui_panel_output("p0")->published);
+        // Siblings p1..p3 were kicked in parallel before p0 waited and publish on this exact frame
+        // even though 0 ms of the shared display budget remained.
+        for (int i = 1; i < 4; ++i) {
+            const auto out = rt.ui_panel_output("p" + std::to_string(i));
+            REQUIRE(out.has_value());
+            CHECK(out->published);
+        }
+        // reserve_() must run at most once per panel per display frame (F9).
+        for (int i = 0; i < 4; ++i) CHECK(reserve_calls["p" + std::to_string(i)] == 1);
+
+        // Drain p0 cleanly back to Idle.
+        wait_until([&] {
+            const auto* h0 = rt.ui_panel_host("p0");
+            return h0 && !h0->busy() && !h0->has_ready_live_frame();
+        });
+    }
+
+    // 2. Interactive click on p0: verify exact same-frame propagation to siblings (no retry loop).
     const auto p0_out = rt.ui_panel_output("p0");
     REQUIRE(p0_out.has_value());
     ImVec2 bump_center{0.0f, 0.0f};
@@ -3019,17 +3108,6 @@ title = "Reader 3"
     }
     REQUIRE(found_bump);
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    // Press, publish, then release on "Bump".
-    bool press_published = false;
-    while (!press_published && std::chrono::steady_clock::now() < deadline) {
-        draw_frame(bump_center, true);
-        const auto out = rt.ui_panel_output("p0");
-        press_published = out && out->published;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    REQUIRE(press_published);
-
     blueprint::Reference gain_ref;
     gain_ref.kind = blueprint::Reference::Kind::state;
     gain_ref.target = "gain";
@@ -3037,24 +3115,85 @@ title = "Reader 3"
     seen_ref.kind = blueprint::Reference::Kind::state;
     seen_ref.target = "seen";
 
-    bool propagated = false;
-    while (!propagated && std::chrono::steady_clock::now() < deadline) {
-        draw_frame(bump_center, false);
-        const double g = ses->values().value(gain_ref).get<double>();
-        const double s = ses->values().value(seen_ref).get<double>();
-        if (std::abs(g - 0.5) < 1e-6 && std::abs(s - 0.5) < 1e-6) propagated = true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    CHECK(propagated);
+    draw_frame(bump_center, /*set_button=*/true, /*down=*/true);
+    REQUIRE(rt.ui_panel_output("p0")->published);
+
+    draw_frame(bump_center, /*set_button=*/true, /*down=*/false);
+    CHECK(rt.ui_panel_output("p0")->published);
     CHECK(ses->values().value(gain_ref) == doctest::Approx(0.5));
     CHECK(ses->values().value(seen_ref) == doctest::Approx(0.5));
+
+    // 3. Non-text keyboard activation on focused p0 while stationary mouse rests on sibling p1 (F2):
+    // keyboard_owner must take priority over passive hover so p0 writes and siblings see it on the same frame.
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+    const ImRect p1_rect = rt.last_draw_links().panel_rects.at("p1");
+    const ImVec2 p1_center((p1_rect.Min.x + p1_rect.Max.x) * 0.5f, (p1_rect.Min.y + p1_rect.Max.y) * 0.5f);
+    draw_frame(p1_center, /*set_button=*/false, /*down=*/false);
+    draw_frame();  // Stationary mouse over p1 (MouseDelta == 0).
+
+    // Make the navigation cursor visible inside focused p0 using DownArrow, then activate Bump with Space.
+    io.AddKeyEvent(ImGuiKey_DownArrow, true);
+    draw_frame();
+    io.AddKeyEvent(ImGuiKey_DownArrow, false);
+    draw_frame();
+
+    io.AddKeyEvent(ImGuiKey_Space, true);
+    draw_frame();
+    const bool space_on_press = std::abs(ses->values().value(gain_ref).get<double>() - 0.75) < 1e-6;
+    if (space_on_press) {
+        CHECK(ses->values().value(seen_ref) == doctest::Approx(0.75));
+    }
+    io.AddKeyEvent(ImGuiKey_Space, false);
+    draw_frame();
+    CHECK(ses->values().value(gain_ref) == doctest::Approx(0.75));
+    CHECK(ses->values().value(seen_ref) == doctest::Approx(0.75));
+
+    // 4. Delayed-write completion (F7): p0 exceeds its budget on the click frame, finishes in the
+    // background, and on the next idle frame publishes BEFORE siblings p1..p3 are kicked.
+    draw_frame(bump_center, /*set_button=*/true, /*down=*/true);
+    REQUIRE(rt.ui_panel_output("p0")->published);
+    {
+        set_spin(600000);
+        int await_calls = 0;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration) {
+            ++await_calls;
+            if (await_calls == 1) {
+                // Pause p0 mid-draw (spend 10 ms, leaving 6 ms so p1..p3 still finish and return to Idle).
+                wait_clock.advance(10);
+                return false;
+            }
+            return true;
+        };
+        draw_frame(bump_center, /*set_button=*/true, /*down=*/false);
+        wait_clock.clock.on_await = nullptr;
+        set_spin(0);
+    }
+    CHECK_FALSE(rt.ui_panel_output("p0")->published);
+    CHECK(ses->values().value(gain_ref) == doctest::Approx(0.75));
+    CHECK(ses->values().value(seen_ref) == doctest::Approx(0.75));
+
+    // Wait until p0's worker finishes its delayed click frame in the background while p1..p3 are Idle.
+    const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!rt.ui_panel_host("p0")->has_ready_live_frame() && std::chrono::steady_clock::now() < ready_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(rt.ui_panel_host("p0")->has_ready_live_frame());
+    for (int i = 1; i < 4; ++i) {
+        const auto* sibling = rt.ui_panel_host("p" + std::to_string(i));
+        REQUIRE(sibling != nullptr);
+        CHECK_FALSE(sibling->busy());
+        CHECK_FALSE(sibling->has_ready_live_frame());
+    }
+
+    // One idle display frame (zero user input): p0 must publish gain=1.0 BEFORE p1..p3 kick,
+    // so seen==1.0 propagates on that exact frame with no stale sibling dispatch.
+    draw_frame();
+    CHECK(rt.ui_panel_output("p0")->published);
+    CHECK(ses->values().value(gain_ref) == doctest::Approx(1.0));
+    CHECK(ses->values().value(seen_ref) == doctest::Approx(1.0));
     for (int i = 0; i < 4; ++i) {
         const auto out = rt.ui_panel_output("p" + std::to_string(i));
         REQUIRE(out.has_value());
         CHECK(out->error.ok());
     }
-
-    ImPlot3D::DestroyContext(plot3d_ctx);
-    ImPlot::DestroyContext(plot_ctx);
-    ImGui::DestroyContext(ctx);
 }
