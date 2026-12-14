@@ -42,6 +42,13 @@ constexpr std::size_t kLogLineBytes = 2000;
 // How long the runner reads a connection after its process ended, for the
 // last values and replies that the process sent before its end.
 constexpr int kDrainMs = 250;
+// Wait between passes of the runner loop: fast while a live run waits for its
+// link file, WebSocket upgrade, or initial CONTROLS frame, then idle.
+constexpr int kStartupPollMs = 2;
+constexpr int kIdlePollMs = 20;
+// Upper bound on fast polling after a connection opens without sending CONTROLS,
+// so a non-control stream still returns to kIdlePollMs.
+constexpr auto kStartupControlsWindow = std::chrono::seconds(15);
 
 cb::Error fail(std::string code, std::string message, std::string where = {}) {
     return cb::Error(std::move(code), std::move(message), std::move(where));
@@ -198,6 +205,7 @@ struct Run {
     std::string dir, link_file, output;
     std::unique_ptr<ChildProcess> proc;
     Clock::time_point started = Clock::now();
+    std::optional<Clock::time_point> opened_at;   // when conn first reached State::open
     std::string link;                        // from the link file
     std::unique_ptr<RunConnection> conn;     // kept after the run ends, for its series
     std::unique_ptr<ConnectionControl> control;
@@ -1520,6 +1528,7 @@ void ModelRunner::loop() {
                 }
             }
         };
+        bool starting_handshake = false;
         for (const std::string& id : s.order) {
             Run& r = *s.runs.at(id);
             if (finished(r.entry.state)) continue;
@@ -1588,6 +1597,7 @@ void ModelRunner::loop() {
                 const bool was_open = r.conn->state() == RunConnection::State::open;
                 if (r.conn->poll(0)) changed = true;
                 if (!was_open && r.conn->state() == RunConnection::State::open) {
+                    r.opened_at = now;
                     set_state(r, "running");
                     s.attach_next = r.link;   // a new run is the one the app shows
                 }
@@ -1613,6 +1623,18 @@ void ModelRunner::loop() {
                     r.proc->kill();
                 }
             }
+            // Keep polling responsive while a live run waits for link.txt, finishes
+            // its loopback WebSocket handshake, or awaits its initial CONTROLS frame.
+            if (r.proc && !r.terminated_at && !r.end_at && !r.entry.stopping) {
+                if (!r.conn) {
+                    if (now - r.started <= limit) starting_handshake = true;
+                } else if (r.conn->state() == RunConnection::State::connecting) {
+                    starting_handshake = true;
+                } else if (r.conn->state() == RunConnection::State::open && r.conn->controls().is_null() &&
+                           r.opened_at && now - *r.opened_at < kStartupControlsWindow) {
+                    starting_handshake = true;
+                }
+            }
         }
         if (changed) {
             ++s.changes;
@@ -1624,7 +1646,7 @@ void ModelRunner::loop() {
             lock.lock();
             continue;
         }
-        s.wake.wait_for(lock, std::chrono::milliseconds(20));
+        s.wake.wait_for(lock, std::chrono::milliseconds(starting_handshake ? kStartupPollMs : kIdlePollMs));
     }
 }
 

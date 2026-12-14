@@ -30,7 +30,9 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     if(NOT _runner_python)
         set(_runner_python "${CALIPER_BUILDER_TEST_PYTHON}")
     endif()
-    add_executable(caliper_runner_tests ${_runner_dir}/tests/test_model_runner.cpp)
+    add_executable(caliper_runner_tests
+        ${_runner_dir}/tests/test_model_runner.cpp
+        ${_runner_dir}/tests/test_model_runner_startup_poll.cpp)
     target_link_libraries(caliper_runner_tests PRIVATE caliper_runner caliper_builder_test_main doctest::doctest)
     target_compile_definitions(caliper_runner_tests PRIVATE
         CALIPER_RUNNER_TEST_PYTHON="${_runner_python}"
