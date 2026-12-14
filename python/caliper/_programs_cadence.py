@@ -3,11 +3,44 @@ from __future__ import annotations
 
 from collections import deque
 import math
-import sys
+import weakref
 
 from . import _controls
 from ._codes_gen import PROGRAM_OVER_BUDGET, PROGRAM_SLOW_PASS
 from ._programs_types import _Program
+
+_EARLY_GRANTS: dict[int, weakref.WeakKeyDictionary] = {}
+_EARLY_GRANTS_MAX = 64
+
+
+def _clear_early_grants() -> None:
+    _EARLY_GRANTS.clear()
+
+
+def _repass_early_grants(old: int, new: int) -> None:
+    for grants in _EARLY_GRANTS.values():
+        for g, granted in list(grants.items()):
+            if granted == old:
+                grants[g] = new
+
+
+def _early_grants(p: _Program, _mod) -> weakref.WeakKeyDictionary:
+    pid = id(p)
+    live_ids = {id(q) for q in _mod._PROGS.values()} if _mod._PROGS else set()
+    live_ids.add(pid)
+    stale = [k for k, d in _EARLY_GRANTS.items()
+             if k != pid and (not d or (_mod._PROGS and k not in live_ids))]
+    for k in stale:
+        _EARLY_GRANTS.pop(k, None)
+    while len(_EARLY_GRANTS) >= _EARLY_GRANTS_MAX and pid not in _EARLY_GRANTS:
+        evict = next((k for k in _EARLY_GRANTS if k not in live_ids), None)
+        if evict is None:
+            break
+        _EARLY_GRANTS.pop(evict, None)
+    grants = _EARLY_GRANTS.get(pid)
+    if grants is None:
+        grants = _EARLY_GRANTS[pid] = weakref.WeakKeyDictionary()
+    return grants
 
 
 def _ceil_div(x: float, y: float) -> int:
@@ -90,6 +123,7 @@ class _Cadence:
     def reset(self) -> None:
         from . import _programs as _mod
 
+        _clear_early_grants()
         self.done: dict = {}        # step -> completion time of its mark, from the last cycle's start
         self.passes: set = set()    # the recent steps with a pass
         self.k = None               # the step of the last pass whose mark completed
@@ -271,6 +305,7 @@ class _Cadence:
             self.passes.discard(old)
             self.passes.add(new)
             self.last_pass = new
+        _repass_early_grants(old, new)
 
     def period(self, every_min: int) -> int:
         """The steps between two passes of a program: max(N, every), rounded up to a multiple of N."""
@@ -408,51 +443,58 @@ def _program_every(p: _Program) -> int:
     return min(_mod.EVERY_MAX, max(p.every_min, p.slow_every * (cad.n or cad.n_min())))
 
 
-def _has_unserved_subscriber(p: _Program) -> bool:
-    """Whether an attached network ring holds a subscribed group for ``p``'s output view that
-    has not staged its first snapshot yet."""
-    if p.kind in ("pixels", "tensor"):
-        view_name = f"program.{p.id}"
-    elif p.kind == "scene" and p.scene:
-        view_name = p.scene
-    else:
+def _has_unserved_subscriber(p: _Program, step: int) -> bool:
+    """Whether the cadence-gated network ring holds a newly joined subscribed group for ``p``'s
+    output view that has not staged its first snapshot yet, bounded to one early attempt per group."""
+    if p.kind not in ("pixels", "tensor"):
         return False
 
     from . import _programs as _mod
 
-    seen = set()
-    rings = []
     ring = _mod._VIEWS.get("ring")
-    if ring is not None:
-        seen.add(id(ring))
-        rings.append(ring)
-    pkg = sys.modules.get(__package__)
-    if pkg is not None:
-        for route in getattr(pkg, "_routes", ()):
-            r = getattr(route, "ring", None)
-            if r is not None and id(r) not in seen:
-                seen.add(id(r))
-                rings.append(r)
+    if ring is None:
+        return False
+    if (_mod._STATE.get("pass") == step
+            and _mod._STATE.get("pass_budget", True)
+            and not _mod._STATE.get("capture")
+            and not getattr(ring, "gate_open", False)):
+        return False
 
-    for r in rings:
-        if getattr(r, "closed", False):
-            continue
-        views = getattr(r, "views", None)
-        if not isinstance(views, dict):
-            continue
-        lock = getattr(r, "lock", None)
-        if lock is not None:
-            with lock:
-                v = views.get(view_name)
-                groups = getattr(v, "groups", None) if v is not None else None
-                if groups and any(g.subs and not math.isfinite(g.last) for g in groups.values()):
-                    return True
-        else:
+    views = getattr(ring, "views", None)
+    if not isinstance(views, dict):
+        return False
+    view_name = f"program.{p.id}"
+    lock = getattr(ring, "lock", None)
+    if lock is not None:
+        with lock:
+            if getattr(ring, "closed", False):
+                return False
             v = views.get(view_name)
             groups = getattr(v, "groups", None) if v is not None else None
-            if groups and any(g.subs and not math.isfinite(g.last) for g in list(groups.values())):
-                return True
-    return False
+            if not groups:
+                return False
+            unserved = [g for g in groups.values() if g.subs and not math.isfinite(g.last)]
+    else:
+        if getattr(ring, "closed", False):
+            return False
+        v = views.get(view_name)
+        groups = getattr(v, "groups", None) if v is not None else None
+        if not groups:
+            return False
+        unserved = [g for g in list(groups.values()) if g.subs and not math.isfinite(g.last)]
+
+    if not unserved:
+        return False
+    grants = _early_grants(p, _mod)
+    allow = False
+    for g in unserved:
+        granted = grants.get(g)
+        if granted is None:
+            grants[g] = step
+            allow = True
+        elif granted == step:
+            allow = True
+    return allow
 
 
 def _every_ok(p: _Program, step: int) -> bool:
@@ -465,7 +507,7 @@ def _every_ok(p: _Program, step: int) -> bool:
     slow_period = min(_mod.EVERY_MAX, p.slow_every * (cad.n or cad.n_min()))
     if step - p.last_attempt < slow_period:
         return False
-    return _has_unserved_subscriber(p)
+    return _has_unserved_subscriber(p, step)
 
 
 def _note_pass_time(p: _Program) -> None:
