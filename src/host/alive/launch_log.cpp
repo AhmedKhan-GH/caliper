@@ -1,0 +1,580 @@
+#include "alive/launch_log.h"
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <vector>
+
+namespace caliper_alive {
+
+namespace {
+
+constexpr const char* kMiddleDot = " \xC2\xB7 ";
+constexpr const char* kFirstLaunchBanner = "macOS is verifying PyTorch (first launch only)";
+
+std::string to_lower_ascii(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char ch : input) {
+        out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return out;
+}
+
+std::string_view trim_ascii(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+std::string device_warmup_label(std::string_view backend) {
+    const std::string lower = to_lower_ascii(trim_ascii(backend));
+    if (lower == "mps" || lower == "metal") return "MPS warm-up";
+    if (lower == "cuda") return "CUDA warm-up";
+    if (lower == "xpu") return "XPU warm-up";
+    if (lower == "cpu") return "CPU warm-up";
+    return "Device warm-up";
+}
+
+bool parse_i64(std::string_view token, std::int64_t* out) {
+    if (token.empty() || !out) return false;
+    std::int64_t val = 0;
+    const char* begin = token.data();
+    const char* end = token.data() + token.size();
+    const auto res = std::from_chars(begin, end, val);
+    if (res.ec != std::errc{} || res.ptr != end) return false;
+    *out = val;
+    return true;
+}
+
+bool item_has_first_launch_true(std::string_view item) {
+    std::size_t pos = 0;
+    while (pos < item.size()) {
+        std::size_t sep = item.find_first_of(" ,;", pos);
+        if (sep == std::string_view::npos) sep = item.size();
+        const std::string_view tok = trim_ascii(item.substr(pos, sep - pos));
+        if (tok == "first_launch=1" || tok == "first_launch=true") return true;
+        pos = sep + 1;
+    }
+    return false;
+}
+
+bool parse_keyed_i64(std::string_view item, std::string_view key, std::int64_t* out) {
+    std::size_t pos = 0;
+    while (pos < item.size()) {
+        std::size_t sep = item.find_first_of(" ,;", pos);
+        if (sep == std::string_view::npos) sep = item.size();
+        const std::string_view tok = trim_ascii(item.substr(pos, sep - pos));
+        if (tok.size() > key.size() + 1 && tok.substr(0, key.size()) == key && tok[key.size()] == '=') {
+            return parse_i64(tok.substr(key.size() + 1), out);
+        }
+        pos = sep + 1;
+    }
+    return false;
+}
+
+bool parse_program_count(std::string_view item, int* out) {
+    std::int64_t value = 0;
+    if (parse_keyed_i64(item, "count", &value) && value >= 0) {
+        *out = static_cast<int>(std::min<std::int64_t>(value, std::numeric_limits<int>::max()));
+        return true;
+    }
+    const std::string_view trimmed = trim_ascii(item);
+    std::size_t digits_end = 0;
+    while (digits_end < trimmed.size() && std::isdigit(static_cast<unsigned char>(trimmed[digits_end]))) {
+        ++digits_end;
+    }
+    if (digits_end > 0 && parse_i64(trimmed.substr(0, digits_end), &value) && value >= 0) {
+        *out = static_cast<int>(std::min<std::int64_t>(value, std::numeric_limits<int>::max()));
+        return true;
+    }
+    return false;
+}
+
+std::string format_two_digits(std::int64_t value) {
+    if (value < 10) return "0" + std::to_string(value);
+    return std::to_string(value);
+}
+
+}  // namespace
+
+std::string format_elapsed_seconds(double seconds) {
+    if (!std::isfinite(seconds) || seconds < 0.0) seconds = 0.0;
+    const auto ms = static_cast<std::int64_t>(std::llround(seconds * 1000.0));
+    if (ms < 1000) {
+        return std::to_string(ms) + " ms";
+    }
+    if (ms < 10000) {
+        const auto hundredths = static_cast<std::int64_t>(std::llround(seconds * 100.0));
+        if (hundredths < 1000) {
+            return std::to_string(hundredths / 100) + "." + format_two_digits(hundredths % 100) + " s";
+        }
+    }
+    if (ms < 60000) {
+        const auto tenths = static_cast<std::int64_t>(std::llround(seconds * 10.0));
+        if (tenths < 600) {
+            return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " s";
+        }
+    }
+    const auto whole_seconds = static_cast<std::int64_t>(std::llround(seconds));
+    const std::int64_t minutes = whole_seconds / 60;
+    const std::int64_t rem = whole_seconds % 60;
+    return std::to_string(minutes) + "m " + std::to_string(rem) + "s";
+}
+
+double LaunchStageEntry::elapsed_seconds(std::int64_t now_ns) const {
+    switch (state) {
+        case LaunchStageState::pending:
+            return 0.0;
+        case LaunchStageState::active:
+            if (start_ns <= 0 || now_ns <= start_ns) return 0.0;
+            return static_cast<double>(now_ns - start_ns) * 1e-9;
+        case LaunchStageState::done:
+        case LaunchStageState::failed:
+            if (end_ns <= start_ns) return 0.0;
+            return static_cast<double>(end_ns - start_ns) * 1e-9;
+    }
+    return 0.0;
+}
+
+std::string LaunchStageEntry::elapsed_text(std::int64_t now_ns) const {
+    if (state == LaunchStageState::pending) return "";
+    return format_elapsed_seconds(elapsed_seconds(now_ns));
+}
+
+LaunchLog::LaunchLog() { reset("MPS"); }
+
+void LaunchLog::reset(std::string_view device_backend) {
+    stages_ = {
+        LaunchStageEntry{LaunchStageKey::python, LaunchStageState::pending, "Python", "", 0, 0},
+        LaunchStageEntry{LaunchStageKey::pytorch_import, LaunchStageState::pending, "PyTorch import", "", 0, 0},
+        LaunchStageEntry{LaunchStageKey::device_warmup, LaunchStageState::pending,
+                         device_warmup_label(device_backend), "", 0, 0},
+        LaunchStageEntry{LaunchStageKey::gpu_programs, LaunchStageState::pending, "GPU programs installed", "", 0, 0},
+        LaunchStageEntry{LaunchStageKey::first_step, LaunchStageState::pending, "First step", "", 0, 0},
+    };
+    first_launch_torch_ = false;
+    launch_start_ns_ = 0;
+    launch_end_ns_ = 0;
+    file_offset_ = 0;
+    gpu_program_ids_.clear();
+    gpu_program_count_ = 0;
+}
+
+void LaunchLog::note_launch_started(std::int64_t start_ns, std::string_view device_backend) {
+    reset(device_backend);
+    launch_start_ns_ = start_ns;
+    LaunchStageEntry& py = stage_mut(LaunchStageKey::python);
+    py.state = LaunchStageState::active;
+    py.start_ns = start_ns;
+    py.end_ns = 0;
+}
+
+void LaunchLog::note_host_python_started(std::int64_t now_ns) {
+    if (launch_start_ns_ == 0 && now_ns > 0) launch_start_ns_ = now_ns;
+    LaunchStageEntry& py = stage_mut(LaunchStageKey::python);
+    if (py.state == LaunchStageState::pending) {
+        py.state = LaunchStageState::active;
+        py.start_ns = now_ns;
+    } else if (py.state == LaunchStageState::active && py.start_ns == 0) {
+        py.start_ns = now_ns;
+    }
+}
+
+void LaunchLog::note_first_step_received(std::int64_t step, std::int64_t now_ns) {
+    LaunchStageEntry& fs = stage_mut(LaunchStageKey::first_step);
+    if (fs.state == LaunchStageState::done) return;
+
+    // Close any still-active earlier stage cleanly once the first step lands.
+    for (std::size_t i = 0; i < static_cast<std::size_t>(LaunchStageKey::first_step); ++i) {
+        if (stages_[i].state == LaunchStageState::active) {
+            stages_[i].state = LaunchStageState::done;
+            stages_[i].end_ns = std::max(stages_[i].start_ns, now_ns);
+            if (stages_[i].key == LaunchStageKey::pytorch_import) {
+                stages_[i].label = "PyTorch import";
+            }
+        }
+    }
+
+    std::int64_t prev_end = launch_start_ns_;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(LaunchStageKey::first_step); ++i) {
+        if (stages_[i].state == LaunchStageState::done && stages_[i].end_ns > prev_end) {
+            prev_end = stages_[i].end_ns;
+        }
+    }
+
+    fs.state = LaunchStageState::done;
+    fs.start_ns = (prev_end > 0 && prev_end <= now_ns) ? prev_end : now_ns;
+    fs.end_ns = std::max(fs.start_ns, now_ns);
+    if (step >= 0) fs.detail = "step " + std::to_string(step);
+    launch_end_ns_ = std::max(launch_end_ns_, fs.end_ns);
+    if (launch_start_ns_ == 0 && fs.start_ns > 0) launch_start_ns_ = fs.start_ns;
+}
+
+LaunchStageEntry& LaunchLog::stage_mut(LaunchStageKey key) {
+    return stages_[static_cast<std::size_t>(key)];
+}
+
+const LaunchStageEntry& LaunchLog::stage(LaunchStageKey key) const {
+    return stages_[static_cast<std::size_t>(key)];
+}
+
+void LaunchLog::merge_span(LaunchStageEntry& entry, std::int64_t start_ns, std::int64_t end_ns) {
+    if (entry.start_ns == 0 || (start_ns > 0 && start_ns < entry.start_ns)) {
+        entry.start_ns = start_ns;
+    }
+    if (end_ns > entry.end_ns) {
+        entry.end_ns = end_ns;
+    }
+    if (entry.end_ns < entry.start_ns) {
+        entry.end_ns = entry.start_ns;
+    }
+}
+
+void LaunchLog::update_gpu_programs_detail() {
+    const int count = std::max(gpu_program_count_, static_cast<int>(gpu_program_ids_.size()));
+    if (count > 0) {
+        stage_mut(LaunchStageKey::gpu_programs).detail =
+            (count == 1) ? "1 program" : (std::to_string(count) + " programs");
+    }
+}
+
+void LaunchLog::note_timestamp(std::int64_t start_ns) {
+    if (start_ns <= 0) return;
+    if (launch_start_ns_ == 0 || start_ns < launch_start_ns_) {
+        launch_start_ns_ = start_ns;
+    }
+}
+
+bool LaunchLog::ingest_tsv_line(std::string_view line) {
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.remove_suffix(1);
+    }
+    if (line.empty()) return false;
+
+    std::array<std::string_view, 7> cols{};
+    std::size_t col_idx = 0;
+    std::size_t start = 0;
+    while (col_idx < 7) {
+        const std::size_t tab = line.find('\t', start);
+        if (tab == std::string_view::npos) {
+            cols[col_idx++] = line.substr(start);
+            break;
+        }
+        cols[col_idx++] = line.substr(start, tab - start);
+        start = tab + 1;
+        if (col_idx == 7) {
+            // More than 7 columns -> malformed M27 row.
+            return false;
+        }
+    }
+    if (col_idx != 7) return false;
+
+    const std::string_view stage_name = cols[0];
+    const std::string_view item = cols[1];
+    std::int64_t start_ns = 0;
+    std::int64_t end_ns = 0;
+    std::int64_t step = -1;
+    std::int64_t pid = 0;
+    std::int64_t tid = 0;
+    if (stage_name.empty() || !parse_i64(cols[2], &start_ns) || !parse_i64(cols[3], &end_ns) ||
+        !parse_i64(cols[4], &step) || !parse_i64(cols[5], &pid) || !parse_i64(cols[6], &tid)) {
+        return false;
+    }
+    if (start_ns <= 0 || end_ns < start_ns) return false;
+
+    note_timestamp(start_ns);
+
+    if (stage_name == "launch.python") {
+        LaunchStageEntry& py = stage_mut(LaunchStageKey::python);
+        py.state = LaunchStageState::done;
+        py.start_ns = (py.start_ns > 0 && py.start_ns < start_ns) ? py.start_ns : start_ns;
+        py.end_ns = std::max(py.start_ns, end_ns);
+        if (!item.empty() && item != "ready") py.detail = std::string(item);
+        return true;
+    }
+
+    if (stage_name == "launch.torch_import.begin") {
+        LaunchStageEntry& py = stage_mut(LaunchStageKey::python);
+        if (py.state == LaunchStageState::active) {
+            py.state = LaunchStageState::done;
+            py.end_ns = std::max(py.start_ns, start_ns);
+        }
+        LaunchStageEntry& torch_stage = stage_mut(LaunchStageKey::pytorch_import);
+        if (torch_stage.state != LaunchStageState::done) {
+            torch_stage.state = LaunchStageState::active;
+            torch_stage.start_ns = start_ns;
+            torch_stage.end_ns = 0;
+            if (item_has_first_launch_true(item)) {
+                first_launch_torch_ = true;
+                torch_stage.label = kFirstLaunchBanner;
+            } else {
+                torch_stage.label = "PyTorch import";
+            }
+        }
+        return true;
+    }
+
+    if (stage_name == "launch.torch_import") {
+        LaunchStageEntry& py = stage_mut(LaunchStageKey::python);
+        if (py.state == LaunchStageState::active) {
+            py.state = LaunchStageState::done;
+            py.end_ns = std::max(py.start_ns, start_ns);
+        }
+        if (item_has_first_launch_true(item)) {
+            first_launch_torch_ = true;
+        }
+        LaunchStageEntry& torch_stage = stage_mut(LaunchStageKey::pytorch_import);
+        torch_stage.state = LaunchStageState::done;
+        torch_stage.label = "PyTorch import";
+        torch_stage.start_ns = start_ns;
+        torch_stage.end_ns = end_ns;
+        if (first_launch_torch_) {
+            torch_stage.detail = "verified (first launch)";
+        }
+        return true;
+    }
+
+    if (stage_name == "launch.torch_import.failed") {
+        LaunchStageEntry& torch_stage = stage_mut(LaunchStageKey::pytorch_import);
+        torch_stage.state = LaunchStageState::failed;
+        torch_stage.label = "PyTorch import";
+        torch_stage.start_ns = start_ns;
+        torch_stage.end_ns = end_ns;
+        torch_stage.detail = item.empty() ? "failed" : std::string(item);
+        return true;
+    }
+
+    if (stage_name == "launch.device_warmup.begin") {
+        LaunchStageEntry& torch_stage = stage_mut(LaunchStageKey::pytorch_import);
+        if (torch_stage.state == LaunchStageState::active) {
+            torch_stage.state = LaunchStageState::done;
+            torch_stage.label = "PyTorch import";
+            torch_stage.end_ns = std::max(torch_stage.start_ns, start_ns);
+        }
+        LaunchStageEntry& warmup = stage_mut(LaunchStageKey::device_warmup);
+        warmup.label = device_warmup_label(item);
+        if (warmup.state != LaunchStageState::done) {
+            warmup.state = LaunchStageState::active;
+            warmup.start_ns = start_ns;
+            warmup.end_ns = 0;
+        }
+        return true;
+    }
+
+    if (stage_name == "launch.device_warmup" || stage_name == "run.warmup") {
+        LaunchStageEntry& warmup = stage_mut(LaunchStageKey::device_warmup);
+        if (stage_name == "launch.device_warmup" && !item.empty()) {
+            warmup.label = device_warmup_label(item);
+        }
+        merge_span(warmup, start_ns, end_ns);
+        warmup.state = LaunchStageState::done;
+        return true;
+    }
+
+    if (stage_name == "launch.device_warmup.failed") {
+        LaunchStageEntry& warmup = stage_mut(LaunchStageKey::device_warmup);
+        warmup.state = LaunchStageState::failed;
+        warmup.start_ns = start_ns;
+        warmup.end_ns = end_ns;
+        warmup.detail = item.empty() ? "failed" : std::string(item);
+        return true;
+    }
+
+    if (stage_name == "launch.gpu_programs") {
+        LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
+        gpu.label = "GPU programs installed";
+        merge_span(gpu, start_ns, end_ns);
+        gpu.state = LaunchStageState::done;
+        int parsed_count = 0;
+        if (parse_program_count(item, &parsed_count)) {
+            gpu_program_count_ = std::max(gpu_program_count_, parsed_count);
+        }
+        update_gpu_programs_detail();
+        return true;
+    }
+
+    if (stage_name == "run.compile") {
+        LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
+        gpu.label = "GPU programs installed";
+        merge_span(gpu, start_ns, end_ns);
+        if (gpu.state == LaunchStageState::pending) {
+            gpu.state = LaunchStageState::active;
+        }
+        const std::string_view clean_id = trim_ascii(item);
+        if (!clean_id.empty()) {
+            gpu_program_ids_.emplace(clean_id);
+        }
+        update_gpu_programs_detail();
+        return true;
+    }
+
+    if (stage_name == "run.install") {
+        LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
+        gpu.label = "GPU programs installed";
+        merge_span(gpu, start_ns, end_ns);
+        gpu.state = LaunchStageState::done;
+        const std::string_view clean_id = trim_ascii(item);
+        if (!clean_id.empty()) {
+            gpu_program_ids_.emplace(clean_id);
+        }
+        update_gpu_programs_detail();
+        return true;
+    }
+
+    if (stage_name == "run.inventory") {
+        LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
+        gpu.label = "GPU programs installed";
+        merge_span(gpu, start_ns, end_ns);
+        std::size_t pos = 0;
+        while (pos < item.size()) {
+            std::size_t comma = item.find(',', pos);
+            if (comma == std::string_view::npos) comma = item.size();
+            const std::string_view prog = trim_ascii(item.substr(pos, comma - pos));
+            if (!prog.empty()) {
+                gpu_program_ids_.emplace(prog);
+            }
+            pos = comma + 1;
+        }
+        if (!gpu_program_ids_.empty() || gpu_program_count_ > 0 || gpu.state == LaunchStageState::active) {
+            gpu.state = LaunchStageState::done;
+        }
+        update_gpu_programs_detail();
+        return true;
+    }
+
+    if (stage_name == "launch.first_step" || stage_name == "run.step" || stage_name == "run.first_publish") {
+        LaunchStageEntry& fs = stage_mut(LaunchStageKey::first_step);
+        if (fs.state != LaunchStageState::done) {
+            LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
+            if (gpu.state == LaunchStageState::active) {
+                gpu.state = LaunchStageState::done;
+                gpu.end_ns = std::max(gpu.end_ns, end_ns);
+            }
+            fs.state = LaunchStageState::done;
+            fs.start_ns = start_ns;
+            fs.end_ns = end_ns;
+            std::int64_t step_num = step;
+            if (step_num < 0) {
+                parse_keyed_i64(item, "step", &step_num);
+            }
+            if (step_num >= 0) {
+                fs.detail = "step " + std::to_string(step_num);
+            }
+            launch_end_ns_ = std::max(launch_end_ns_, end_ns);
+        }
+        return true;
+    }
+
+    // Valid M27 row for another subsystem stage (e.g. run.cadence, view.ready).
+    return true;
+}
+
+std::size_t LaunchLog::poll_load_log_file(const std::string& path, std::int64_t now_ns) {
+    (void)now_ns;
+    if (path.empty()) return 0;
+
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    if (!stream.is_open()) return 0;
+
+    const std::ifstream::pos_type end_pos = stream.tellg();
+    if (end_pos < 0) return 0;
+    const auto file_size = static_cast<std::uint64_t>(end_pos);
+    if (file_size < file_offset_) {
+        file_offset_ = 0;
+    }
+    if (file_size == file_offset_) return 0;
+
+    const auto to_read = static_cast<std::size_t>(file_size - file_offset_);
+    stream.seekg(static_cast<std::streamoff>(file_offset_), std::ios::beg);
+    std::string buffer(to_read, '\0');
+    stream.read(buffer.data(), static_cast<std::streamsize>(to_read));
+    const auto bytes_read = static_cast<std::size_t>(stream.gcount());
+    buffer.resize(bytes_read);
+
+    std::size_t consumed_bytes = 0;
+    std::size_t ingested_lines = 0;
+    std::size_t line_start = 0;
+    while (line_start < buffer.size()) {
+        const std::size_t nl = buffer.find('\n', line_start);
+        if (nl == std::string::npos) {
+            // Incomplete append in progress: leave unconsumed for the next poll.
+            break;
+        }
+        const std::string_view line(buffer.data() + line_start, nl - line_start);
+        if (ingest_tsv_line(line)) {
+            ++ingested_lines;
+        }
+        consumed_bytes = nl + 1;
+        line_start = consumed_bytes;
+    }
+
+    file_offset_ += static_cast<std::uint64_t>(consumed_bytes);
+    return ingested_lines;
+}
+
+bool LaunchLog::first_launch_scan_active() const {
+    return first_launch_torch_ && stage(LaunchStageKey::pytorch_import).state == LaunchStageState::active;
+}
+
+bool LaunchLog::complete() const {
+    return stage(LaunchStageKey::first_step).state == LaunchStageState::done;
+}
+
+double LaunchLog::total_elapsed_seconds(std::int64_t now_ns) const {
+    if (complete()) {
+        if (launch_start_ns_ > 0 && launch_end_ns_ >= launch_start_ns_) {
+            return static_cast<double>(launch_end_ns_ - launch_start_ns_) * 1e-9;
+        }
+        double sum = 0.0;
+        for (const auto& entry : stages_) {
+            sum += entry.elapsed_seconds(now_ns);
+        }
+        return sum;
+    }
+    if (launch_start_ns_ > 0 && now_ns > launch_start_ns_) {
+        return static_cast<double>(now_ns - launch_start_ns_) * 1e-9;
+    }
+    return 0.0;
+}
+
+std::string LaunchLog::one_line_summary(std::int64_t now_ns) const {
+    if (complete()) {
+        return "First step ready" + std::string(kMiddleDot) +
+               format_elapsed_seconds(total_elapsed_seconds(now_ns));
+    }
+
+    if (first_launch_scan_active()) {
+        const LaunchStageEntry& torch_stage = stage(LaunchStageKey::pytorch_import);
+        return std::string(kFirstLaunchBanner) + kMiddleDot + torch_stage.elapsed_text(now_ns);
+    }
+
+    for (auto it = stages_.rbegin(); it != stages_.rend(); ++it) {
+        if (it->state == LaunchStageState::failed) {
+            return it->label + " failed" + kMiddleDot + it->elapsed_text(now_ns);
+        }
+    }
+
+    for (auto it = stages_.rbegin(); it != stages_.rend(); ++it) {
+        if (it->state == LaunchStageState::active) {
+            return it->label + kMiddleDot + it->elapsed_text(now_ns);
+        }
+    }
+
+    for (auto it = stages_.rbegin(); it != stages_.rend(); ++it) {
+        if (it->state == LaunchStageState::done) {
+            return it->label + kMiddleDot + it->elapsed_text(now_ns);
+        }
+    }
+
+    return "";
+}
+
+}  // namespace caliper_alive

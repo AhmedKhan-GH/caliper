@@ -1,0 +1,396 @@
+"""Tests for M27 launch-stage TSV emission and behavioral macOS PyTorch scan detection."""
+
+from __future__ import annotations
+
+import builtins
+import importlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+import pytest
+
+
+MODULE_PATH = Path(__file__).resolve().parents[2] / "python" / "caliper" / "_launch_stages.py"
+
+
+def _load_launch_stages_standalone():
+    """Load _launch_stages.py directly without executing caliper/__init__.py."""
+    spec = importlib.util.spec_from_file_location("_launch_stages_standalone", MODULE_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _parse_m27_tsv(path: Path) -> list[dict[str, object]]:
+    """Parse and strictly validate M27 7-column TSV rows (matching bench_load.py)."""
+    raw = path.read_bytes()
+    assert raw.endswith(b"\n"), "TSV log must end with newline"
+    rows: list[dict[str, object]] = []
+    for idx, line in enumerate(raw.splitlines()):
+        text = line.decode("utf-8")
+        parts = text.split("\t")
+        assert len(parts) == 7, f"Line {idx} must have 7 tab-separated columns, got {len(parts)}: {text!r}"
+        stage, item, start_s, end_s, step_s, pid_s, tid_s = parts
+        assert stage, f"Line {idx} has empty stage"
+        start_ns = int(start_s)
+        end_ns = int(end_s)
+        step = int(step_s)
+        pid = int(pid_s)
+        tid = int(tid_s)
+        assert start_ns > 0, f"Line {idx} start_ns must be positive: {start_ns}"
+        assert end_ns >= start_ns, f"Line {idx} end_ns < start_ns ({end_ns} < {start_ns})"
+        assert pid > 0, f"Line {idx} pid must be positive: {pid}"
+        assert tid != 0, f"Line {idx} tid must be non-zero"
+        rows.append(
+            {
+                "stage": stage,
+                "item": item,
+                "start_ns": start_ns,
+                "end_ns": end_ns,
+                "step": step,
+                "pid": pid,
+                "tid": tid,
+            }
+        )
+    return rows
+
+
+def _make_fake_torch_package(root: Path, binary_payload: bytes = b"fake-macho-v1") -> Path:
+    """Create a synthetic torch package with a fake lib/libtorch_cpu.dylib binary."""
+    pkg = root / "torch"
+    lib_dir = pkg / "lib"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    dylib = lib_dir / "libtorch_cpu.dylib"
+    dylib.write_bytes(binary_payload)
+    (pkg / "__init__.py").write_text(
+        '"""Synthetic torch stub for launch-stage tests."""\n'
+        "FAKE_TORCH = True\n",
+        encoding="utf-8",
+    )
+    return dylib
+
+
+def _run_subprocess_import(
+    fake_site: Path,
+    data_dir: Path,
+    log_path: Path,
+    platform_override: str,
+) -> list[dict[str, object]]:
+    """Run a clean Python subprocess that installs the hook and imports fake torch."""
+    script = (
+        "import importlib.util, sys\n"
+        f"sys.path.insert(0, {str(fake_site)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('_ls', {str(MODULE_PATH)!r})\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "orig = __builtins__['__import__'] if isinstance(__builtins__, dict) else __builtins__.__import__\n"
+        f"ls.install_torch_import_hook(platform_override={platform_override!r})\n"
+        "import torch\n"
+        "assert getattr(torch, 'FAKE_TORCH', False) is True\n"
+        "cur = __builtins__['__import__'] if isinstance(__builtins__, dict) else __builtins__.__import__\n"
+        "assert cur is orig, 'builtins.__import__ was not restored after import torch'\n"
+    )
+    env = os.environ.copy()
+    env["CALIPER_DATA_DIR"] = str(data_dir)
+    env["CALIPER_LOAD_LOG"] = str(log_path)
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    return _parse_m27_tsv(log_path)
+
+
+def test_standalone_import_uses_stdlib_only():
+    """Importing _launch_stages.py directly must never pull in torch or heavy packages."""
+    script = (
+        "import importlib.util, sys\n"
+        "before = set(sys.modules)\n"
+        f"spec = importlib.util.spec_from_file_location('_ls', {str(MODULE_PATH)!r})\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "added = set(sys.modules) - before\n"
+        "assert 'torch' not in sys.modules\n"
+        "assert 'numpy' not in sys.modules\n"
+        "assert 'caliper' not in sys.modules\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Standalone import check failed:\n{proc.stderr}"
+
+
+def test_apfs_inode_first_launch_lifecycle_darwin(tmp_path: Path):
+    """First import on darwin sets first_launch=1, second sets 0, replaced inode resets to 1."""
+    fake_site = tmp_path / "site"
+    data_dir = tmp_path / "data"
+    dylib = _make_fake_torch_package(fake_site, b"fake-macho-build-1")
+    first_stat = os.stat(dylib)
+
+    # Launch 1: no verification stamp yet -> first_launch=1.
+    log1 = tmp_path / "launch1.tsv"
+    rows1 = _run_subprocess_import(fake_site, data_dir, log1, platform_override="darwin")
+    assert [r["stage"] for r in rows1] == ["launch.torch_import.begin", "launch.torch_import"]
+    assert rows1[0]["item"] == "first_launch=1"
+    assert rows1[0]["start_ns"] == rows1[0]["end_ns"]
+    assert rows1[1]["item"] == "first_launch=1"
+    assert rows1[1]["start_ns"] == rows1[0]["start_ns"]
+    assert rows1[1]["end_ns"] >= rows1[1]["start_ns"]
+
+    stamp_file = data_dir / "torch-verified.json"
+    assert stamp_file.exists()
+    stamp_data = json.loads(stamp_file.read_text(encoding="utf-8"))
+    entry = stamp_data["entries"][sys.prefix]
+    assert entry["ino"] == first_stat.st_ino
+    assert entry["size"] == first_stat.st_size
+    assert entry["mtime_ns"] == first_stat.st_mtime_ns
+    assert entry["dev"] == first_stat.st_dev
+
+    # Launch 2: identical binary inode -> first_launch=0 (zero time thresholds).
+    log2 = tmp_path / "launch2.tsv"
+    rows2 = _run_subprocess_import(fake_site, data_dir, log2, platform_override="darwin")
+    assert [r["stage"] for r in rows2] == ["launch.torch_import.begin", "launch.torch_import"]
+    assert rows2[0]["item"] == "first_launch=0"
+    assert rows2[1]["item"] == "first_launch=0"
+
+    # Replace binary via atomic rename of a newly created file -> new inode -> first_launch=1 again.
+    replacement = dylib.parent / "libtorch_cpu.dylib.new"
+    replacement.write_bytes(b"fake-macho-build-2-reinstalled")
+    os.replace(replacement, dylib)
+    second_stat = os.stat(dylib)
+    assert (
+        second_stat.st_ino != first_stat.st_ino
+        or second_stat.st_size != first_stat.st_size
+        or second_stat.st_mtime_ns != first_stat.st_mtime_ns
+    )
+
+    log3 = tmp_path / "launch3.tsv"
+    rows3 = _run_subprocess_import(fake_site, data_dir, log3, platform_override="darwin")
+    assert [r["stage"] for r in rows3] == ["launch.torch_import.begin", "launch.torch_import"]
+    assert rows3[0]["item"] == "first_launch=1"
+    assert rows3[1]["item"] == "first_launch=1"
+
+    # Launch 4 after the new inode was stamped -> back to first_launch=0.
+    log4 = tmp_path / "launch4.tsv"
+    rows4 = _run_subprocess_import(fake_site, data_dir, log4, platform_override="darwin")
+    assert [r["stage"] for r in rows4] == ["launch.torch_import.begin", "launch.torch_import"]
+    assert rows4[0]["item"] == "first_launch=0"
+    assert rows4[1]["item"] == "first_launch=0"
+
+
+def test_non_darwin_always_reports_first_launch_zero(tmp_path: Path):
+    """Non-macOS platforms never trigger the macOS PyTorch verification banner."""
+    fake_site = tmp_path / "site"
+    data_dir = tmp_path / "data"
+    _make_fake_torch_package(fake_site, b"fake-elf-libtorch")
+
+    log_linux = tmp_path / "linux.tsv"
+    rows = _run_subprocess_import(fake_site, data_dir, log_linux, platform_override="linux")
+    assert [r["stage"] for r in rows] == ["launch.torch_import.begin", "launch.torch_import"]
+    assert rows[0]["item"] == "first_launch=0"
+    assert rows[1]["item"] == "first_launch=0"
+    assert not (data_dir / "torch-verified.json").exists()
+
+
+def test_all_stage_emitters_and_m27_tsv_format(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Every stage emitter writes valid 7-column M27 TSV rows with end_ns >= start_ns."""
+    ls = _load_launch_stages_standalone()
+    fake_site = tmp_path / "site"
+    _make_fake_torch_package(fake_site, b"fake-macho-all-stages")
+    data_dir = tmp_path / "data"
+    log_path = tmp_path / "load.tsv"
+
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("CALIPER_LOAD_LOG", str(log_path))
+    monkeypatch.syspath_prepend(str(fake_site))
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    importlib.invalidate_caches()
+
+    orig_import = builtins.__import__
+    try:
+        spawn_ns = time.monotonic_ns()
+        recorder = ls.LaunchStageRecorder(
+            log_path=log_path,
+            stamp_path=data_dir / "torch-verified.json",
+            platform_override="darwin",
+            spawn_ns=spawn_ns,
+        )
+
+        # 1. Python ready
+        py_ready_ns = recorder.record_python_ready()
+        assert py_ready_ns >= spawn_ns
+
+        # 2. Torch import hook (idempotent install)
+        assert recorder.install_torch_import_hook() is True
+        assert recorder.install_torch_import_hook() is False
+        import torch  # noqa: F401
+        assert builtins.__import__ is orig_import
+
+        # 3. MPS device warm-up
+        with recorder.device_warmup("mps"):
+            pass
+
+        # 4. GPU programs installed
+        prog_start = time.monotonic_ns()
+        recorder.record_gpu_programs_installed(count=4, start_ns=prog_start)
+
+        # 5. First step (recorder ignores duplicate first-step calls)
+        step_start = time.monotonic_ns()
+        recorder.record_first_step(step=1, start_ns=step_start)
+        recorder.record_first_step(step=2, start_ns=step_start)
+    finally:
+        ls.uninstall_torch_import_hook()
+        builtins.__import__ = orig_import
+
+    rows = _parse_m27_tsv(log_path)
+    stages = [r["stage"] for r in rows]
+    assert stages == [
+        "launch.python",
+        "launch.torch_import.begin",
+        "launch.torch_import",
+        "launch.device_warmup.begin",
+        "launch.device_warmup",
+        "launch.gpu_programs",
+        "launch.first_step",
+    ]
+
+    assert rows[0]["item"] == "ready"
+    assert rows[0]["step"] == -1
+    assert rows[1]["item"] == "first_launch=1"
+    assert rows[1]["start_ns"] == rows[1]["end_ns"]
+    assert rows[2]["item"] == "first_launch=1"
+    assert rows[3]["item"] == "mps"
+    assert rows[3]["start_ns"] == rows[3]["end_ns"]
+    assert rows[4]["item"] == "mps"
+    assert rows[5]["item"] == "count=4"
+    assert rows[6]["item"] == "step=1"
+    assert rows[6]["step"] == 1
+
+
+def test_torch_import_hook_restores_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A failing import torch must restore builtins.__import__ and must not write a stamp."""
+    ls = _load_launch_stages_standalone()
+    fake_site = tmp_path / "broken_site"
+    pkg = fake_site / "torch"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("raise RuntimeError('broken torch binary')\n", encoding="utf-8")
+
+    stamp_path = tmp_path / "torch-verified.json"
+    log_path = tmp_path / "fail.tsv"
+
+    monkeypatch.syspath_prepend(str(fake_site))
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    importlib.invalidate_caches()
+
+    orig_import = builtins.__import__
+    try:
+        assert ls.install_torch_import_hook(
+            log_path=log_path,
+            stamp_path=stamp_path,
+            platform_override="darwin",
+        ) is True
+        with pytest.raises(RuntimeError, match="broken torch binary"):
+            import torch  # noqa: F401
+        assert builtins.__import__ is orig_import
+        assert not stamp_path.exists()
+    finally:
+        ls.uninstall_torch_import_hook()
+        builtins.__import__ = orig_import
+
+    rows = _parse_m27_tsv(log_path)
+    assert [r["stage"] for r in rows] == ["launch.torch_import.begin", "launch.torch_import.failed"]
+    assert rows[1]["item"] == "RuntimeError"
+
+
+def test_sanitize_and_unset_log_path_are_safe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Tabs/newlines in items are stripped and unset CALIPER_LOAD_LOG is a quiet no-op."""
+    ls = _load_launch_stages_standalone()
+    monkeypatch.delenv("CALIPER_LOAD_LOG", raising=False)
+    assert ls.record_stage("launch.python", "ready", time.monotonic_ns()) is False
+
+    log_path = tmp_path / "clean.tsv"
+    t0 = time.monotonic_ns()
+    assert ls.record_stage("launch.device_warmup", "mps\tdevice\nline", t0, t0, log_path=log_path) is True
+    rows = _parse_m27_tsv(log_path)
+    assert len(rows) == 1
+    assert rows[0]["item"] == "mps device line"
+
+
+def test_fallback_stamp_path_uses_sys_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """When CALIPER_DATA_DIR is unset, stamp path falls back to sys.prefix."""
+    ls = _load_launch_stages_standalone()
+    monkeypatch.delenv("CALIPER_DATA_DIR", raising=False)
+    assert ls.resolve_torch_stamp_path() == Path(sys.prefix) / ".caliper-torch-verified.json"
+
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(tmp_path))
+    assert ls.resolve_torch_stamp_path() == tmp_path / "torch-verified.json"
+
+
+def test_nested_torch_imports_emit_single_span(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Nested imports inside torch/__init__.py must emit exactly one begin/end pair."""
+    ls = _load_launch_stages_standalone()
+    fake_site = tmp_path / "nested_site"
+    pkg = fake_site / "torch"
+    (pkg / "lib").mkdir(parents=True)
+    (pkg / "lib" / "libtorch_cpu.dylib").write_bytes(b"fake-macho-nested")
+    (pkg / "nn.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (pkg / "__init__.py").write_text("import torch.nn\nANSWER = torch.nn.VALUE\n", encoding="utf-8")
+
+    stamp_path = tmp_path / "torch-verified.json"
+    log_path = tmp_path / "nested.tsv"
+    monkeypatch.syspath_prepend(str(fake_site))
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.delitem(sys.modules, "torch.nn", raising=False)
+    importlib.invalidate_caches()
+
+    orig_import = builtins.__import__
+    try:
+        ls.install_torch_import_hook(
+            log_path=log_path,
+            stamp_path=stamp_path,
+            platform_override="darwin",
+        )
+        import torch
+        assert torch.ANSWER == 42
+        assert builtins.__import__ is orig_import
+    finally:
+        ls.uninstall_torch_import_hook()
+        builtins.__import__ = orig_import
+
+    rows = _parse_m27_tsv(log_path)
+    assert [r["stage"] for r in rows] == ["launch.torch_import.begin", "launch.torch_import"]
+    assert rows[0]["item"] == "first_launch=1"
+    assert rows[1]["item"] == "first_launch=1"
+
+
+def test_package_import_exposes_public_api():
+    """Importing caliper._launch_stages through the package exposes all required entry points."""
+    import caliper._launch_stages as ls
+
+    for name in (
+        "LaunchStageRecorder",
+        "check_torch_first_launch",
+        "is_torch_first_launch",
+        "mark_torch_verified",
+        "probe_torch_binary_identity",
+        "record_python_ready",
+        "install_torch_import_hook",
+        "uninstall_torch_import_hook",
+        "device_warmup",
+        "record_gpu_programs_installed",
+        "record_first_step",
+    ):
+        assert hasattr(ls, name), f"Missing public symbol: {name}"
+
