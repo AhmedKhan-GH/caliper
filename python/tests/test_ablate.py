@@ -655,3 +655,35 @@ def test_conv_channel_controls_and_wire_round_trip():
     with torch.no_grad():
         assert torch.equal(model(x), base)
     route.detach()
+
+
+def test_points_rev_tracks_shapes_removal_and_model_replacement():
+    model1, batch = _model(), _batch()
+    ctl = C.Controls()
+    meta0, rev0 = ctl.controls_meta_with_rev()
+    assert rev0 is None and "interventions" not in meta0
+
+    svc1 = ctl.interventions_on(model1)
+    meta1, rev1 = ctl.controls_meta_with_rev()
+    assert rev1 == 1 and svc1.points_rev == 1
+    assert len(meta1["interventions"]["points"]) > 0
+    assert ctl.controls_meta()["interventions"]["points"] == meta1["interventions"]["points"]
+
+    _train(model1, batch, ctl)
+    meta2, rev2 = ctl.controls_meta_with_rev()
+    assert rev2 == 2 and svc1.points_rev == 2
+    assert any(p.get("shape") is not None for p in meta2["interventions"]["points"])
+
+    _train(model1, batch, ctl)
+    meta3, rev3 = ctl.controls_meta_with_rev()
+    assert rev3 == 2 and meta3["interventions"]["points"] == meta2["interventions"]["points"]
+
+    svc1.remove()
+    meta4, rev4 = ctl.controls_meta_with_rev()
+    assert rev4 is None and "interventions" not in meta4
+
+    model2 = _model()
+    svc2 = ctl.interventions_on(model2)
+    meta5, rev5 = ctl.controls_meta_with_rev()
+    assert rev5 == 3 and svc2.points_rev == 3 and len(meta5["interventions"]["points"]) > 0
+    svc2.remove()

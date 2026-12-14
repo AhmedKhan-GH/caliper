@@ -444,10 +444,18 @@ export class SocketClient implements StreamClient {
         emit(this.listeners, 'onReply', msg);
         break;
       }
-      case 'controls':
-        this.controls = msg;
-        emit(this.listeners, 'onControls', msg);
+      case 'controls': {
+        let next = msg;
+        if (msg.interventions && msg.interventions.points === undefined) {
+          next = {
+            ...msg,
+            interventions: { ...msg.interventions, points: this.controls?.interventions?.points ?? [] },
+          };
+        }
+        this.controls = next;
+        emit(this.listeners, 'onControls', next);
         break;
+      }
       case 'control_reply': {
         const cb = this.replies.get(msg.request_id);
         // A queued run is answered once more, with its result.

@@ -1959,3 +1959,61 @@ TEST_CASE("live programs: an instance of a piece goes out in the instance form, 
 }
 #endif   // !_WIN32
 
+TEST_CASE("net/wire 3.2 controls interventions optional points") {
+    Controls compact;
+    compact.run = parse_json(R"({"state":"running","step":4})");
+    compact.params = Json::array();
+    compact.actions = Json::array();
+    compact.interventions = parse_json(
+        R"({"active":[{"point":"blocks.0.attn","op":"ablate","state":"active","since_step":2}]})");
+    std::vector<uint8_t> bytes;
+    std::string err;
+    REQUIRE_MESSAGE(encode(Message(compact), &bytes, &err, CALIPER_NET_MINOR_3_2), err);
+    Message decoded;
+    const DecodeResult r = decode_bytes(bytes, &decoded);
+    REQUIRE_MESSAGE(r.ok(), r.error_code << ": " << r.message);
+    const auto& out = std::get<Controls>(decoded);
+    REQUIRE(out.interventions.is_object());
+    CHECK(out.interventions.find("points") == nullptr);
+    REQUIRE(out.interventions.find("active") != nullptr);
+    CHECK(out.interventions.find("active")->size() == 1);
+
+    // Explicit empty points array stays present.
+    Controls empty = compact;
+    empty.interventions.set("points", Json::array());
+    bytes.clear();
+    REQUIRE_MESSAGE(encode(Message(empty), &bytes, &err, CALIPER_NET_MINOR_3_2), err);
+    REQUIRE(decode_bytes(bytes, &decoded).ok());
+    REQUIRE(std::get<Controls>(decoded).interventions.find("points") != nullptr);
+    CHECK(std::get<Controls>(decoded).interventions.find("points")->size() == 0);
+
+    // Non-array points (null, string) and >4096 points are rejected with bad_request.
+    for (const char* bad_iv : {R"({"points":null,"active":[]})", R"({"points":"bad","active":[]})", R"({"points":[]})"}) {
+        Controls bad = compact;
+        bad.interventions = parse_json(bad_iv);
+        bytes.clear();
+        REQUIRE(encode(Message(bad), &bytes, &err, CALIPER_NET_MINOR_3_2));
+        const DecodeResult dr = decode_bytes(bytes, &decoded);
+        CHECK_FALSE(dr.ok());
+        CHECK(dr.error_code == CALIPER_NET_ERR_BAD_REQUEST);
+    }
+    Controls too_many = compact;
+    Json pts = Json::array();
+    for (int i = 0; i < 4097; ++i) {
+        Json p = Json::object();
+        const std::string name = "m" + std::to_string(i);
+        p.set("point", name);
+        p.set("module", name);
+        p.set("kind", "module");
+        pts.push(std::move(p));
+    }
+    too_many.interventions = Json::object();
+    too_many.interventions.set("points", std::move(pts));
+    too_many.interventions.set("active", Json::array());
+    bytes.clear();
+    REQUIRE(encode(Message(too_many), &bytes, &err, CALIPER_NET_MINOR_3_2));
+    const DecodeResult over = decode_bytes(bytes, &decoded);
+    CHECK_FALSE(over.ok());
+    CHECK(over.error_code == CALIPER_NET_ERR_BAD_REQUEST);
+}
+

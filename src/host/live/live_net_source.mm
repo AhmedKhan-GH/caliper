@@ -1171,6 +1171,7 @@ private:
         resource_parts_ = wire::SplitResources();   // a new connection holds no part of a version
         scene_inbox_.clear();
         program_fresh_ = true;   // a new connection: the next attachment is a new epoch
+        controls_points_fresh_ = true;   // a new connection must not inherit pre-disconnect points
         welcome_control_ = w.control.value_or(false);
         // A server that is itself the producer (caliper.serve()) names its own
         // capabilities; a hub's session list names the session's.
@@ -1181,6 +1182,13 @@ private:
     void on_controls(const wire::Controls& c) {
         Controls parsed = parse_controls(c);
         std::lock_guard<std::mutex> g(mu_);
+        if (parsed.interventions.is_object() && parsed.interventions.find("points") == nullptr) {
+            const Json* prev = (!controls_points_fresh_ && controls_.interventions.is_object())
+                                   ? controls_.interventions.find("points")
+                                   : nullptr;
+            parsed.interventions.set("points", (prev && prev->is_array()) ? *prev : Json::array());
+        }
+        controls_points_fresh_ = false;
         parsed.version = controls_.version + 1;
         controls_ = std::move(parsed);
         have_controls_ = true;
@@ -1836,7 +1844,7 @@ private:
          failed_ CALIPER_GUARDED_BY(mu_) = false;
     // 3.1, guarded by mu_.
     bool server_controls_ CALIPER_GUARDED_BY(mu_) = false, welcome_control_ CALIPER_GUARDED_BY(mu_) = false,
-         have_controls_ CALIPER_GUARDED_BY(mu_) = false;
+         have_controls_ CALIPER_GUARDED_BY(mu_) = false, controls_points_fresh_ CALIPER_GUARDED_BY(mu_) = false;
     bool server_selection_ = false;   // network thread only after WELCOME
     std::vector<std::string> session_caps_ CALIPER_GUARDED_BY(mu_);
     // 3.2 draft, GPU programs; guarded by mu_.
