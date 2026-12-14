@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import fnmatch
 import hashlib
 import os
@@ -354,6 +355,74 @@ def collect_signable_binaries(root: Path) -> list[Path]:
     return targets
 
 
+class _VSFixedFileInfo(ctypes.Structure):
+    _fields_ = [
+        ("dwSignature", ctypes.c_uint32),
+        ("dwStrucVersion", ctypes.c_uint32),
+        ("dwFileVersionMS", ctypes.c_uint32),
+        ("dwFileVersionLS", ctypes.c_uint32),
+        ("dwProductVersionMS", ctypes.c_uint32),
+        ("dwProductVersionLS", ctypes.c_uint32),
+        ("dwFileFlagsMask", ctypes.c_uint32),
+        ("dwFileFlags", ctypes.c_uint32),
+        ("dwFileOS", ctypes.c_uint32),
+        ("dwFileType", ctypes.c_uint32),
+        ("dwFileSubtype", ctypes.c_uint32),
+        ("dwFileDateMS", ctypes.c_uint32),
+        ("dwFileDateLS", ctypes.c_uint32),
+    ]
+
+
+def read_pe_file_version(tool_path: Path) -> tuple[int, int, int, int] | None:
+    """Read the 4-part PE VS_FIXEDFILEINFO file version via Windows version.dll."""
+    if platform.system() != "Windows" or not hasattr(ctypes, "WinDLL"):
+        return None
+    try:
+        version_dll = ctypes.WinDLL("version.dll")
+        get_size = version_dll.GetFileVersionInfoSizeW
+        get_size.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)]
+        get_size.restype = ctypes.c_uint32
+
+        get_info = version_dll.GetFileVersionInfoW
+        get_info.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        get_info.restype = ctypes.c_int
+
+        ver_query = version_dll.VerQueryValueW
+        ver_query.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_uint),
+        ]
+        ver_query.restype = ctypes.c_int
+
+        path_str = str(tool_path)
+        handle = ctypes.c_uint32(0)
+        size = get_size(path_str, ctypes.byref(handle))
+        if size == 0:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not get_info(path_str, 0, size, buf):
+            return None
+        lp_buffer = ctypes.c_void_p()
+        buf_len = ctypes.c_uint(0)
+        if not ver_query(buf, "\\", ctypes.byref(lp_buffer), ctypes.byref(buf_len)):
+            return None
+        if not lp_buffer.value or buf_len.value < ctypes.sizeof(_VSFixedFileInfo):
+            return None
+        info = _VSFixedFileInfo.from_address(lp_buffer.value)
+        if info.dwSignature != 0xFEEF04BD:
+            return None
+        return (
+            (info.dwFileVersionMS >> 16) & 0xFFFF,
+            info.dwFileVersionMS & 0xFFFF,
+            (info.dwFileVersionLS >> 16) & 0xFFFF,
+            info.dwFileVersionLS & 0xFFFF,
+        )
+    except OSError:
+        return None
+
+
 def parse_sdk_version_from_path(tool_path: Path) -> tuple[int, int, int, int] | None:
     """Extract a 4-part Windows SDK version tuple from path segments when present."""
     for part in reversed(tool_path.parts):
@@ -361,6 +430,14 @@ def parse_sdk_version_from_path(tool_path: Path) -> tuple[int, int, int, int] | 
         if match:
             return tuple(int(g) for g in match.groups())  # type: ignore[return-value]
     return None
+
+
+def resolve_sdk_tool_version(tool_path: Path) -> tuple[int, int, int, int] | None:
+    """Return the PE file version when available, falling back to SDK path segments."""
+    pe_version = read_pe_file_version(tool_path)
+    if pe_version is not None:
+        return pe_version
+    return parse_sdk_version_from_path(tool_path)
 
 
 def find_windows_sdk_tool(
@@ -376,7 +453,7 @@ def find_windows_sdk_tool(
         resolved = override.resolve()
         if not resolved.is_file():
             raise PackageError(f"specified {tool_name} does not exist: {override}")
-        version = parse_sdk_version_from_path(resolved)
+        version = resolve_sdk_tool_version(resolved)
         if min_version is not None and version is not None and version < min_version:
             raise PackageError(
                 f"{tool_name} version {'.'.join(map(str, version))} at {resolved} is older than "
@@ -385,14 +462,24 @@ def find_windows_sdk_tool(
         return resolved
 
     env_map = os.environ if env is None else env
-    candidates: list[tuple[tuple[int, int, int, int], Path]] = []
+    candidates: list[tuple[tuple[int, int, int, int] | None, Path]] = []
+    seen: set[Path] = set()
+
+    def _add_candidate(cand: Path, fallback_ver: tuple[int, int, int, int] | None = None) -> None:
+        resolved_cand = cand.resolve()
+        if resolved_cand in seen:
+            return
+        seen.add(resolved_cand)
+        ver = resolve_sdk_tool_version(cand)
+        if ver is None:
+            ver = fallback_ver
+        candidates.append((ver, cand))
 
     ver_bin = env_map.get("WindowsSdkVerBinPath", "").strip()
     if ver_bin:
         cand = Path(ver_bin) / "x64" / tool_name
         if cand.is_file():
-            ver = parse_sdk_version_from_path(cand) or (9999, 0, 0, 0)
-            candidates.append((ver, cand))
+            _add_candidate(cand)
 
     sdk_dir = env_map.get("WindowsSdkDir", "").strip()
     roots: list[Path] = []
@@ -414,23 +501,26 @@ def find_windows_sdk_tool(
         for child in bin_root.iterdir():
             if not child.is_dir():
                 continue
-            ver = parse_sdk_version_from_path(child)
-            if ver is None:
+            dir_ver = parse_sdk_version_from_path(child)
+            if dir_ver is None:
                 continue
             cand = child / "x64" / tool_name
             if cand.is_file():
-                candidates.append((ver, cand))
+                _add_candidate(cand, fallback_ver=dir_ver)
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
+    candidates.sort(
+        key=lambda item: (item[0] is not None, item[0] or (0, 0, 0, 0)),
+        reverse=True,
+    )
     for ver, cand in candidates:
-        if min_version is not None and ver != (9999, 0, 0, 0) and ver < min_version:
+        if min_version is not None and ver is not None and ver < min_version:
             continue
         return cand
 
     on_path = shutil.which(tool_name, path=env_map.get("PATH"))
     if on_path:
         cand = Path(on_path)
-        ver = parse_sdk_version_from_path(cand)
+        ver = resolve_sdk_tool_version(cand)
         if min_version is not None and ver is not None and ver < min_version:
             raise PackageError(
                 f"{tool_name} on PATH ({cand}) is version {'.'.join(map(str, ver))}, "
@@ -521,7 +611,7 @@ def find_vc_redist_dir(
             continue
         candidates = sorted(
             vs_root.glob("*/*/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT"),
-            key=_version_sort_key,
+            key=lambda p: (_version_sort_key(p.parent.parent), _version_sort_key(p)),
             reverse=True,
         )
         for cand in candidates:
@@ -576,7 +666,7 @@ def build_signtool_verify_cmd(signtool: Path, target: Path) -> list[str]:
 def verify_signtool_output(target: Path, output: str) -> None:
     """Fail if signtool verify /pa /v output lacks an RFC 3161 timestamp confirmation."""
     lower = output.lower()
-    if "timestamp" not in lower:
+    if "not timestamped" in lower or "the signature is timestamped:" not in lower:
         raise PackageError(
             f"Authenticode verification for {target} reported no RFC 3161 timestamp:\n{output}"
         )
@@ -644,6 +734,18 @@ def _find_icon_png(desktop_stage: Path, build_dir: Path | None) -> Path | None:
     return None
 
 
+def _read_png_dimensions(path: Path) -> tuple[int, int]:
+    """Read (width, height) from a PNG file's 24-byte signature and IHDR header."""
+    with path.open("rb") as fh:
+        header = fh.read(24)
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        raise PackageError(f"invalid PNG file for MSIX icon: {path}")
+    width, height = struct.unpack(">II", header[16:24])
+    if width == 0 or height == 0:
+        raise PackageError(f"invalid zero PNG dimensions in MSIX icon: {path}")
+    return width, height
+
+
 def generate_msix_icons(assets_dir: Path, source_icon: Path | None) -> list[Path]:
     """Populate MSIX visual asset PNGs at exact required sizes."""
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -656,16 +758,31 @@ def generate_msix_icons(assets_dir: Path, source_icon: Path | None) -> list[Path
     except ImportError:
         pil_image = None
 
+    has_source = source_icon is not None and source_icon.is_file()
+    src_dims: tuple[int, int] | None = None
+    if has_source and pil_image is None:
+        assert source_icon is not None
+        src_dims = _read_png_dimensions(source_icon)
+
     for filename, width, height in MSIX_ICON_SPECS:
         dest = assets_dir / filename
-        if source_icon is not None and source_icon.is_file() and pil_image is not None:
+        if has_source and pil_image is not None:
+            assert source_icon is not None
             with pil_image.open(source_icon) as img:
                 resized = img.convert("RGBA").resize(
                     (width, height),
                     pil_image.Resampling.LANCZOS,
                 )
                 resized.save(dest, format="PNG")
-        elif source_icon is not None and source_icon.is_file():
+        elif has_source:
+            assert source_icon is not None
+            assert src_dims is not None
+            if src_dims != (width, height):
+                raise PackageError(
+                    f"Pillow is required to resize MSIX icon {source_icon.name} "
+                    f"({src_dims[0]}x{src_dims[1]}) to {filename} ({width}x{height}); "
+                    "install Pillow"
+                )
             shutil.copy2(source_icon, dest)
         else:
             _write_solid_png(dest, width, height)
@@ -981,7 +1098,6 @@ def pack_msix(
             "/p",
             str(out_msix),
             "/o",
-            "/nv",
         ]
     )
     if not out_msix.is_file():
@@ -1135,7 +1251,7 @@ def _build_wheel(
         for dep_name in ("tomlplusplus", "nlohmann_json", "sternbild_tokens", "luau", "vulkan-headers", "volk"):
             dep_src = deps_dir / f"{dep_name}-src"
             if dep_src.is_dir():
-                cm_key = dep_name.upper().replace("-", "_")
+                cm_key = dep_name.upper()
                 wheel_cmd.extend(
                     [
                         "--config-setting",

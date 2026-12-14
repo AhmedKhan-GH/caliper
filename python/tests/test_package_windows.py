@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import importlib.util
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -23,7 +25,7 @@ sys.modules["package_windows"] = pw
 _SPEC.loader.exec_module(pw)
 
 
-def _make_fake_build_dir(root: Path, *, include_mcp: bool = True) -> Path:
+def _make_fake_build_dir(root: Path, *, include_mcp: bool = True, include_icon: bool = True) -> Path:
     build_dir = root / "build"
     (build_dir / "assets" / "fonts").mkdir(parents=True)
     (build_dir / "assets" / "icons").mkdir(parents=True)
@@ -34,7 +36,8 @@ def _make_fake_build_dir(root: Path, *, include_mcp: bool = True) -> Path:
     if include_mcp:
         (build_dir / "caliper-mcp.exe").write_bytes(b"MZ-caliper-mcp")
     (build_dir / "assets" / "fonts" / "IBMPlexSansCondensed-Regular.ttf").write_bytes(b"font-data")
-    pw._write_solid_png(build_dir / "assets" / "icons" / "caliper-icon-minerals-256.png", 64, 64)
+    if include_icon:
+        pw._write_solid_png(build_dir / "assets" / "icons" / "caliper-icon-minerals-256.png", 64, 64)
     (build_dir / "instruments" / "hello_world" / "hello_world.dll").write_bytes(b"MZ-hello")
     (build_dir / "instruments" / "hello_world" / "hello_world.caliper.toml").write_text(
         'id = "ai.caliperapp.hello-world"\n', encoding="utf-8"
@@ -160,7 +163,7 @@ def test_forbidden_dll_rejection_in_stage_and_archive(tmp_path: Path, forbidden_
 
 
 def test_forbidden_dll_rejected_in_wheel_during_package_release(tmp_path: Path) -> None:
-    build_dir = _make_fake_build_dir(tmp_path)
+    build_dir = _make_fake_build_dir(tmp_path, include_icon=False)
     vc_dir = _make_fake_vc_redist(tmp_path)
     cpp_dir = _make_fake_cpp_prefix(tmp_path)
     wheel_dir = tmp_path / "wheels"
@@ -213,7 +216,106 @@ def test_sdk_version_discovery_and_minimum_check(tmp_path: Path) -> None:
         )
 
 
+def test_sdk_22h2_pe_version_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    kits = tmp_path / "kits" / "bin"
+    tool_22h2 = kits / "10.0.22621.0" / "x64" / "signtool.exe"
+    tool_22h2.parent.mkdir(parents=True)
+    tool_22h2.write_bytes(b"signtool-22h2")
+
+    # Below minimum PE build (10.0.22621.754 < 10.0.22621.755) is rejected.
+    monkeypatch.setattr(pw, "read_pe_file_version", lambda _p: (10, 0, 22621, 754))
+    with pytest.raises(pw.PackageError, match="not found"):
+        pw.find_windows_sdk_tool(
+            "signtool.exe",
+            min_version=pw.MIN_SIGNTOOL_SDK_VERSION,
+            env={},
+            kits_roots=[kits],
+        )
+    with pytest.raises(pw.PackageError, match="10.0.22621.754"):
+        pw.find_windows_sdk_tool(
+            "signtool.exe",
+            override=tool_22h2,
+            min_version=pw.MIN_SIGNTOOL_SDK_VERSION,
+        )
+
+    # Exact minimum (10.0.22621.755) and newer (10.0.22621.2428) pass even under 10.0.22621.0\.
+    for pe_ver in ((10, 0, 22621, 755), (10, 0, 22621, 2428)):
+        monkeypatch.setattr(pw, "read_pe_file_version", lambda _p, v=pe_ver: v)
+        assert (
+            pw.find_windows_sdk_tool(
+                "signtool.exe",
+                min_version=pw.MIN_SIGNTOOL_SDK_VERSION,
+                env={},
+                kits_roots=[kits],
+            )
+            == tool_22h2
+        )
+        assert (
+            pw.find_windows_sdk_tool(
+                "signtool.exe",
+                override=tool_22h2,
+                min_version=pw.MIN_SIGNTOOL_SDK_VERSION,
+            )
+            == tool_22h2.resolve()
+        )
+
+    # Missing PE metadata falls back to path version (10.0.22621.0 < 10.0.22621.755).
+    monkeypatch.setattr(pw, "read_pe_file_version", lambda _p: None)
+    with pytest.raises(pw.PackageError, match="10.0.22621.0"):
+        pw.find_windows_sdk_tool(
+            "signtool.exe",
+            override=tool_22h2,
+            min_version=pw.MIN_SIGNTOOL_SDK_VERSION,
+        )
+
+
+def test_read_pe_file_version_unpacks_vs_fixedfileinfo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_exe = tmp_path / "signtool.exe"
+    fake_exe.write_bytes(b"MZ")
+
+    ffi = pw._VSFixedFileInfo()
+    ffi.dwSignature = 0xFEEF04BD
+    ffi.dwFileVersionMS = (10 << 16) | 0
+    ffi.dwFileVersionLS = (22621 << 16) | 755
+    ffi_bytes = bytes(ffi)
+
+    class _FakeFunc:
+        def __init__(self, impl) -> None:
+            self._impl = impl
+            self.argtypes = None
+            self.restype = None
+
+        def __call__(self, *args):
+            return self._impl(*args)
+
+    class _FakeVersionDll:
+        def __init__(self, dll_name: str) -> None:
+            assert dll_name == "version.dll"
+            self.GetFileVersionInfoSizeW = _FakeFunc(lambda _path, _handle: len(ffi_bytes))
+
+            def _get_info(_path, _handle, size, buf):
+                assert size == len(ffi_bytes)
+                ctypes.memmove(buf, ffi_bytes, len(ffi_bytes))
+                return 1
+
+            def _ver_query(buf, sub_block, lp_buf_ref, buf_len_ref):
+                assert sub_block == "\\"
+                lp_buf_ref._obj.value = ctypes.addressof(buf)
+                buf_len_ref._obj.value = len(ffi_bytes)
+                return 1
+
+            self.GetFileVersionInfoW = _FakeFunc(_get_info)
+            self.VerQueryValueW = _FakeFunc(_ver_query)
+
+    monkeypatch.setattr(pw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(pw.ctypes, "WinDLL", _FakeVersionDll, raising=False)
+    assert pw.read_pe_file_version(fake_exe) == (10, 0, 22621, 755)
+
+
 def test_unsigned_dry_run_archive_assembly_and_sha256sums(tmp_path: Path) -> None:
+    pytest.importorskip("PIL.Image")
     build_dir = _make_fake_build_dir(tmp_path)
     vc_dir = _make_fake_vc_redist(tmp_path)
     cpp_dir = _make_fake_cpp_prefix(tmp_path)
@@ -246,7 +348,7 @@ def test_unsigned_dry_run_archive_assembly_and_sha256sums(tmp_path: Path) -> Non
     assert len(calls) == 1
     assert Path(calls[0][0]).name == "makeappx.exe"
     assert calls[0][1] == "pack"
-    assert "/nv" in calls[0]
+    assert "/nv" not in calls[0]
 
     with zipfile.ZipFile(out_dir / pw.DESKTOP_ZIP_NAME) as zf:
         names = set(zf.namelist())
@@ -270,6 +372,11 @@ def test_unsigned_dry_run_archive_assembly_and_sha256sums(tmp_path: Path) -> Non
         assert "Assets/Square150x150Logo.png" in names
         assert "bin/caliper.exe" in names
         assert "bin/caliper.com" in names
+        for icon_name, expected_w, expected_h in pw.MSIX_ICON_SPECS:
+            raw = zf.read(f"Assets/{icon_name}")
+            assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+            assert raw[12:16] == b"IHDR"
+            assert struct.unpack(">II", raw[16:24]) == (expected_w, expected_h)
 
     with zipfile.ZipFile(out_dir / pw.CPP_ZIP_NAME) as zf:
         names = set(zf.namelist())
@@ -298,7 +405,7 @@ def test_unsigned_dry_run_archive_assembly_and_sha256sums(tmp_path: Path) -> Non
 
 
 def test_signed_release_commands_vc_redist_exclusion_wheel_record_and_sha256_order(tmp_path: Path) -> None:
-    build_dir = _make_fake_build_dir(tmp_path)
+    build_dir = _make_fake_build_dir(tmp_path, include_icon=False)
     vc_dir = _make_fake_vc_redist(tmp_path)
     cpp_dir = _make_fake_cpp_prefix(tmp_path)
     wheel_dir = tmp_path / "wheels"
@@ -431,7 +538,14 @@ def test_signed_release_commands_vc_redist_exclusion_wheel_record_and_sha256_ord
     assert sums_map[wheel_path.name] == pw.sha256_file(out_wheel)
 
 
-def test_missing_rfc3161_timestamp_fails_verification(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "verify_stdout",
+    [
+        "File is not timestamped.\nSuccessfully verified",
+        "Successfully verified",
+    ],
+)
+def test_missing_rfc3161_timestamp_fails_verification(tmp_path: Path, verify_stdout: str) -> None:
     target = tmp_path / "caliper.exe"
     target.write_bytes(b"MZ")
     signtool = _make_fake_tool(tmp_path, "signtool.exe")
@@ -442,7 +556,7 @@ def test_missing_rfc3161_timestamp_fails_verification(tmp_path: Path) -> None:
 
     def no_timestamp_runner(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
         if cmd[1] == "verify":
-            return subprocess.CompletedProcess(cmd, 0, stdout="Successfully verified", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=verify_stdout, stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="Signed", stderr="")
 
     with pytest.raises(pw.PackageError, match="no RFC 3161 timestamp"):
@@ -493,6 +607,81 @@ def test_vc_redist_discovery_prefers_latest_version_from_env(tmp_path: Path) -> 
     assert pw.find_vc_redist_dir(env={"VCINSTALLDIR": str(vc_install)}) == new_crt
 
 
+def test_vc_redist_fallback_sorts_by_msvc_version(tmp_path: Path) -> None:
+    vs_root = tmp_path / "VisualStudio"
+    old_crt = vs_root / "2022" / "Enterprise" / "VC" / "Redist" / "MSVC" / "14.38.33130" / "x64" / "Microsoft.VC143.CRT"
+    new_crt = vs_root / "2022" / "Enterprise" / "VC" / "Redist" / "MSVC" / "14.42.34433" / "x64" / "Microsoft.VC143.CRT"
+    mid_crt = vs_root / "2022" / "Enterprise" / "VC" / "Redist" / "MSVC" / "14.40.33807" / "x64" / "Microsoft.VC143.CRT"
+    for directory in (old_crt, new_crt, mid_crt):
+        directory.mkdir(parents=True)
+        for dll in pw.VC_REDIST_DLLS:
+            (directory / dll).write_bytes(b"dll")
+
+    assert pw.find_vc_redist_dir(env={}, vs_roots=[vs_root]) == new_crt
+
+
+def test_generate_msix_icons_requires_pillow_for_mismatched_dimensions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    monkeypatch.setitem(sys.modules, "PIL.Image", None)
+
+    src_256 = tmp_path / "icon-256.png"
+    pw._write_solid_png(src_256, 256, 256)
+    with pytest.raises(pw.PackageError, match="Pillow is required"):
+        pw.generate_msix_icons(tmp_path / "assets-fail", src_256)
+
+    # Exact-dimension PNG works without Pillow.
+    src_50 = tmp_path / "icon-50.png"
+    pw._write_solid_png(src_50, 50, 50)
+    monkeypatch.setattr(pw, "MSIX_ICON_SPECS", (("StoreLogo.png", 50, 50),))
+    out_exact = pw.generate_msix_icons(tmp_path / "assets-exact", src_50)
+    assert len(out_exact) == 1
+    assert pw._read_png_dimensions(out_exact[0]) == (50, 50)
+
+    # Missing source_icon generates exact-dimension solid PNGs without Pillow.
+    monkeypatch.undo()
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    monkeypatch.setitem(sys.modules, "PIL.Image", None)
+    out_solid = pw.generate_msix_icons(tmp_path / "assets-solid", None)
+    assert [pw._read_png_dimensions(p) for p in out_solid] == [
+        (w, h) for _, w, h in pw.MSIX_ICON_SPECS
+    ]
+
+
+def test_generate_msix_icons_resizes_with_pillow(tmp_path: Path) -> None:
+    pytest.importorskip("PIL.Image")
+    src_256 = tmp_path / "icon-256.png"
+    pw._write_solid_png(src_256, 256, 256)
+    outputs = pw.generate_msix_icons(tmp_path / "assets-pil", src_256)
+    assert [p.name for p in outputs] == [name for name, _, _ in pw.MSIX_ICON_SPECS]
+    assert [pw._read_png_dimensions(p) for p in outputs] == [
+        (w, h) for _, w, h in pw.MSIX_ICON_SPECS
+    ]
+
+
+def test_build_wheel_preserves_hyphen_in_fetchcontent_cache_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_dir = tmp_path / "build"
+    vk_src = build_dir / "_deps" / "vulkan-headers-src"
+    vk_src.mkdir(parents=True)
+    captured: list[list[str]] = []
+
+    monkeypatch.setattr(pw.shutil, "which", lambda name: f"/fake/{name}")
+    monkeypatch.setattr(pw, "_run_with_retry", lambda cmd, **kw: captured.append(list(cmd)))
+    fake_whl = tmp_path / "work" / "wheels" / "caliper-0.1.0-cp312-cp312-win_amd64.whl"
+    monkeypatch.setattr(pw, "_resolve_wheel_from_dir", lambda _d: fake_whl)
+
+    res = pw._build_wheel(tmp_path / "work", "3.12", build_dir=build_dir)
+    assert res == fake_whl
+    assert len(captured) == 1
+    cmd = captured[0]
+    expected_arg = f"cmake.define.FETCHCONTENT_SOURCE_DIR_VULKAN-HEADERS={vk_src.as_posix()}"
+    assert expected_arg in cmd
+    assert all("VULKAN_HEADERS" not in part for part in cmd)
+
+
 def test_stage_desktop_without_mcp_and_with_web_dist(tmp_path: Path) -> None:
     build_dir = _make_fake_build_dir(tmp_path, include_mcp=False)
     vc_dir = _make_fake_vc_redist(tmp_path) / "x64" / "Microsoft.VC143.CRT"
@@ -511,6 +700,7 @@ def test_stage_desktop_without_mcp_and_with_web_dist(tmp_path: Path) -> None:
         package_web_dir=pkg_web,
     )
     assert not (stage / "bin" / "caliper-mcp.exe").exists()
+    assert (stage / "bin" / "assets" / "icons" / "caliper-icon-minerals-256.png").is_file()
     assert (stage / "bin" / "web" / "index.html").is_file()
     assert (stage / "bin" / "web" / "caliper-views.wasm").is_file()
 
@@ -522,7 +712,7 @@ def test_skip_wheel_and_cli_defaults(tmp_path: Path) -> None:
     assert args.publisher == pw.DEFAULT_PUBLISHER
     assert not args.unsigned
 
-    build_dir = _make_fake_build_dir(tmp_path, include_mcp=False)
+    build_dir = _make_fake_build_dir(tmp_path, include_mcp=False, include_icon=False)
     vc_dir = _make_fake_vc_redist(tmp_path)
     cpp_dir = _make_fake_cpp_prefix(tmp_path)
     makeappx = _make_fake_tool(tmp_path, "makeappx.exe")
