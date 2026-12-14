@@ -1594,6 +1594,7 @@ struct UiFrameResult {
     UiDiagnostic error;
     std::vector<UiStateWrite> state_writes;
     std::set<std::string> state_reads;
+    std::set<std::string> param_reads;
     std::set<std::string> key_space_reads;
     std::optional<UiPickWrite> pick_write;
     std::vector<UiPickWrite> pick_writes;

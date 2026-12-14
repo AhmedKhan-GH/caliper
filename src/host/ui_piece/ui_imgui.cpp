@@ -1215,6 +1215,11 @@ void ImGuiUiBackend::commit_key_mask_frame() {
     finish_key_mask_frame(true);
 }
 
+bool ImGuiUiBackend::release_key_mask_frame() {
+    defer_key_mask_commit = false;
+    return std::exchange(key_mask_frame_active_, false);
+}
+
 std::uint64_t ImGuiUiBackend::key_mask_readback_bytes() const {
     return scene_provider_ ? scene_provider_->key_mask_readback_bytes() : 0;
 }
@@ -2305,15 +2310,38 @@ struct UiPanelHost::Impl {
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> pending_scene_sources;
     UiPanelDrawOutput pending_output;
     // Display snapshot at the script frame of a pending upload, its read
-    // dependencies, and the keys that a scan staged for it.
+    // dependencies, and any staged scan state.
     nlohmann::json pending_states;
+    std::map<std::string, double> pending_params;
     std::map<std::string, UiKeySpaceSnapshot> pending_key_spaces;
     nlohmann::json pending_selections;
     std::string pending_run;
     std::optional<std::int64_t> pending_cursor_step;
     std::set<std::string> pending_state_reads;
+    std::set<std::string> pending_param_reads;
     std::set<std::string> pending_key_space_reads;
-    std::set<std::string> pending_scan_keys;
+    std::set<std::string> pending_mutated_mask_spaces;
+    UiStagedScan pending_staged_scan;
+    UiStagedScan active_scan;
+    bool pending_key_mask_frame = false;
+
+    void clear_pending_upload(UiSceneProvider* provider) {
+        if (std::exchange(pending_key_mask_frame, false) && provider)
+            provider->finish_key_mask_frame(false);
+        pending_states = nullptr;
+        pending_params.clear();
+        pending_key_spaces.clear();
+        pending_selections = nullptr;
+        pending_run.clear();
+        pending_cursor_step.reset();
+        pending_state_reads.clear();
+        pending_param_reads.clear();
+        pending_key_space_reads.clear();
+        pending_mutated_mask_spaces.clear();
+        pending_staged_scan.clear();
+    }
+
+    ~Impl() { clear_pending_upload(scene_provider); }
     std::int64_t upload_start = 0;
     std::function<bool()> uploads_done;
     std::optional<std::int64_t> shown_step;
@@ -2390,6 +2418,8 @@ void UiPanelHost::set_piece(
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload(impl_->scene_provider);
+    impl_->active_scan.clear();
     impl_->shown_input.reset();
     impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
@@ -2419,6 +2449,8 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload(impl_->scene_provider);
+    impl_->active_scan.clear();
     impl_->shown_input.reset();
     impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
@@ -2443,6 +2475,8 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload(impl_->scene_provider);
+    impl_->active_scan.clear();
     impl_->shown_input.reset();
     impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
@@ -2612,6 +2646,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.empty_state = out.source_gate.unavailable;
         if (out.source_gate.unavailable) {
             impl_->scan_writes.clear();
+            impl_->active_scan.clear();
             impl_->last_good_frame.clear();
             impl_->shown_input.reset();
             impl_->shown_scene_sources.reset();
@@ -2658,16 +2693,24 @@ UiPanelDrawOutput UiPanelHost::draw(
             caliper_host::ViewLoading::observe(out.source_gate, true);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
+    const bool pending_run_or_cursor_changed =
+        input.run != impl_->pending_run || held_step != impl_->pending_cursor_step;
     if (impl_->pending_frame.valid() && (!impl_->pending_frame.belongs_to(parent.imgui) ||
-        out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
+        out.source_gate.unavailable || pending_run_or_cursor_changed ||
+        after_cursor(impl_->pending_output.source_gate.step) ||
         (out.source_gate.complete() && out.source_gate.step != impl_->pending_output.source_gate.step))) {
-        // A destination change or a cursor move can invalidate an outstanding upload.
+        // A destination change, run switch, or cursor move can invalidate an outstanding upload.
         impl_->pending_frame.clear();
+        impl_->clear_pending_upload(impl_->scene_provider);
         impl_->image_pool.discard_pending();
         impl_->pending_input.reset();
         impl_->pending_scene_sources.reset();
         impl_->pending_output = {};
         impl_->uploads_done = {};
+        if (pending_run_or_cursor_changed) {
+            impl_->scan_writes.clear();
+            impl_->active_scan.clear();
+        }
     }
     const bool upload_pending = impl_->pending_frame.valid();
     const bool source_wait = !out.source_gate.complete() &&
@@ -2692,34 +2735,36 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_input = std::move(impl_->pending_input);
             impl_->shown_scene_sources = std::move(impl_->pending_scene_sources);
             out = std::move(impl_->pending_output);
-            // Keep display edits made while the frame waited. A scan staged
-            // its keys privately, so those inputs are not display values.
+            // Keep display edits made while the frame waited. Compare against
+            // pre-overlay display states and keep staged scan writes separate.
             const UiDispatchSnapshot pending_snapshot{
                 impl_->pending_states,
+                impl_->pending_params,
                 impl_->pending_key_spaces,
                 impl_->pending_selections,
                 impl_->pending_run,
                 impl_->pending_cursor_step,
             };
-            filter_published_outputs(
+            const auto filter = filter_published_outputs(
                 pending_snapshot,
                 make_dispatch_snapshot(input),
-                [&](const std::string& id) { return impl_->pending_scan_keys.count(id) > 0; },
                 impl_->pending_state_reads,
+                impl_->pending_param_reads,
                 impl_->pending_key_space_reads,
+                impl_->pending_staged_scan.active() ? &impl_->pending_staged_scan : nullptr,
                 out.state_writes,
                 out.pick_writes,
                 out.pick_write,
+                out.cursor_writes,
                 out.commands,
-                out.commands_queued);
-            impl_->pending_states = nullptr;
-            impl_->pending_key_spaces.clear();
-            impl_->pending_selections = nullptr;
-            impl_->pending_run.clear();
-            impl_->pending_cursor_step.reset();
-            impl_->pending_state_reads.clear();
-            impl_->pending_key_space_reads.clear();
-            impl_->pending_scan_keys.clear();
+                out.commands_queued,
+                impl_->pending_mutated_mask_spaces);
+            const bool commit_masks = !filter.dropped_effects && !filter.dropped_picks && !filter.key_space_conflict;
+            if (std::exchange(impl_->pending_key_mask_frame, false) && impl_->scene_provider)
+                impl_->scene_provider->finish_key_mask_frame(commit_masks);
+            if (impl_->scene_provider && !filter.skipped_mask_spaces.empty())
+                impl_->scene_provider->skip_key_mask_merge(filter.skipped_mask_spaces);
+            impl_->clear_pending_upload(impl_->scene_provider);
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;
@@ -2752,6 +2797,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
+    if (impl_->active_scan.active() &&
+        staged_scan_stale(impl_->active_scan, make_dispatch_snapshot(input))) {
+        impl_->scan_writes.clear();
+        impl_->active_scan.clear();
+    }
     if (!impl_->scan_writes.empty()) {
         for (const auto& [id, value] : impl_->scan_writes.items())
             adjusted_input->states[id] = value;
@@ -3121,8 +3171,13 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 
     if (res.scan) {
-        for (const auto& write : res.state_writes)
+        if (!impl_->active_scan.has_origin)
+            impl_->active_scan.capture_origin(make_dispatch_snapshot(input));
+        impl_->active_scan.record_reads(res.state_reads, res.param_reads, res.key_space_reads);
+        for (const auto& write : res.state_writes) {
             impl_->scan_writes[write.id] = write.value;
+            impl_->active_scan.writes[write.id] = write.value;
+        }
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend, true);
         backend.reset();
@@ -3136,7 +3191,15 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
     out.plots3d = std::move(backend->plots3d);
-    backend->commit_key_mask_frame();
+    struct PendingMaskGuard {
+        UiSceneProvider* provider = nullptr;
+        bool active = false;
+        void finish(bool commit) {
+            if (std::exchange(active, false) && provider) provider->finish_key_mask_frame(commit);
+        }
+        bool release() { return std::exchange(active, false); }
+        ~PendingMaskGuard() { finish(false); }
+    } key_mask_guard{impl_->scene_provider, impl_->scene_provider && backend->release_key_mask_frame()};
     backend->finalize_areas();
     out.area_links = std::move(backend->area_links);
     backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
@@ -3160,6 +3223,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             if (current == out.state_writes.end()) out.state_writes.push_back({write_id, value});
         }
         impl_->scan_writes.clear();
+        impl_->active_scan.clear();
     };
     // GPU queue order is the barrier for source textures and scene buffers.
     // The destination acknowledges registered image uploads.
@@ -3196,15 +3260,20 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->uploads_done = std::move(done);
         out.state_writes = std::move(res.state_writes);
         impl_->pending_states = input.states;
+        impl_->pending_params = input.params;
         impl_->pending_key_spaces = input.key_spaces;
         impl_->pending_selections = input.selections;
         impl_->pending_run = input.run;
         impl_->pending_cursor_step = held_step;
         impl_->pending_state_reads = std::move(res.state_reads);
+        impl_->pending_param_reads = std::move(res.param_reads);
         impl_->pending_key_space_reads = std::move(res.key_space_reads);
-        impl_->pending_scan_keys.clear();
-        for (const auto& [id, value] : impl_->scan_writes.items()) impl_->pending_scan_keys.insert(id);
-        flush_scan_writes();
+        impl_->pending_mutated_mask_spaces = impl_->scene_provider
+            ? impl_->scene_provider->mutated_key_mask_spaces() : std::set<std::string>{};
+        impl_->pending_staged_scan = std::move(impl_->active_scan);
+        impl_->active_scan.clear();
+        impl_->scan_writes.clear();
+        impl_->pending_key_mask_frame = key_mask_guard.release();
         out.pick_write = std::move(res.pick_write);
         out.pick_writes = std::move(res.pick_writes);
         out.hover_pick = std::move(res.hover_pick);
@@ -3217,6 +3286,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
+    key_mask_guard.finish(true);
     impl_->shown_step = out.source_gate.step;
     impl_->shown_revision = active_input->source_revision;
     impl_->shown_input = retain_input();
@@ -3296,6 +3366,8 @@ void UiPanelHost::reset_frames() {
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload(impl_->scene_provider);
+    impl_->active_scan.clear();
     impl_->image_pool.discard_pending();
     impl_->shown_input.reset();
     impl_->pending_input.reset();

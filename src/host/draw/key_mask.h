@@ -5,6 +5,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 
 namespace caliper_draw {
@@ -41,7 +42,8 @@ public:
     std::shared_ptr<const caliper_pick::MaskSnapshot> snapshot(const std::string& name);
     void mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy, std::uint64_t hover_seq, std::uint64_t selection_seq,
                 bool mirror_hover = true, bool mirror_selection = true);
-    std::uint64_t change(Space& space, bool selection = false);
+    std::uint64_t change(Space& space, bool selection = false, bool from_mirror = false);
+    const std::set<std::string>& mutated_selection_spaces() const { return frame_mutated_selection_spaces_; }
     bool operation(Space& space, std::uint32_t operation, caliper_gfx::Texture ids = {},
                    std::uint32_t pick_id = 0, int x = -1, int y = -1, caliper_gfx::Buffer keys = {});
     // Native waits only for the script copy, after all GPU highlight passes submit.
@@ -62,6 +64,7 @@ private:
     caliper_gfx::Buffer empty_keys_;
     std::map<std::string, Space> spaces_;
     std::map<std::string, Space> saved_spaces_;
+    std::set<std::string> frame_mutated_selection_spaces_;
     bool frame_active_ = false;
     std::uint64_t version_ = 0, frame_ = 0;
     std::uint64_t readback_bytes_ = 0;

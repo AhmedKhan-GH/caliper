@@ -239,6 +239,7 @@ public:
     virtual bool begin_key_mask_frame() { return true; }
     virtual void finish_key_mask_frame(bool) {}
     virtual void skip_key_mask_merge(const std::set<std::string>& /*spaces*/) {}
+    virtual std::set<std::string> mutated_key_mask_spaces() const { return {}; }
     virtual std::uint64_t key_mask_readback_bytes() const { return 0; }
     virtual std::uint64_t key_mask_memory() const { return 0; }
 

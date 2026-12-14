@@ -174,6 +174,7 @@ struct UiVm::Impl {
     std::uint64_t working_picks_next_seq = 0;
     std::vector<UiStateWrite> state_writes;
     std::set<std::string> state_reads;
+    std::set<std::string> param_reads;
     std::set<std::string> key_space_reads;
     std::optional<UiPickWrite> pending_pick_write;
     std::vector<UiPickWrite> pending_pick_writes;
@@ -193,11 +194,15 @@ struct UiVm::Impl {
     void record_nan_source(std::string label);
     void record_state_read(const std::string& key) {
         if (state_reads.insert(key).second)
-            state_bytes_used += key.size() + sizeof(std::string);
+            state_bytes_used += key.size() + sizeof(std::string) + 4 * sizeof(void*);
+    }
+    void record_param_read(const std::string& key) {
+        if (param_reads.insert(key).second)
+            state_bytes_used += key.size() + sizeof(std::string) + 4 * sizeof(void*);
     }
     void record_key_space_read(const std::string& space) {
         if (key_space_reads.insert(space).second)
-            state_bytes_used += space.size() + sizeof(std::string);
+            state_bytes_used += space.size() + sizeof(std::string) + 4 * sizeof(void*);
     }
 
     std::string resolve_key_space(std::string_view raw, std::string_view fallback = "default") const;

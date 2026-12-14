@@ -3,6 +3,7 @@
 #include "blueprint_test_data.h"
 #include "export_service.h"
 #include "live/live_scene.h"
+#include "live/ui_scene_host.h"
 #include "draw/draw_host.h"
 #include "draw/library_pieces.h"
 #include "draw/key_mask.h"
@@ -833,5 +834,95 @@ TEST_CASE("GPU custom position opt-in preserves hover and click without a positi
         REQUIRE(view.read_pixels(&late, &why));
         CHECK(late == before);
     }
+}
+
+TEST_CASE("ui_scene_host: mask rollback and clear-all skip never clobber sibling global masks (F2, F3)") {
+    Pool pool;
+    auto* offscreen = canvas();
+    if (!offscreen) {
+        MESSAGE("Skipping Metal UiSceneHost mask merge test: no Metal device");
+        return;
+    }
+    auto backend = caliper_gfx::make_metal_backend(offscreen->native_device(), offscreen->native_queue());
+    REQUIRE(backend != nullptr);
+    offscreen->with_context([&] {
+    caliper_live_views::UiSceneHost scene_host;
+    scene_host.set_backend(backend.get(), caliper_gfx::shaders::kMetalPrograms);
+    auto* masks = scene_host.ensure_key_masks();
+    REQUIRE(masks != nullptr);
+
+    auto make_mask = [](std::uint32_t key, std::uint64_t version) {
+        auto m = std::make_shared<caliper_pick::MaskSnapshot>();
+        m->capacity = 32;
+        m->count = 1;
+        m->version = version;
+        m->bits = {1u << key};
+        return m;
+    };
+
+    // Frame 0: establish saved_spaces_ with space "a" selecting key 1 and space "b" selecting key 2.
+    auto snap_a_old = make_mask(1, 1);
+    auto snap_b_old = make_mask(2, 1);
+    masks->mirror("a", *snap_a_old, 1, 1, false, true);
+    masks->mirror("b", *snap_b_old, 1, 1, false, true);
+    auto* space_a = masks->ensure("a", 32);
+    auto* space_b = masks->ensure("b", 32);
+    REQUIRE(space_a != nullptr);
+    REQUIRE(space_b != nullptr);
+    const auto keep_a = space_a->consumer;
+    const auto keep_b = space_b->consumer;
+    masks->readback(1);
+    REQUIRE(masks->snapshot("a")->selected(1));
+    REQUIRE(masks->snapshot("b")->selected(2));
+
+    // Another panel updates global space "b" to key 3.
+    std::map<std::string, caliper_ui::UiKeySpaceSnapshot> global_spaces;
+    global_spaces["a"].mask = make_mask(1, 1);
+    global_spaces["b"].mask = make_mask(3, 5);
+
+    // Begin mask frame, mirror "b" (must NOT count as a GPU mutation), and mutate "a" on GPU.
+    REQUIRE(scene_host.begin_key_mask_frame());
+    auto snap_b_mirror = make_mask(4, 2);
+    masks->mirror("b", *snap_b_mirror, 2, 2, false, true);
+    CHECK(scene_host.mutated_key_mask_spaces().empty());
+
+    space_a = masks->ensure("a", 32);
+    REQUIRE(space_a != nullptr);
+    masks->change(*space_a, true);
+    REQUIRE(masks->operation(*space_a, 0));
+    CHECK(scene_host.mutated_key_mask_spaces() == std::set<std::string>{"a"});
+
+    // Roll back: finish_key_mask_frame(false) restores saved_spaces_ and sets skip_all_mask_merges.
+    scene_host.finish_key_mask_frame(false);
+    CHECK(scene_host.mutated_key_mask_spaces().empty());
+    scene_host.merge_key_masks(&global_spaces);
+    REQUIRE(global_spaces["b"].mask != nullptr);
+    CHECK(global_spaces["b"].mask->selected(3));
+    CHECK_FALSE(global_spaces["b"].mask->selected(2));
+
+    // Clear-all skip ("") suppresses merge for all spaces even after commit.
+    REQUIRE(scene_host.begin_key_mask_frame());
+    space_a = masks->ensure("a", 32);
+    REQUIRE(space_a != nullptr);
+    masks->change(*space_a, true);
+    REQUIRE(masks->operation(*space_a, 0));
+    scene_host.finish_key_mask_frame(true);
+    scene_host.skip_key_mask_merge({""});
+    scene_host.merge_key_masks(&global_spaces);
+    CHECK(global_spaces["a"].mask->selected(1));
+    CHECK(global_spaces["b"].mask->selected(3));
+
+    // Subsequent clean commit resets skip_all_mask_merges and merges "a" (while skipping "b").
+    REQUIRE(scene_host.begin_key_mask_frame());
+    auto snap_a_new = make_mask(6, 10);
+    masks->mirror("a", *snap_a_new, 3, 3, false, true);
+    scene_host.finish_key_mask_frame(true);
+    scene_host.skip_key_mask_merge({"b"});
+    scene_host.merge_key_masks(&global_spaces);
+    CHECK(global_spaces["a"].mask->selected(6));
+    CHECK(global_spaces["b"].mask->selected(3));
+
+    scene_host.reset();
+    });
 }
 #endif

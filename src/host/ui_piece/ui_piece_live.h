@@ -4,6 +4,7 @@
 #include "ui_piece/ui_piece_input.h"
 #include "ui_piece/ui_piece_replay.h"
 #include "ui_piece/ui_piece_service.h"
+#include "ui_piece/ui_snapshot_filter.h"
 
 #include <future>
 
@@ -33,17 +34,22 @@ private:
         UiPieceReplay pixels;
         UiPanelDrawOutput output;
         std::shared_ptr<UiFrameInput> sources;
+        nlohmann::json display_states = nlohmann::json::object();
         std::shared_ptr<const UiSceneProvider::SourceSnapshot> scene;
         std::set<std::string> state_reads;
+        std::set<std::string> param_reads;
         std::set<std::string> key_space_reads;
+        std::set<std::string> mutated_mask_spaces;
         std::uint64_t dismissal = 0;
     };
     struct PendingScan {
         caliper::LoadStage stage{caliper::LoadStageId::scan, {}};
         UiFrameInput source;
+        nlohmann::json display_states = nlohmann::json::object();
         std::vector<UiStateWrite> state_writes;
         std::vector<UiCommandCall> commands;
         std::set<std::string> state_reads;
+        std::set<std::string> param_reads;
         std::set<std::string> key_space_reads;
     };
 
@@ -74,7 +80,7 @@ private:
     std::function<bool()> uploads_;
     bool mask_open_ = false;
     bool retry_ = false;
-    nlohmann::json scan_ = nlohmann::json::object();
+    UiStagedScan scan_;
     std::optional<PendingScan> pending_scan_;
 };
 

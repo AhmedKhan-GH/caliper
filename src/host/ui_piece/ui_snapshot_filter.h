@@ -17,10 +17,67 @@ namespace caliper_ui {
 
 struct UiDispatchSnapshot {
     const nlohmann::json& states;
+    const std::map<std::string, double>& params;
     const std::map<std::string, UiKeySpaceSnapshot>& key_spaces;
     const nlohmann::json& selections;
     std::string_view run;
     std::optional<std::int64_t> cursor_step;
+};
+
+struct UiStagedScan {
+    nlohmann::json writes = nlohmann::json::object();
+    // Pre-overlay display snapshot captured at the first staged scan stage.
+    bool has_origin = false;
+    nlohmann::json origin_states = nlohmann::json::object();
+    std::map<std::string, double> origin_params;
+    std::map<std::string, UiKeySpaceSnapshot> origin_key_spaces;
+    nlohmann::json origin_selections = nlohmann::json::object();
+    std::string origin_run;
+    std::optional<std::int64_t> origin_cursor_step;
+    // Accumulated read dependencies across completed scan stages.
+    std::set<std::string> state_reads;
+    std::set<std::string> param_reads;
+    std::set<std::string> key_space_reads;
+
+    bool active() const { return has_origin || (writes.is_object() && !writes.empty()); }
+    bool has_writes() const { return writes.is_object() && !writes.empty(); }
+
+    void clear() {
+        writes = nlohmann::json::object();
+        has_origin = false;
+        origin_states = nlohmann::json::object();
+        origin_params.clear();
+        origin_key_spaces.clear();
+        origin_selections = nlohmann::json::object();
+        origin_run.clear();
+        origin_cursor_step.reset();
+        state_reads.clear();
+        param_reads.clear();
+        key_space_reads.clear();
+    }
+
+    void capture_origin(const UiDispatchSnapshot& snap) {
+        has_origin = true;
+        origin_states = snap.states;
+        origin_params = snap.params;
+        origin_key_spaces = snap.key_spaces;
+        origin_selections = snap.selections;
+        origin_run = std::string(snap.run);
+        origin_cursor_step = snap.cursor_step;
+    }
+
+    void record_reads(const std::set<std::string>& states,
+                      const std::set<std::string>& params,
+                      const std::set<std::string>& key_spaces) {
+        state_reads.insert(states.begin(), states.end());
+        param_reads.insert(params.begin(), params.end());
+        key_space_reads.insert(key_spaces.begin(), key_spaces.end());
+    }
+
+    UiDispatchSnapshot origin_snapshot() const {
+        return {origin_states, origin_params, origin_key_spaces, origin_selections,
+                origin_run, origin_cursor_step};
+    }
 };
 
 struct UiSnapshotFilterResult {
@@ -36,7 +93,12 @@ inline std::optional<std::int64_t> ui_cursor_step(const UiFrameInput& input) {
 }
 
 inline UiDispatchSnapshot make_dispatch_snapshot(const UiFrameInput& input) {
-    return {input.states, input.key_spaces, input.selections, input.run, ui_cursor_step(input)};
+    return {input.states, input.params, input.key_spaces, input.selections, input.run, ui_cursor_step(input)};
+}
+
+inline UiDispatchSnapshot make_dispatch_snapshot(const UiFrameInput& input,
+                                                 const nlohmann::json& display_states) {
+    return {display_states, input.params, input.key_spaces, input.selections, input.run, ui_cursor_step(input)};
 }
 
 inline bool state_key_changed(const nlohmann::json& before_states,
@@ -50,6 +112,19 @@ inline bool state_key_changed(const nlohmann::json& before_states,
     const bool has_now = now_obj && now != now_states.end();
     if (!has_before) return has_now;
     return !has_now || *before != *now;
+}
+
+inline bool param_key_changed(const std::map<std::string, double>& before_params,
+                              const std::map<std::string, double>& now_params,
+                              const std::string& id) {
+    const auto before = before_params.find(id);
+    const auto now = now_params.find(id);
+    const bool has_before = before != before_params.end();
+    const bool has_now = now != now_params.end();
+    if (!has_before) return has_now;
+    if (!has_now) return true;
+    return before->second != now->second &&
+           !(std::isnan(before->second) && std::isnan(now->second));
 }
 
 inline bool same_opt_double(const std::optional<double>& a, const std::optional<double>& b) {
@@ -109,14 +184,17 @@ inline bool mask_matches_selection(const caliper_pick::MaskSnapshot& mask,
         keys.push_back(*sel->key);
     if (keys.empty() && sel->index)
         keys.push_back(UiPickKey::from_int(*sel->index));
-    std::uint32_t int_count = 0;
+    std::set<std::uint32_t> unique_keys;
     for (const auto& k : keys) {
         const auto v = k.as_int();
-        if (!v || *v < 0 || *v >= caliper_pick::kMaskKeysMax) return false;
-        if (!mask.selected(std::uint32_t(*v))) return false;
-        ++int_count;
+        if (!v || *v < 0 || *v >= caliper_pick::kMaskKeysMax) return true;
+        unique_keys.insert(std::uint32_t(*v));
     }
-    return mask.count == int_count;
+    if (mask.count != unique_keys.size()) return false;
+    for (const std::uint32_t k : unique_keys) {
+        if (!mask.selected(k)) return false;
+    }
+    return true;
 }
 
 inline bool same_mask_selection(const UiKeySpaceSnapshot* before, const UiKeySpaceSnapshot* now) {
@@ -219,16 +297,26 @@ inline bool selection_space_changed(const std::map<std::string, UiKeySpaceSnapsh
             return true;
         }
     }
+    const auto is_unmanaged_space = [&](const std::string& space) {
+        return before_spaces.find(space) == before_spaces.end() &&
+               now_spaces.find(space) == now_spaces.end();
+    };
     const bool b_obj = before_selections.is_object();
     const bool n_obj = now_selections.is_object();
     auto check_legacy_panel = [&](const std::string& pid) {
         const auto bit = b_obj ? before_selections.find(pid) : before_selections.end();
         const auto nit = n_obj ? now_selections.find(pid) : now_selections.end();
-        const nlohmann::json* b_val = (b_obj && bit != before_selections.end()) ? &(*bit) : nullptr;
-        const nlohmann::json* n_val = (n_obj && nit != now_selections.end()) ? &(*nit) : nullptr;
-        const bool relevant = (pid == target) ||
-            (b_val && legacy_selection_space(*b_val) == target) ||
-            (n_val && legacy_selection_space(*n_val) == target);
+        const nlohmann::json* b_val =
+            (b_obj && bit != before_selections.end() && bit->is_object()) ? &(*bit) : nullptr;
+        const nlohmann::json* n_val =
+            (n_obj && nit != now_selections.end() && nit->is_object()) ? &(*nit) : nullptr;
+        const bool b_unmanaged = b_val && is_unmanaged_space(legacy_selection_space(*b_val));
+        const bool n_unmanaged = n_val && is_unmanaged_space(legacy_selection_space(*n_val));
+        if (!b_unmanaged && !n_unmanaged) return false;
+        const bool relevant =
+            (pid == target && is_unmanaged_space(target)) ||
+            (b_unmanaged && legacy_selection_space(*b_val) == target) ||
+            (n_unmanaged && legacy_selection_space(*n_val) == target);
         if (!relevant) return false;
         if ((b_val == nullptr) != (n_val == nullptr)) return true;
         return b_val && *b_val != *n_val;
@@ -249,21 +337,56 @@ inline std::string pick_write_target_space(const UiPickWrite& pw) {
     return pw.space.empty() ? std::string("default") : pw.space;
 }
 
-template <class IsScanKey>
+inline bool staged_scan_stale(const UiStagedScan& scan,
+                              const UiDispatchSnapshot& now,
+                              bool* out_key_space_conflict = nullptr) {
+    if (!scan.active()) return false;
+    if (!scan.has_origin) return true;
+    const UiDispatchSnapshot origin = scan.origin_snapshot();
+    if (origin.run != now.run || origin.cursor_step != now.cursor_step) return true;
+    for (const auto& id : scan.state_reads) {
+        if (state_key_changed(origin.states, now.states, id)) return true;
+    }
+    if (scan.writes.is_object()) {
+        for (const auto& [id, _] : scan.writes.items()) {
+            if (state_key_changed(origin.states, now.states, id)) return true;
+        }
+    }
+    for (const auto& key : scan.param_reads) {
+        if (param_key_changed(origin.params, now.params, key)) return true;
+    }
+    for (const auto& space : scan.key_space_reads) {
+        if (selection_space_changed(origin.key_spaces, origin.selections,
+                                    now.key_spaces, now.selections, space)) {
+            if (out_key_space_conflict) *out_key_space_conflict = true;
+            return true;
+        }
+    }
+    return false;
+}
+
 inline bool scan_stage_stale(const UiDispatchSnapshot& before,
                              const UiDispatchSnapshot& now,
-                             const IsScanKey& is_scan_key,
+                             const UiStagedScan* staged_scan,
                              const std::set<std::string>& state_reads,
+                             const std::set<std::string>& param_reads,
                              const std::set<std::string>& key_space_reads,
                              const std::vector<UiStateWrite>& state_writes) {
     if (before.run != now.run || before.cursor_step != now.cursor_step) return true;
+    if (staged_scan && staged_scan_stale(*staged_scan, now)) return true;
+    if (staged_scan && staged_scan->writes.is_object()) {
+        for (const auto& [id, _] : staged_scan->writes.items()) {
+            if (state_key_changed(before.states, now.states, id)) return true;
+        }
+    }
     for (const auto& id : state_reads) {
-        if (is_scan_key(id)) continue;
         if (state_key_changed(before.states, now.states, id)) return true;
     }
     for (const auto& write : state_writes) {
-        if (is_scan_key(write.id)) continue;
         if (state_key_changed(before.states, now.states, write.id)) return true;
+    }
+    for (const auto& key : param_reads) {
+        if (param_key_changed(before.params, now.params, key)) return true;
     }
     for (const auto& space : key_space_reads) {
         if (selection_space_changed(before.key_spaces, before.selections,
@@ -274,26 +397,47 @@ inline bool scan_stage_stale(const UiDispatchSnapshot& before,
     return false;
 }
 
-template <class IsScanKey>
 inline UiSnapshotFilterResult filter_published_outputs(
     const UiDispatchSnapshot& before,
     const UiDispatchSnapshot& now,
-    const IsScanKey& is_scan_key,
     const std::set<std::string>& state_reads,
+    const std::set<std::string>& param_reads,
     const std::set<std::string>& key_space_reads,
+    const UiStagedScan* staged_scan,
     std::vector<UiStateWrite>& state_writes,
     std::vector<UiPickWrite>& pick_writes,
     std::optional<UiPickWrite>& pick_write,
+    std::vector<UiCursorWrite>& cursor_writes,
     std::vector<UiCommandCall>& commands,
-    std::size_t& commands_queued) {
+    std::size_t& commands_queued,
+    const std::set<std::string>& mutated_mask_spaces = {}) {
     UiSnapshotFilterResult res;
     res.changed_spaces = changed_selection_spaces(before.key_spaces, now.key_spaces);
     res.skipped_mask_spaces = res.changed_spaces;
 
     bool stale = (before.run != now.run || before.cursor_step != now.cursor_step);
+    bool staged_scan_valid = false;
+    if (staged_scan && staged_scan->active()) {
+        bool scan_key_space_conflict = false;
+        staged_scan_valid = !staged_scan_stale(*staged_scan, now, &scan_key_space_conflict);
+        if (staged_scan_valid && staged_scan->writes.is_object()) {
+            for (const auto& [id, _] : staged_scan->writes.items()) {
+                if (state_key_changed(before.states, now.states, id)) {
+                    staged_scan_valid = false;
+                    break;
+                }
+            }
+        }
+        if (scan_key_space_conflict) {
+            res.key_space_conflict = true;
+            const auto scan_changed =
+                changed_selection_spaces(staged_scan->origin_key_spaces, now.key_spaces);
+            res.skipped_mask_spaces.insert(scan_changed.begin(), scan_changed.end());
+        }
+        if (!staged_scan_valid) stale = true;
+    }
     if (!stale) {
         for (const auto& id : state_reads) {
-            if (is_scan_key(id)) continue;
             if (state_key_changed(before.states, now.states, id)) {
                 stale = true;
                 break;
@@ -302,8 +446,15 @@ inline UiSnapshotFilterResult filter_published_outputs(
     }
     if (!stale) {
         for (const auto& write : state_writes) {
-            if (is_scan_key(write.id)) continue;
             if (state_key_changed(before.states, now.states, write.id)) {
+                stale = true;
+                break;
+            }
+        }
+    }
+    if (!stale) {
+        for (const auto& key : param_reads) {
+            if (param_key_changed(before.params, now.params, key)) {
                 stale = true;
                 break;
             }
@@ -330,33 +481,56 @@ inline UiSnapshotFilterResult filter_published_outputs(
     } else if (pick_write.has_value()) {
         check_pick(*pick_write);
     }
+    for (const auto& space : mutated_mask_spaces) {
+        if (res.changed_spaces.count(space) > 0 ||
+            selection_space_changed(before.key_spaces, before.selections,
+                                    now.key_spaces, now.selections, space)) {
+            res.key_space_conflict = true;
+            stale = true;
+            res.skipped_mask_spaces.insert(space);
+        }
+    }
 
     if (!stale) {
+        if (staged_scan_valid && staged_scan && staged_scan->has_writes()) {
+            for (const auto& entry : staged_scan->writes.items()) {
+                const std::string& id = entry.key();
+                if (std::none_of(state_writes.begin(), state_writes.end(),
+                                 [&](const auto& w) { return w.id == id; })) {
+                    state_writes.push_back({id, entry.value()});
+                }
+            }
+        }
         if (!pick_writes.empty()) pick_write = pick_writes.back();
         return res;
     }
 
     res.dropped_effects = true;
-    // Drop all non-scan state writes atomically so paired or derived keys never mix.
-    state_writes.erase(
-        std::remove_if(state_writes.begin(), state_writes.end(),
-                       [&](const UiStateWrite& w) { return !is_scan_key(w.id); }),
-        state_writes.end());
+    // Drop all writes emitted by the stale final frame atomically so paired or
+    // derived keys (including final-frame overwrites of scan keys) never leak.
+    state_writes.clear();
+    if (staged_scan_valid && staged_scan && staged_scan->has_writes()) {
+        for (const auto& [id, value] : staged_scan->writes.items()) {
+            state_writes.push_back({id, value});
+        }
+    }
 
     if (!pick_writes.empty() || pick_write.has_value()) {
         res.dropped_picks = true;
         for (const auto& pw : pick_writes) {
-            const std::string target = pick_write_target_space(pw);
-            if (!target.empty()) res.skipped_mask_spaces.insert(target);
+            res.skipped_mask_spaces.insert(pick_write_target_space(pw));
         }
         if (pick_write.has_value()) {
-            const std::string target = pick_write_target_space(*pick_write);
-            if (!target.empty()) res.skipped_mask_spaces.insert(target);
+            res.skipped_mask_spaces.insert(pick_write_target_space(*pick_write));
         }
         pick_writes.clear();
         pick_write.reset();
     }
+    for (const auto& space : mutated_mask_spaces) {
+        res.skipped_mask_spaces.insert(space);
+    }
 
+    cursor_writes.clear();
     commands.clear();
     commands_queued = 0;
     return res;

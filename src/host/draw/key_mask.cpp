@@ -83,10 +83,18 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> KeyMasks::snapshot(const std::
     return it == spaces_.end() ? nullptr : it->second.snapshot;
 }
 
-std::uint64_t KeyMasks::change(Space& space, bool selection) {
+std::uint64_t KeyMasks::change(Space& space, bool selection, bool from_mirror) {
     space.version = ++version_;
     space.changed_frame = frame_;
     (selection ? space.selection_version : space.hover_version) = space.version;
+    if (selection && !from_mirror && frame_active_) {
+        for (const auto& [name, entry] : spaces_) {
+            if (&entry == &space) {
+                frame_mutated_selection_spaces_.insert(name);
+                break;
+            }
+        }
+    }
     return space.version;
 }
 
@@ -107,7 +115,7 @@ void KeyMasks::mirror(const std::string& name, const caliper_pick::MaskSnapshot&
         if (!mirror_selection || (gfx_.write_buffer(space->buffer, 4, &copy.count, 4) &&
             (words.empty() || gfx_.write_buffer(space->buffer, 16, words.data(), words.size() * 4)))) {
             space->cpu_selection_seq = selection_seq;
-            if (mirror_selection) change(*space, true);
+            if (mirror_selection) change(*space, true, true);
         }
     }
     const auto version = std::uint32_t(space->version);
@@ -150,6 +158,7 @@ bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids
 
 bool KeyMasks::begin_frame() {
     if (frame_active_) return false;
+    frame_mutated_selection_spaces_.clear();
     for (const auto& [name, space] : spaces_) {
         auto saved = space;
         saved.buffer = gfx_.create_buffer({kMaskBytes, gfx::kStorage, false, "saved key-space mask"});
@@ -198,6 +207,7 @@ void KeyMasks::finish_frame(bool commit) {
     for (auto& [name, space] : saved_spaces_)
         if (space.buffer) gfx_.release(space.buffer);
     saved_spaces_.clear();
+    frame_mutated_selection_spaces_.clear();
     frame_active_ = false;
 }
 

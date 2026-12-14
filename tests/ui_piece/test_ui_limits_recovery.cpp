@@ -2826,15 +2826,17 @@ return {
     }
 }
 
-TEST_CASE("ui_piece: UiVm records state_reads and key_space_reads per frame") {
+TEST_CASE("ui_piece: UiVm records state_reads, param_reads, and key_space_reads per frame") {
     caliper_ui::UiVm vm;
-    REQUIRE_MESSAGE(vm.load(R"luau(
+    const char* kReadSrc = R"luau(
 --!strict
 return { draw = function(_ctx: UiContext): ()
     local step_mode = state.get("mode")
     if step_mode == "specific" then
         local _a = state.get("present_key")
         local _b = state.get("missing_key")
+        local _p = params.get("gain")
+        local _pm = params.get("missing_param")
         local _s = picks.selection("items")
         local _c = picks.count("cloud")
         local _v = picks.version("ver_space")
@@ -2843,7 +2845,8 @@ return { draw = function(_ctx: UiContext): ()
     end
     ui.text("Reads")
 end }
-)luau"), vm.diagnostic().message);
+)luau";
+    REQUIRE_MESSAGE(vm.load(kReadSrc), vm.diagnostic().message);
 
     struct NullBackend final : caliper_ui::UiBackend {
         void text(std::string_view, bool, bool) override {}
@@ -2857,23 +2860,43 @@ end }
 
     caliper_ui::UiFrameInput input;
     input.states = {{"mode", "specific"}, {"present_key", 42}, {"unread_key", 99}};
+    input.params = {{"gain", 1.5}, {"unread_param", 2.0}};
     const auto res1 = vm.frame(input, backend);
     REQUIRE_MESSAGE(res1.ok(), res1.error.message);
     CHECK(res1.state_reads.count("mode") == 1);
     CHECK(res1.state_reads.count("present_key") == 1);
     CHECK(res1.state_reads.count("missing_key") == 1);
     CHECK(res1.state_reads.count("unread_key") == 0);
+    CHECK(res1.param_reads.count("gain") == 1);
+    CHECK(res1.param_reads.count("missing_param") == 1);
+    CHECK(res1.param_reads.count("unread_param") == 0);
     CHECK(res1.key_space_reads.count("items") == 1);
     CHECK(res1.key_space_reads.count("cloud") == 1);
     CHECK(res1.key_space_reads.count("ver_space") == 1);
     CHECK(res1.key_space_reads.count("") == 0);
+    // Node overhead for 8 unique std::set entries (3 state + 2 param + 3 key_space) is included in frame_host_bytes.
+    CHECK(res1.frame_host_bytes >= 8u * (sizeof(std::string) + 4u * sizeof(void*)));
 
     // Next frame resets read sets and records wildcard selection read.
     input.states["mode"] = "wildcard";
     const auto res2 = vm.frame(input, backend);
     REQUIRE_MESSAGE(res2.ok(), res2.error.message);
     CHECK(res2.state_reads == std::set<std::string>{"mode"});
+    CHECK(res2.param_reads.empty());
     CHECK(res2.key_space_reads == std::set<std::string>{""});
+
+    // Reload closes the VM cleanly (F7) and starts with empty read sets.
+    REQUIRE_MESSAGE(vm.load(R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    ui.text("Reloaded")
+end }
+)luau"), vm.diagnostic().message);
+    const auto res3 = vm.frame(input, backend);
+    REQUIRE_MESSAGE(res3.ok(), res3.error.message);
+    CHECK(res3.state_reads.empty());
+    CHECK(res3.param_reads.empty());
+    CHECK(res3.key_space_reads.empty());
 }
 
 TEST_CASE("ui_piece: a held upload filters stale pick writes, commands, and paired state writes") {
@@ -3005,13 +3028,15 @@ end }
             host.set_scene_provider(&provider);
             host.set_piece("upload_cmd", "upload_cmd", R"luau(
 --!strict
-return { draw = function(_ctx: UiContext): ()
+return { draw = function(ctx: UiContext): ()
     local x = state.get("probe_x") :: number
     local sel = picks.selection("items")
     canvas.begin("candidate", 200, 120)
-    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.rect_filled(10, 10, 80, 40, if ctx.run == "run_b" then 0xFF2266CC else 0xFF228844)
     canvas.finish()
-    cmd.run("run.set_param", { x = x, sel = if sel and sel.key then sel.key else -1 })
+    if ctx.run == "run_a" then
+        cmd.run("run.set_param", { x = x, sel = if sel and sel.key then sel.key else -1 })
+    end
 end }
 )luau");
             REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
@@ -3052,6 +3077,10 @@ end }
             } else {
                 CHECK(out.commands.empty());
                 CHECK(out.commands_queued == 0);
+                if (mode == 2) {
+                    CHECK(draw_data_has_color(ImGui::GetDrawData(), 0xFF2266CCu));
+                    CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
+                }
             }
         }
     }
@@ -3111,5 +3140,338 @@ end }
         REQUIRE(out.state_writes.size() == 1);
         CHECK(out.state_writes.front().id == "scan_acc");
         CHECK(out.state_writes.front().value == 7);
+    }
+
+    SUBCASE("held upload defers key-mask commit across wait and rolls back on stale promotion or cleanup (F3, F7)") {
+        struct MaskUploadProvider final : caliper_ui::UiSceneProvider {
+            bool complete = false;
+            int begins = 0;
+            int commits = 0;
+            int rollbacks = 0;
+            std::set<std::string> skipped;
+            std::set<std::string> mutated_spaces;
+
+            std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+            BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+                const caliper_ui::UiLookColors&) override { return {}; }
+            void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+            void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+            std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+            std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+            caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+            void abort_viewport() override {}
+            bool begin_key_mask_frame() override { ++begins; return true; }
+            void finish_key_mask_frame(bool commit) override {
+                if (commit) ++commits;
+                else ++rollbacks;
+            }
+            void skip_key_mask_merge(const std::set<std::string>& spaces) override {
+                skipped.insert(spaces.begin(), spaces.end());
+            }
+            std::set<std::string> mutated_key_mask_spaces() const override { return mutated_spaces; }
+        };
+
+        // 1) Stale promotion rolls back deferred key masks and skips conflicting spaces.
+        {
+            MaskUploadProvider provider;
+            provider.mutated_spaces = {"items"};
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&provider);
+            host.set_piece("upload_mask_stale", "upload_mask_stale", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local gain = params.get("gain") or 0
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("y", gain * 2)
+    cursor.set({ step = 7 })
+    cmd.run("run.set_param", { gain = gain })
+end }
+)luau");
+            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+            caliper_ui::UiFrameInput input;
+            input.panel_id = "mask_panel";
+            input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            input.params = {{"gain", 2.0}};
+            input.cursor.has_history = true;
+            input.cursor.steps = {4, 7};
+            input.cursor.step = 4;
+            input.cursor.live = false;
+            auto draw = [&] {
+                ui.new_frame();
+                ImGui::Begin("Mask Stale");
+                auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+                ImGui::End();
+                ui.end_frame();
+                return out;
+            };
+
+            const auto waiting = draw();
+            REQUIRE(waiting.loading);
+            CHECK(provider.begins == 1);
+            CHECK(provider.commits == 0);
+            CHECK(provider.rollbacks == 0);
+
+            // External edit to read param "gain" while upload waits.
+            input.params["gain"] = 5.0;
+            provider.complete = true;
+            const auto promoted = draw();
+            REQUIRE_FALSE(promoted.loading);
+            CHECK(promoted.state_writes.empty());
+            CHECK(promoted.cursor_writes.empty());
+            CHECK(promoted.commands.empty());
+            CHECK(promoted.commands_queued == 0);
+            CHECK(provider.commits == 0);
+            CHECK(provider.rollbacks == 1);
+            CHECK(provider.skipped.count("items") == 1);
+        }
+
+        // 2) Clean promotion commits deferred key masks and keeps cursor_writes/commands.
+        {
+            MaskUploadProvider provider;
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&provider);
+            host.set_piece("upload_mask_clean", "upload_mask_clean", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local gain = params.get("gain") or 0
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("y", gain * 2)
+    cursor.set({ step = 7 })
+end }
+)luau");
+            caliper_ui::UiFrameInput input;
+            input.panel_id = "mask_clean";
+            input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            input.params = {{"gain", 2.0}, {"other", 1.0}};
+            input.cursor.has_history = true;
+            input.cursor.steps = {4, 7};
+            input.cursor.step = 4;
+            input.cursor.live = false;
+            auto draw = [&] {
+                ui.new_frame();
+                ImGui::Begin("Mask Clean");
+                auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+                ImGui::End();
+                ui.end_frame();
+                return out;
+            };
+
+            REQUIRE(draw().loading);
+            CHECK(provider.commits == 0);
+            CHECK(provider.rollbacks == 0);
+            input.params["other"] = 9.0;
+            input.key_spaces["unrelated"].selection = make_pick("unrelated", 11);
+            input.key_spaces["unrelated"].selection_seq = 2;
+            provider.complete = true;
+            const auto promoted = draw();
+            REQUIRE_FALSE(promoted.loading);
+            CHECK(promoted.state_writes.size() == 1);
+            REQUIRE(promoted.cursor_writes.size() == 1);
+            CHECK(promoted.cursor_writes.front().step == 7);
+            CHECK(provider.commits == 1);
+            CHECK(provider.rollbacks == 0);
+            CHECK(provider.skipped.count("unrelated") == 1);
+        }
+
+        // 3) Teardown/reset paths (reset_frames, set_piece, set_refused, set_foreign_review, ~UiPanelHost)
+        //    roll back an open deferred key-mask frame without leaking it (F3, F7).
+        for (const int teardown : {0, 1, 2, 3, 4}) {
+            CAPTURE(teardown);
+            MaskUploadProvider provider;
+            HeadlessImGui ui;
+            {
+                caliper_ui::UiPanelHost host;
+                host.set_scene_provider(&provider);
+                host.set_piece("upload_teardown", "upload_teardown", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+end }
+)luau");
+                caliper_ui::UiFrameInput input;
+                input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+                ui.new_frame();
+                ImGui::Begin("Teardown");
+                const auto waiting = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+                ImGui::End();
+                ui.end_frame();
+                REQUIRE(waiting.loading);
+                CHECK(provider.commits == 0);
+                CHECK(provider.rollbacks == 0);
+
+                if (teardown == 0) host.reset_frames();
+                else if (teardown == 1) host.set_piece("other", "other", "return { draw = function(_ctx: UiContext) end }");
+                else if (teardown == 2) host.set_refused("refused", {"E_REFUSED", "Refused"});
+                else if (teardown == 3) {
+                    caliper_ui::UiForeignReviewInfo info;
+                    info.program_id = "foreign";
+                    host.set_foreign_review(std::move(info));
+                }
+                // teardown == 4 tests ~UiPanelHost().
+            }
+            CHECK(provider.commits == 0);
+            CHECK(provider.rollbacks == 1);
+        }
+    }
+
+    SUBCASE("held upload cross-run scan invalidation, final-frame overwrite, and external scan edit (F4)") {
+        // 1) Cross-run switch invalidates held frame and clears staged scan keys (zero leak into run_b).
+        {
+            UploadProvider provider;
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&provider);
+            host.set_piece("upload_cross_run_scan", "upload_cross_run_scan", R"luau(
+--!strict
+return { draw = function(ctx: UiContext): ()
+    local acc = state.get("scan_acc") :: string?
+    if not acc then
+        state.set("scan_acc", (ctx.run or "") .. "_staged")
+        ui.scan_progress(1, 2)
+        return
+    end
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, if ctx.run == "run_b" then 0xFF2266CC else 0xFF228844)
+    canvas.finish()
+    state.set("published_acc", acc)
+end }
+)luau");
+            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+            caliper_ui::UiFrameInput input;
+            input.run = "run_a";
+            input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            auto draw = [&] {
+                ui.new_frame();
+                ImGui::Begin("Cross Run Scan");
+                auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+                ImGui::End();
+                ui.end_frame();
+                return out;
+            };
+
+            REQUIRE(draw().loading);   // Stage 0 on run_a stages scan_acc = "run_a_staged".
+            REQUIRE(draw().loading);   // Final frame on run_a waits for upload.
+
+            // Switch to run_b before upload completes: pending frame invalidates and scan clears.
+            input.run = "run_b";
+            provider.complete = true;
+            const auto stage0_b = draw();
+            REQUIRE(stage0_b.loading);
+            CHECK(stage0_b.state_writes.empty());
+
+            // Next draw completes run_b cleanly with "run_b_staged" (never "run_a_staged").
+            const auto done_b = draw();
+            REQUIRE_FALSE(done_b.loading);
+            bool saw_scan = false;
+            bool saw_pub = false;
+            for (const auto& w : done_b.state_writes) {
+                if (w.id == "scan_acc") {
+                    saw_scan = true;
+                    CHECK(w.value == "run_b_staged");
+                }
+                if (w.id == "published_acc") {
+                    saw_pub = true;
+                    CHECK(w.value == "run_b_staged");
+                }
+            }
+            CHECK(saw_scan);
+            CHECK(saw_pub);
+        }
+
+        // 2) Stale final-frame overwrite of a scan key drops; only uncorrupted staged value survives.
+        {
+            UploadProvider provider;
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&provider);
+            host.set_piece("upload_scan_overwrite", "upload_scan_overwrite", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local acc = state.get("scan_acc") :: number?
+    if not acc then
+        state.set("scan_acc", 7)
+        ui.scan_progress(1, 2)
+        return
+    end
+    local k1 = state.get("k1") :: number
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("scan_acc", k1 * 100)
+    state.set("k2", k1 * 10 + acc)
+end }
+)luau");
+            caliper_ui::UiFrameInput input;
+            input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            input.states = {{"k1", 1}, {"k2", 0}};
+            auto draw = [&] {
+                ui.new_frame();
+                ImGui::Begin("Scan Overwrite");
+                auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+                ImGui::End();
+                ui.end_frame();
+                return out;
+            };
+
+            REQUIRE(draw().loading);  // Stage 0 stages scan_acc = 7.
+            REQUIRE(draw().loading);  // Final frame waits with k1 = 1, writing scan_acc = 100, k2 = 17.
+            input.states["k1"] = 3;
+            provider.complete = true;
+            const auto out = draw();
+            REQUIRE_FALSE(out.loading);
+            REQUIRE(out.state_writes.size() == 1);
+            CHECK(out.state_writes.front().id == "scan_acc");
+            CHECK(out.state_writes.front().value == 7);
+        }
+
+        // 3) External display edit to scan_acc while upload waits wins over staged scan_acc.
+        {
+            UploadProvider provider;
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&provider);
+            host.set_piece("upload_scan_ext_edit", "upload_scan_ext_edit", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local acc = state.get("scan_acc") :: number?
+    if not acc then
+        state.set("scan_acc", 7)
+        ui.scan_progress(1, 2)
+        return
+    end
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("derived", acc * 2)
+end }
+)luau");
+            caliper_ui::UiFrameInput input;
+            input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            auto draw = [&] {
+                ui.new_frame();
+                ImGui::Begin("Scan Ext Edit");
+                auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+                ImGui::End();
+                ui.end_frame();
+                return out;
+            };
+
+            REQUIRE(draw().loading);  // Stage 0 stages scan_acc = 7.
+            REQUIRE(draw().loading);  // Final frame waits for upload.
+            input.states["scan_acc"] = 99;
+            provider.complete = true;
+            const auto out = draw();
+            REQUIRE_FALSE(out.loading);
+            CHECK(out.state_writes.empty());
+        }
     }
 }
