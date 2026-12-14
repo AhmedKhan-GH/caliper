@@ -1049,8 +1049,19 @@ public:
         // server listens, so that no request finds it without one.
         api_.set_command_gateway(session_->command_gateway());
 #if CALIPER_WITH_BUILDER
-        // The modules of the UI pieces of the library and of this workspace, by hash, for Caliper Web.
-        api_.set_blueprint_module([workspace = session_->workspace()](std::string_view hash, std::string* bytes) {
+        // The modules of the UI pieces of the library and of the current workspace, by hash, for
+        // Caliper Web. The server thread reads the workspace when the request arrives, because a
+        // workspace switch replaces the session (see the gateway rebind after it).
+        {
+            std::lock_guard<std::mutex> lock(module_workspace_->m);
+            module_workspace_->path = session_->workspace();
+        }
+        api_.set_blueprint_module([shared = module_workspace_](std::string_view hash, std::string* bytes) {
+            std::string workspace;
+            {
+                std::lock_guard<std::mutex> lock(shared->m);
+                workspace = shared->path;
+            }
             return caliper_builder::find_piece_module(caliper_builder::PieceLibrary::builtin(), workspace, hash, bytes);
         });
 #endif
@@ -1375,6 +1386,12 @@ public:
 #endif
         blueprint_page_->set_project_name(project_name());
         if (api_.running()) api_.set_command_gateway(session_->command_gateway());
+#if CALIPER_WITH_BUILDER
+        {
+            std::lock_guard<std::mutex> lock(module_workspace_->m);
+            module_workspace_->path = session_->workspace();
+        }
+#endif
     }
 
     // Who uses a Caliper API that the app started without --api: the side
@@ -3388,6 +3405,12 @@ private:
     std::string blueprint_entry_;          // the manifest id of the blueprint-based instrument the page shows, or ""
     uint64_t instruments_saved_ = 0;  // AppSession::instruments_saved() when last listed
     caliper_host::AppApi api_;        // Caliper API (--api); not running without it
+    // The workspace whose pieces' modules the API's module route serves; read on the server thread.
+    struct ModuleWorkspace {
+        std::mutex m;
+        std::string path;
+    };
+    std::shared_ptr<ModuleWorkspace> module_workspace_ = std::make_shared<ModuleWorkspace>();
     caliper_host::WindowCaptures captures_;   // the API's and the session's captures of the window's frame
     std::unique_ptr<caliper_host::AppSession> session_ =
         std::make_unique<caliper_host::AppSession>();       // the builder session of the workspace

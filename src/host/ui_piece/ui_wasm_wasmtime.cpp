@@ -82,7 +82,8 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         call->fired = false;
         calls_.insert(call);
-        if (call->guard.deadline) cv_.notify_one();
+        // A deadline sets the watchdog's next wake; a cancel that came before the call is due at once.
+        if (call->guard.deadline || call->due()) cv_.notify_one();
     }
 
     void end(CallState* call) {
@@ -325,8 +326,10 @@ public:
     std::unique_ptr<Instance> instantiate(std::uint32_t min_pages, std::uint32_t max_pages,
                                           const CallGuard& guard, std::string& error) override {
         wasmtime_store_t* store = wasmtime_store_new(Engine::get().raw(), nullptr, nullptr);
-        // One memory of at most max_pages, one instance, and the engine's default table limits.
-        wasmtime_store_limiter(store, static_cast<std::int64_t>(max_pages) * kPageBytes, -1, 1, -1, 1);
+        // One memory of at most max_pages and one instance. Tables get the WebAssembly JS API's
+        // implementation limits, which browsers enforce, so both hosts refuse the same growth:
+        // 10,000,000 elements per table and 100,000 tables.
+        wasmtime_store_limiter(store, static_cast<std::int64_t>(max_pages) * kPageBytes, 10'000'000, 1, 100'000, 1);
         auto instance = std::make_unique<WtInstance>(store);
         if (!instance->start(module_, min_pages, max_pages, guard, error)) return nullptr;
         return instance;

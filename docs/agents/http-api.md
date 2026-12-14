@@ -122,7 +122,7 @@ The browser session has three tokens, and the app holds one browser session at m
 
 - The launch code of the Open in browser link opens `GET /v0/blueprint`, which does not use it up, and `POST /v0/session`, which uses it up.
 - The browser session token runs from origin `ui`, as the app's own UI does. It comes only in the `Authorization` header. Thus the page keeps it in its memory and never puts it in an address. It runs only the commands of the app's own instrument page, project tabs and review cards, and the run commands, listed below. It also reads `GET /v0/approvals/{id}` and the page, and it ends its session with `DELETE /v0/session`.
-- The asset token opens only the three view files, in the query of their addresses.
+- The asset token opens only the three view files and the compiled modules of UI pieces (`GET /v0/blueprint-module/<sha256>.wasm`), in the query of their addresses.
 
 Every other route and command is refused with 403, and the stream refuses all three tokens. When a request with one of them carries an `Origin` header, it must be the server itself (`http://127.0.0.1:<port>` or `http://localhost:<port>`), not another loopback page. The session ends, and its tokens answer 401 on every route at once, in these cases:
 

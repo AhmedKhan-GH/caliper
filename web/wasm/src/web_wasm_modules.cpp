@@ -140,11 +140,14 @@ public:
             error = err;
             return false;
         }
-        // The binding sized `results` from the signature; the types come from there too.
+        // The binding sized and typed `results` from the signature; each result fills only the field
+        // of its type (an f64 result can be NaN or out of the i32 range).
         for (std::size_t i = 0; i < results.size(); ++i) {
-            results[i].f64 = out[i];
-            results[i].f32 = static_cast<float>(out[i]);
-            results[i].i32 = static_cast<std::int32_t>(out[i]);
+            switch (results[i].type) {
+                case ValType::F64: results[i].f64 = out[i]; break;
+                case ValType::F32: results[i].f32 = static_cast<float>(out[i]); break;
+                default: results[i].i32 = static_cast<std::int32_t>(out[i]); break;
+            }
         }
         return true;
     }

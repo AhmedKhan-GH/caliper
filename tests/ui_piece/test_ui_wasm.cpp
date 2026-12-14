@@ -81,7 +81,17 @@ TEST_CASE("ui_wasm: calls pass numbers and in-out buffers and keep state between
     CHECK(vm.frame(input, backend).guard_usage.at("module_memory_bytes").used == 65536);
 }
 
-TEST_CASE("ui_wasm: argument errors name the export and keep the instance usable") {
+TEST_CASE("ui_wasm: an argument error leaves the instance usable") {
+    caliper_ui::UiVm vm;
+    const caliper_ui::UiFrameResult res = run(vm, R"luau(
+        local any: any = m
+        assert(not pcall(function() any:call("add", 1) end))
+        assert(not pcall(function() any:call("add", "x", 2) end))
+        assert(m:call("add", 1, 2) == 3))luau");
+    CHECK_MESSAGE(res.ok(), res.error.code << ": " << res.error.message);
+}
+
+TEST_CASE("ui_wasm: argument errors name the export") {
     const struct {
         const char* call;
         const char* expect;
@@ -181,6 +191,8 @@ TEST_CASE("ui_wasm: a trap fails the instance until the next load") {
         const caliper_ui::UiFrameResult again = vm.frame(input, backend);
         CHECK_FALSE(again.ok());
         CHECK(again.error.message.find("trapped") != std::string::npos);
+        // A new load starts new instances, so the failure ends there.
+        CHECK(run(vm, "assert(m:call(\"add\", 1, 2) == 3)").ok());
     }
 }
 
@@ -191,6 +203,24 @@ TEST_CASE("ui_wasm: guest memory stays under its cap and guest pointers are chec
         assert(m:call("grow", 100) == -1)
         assert(m:call("grow", 15) == 1)
         assert(m:call("grow", 1) == -1))luau").ok());
+
+    // Without a declared maximum, the host's share is the cap: 64 MiB for one module, and 32 MiB each
+    // for two (in 64 KiB pages: 1024 and 512).
+    {
+        caliper_ui::UiVm v;
+        v.set_modules({caliper_ui::UiModuleFile{"a", fixture("no_max.wasm")}});
+        REQUIRE(v.load("local a = wasm.open(\"a\")\nassert(a:call(\"grow\", 1023) == 1)\n"
+                       "assert(a:call(\"grow\", 1) == -1)\nreturn { draw = function(ctx: UiContext): () end }\n"));
+        caliper_ui::UiVm w;
+        w.set_modules({caliper_ui::UiModuleFile{"a", fixture("no_max.wasm")},
+                       caliper_ui::UiModuleFile{"b", fixture("no_max.wasm")}});
+        REQUIRE_MESSAGE(
+            w.load("local a, b = wasm.open(\"a\"), wasm.open(\"b\")\n"
+                   "assert(a:call(\"grow\", 511) == 1 and b:call(\"grow\", 511) == 1)\n"
+                   "assert(a:call(\"grow\", 1) == -1 and b:call(\"grow\", 1) == -1)\n"
+                   "return { draw = function(ctx: UiContext): () end }\n"),
+            w.diagnostic().message);
+    }
 
     for (int mode : {1, 2}) {
         CAPTURE(mode);
@@ -258,6 +288,16 @@ TEST_CASE("ui_wasm: cancel stops a call in flight from another thread") {
 
 #endif
 
+#ifndef __EMSCRIPTEN__  // the page compiles each load; only Caliper App keeps compiled modules
+TEST_CASE("ui_wasm: a compiled module is shared while a VM uses it") {
+    std::string error;
+    const std::string bytes = fixture("basic.wasm");
+    const std::shared_ptr<caliper_ui::wasm::Module> first = caliper_ui::wasm::compile_module(bytes, error);
+    REQUIRE(first);
+    CHECK(caliper_ui::wasm::compile_module(bytes, error) == first);
+}
+#endif
+
 TEST_CASE("ui_wasm: the type checker knows the wasm global") {
     CHECK(caliper_ui::check_and_compile_ui_piece(piece("local x: number = m:call(\"add\", 1, 2)")).ok());
     const caliper_ui::UiCheckResult bad = caliper_ui::check_and_compile_ui_piece(piece("wasm.open(5)"));
@@ -270,7 +310,7 @@ TEST_CASE("ui_wasm: the type checker knows the wasm global") {
 TEST_CASE("ui_wasm: a build without module support refuses a piece with modules") {
     caliper_ui::UiVm vm;
     vm.set_modules({caliper_ui::UiModuleFile{"basic", fixture("basic.wasm")}});
-    CHECK_FALSE(vm.load("return { draw = function(ctx: UiContext): () end }\n"));
+    CHECK_FALSE(vm.load(piece("m:call(\"add\", 1, 2)")));  // it type-checks, then the build refuses it
     CHECK(vm.diagnostic().code == caliper_codes::kProgramUiModulesUnavailable);
 }
 

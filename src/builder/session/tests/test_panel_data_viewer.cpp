@@ -4,6 +4,7 @@
 // inline piece with its newest resource, the review state of a foreign blueprint,
 // a pin with another hash, the state of each control from the run and the
 // session's values, and panel.data of a control from the viewer origin.
+#include "caliper_codes.gen.h"
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/history.h>
@@ -505,6 +506,37 @@ TEST_CASE("viewer_ui_piece lists the piece's modules by name and hash") {
     const json none = viewer_ui_piece(make("", &hash), "ui_panel", in, &h0);
     REQUIRE(none["state"] == "ready");
     CHECK_FALSE(none.contains("modules"));
+}
+
+TEST_CASE("viewer_ui_piece refuses a piece with modules in a foreign blueprint") {
+    sp::Piece piece;
+    piece.name = "viewer_mod_foreign";
+    piece.version = 1;
+    piece.ui = sp::Ui{4.0};
+    piece.files["ui.luau"] = "--!strict\nlocal function draw(ctx: UiContext): ()\nend\nreturn { draw = draw }\n";
+    piece.modules.push_back(sp::PieceModule{"layout", "modules/layout.wasm", 1});
+    piece.files["modules/layout.wasm"] = std::string("\0asm\1\0\0\0", 8);
+    const std::string hash = programs::piece_hash(piece);
+    sp::Blueprint s;
+    s.version = 4;
+    s.provenance.foreign = true;
+    sp::Panel panel;
+    panel.id = "ui_panel";
+    panel.primitive = sp::Primitive::ui;
+    s.panels.push_back(panel);
+    s.pieces.push_back(piece);
+    sp::Program prog;
+    prog.id = "ui_prog";
+    prog.piece = sp::PieceRef{"viewer_mod_foreign", 1, hash, sp::PieceFrom::inline_piece};
+    prog.panel = "ui_panel";
+    s.programs.push_back(prog);
+    ViewerInputs in;
+    in.library = &PieceLibrary::builtin();
+    std::string digest;
+    const json ui = viewer_ui_piece(s, "ui_panel", in, &digest);
+    CHECK(ui["state"] == "refused");
+    CHECK(ui["error"]["code"] == caliper_codes::kProgramUiModulesForeign);
+    CHECK_FALSE(ui.contains("modules"));
 }
 
 TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbed resources, and selections") {

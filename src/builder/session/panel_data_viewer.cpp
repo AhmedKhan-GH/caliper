@@ -456,6 +456,12 @@ json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& p
                       "The piece " + pin + " has the hash " + hash + ", and the program " + prog->id + " pins " +
                           ref.hash + ".");
     }
+    if (blueprint.provenance.foreign && !f.piece.modules.empty()) {
+        // As in the app's runtime: compiled modules run only in first-party pieces (SPC-21).
+        return refuse("refused", caliper_codes::kProgramUiModulesForeign,
+                      "The piece " + pin + " uses compiled modules, and a blueprint from another source cannot run "
+                      "them. Compiled modules run only in first-party pieces.");
+    }
     if (blueprint.provenance.foreign) {
         const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
         const pg::Verdict v = pg::check_provenance(blueprint.provenance, blueprint::program_target(*prog), hex);

@@ -279,7 +279,7 @@ public:
         std::string piece_hash,
         std::string source,
         const UiFrameLimits& lim = {},
-        std::vector<UiModuleFile> modules = {});
+        const std::vector<UiModuleFile>& modules = {});
 
     void set_refused(std::string program_id, UiDiagnostic refusal);
 

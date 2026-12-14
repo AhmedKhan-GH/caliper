@@ -3617,12 +3617,11 @@ UiCheckResult check_and_compile_ui_piece(
             kUiPieceDefinitions,
             "@caliper",
             /*captureComments=*/false);
-        bool wasm_defs_ok = true;
-#if CALIPER_HAVE_WASM_MODULES
-        wasm_defs_ok = frontend.loadDefinitionFile(frontend.globals, frontend.globals.globalScope,
-                                                   kUiWasmDefinitions, "@caliper/wasm",
-                                                   /*captureComments=*/false).success;
-#endif
+        // Every build type-checks `wasm`, so a piece with modules gets the refusal of its build
+        // (program.ui_modules_unavailable) and not a type error.
+        const bool wasm_defs_ok = frontend.loadDefinitionFile(frontend.globals, frontend.globals.globalScope,
+                                                              kUiWasmDefinitions, "@caliper/wasm",
+                                                              /*captureComments=*/false).success;
         Luau::freeze(frontend.globals.globalTypes);
 
         if (!def_res.success || !wasm_defs_ok) {

@@ -466,7 +466,7 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
             }
         }
         if (missing.empty()) {
-            host_.set_piece(id, hash, source, limits, std::move(modules));
+            host_.set_piece(id, hash, source, limits, modules);
         } else {
             caliper_ui::UiDiagnostic diag;
             diag.code = caliper_codes::kProgramUiModuleRefused;

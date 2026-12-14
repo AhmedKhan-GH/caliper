@@ -171,6 +171,7 @@ bool to_i32(double v, std::int32_t& out) {
 void guest_call(lua_State* L, UiVm::Impl* impl, Entry& e, std::string_view fn, const std::vector<wasm::Value>& args,
                 std::vector<wasm::Value>& results, const wasm::CallGuard& guard) {
     std::string error;
+    if (impl->wasm.cancelled().load()) fail(L, impl, e, "the call to " + std::string(fn), error, guard);
     if (!e.instance->call(fn, args, results, guard, error) || past(guard) || impl->wasm.cancelled().load()) {
         fail(L, impl, e, "the call to " + std::string(fn), error, guard);
     }
@@ -191,6 +192,7 @@ int l_wasm_open(lua_State* L) {
     }
     const wasm::CallGuard guard = guard_for(impl);
     std::string error;
+    if (impl->wasm.cancelled().load()) fail(L, impl, e, "the start", error, guard);
     e.instance = e.module->instantiate(e.min_pages, e.max_pages, guard, error);
     if (!e.instance || past(guard) || impl->wasm.cancelled().load()) fail(L, impl, e, "the start", error, guard);
     auto* handle = static_cast<std::uint32_t*>(lua_newuserdata(L, sizeof(std::uint32_t)));
@@ -312,6 +314,7 @@ int l_wasm_call(lua_State* L) {
         guest_call(L, impl, e, wasm::kFreeExport, {ptr, size}, none, guard);
     }
 
+    luaL_checkstack(L, static_cast<int>(results.size()), "too many results of a module call");
     for (const wasm::Value& r : results) {
         switch (r.type) {
             case wasm::ValType::F32: lua_pushnumber(L, r.f32); break;

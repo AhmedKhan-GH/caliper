@@ -55,8 +55,8 @@ private:
 // without module support.
 void register_wasm_module(lua_State* state);
 
-// Luau type definitions of `wasm`, loaded beside kUiPieceDefinitions in builds with module
-// support.
+// Luau type definitions of `wasm`, loaded beside kUiPieceDefinitions in every build; the global
+// itself exists only in builds with module support.
 inline constexpr std::string_view kUiWasmDefinitions = R"luau(
 export type WasmArg = number | buffer
 

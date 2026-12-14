@@ -2284,7 +2284,7 @@ void UiPanelHost::set_piece(
     std::string piece_hash,
     std::string source,
     const UiFrameLimits& lim,
-    std::vector<UiModuleFile> modules) {
+    const std::vector<UiModuleFile>& modules) {
     if (impl_->has_piece && !impl_->refused && !impl_->foreign_review.has_value() &&
         impl_->program_id == program_id &&
         impl_->piece_hash == piece_hash &&
@@ -2314,7 +2314,7 @@ void UiPanelHost::set_piece(
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
     impl_->scan_writes.clear();
-    impl_->vm.set_modules(std::move(modules));
+    impl_->vm.set_modules(modules);  // copied only on a reload, after the early return above
     impl_->vm.load(impl_->source, impl_->limits, impl_->program_id);
 }
 

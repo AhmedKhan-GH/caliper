@@ -4026,6 +4026,7 @@ source = "src/host/blueprint_runtime/blueprint_runtime.cpp"
 status = "active"
 copies = [
     { file = "src/host/blueprint_runtime/blueprint_runtime.cpp", pattern = '\bcaliper_codes::kProgramUiModulesForeign\b' },
+    { file = "src/builder/session/panel_data_viewer.cpp", pattern = '\bcaliper_codes::kProgramUiModulesForeign\b' },
 ]
 
 [entries."program.ui_modules_unavailable"]

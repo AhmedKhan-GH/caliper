@@ -152,7 +152,7 @@ Keys of each `[[modules]]` table, a compiled WebAssembly module that `ui.luau` c
 |---|---|---|---|
 | `name` | `string` | Yes | pattern `^\[a-z\]\[a-z0-9_\]{0,31}$` |
 | `file` | `string` | Yes | pattern `^modules/\[a-z\]\[a-z0-9_\]{0,31}\.wasm$` |
-| `abi` | `integer` | No | None |
+| `abi` | `integer` | No | range `1` to `1` |
 
 ## Manifest Enumerations
 

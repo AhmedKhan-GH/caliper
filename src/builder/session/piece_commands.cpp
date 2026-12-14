@@ -386,7 +386,7 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
         return static_cast<bool>(out);
     };
     bool ok = write(tmp / "piece.toml", blueprint::piece_to_toml(piece));
-    if (!piece.modules.empty()) ok = fs::create_directory(tmp / "modules", ec) && !ec;
+    if (!piece.modules.empty()) ok = ok && fs::create_directory(tmp / "modules", ec) && !ec;
     for (const auto& [file, text] : piece.files) ok = ok && write(tmp / file, text);
     if (ok && !samples.empty()) {
         ok = fs::create_directory(tmp / "sample", ec) && !ec;

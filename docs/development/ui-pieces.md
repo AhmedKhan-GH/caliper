@@ -948,13 +948,13 @@ A module is a core WebAssembly module with these properties:
 - It exports `caliper_alloc(size: i32) -> i32`, which returns a 16-byte aligned block or 0, and `caliper_free(ptr: i32, size: i32)`.
 - Its other function exports take and return only `i32`, `f32` and `f64`, and they can return several values.
 
-Rust builds for `wasm32-unknown-unknown` with `-C link-arg=--import-memory -C link-arg=--max-memory=<bytes>`. C and C++ builds pass the same two flags to `wasm-ld`. The engine features match what browsers ship by default: bulk memory, sign extension, non-trapping conversions, multi-value, mutable globals, reference types and fixed-width SIMD. Threads, 64-bit memory, garbage collection, exceptions, tail calls and relaxed SIMD are off, so results are the same in both hosts.
+Rust builds for `wasm32-unknown-unknown` with `-C link-arg=--import-memory -C link-arg=--max-memory=<bytes>`. C and C++ builds pass the same two flags to `wasm-ld`. The engine features match what browsers ship by default: bulk memory, sign extension, non-trapping conversions, multi-value, mutable globals, reference types and fixed-width SIMD. Caliper App turns threads, 64-bit memory, garbage collection, exceptions, tail calls and relaxed SIMD off, so a module that runs there gives the same results in Caliper Web. Caliper Web cannot turn browser features off, thus a module that uses one of them can load in the page and be refused in Caliper App. Build modules with the default features of the target.
 
 Each host first validates a module with its engine. Then one shared reader (`src/host/ui_piece/ui_wasm_reader.cpp`) checks the rules above and finds the function signatures. A module that breaks a rule is refused at load with `program.ui_module_refused` and a message that names the rule.
 
 ### Luau Calls
 
-The global `wasm` exists in builds with module support:
+The global `wasm` exists in builds with module support. Its type definitions load in every build, so a piece with modules type-checks everywhere and a build without support refuses it with `program.ui_modules_unavailable`:
 
 ```lua
 --!strict
