@@ -101,7 +101,7 @@ endif()
 if(TARGET _producer)
     target_include_directories(_producer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src)
     set_target_properties(_producer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-    install(TARGETS _producer LIBRARY DESTINATION caliper RUNTIME DESTINATION caliper COMPONENT python)
+    install(TARGETS _producer LIBRARY DESTINATION caliper COMPONENT python)
 endif()
 
 # caliper._netio — the native sender of caliper.serve() (python/src/_netio.cpp):
