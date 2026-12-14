@@ -16,6 +16,7 @@
 #include "net/json.h"       // the JSON values of wire protocol 3.1 controls
 #include "net/wire.h"       // the scene messages of wire protocol 3.2
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -187,11 +188,19 @@ struct ReceivedResource {
 // the receive thread. The host clears callbacks under this lock before teardown.
 struct Retention {
     std::mutex mutex;
+    // VIEWS announces the wire series IDs and the row count of a complete probe column set.
+    std::function<void(const std::string&, std::optional<std::size_t>,
+                       const std::map<std::string, std::uint64_t>&)> session;
     std::function<void(const std::string&, const Snapshot&)> snapshot;
+    std::function<void(const std::string&, const std::string&, std::uint64_t, std::uint64_t, std::uint64_t,
+                       const std::vector<float>&,
+                       const std::vector<std::int64_t>&)> series;
     std::function<void(const ReceivedResource&)> resource;
     void close() {
         std::lock_guard<std::mutex> lock(mutex);
+        session = {};
         snapshot = {};
+        series = {};
         resource = {};
     }
 };

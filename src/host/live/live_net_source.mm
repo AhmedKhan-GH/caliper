@@ -8,6 +8,7 @@
 #include "../../builder/load_log.h"
 #include "live/live_net_source.h"
 #include "live/live_series_ring.h"
+#include "live/probe_history_series.h"
 #include "live/scene_piece_form.h"
 #include "live/scene_queue.h"
 
@@ -278,7 +279,11 @@ public:
         seen_gen_ = views_gen_;
         frame_views_ = views_;
         views->clear();
-        for (const auto& v : frame_views_) views->push_back({v->key, v->name, v->kind});
+        for (const auto& v : frame_views_) {
+            if (v->kind == CALIPER_LIVE_KIND_SERIES && is_probe_history_series(v->name, probe_offer_rows_))
+                continue;
+            views->push_back({v->key, v->name, v->kind});
+        }
         return true;
     }
 
@@ -1515,14 +1520,7 @@ private:
     }
 
     void on_views(const wire::Views& v) {
-        // The step is the first value of a stamp only when the first timeline
-        // is the sequence `step`; the codec refuses other VIEWS, and this
-        // reads nothing as the step when a timeline of another kind is first.
-        const Json* first = v.timelines.is_array() && !v.timelines.items().empty() ? &v.timelines.items().front() : nullptr;
-        const Json* kind = first && first->is_object() ? first->find("kind") : nullptr;
-        const Json* name = first && first->is_object() ? first->find("name") : nullptr;
-        timelines_listed_ = kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE && name &&
-                            name->is_string() && name->as_string() == "step";
+        timelines_listed_ = views_list_step_timeline(v);
         if (!v.session) {   // detached: the views keep their last pixels
             session_id_.clear();
             forget_session_state();
@@ -1532,6 +1530,16 @@ private:
         }
         if (!views_session_.empty() && views_session_ != *v.session) forget_session_state();
         session_id_ = *v.session;
+        const auto probe_rows = probe_history_offer_rows(v, timelines_listed_);
+        std::map<std::string, std::uint64_t> series_ids;
+        for (const auto& view : v.list)
+            if (view.kind == CALIPER_NET_KIND_SERIES) series_ids.emplace(view.name, view.id);
+        auto probe_ids = probe_history_offer_ids(series_ids, probe_rows);
+        // Retention needs the series identities before the frame or subscription can use them.
+        if (retention_) {
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->session) retention_->session(session_id_, probe_rows, series_ids);
+        }
         note_session_caps();
         session_seen_on_connection_ = true;
         bool live = true;
@@ -1542,7 +1550,7 @@ private:
             }
         std::vector<std::shared_ptr<NetView>> old = views_snapshot();
         const bool same_session = views_session_ == session_id_;
-        views_session_ = session_id_;
+        const bool probe_changed = probe_ids != probe_offer_ids_;
         std::vector<std::shared_ptr<NetView>> next;
         for (const wire::ViewInfo& vi : v.list) {
             if ((vi.kind < CALIPER_LIVE_KIND_HEATMAP || vi.kind > CALIPER_LIVE_KIND_HISTOGRAM) &&
@@ -1552,6 +1560,11 @@ private:
             if (same_session)
                 for (const auto& o : old)
                     if (o->name == vi.name && o->view_id == vi.id && o->kind == (uint32_t)vi.kind) keep = o;
+            // A new probe group needs every column from the start of its retained range.
+            if (keep && probe_changed && (probe_ids.count(vi.name) || probe_offer_ids_.count(vi.name))) {
+                if (keep->subscribed) send(wire::Unsubscribe{keep->sub});
+                keep.reset();
+            }
             if (!keep) {
                 keep = std::make_shared<NetView>();
                 keep->key = next_key_++;
@@ -1561,7 +1574,8 @@ private:
             }
             next.push_back(keep);
         }
-        // Subscriptions of views that went away end with them.
+        probe_offer_ids_ = std::move(probe_ids);
+        // Ignore messages in flight for views that ended or that we subscribed again.
         for (auto it = by_sub_.begin(); it != by_sub_.end();) {
             const bool still = std::find(next.begin(), next.end(), it->second) != next.end();
             it = still ? std::next(it) : by_sub_.erase(it);
@@ -1584,6 +1598,8 @@ private:
                     if (v.list[i].name == view->name) view->offer = v.views.at(i);
             item_axes_ = std::move(axes);
             views_ = next;
+            probe_offer_rows_ = probe_rows;
+            views_session_ = session_id_;
             ++views_gen_;
             if (program_fresh_ || program_session_ != session_id_) {
                 program_epoch_ = ++g_program_epochs;   // the script may hold none of the programs sent before
@@ -1801,6 +1817,11 @@ private:
                 delta.steps.assign(count, step == CALIPER_NET_STAMP_ABSENT ? INT64_MIN : step);
             }
         }
+        if (retention_ && !delta.steps.empty() && probe_offer_ids_.count(v.name)) {
+            std::lock_guard<std::mutex> lock(retention_->mutex);
+            if (retention_->series)
+                retention_->series(session_id_, v.name, v.view_id, delta.start, s.total, delta.values, delta.steps);
+        }
         const uint64_t end = s.start + count;
         std::lock_guard<std::mutex> g(mu_);
         v.series_stamp = s.stamp_ns;
@@ -1822,6 +1843,7 @@ private:
     std::thread thread_;
     std::atomic<bool> stop_{false};
     bool timelines_listed_ = false;   // the newest VIEWS listed the sequence `step` first (network thread only)
+    std::map<std::string, std::uint64_t> probe_offer_ids_;   // network thread only
 
     mutable std::mutex mu_;
     std::condition_variable cv_;
@@ -1834,6 +1856,8 @@ private:
     bool connected_ CALIPER_GUARDED_BY(mu_) = false, attached_ CALIPER_GUARDED_BY(mu_) = false,
          ever_attached_ CALIPER_GUARDED_BY(mu_) = false, ended_ CALIPER_GUARDED_BY(mu_) = false,
          failed_ CALIPER_GUARDED_BY(mu_) = false;
+    std::optional<std::size_t> probe_offer_rows_ CALIPER_GUARDED_BY(mu_);
+    std::string views_session_;  // Network thread only, kept across reconnects.
     // 3.1, guarded by mu_.
     bool server_controls_ CALIPER_GUARDED_BY(mu_) = false, welcome_control_ CALIPER_GUARDED_BY(mu_) = false,
          have_controls_ CALIPER_GUARDED_BY(mu_) = false;
@@ -1872,7 +1896,6 @@ private:
     std::vector<wire::SessionInfo> sessions_;
     Json sessions_json_ = Json::array();   // the same list as sent, for the capabilities
     std::string session_id_;        // attached on this connection ("" = not attached)
-    std::string views_session_;     // the session the views belong to (kept across reconnects)
     std::string bye_reason_;
     bool welcomed_ = false, attach_sent_ = false, session_seen_on_connection_ = false;
     uint32_t next_sub_ = 1, next_request_ = 1, ping_nonce_ = 0;

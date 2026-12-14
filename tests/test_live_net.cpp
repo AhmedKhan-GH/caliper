@@ -27,6 +27,7 @@
 #include "live/live_scene.h"           // the scene view (protocol 3.2 draft)
 #include "live/live_views_scene.h"
 #include "live/live_views_state.h"     // kPalette (the exact categorical colours)
+#include "live/probe_history_series.h"
 #include "live/scene_piece_form.h"     // the piece form of scene batches (protocol 3.2 draft)
 #include "live/scene_queue.h"          // what a source keeps of a scene while the display is paused
 #include "net/sha1.h"
@@ -149,6 +150,11 @@ public:
     }
 
     // ---- producer-thread actions (inside call()) ----------------------------------------
+    void replace_views(Json next) {
+        views = std::move(next);
+        send_views();
+    }
+
     void send(const wire::Message& m) {
         std::vector<uint8_t> b;
         REQUIRE(wire::encode(m, &b, nullptr, minor));
@@ -1683,6 +1689,167 @@ TEST_CASE("live/net: a snapshot's step stamp reaches the view info when VIEWS li
     send_heat(false, 0);
     REQUIRE(poll_until(core, [&] { return view_status(core, "heat").updates == 5; }));
     CHECK(view_info(core, "heat").step == INT64_MIN);
+    caliper_core_live_detach(core);
+    guard.close();
+}
+
+TEST_CASE("live/net: only the selected probe history offer is hidden from Live views") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    auto retention = std::make_shared<caliper_live::Retention>();
+    const std::string prefix = "probe.class_separation.logits_history.";
+    const std::string probe = prefix + "128.0";
+    std::vector<float> retained;
+    std::vector<int64_t> retained_steps;
+    std::string announced_session;
+    std::optional<std::size_t> announced_rows;
+    std::map<std::string, std::uint64_t> announced_series;
+    std::optional<std::uint64_t> retained_id;
+    CoreGuard guard(core);
+    retention->session = [&](const std::string& session, std::optional<std::size_t> rows,
+                             const std::map<std::string, std::uint64_t>& series_ids) {
+        announced_session = session;
+        announced_rows = rows;
+        announced_series = series_ids;
+    };
+    retention->series = [&](const std::string&, const std::string& name, uint64_t view_id, uint64_t, uint64_t,
+                            const std::vector<float>& values, const std::vector<int64_t>& steps) {
+        if (name != probe) return;
+        retained = values;
+        retained_steps = steps;
+        retained_id = view_id;
+    };
+    core->live_retention = retention;
+    FakeProducer p;
+    const auto add_series = [&](const std::string& name) {
+        Json entry = p.views.at(3);
+        entry.set("id", p.views.size() + 1);
+        entry.set("name", name);
+        p.views.push(std::move(entry));
+    };
+    add_series(probe);
+    std::vector<std::string> ordinary{prefix + "summary", prefix + "512.0"};
+    bool complete = true;
+    bool step_listed = true;
+    bool other_offer = false;
+    bool changing = false;
+    SUBCASE("a complete group changes within the session") { changing = true; }
+    SUBCASE("the last complete group is selected") { other_offer = true; }
+    SUBCASE("the last column has a different row count") { complete = false; }
+    SUBCASE("a complete group has no step timeline") { step_listed = false; }
+    const bool recognized = complete && step_listed;
+    if (other_offer)
+        for (std::size_t col = 0; col < caliper_live::kProbeClasses; ++col)
+            ordinary.push_back(prefix + "64." + std::to_string(col));
+    for (const auto& name : ordinary) add_series(name);
+    std::vector<std::string> probe_columns{probe};
+    for (std::size_t col = 1; col < caliper_live::kProbeClasses; ++col) {
+        const bool other_rows = !complete && col + 1 == caliper_live::kProbeClasses;
+        probe_columns.push_back(prefix + (other_rows ? "64." : "128.") + std::to_string(col));
+        add_series(probe_columns.back());
+    }
+    if (step_listed) {
+        Json step = Json::object();
+        step.set("name", "step");
+        step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+        Json time = Json::object();
+        time.set("name", "time");
+        time.set("kind", CALIPER_NET_TIMELINE_TIME);
+        p.timelines = Json::array();
+        p.timelines.push(std::move(step));
+        p.timelines.push(std::move(time));
+    }
+    const auto view_count = p.views.size();
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_TIMELINES};
+    p.start();
+    REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == view_count; }));
+    {
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        CHECK(announced_session == p.id.id);
+        REQUIRE(announced_series.count(probe) == 1);
+        CHECK(announced_series.at(probe) == 6);
+        if (recognized) CHECK(announced_rows == 128);
+        else CHECK_FALSE(announced_rows);
+        CHECK(announced_series.size() == 1 + ordinary.size() + probe_columns.size());
+    }
+    const auto hidden_count = recognized ? caliper_live::kProbeClasses : 0;
+    REQUIRE(poll_until(core, [&] { return status(core).views == static_cast<int>(view_count - hidden_count); }));
+    CHECK(std::string(view_status(core, "loss").name) == "loss");
+    for (const auto& name : ordinary) CHECK(std::string(view_status(core, name).name) == name);
+    for (const auto& name : probe_columns)
+        CHECK(std::string(view_status(core, name).name) == (recognized ? "" : name));
+    p.call([&](FakeProducer& f) {
+        const float value = 3.5f;
+        const int64_t stamps[2] = {7, 1000};
+        wire::Series s;
+        s.sub = f.sub_of.at(probe);
+        s.view = probe;
+        s.total = 1;
+        s.stamp_ns = 1000;
+        s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, &value, sizeof value);
+        if (step_listed)
+            s.stamps = wire::Section::make("stamps", CALIPER_NET_DTYPE_I64, {1, 2}, stamps, sizeof stamps);
+        f.send(s);
+        return 0;
+    });
+    if (!recognized) REQUIRE(poll_until(core, [&] { return view_status(core, probe).updates == 1; }));
+    if (recognized) {
+        REQUIRE(wait_until([&] {
+            std::lock_guard<std::mutex> lock(retention->mutex);
+            return !retained.empty();
+        }));
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        CHECK(retained == std::vector<float>{3.5f});
+        CHECK(retained_steps == std::vector<int64_t>{7});
+        CHECK(retained_id == 6);
+    }
+    if (changing) {
+        const auto previous_subs = p.call([](FakeProducer& f) { return f.sub_of; });
+        p.call([&](FakeProducer& f) {
+            Json next = Json::array();
+            for (auto entry : f.views.items()) {
+                if (entry.find("name")->as_string() == probe) entry.set("id", view_count + 1);
+                next.push(std::move(entry));
+            }
+            f.replace_views(std::move(next));
+        });
+        REQUIRE(poll_until(core, [&] {
+            return p.call([&](FakeProducer& f) {
+                return std::all_of(probe_columns.begin(), probe_columns.end(),
+                                   [&](const auto& col) { return f.subscribes.at(col) == 2; });
+            });
+        }));
+        {
+            std::lock_guard<std::mutex> lock(retention->mutex);
+            CHECK(announced_rows == 128);
+            CHECK(announced_series.at(probe) == view_count + 1);
+        }
+        p.call([&](FakeProducer& f) {
+            for (const auto& col : probe_columns) {
+                CHECK(f.sub_of.at(col) != previous_subs.at(col));
+                if (col != probe)
+                    CHECK(std::count(f.unsubscribed.begin(), f.unsubscribed.end(), previous_subs.at(col)) == 1);
+            }
+            CHECK(f.sub_of.at("loss") == previous_subs.at("loss"));
+            Json next = Json::array();
+            for (const auto& entry : f.views.items())
+                if (entry.find("name")->as_string() != probe) next.push(entry);
+            f.replace_views(std::move(next));
+        });
+        REQUIRE(poll_until(core, [&] {
+            return status(core).views == static_cast<int>(view_count - 1) &&
+                   p.call([&](FakeProducer& f) {
+                       return f.subscribes.at(probe_columns.back()) == 3;
+                   });
+        }));
+        CHECK(std::string(view_status(core, probe_columns.back()).name) == probe_columns.back());
+        std::lock_guard<std::mutex> lock(retention->mutex);
+        CHECK_FALSE(announced_rows);
+        CHECK(announced_series.count(probe) == 0);
+    }
     caliper_core_live_detach(core);
     guard.close();
 }
