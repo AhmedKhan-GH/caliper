@@ -1279,6 +1279,10 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
       - run: choco install ninja -y --no-progress
         if: ${{ runner.os == 'Windows' }}
+      - uses: actions/setup-python@v7
+        if: ${{ runner.os == 'Windows' }}
+        with:
+          python-version: '3.12'
       - uses: ./.github/actions/submodule-cache
         if: ${{ runner.os == 'Windows' }}
         with:
@@ -1290,6 +1294,96 @@ jobs:
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-win-x64-cpu-release-${{ env.LIBTORCH_VERSION }}
+      - uses: actions/cache@v6
+        if: ${{ runner.os == 'Windows' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/shaders/caliper-wgsl/target
+          key: caliper-wgsl-win-x64-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
+          restore-keys: |
+            caliper-wgsl-win-x64-
+      - name: Build caliper_wgsl library
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          python tools/shaders/caliper-wgsl/build_library.py \
+            --out "$RUNNER_TEMP/wgsl-out" \
+            --target-dir tools/shaders/caliper-wgsl/target \
+            --test-hooks
+      - uses: actions/cache@v6
+        if: ${{ runner.os == 'Windows' }}
+        with:
+          path: ~/.cache/caliper/win-vulkan-icd
+          key: win-vulkan-icd-rt1.4.363.0-mesa26.3.1-v1
+      - name: Set up software Vulkan loader and Mesa Lavapipe ICD
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          set -euo pipefail
+          vk_cache="$HOME/.cache/caliper/win-vulkan-icd"
+          loader_dir="$vk_cache/loader"
+          icd_dir="$vk_cache/icd"
+          mkdir -p "$loader_dir" "$icd_dir"
+
+          VKRT_URL="https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip"
+          VKRT_SHA256="a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a"
+          MESA_URL="https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z"
+          MESA_SHA256="64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1"
+
+          if [ ! -f "$loader_dir/vulkan-1.dll" ] || [ ! -f "$icd_dir/vulkan_lvp.dll" ] || [ ! -f "$icd_dir/lvp_icd.x86_64.json" ]; then
+            dl_dir="$RUNNER_TEMP/vk-dl"
+            rm -rf "$dl_dir"
+            mkdir -p "$dl_dir"
+
+            curl -fsSL --retry 3 --retry-delay 2 -o "$dl_dir/vkrt.zip" "$VKRT_URL"
+            curl -fsSL --retry 3 --retry-delay 2 -o "$dl_dir/mesa.7z" "$MESA_URL"
+
+            python - "$dl_dir/vkrt.zip" "$VKRT_SHA256" "$dl_dir/mesa.7z" "$MESA_SHA256" "$loader_dir" <<'PY'
+          import hashlib, shutil, sys, zipfile
+          from pathlib import Path
+
+          vkrt_zip, vkrt_sha, mesa_7z, mesa_sha, loader_out = sys.argv[1:6]
+          for path, expected in ((vkrt_zip, vkrt_sha), (mesa_7z, mesa_sha)):
+              h = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""):
+                      h.update(chunk)
+              actual = h.hexdigest()
+              if actual != expected:
+                  raise SystemExit(f"SHA-256 mismatch for {path}: got {actual}, expected {expected}")
+
+          loader_path = Path(loader_out)
+          with zipfile.ZipFile(vkrt_zip) as zf:
+              for member, dest_name in (
+                  ("VulkanRT-X64-1.4.363.0-Components/x64/vulkan-1.dll", "vulkan-1.dll"),
+                  ("VulkanRT-X64-1.4.363.0-Components/x64/vulkaninfo.exe", "vulkaninfo.exe"),
+              ):
+                  with zf.open(member) as src, (loader_path / dest_name).open("wb") as dst:
+                      shutil.copyfileobj(src, dst)
+          PY
+
+            7z e -y "-o$(cygpath -w "$icd_dir")" "$(cygpath -w "$dl_dir/mesa.7z")" \
+              x64/vulkan_lvp.dll x64/lvp_icd.x86_64.json
+            rm -rf "$dl_dir"
+          fi
+
+          test -f "$loader_dir/vulkan-1.dll"
+          test -f "$icd_dir/vulkan_lvp.dll"
+          test -f "$icd_dir/lvp_icd.x86_64.json"
+
+          # Keep vulkan-1.dll strictly outside the build and package directories.
+          rm -rf "$RUNNER_TEMP/vk-loader-bin"
+          mkdir -p "$RUNNER_TEMP/vk-loader-bin"
+          cp "$loader_dir/vulkan-1.dll" "$RUNNER_TEMP/vk-loader-bin/"
+          if [ -f "$loader_dir/vulkaninfo.exe" ]; then
+            cp "$loader_dir/vulkaninfo.exe" "$RUNNER_TEMP/vk-loader-bin/"
+            PATH="$RUNNER_TEMP/vk-loader-bin:$PATH" \
+              VK_DRIVER_FILES="$(cygpath -w "$icd_dir/lvp_icd.x86_64.json")" \
+              "$RUNNER_TEMP/vk-loader-bin/vulkaninfo.exe" --summary
+          fi
       - id: sccache
         uses: ./.github/actions/compiler-cache
         if: ${{ runner.os == 'Windows' }}
@@ -1303,6 +1397,8 @@ jobs:
           cmake --preset release
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          -DCALIPER_WITH_VULKAN=ON
+          -DCALIPER_WGSL_LIBRARY="$(cygpath -m "$RUNNER_TEMP")/wgsl-out/lib/caliper_wgsl.lib"
           -DCALIPER_SDK_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/sdk-probe"
           -DCALIPER_EMBED_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/embed-probe"
           -DCALIPER_CPP_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/cpp-probe"
@@ -1314,10 +1410,44 @@ jobs:
       - name: Run CTest Lane
         if: ${{ runner.os == 'Windows' }}
         run: |
+          export PATH="$RUNNER_TEMP/vk-loader-bin:$PATH"
+          export VK_DRIVER_FILES="$(cygpath -w "$HOME/.cache/caliper/win-vulkan-icd/icd/lvp_icd.x86_64.json")"
           if [ "${{ inputs.nightly }}" = true ]; then
             ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
           else
             ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -LE '^(nightly|manual)$'
+          fi
+      - name: Verify software Vulkan compute and caliper.com shot
+        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/vk-loader-bin:$PATH"
+          export VK_DRIVER_FILES="$(cygpath -w "$HOME/.cache/caliper/win-vulkan-icd/icd/lvp_icd.x86_64.json")"
+
+          set +e
+          cmake-build-release/src/host/producer/caliper_gfx_vulkan_tests.exe
+          vk_rc=$?
+          set -e
+          if [ "$vk_rc" -ne 0 ]; then
+            echo "::error::caliper_gfx_vulkan_tests exited with $vk_rc (expected 0, not 77 skip)"
+            exit 1
+          fi
+
+          cmake-build-release/caliper.com info
+          shot_png="$(cygpath -w "$RUNNER_TEMP/shot-smoke.png")"
+          shot_data="$(cygpath -w "$RUNNER_TEMP/shot-smoke-data")"
+          rm -rf "$RUNNER_TEMP/shot-smoke.png" "$RUNNER_TEMP/shot-smoke-data"
+          mkdir -p "$RUNNER_TEMP/shot-smoke-data"
+          CALIPER_DATA_DIR="$shot_data" \
+            cmake-build-release/caliper.com shot \
+            --instruments cmake-build-release/instruments \
+            --launch ai.caliperapp.hello-world \
+            --size 640x400 \
+            --frames 4 \
+            --out "$shot_png"
+          test -s "$RUNNER_TEMP/shot-smoke.png"
+          if [ -f cmake-build-release/tests/caliper_png_check.exe ]; then
+            cmake-build-release/tests/caliper_png_check.exe "$shot_png" 640 400
           fi
       - if: ${{ failure() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v7
@@ -1353,6 +1483,87 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$sdk_prefix"
           cmake --build "$starter_build" --parallel
           ctest --test-dir "$starter_build" --output-on-failure
+      - name: Build and smoke-test win_amd64 wheel
+        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+        env:
+          CALIPER_REQUIRE_WEB_VIEWS: '0'
+          CMAKE_GENERATOR: Ninja
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+        run: |
+          set -euo pipefail
+          python tools/shaders/caliper-wgsl/build_library.py \
+            --out "$RUNNER_TEMP/wgsl-wheel" \
+            --target-dir tools/shaders/caliper-wgsl/target
+          python -m pip install --upgrade pip uv
+          rm -rf "$RUNNER_TEMP/wheelhouse" "$RUNNER_TEMP/wheel-venv"
+          mkdir -p "$RUNNER_TEMP/wheelhouse"
+          wgsl_lib="$(cygpath -m "$RUNNER_TEMP")/wgsl-wheel/lib/caliper_wgsl.lib"
+          uv build --wheel --python 3.12 --out-dir "$RUNNER_TEMP/wheelhouse" \
+            --config-setting "cmake.define.CALIPER_WGSL_LIBRARY=$wgsl_lib" \
+            --config-setting "cmake.define.CMAKE_C_COMPILER_LAUNCHER=sccache" \
+            --config-setting "cmake.define.CMAKE_CXX_COMPILER_LAUNCHER=sccache" \
+            --config-setting "cmake.define.CMAKE_DISABLE_PRECOMPILE_HEADERS=ON" \
+            .
+          wheel_path="$(ls "$RUNNER_TEMP/wheelhouse"/caliper-*-win_amd64.whl | head -n 1)"
+          test -f "$wheel_path"
+          uv venv --python 3.12 "$RUNNER_TEMP/wheel-venv"
+          uv pip install --python "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" "$wheel_path" pytest pyyaml
+          "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" -c \
+            "import caliper._netio, caliper._producer; assert caliper._producer.ABI_VERSION == 6; print('win_amd64 wheel OK, producer ABI:', caliper._producer.ABI_VERSION)"
+          "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" -m pytest --noconftest python/tests/test_package_windows.py -v
+      - name: Unsigned dry-run Windows package check
+        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/dist-win"
+          "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" scripts/package_windows.py \
+            --unsigned \
+            --skip-build \
+            --build-dir cmake-build-release \
+            --wheel-dir "$RUNNER_TEMP/wheelhouse" \
+            --out-dir "$RUNNER_TEMP/dist-win"
+          "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" - "$RUNNER_TEMP/dist-win" <<'PY'
+          import hashlib, sys, zipfile
+          from pathlib import Path
+
+          dist = Path(sys.argv[1])
+          required = [
+              "Caliper-windows-x64.zip",
+              "Caliper-windows-x64.msix",
+              "Caliper-cpp-windows-x64.zip",
+              "Caliper.winget.yaml",
+              "SHA256SUMS",
+          ]
+          for name in required:
+              p = dist / name
+              assert p.is_file() and p.stat().st_size > 0, f"missing or empty artifact: {p}"
+          wheels = list(dist.glob("caliper-*-win_amd64.whl"))
+          assert len(wheels) == 1, f"expected 1 win_amd64 wheel, found {wheels}"
+
+          # Validate every SHA256SUMS entry.
+          sums = [line.strip().split("  ", 1) for line in (dist / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if line.strip()]
+          assert len(sums) == 5, f"unexpected SHA256SUMS count: {sums}"
+          for expected_hex, filename in sums:
+              target = dist / filename
+              assert target.is_file(), f"SHA256SUMS references missing file: {filename}"
+              actual_hex = hashlib.sha256(target.read_bytes()).hexdigest()
+              assert actual_hex == expected_hex, f"SHA-256 mismatch for {filename}"
+
+          # Confirm zero forbidden driver/ICD files exist inside any archive.
+          forbidden = {"vulkan-1.dll", "nvcuda.dll", "vulkan_lvp.dll", "libvulkan_lvp.dll", "vk_swiftshader.dll"}
+          for archive in (
+              dist / "Caliper-windows-x64.zip",
+              dist / "Caliper-windows-x64.msix",
+              dist / "Caliper-cpp-windows-x64.zip",
+              wheels[0],
+          ):
+              with zipfile.ZipFile(archive) as zf:
+                  for info in zf.infolist():
+                      base = Path(info.filename).name.lower()
+                      assert base not in forbidden, f"forbidden file {info.filename} in {archive.name}"
+          print("Dry-run Windows package verification passed:", [name for _, name in sums])
+          PY
       - if: ${{ always() && runner.os == 'Windows' }}
         name: CTest summary
         run: python scripts/ctest_summary.py "$(cygpath -m "$RUNNER_TEMP")/ctest-junit"
