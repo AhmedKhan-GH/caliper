@@ -154,17 +154,18 @@ return {
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: 960, height: 650 });
   await openBlueprint(page, id);
-  await expect.poll(() => page.evaluate(() => {
-    const ui = (window as any).caliperBlueprint?.debugState()?.uiPieces?.gpu_marks?.stats;
-    return { state: ui?.state, scenes: ui?.sceneViewsDrawn, message: ui?.message };
-  }), { timeout: 90_000 }).toEqual({ state: 'ready', scenes: 2, message: '' });
-  const rect = await page.evaluate(() => {
+  // The next draw can expose only Stop. Read the scene from the ready frame.
+  const scene = await page.waitForFunction(() => {
     const bp = (window as any).caliperBlueprint;
+    const ui = bp?.debugState()?.uiPieces?.gpu_marks?.stats;
+    if (ui?.state !== 'ready' || ui.sceneViewsDrawn !== 2 || ui.message !== '') return null;
     const c = bp.uiPieces.canvasOf('gpu_marks') as HTMLCanvasElement;
     const b = c.getBoundingClientRect();
-    const widget = bp.debugState().uiPieces.gpu_marks.stats.widgets.find((w: any) => w.kind === 'scene');
+    const widget = ui.widgets.find((w: any) => w.kind === 'scene');
     return { x: b.left + widget.rect[0], y: b.top + widget.rect[1], w: widget.rect[2], h: widget.rect[3] };
-  });
+  }, null, { timeout: 90_000 });
+  const rect = (await scene.jsonValue())!;
+  await scene.dispose();
   // Pair every rendered frame with its CPU expectations from the gesture vertices.
   await page.evaluate(() => {
     const w = window as any;

@@ -711,12 +711,16 @@ end }`;
     await mockApp(page, mock, WASM);
     await openBlueprint(page, 'loading_gate');
     const waitGate = async (state: string, ready: number, shown: number | null, leftValue?: number) => {
-      await page.waitForFunction(([state, ready, shown, leftValue]) => {
+      const match = await page.waitForFunction(([state, ready, shown, leftValue]) => {
         const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
         return s?.state === state && s.sourcesReady === ready && s.shownStep === shown &&
-          (leftValue === undefined || s.stateValues?.left_value === leftValue);
+          (leftValue === undefined || s.stateValues?.left_value === leftValue) ? s : null;
       }, [state, ready, shown, leftValue], { timeout: WAIT_MS });
-      return page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
+      try {
+        return await match.jsonValue();
+      } finally {
+        await match.dispose();
+      }
     };
     const loading = await waitGate('loading', 2, null);
     expect(loading.sourcesBound).toBe(3);
@@ -795,7 +799,7 @@ end }`;
     const retained = await waitGate('ready', 3, 10);
     expect(retained.stateValues.left_value).toBe(10);
     expect(retained.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
-    expect(retained.stateValues.has_evaluation).toBe(evaluationAtHeldCursor !== -1);
+    expect(retained.stateValues.has_evaluation).toBe(true);
     expect(retained.heldMark).toBe(false);
 
     panel.data.bound_sources[0] = { source: 'left', slot: 'left', state: 'ready', step: 30, no_history: true };
@@ -864,37 +868,34 @@ end }`;
     };
     await mockApp(page, mock, WASM);
     await openBlueprint(page, 'recorded_eval');
-    const stats = () => page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.pair.stats);
-    await page.waitForFunction(() => {
-      const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
-      return s?.state === 'ready' && s.stateValues?.recorded_value === 30;
-    }, null, { timeout: WAIT_MS });
-    const live = await stats();
+    const live = await waitUiStats(page, 'pair', {
+      minFrames: 1, expectState: 'ready', expectStates: { recorded_value: 30 },
+    }, []);
     expect(live.stateValues.newest_value).toBe(1);
     const box = await page.evaluate(() => {
       const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('pair') as HTMLCanvasElement;
       const r = canvas.getBoundingClientRect();
       return { left: r.left, top: r.top };
     });
-    const review = live.widgets.find((w: any) => w.label === 'Review step 10');
-    await page.mouse.click(box.left + review.rect[0] + review.rect[2] / 2,
-      box.top + review.rect[1] + review.rect[3] / 2, { delay: 40 });
+    const review = live.widgets.find((w) => w.label === 'Review step 10');
+    expect(review).toBeDefined();
+    const [x, y, width, height] = review!.rect;
+    await page.mouse.click(box.left + x + width / 2, box.top + y + height / 2, { delay: 40 });
     // The scrub is in flight: the piece draws at step 10 before the held payload comes. It keeps the
     // recorded reply of step 30 and the newest reply, and it never reads nil, which would make it ask
     // again. The held payload then brings the recorded reply of step 10.
-    await page.waitForFunction(() =>
-      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.drawn_step === 10,
-      null, { timeout: WAIT_MS });
-    const inFlight = await stats();
+    const inFlight = await waitUiStats(page, 'pair', {
+      minFrames: 1, expectStates: { drawn_step: 10 },
+    }, []);
     expect(inFlight.stateValues.recorded_value).toBe(30);
     expect(inFlight.stateValues.newest_value).toBe(1);
     panel.data.bound_sources[0].step = 10;
     panel.data.tensors.recorded.values = [10];
     panel.version = 'held-10';
-    await page.waitForFunction(() =>
-      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.recorded_value === 10,
-      null, { timeout: WAIT_MS });
-    expect((await stats()).stateValues.newest_value).toBe(1);
+    const retained = await waitUiStats(page, 'pair', {
+      minFrames: 1, expectStates: { recorded_value: 10 },
+    }, []);
+    expect(retained.stateValues.newest_value).toBe(1);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
