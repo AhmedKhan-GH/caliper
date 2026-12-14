@@ -3,8 +3,13 @@
 #
 # Off by default. CALIPER_WITH_WASM_MODULES=ON downloads the pinned C API release archive of
 # wasmtime for this platform at configure time, checks it against its SHA-256 below, and links its
-# static library. Without the option nothing changes: no download, no target, and a piece that
+# shared library. Without the option nothing changes: no download, no target, and a piece that
 # declares modules is refused with program.ui_modules_unavailable.
+#
+# The shared library, not the static one: caliper::wgsl is a Rust static library too, and two Rust
+# static libraries in one binary both define the unmangled rust_eh_personality, which fails the
+# link. A binary that links caliper::wasmtime finds the library through its build-tree RPATH;
+# packaging the library with Caliper.app and the Windows DLL beside caliper.exe are not done yet.
 #
 # The version is an LTS release (registry/versions.toml, entry wasmtime). To move the pin, copy
 # each archive's SHA-256 from the release page (or `gh api repos/bytecodealliance/wasmtime/
@@ -29,15 +34,18 @@ else()
     set(_wasmtime_arch "x86_64")
 endif()
 set(_wasmtime_ext "tar.xz")
-set(_wasmtime_lib "lib/libwasmtime.a")
+set(_wasmtime_implib "")
 if(APPLE)
     set(_wasmtime_os "macos")
+    set(_wasmtime_lib "lib/libwasmtime.dylib")
 elseif(WIN32)
     set(_wasmtime_os "windows")
     set(_wasmtime_ext "zip")
-    set(_wasmtime_lib "lib/wasmtime.lib")
+    set(_wasmtime_lib "lib/wasmtime.dll")
+    set(_wasmtime_implib "lib/wasmtime.dll.lib")
 else()
     set(_wasmtime_os "linux")
+    set(_wasmtime_lib "lib/libwasmtime.so")
 endif()
 set(_wasmtime_platform "${_wasmtime_arch}-${_wasmtime_os}")
 set(_wasmtime_sha "${CALIPER_WASMTIME_SHA256_${_wasmtime_platform}}")
@@ -61,18 +69,11 @@ if(NOT wasmtime_c_api_POPULATED)
     endif()
 endif()
 
-add_library(caliper::wasmtime STATIC IMPORTED GLOBAL)
+add_library(caliper::wasmtime SHARED IMPORTED GLOBAL)
 set_target_properties(caliper::wasmtime PROPERTIES
     IMPORTED_LOCATION "${wasmtime_c_api_SOURCE_DIR}/${_wasmtime_lib}"
     INTERFACE_INCLUDE_DIRECTORIES "${wasmtime_c_api_SOURCE_DIR}/include")
-if(WIN32)
-    # Static linking of the C API (crates/c-api/README.md): no dllimport, and the system libraries
-    # that the Rust standard library uses.
-    set_property(TARGET caliper::wasmtime PROPERTY
-        INTERFACE_COMPILE_DEFINITIONS WASM_API_EXTERN= WASI_API_EXTERN=)
-    set_property(TARGET caliper::wasmtime PROPERTY
-        INTERFACE_LINK_LIBRARIES ws2_32 advapi32 userenv ntdll shell32 ole32 bcrypt)
-elseif(NOT APPLE)
-    set_property(TARGET caliper::wasmtime PROPERTY INTERFACE_LINK_LIBRARIES pthread dl m)
+if(_wasmtime_implib)
+    set_property(TARGET caliper::wasmtime PROPERTY IMPORTED_IMPLIB "${wasmtime_c_api_SOURCE_DIR}/${_wasmtime_implib}")
 endif()
 message(STATUS "Compiled WebAssembly modules: wasmtime ${CALIPER_WASMTIME_VERSION} (${_wasmtime_platform})")
