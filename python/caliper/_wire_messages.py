@@ -15,7 +15,12 @@ else:
     _f = _sys.modules[f"{_prefix}._wire_frame"]
     _r = _sys.modules[f"{_prefix}._wire_recordings"]
 
+AUDIO_MAX_CHANNELS = _f.AUDIO_MAX_CHANNELS
+AUDIO_MAX_FRAMES = _f.AUDIO_MAX_FRAMES
+AUDIO_MAX_RATE_HZ = _f.AUDIO_MAX_RATE_HZ
+AUDIO_MIN_RATE_HZ = _f.AUDIO_MIN_RATE_HZ
 DType = _f.DType
+Encoding = _f.Encoding
 Kind = _f.Kind
 MAX_EVENT_INDICES = _f.MAX_EVENT_INDICES
 MAX_STATS = _f.MAX_STATS
@@ -32,6 +37,7 @@ _bad = _f._bad
 _bool = _f._bool
 _drop_none = _f._drop_none
 _identity = _f._identity
+_int_in = _f._int_in
 _is_int = _f._is_int
 _is_num = _f._is_num
 _json_float = _f._json_float
@@ -202,6 +208,26 @@ class Attach(_Msg):
         return cls(_opt(f.meta, "session", _session_id, "a session id or null"))
 
 
+def _audio_view_entry(v: dict) -> bool:
+    sr = v.get("sample_rate")
+    if not (_is_int(sr) and AUDIO_MIN_RATE_HZ <= sr <= AUDIO_MAX_RATE_HZ):
+        return False
+    sources = v["sources"]
+    if len(sources) != 1:
+        return False
+    src = sources[0]
+    dims = src["dims"]
+    if (src.get("name") != "samples" or src.get("dtype") != "f32" or len(dims) != 2
+            or dims[0].get("name") != "frame" or dims[1].get("name") != "channel"):
+        return False
+    frames, channels = dims[0]["size"], dims[1]["size"]
+    if not (1 <= frames <= AUDIO_MAX_FRAMES and 1 <= channels <= AUDIO_MAX_CHANNELS
+            and frames * channels <= AUDIO_MAX_FRAMES):
+        return False
+    default = v.get("default")
+    return default is None or default == {}
+
+
 def _view_entry(v) -> bool:
     if not (_obj(v) and _uint(v.get("id")) and _name(v.get("name"))
             and _is_int(v.get("kind")) and isinstance(v.get("sources"), list)):
@@ -213,6 +239,8 @@ def _view_entry(v) -> bool:
             if not (_obj(d) and _name(d.get("name")) and _uint(d.get("size"))
                     and (d.get("items") is None or _name(d["items"]))):
                 return False
+    if v["kind"] == Kind.AUDIO and not _audio_view_entry(v):
+        return False
     return ((v.get("default") is None or _obj(v.get("default")))
             and (v.get("items") is None or _name(v["items"]))
             and (v.get("recorded") is None or _recorded(v["recorded"])))     # 3.2 draft
@@ -362,6 +390,8 @@ class Snapshot(_Msg):
     empty: bool = False
     # 3.2 draft, capability "programs": the shared cadence of the views' snapshots
     cadence: dict | None = None
+    # 3.2 draft, capability "audio": PCM sample rate in Hz (8,000 to 192,000)
+    sample_rate: int | None = None
 
     def to_meta(self):
         return _drop_none({"sub": self.sub, "view": self.view, "seq": self.seq,
@@ -374,7 +404,8 @@ class Snapshot(_Msg):
                            "labels": None if self.labels is None else list(self.labels),
                            "horizontal": True if self.horizontal else None,
                            "static": True if self.static else None, "cursor": self.cursor,
-                           "empty": True if self.empty else None, "cadence": self.cadence})
+                           "empty": True if self.empty else None, "cadence": self.cadence,
+                           "sample_rate": self.sample_rate})
 
     def to_sections(self):
         s = []
@@ -413,6 +444,10 @@ class Snapshot(_Msg):
                    _opt(m, "points_dims", lambda v: v in (2, 3), "2 or 3"),
                    _opt(m, "label_count", _uint, "an unsigned integer"))
         snap.empty = empty
+        if kind == Kind.AUDIO:                                                # 3.2 draft
+            rate_ok = _int_in(AUDIO_MIN_RATE_HZ, AUDIO_MAX_RATE_HZ)
+            what = f"an integer from {AUDIO_MIN_RATE_HZ} to {AUDIO_MAX_RATE_HZ}"
+            snap.sample_rate = (_opt if empty else _req)(m, "sample_rate", rate_ok, what)
         if not empty:
             _check_payload(snap)
         _snapshot_32(f, snap)                                                 # 3.2 draft
@@ -423,7 +458,7 @@ def _check_payload(s: Snapshot) -> None:
     d = s.data
     want = {Kind.HEATMAP: (DType.F32, 2), Kind.IMAGE: (DType.U8, 3),
             Kind.POINTS: (DType.F32, 2), Kind.HISTOGRAM: (DType.F32, 1),
-            Kind.BARS: (DType.F32, 1)}.get(s.kind)
+            Kind.BARS: (DType.F32, 1), Kind.AUDIO: (DType.F32, 2)}.get(s.kind)
     if want is None:
         return                                   # an unknown kind: the caller ignores it
     if d.dtype != want[0] or len(d.shape) != want[1]:
@@ -432,6 +467,16 @@ def _check_payload(s: Snapshot) -> None:
         _bad("an image's 'data' is (H, W, 4)")
     if s.kind == Kind.BARS and not 1 <= d.shape[0] <= MAX_BARS:               # 3.2 draft
         _bad(f"a bar chart has 1 to {MAX_BARS} bars, got {d.shape[0]}")
+    if s.kind == Kind.AUDIO:                                                  # 3.2 draft
+        if d.encoding != Encoding.RAW:
+            _bad("audio 'data' must use RAW encoding")
+        frames, channels = d.shape
+        if not (1 <= frames <= AUDIO_MAX_FRAMES and 1 <= channels <= AUDIO_MAX_CHANNELS
+                and frames * channels <= AUDIO_MAX_FRAMES):
+            _bad(f"audio 'data' must be (F, C) f32 with 1 <= F, 1 <= C <= {AUDIO_MAX_CHANNELS}, "
+                 f"and F * C <= {AUDIO_MAX_FRAMES}, got {list(d.shape)}")
+        if s.stats and (len(s.stats) != 3 or not all(math.isfinite(x) for x in s.stats)):
+            _bad("audio 'stats' must be [min, max, rms] of 3 finite floats")
     if s.kind == Kind.POINTS:
         if d.shape[1] not in (2, 3) or (s.points_dims not in (None, d.shape[1])):
             _bad("points 'data' is (N, points_dims) with points_dims 2 or 3")
