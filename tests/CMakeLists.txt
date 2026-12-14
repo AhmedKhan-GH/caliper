@@ -258,6 +258,7 @@ add_executable(caliper_ui_tests
     ui_piece/test_probe_scan.cpp
     ui_piece/test_spatial_robustness.cpp
     ui_piece/test_robustness_chart.cpp
+    ui_piece/test_ui_wasm.cpp
     test_sternbild_fonts.cpp)
 target_compile_definitions(caliper_ui_tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(caliper_ui_tests PRIVATE caliper_ui_imgui caliper_sternbild_ui Luau.VM doctest::doctest)
@@ -265,6 +266,20 @@ set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_R
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity" RUN_SERIAL TRUE)
+
+# Compiled WebAssembly modules (M20): with CALIPER_WITH_WASM_MODULES=ON, wasmtime's trap handling
+# must coexist with the crash guard in each order of installation, each in a fresh process.
+if(CALIPER_WITH_WASM_MODULES)
+    target_sources(caliper_ui_tests PRIVATE
+        ui_piece/test_ui_wasm_faults.cpp
+        ${CMAKE_SOURCE_DIR}/src/host/crash_guard.cpp)
+    foreach(_order guard_first engine_first)
+        add_test(NAME caliper_ui_wasm_faults_${_order}
+                 COMMAND caliper_ui_tests "--test-case=ui_wasm_faults:*")
+        set_tests_properties(caliper_ui_wasm_faults_${_order} PROPERTIES
+            LABELS "ui" ENVIRONMENT "CALIPER_TEST_WASM_FAULT_ORDER=${_order}")
+    endforeach()
+endif()
 
 # 2,000-frame soak test across all MNIST exemplar UI pieces: verifies zero refusals
 # and flat post-GC Luau VM heap after warmup.

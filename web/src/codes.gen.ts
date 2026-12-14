@@ -420,6 +420,9 @@ export const CODES = {
   "program.target_cycle": "program.target_cycle",
   "program.too_large": "program.too_large",
   "program.ui_error": "program.ui_error",
+  "program.ui_module_refused": "program.ui_module_refused",
+  "program.ui_modules_foreign": "program.ui_modules_foreign",
+  "program.ui_modules_unavailable": "program.ui_modules_unavailable",
   "program.ui_over_limits": "program.ui_over_limits",
   "program.ui_over_memory": "program.ui_over_memory",
   "program.ui_over_steps": "program.ui_over_steps",
@@ -989,6 +992,9 @@ export const PROGRAM_RESOURCES_UNAVAILABLE = "program.resources_unavailable";
 export const PROGRAM_TARGET_CYCLE = "program.target_cycle";
 export const PROGRAM_TOO_LARGE = "program.too_large";
 export const PROGRAM_UI_ERROR = "program.ui_error";
+export const PROGRAM_UI_MODULE_REFUSED = "program.ui_module_refused";
+export const PROGRAM_UI_MODULES_FOREIGN = "program.ui_modules_foreign";
+export const PROGRAM_UI_MODULES_UNAVAILABLE = "program.ui_modules_unavailable";
 export const PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits";
 export const PROGRAM_UI_OVER_MEMORY = "program.ui_over_memory";
 export const PROGRAM_UI_OVER_STEPS = "program.ui_over_steps";

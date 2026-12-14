@@ -5,6 +5,7 @@
 
 #include "ui_piece/ui_gestures.h"
 #include "ui_piece/ui_limits.h"
+#include "ui_piece/ui_wasm_module.h"
 
 #include <nlohmann/json.hpp>
 
@@ -1627,6 +1628,10 @@ public:
     UiVm(const UiVm&) = delete;
     UiVm& operator=(const UiVm&) = delete;
 
+    // Compiled WebAssembly modules for the next load ("Compiled Modules" in ui-pieces.md).
+    void set_modules(std::vector<UiModuleFile> modules);
+    // Stops a module call in flight and every later module call until the next load. Thread-safe.
+    void cancel_modules();
     bool load(std::string_view source, const UiFrameLimits& lim = {}, std::string_view piece = {});
     UiFrameResult frame(const UiFrameInput& input, UiBackend& backend);
 

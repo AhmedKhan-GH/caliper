@@ -678,6 +678,7 @@ struct ResolvedUiProgram {
     std::string piece_hash;
     std::string piece_hash_hex;
     std::string source;
+    std::vector<caliper_ui::UiModuleFile> modules;  // compiled modules of the piece
     double frame_ms = blueprint::piece_limits::kFrameMsDefault;
     std::optional<double> declared_frame_ms;
     std::vector<blueprint::PieceParam> piece_params;
@@ -732,6 +733,14 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
                               " pins " + ref.hash + ".";
         return out;
     }
+    if (shown.provenance.foreign && !f.piece.modules.empty()) {
+        // The review card shows only ui.luau, so an approval would run a binary nobody saw.
+        // Compiled modules are first-party only (SPC-21), thus there is no approve path.
+        out.refusal.code = caliper_codes::kProgramUiModulesForeign;
+        out.refusal.message = "The piece " + pin + " uses compiled modules, and a blueprint from another source "
+                              "cannot run them. Compiled modules run only in first-party pieces.";
+        return out;
+    }
     if (shown.provenance.foreign) {
         const std::string hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
         const pg::Verdict v = pg::check_provenance(shown.provenance, blueprint::program_target(prog), hex);
@@ -758,6 +767,16 @@ ResolvedUiProgram resolve_ui_program(const blueprint::Blueprint& shown, const bl
     out.piece_hash = hash;
     out.piece_hash_hex = hash.compare(0, 7, "sha256:") == 0 ? hash.substr(7) : hash;
     out.source = ui_it->second;
+    for (const auto& m : f.piece.modules) {
+        const auto file_it = f.piece.files.find(m.file);
+        if (file_it == f.piece.files.end()) {
+            out.refusal.code = pg::kPieceBadManifest;
+            out.refusal.message = "The piece " + pin + " declares the module " + m.name + " and has no file " +
+                                  m.file + ".";
+            return out;
+        }
+        out.modules.push_back(caliper_ui::UiModuleFile{m.name, file_it->second});
+    }
     out.declared_frame_ms = f.piece.ui->frame_ms;
     out.frame_ms = f.piece.ui->frame_ms.value_or(blueprint::piece_limits::kFrameMsDefault);
     out.piece_params = f.piece.params;
@@ -1670,7 +1689,7 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                             caliper_ui::UiFrameLimits lim;
                             lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
                             lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
-                            host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
+                            host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim, resolved.modules);
                         }
                         const caliper_ui::UiFrameInput input = build_ui_frame_input(
                             shown, view.data.id, *prog, resolved, f.content, 1, /*viewer_only=*/true,
@@ -3948,7 +3967,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         caliper_ui::UiFrameLimits lim;
                         lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, ce.resolved.frame_ms);
                         lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
-                        host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
+                        host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim, ce.resolved.modules);
                     }
                     std::map<std::string, caliper_ui::UiKeySpaceSnapshot> read_key_spaces;
                     std::map<std::string, caliper_ui::UiPickData> prior_implicit_hovers;
@@ -4481,7 +4500,7 @@ struct OffscreenUiSession::Impl {
             caliper_ui::UiFrameLimits lim;
             lim.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, resolved.frame_ms);
             lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
-            ui_host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim);
+            ui_host.set_piece(resolved.program_id, resolved.piece_hash, resolved.source, lim, resolved.modules);
         }
     }
 

@@ -300,6 +300,22 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
         }
         f.piece.files[file] = std::move(text);
     }
+    // A declared module is a binary file; one byte over the limit is read, thus the check refuses it by name.
+    for (const blueprint::PieceModule& m : f.piece.modules) {
+        // A name outside [a-z][a-z0-9_]* never reaches a path; the manifest check refuses it.
+        bool plain = !m.name.empty() && m.name[0] >= 'a' && m.name[0] <= 'z';
+        for (char c : m.name) plain = plain && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_');
+        if (!plain || m.file != "modules/" + m.name + ".wasm") continue;
+        std::string bytes;
+        Error e = read_inside(root, folder / "modules" / (m.name + ".wasm"), blueprint::piece_limits::kModuleBytesMax + 1,
+                              &bytes);
+        if (e.code == cp::kPieceNotFound) continue;
+        if (e) {
+            f.error = e;
+            return f;
+        }
+        f.piece.files[m.file] = std::move(bytes);
+    }
     const std::string hash = cp::piece_hash(f.piece);
     if (!f.piece.hash.empty() && f.piece.hash != hash) {
         f.error = fail(cp::kPieceHashMismatch, "The piece.toml of " + workspace_path(name, version) +
@@ -370,6 +386,7 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
         return static_cast<bool>(out);
     };
     bool ok = write(tmp / "piece.toml", blueprint::piece_to_toml(piece));
+    if (!piece.modules.empty()) ok = fs::create_directory(tmp / "modules", ec) && !ec;
     for (const auto& [file, text] : piece.files) ok = ok && write(tmp / file, text);
     if (ok && !samples.empty()) {
         ok = fs::create_directory(tmp / "sample", ec) && !ec;

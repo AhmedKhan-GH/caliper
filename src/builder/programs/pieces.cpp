@@ -420,8 +420,19 @@ Verdict check_piece_file(const blueprint::Piece& piece, std::string_view relativ
         for (const blueprint::PieceInput& in : piece.inputs) is_input = is_input || in.name == input;
         if (is_input && piece.sample.count(input) && check_piece_name(input, 1).ok()) return {};
     }
+    constexpr std::string_view kModules = "modules/";
+    constexpr std::string_view kWasm = ".wasm";
+    if (relative_path.size() > kModules.size() + kWasm.size() && starts_with(relative_path, kModules) &&
+        relative_path.substr(relative_path.size() - kWasm.size()) == kWasm) {
+        for (const blueprint::PieceModule& m : piece.modules) {
+            bool plain = !m.name.empty() && m.name[0] >= 'a' && m.name[0] <= 'z';  // [a-z][a-z0-9_]*, never a path
+            for (char c : m.name) plain = plain && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_');
+            if (plain && relative_path == "modules/" + m.name + ".wasm") return {};
+        }
+    }
     return fail(kPieceBadPath,
-                "A piece holds only piece.toml, common.wgsl, derive.wgsl, draw.wgsl, ui.luau and sample/<input>.bin "
+                "A piece holds only piece.toml, common.wgsl, derive.wgsl, draw.wgsl, ui.luau, modules/<name>.wasm "
+                "for a module that its manifest declares, and sample/<input>.bin "
                 "for an input that its sample names; " +
                     quote(relative_path.substr(0, 128)) + " is none of them.",
                 "files");
@@ -652,6 +663,12 @@ std::string manifest_json(const blueprint::Piece& piece, std::string (*float_tex
         if (piece.ui->frame_ms) o.set("frame_ms", float_text(*piece.ui->frame_ms));
         m.set("ui", o.text());
     }
+    if (!piece.modules.empty()) {
+        std::vector<std::string> list;
+        for (const blueprint::PieceModule& mod : piece.modules)
+            list.push_back(Object().str("name", mod.name).str("file", mod.file).uint("abi", static_cast<std::uint64_t>(mod.abi)).text());
+        m.set("modules", array_of(list));
+    }
     if (!piece.sample.empty()) {
         std::vector<std::string> list;
         for (const auto& [input, s] : piece.sample) {
@@ -679,6 +696,13 @@ std::string piece_hash(const blueprint::Piece& piece) {
     for (const std::string& import : piece.imports) part("lib/" + import, lib_module(import));
     for (const char* f : blueprint::kPieceFiles)
         if (auto it = piece.files.find(f); it != piece.files.end()) part(f, it->second);
+    // A module is binary: its bytes go in raw, with no line-end change, framed like the text parts.
+    for (const blueprint::PieceModule& m : piece.modules) {
+        const auto it = piece.files.find("modules/" + m.name + ".wasm");
+        const std::string_view bytes = it == piece.files.end() ? std::string_view() : std::string_view(it->second);
+        h.update("--- module:" + m.name + " " + std::to_string(bytes.size()) + "\n");
+        h.update(bytes);
+    }
     return "sha256:" + h.hex();
 }
 

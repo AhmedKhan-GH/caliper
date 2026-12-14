@@ -68,6 +68,7 @@ inline constexpr std::size_t kTargets = 4;                       // offscreen ta
 inline constexpr std::size_t kFileBytes = 65536;                 // each WGSL file
 inline constexpr std::size_t kUiFileBytes = 262144;              // ui.luau source file
 inline constexpr std::size_t kSampleBytes = 1u << 20;            // all sample files of a piece
+inline constexpr std::size_t kModuleBytesMax = 262144;           // one compiled WebAssembly module file, modules/<name>.wasm
 inline constexpr std::uint32_t kInstancesMax = 4'194'304;
 inline constexpr std::uint32_t kVerticesMax = 65'536;            // vertices of one instance
 inline constexpr std::uint32_t kWorkgroupsMax = 65'535;          // each of three dispatch counts
@@ -514,6 +515,17 @@ struct Ui {
 };
 inline bool operator==(const Ui& a, const Ui& b) { return a.frame_ms == b.frame_ms; }
 
+// One entry of `modules`: a compiled WebAssembly module that ui.luau opens as wasm.open(name). Its file is
+// modules/<name>.wasm in the piece folder, and the piece hash covers its bytes.
+struct PieceModule {
+    std::string name;                        // Luau name: [a-z][a-z0-9_]*, unique within the piece
+    std::string file;                        // "modules/<name>.wasm", relative to the piece folder
+    int abi = 1;                             // module ABI version; only 1 is accepted
+};
+inline bool operator==(const PieceModule& a, const PieceModule& b) {
+    return a.name == b.name && a.file == b.file && a.abi == b.abi;
+}
+
 // A piece that this one depends on: its output feeds one of this piece's
 // buffer inputs, or the piece is drawn with it.
 struct PieceDependency {
@@ -547,14 +559,15 @@ struct Piece {
     std::optional<Derive> derive;
     std::optional<Draw> draw;
     std::optional<Ui> ui;
+    std::vector<PieceModule> modules;        // compiled WebAssembly modules of ui.luau
     std::map<std::string, SampleInput> sample;   // by input name
     std::string hash;                        // "sha256:<64 hex>", over the manifest and the resolved sources
-    std::map<std::string, std::string> files;    // common.wgsl, derive.wgsl, draw.wgsl and ui.luau
+    std::map<std::string, std::string> files;    // common.wgsl, derive.wgsl, draw.wgsl, ui.luau and modules/<name>.wasm (raw bytes)
 };
 inline bool operator==(const Piece& a, const Piece& b) {
     return a.name == b.name && a.version == b.version && a.description == b.description && a.inputs == b.inputs &&
            a.params == b.params && a.resources == b.resources && a.imports == b.imports && a.depends == b.depends &&
-           a.derive == b.derive && a.draw == b.draw && a.ui == b.ui && a.sample == b.sample && a.hash == b.hash &&
+           a.derive == b.derive && a.draw == b.draw && a.ui == b.ui && a.modules == b.modules && a.sample == b.sample && a.hash == b.hash &&
            a.files == b.files;
 }
 

@@ -746,6 +746,9 @@ Codes under `program.*` originate from `src/builder/include/caliper_builder/prog
 | `program.target_cycle` | `src/builder/include/caliper_builder/programs/pieces.h` | A draw pass reads the render target it writes, or reads an unwritten offscreen target. |
 | `program.too_large` | `src/builder/include/caliper_builder/programs/sandbox.h` | The program WGSL source exceeds the 64 KiB maximum byte limit. |
 | `program.ui_error` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece raises a runtime Luau error or omits a callable `draw` export. |
+| `program.ui_module_refused` | `src/host/ui_piece/ui_vm_wasm.cpp` | A compiled WebAssembly module of a UI piece is not valid WebAssembly, breaks the module ABI, or needs more memory at the start than its share of the piece's module budget. |
+| `program.ui_modules_foreign` | `src/host/blueprint_runtime/blueprint_runtime.cpp` | A blueprint from another source pins a UI piece with compiled WebAssembly modules, which run only in first-party pieces and have no approve path. |
+| `program.ui_modules_unavailable` | `src/host/ui_piece/ui_vm_wasm.cpp` | A UI piece declares compiled WebAssembly modules, and this build of Caliper has no module support (CALIPER_WITH_WASM_MODULES is off). |
 | `program.ui_over_limits` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap. |
 | `program.ui_over_memory` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece VM exceeds its heap allocation cap and triggers `LUA_ERRMEM`. |
 | `program.ui_over_steps` | `src/host/ui_piece/ui_vm.cpp` | A sandboxed UI piece frame exceeds the per-frame Luau safepoint interrupt step budget. |

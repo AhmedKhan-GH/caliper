@@ -2075,6 +2075,7 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "picks", kPicksFuncs);
     register_table_funcs(state, "cursor", kCursorFuncs);
     register_table_funcs(state, "cmd", kCmdFuncs);
+    register_wasm_module(state);
 
     install_host_modules(state);
 
@@ -3616,9 +3617,15 @@ UiCheckResult check_and_compile_ui_piece(
             kUiPieceDefinitions,
             "@caliper",
             /*captureComments=*/false);
+        bool wasm_defs_ok = true;
+#if CALIPER_HAVE_WASM_MODULES
+        wasm_defs_ok = frontend.loadDefinitionFile(frontend.globals, frontend.globals.globalScope,
+                                                   kUiWasmDefinitions, "@caliper/wasm",
+                                                   /*captureComments=*/false).success;
+#endif
         Luau::freeze(frontend.globals.globalTypes);
 
-        if (!def_res.success) {
+        if (!def_res.success || !wasm_defs_ok) {
             out.diagnostic.code = caliper_codes::kPieceUiParseError;
             out.diagnostic.message = "Internal error loading built-in UI piece type definitions.";
             return out;
@@ -4465,6 +4472,10 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
 UiVm::UiVm() : impl_(std::make_unique<Impl>()) {}
 UiVm::~UiVm() = default;
 
+void UiVm::set_modules(std::vector<UiModuleFile> modules) { impl_->wasm.set_files(std::move(modules)); }
+
+void UiVm::cancel_modules() { impl_->wasm.cancel(); }
+
 bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_view piece) {
     impl_->close();
     impl_->diagnostic = UiDiagnostic{};
@@ -4481,6 +4492,7 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         impl_->diagnostic = checked.diagnostic;
         return false;
     }
+    if (!impl_->wasm.prepare(impl_->diagnostic)) return false;
 
     // Enable upstream Luau 0.748 heap-shrink GC fix once after static constructors complete:
     // - Native targets compile src/host/ui_piece/ui_vm.cpp into caliper_ui_vm
@@ -4748,6 +4760,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         };
         rec("memory_bytes", dst.peak_memory_bytes, impl_->limits.max_memory_bytes);
         rec("source_bytes", impl_->loaded_source_bytes, impl_->limits.max_source_bytes);
+        if (impl_->wasm.has_files()) {
+            rec("module_memory_bytes", impl_->wasm.memory_bytes(), UiWasmModules::memory_budget());
+        }
         rec("steps", dst.steps_used, impl_->limits.max_steps);
         rec("widgets", dst.widgets_drawn, impl_->limits.max_widgets);
         rec("canvas_primitives", dst.canvas_primitives_drawn, impl_->limits.max_canvas_primitives);

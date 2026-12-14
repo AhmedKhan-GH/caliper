@@ -273,11 +273,13 @@ public:
 
     void set_scene_provider(UiSceneProvider* provider);
 
+    // `modules` are the piece's compiled modules; the piece hash covers their bytes.
     void set_piece(
         std::string program_id,
         std::string piece_hash,
         std::string source,
-        const UiFrameLimits& lim = {});
+        const UiFrameLimits& lim = {},
+        std::vector<UiModuleFile> modules = {});
 
     void set_refused(std::string program_id, UiDiagnostic refusal);
 

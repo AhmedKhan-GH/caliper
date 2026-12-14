@@ -144,7 +144,7 @@ public:
         if (!v.ok()) return v;
         for (auto step : {&ManifestCheck::top, &ManifestCheck::names, &ManifestCheck::inputs, &ManifestCheck::params,
                           &ManifestCheck::resources, &ManifestCheck::imports, &ManifestCheck::derive,
-                          &ManifestCheck::draw, &ManifestCheck::ui, &ManifestCheck::sample, &ManifestCheck::structs}) {
+                          &ManifestCheck::draw, &ManifestCheck::ui, &ManifestCheck::modules, &ManifestCheck::sample, &ManifestCheck::structs}) {
             v = (this->*step)();
             if (!v.ok()) return v;
         }
@@ -179,9 +179,10 @@ private:
         for (const auto& [file, text] : p_.files) {
             bool known = false;
             for (const char* f : blueprint::kPieceFiles) known = known || file == f;
+            known = known || file.rfind("modules/", 0) == 0;  // modules() checks these against the declarations
             if (!known)
                 return fail(kPieceBadPath,
-                            "A piece's files are common.wgsl, derive.wgsl, draw.wgsl and ui.luau; " + quote(file) +
+                            "A piece's files are common.wgsl, derive.wgsl, draw.wgsl, ui.luau and the files of its declared modules; " + quote(file) +
                                 " is none of them.",
                             "files");
         }
@@ -786,6 +787,54 @@ private:
                 if (!checked.ok()) return checked;
             }
         }
+        return {};
+    }
+
+    Verdict modules() {
+        if (p_.modules.empty()) return undeclared();
+        if (!p_.ui)
+            return fail(kPieceBadManifest, "A piece with modules also has a ui table, because its modules serve ui.luau.",
+                        "modules");
+        std::set<std::string> seen;
+        for (std::size_t i = 0; i < p_.modules.size(); ++i) {
+            const blueprint::PieceModule& m = p_.modules[i];
+            const std::string where = at("modules", i);
+            bool ok = !m.name.empty() && m.name[0] >= 'a' && m.name[0] <= 'z';
+            for (char c : m.name) ok = ok && ((c >= 'a' && c <= 'z') || digit(c) || c == '_');
+            if (!ok)
+                return fail(kPieceBadManifest,
+                            "The module name " + quote(m.name.substr(0, 64)) +
+                                " is not a name of a module: a lowercase letter, then lowercase letters, digits and "
+                                "underscores.",
+                            where + ".name");
+            if (!seen.insert(m.name).second)
+                return fail(kPieceBadManifest, "Two modules have the name " + quote(m.name) + ".", where + ".name");
+            if (m.file != "modules/" + m.name + ".wasm")
+                return fail(kPieceBadManifest,
+                            "The file of the module " + m.name + " is modules/" + m.name + ".wasm; this one names " +
+                                quote(m.file.substr(0, 128)) + ".",
+                            where + ".file");
+            if (m.abi != 1)
+                return fail(kPieceBadManifest,
+                            "The module " + m.name + " has the abi " + std::to_string(m.abi) + "; only abi 1 is accepted.",
+                            where + ".abi");
+            auto it = p_.files.find(m.file);
+            if (it == p_.files.end() || it->second.empty())
+                return fail(kPieceBadManifest, "The module " + m.name + " has no file " + m.file + ", or the file is empty.",
+                            where + ".file");
+            if (it->second.size() > pl::kModuleBytesMax)
+                return fail(kPieceBadPath, "The module " + m.name + " is larger than the 256 KiB module limit.",
+                            where + ".file");
+        }
+        return undeclared();
+    }
+
+    // A file under modules/ that no declaration names.
+    Verdict undeclared() {
+        for (const auto& entry : p_.files)
+            if (entry.first.rfind("modules/", 0) == 0 && !check_piece_file(p_, entry.first).ok())
+                return fail(kPieceBadPath, "The file " + quote(entry.first.substr(0, 128)) + " is no declared module.",
+                            "files");
         return {};
     }
 

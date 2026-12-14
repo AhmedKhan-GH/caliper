@@ -40,6 +40,10 @@
 #define CALIPER_VERSION_LIBTORCH_MAJOR 2
 #define CALIPER_VERSION_LIBTORCH_MINOR 5
 #define CALIPER_VERSION_LIBTORCH_PATCH 1
+#define CALIPER_VERSION_WASMTIME "48.0.11"
+#define CALIPER_VERSION_WASMTIME_MAJOR 48
+#define CALIPER_VERSION_WASMTIME_MINOR 0
+#define CALIPER_VERSION_WASMTIME_PATCH 11
 #define CALIPER_VERSION_LUAU "0.748"
 #define CALIPER_VERSION_LUAU_MAJOR 0
 #define CALIPER_VERSION_LUAU_MINOR 748
@@ -84,6 +88,10 @@ inline constexpr char kLibtorch[] = "2.5.1";
 inline constexpr int kLibtorchMajor = 2;
 inline constexpr int kLibtorchMinor = 5;
 inline constexpr int kLibtorchPatch = 1;
+inline constexpr char kWasmtime[] = "48.0.11";
+inline constexpr int kWasmtimeMajor = 48;
+inline constexpr int kWasmtimeMinor = 0;
+inline constexpr int kWasmtimePatch = 11;
 inline constexpr char kLuau[] = "0.748";
 inline constexpr int kLuauMajor = 0;
 inline constexpr int kLuauMinor = 748;
