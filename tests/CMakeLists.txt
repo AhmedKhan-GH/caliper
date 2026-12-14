@@ -96,6 +96,7 @@ target_link_libraries(caliper_tests PRIVATE doctest::doctest caliper::sdk calipe
 # producers and viewers, not on Windows yet (caliper_net_tests below).
 target_sources(caliper_tests PRIVATE test_net_wire.cpp)
 target_sources(caliper_tests PRIVATE test_net_wire_32.cpp)
+target_sources(caliper_tests PRIVATE test_audio_wire.cpp)
 if(NOT WIN32)
     target_sources(caliper_tests PRIVATE test_net_ws.cpp test_net_hub.cpp)
     target_sources(caliper_tests PRIVATE test_net_hub_32.cpp)   # the scenes of the 3.2 draft
@@ -221,6 +222,10 @@ add_test(NAME caliper_tests COMMAND caliper_tests --test-suite-exclude=nightly)
 # The stores this binary opens go to a work folder, never the user's app-data.
 set_tests_properties(caliper_tests PROPERTIES RUN_SERIAL TRUE COST 44 ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_tests")
+
+add_test(NAME caliper_audio_wire_tests COMMAND caliper_tests --test-suite=audio)
+set_tests_properties(caliper_audio_wire_tests PROPERTIES RUN_SERIAL TRUE ENVIRONMENT
+    "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_audio_wire_tests")
 
 # The scene core (src/host/scene): the store, matrices, cameras, fits, compiled draw lists
 # and picks, and the camera press of a scene's picture (src/host/live/camera_drag.h),
