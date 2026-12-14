@@ -1426,13 +1426,16 @@ jobs:
           -DCALIPER_SDK_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/sdk-probe"
           -DCALIPER_EMBED_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/embed-probe"
           -DCALIPER_CPP_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/cpp-probe"
-      - run: cmake --build cmake-build-release --parallel
+      # Every check below runs after this step when the build worked, also when an earlier check failed,
+      # as in macos-build. A failed build skips them all.
+      - id: build
         if: ${{ runner.os == 'Windows' }}
+        run: cmake --build cmake-build-release --parallel
       - if: ${{ runner.os == 'Windows' }}
         run: sccache --show-stats
         continue-on-error: true
       - name: Run CTest Lane
-        if: ${{ runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build.outcome == 'success' }}
         run: |
           export PATH="$(cygpath -u "$RUNNER_TEMP")/vk-loader-bin:$PATH"
           export VK_DRIVER_FILES="$(cygpath -w "$HOME/.cache/caliper/win-vulkan-icd/icd/lvp_icd.x86_64.json")"
@@ -1442,7 +1445,7 @@ jobs:
             ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -LE '^(nightly|manual)$'
           fi
       - name: Verify software Vulkan compute and caliper.com shot
-        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build.outcome == 'success' && !inputs.nightly }}
         run: |
           set -euo pipefail
           export PATH="$(cygpath -u "$RUNNER_TEMP")/vk-loader-bin:$PATH"
@@ -1487,7 +1490,7 @@ jobs:
           MSYS_NO_PATHCONV=1 reg.exe delete 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' \
             /v "$icd_manifest_win" /f || true
       # Build hello_world and the MNIST instrument against the installed SDK, as on macOS.
-      - if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+      - if: ${{ !cancelled() && runner.os == 'Windows' && steps.build.outcome == 'success' && !inputs.nightly }}
         run: >-
           scripts/build_instruments_against_sdk.sh cmake-build-release
           "$(cygpath -m "$RUNNER_TEMP")/instruments"
@@ -1498,7 +1501,7 @@ jobs:
       # Generate a starter instrument with `caliper new`, configure and build it
       # against the installed SDK, and run its fixture test.
       - name: Starter project build against installed SDK
-        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build.outcome == 'success' && !inputs.nightly }}
         env:
           CMAKE_GENERATOR: Ninja
           CMAKE_C_COMPILER_LAUNCHER: sccache
@@ -1515,7 +1518,8 @@ jobs:
           cmake --build "$starter_build" --parallel
           ctest --test-dir "$starter_build" --output-on-failure
       - name: Build and smoke-test win_amd64 wheel
-        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+        id: wheel
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build.outcome == 'success' && !inputs.nightly }}
         env:
           CALIPER_REQUIRE_WEB_VIEWS: '0'
           CMAKE_GENERATOR: Ninja
@@ -1544,7 +1548,7 @@ jobs:
             "import caliper._netio, caliper._producer; assert caliper._producer.ABI_VERSION == 6; print('win_amd64 wheel OK, producer ABI:', caliper._producer.ABI_VERSION)"
           "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" -m pytest --noconftest python/tests/test_package_windows.py -v
       - name: Unsigned dry-run Windows package check
-        if: ${{ !inputs.nightly && runner.os == 'Windows' }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build.outcome == 'success' && steps.wheel.outcome == 'success' && !inputs.nightly }}
         run: |
           set -euo pipefail
           rm -rf "$RUNNER_TEMP/dist-win"
