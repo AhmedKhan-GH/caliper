@@ -154,7 +154,7 @@ class SiteExamplesGeneratorTest(unittest.TestCase):
             template_text,
         )
         self.assertIn(
-            f"https://{ALLOWED_ORG_TOKEN}.github.io/caliper/assets/og.png",
+            "https://sternbild-org.github.io/caliper/assets/og.png",
             template_text,
         )
 

@@ -35,9 +35,10 @@ class ChatControl {
 public:
     virtual ~ChatControl() = default;
 
-    // chat.get: one page of the conversation, {"header", "stamp", "items",
-    // "more", "reset"}, with the items changed after the stamp `since`, as
-    // many as fit in `max_bytes` of JSON and at least one.
+    // chat.get: one page of the conversation, {"header", "stamp",
+    // "trim_stamp", "items", "more", "reset"}, with the items changed after
+    // the stamp `since`, as many as fit in `max_bytes` of JSON and at least
+    // one.
     virtual nlohmann::json read(std::uint64_t since, std::size_t max_bytes) = 0;
     // chat.send: the person's message, as the chat's input sends it; `state`
     // gets the chat's state after it. The chat is made when the app has not

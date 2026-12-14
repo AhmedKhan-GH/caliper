@@ -193,13 +193,19 @@ copies = [
 
 [limit.os_memory_pressure_monitor]
 summary = "Operating system memory-pressure monitor that drives cache shrink and critical job refusal."
-source = "Uses macOS dispatch pressure events, Linux PSI and cgroup events, and Windows low-memory notifications."
+source = "Uses macOS dispatch pressure events, Linux PSI and cgroup events, and Windows low-memory notifications. On Linux, critical pressure follows the systemd-oomd 255 defaults: PSI full avg10 above 60 percent for 30 seconds. The 10 second period of avg10 limits the interval that two readings can join, and Caliper Py samples every 0.5 seconds."
 status = "active"
 class = "memory_budget"
 derive = { rule = "memory_pressure" }
 env = "CALIPER_MEMORY_PRESSURE_OVERRIDE"
 copies = [
     { file = "src/host/memory_pressure.h", pattern = 'std::getenv\(caliper_env::kMemoryPressureOverride\)' },
+    { file = "src/host/memory_pressure.h", pattern = 'kLinuxPsiLimit = 60\.0;' },
+    { file = "src/host/memory_pressure.h", pattern = 'kLinuxPsiDuration = 30\.0;' },
+    { file = "src/host/memory_pressure.h", pattern = 'kLinuxPsiAverageWindow = 10\.0;' },
+    { file = "python/caliper/_memory_pressure.py", pattern = '^_PSI_FULL_LIMIT = 60\.0$' },
+    { file = "python/caliper/_memory_pressure.py", pattern = '^_PSI_FULL_DURATION = 30\.0$' },
+    { file = "python/caliper/_memory_pressure.py", pattern = '^_PSI_POLL_INTERVAL = 0\.5$' },
     { file = "python/caliper/_memory_pressure.py", pattern = 'ENV_PRESSURE_OVERRIDE = CALIPER_MEMORY_PRESSURE_OVERRIDE\b' },
 ]
 
@@ -4599,12 +4605,12 @@ copies = [
 
 [limit.live_stream_file_max_bytes]
 summary = "Maximum byte size of a local stream discovery file read by Caliper App."
-source = "64 KiB read guard on stream discovery files in src/host/live/live_session.mm."
+source = "64 KiB read guard on stream discovery files in src/host/live/live_session.cpp."
 status = "active"
 class = "input_safety"
 value = 65536
 copies = [
-    { file = "src/host/live/live_session.mm", pattern = 'constexpr off_t kMaxBytes = 64 \* 1024;' },
+    { file = "src/host/live/live_session.cpp", pattern = 'constexpr off_t kMaxBytes = 64 \* 1024;' },
 ]
 
 [limit.duckdb_threads_override_max]
@@ -5378,13 +5384,14 @@ copies = [
 
 [limit.py_interp_memory_budget]
 summary = "Memory budget for interpretability jobs in Caliper Py."
-source = "Uses Metal recommendedMaxWorkingSetSize on MPS, device total memory on CUDA, and 80 percent of physical RAM on CPU with a 1 GiB fallback."
+source = "Uses Metal recommendedMaxWorkingSetSize on MPS, device total memory on CUDA with separate device memory, and 80 percent of physical RAM on CPU and on CUDA that shares physical memory with the CPU, with a 1 GiB fallback."
 status = "active"
 class = "memory_budget"
 floor = "1 GiB"
 derive = { rule = "gpu_working_set", share = 0.8 }
 env = ["CALIPER_INTERP_MEMORY_BUDGET", "CALIPER_GPU_MEMORY_BYTES", "CALIPER_MACHINE_RAM_BYTES"]
 copies = [
+    { file = "src/host/machine_budget.h", pattern = 'kSharedPoolBudgetRule\{\s*0\.80,\s*1ull << 30,\s*caliper_env::kInterpMemoryBudget' },
     { file = "python/caliper/_machine_budget.py", pattern = '^_HOST_HEADROOM_SHARE = 0\.80$' },
     { file = "python/caliper/_machine_budget.py", pattern = '^_FALLBACK_INTERP_FLOOR_BYTES = 1 << 30$' },
     { file = "python/caliper/_machine_budget.py", pattern = '^def interp_memory_budget_bytes\($' },

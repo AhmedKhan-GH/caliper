@@ -101,6 +101,7 @@ struct ProgramAnswer {
 class NetSource : public Source {
 public:
     static constexpr uint32_t kSlots = 4;
+    static constexpr uint64_t kSlotGrain = 64 * 1024;   // a slot's capacity is a multiple of this
     static constexpr uint32_t kSeriesRing = 65536;   // series values a view holds
 
     enum class Ready { Attached, Pending, Failed };

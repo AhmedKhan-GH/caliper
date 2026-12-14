@@ -61,6 +61,7 @@
 #include <thread>
 #include <variant>
 #include <vector>
+#include "test_wait.h"
 
 extern "C" id MTLCreateSystemDefaultDevice();
 
@@ -80,6 +81,7 @@ public:
     Json timelines;                     // 3.2: VIEWS "timelines" when not null
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
+    bool exited = false;                // the script ended: a viewer that connects again finds the session ended
     std::string close_on_hello;         // a refusal before WELCOME
     bool drop_on_hello = false;
     bool malformed_upgrade = false;
@@ -464,7 +466,7 @@ private:
             w.control = welcome_control;
             send(w);
             wire::Sessions s;
-            wire::SessionInfo si{id, CALIPER_NET_SESSION_LIVE, views.size()};
+            wire::SessionInfo si{id, exited ? CALIPER_NET_SESSION_ENDED : CALIPER_NET_SESSION_LIVE, views.size()};
             Json entry = si.to_json();
             if (!welcome_caps.empty()) {
                 Json caps = Json::array();
@@ -473,9 +475,9 @@ private:
             }
             s.sessions.push(entry);
             send(s);
-            if (auto_attach) send_views();
+            if (auto_attach && !exited) send_views();
         } else if (auto* a = std::get_if<wire::Attach>(&m)) {
-            if (a->session == id.id) {
+            if (a->session == id.id && !exited) {
                 send_views();
             } else {
                 wire::Error e;
@@ -662,7 +664,7 @@ std::vector<uint8_t> map_ref(const std::vector<float>& v, int W, int H, int32_t 
 
 // Waits until `done` holds without polling the core, so nothing is drawn meanwhile.
 bool wait_until(const std::function<bool()>& done, int ms = 10000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         if (done()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -735,7 +737,7 @@ private:
 
 // Polls and draws until `done` holds (the producer runs on its own thread).
 bool poll_until(CaliperCore* core, const std::function<bool()>& done, int ms = 5000) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < end) {
         caliper_core_live_poll(core);
         caliper_core_frame(core);
@@ -1484,8 +1486,11 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
     CHECK(st.errors == 0);
     CHECK(p.call([](FakeProducer& f) { return f.errors.size(); }) == 0);   // the viewer had no complaint
 
-    // The producer ends: the views keep their last pixels.
+    // The producer ends: the views keep their last pixels. The viewer connects again after its first
+    // wait, and the fake producer still listens. It then lists the session as ended, thus the end is
+    // a lasting state and not one that a slow frame can miss.
     p.call([](FakeProducer& f) {
+        f.exited = true;
         f.send(wire::Bye{CALIPER_NET_BYE_SHUTDOWN, "the producer is exiting"});
         f.close(CALIPER_NET_CLOSE_GOING_AWAY);
         return 0;
@@ -1499,6 +1504,142 @@ TEST_CASE("live/net: a producer streams a heatmap, an image, points, a series an
 
     caliper_core_live_detach(core);
     CHECK(caliper_core_live_poll(core) == -1);
+    guard.close();
+}
+
+// The receiver thread fills a slot that no frame holds while the frame thread reads the slot it
+// claimed. Here the producer sends each snapshot directly before a frame, thus both threads work on
+// the slots of one view at the same time. Under ThreadSanitizer this case checks that access
+// pattern: the receiver writes the payload and the statistics, and the frame reads both. The
+// second half of the snapshots is larger than one slot grain (NetSource::kSlotGrain). Thus the
+// slots get new buffers while frames run.
+TEST_CASE("live/net: frames read complete histograms while the receiver fills the other slots") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+    FakeProducer p;
+    p.start();
+    REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
+
+    // Each size has more snapshots than a view has slots. Snapshot k holds k in every bin, and its
+    // statistics give the range [k, k + 1]. The small size is that of the histogram in the case above.
+    const int per_size = (int)caliper_live::NetSource::kSlots + 1;
+    const size_t small_bins = 8;
+    const size_t large_bins = caliper_live::NetSource::kSlotGrain / sizeof(float) + small_bins;   // past one grain
+    const int last = 2 * per_size;
+    // Every frame shows one whole snapshot with its own range, and never an older one than the frame before.
+    float shown = 0.0f;
+    bool whole = true, ranged = true, in_order = true, sized = true;
+    const auto look = [&] {
+        const caliper_live_views::View* view = caliper_live_views::find(core, "hist");
+        if (!view) return;   // no snapshot applied yet
+        const std::vector<float> v = values(core, "hist");
+        if (v.empty()) return;
+        whole = whole && std::all_of(v.begin(), v.end(), [&](float x) { return x == v[0]; });
+        ranged = ranged && view->lo == v[0] && view->hi == v[0] + 1.0f;
+        in_order = in_order && v[0] >= shown;
+        sized = sized && v.size() == (v[0] <= (float)per_size ? small_bins : large_bins);
+        shown = v[0];
+    };
+    // The producer sends one snapshot, and the frame thread polls and draws at once. Thus the
+    // receiver fills a slot for snapshot k while the frame takes snapshot k or an earlier one.
+    for (int k = 1; k <= last; ++k) {
+        p.call([&](FakeProducer& f) {
+            const std::vector<float> bins(k <= per_size ? small_bins : large_bins, (float)k);
+            wire::Snapshot h = f.snap("hist", CALIPER_NET_KIND_HISTOGRAM);
+            h.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {(int64_t)bins.size()}, bins.data(),
+                                         bins.size() * 4);
+            h.stats = {(double)k, (double)k + 1.0};
+            f.send(h);
+            return 0;
+        });
+        caliper_core_live_poll(core);
+        caliper_core_frame(core);
+        look();
+    }
+    REQUIRE(poll_until(core, [&] {
+        look();
+        return shown == (float)last;
+    }));
+    CHECK(whole);
+    CHECK(ranged);
+    CHECK(in_order);
+    CHECK(sized);
+    CHECK(std::string(view_status(core, "hist").error).empty());
+    CHECK(status(core).errors == 0);
+    CHECK(p.call([](FakeProducer& f) { return f.errors.size(); }) == 0);
+
+    caliper_core_live_detach(core);
+    guard.close();
+}
+
+// A heatmap view keeps a pointer into the slot it shows, and the hover tooltip reads the values
+// there. The source must thus keep that slot claimed until the view adopts another snapshot. A
+// paused display and a failed apply adopt none.
+TEST_CASE("live/net: a heatmap that adopts no new snapshot keeps the values of the one it shows") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+    FakeProducer p;
+    p.start();
+    REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
+
+    const int W = 8, H = 4;
+    const std::vector<float> first = ramp(W, H, 1.0f);
+    p.call([&](FakeProducer& f) {
+        f.heatmap(first, H, W, CALIPER_NET_COLORMAP_MAGMA, 0.0, 1.0, CALIPER_NET_SNAP_RAW, {0.0, 1.0});
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return view_info(core, "heat").updates == 1; }));
+    // The values that the view shows, as the hover tooltip reads them.
+    const auto shown_values = [&] {
+        const caliper_live_views::View* view = caliper_live_views::find(core, "heat");
+        std::vector<float> v;
+        if (view && view->tex_cpu) {
+            v.resize(first.size());
+            std::memcpy(v.data(), view->tex_cpu, v.size() * sizeof(float));
+        }
+        return v;
+    };
+    REQUIRE(shown_values() == first);
+
+    // More snapshots than a view has slots. Without the claim, the network thread takes the shown slot
+    // for one of them (it takes the lowest free slot, thus for the second one).
+    const uint64_t later = caliper_live::NetSource::kSlots + 1;
+    const auto send_flat = [&](uint64_t k, uint64_t flags) {
+        p.call([&](FakeProducer& f) {
+            f.heatmap(std::vector<float>((size_t)W * H, (float)k / (float)(later + 1)), H, W,
+                      CALIPER_NET_COLORMAP_MAGMA, 0.0, 1.0, flags);
+            return 0;
+        });
+        REQUIRE(viewer_caught_up(p));   // the snapshot is in a slot of the viewer
+    };
+
+    SUBCASE("while the display is paused") {
+        caliper_core_live_set_paused(core, 1);
+        for (uint64_t k = 1; k <= later; ++k) {
+            send_flat(k, CALIPER_NET_SNAP_RAW);
+            REQUIRE(poll_until(core, [&] { return view_info(core, "heat").dropped == k; }));
+            CHECK(shown_values() == first);
+        }
+        CHECK(view_info(core, "heat").updates == 1);
+    }
+    SUBCASE("after applies that fail") {
+        // An automatic lower bound needs the statistics, and these snapshots carry none.
+        for (uint64_t k = 1; k <= later; ++k) {
+            send_flat(k, CALIPER_NET_SNAP_RAW | CALIPER_NET_SNAP_AUTO_VMIN);
+            REQUIRE(poll_until(core, [&] { return status(core).errors == k; }));
+            CHECK(shown_values() == first);
+        }
+        CHECK(view_info(core, "heat").updates == 1);
+    }
+    CHECK(readback(core, "heat", W, H) == map_ref(first, W, H, CALIPER_NET_COLORMAP_MAGMA, 0.0f, 1.0f));
+
+    caliper_core_live_detach(core);
     guard.close();
 }
 
@@ -2047,7 +2188,8 @@ TEST_CASE("live/net: after a dropped connection the stream reconnects; views and
         f.series.insert(f.series.end(), {6, 7, 8});
         return 0;
     });
-    REQUIRE(poll_until(core, [&] { return status(core).client_alive == 0; }));
+    // The viewer is without a producer only until it connects again (its first wait is 250 ms), thus
+    // a slow frame can miss that state. The second HELLO is the lasting proof of the new connection.
     REQUIRE(poll_until(core, [&] {
         return p.call([](FakeProducer& f) { return f.hellos == 2 && f.sub_of.size() == 5; }) &&
                status(core).client_alive == 1;

@@ -57,6 +57,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "test_wait.h"
 
 namespace fs = std::filesystem;
 namespace cb = caliper_builder;
@@ -1977,7 +1978,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     const int port = api["port"].get<int>();
     const std::string token = api["token"].get<std::string>();
     json instrument_rows = json::array();
-    const auto active_deadline = std::chrono::steady_clock::now() + 20s;  // hang guard
+    const auto active_deadline = std::chrono::steady_clock::now() + caliper_test::scaled_wait(20s);  // hang guard
     bool active = false;
     do {
         cb::mcp::HttpRequest request;
@@ -2654,8 +2655,138 @@ TEST_CASE("app session: the status bar and the settings say when the file still 
     REQUIRE(s.set_agent_mode(cb::AgentPrincipal::chat, cb::AgentMode::ask).ok());
     CHECK(caliper_host::allow_all_status(s) == "allow all for MCP clients");
     CHECK(caliper_host::permission_save_note(s).empty());
+    // The person edits the file and leaves errors: the note names their count
+    // and the first, and the file grants nothing, Allow all included.
+    std::ofstream(o.permissions_file, std::ios::binary | std::ios::trunc)
+        << R"({"version": 1, "extra": 1, "modes": {"mcp": "allow_all"},
+              "rules": [{"agent": "claude", "command": "blueprint.open"}]})";
+    fs::permissions(o.permissions_file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    CHECK(s.refresh_permissions());
+    const std::string errors = caliper_host::permission_save_note(s);
+    CHECK(errors.rfind("The agent permissions file has 2 errors, so it grants nothing until you fix them. "
+                       "First error: Ignored the unknown field extra.",
+                       0) == 0);
+    CHECK(caliper_host::allow_all_status(s).empty());
+    // A mode chosen while the file has errors is not saved. Once the person
+    // fixes the file to another mode, the note still names the file's mode.
+    CHECK(s.set_agent_mode(cb::AgentPrincipal::chat, cb::AgentMode::read_only).code == "permissions.read_failed");
+    std::ofstream(o.permissions_file, std::ios::binary | std::ios::trunc)
+        << R"({"version": 1, "modes": {"chat": "accept_edits"}})";
+    CHECK(s.refresh_permissions());
+    const std::string kept = caliper_host::permission_save_note(s);
+    CHECK(kept.find("could not be saved") == std::string::npos);
+    CHECK(kept.find("The file still says Accept edits for Side chat, which returns at the next launch.") !=
+          std::string::npos);
+    CHECK(kept.find("Choose the mode again to save it.") != std::string::npos);
     s.close();
     opened.session.reset();
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE("app session: the notice names what another writer changed in agent-permissions.json, and its buttons act") {
+    using Notice = std::vector<std::pair<std::string, std::string>>;
+    const fs::path root = caliper_test::unique_temp_path("caliper-app-session-notice");
+    fs::create_directories(root / "app-data");
+    cb::SessionOptions o;
+    o.permissions_file = (root / "app-data" / "agent-permissions.json").string();
+    auto write_by_hand = [&](const std::string& text) {
+        std::ofstream(o.permissions_file, std::ios::binary | std::ios::trunc) << text;
+        fs::permissions(o.permissions_file, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    };
+    auto file_rules = [&] { return cb::read_agent_permissions(o.permissions_file).file.rules; };
+    cb::Session::Open opened = cb::Session::open((root / "ws").string(), o);
+    REQUIRE(opened.error.ok());
+    cb::Session& s = *opened.session;
+    // The app's own save shows no notice.
+    REQUIRE(s.set_agent_mode(cb::AgentPrincipal::chat, cb::AgentMode::accept_edits).ok());
+    CHECK_FALSE(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s).empty());
+    // A rule that another writer adds shows with Revoke, which removes it from the file.
+    write_by_hand(R"({"version": 1, "modes": {"chat": "accept_edits"},
+                      "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for opencode", "Revoke"}});
+    // A button acts only on the line that it showed.
+    CHECK_FALSE(caliper_host::permission_notice_act(s, 0, "Always allow panel.create for opencode"));
+    CHECK(caliper_host::permission_notice_act(s, 0, "Always allow panel.patch for opencode"));
+    CHECK(file_rules().empty());
+    CHECK(caliper_host::permission_notice(s).empty());
+    CHECK_FALSE(s.refresh_permissions());
+    // A switch to Allow all from outside shows with End, which sets Ask.
+    write_by_hand(R"({"version": 1, "modes": {"chat": "allow_all", "mcp": "read_only"}})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) ==
+          Notice{{"Side chat: Allow all, was Accept edits", "End"}, {"MCP clients: Read only, was Ask", ""}});
+    CHECK_FALSE(caliper_host::permission_notice_act(s, 1, "MCP clients: Read only, was Ask"));
+    CHECK(caliper_host::permission_notice_act(s, 0, "Side chat: Allow all, was Accept edits"));
+    CHECK(cb::read_agent_permissions(o.permissions_file).file.chat == cb::AgentMode::ask);
+    CHECK(caliper_host::permission_notice(s) == Notice{{"MCP clients: Read only, was Ask", ""}});
+    // Dismiss makes the file as read what the person knows; a removal then shows with no button.
+    s.dismiss_permission_change();
+    CHECK(caliper_host::permission_notice(s).empty());
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "read_only"},
+                      "rules": [{"agent": "mcp", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    s.dismiss_permission_change();
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "read_only"}})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"Removed: Always allow panel.patch for MCP clients", ""}});
+    s.dismiss_permission_change();
+    // An edit that the app's own save reads before any reload stays another
+    // writer's change, and the person's own choice in that save shows none.
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "read_only"},
+                      "rules": [{"agent": "claude", "command": "panel.patch"}]})");
+    REQUIRE(s.set_agent_mode(cb::AgentPrincipal::mcp, cb::AgentMode::ask).ok());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"Always allow panel.patch for claude", "Revoke"}});
+    s.dismiss_permission_change();
+    // A rule for a command that can run Python code is no error of the file,
+    // so the other rules apply, but it never applies: the notice and the
+    // Settings note say so, and Revoke removes it.
+    write_by_hand(R"({"version": 1, "rules": [{"agent": "claude", "command": "panel.patch"},
+                                             {"agent": "claude", "command": "loader.run"}]})");
+    CHECK(s.refresh_permissions());
+    CHECK(s.permission_errors().count == 0);
+    const std::string code_line =
+        "Rule error: Always allow loader.run for claude never applies, because it can run Python";
+    CHECK(caliper_host::permission_notice(s) == Notice{{code_line, "Revoke"}});
+    CHECK(caliper_host::permission_save_note(s) ==
+          "A rule of the agent permissions file has an error: Always allow loader.run for claude never applies, "
+          "because no rule lets a Python loader or a run start run without a card. The other rules apply.");
+    CHECK(caliper_host::permission_notice_act(s, 0, code_line));
+    CHECK(file_rules() == std::vector<cb::AgentRule>{{"claude", "panel.patch"}});
+    CHECK(caliper_host::permission_save_note(s).empty());
+    write_by_hand(R"({"version": 1, "modes": {"mcp": "allow_all"},
+                      "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"MCP clients: Allow all, was Ask", "End"},
+                                                       {"Always allow panel.patch for opencode", "Revoke"},
+                                                       {"Removed: Always allow panel.patch for claude", ""}});
+    // A change that the writer undoes before the person acts still shows,
+    // with no End once the file no longer holds Allow all.
+    write_by_hand(R"({"version": 1, "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    const Notice before = caliper_host::permission_notice(s);
+    CHECK(before == Notice{{"MCP clients: Allow all, was Ask", ""},
+                           {"MCP clients: Ask, was Allow all", ""},
+                           {"Always allow panel.patch for opencode", "Revoke"},
+                           {"Removed: Always allow panel.patch for claude", ""}});
+    CHECK_FALSE(caliper_host::permission_notice_act(s, 0, "MCP clients: Allow all, was Ask"));
+    // A file with errors grants nothing and leaves the lines as they were,
+    // with no Revoke while there is nothing to revoke.
+    write_by_hand(R"({"version": 1, "extra": 1})");
+    CHECK(s.refresh_permissions());
+    CHECK(s.saved_agent_rules().empty());
+    CHECK(caliper_host::permission_notice(s) == Notice{{"MCP clients: Allow all, was Ask", ""},
+                                                       {"MCP clients: Ask, was Allow all", ""},
+                                                       {"Always allow panel.patch for opencode", ""},
+                                                       {"Removed: Always allow panel.patch for claude", ""}});
+    // Fixed again, the lines come back with Revoke.
+    write_by_hand(R"({"version": 1, "rules": [{"agent": "opencode", "command": "panel.patch"}]})");
+    CHECK(s.refresh_permissions());
+    CHECK(caliper_host::permission_notice(s) == before);
+    s.close();
+    opened.session.reset();
+    std::error_code ec;
     fs::remove_all(root, ec);
 }
 

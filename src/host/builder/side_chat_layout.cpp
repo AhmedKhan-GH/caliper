@@ -1,8 +1,8 @@
 // side_chat_layout.cpp: pure-rectangle column, page, and pane layout
-// computation for the side chat (side_chat.h), without ImGui.
-#include "builder/side_chat.h"
+// computation for the side chat's view (chat_view.h), without ImGui.
+#include "builder/chat_view.h"
 #include "builder/side_chat_internal.h"
-#include "builder/widget_surface.h"
+#include "builder/widget_rect.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +36,9 @@ ChatLayoutMetrics ChatLayoutMetrics::for_text_scale(float s) {
     m.min_canvas = r(480);
     m.min_upper = r(160);
     m.min_left = r(220);
+    m.item_line = r(22);
+    m.item_gap = r(8);
+    m.item_inset = m.pad + r(2);
     return m;
 }
 
@@ -102,7 +105,8 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     auto lay_input = [&](bool picker_label, bool keys) {
         out.input_row = {P.x + m.pad, P.bottom() - m.pad - row_h, std::max(0.0f, P.w - 2.0f * m.pad), row_h};
         const float by = std::round(out.input_row.bottom() - (m.row + m.button) * 0.5f);
-        const float pw = 2.0f * m.button_pad + m.picker_mark + (picker_label ? measure(in.picker, ChatFont::label) : 0.0f);
+        const float pw = !in.picker_shown ? 0.0f
+                         : 2.0f * m.button_pad + m.picker_mark + (picker_label ? measure(in.picker, ChatFont::label) : 0.0f);
         out.picker = {out.input_row.x + m.gap * 0.5f, by, std::ceil(pw), m.button};
         const float sw = button_width(in.input_action, keys, m, measure);
         out.send = {out.input_row.right() - m.gap * 0.5f - sw, by, sw, m.button};
@@ -188,33 +192,65 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     }
 
     float top = H.bottom();
+    const float bottom = in.chips.empty() ? out.input_row.y - m.pad : out.chips.y - m.gap;
+    // A button at the right of the row at `y`, as the banner's End.
+    auto row_button = [&](const std::string& word, float y) {
+        const float w = std::ceil(measure(word, ChatFont::label) + 2.0f * m.button_pad);
+        return WidgetRect{P.right() - m.pad - w, std::round(y + (m.row - m.button) * 0.5f), w, m.button};
+    };
     if (in.allow_all) {
         out.banner = {P.x, top, P.w, m.row};
-        const float ew = std::ceil(measure("End", ChatFont::label) + 2.0f * m.button_pad);
-        out.banner_end = {P.right() - m.pad - ew, std::round(top + (m.row - m.button) * 0.5f), ew, m.button};
+        out.banner_end = row_button("End", top);
         top = out.banner.bottom();
     }
-    const float bottom = in.chips.empty() ? out.input_row.y - m.pad : out.chips.y - m.gap;
+    // The permissions file's notice: its heading row with Dismiss, then one
+    // row for each line while the conversation keeps one row; the rest fold
+    // into a last row, or into the heading when no line has room. With no
+    // room for the heading above the input, the notice waits for the pane to grow.
+    if (in.notice && !in.notice->empty() && bottom - top >= m.row) {
+        out.notice_dismiss = row_button("Dismiss", top);
+        const int room = std::max(0, (int)std::floor((bottom - top) / m.row) - 2);
+        const int n = (int)in.notice->size();
+        const int shown = n <= room ? n : std::max(0, room - 1);
+        float y = top + m.row;
+        for (int i = 0; i < shown; ++i, y += m.row) {
+            out.notice_lines.push_back({P.x, y, P.w, m.row});
+            const std::string& word = (*in.notice)[(size_t)i].second;
+            out.notice_buttons.push_back(word.empty() ? WidgetRect{} : row_button(word, y));
+        }
+        if (shown < n) {
+            out.notice_hidden = n - shown;
+            if (shown > 0) {
+                out.notice_more = {P.x, y, P.w, m.row};
+                y += m.row;
+            }
+        }
+        out.notice = {P.x, top, P.w, y - top};
+        top = y;
+    }
     out.conversation = {P.x, top, P.w, std::max(0.0f, bottom - top)};
     return out;
 }
 
-ChatPaneInput chat_pane_input(const SideChat& chat, const WidgetRect& pane) {
+ChatPaneInput chat_pane_input(const ChatViewSource& source, const ChatHeader& header, const ChatAppParts& parts,
+                              const std::string& input, const WidgetRect& pane) {
     ChatPaneInput in;
     in.pane = pane;
-    in.agent = chat.agent_title();
-    in.version = chat.agent_info().version;
-    in.mode = chat.mode();
-    in.permission = chat.permission_word();
-    in.allow_all = in.permission == "Allow all" || !chat.permission_note().empty();
-    in.tag = chat.tag();
-    in.note = chat.gpu_note();
-    in.header_actions = chat.header_actions();
-    in.faults = (int)chat.faults().size();
-    in.picker = chat.agent() ? chat.agent_title() : std::string("Agent");
-    in.input_lines = 1 + (int)std::count(chat.text().begin(), chat.text().end(), '\n');
-    in.chips = chat.draft().chips;
-    in.input_action = chat.input_action();
+    in.agent = header.agent;
+    in.version = header.version;
+    in.mode = header.agent_mode;
+    in.permission = header.caliper_mode;
+    in.allow_all = in.permission == "Allow all" || (parts.modes && !source.permission_note().empty());
+    if (parts.modes) in.notice = source.permission_notice();
+    in.tag = header.tag;
+    in.note = header.note;
+    if (parts.restart) in.header_actions = source.header_actions();
+    if (parts.faults) in.faults = (int)source.faults().size();
+    in.picker_shown = parts.agents;
+    if (parts.agents) in.picker = source.agents().has_agent ? header.agent : std::string("Agent");
+    in.input_lines = 1 + (int)std::count(input.begin(), input.end(), '\n');
+    if (parts.draft) in.chips = source.draft_chips();
+    in.input_action = chat_input_action(source.state());
     return in;
 }
 

@@ -672,7 +672,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
             tpl_text = (REPO_ROOT / tpl_rel).read_text(encoding="utf-8")
             self._assert_clean_public_text(tpl_text, tpl_rel)
             self.assertIn(f"https://{ALLOWED_ORG_TOKEN}.github.io/organization/", tpl_text)
-            self.assertIn(f"https://{ALLOWED_ORG_TOKEN}.github.io/caliper/docs/", tpl_text)
+            self.assertIn("https://sternbild-org.github.io/caliper/docs/", tpl_text)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             iface_out = Path(tmpdir) / "interfaces" / "index.html"
@@ -738,7 +738,7 @@ class SiteListsGeneratorTest(unittest.TestCase):
         self.assertEqual(off_html.count("Docs →"), 1)
         self.assertIn(
             '<div class="entry-cmd"><code>curl -fsSL '
-            "https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh</code>"
+            "https://github.com/sternbild-org/caliper/releases/latest/download/install.sh | sh</code>"
             '<button type="button" class="entry-copy" data-copy>Copy</button></div>',
             off_html,
         )

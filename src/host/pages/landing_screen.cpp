@@ -178,7 +178,7 @@ std::string demo_status_text(const LandingScreen::DemoEntry& entry) {
 }
 
 ImU32 demo_status_colour(const LandingScreen::DemoEntry& entry) {
-    if (!entry.installing_feature.empty()) return col::caliper_teal_light;
+    if (!entry.installing_feature.empty()) return col::live_mark;
     if (entry.checking) return col::secondary;
     if (!entry.missing_features.empty()) return col::warning;
     return col::secondary;
@@ -248,7 +248,7 @@ const char* status_word(InstrumentStatus s) {
 ImU32 status_colour(InstrumentStatus s) {
     switch (s) {
         case InstrumentStatus::Ready:  return col::secondary;
-        case InstrumentStatus::Active: return col::caliper_teal_light;
+        case InstrumentStatus::Active: return col::live_mark;
         default:                       return col::faint;
     }
 }
@@ -398,16 +398,13 @@ constexpr float kFormField = 360.0f;   // New Project's fields
 // Headings track as the site's labels do (letter-spacing .16em, site/landing.css).
 constexpr float kHeadingTracking = 0.16f;
 
-// A whole-row hit target as sternbild::table_row_selectable, in the start
-// screen's teal: caliper_teal_faint under a hovered or selected row, and a 2 px
-// caliper_teal bar at the selected row's left edge. The row's text keeps its
-// colour. Returns true on click; *double_clicked is set on a double click.
+// The whole row takes clicks. A teal surface and left rule mark selection.
 bool teal_row(const char* id, bool selected, bool* double_clicked = nullptr) {
     const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
     const float pad_y = ImGui::GetStyle().CellPadding.y;
-    ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
+    ImGui::PushStyleColor(ImGuiCol_Header, col::selection_surface);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, selected ? col::selection_surface : col::plate_hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, selected ? col::selection_surface : col::plate_hover);
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(spacing.x, 2.0f * pad_y));
     const bool pressed = ImGui::Selectable(
         id, selected,
@@ -427,7 +424,7 @@ bool teal_row(const char* id, bool selected, bool* double_clicked = nullptr) {
         const ImVec2 mx = ImGui::GetItemRectMax();
         const float x = std::floor(mn.x);
         dl->PushClipRect(ImVec2(x, dl->GetClipRectMin().y), ImVec2(x + 2.0f, dl->GetClipRectMax().y), false);
-        dl->AddRectFilled(ImVec2(x, std::floor(mn.y)), ImVec2(x + 2.0f, std::floor(mx.y)), col::caliper_teal);
+        dl->AddRectFilled(ImVec2(x, std::floor(mn.y)), ImVec2(x + 2.0f, std::floor(mx.y)), col::selection_mark);
         dl->PopClipRect();
     }
     return pressed;
@@ -1057,6 +1054,9 @@ void LandingScreen::draw_command_bar() {
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - block_w);
     }
     const float right_x0 = ImGui::GetCursorScreenPos().x;
+    const auto live_color = [](float alpha) {
+        return ImAlphaBlendColors(col::selection_surface, sternbild::with_alpha(col::live_mark, (int)(255.0f * alpha)));
+    };
     // The attached live session (it stays attached while the landing shows):
     // the live diamond, filled and breathing while its script runs and
     // outlined once it has ended, as on the live page; its script; and F5
@@ -1069,7 +1069,7 @@ void LandingScreen::draw_command_bar() {
         const float alpha = live_.ended ? 1.0f : 0.725f + 0.275f * std::cos(phase * 6.2831853f);
         sternbild::diamond(ImGui::GetWindowDrawList(),
                            ImVec2(std::floor((mn.x + mx.x) * 0.5f), std::floor((mn.y + mx.y) * 0.5f)), 4.0f,
-                           sternbild::with_alpha(col::parchment, (int)(255.0f * alpha)), !live_.ended);
+                           live_.ended ? col::parchment : live_color(alpha), !live_.ended);
         ImGui::SameLine(0.0f, metric::pad);
         ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, col::secondary);
@@ -1098,7 +1098,7 @@ void LandingScreen::draw_command_bar() {
                            ImVec2(std::floor((mn.x + mx.x) * 0.5f),
                                   std::floor((mn.y + mx.y) * 0.5f)),
                            4.0f,
-                           sternbild::with_alpha(col::parchment, (int)(255.0f * alpha)),
+                           live_color(alpha),
                            true);
         ImGui::SameLine(0.0f, metric::pad);
         char text[48];
@@ -1661,11 +1661,11 @@ void LandingScreen::draw_demos(const Context& ctx) {
         ImGui::TableNextColumn();
         const std::string parts = d.part_names.empty() ? std::string("none")
                                                        : join_strings(d.part_names, ", ");
-        clipped_text(parts.c_str(), ui, font_size::ui, d.part_names.empty() ? col::faint : col::secondary,
-                     ImGui::GetContentRegionAvail().x);
+        clipped_text(parts.c_str(), ui, font_size::ui, col::secondary, ImGui::GetContentRegionAvail().x);
         ImGui::TableNextColumn();
         const std::string status = demo_status_text(entry);
-        cell_text(status.c_str(), ui, font_size::ui, demo_status_colour(entry));
+        const ImU32 colour = demo_status_colour(entry);
+        cell_text(status.c_str(), ui, font_size::ui, selected && colour == col::live_mark ? col::parchment : colour);
         ImGui::PopID();
     }
     if (demo_rows_.empty())
@@ -1779,10 +1779,8 @@ void LandingScreen::draw_sessions(const Context& ctx) {
                     ImGui::SetScrollHereY(0.5f);
             }
 
-            // A row that cannot attach recedes to faint, like an instrument
-            // that cannot launch; its STATE says why.
-            const ImU32 ink = can ? col::parchment : col::faint;
-            const ImU32 meta = can ? col::secondary : col::faint;
+            // Unavailable sessions still take selection. Keep their text legible on the teal surface.
+            const ImU32 ink = can ? col::parchment : col::secondary;
             ImGui::SameLine();
             ImGui::SetCursorPosX(cell_x);
             cell_text(e.script.empty() ? e.session.c_str() : e.script.c_str(), ui, font_size::ui, ink);
@@ -1791,13 +1789,12 @@ void LandingScreen::draw_sessions(const Context& ctx) {
             ImGui::TableNextColumn();
             const std::string started = caliper_live::clock_time(e.start_unix_ms) + "  " +
                                         caliper_live::age_text(e.start_unix_ms);
-            cell_text(started.c_str(), mono, font_size::mono, meta);
+            cell_text(started.c_str(), mono, font_size::mono, col::secondary);
             ImGui::TableNextColumn();
-            // The attached session's state is the live mark, in teal light.
             cell_text(here ? "attached" : caliper_live::state_text(e).c_str(), ui, font_size::ui,
-                      here ? col::caliper_teal_light : meta);
+                      here && !selected ? col::live_mark : col::secondary);
             ImGui::TableNextColumn();
-            cell_text(caliper_live::view_names(e).c_str(), mono, font_size::mono, meta);
+            cell_text(caliper_live::view_names(e).c_str(), mono, font_size::mono, col::secondary);
             ImGui::PopID();
         }
         if (rows.empty())
@@ -2003,13 +2000,14 @@ void LandingScreen::draw_instruments(const Context& ctx) {
 }
 
 void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow* saved, bool selected, const Context& ctx) {
-    (void)selected;   // the row's bar and ground mark the selection; its text keeps its colour
     if (saved_unavailable(ctx, entry)) {
         if (ctx.saved_loading) {
-            // Progress is state: teal.
-            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, col::caliper_teal);
+            // The label crosses the fill. Blend the live mark over an opaque track.
+            const ImU32 fill = ImAlphaBlendColors(col::deep, sternbild::with_alpha(col::live_mark, 153));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, col::deep);
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, fill);
             ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-1, ImGui::GetTextLineHeight()), "Loading");
-            ImGui::PopStyleColor();
+            ImGui::PopStyleColor(2);
         } else
             ImGui::TextUnformatted(ctx.saved_error.c_str());
         row_status_[ctx.loader->saved_id(entry)] = ctx.saved_loading ? "Loading" : ctx.saved_error;
@@ -2018,7 +2016,9 @@ void LandingScreen::draw_row_status(const InstrumentEntry& entry, const SavedRow
     std::string status = status_word(entry.status);
     if (saved && saved->original) status += " · Original";
     if (saved && saved->dirty) status += " · unsaved";
-    cell_text(status.c_str(), sternbild::fonts().ui, font_size::ui, status_colour(entry.status));
+    const ImU32 live = selected ? col::parchment : col::live_mark;
+    cell_text(status.c_str(), sternbild::fonts().ui, font_size::ui,
+              entry.status == InstrumentStatus::Active ? live : col::secondary);
     if (saved) row_status_[saved->id] = std::move(status);
 }
 
@@ -2558,14 +2558,19 @@ void LandingScreen::draw_folder_dialog(FolderFor what) {
     ImGui::SetNextWindowSize(size);
     std::string chosen;
     bool closed = false;
-    // The dialog's rows select in the screen's teal.
-    ImGui::PushStyleColor(ImGuiCol_Header, col::caliper_teal_faint);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::caliper_teal_faint);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::caliper_teal_faint);
+    // The dialog has no selection rule. Use teal for selection and a neutral fill for hover.
+    // Both opaque blends keep the fill visible on ground and the text legible on top.
+    const ImU32 selection = ImAlphaBlendColors(col::ground, sternbild::with_alpha(col::selection_mark, 153));
+    const ImU32 hover = ImAlphaBlendColors(col::ground, sternbild::with_alpha(col::faint, 172));
+    ImGui::PushStyleColor(ImGuiCol_Header, selection);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, selection);
+    // Tiles and Content use the disabled text color for selectable folder details.
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, col::parchment);
     const bool answered = dialog->display(key, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
                                  ImGuiWindowFlags_NoSavedSettings,
                         size, size);
-    ImGui::PopStyleColor(3);
+    ImGui::PopStyleColor(4);
     if (answered) {
         if (dialog->isOk()) chosen = dialog->getCurrentPath();
         closed = true;

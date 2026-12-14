@@ -488,6 +488,8 @@ public:
     // A panel's prepared data, or null when it has none yet (a panel in a
     // hidden tab, or a change not drawn yet).
     const PreparedPanel* prepared(const std::string& panel_id) const;
+    // Borrows the panel host for inspection on the frame thread before the next draw.
+    const caliper_ui::UiPanelHost* ui_panel_host(const std::string& panel_id) const;
     // Count ready panels as well as waiting panels when the project needs a source count.
     void collect_loading_sources() const;
     // The output of the last draw of a ui panel, or nullopt before its first draw.

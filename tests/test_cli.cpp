@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include "test_wait.h"
 #ifndef _WIN32
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -1282,7 +1283,7 @@ struct HubClient {
         return nullptr;
     }
     bool until(const std::function<bool()>& f, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
         while (!f() && std::chrono::steady_clock::now() < end) poll();
         return f();
     }

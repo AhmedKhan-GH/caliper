@@ -1,6 +1,7 @@
 /* ===========================================================================
  * caliper/live.h: live tensor streaming between a training process (the client)
- * and a viewer process, protocol v2, macOS and Metal only.
+ * and a viewer process, protocol v2. The POSIX core runs on macOS and Linux.
+ * The viewer renders the mapped slots through Metal on macOS.
  *
  * The client opens a local live session with a session file and POSIX shared
  * memory. The viewer lists the session files, attaches to one, maps the same
@@ -8,7 +9,7 @@
  * client never waits for the viewer.
  *
  * The session file, the shared memory layout, the slot protocol and the
- * versioning are described in docs/development/live-session-layout.md. The
+ * versioning are described in docs/development/platform-and-memory.md. The
  * client and viewer calls are described in docs/cpp/embedding-api.md.
  * ===========================================================================*/
 #ifndef CALIPER_LIVE_H
@@ -190,7 +191,7 @@ typedef struct CaliperLiveControl {
     int32_t  viewer_pid;
     /** Reserved. */
     uint32_t reserved0;
-    /** The time of the last poll of the viewer, in nanoseconds of `CLOCK_UPTIME_RAW`, or 0 for no viewer. */
+    /** The time of the last viewer poll from `caliper_live_now_ns`, or 0 for no viewer. */
     uint64_t viewer_heartbeat_ns;
     /** Reserved for later versions. */
     uint64_t reserved[6];
@@ -211,7 +212,7 @@ typedef struct CaliperLiveControl {
 typedef struct CaliperLiveSlotMeta {
     /** The publish sequence number that this slot carries. */
     uint64_t seq;
-    /** The `CLOCK_UPTIME_RAW` time of the client at the `show()` call, in nanoseconds. */
+    /** The client time at the `show()` call from `caliper_live_now_ns`. */
     uint64_t stamp_ns;
     /** The `CaliperColormap` of a heatmap or of continuous points. */
     int32_t  colormap;
@@ -294,7 +295,8 @@ typedef struct CaliperLiveSegmentHeader {
     uint32_t kind;
     /**
      * The slot that the viewer applied before `viewer_reading_slot`, which is its second claim, or
-     * `CALIPER_LIVE_SLOT_NONE`. Access it with atomic operations. Added in protocol v2.
+     * `CALIPER_LIVE_SLOT_NONE`. After a snapshot that the viewer did not adopt, it can hold the same
+     * slot as `viewer_reading_slot`. Access it with atomic operations. Added in protocol v2.
      */
     uint32_t viewer_prev_slot;
     /** The size in bytes of the aux region of one slot, or 0 for none. Added in protocol v2. */
@@ -307,7 +309,7 @@ typedef struct CaliperLiveSegmentHeader {
 } CaliperLiveSegmentHeader;
 
 /* --- client API (training process) ----------------------------------------
- * Implemented in src/host/live/live_client.mm. Each function returns 0/NULL on
+ * Implemented in src/host/live/live_client.cpp. Each function returns 0/NULL on
  * refusal with a reason in caliper_live_last_error() (thread-local). */
 
 /** The opaque client of a live session. It owns the control segment and the session file. */
@@ -334,8 +336,8 @@ typedef struct CaliperLiveClientDesc {
      */
     const char* session;
     /**
-     * The `id<MTLDevice>` for the segment buffers, which is the device of the producer, for example the device of a
-     * torch buffer. With `NULL`, the client uses `MTLCreateSystemDefaultDevice()`.
+     * On macOS, the producer's `id<MTLDevice>` for the segment buffers. With `NULL`, the client uses
+     * `MTLCreateSystemDefaultDevice()`. Linux ignores this field.
      */
     void*       mtl_device;
     /**
@@ -388,8 +390,8 @@ typedef struct CaliperLiveSegmentInfo {
     /** `sizeof(CaliperLiveSegmentInfo)`. */
     size_t   struct_size;
     /**
-     * The `id<MTLBuffer>` over the whole mapping. The segment owns it, and it is `NULL` on a machine without a
-     * device.
+     * On macOS, the segment's `id<MTLBuffer>` for the whole mapping, or `NULL` without a Metal device.
+     * On Linux, this field is `NULL` and `host_ptr` gives the mapping address.
      */
     void*    mtl_buffer;
     /** The CPU address of the mapping. */
@@ -437,7 +439,7 @@ typedef struct CaliperLivePublish {
     /** `sizeof(CaliperLivePublish)`. */
     size_t   struct_size;
     /**
-     * The `CLOCK_UPTIME_RAW` time of the `show()` call, in nanoseconds. It is the same clock as the Python
+     * The monotonic time of the `show()` call, in nanoseconds. It is the same clock as the Python
      * `time.monotonic_ns`.
      */
     uint64_t stamp_ns;
@@ -467,7 +469,7 @@ typedef struct CaliperLivePublish {
  * on this thread.
  */
 const char*         caliper_live_last_error(void);
-/** Return the `CLOCK_UPTIME_RAW` time in nanoseconds. */
+/** Return nanoseconds from `CLOCK_UPTIME_RAW` on macOS or `CLOCK_MONOTONIC` on Linux. */
 uint64_t            caliper_live_now_ns(void);
 
 /**
@@ -550,7 +552,7 @@ void                caliper_live_segment_count_drop(CaliperLiveSegment* s);
 /** Give back an acquired slot without a publish. */
 void                caliper_live_segment_abandon(CaliperLiveSegment* s, int slot);
 
-/* --- session discovery (any process; src/host/live/live_session.mm) -------- */
+/* --- session discovery (any process; src/host/live/live_session.cpp) -------- */
 
 /** One live session that the listing found. */
 typedef struct CaliperLiveSessionInfo {
@@ -687,7 +689,7 @@ typedef struct CaliperLiveStatus {
     uint64_t latency_samples;
     /**
      * The median, the 95th percentile and the largest step-to-screen latency in milliseconds over the current
-     * window. The latency is the viewer `CLOCK_UPTIME_RAW` time when the update is encoded minus the `show()` stamp
+     * window. The latency is the viewer monotonic time when the update is encoded minus the `show()` stamp
      * of the client. The frame that draws the update is committed in the same tick.
      */
     double   latency_ms_median, latency_ms_p95, latency_ms_max;
@@ -767,7 +769,7 @@ int  caliper_core_live_status(CaliperCore* core, CaliperLiveStatus* out, int res
 int  caliper_core_live_view_status(CaliperCore* core, int index, CaliperLiveViewStatus* out);
 /**
  * Copy the raw samples of the current latency window, so call it before a reset. Each sample is a pair of the
- * viewer `CLOCK_UPTIME_RAW` time in nanoseconds when the update was encoded and the step-to-screen latency in
+ * viewer monotonic time in nanoseconds when the update was encoded and the step-to-screen latency in
  * milliseconds. Copy up to `cap` pairs and return the number copied. Either array may be `NULL` to count only.
  */
 size_t caliper_core_live_window_latencies(CaliperCore* core, uint64_t* t_ns, double* lat_ms, size_t cap);

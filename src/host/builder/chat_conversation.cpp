@@ -88,6 +88,35 @@ void put_strings(json& j, const char* key, const std::vector<std::string>& value
 
 }  // namespace
 
+const char* chat_state_name(ChatState state) {
+    switch (state) {
+        case ChatState::no_agent: return "no_agent";
+        case ChatState::idle: return "idle";
+        case ChatState::starting: return "starting";
+        case ChatState::ready: return "ready";
+        case ChatState::running: return "running";
+        case ChatState::cancelling: return "cancelling";
+        case ChatState::needs_login: return "needs_login";
+        case ChatState::exited: return "exited";
+        case ChatState::failed: return "failed";
+    }
+    return "?";
+}
+
+bool chat_state_from_name(const std::string& name, ChatState* out) {
+    if (name == "none") {
+        *out = ChatState::idle;
+        return true;
+    }
+    for (ChatState s : {ChatState::no_agent, ChatState::idle, ChatState::starting, ChatState::ready, ChatState::running,
+                        ChatState::cancelling, ChatState::needs_login, ChatState::exited, ChatState::failed})
+        if (name == chat_state_name(s)) {
+            *out = s;
+            return true;
+        }
+    return false;
+}
+
 const char* chat_item_kind_name(ChatItem::Kind kind) {
     switch (kind) {
         case ChatItem::Kind::person: return "person";
@@ -221,7 +250,10 @@ bool chat_header_from_json(const json& j, ChatHeader* out, std::string* why) {
 json chat_snapshot_to_json(const ChatSnapshot& s) {
     json items = json::array();
     for (const ChatItem& it : s.items) items.push_back(chat_item_to_json(it));
-    return {{"header", chat_header_to_json(s.header)}, {"stamp", s.stamp}, {"items", std::move(items)}};
+    return {{"header", chat_header_to_json(s.header)},
+            {"stamp", s.stamp},
+            {"trim_stamp", s.trim_stamp},
+            {"items", std::move(items)}};
 }
 
 bool chat_snapshot_from_json(const json& j, ChatSnapshot* out, std::string* why) {
@@ -229,7 +261,9 @@ bool chat_snapshot_from_json(const json& j, ChatSnapshot* out, std::string* why)
     ChatSnapshot s;
     const auto header = j.find("header");
     if (header == j.end()) return fail(why, "header is missing");
-    if (!chat_header_from_json(*header, &s.header, why) || !read_count(j, "stamp", &s.stamp, why)) return false;
+    if (!chat_header_from_json(*header, &s.header, why) || !read_count(j, "stamp", &s.stamp, why) ||
+        !read_count(j, "trim_stamp", &s.trim_stamp, why))
+        return false;
     const auto items = j.find("items");
     if (items == j.end() || !items->is_array()) return fail(why, "items is not a list");
     for (const json& v : *items) {
@@ -265,6 +299,7 @@ json chat_page(const ChatHeader& header, const std::vector<ChatItem>& items, std
     }
     return {{"header", chat_header_to_json(header)},
             {"stamp", stamp},
+            {"trim_stamp", trimmed},
             {"items", std::move(out)},
             {"more", more},
             {"reset", reset}};

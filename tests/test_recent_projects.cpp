@@ -631,28 +631,49 @@ TEST_CASE("landing screen: the rail's sections show Demos, Instruments and Sessi
     CHECK(f.landing.section() == LandingScreen::Section::projects);
 }
 
-TEST_CASE("landing screen: the start screen draws with Caliper's teal accent roles and leaves the house roles to the other pages") {
-    // AccentScope sets the roles that the shared controls read, and nests.
-    CHECK(sternbild::accent().focus == sternbild::kHouseAccent.focus);
-    {
-        const sternbild::AccentScope teal(sternbild::kCaliperAccent);
-        CHECK(sternbild::accent().focus == sternbild::col::caliper_teal);
-        CHECK(sternbild::accent().key == sternbild::col::caliper_teal_light);
-        {
-            const sternbild::AccentScope house(sternbild::kHouseAccent);
-            CHECK(sternbild::accent().key == sternbild::col::bronze);
-        }
-        CHECK(sternbild::accent().key == sternbild::col::caliper_teal_light);
-    }
-    CHECK(sternbild::accent().key == sternbild::col::bronze);
+TEST_CASE("landing screen: the start screen uses the shared accent roles and restores the caller's roles") {
+    const auto check_shared_roles = [](const sternbild::AccentRoles& roles) {
+        CHECK(roles.focus == sternbild::col::focus_indicator);
+        CHECK(roles.key == sternbild::col::secondary);
+        CHECK(roles.mark == sternbild::col::selection_mark);
+    };
+    check_shared_roles(sternbild::kHouseAccent);
+    check_shared_roles(sternbild::kCaliperAccent);
+    check_shared_roles(sternbild::accent());
 
-    // The start screen's frame ends with the house roles in force again.
     HeadlessLandingUi ui;
     ProjectsFixture f;
-    auto draw = [&] { f.draw(); };
-    for (int i = 0; i < 2; ++i) ui.frame(draw);
-    CHECK(sternbild::accent().focus == sternbild::kHouseAccent.focus);
-    CHECK(sternbild::accent().mark == sternbild::kHouseAccent.mark);
+    int draws = 0;
+    f.ctx.after_bars = [&] {
+        check_shared_roles(sternbild::accent());
+        ++draws;
+    };
+
+    // Both overrides differ from the defaults, so a reset to the house roles cannot pass for a restore.
+    constexpr sternbild::AccentRoles caller{sternbild::col::primary_action, sternbild::col::parchment,
+                                           sternbild::col::faint};
+    constexpr sternbild::AccentRoles nested{sternbild::col::parchment, sternbild::col::faint,
+                                           sternbild::col::primary_action};
+    const auto check_active_roles = [](const sternbild::AccentRoles& expected) {
+        CHECK(sternbild::accent().focus == expected.focus);
+        CHECK(sternbild::accent().key == expected.key);
+        CHECK(sternbild::accent().mark == expected.mark);
+    };
+    {
+        const sternbild::AccentScope outer(caller);
+        check_active_roles(caller);
+        {
+            const sternbild::AccentScope inner(nested);
+            check_active_roles(nested);
+        }
+        check_active_roles(caller);
+        for (int i = 0; i < 2; ++i) {
+            ui.frame([&] { f.draw(); });
+            CHECK(draws == i + 1);
+            check_active_roles(caller);
+        }
+    }
+    check_shared_roles(sternbild::accent());
 }
 
 // The rail shows the release version from registry/versions.toml, not the host

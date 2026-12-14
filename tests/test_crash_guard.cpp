@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include "test_wait.h"
 #ifdef _WIN32
 // POSIX setenv/unsetenv don't exist on MSVC; _putenv_s with "" removes.
 #define setenv(k, v, overwrite) _putenv_s(k, v)
@@ -237,7 +238,7 @@ namespace {
 // Hang guard: stops a stuck test, not a speed bar.
 bool wait_for(const std::function<bool()>& pred, int ms) {
     const auto until = std::chrono::steady_clock::now() +
-                       std::chrono::milliseconds(ms);
+                       std::chrono::milliseconds(caliper_test::scaled_wait(ms));
     while (std::chrono::steady_clock::now() < until) {
         if (pred()) return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

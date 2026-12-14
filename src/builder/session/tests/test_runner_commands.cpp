@@ -335,6 +335,7 @@ TEST_CASE("runner commands: the side chat's commands run from origin ui only, th
             return {{"header", {{"state", "ready"}, {"agent", "Stub"}, {"version", ""}, {"agent_mode", ""}, {"tag", ""},
                                 {"stalled", false}, {"note", ""}, {"caliper_mode", "Ask"}}},
                     {"stamp", 3},
+                    {"trim_stamp", 0},
                     {"items", json::array({{{"serial", 1}, {"stamp", 3}, {"turn", 1}, {"kind", "person"}, {"text", "hi"}}})},
                     {"more", false},
                     {"reset", false}};

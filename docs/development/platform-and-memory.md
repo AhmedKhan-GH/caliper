@@ -165,13 +165,27 @@ flowchart TB
 
 Each live session writes `<data_root>/live/<pid>.json`. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper C++ view part `data_dir`).
 
-The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names.
+The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, process start time (to avoid PID reuse errors), session token, script name, view list, and segment names. On Linux, the process identity uses boot-relative time and the boot ID. Discovery uses a separate Unix timestamp.
 
 ### Shared Memory, Permissions, and Cleanup
 
 The client creates page-aligned POSIX shared-memory segments with mode `0600` (same-user access only, as [Live Streaming](../python/live-streaming.md#security) states). The control segment `/<session>-ctl` stores a session header and up to 64 view rows guarded by a `generation` seqlock. The client writes `magic` last so a value of `0` signals startup in progress.
 
-Each view owns one segment `/<session>-v<id>` that starts with a header page of atomic sync words. Three slots follow that header, or 1 ring slot for a series. Each slot holds a payload, an optional auxiliary region, and a 256-byte stats region. The client creates and unlinks every segment name on close, while a lister unlinks stale names left by a dead client. The viewer only maps segments, and every shared struct carries `magic`, `version`, and `struct_size` so incompatible readers refuse it safely.
+Each view owns one segment `/<session>-v<id>` that starts with a header page of atomic sync words. Three slots follow that header, or 1 ring slot for a series. Each slot holds a payload, an optional auxiliary region, and a 256-byte stats region. The client removes its segment names on close. If a client dies, the next session list checks the owner of each view before it removes the name (see [Session Ownership on Linux](#session-ownership-on-linux)). If cleanup fails, the session file stays available for the next attempt. The viewer only maps segments, and every shared struct carries `magic`, `version`, and `struct_size` so incompatible readers refuse it safely.
+
+Each payload starts on a page boundary. The client aligns the auxiliary and stats regions to 256 bytes. A v2 reader accepts any `float` alignment for these regions if they fit in the segment and do not overlap.
+
+### Session Ownership on Linux
+
+On Linux, a lock proves that a producer is alive. A PID does not, because two PID namespaces can share one user and one `/dev/shm`, and a process in one namespace cannot see a PID from the other. The producer takes an exclusive `flock` on the control segment before it links the name, and it holds the lock until it unlinks the name. The kernel releases the lock when the producer dies. Cleanup removes a session only when the control is complete and its producer lock is free. No PID result overrides a lock that has a holder.
+
+A lock belongs to an open file description, and a fork child shares the descriptions of its parent. A shared mapping also holds a reference to its description. Thus each lock uses a description of its own that no mapping comes from. A fork handler closes the lock descriptor in each fork child, and `O_CLOEXEC` closes it on `exec`. A child that some other mechanism creates can keep the lock. Then the session counts as alive until that child exits.
+
+A view has no lock. The control outlives its views, and the client links only complete objects, so the control vouches for each view that its table names. Cleanup leaves an object that is not a complete view of the dead producer. When a view name is already in use, the client leaves that object in place and gives the new view the next id.
+
+The reader takes an `F_OFD_SETLK` lock on byte 1 of the control segment for as long as it is attached. This lock admits one reader, and the heartbeat reports only demand. One cleanup at a time holds the same type of lock on byte 0. Session file replacement and stale file removal take an exclusive `flock` on `<data_root>/live/.lock`. The client waits for this lock, but the session list does not wait.
+
+macOS has one PID namespace and no file locks on POSIX shared memory. There, the PID in the control and the heartbeat keep their functions.
 
 ### Protocol Constants and Shared Structs
 
@@ -193,9 +207,9 @@ The control segment and view segments carry these append-only structs:
 
 The viewer updates a heartbeat in the control table on each poll. `caliper_live_client_attached` checks that heartbeat, and with no attached viewer the client skips snapshots completely. Each snapshot performs one GPU-to-GPU copy on the PyTorch stream into a free slot while the viewer samples at its own frame rate.
 
-Publish and claim operations are lock-free through `seq_cst` atomic stores on shared memory. The viewer holds at most two claims per view: `viewer_reading_slot` (the current applied snapshot) and `viewer_prev_slot` (the previous snapshot until its GPU read retires). The client writes only a slot that is not `published_slot`, not claimed, and not in flight. If no slot is free, the client drops the new snapshot and increments `dropped_client`.
+Publish and claim operations are lock-free through `seq_cst` atomic stores on shared memory. The viewer holds at most two claims per view: `viewer_reading_slot` (the current applied snapshot) and `viewer_prev_slot` (the previous snapshot until its GPU read retires). After a snapshot that the viewer did not adopt, `viewer_prev_slot` can hold the same slot as `viewer_reading_slot`. The client writes only a slot that is not `published_slot`, not claimed, and not in flight. If no slot is free, the client drops the new snapshot and increments `dropped_client`.
 
-After a polled `torch.mps.Event` signals snapshot completion, the client populates slot metadata, stores `published_slot` with `seq_cst`, and increments `seq` with release order. When the viewer sees a new `seq` and a free `viewer_prev_slot`, it moves its current claim into `viewer_prev_slot`. It then loads `published_slot`, stores `viewer_reading_slot` with `seq_cst`, and checks `published_slot` again in a retry loop. `caliper_core_live_view_read_done` polls completion handles without a wait. Because claim words track one reader, each local session supports one viewer.
+After a polled `torch.mps.Event` signals snapshot completion, the client populates slot metadata, stores `published_slot` with `seq_cst`, and increments `seq` with release order. When the viewer sees a new `seq` and holds no previous claim, it stores its current claim in `viewer_prev_slot`. It then loads `published_slot`, stores `viewer_reading_slot` with `seq_cst`, and checks `published_slot` again in a retry loop. `caliper_core_live_view_read_done` polls completion handles without a wait. Because claim words track one reader, each local session supports one viewer.
 
 ### Slot Claims
 
@@ -203,7 +217,7 @@ Slot retention duration depends on how each view kind consumes payload memory.
 
 | Kind | Payload Read | Slot Release |
 |---|---|---|
-| Heatmap, image | Once per apply into the view texture | After every device update from that apply finishes |
+| Heatmap, image | Once per apply into the view texture, and by the hover while the view shows it | When the view adopts a later snapshot and the device update of the apply that read the slot has finished |
 | Points | Redrawn on GPU on payload, camera, or resize change | Current slot stays claimed and previous slot releases after its last frame retires |
 | Series | Append-only single ring slot copied for the visible window | Never claimed |
 | Histogram | Bin counts copied at apply | Immediate |
@@ -213,6 +227,13 @@ Slot retention duration depends on how each view kind consumes payload memory.
 
 The live shared-memory protocol is version 2 in `include/caliper/live.h`, and embed typed views are version 1.3 in `include/caliper/live_views.h`. Shared structs are append-only, and readers reject mismatched magic, mismatched protocol version, or smaller `struct_size`. Dtype codes match `CaliperDType` in `sdk/include/caliper/tensor.h`.
 
+The session client and reader share one POSIX implementation on macOS and Linux.
+On Linux, the client reserves space in an unnamed file in `/dev/shm` before the first write.
+It initializes the header before it links the file to the POSIX name.
+The client records each view name in the control table before the link. Readers see the row only after the client completes the table update.
+The Linux client gives callers the CPU address through `host_ptr`.
+On macOS, each Metal buffer keeps its mapping until the last reference to the buffer ends.
+
 Client calls run from one thread at a time per client and serialize under the Python GIL. `caliper_live_client_attached` and session list functions are thread-safe. Viewer calls (`caliper_core_live_*`) run on the frame thread only.
 
 | Component | Identifier | Source |
@@ -220,7 +241,7 @@ Client calls run from one thread at a time per client and serialize under the Py
 | Snapshot Ring | `SnapshotRing` | `python/caliper/_ring.py` |
 | Session Transport | `SessionTransport` | `python/caliper/live.py` |
 | Window Transport | `WindowTransport` | `python/caliper/_inproc.py` |
-| Session Reader | `ShmSource` | `src/host/live/live_session.mm`, `src/host/live/live_source.h` |
+| Session Reader | `ShmSource` | `src/host/live/live_session.cpp`, `src/host/live/live_source.h` |
 | Viewer Core | `live_core` | `src/host/live/live_core.cpp` |
 | Hosted Viewer | Hosted Caliper C++ view part | `src/host/live/live_attach.h` |
 | Caliper C++ | `caliper_core_live_apply()` | `include/caliper/live_views.h` |
@@ -274,8 +295,18 @@ If physical RAM cannot be read, the memory floor applies. Global overrides `CALI
 
 ### Interpretability Memory Budgets
 
-TransformerLens, SAE, and circuit-tracing workloads in `python/caliper/interp/` run under `MemoryGuard` in `python/caliper/interp/_memory.py`. `MemoryGuard` derives its default budget from `caliper._machine_budget` with no fixed 40 GB cap. On Apple Silicon MPS, the default budget equals the Metal `recommendedMaxWorkingSetSize` (`torch.mps.recommended_max_memory()`), and `MemoryGuard` sets `torch.mps.set_per_process_memory_fraction(min(1.0, limit / recommended))`. On CUDA devices, `MemoryGuard` bounds GPU allocations by total device memory (`torch.cuda.mem_get_info()`) and bounds host memory by 80 percent of physical RAM. On CPU, the default budget is 80 percent of physical RAM, clamped to the Linux cgroup `memory.max` limit when lower. An explicit `limit_gb` argument or `CALIPER_INTERP_MEMORY_BUDGET` overrides the default budget.
+TransformerLens, SAE, and circuit-tracing workloads use `MemoryGuard` in `python/caliper/interp/_memory.py`. On MPS, the default limit is Metal's recommended working set. `MemoryGuard` sets the Torch memory fraction to the limit divided by the working set, with a maximum of one. On discrete CUDA, the default device limit is total device memory. The separate host limit defaults to 80 percent of physical RAM. The CPU limit uses the same RAM share.
 
-At bounded intervals (default 15 s, or on `force=True` and `reserve()`), `MemoryGuard.check()` measures total process memory and OS pressure, then prints one JSON telemetry line to stderr. On macOS, it reads `physical_footprint` via `proc_pid_rusage` and `kern.memorystatus_vm_pressure_level` via `sysctlbyname`. On Linux, it reads RSS plus PSI `/proc/pressure/memory` or cgroup `memory.events`, and on Windows it queries memory resource notifications. Warning pressure shrinks interpretability and Metal caches, while critical pressure or exceeding `limit` raises `CleanStop`.
+On Linux, a request for `cuda` uses the current Torch device for the shared pool decision. If that device is integrated, the guard keeps it for all checks. For other devices and on Windows, Torch resolves `cuda` at each check. An explicit device index stays fixed on both platforms.
+
+The two pageable-memory attributes identify access through host page tables on Linux. The integrated attribute identifies a shared physical memory pool. For an integrated device, `MemoryGuard` uses one limit of 80 percent of physical RAM after the cgroup v2 `memory.max` cap. An explicit `limit_gb` takes precedence over `CALIPER_INTERP_MEMORY_BUDGET`, which takes precedence over the default. Caliper App derives the same limit in `src/host/machine_budget.h`. `MachineBudget::shared_limit_bytes` holds it for an integrated device, and `shared_headroom_bytes` gives the room that stays after resident memory and CUDA reservations. That room is never more than `MemAvailable` or the room in a cgroup. A cgroup limit of zero is a capacity of zero.
+
+The shared pool estimate adds process RSS and the device bytes that the standard Torch allocator reserves. RSS already includes resident shared mappings. A reservation compares only the requested increase with Linux `MemAvailable` and the space left under each visible cgroup limit. Each finite limit and its `memory.current` give the available space for that cgroup. A zero limit or zero available space prevents any increase. If a measurement is unavailable, the other limits and pressure checks still apply.
+
+By default, `MemoryGuard.check()` measures memory and pressure every 15 seconds. Forced checks and reservations also measure allocations. The guard writes JSON telemetry to stderr. On macOS, the probe reads the process footprint and the kernel pressure level. Windows uses memory resource notifications. Warning pressure shrinks caches. Critical pressure or a budget excess raises `CleanStop`.
+
+On Linux, the probe reads PSI from `/proc/pressure/memory`. The `some` stall signal can cause a warning. The first `full avg10` value above 60 percent starts a monotonic timer. A later value above 60 percent causes critical pressure when the elapsed time is at least 30 seconds. The timer keeps its start across delays between valid high samples. The kernel computes `avg10` as a moving average with a period of 10 seconds. When two high samples in Caliper App are more than 10 seconds apart, they do not show the pressure between them. The timer then continues only if the cumulative `full` stall time shows a mean above 60 percent for that interval. Caliper Py samples every 0.5 seconds in the background while the timer runs, so it sees a fall in pressure directly. A value at or below 60 percent, a missing or invalid metric, or an invalid or backward clock clears the timer. [systemd 255 Manual](https://www.freedesktop.org/software/systemd/man/255/oomd.conf.html) · [systemd 255 Implementation](https://github.com/systemd/systemd/blob/v255/src/oom/oomd-util.c#L66-L100)
+
+An increase in the cgroup v2 `memory.events` counter `high` causes a warning. Increases in `max`, `oom`, or `oom_kill` cause critical pressure. `CALIPER_MEMORY_PRESSURE_OVERRIDE` sets the reported pressure immediately.
 
 `BudgetMemory` wraps an active `MemoryGuard` with a tighter scoped cap for sub-tasks, and `StopControl` converts `SIGINT` and `SIGTERM` into boundary `CleanStop` exits. On macOS MPS, `autorelease_scope()` and `mps_batch_pool_scope()` push and pop Objective-C autorelease pools (`objc_autoreleasePoolPush` and `objc_autoreleasePoolPop`) around batch attribution calls. Temporary Metal objects thus drain promptly after each batch instead of growth across batches.

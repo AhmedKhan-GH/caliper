@@ -12,6 +12,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <dlfcn.h>
+#endif
 
 namespace caliper_host {
 namespace cudadrv {
@@ -25,6 +28,78 @@ using CUexternalMemory = void*;
 using CUexternalSemaphore = void*;
 
 constexpr CUresult CUDA_SUCCESS = 0;
+
+// Context-free device query. The two pageable attributes describe ATS
+// access. Only the integrated attribute describes the physical memory pool.
+struct DeviceProbe {
+    bool found = false;
+    bool ats_access = false;
+    bool shared_physical_memory = false;
+    std::size_t total_bytes = 0;
+    char name[256] = {};
+};
+
+// Independent of the renderer interop table. These signatures use the Linux ABI.
+struct DeviceQueryApi {
+    CUresult (*get)(CUdevice*, int) = nullptr;
+    CUresult (*attribute)(int*, int, CUdevice) = nullptr;
+    CUresult (*total)(std::size_t*, CUdevice) = nullptr;
+    CUresult (*name)(char*, int, CUdevice) = nullptr;
+};
+
+inline DeviceProbe query_device(int ordinal, const DeviceQueryApi& cu) {
+    DeviceProbe probe;
+    CUdevice device = 0;
+    if (ordinal < 0 || !cu.get || cu.get(&device, ordinal) != CUDA_SUCCESS) return probe;
+    probe.found = true;
+
+    // CUdevice_attribute values from cuda.h.
+    constexpr int integrated = 18;
+    constexpr int pageable_memory_access = 88;
+    constexpr int uses_host_page_tables = 100;
+    auto has_attribute = [&](int attribute) {
+        int value = 0;
+        return cu.attribute && cu.attribute(&value, attribute, device) == CUDA_SUCCESS &&
+               value == 1;
+    };
+    probe.ats_access = has_attribute(pageable_memory_access) && has_attribute(uses_host_page_tables);
+    probe.shared_physical_memory = has_attribute(integrated);
+
+    std::size_t total = 0;
+    if (cu.total && cu.total(&total, device) == CUDA_SUCCESS) probe.total_bytes = total;
+    if (cu.name && cu.name(probe.name, sizeof(probe.name), device) != CUDA_SUCCESS) {
+        probe.name[0] = '\0';
+    }
+    return probe;
+}
+
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+inline DeviceProbe query_device(int ordinal) {
+    static const DeviceQueryApi cu = [] {
+        void* driver = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (!driver) return DeviceQueryApi{};
+        using InitFn = CUresult (*)(unsigned int);
+        const auto init = reinterpret_cast<InitFn>(dlsym(driver, "cuInit"));
+        const auto get = reinterpret_cast<decltype(DeviceQueryApi::get)>(dlsym(driver, "cuDeviceGet"));
+        if (!init || !get || init(0) != CUDA_SUCCESS) {
+            dlclose(driver);
+            return DeviceQueryApi{};
+        }
+        return DeviceQueryApi{
+            get,
+            reinterpret_cast<decltype(DeviceQueryApi::attribute)>(dlsym(driver, "cuDeviceGetAttribute")),
+            reinterpret_cast<decltype(DeviceQueryApi::total)>(dlsym(driver, "cuDeviceTotalMem_v2")),
+            reinterpret_cast<decltype(DeviceQueryApi::name)>(dlsym(driver, "cuDeviceGetName")),
+        };
+    }();
+    return query_device(ordinal, cu);
+}
+
+inline const DeviceProbe& default_device_probe() {
+    static const DeviceProbe probe = query_device(0);
+    return probe;
+}
+#endif
 
 struct CUuuid {
     char bytes[16];

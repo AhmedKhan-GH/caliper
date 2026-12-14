@@ -93,15 +93,15 @@ option(CALIPER_BUILD_INSTRUMENTS "Also build the example instruments in the core
 option(CALIPER_BUILD_VIEWER "Build the caliper-viewer live-viewer process" ON)
 option(CALIPER_BUILD_EXAMPLES "Build the embedder example (examples/embed_host)" ON)
 option(CALIPER_BUILD_PYTHON  "Build the caliper Python extension (python/, nanobind)" OFF)
-# A sanitizer build runs a test many times slower than a release build, and a test TIMEOUT is a hang guard
-# that a sanitizer run must not exceed. The sanitizer gate sets this factor to 4. A test
-# whose bound a sanitizer run exceeds takes its TIMEOUT through caliper_scaled_timeout(). The factor is 1 in
-# every other build, thus a release timeout does not change.
-set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor that caliper_scaled_timeout() applies to a test TIMEOUT (sanitizer builds)")
-function(caliper_scaled_timeout out seconds)
-    math(EXPR _scaled "${seconds} * ${CALIPER_TEST_TIMEOUT_SCALE}")
-    set(${out} ${_scaled} PARENT_SCOPE)
-endfunction()
+# A sanitizer build runs a test many times slower than a release build. A test TIMEOUT and a wait inside a
+# test are hang guards that a sanitizer run must not exceed. The sanitizer gate (tools/sanitize.sh) sets this
+# factor to 4. The end of this file multiplies each test TIMEOUT by the factor, and the wait helpers of the
+# test sources multiply their bounds by it (tests/test_wait.h). The factor is 1 in every other build, thus no
+# bound changes there.
+set(CALIPER_TEST_TIMEOUT_SCALE 1 CACHE STRING "Factor for every test TIMEOUT and every wait of a test (sanitizer builds)")
+if(NOT CALIPER_TEST_TIMEOUT_SCALE MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "CALIPER_TEST_TIMEOUT_SCALE must be a positive integer, not '${CALIPER_TEST_TIMEOUT_SCALE}'")
+endif()
 option(CALIPER_PACKAGE_BUILD "Omit local source and build-tree fallback paths for distributable packages" OFF)
 # The builder (src/builder, design/builder-overview.md): the blueprint, catalog,
 # command, loaders, ACP, session, MCP and agent libraries, caliper-mcp,
@@ -133,6 +133,10 @@ set(CALIPER_UI_STACK_DEFINITIONS "")
 
 # This file handles all third-party dependencies
 include(cmake/Dependencies.cmake)
+# The factor for tests/test_wait.h. It comes after the dependencies, thus no third-party target gets it.
+if(NOT CALIPER_TEST_TIMEOUT_SCALE EQUAL 1)
+    add_compile_definitions(CALIPER_TEST_TIMEOUT_SCALE=${CALIPER_TEST_TIMEOUT_SCALE})
+endif()
 
 # The runtime WGSL compiler, the imported target caliper::wgsl when its library is present.
 include(cmake/CaliperWgsl.cmake)
@@ -592,6 +596,24 @@ endif()
 # headless (l1-survey do-not-touch): the renderer/bridge join the graph only at
 # this layer. Metal/Vulkan backends link in per-OS exactly as they did in the
 # exe. Output name `caliper` -> libcaliper.a (no clash with the `caliper` exe).
+# POSIX session client and reader. The headless tests link this without the app
+# or viewer. The Apple buffer wrapper still uses the device selected by each caller.
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(caliper_live_posix OBJECT
+        src/host/live/live_client.cpp
+        src/host/live/live_session.cpp)
+    target_link_libraries(caliper_live_posix PUBLIC caliper::sdk caliper_app_paths caliper_net)
+    set_target_properties(caliper_live_posix PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    if(APPLE)
+        target_sources(caliper_live_posix PRIVATE src/host/live/live_metal.mm)
+        set_source_files_properties(src/host/live/live_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_target_properties(caliper_live_posix PROPERTIES
+            OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(caliper_live_posix PUBLIC "-framework Foundation" "-framework Metal")
+    endif()
+endif()
+
 # src/host/live: the live-streaming attach (typed views fed from shared-memory
 # or network snapshots). Listed explicitly so new files enter libcaliper and
 # caliper_embed only by design; its .mm files compile with ARC like the backend.
@@ -611,20 +633,32 @@ set(CALIPER_LIVE_SOURCES
 if(APPLE)
     set(CALIPER_LIVE_OBJCXX_SOURCES
         src/host/live/live_activity.mm
-        src/host/live/live_client.mm
         src/host/live/live_net_source.mm
-        src/host/live/live_session.mm
         src/host/live/live_views_metal.mm
     )
     set_source_files_properties(${CALIPER_LIVE_OBJCXX_SOURCES}
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # These sources compile with Clang Thread Safety Analysis (src/host/thread_safety.h), because their guarded
+    # members carry annotations. An access outside the mutex is a compile error there. The definition turns
+    # on the mutex annotations of a libc++ that needs it, and a newer libc++ ignores it. A source property
+    # reaches only the targets of this directory, thus a source of a target in a subdirectory needs the same
+    # two calls in its own CMakeLists.txt.
+    set(CALIPER_THREAD_SAFETY_SOURCES
+        src/host/live/live_net_source.mm
+    )
+    if(CMAKE_OBJCXX_COMPILER_ID MATCHES "Clang")
+        set_property(SOURCE ${CALIPER_THREAD_SAFETY_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
+            "-Wthread-safety" "-Werror=thread-safety")
+        set_property(SOURCE ${CALIPER_THREAD_SAFETY_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS
+            "_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS")
+    endif()
     list(APPEND CALIPER_LIVE_SOURCES
         src/host/live/live_attach.cpp
         src/host/live/live_core.cpp
         ${CALIPER_LIVE_OBJCXX_SOURCES}
     )
 else()
-    # The session code is macOS-only so far; live_unsupported.cpp stands in.
+    # The native live renderer and attachment are Apple-only.
     list(APPEND CALIPER_LIVE_SOURCES
         src/host/live/live_unsupported.cpp
     )
@@ -666,6 +700,9 @@ target_include_directories(libcaliper PUBLIC
 target_link_libraries(libcaliper
     PUBLIC caliper_host_lib caliper_tensor_bridge caliper::sdk caliper::ui_stack caliper_app_paths caliper_net caliper_scene
     PRIVATE ${CALIPER_CORE_LIBS})
+if(TARGET caliper_live_posix)
+    target_link_libraries(libcaliper PRIVATE caliper_live_posix)
+endif()
 if(APPLE)
     target_link_libraries(libcaliper PUBLIC caliper_metal_backend)
 endif()
@@ -913,6 +950,18 @@ if(BUILD_TESTS)
     caliper_offline_tests()
     add_subdirectory(tests)
 
+    if(TARGET caliper_live_posix)
+        add_executable(caliper_live_posix_tests tests/test_live_posix.cpp)
+        target_link_libraries(caliper_live_posix_tests PRIVATE
+            caliper_live_posix doctest::doctest)
+        set_target_properties(caliper_live_posix_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_link_options(caliper_live_posix_tests PRIVATE "LINKER:--wrap=posix_fallocate")
+        endif()
+        add_test(NAME caliper_live_posix_tests COMMAND caliper_live_posix_tests)
+        set_tests_properties(caliper_live_posix_tests PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
+
     # caliper_sdk_install: install the SDK component and build the probe and a
     # copy of examples/hello_world against it, using only find_package(caliper-sdk),
     # then check that an instrument source cannot include caliper/embed.h even with
@@ -941,7 +990,7 @@ if(BUILD_TESTS)
         "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
         "-DWITH_EMBED=${_sdk_probe_with_embed}"
         -P "${CMAKE_SOURCE_DIR}/tests/sdk_install_probe/run.cmake")
-    set_tests_properties(caliper_sdk_install PROPERTIES LABELS "sdk" TIMEOUT 900 COST 68
+    set_tests_properties(caliper_sdk_install PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "sdk" TIMEOUT 900 COST 68
         RESOURCE_LOCK cmake_install)
 
     # caliper_embed_install: install the embed component alone to its own
@@ -975,7 +1024,7 @@ if(BUILD_TESTS)
             "-DEXE_SUFFIX=${CMAKE_EXECUTABLE_SUFFIX}"
             ${_embed_probe_exports}
             -P "${CMAKE_SOURCE_DIR}/tests/embed_install/run.cmake")
-        set_tests_properties(caliper_embed_install PROPERTIES LABELS "embed" TIMEOUT 900
+        set_tests_properties(caliper_embed_install PROPERTIES CALIPER_TIMEOUT_UNSCALED TRUE LABELS "embed" TIMEOUT 900
             RESOURCE_LOCK "cmake_install;gpu"
             SKIP_REGULAR_EXPRESSION "headless run skipped: no GPU")
     endif()
@@ -1228,4 +1277,35 @@ endif()
 # lives next to Python's own torch in one process.
 if(CALIPER_BUILD_PYTHON)
     add_subdirectory(python)
+endif()
+
+# Each test TIMEOUT times CALIPER_TEST_TIMEOUT_SCALE (see its definition above). A test with the property
+# CALIPER_TIMEOUT_UNSCALED keeps its TIMEOUT: its time goes to a build without sanitizer flags, and 4 times its
+# TIMEOUT is longer than a suite step of .github/workflows/sanitizers.yml (45 minutes).
+function(caliper_scale_test_timeouts dir)
+    get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
+    foreach(_test IN LISTS _tests)
+        get_property(_timeout TEST "${_test}" DIRECTORY "${dir}" PROPERTY TIMEOUT)
+        get_property(_unscaled TEST "${_test}" DIRECTORY "${dir}" PROPERTY CALIPER_TIMEOUT_UNSCALED)
+        if(_unscaled OR NOT _timeout)
+            continue()
+        endif()
+        if(NOT _timeout MATCHES "^[0-9]+$")
+            message(FATAL_ERROR "The TIMEOUT of ${_test} is '${_timeout}'. This scaling handles whole seconds only.")
+        endif()
+        math(EXPR _scaled "${_timeout} * ${CALIPER_TEST_TIMEOUT_SCALE}")
+        set_property(TEST "${_test}" DIRECTORY "${dir}" PROPERTY TIMEOUT ${_scaled})
+    endforeach()
+    get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+    foreach(_subdir IN LISTS _subdirs)
+        caliper_scale_test_timeouts("${_subdir}")
+    endforeach()
+endfunction()
+if(NOT CALIPER_TEST_TIMEOUT_SCALE EQUAL 1)
+    # The TEST ... DIRECTORY form of get_property and set_property came with CMake 3.28.
+    if(CMAKE_VERSION VERSION_LESS 3.28)
+        message(FATAL_ERROR "CALIPER_TEST_TIMEOUT_SCALE other than 1 needs CMake 3.28 or later, not ${CMAKE_VERSION}.")
+    endif()
+    # Deferred, thus it runs after the tests that the match suites add with cmake_language(DEFER) to this directory.
+    cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL caliper_scale_test_timeouts "${CMAKE_SOURCE_DIR}")
 endif()

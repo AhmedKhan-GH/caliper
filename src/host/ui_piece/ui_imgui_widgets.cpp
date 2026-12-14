@@ -30,6 +30,14 @@ ImU32 look_color(ImU32 v, ImU32 fallback) {
     return v != 0 ? v : fallback;
 }
 
+bool has_custom_accent(ImU32 accent) {
+    return accent != 0 && accent != sternbild::col::bronze;
+}
+
+ImU32 selection_mark(ImU32 accent) {
+    return has_custom_accent(accent) ? accent : sternbild::accent().mark;
+}
+
 std::string truncate_utf8(std::string_view s, std::size_t max_bytes) {
     if (s.size() <= max_bytes)
         return std::string(s);
@@ -841,7 +849,7 @@ void ImGuiUiBackend::table_headers_row() {
         return;
     if (!table_stack_.empty() && table_stack_.back().booktabs) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        sternbild::table_header_row();
+        sternbild::table_header_row(true, table_font_);
     } else {
         ImGui::TableHeadersRow();
     }
@@ -858,7 +866,8 @@ void ImGuiUiBackend::table_headers_row_swatches(const std::vector<UiTableHeaderS
     const float scale = (look_.text_scale > 0.0f) ? look_.text_scale : 1.0f;
     const float sw = std::round(7.0f * scale);
     const float size = sternbild::font_size::ui_small;
-    ImFont* font = sternbild::fonts().ui ? sternbild::fonts().ui : (look_.ui_font ? look_.ui_font : ImGui::GetFont());
+    ImFont* font = table_font_ ? table_font_ : sternbild::fonts().ui;
+    if (!font) font = look_.ui_font ? look_.ui_font : ImGui::GetFont();
     for (const UiTableHeaderSwatch& s : swatches) {
         if (s.col_0based < 0 || s.col_0based >= table->ColumnsCount)
             continue;
@@ -1016,7 +1025,7 @@ std::pair<int, bool> ImGuiUiBackend::tabs(
     const ImU32 plate = look_color(look_.plate, sternbild::col::plate);
     const ImU32 plate_hover = look_color(look_.plate_hover, sternbild::col::plate_hover);
     const ImU32 rule = look_color(look_.rule, sternbild::col::rule);
-    const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
+    const ImU32 mark = selection_mark(look_.accent);
     const ImU32 text_col = look_color(look_.text, sternbild::col::parchment);
     const ImU32 secondary = look_color(look_.secondary, sternbild::col::secondary);
 
@@ -1058,7 +1067,7 @@ std::pair<int, bool> ImGuiUiBackend::tabs(
         const bool is_active = (active == i + 1);
         if (is_active) {
             dl->AddRectFilled(p_min, p_max, plate);
-            dl->AddRectFilled(p_min, ImVec2(p_max.x, p_min.y + 2.0f), accent);
+            dl->AddRectFilled(p_min, ImVec2(p_max.x, p_min.y + 2.0f), mark);
             sternbild::rule_v(dl, p_min.x, p_min.y, p_max.y, rule);
             sternbild::rule_v(dl, p_max.x - 1.0f, p_min.y, p_max.y, rule);
         } else {
@@ -1228,14 +1237,13 @@ std::pair<bool, bool> ImGuiUiBackend::toggle(std::string_view label, bool value)
     if (dl) {
         const ImU32 plate = look_color(look_.plate, sternbild::col::plate);
         const ImU32 plate_hover = look_color(look_.plate_hover, sternbild::col::plate_hover);
-        const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
         const ImU32 rule = look_color(look_.rule, sternbild::col::rule);
         const ImU32 parchment = look_color(look_.text, sternbild::col::parchment);
         const ImU32 ground = look_color(look_.ground, sternbild::col::ground);
 
         const ImVec2 track_min = pos;
         const ImVec2 track_max(pos.x + kTrackWidth, pos.y + h);
-        const ImU32 track_fill = next ? accent : (hovered ? plate_hover : plate);
+        const ImU32 track_fill = next ? selection_mark(look_.accent) : (hovered ? plate_hover : plate);
         dl->AddRectFilled(track_min, track_max, track_fill);
         dl->AddRect(track_min, track_max, rule, 0.0f, 1.0f);
 
@@ -1572,7 +1580,8 @@ std::tuple<double, double, bool> ImGuiUiBackend::range(
         const ImU32 frame_col = ImGui::GetColorU32(
             active ? ImGuiCol_FrameBgActive : hovered ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg);
         const ImU32 rule_col = look_color(look_.rule, sternbild::col::rule);
-        const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
+        const ImU32 band = has_custom_accent(look_.accent)
+            ? sternbild::with_alpha(look_.accent, 96) : sternbild::col::selection_surface;
         const ImU32 grab_idle = ImGui::GetColorU32(ImGuiCol_SliderGrab);
         const ImU32 grab_act = ImGui::GetColorU32(ImGuiCol_SliderGrabActive);
 
@@ -1594,7 +1603,7 @@ std::tuple<double, double, bool> ImGuiUiBackend::range(
             dl->AddRectFilled(
                 ImVec2(bar_x0, gy0 + 2.0f),
                 ImVec2(bar_x1, std::max(gy0 + 3.0f, gy1 - 2.0f)),
-                sternbild::with_alpha(accent, 96));
+                band);
         }
         dl->AddRectFilled(
             ImVec2(x0, gy0),
@@ -1716,7 +1725,7 @@ std::pair<int, bool> ImGuiUiBackend::segmented(
     const float h = ImGui::GetFrameHeight();
     constexpr float kPadX = 10.0f;
 
-    const ImU32 accent = look_color(look_.accent, sternbild::col::bronze);
+    const ImU32 mark = selection_mark(look_.accent);
     const ImU32 ground = look_color(look_.ground, sternbild::col::ground);
     const ImU32 plate = look_color(look_.plate, sternbild::col::plate);
     const ImU32 plate_hover = look_color(look_.plate_hover, sternbild::col::plate_hover);
@@ -1755,7 +1764,7 @@ std::pair<int, bool> ImGuiUiBackend::segmented(
 
         const bool selected = (cur == i + 1);
         if (dl) {
-            const ImU32 fill = selected ? accent : (hovered ? plate_hover : plate);
+            const ImU32 fill = selected ? mark : (hovered ? plate_hover : plate);
             const ImU32 ink = selected ? ground : text_col;
             dl->AddRectFilled(p_min, p_max, fill);
             dl->AddRect(p_min, p_max, rule_faint, 0.0f, 1.0f);

@@ -48,6 +48,7 @@
 // ============================================================================
 #include "builder/diff_card.h"
 #include "builder/widget_agent.h"
+#include "builder/widget_rect.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/error.h>
@@ -72,7 +73,6 @@ namespace caliper_host {
 
 class BlueprintRuntime;
 struct BlueprintPanelFrame;
-struct WidgetRect;
 struct WidgetLayout;
 struct BlueprintLook;
 
@@ -394,18 +394,7 @@ private:
 
 // ---- the layout -------------------------------------------------------------------------
 
-struct WidgetRect {
-    float x = 0, y = 0, w = 0, h = 0;
-    float right() const { return x + w; }
-    float bottom() const { return y + h; }
-    bool empty() const { return w <= 0.0f || h <= 0.0f; }
-    bool contains(const WidgetRect& r) const {
-        return r.x >= x && r.y >= y && r.right() <= right() + 0.01f && r.bottom() <= bottom() + 0.01f;
-    }
-    bool overlaps(const WidgetRect& r) const {
-        return !empty() && !r.empty() && r.x < right() && x < r.right() && r.y < bottom() && y < r.bottom();
-    }
-};
+// WidgetRect is in widget_rect.h.
 
 // The sizes of the surface's rows, which grow with the text scale.
 struct WidgetLayoutMetrics {

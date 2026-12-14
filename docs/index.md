@@ -2,7 +2,7 @@
 
 Caliper produces live visualizations of machine learning models and draws tensors directly from GPU memory while a model runs. People who train, debug, and interpret models use Caliper to watch live training runs and inspect model internals. They can also pause a run, intervene in the model, and build their own instruments, with an agent if they want. Caliper Py adds live tensor views, run control, and model interpretability to scripts and notebooks while training keeps full speed. Caliper App opens instruments and draws live runs on the desktop, while Caliper Web shows live streams and replays in a browser. Agents inspect runs and edit instruments through the side chat, Caliper AI, or Caliper MCP, and Caliper App checks every change.
 
-Caliper works through several interfaces: the desktop app and the browser, libraries for Python, C++ and JavaScript, and interfaces for agents and tools. The [Interfaces](https://ahmedkhan-gh.github.io/caliper/interfaces/) page lists every one with its documentation.
+Caliper works through several interfaces: the desktop app and the browser, libraries for Python, C++ and JavaScript, and interfaces for agents and tools. The [Interfaces](https://sternbild-org.github.io/caliper/interfaces/) page lists every one with its documentation.
 
 A training script calls `caliper.show()`, `caliper.points()`, `caliper.series()`, `caliper.histogram()`, and `caliper.watch()` directly on model tensors. Each call captures a snapshot at a bounded rate while the script keeps full speed.
 

@@ -30,6 +30,7 @@
 #include <sstream>
 #include <thread>
 #include <tuple>
+#include "../../../../tests/test_wait.h"
 
 #ifndef _WIN32
 #include <csignal>
@@ -128,7 +129,7 @@ const acp::EnvVar* find_var(const acp::SpawnOptions& s, const std::string& name)
 // deadline is sized for a slow runner; a probe still running after it fails
 // the test here instead of letting it go on with no answer.
 void settle(AgentSettings& s) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(150);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(150));
     while (s.busy() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     REQUIRE_MESSAGE(!s.busy(), "the probe did not answer within 150 s");
     s.frame();
@@ -220,7 +221,7 @@ std::string fake_probe_python(const std::string&, const std::string& python) { r
 // Waits until `ready()` is true, at most `limit`.
 template <class F>
 bool wait_until(F ready, std::chrono::seconds limit) {
-    const auto deadline = std::chrono::steady_clock::now() + limit;
+    const auto deadline = std::chrono::steady_clock::now() + caliper_test::scaled_wait(limit);
     while (!ready()) {
         if (std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(20));

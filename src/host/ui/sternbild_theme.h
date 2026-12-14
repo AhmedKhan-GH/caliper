@@ -5,9 +5,8 @@
 // density of a Bloomberg terminal or Foundry: compact pane headers, dense
 // tables with tabular figures, a command bar, a persistent status bar.
 //
-// Colour belongs to data. The chrome is monochrome parchment on a warm night
-// ground, and bronze is the single accent: focus, selection and keys only
-// (the focus role of the tokens has the accent's value).
+// The chrome uses parchment ink, teal for selection and focus, and gold for
+// primary actions and plot highlights. Plots keep their category colours.
 // Square corners everywhere. No gradients, shadows, pills, chips or cards.
 //
 // Everything here is an ImDrawList rect, line, convex polygon or text, so
@@ -33,35 +32,42 @@ namespace sternbild {
 namespace col {
 // deep         role well: status bar, plot fields, inspector wells
 // ground       role background-app: window and pane ground
-// plate        role surface: pane headers, menus, the selected row
+// plate        role surface: pane headers and menus
 // plate_hover  role surface-hover: hovered row, menu item or plate
 // rule         role rule: every 1 px rule;  rule_faint: hatching, dividers inside tables
 // parchment    role text: primary text;  secondary (text-muted): metadata, labels, status text
 // faint        role text-faint: placeholders, disabled, booktabs top and bottom rules
-// bronze       role accent: selection, keys, the star
-// focus        role focus: the keyboard focus ring and underline
-// caliper_teal_light, caliper_teal, caliper_teal_dark, caliper_teal_rule (light at 20 percent),
-// caliper_teal_faint (teal at 12 percent): Caliper's own teal, from the rim of the Minerals icon
-// and site/site.css, for structure and state; the token package has no teal role yet.
 #include "sternbild_theme_colors.inc"
+
+inline constexpr ImU32 selection_mark = tokens::data::verdigris.imu32;
+inline constexpr ImU32 focus_indicator = selection_mark;
+inline constexpr ImU32 live_mark = selection_mark;
+inline constexpr ImU32 primary_action = tokens::role::accent.imu32;
+inline constexpr ImU32 primary_action_hover = tokens::role::accent_hover.imu32;
+inline constexpr ImU32 primary_action_ink = deep;
+inline constexpr ImU32 plot_highlight = primary_action;
+
+// One part verdigris to three parts surface. The opaque tint keeps its
+// contrast with both neutral text and the selection rule on any pane ground.
+inline constexpr ImU32 selection_surface = [] {
+    constexpr auto& surface = tokens::role::surface;
+    constexpr auto& teal = tokens::data::verdigris;
+    const auto tint = [](unsigned base, unsigned mark) { return (3 * base + mark + 2) / 4; };
+    return SB_IMU32(tint(surface.r, teal.r), tint(surface.g, teal.g),
+                    tint(surface.b, teal.b), surface.a);
+}();
 }  // namespace col
 
 // ---- Accent roles -------------------------------------------------------------
-// The colours that the shared controls draw three accent roles in: `focus`, the
-// keyboard focus ring and a word button's focus underline; `key`, a key hint (the
-// key of a hovered key_button and the key of primary_button); `mark`, a state mark
-// (the sort chevron of a table header). The house roles are bronze, the focus
-// role and the accent of the tokens. Caliper's roles are teal: its start screen
-// sets them with AccentScope (teal for selection and focus, bronze only for the
-// screen's one primary action), and the other pages keep the house roles until
-// the app chrome moves to teal as a whole.
+// The shared controls use `focus` for keyboard outlines and underlines,
+// `key` for shortcut text on hover, and `mark` for state cues such as sort arrows.
 struct AccentRoles {
     ImU32 focus;
     ImU32 key;
     ImU32 mark;
 };
-inline constexpr AccentRoles kHouseAccent{col::focus, col::bronze, col::bronze};
-inline constexpr AccentRoles kCaliperAccent{col::caliper_teal, col::caliper_teal_light, col::caliper_teal_light};
+inline constexpr AccentRoles kHouseAccent{col::focus_indicator, col::secondary, col::selection_mark};
+inline constexpr AccentRoles kCaliperAccent = kHouseAccent;
 // The roles that the controls read now: kHouseAccent outside any AccentScope.
 const AccentRoles& accent();
 // Sets `roles` for the controls drawn until the scope ends. Scopes nest.
@@ -97,13 +103,9 @@ constexpr float tracking    = tokens::tracking::ui_label; // em tracking for upp
 }  // namespace metric
 
 // ---- Style ------------------------------------------------------------------
-// Applies the house style to the current ImGui context: radius 0 everywhere,
-// 1 px borders, palette-mapped ImGuiCol_* (window/child/popup = ground,
-// frames = plate, header/selection = plate_hover, text = parchment, disabled
-// text = faint, borders/separators = rule, tab overline = bronze, docking
-// preview = bronze at low alpha, no other hue). Also sets FramePadding and
-// ItemSpacing so default widgets land on the dense metrics above. Call once,
-// after sternbild::load_fonts() (it reads the UI font size).
+// Applies the house palette and square geometry to the current ImGui context.
+// Sets FramePadding and ItemSpacing from the metrics above. Call once after
+// sternbild::load_fonts() to use the UI font size.
 void apply_style();
 
 // ---- Draw-list primitives (screen coordinates) -----------------------------
@@ -116,7 +118,7 @@ void rule_v(ImDrawList* dl, float x, float y0, float y1, ImU32 c = col::rule);
 // the inner vertices (±0.276R across, 0.356R from the centre), each arm with a
 // 1 px `halo` stroke so the centre stays open and the point's own colour shows.
 void open_star(ImDrawList* dl, ImVec2 centre, float tip_radius,
-               ImU32 fill = col::bronze, ImU32 halo = col::deep);
+               ImU32 fill = col::plot_highlight, ImU32 halo = col::deep);
 
 // The live diamond (SPEC §6.5): a square rotated 45°, `half` px from centre to
 // tip. Filled when a run is live, outlined (1 px) when there is none.
@@ -152,43 +154,30 @@ void label(const char* text, ImU32 colour);
 // baseline like word_button. States: rest = rule outline, secondary key,
 // parchment action, no fill; hover = plate_hover fill, the key in the key role
 // (accent()); keyboard focus = a square outline 3 px outside the plate in the
-// focus role, as on
-// primary_button; pressed = parchment fill with deep ink; disabled
-// (`enabled` false, or inside BeginDisabled) = rule_faint outline, faint ink,
+// focus role, as on primary_button; pressed = parchment fill with deep ink;
+// disabled (`enabled` false, or inside BeginDisabled) = plate fill and faint ink,
 // and `disabled_reason` in a tooltip on hover. Returns true when clicked.
 bool key_button(const char* key, const char* action, bool enabled = true,
                 const char* disabled_reason = nullptr);
 
-// Pane header (Bloomberg Launchpad, VS Code panel; landing/final rows 82/245/
-// 633): a metric::pane_header-tall strip on `plate` across the full pane
-// width at the top of a docked pane, ignoring WindowPadding. Left: the title
-// uppercase and tracked (bronze when `focused`, else parchment), then the
-// subtitle in secondary (e.g. "none yet", "11 installed"; may be null). Right:
-// the pane's shortcut in mono (bronze when focused, else secondary; may be
-// null). A 1 px rule closes the strip: bronze when focused, else `rule`. The
-// strip is the pane's own key button: a click on it focuses the pane, as the
-// shortcut does, so an unfocused strip lifts to plate_hover under the pointer.
+// A full-width strip at the top of a pane. The title uses parchment, and the
+// optional subtitle and shortcut use secondary ink. Focus uses a teal surface
+// and closing rule. A pane that has no focus uses plate or plate_hover.
 // Advances the cursor to the first content line below the strip.
 void pane_header(const char* title, const char* subtitle, const char* shortcut,
                  bool focused);
 
 // Primary action: the square plate, the house's button for a pane's one
 // main action. size.x == 0 fits the label plus 2 × 12 px padding; height is
-// 24 px unless size.y is given. A `key` is drawn before the label as in
-// key_button, in the key role (the primary's key: "⏎ Launch"). States: rest =
-// parchment outline, no fill; hover = plate_hover fill; pressed = parchment
-// fill with deep label; keyboard focus = a square outline 3 px outside the
-// plate in the focus role; disabled (BeginDisabled) = rule outline, faint
-// label and key. Returns true when clicked.
+// 24 px unless size.y is given. The optional key appears before the label.
+// The fill uses gold at rest, light gold on hover and parchment when pressed.
+// Deep ink appears on each fill. Keyboard focus uses an outer teal outline.
+// A disabled button uses plate and faint ink. Returns true when clicked.
 bool primary_button(const char* label, ImVec2 size = ImVec2(0, 0),
                     const char* key = nullptr);
 
-// A screen's one primary action (the site's .btn-solid): a solid plate in
-// bronze, the accent, with the label in `deep`, as tall as a key button and on
-// the line's text baseline like one, so it sits level with the key buttons
-// beside it. Hover lifts it to the accent's hover role; pressed is parchment
-// with deep ink; keyboard focus is an outline 3 px out in the focus role
-// (accent()); disabled is rule_faint with faint ink. Returns true when clicked.
+// A primary action with the height and baseline of a key button. It uses the
+// same colors as primary_button. Returns true when clicked.
 bool solid_button(const char* label);
 // The plate's size for `label`.
 ImVec2 solid_button_size(const char* label);
@@ -219,20 +208,20 @@ bool begin_table(const char* id, int columns, ImVec2 size = ImVec2(0, 0),
                  ImGuiTableFlags extra = 0);
 void end_table();
 // After the TableSetupColumn calls: emits the header row in label style
-// (uppercase, tracked, secondary; sort arrows in bronze when sortable). A
+// (uppercase, tracked, secondary; sort arrows in teal when sortable). A
 // column whose name begins with '>' is a numeric column: its head is
 // right-aligned like its figures, and the marker is not drawn. `top_rule`
 // false leaves the toprule out, for a table that sits right under a heading
 // whose own rule stands in for it.
-void table_header_row(bool top_rule = true);
+void table_header_row(bool top_rule = true, ImFont* ui_font = nullptr);
 
 // Whole-row hit target for the current row (call first, in column 0, then
-// ImGui::SameLine() and draw the cell). Hover = plate_hover fill, selected =
-// plate fill; the caller colours the selected row's text with row_text().
-// Returns true on click; *double_clicked is set on a double click.
+// ImGui::SameLine() and draw the cell). Selection uses a teal fill and rule.
+// Use row_text() for cell ink. Returns true on click and sets *double_clicked
+// on a double click.
 bool table_row_selectable(const char* id, bool selected,
                           bool* double_clicked = nullptr);
-ImU32 row_text(bool selected, ImU32 rest = col::parchment);  // bronze when selected
+ImU32 row_text(bool selected, ImU32 rest = col::parchment);
 
 // Fixed strips. Each is a viewport side bar (ImGui::BeginViewportSideBar)
 // across the main viewport: the command bar at the top, h metric::command_bar

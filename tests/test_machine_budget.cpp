@@ -18,10 +18,12 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+#include "test_wait.h"
 
 #ifdef _WIN32
 #define setenv(k, v, overwrite) _putenv_s(k, v)
@@ -58,7 +60,7 @@ struct ScopedEnv {
 };
 
 bool wait_until(const std::function<bool()>& pred, milliseconds timeout) {
-    const auto deadline = steady_clock::now() + timeout;
+    const auto deadline = steady_clock::now() + caliper_test::scaled_wait(timeout);
     while (steady_clock::now() < deadline) {
         if (pred()) return true;
         std::this_thread::sleep_for(milliseconds(2));
@@ -210,74 +212,237 @@ TEST_CASE("machine_budget: CALIPER_MACHINE_RAM_BYTES and CALIPER_GPU_MEMORY_BYTE
     }
 }
 
-TEST_CASE("machine_budget: parse_cgroup_memory_max parses Linux cgroup v2 limits") {
-    CHECK(parse_cgroup_memory_max("max\n") == 0);
-    CHECK(parse_cgroup_memory_max("max") == 0);
-    CHECK(parse_cgroup_memory_max("  max \r\n") == 0);
-    CHECK(parse_cgroup_memory_max("8589934592\n") == 8589934592ull);
-    CHECK(parse_cgroup_memory_max("  1073741824 \r\n") == 1073741824ull);
-    CHECK(parse_cgroup_memory_max("") == 0);
-    CHECK(parse_cgroup_memory_max("0\n") == 0);
-    CHECK(parse_cgroup_memory_max("-4096\n") == 0);
-    CHECK(parse_cgroup_memory_max("invalid\n") == 0);
-    CHECK(parse_cgroup_memory_max("99999999999999999999999999999\n") == 0);
+TEST_CASE("machine_budget: Linux memory values keep zero apart from no limit") {
+    CHECK_FALSE(parse_linux_memory_value("max\n").has_value());
+    CHECK_FALSE(parse_linux_memory_value("  max \r\n").has_value());
+    CHECK(parse_linux_memory_value("8589934592\n") == 8589934592ull);
+    CHECK(parse_linux_memory_value("  1073741824 \r\n") == 1073741824ull);
+    CHECK(parse_linux_memory_value("0\n") == 0ull);
+    CHECK_FALSE(parse_linux_memory_value("").has_value());
+    CHECK_FALSE(parse_linux_memory_value("-4096\n").has_value());
+    CHECK_FALSE(parse_linux_memory_value("invalid\n").has_value());
+    CHECK_FALSE(parse_linux_memory_value("99999999999999999999999999999\n").has_value());
 }
 
-TEST_CASE("memory_pressure: Linux PSI and cgroup v2 memory.events parsers and tracker") {
-    const std::string quiet_psi =
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=1000\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=50\n";
-    const std::string some_psi =
-        "some avg10=1.25 avg60=0.40 avg300=0.10 total=2500\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=50\n";
-    const std::string full_psi =
-        "some avg10=5.00 avg60=1.00 avg300=0.20 total=9000\n"
-        "full avg10=0.50 avg60=0.10 avg300=0.00 total=400\n";
+TEST_CASE("machine_budget: a shared CUDA pool has one limit from the RAM capacity") {
+    using machine_budget_detail::linux_available_memory_bytes;
+    using machine_budget_detail::linux_ram_capacity;
+    ScopedEnv no_override("CALIPER_INTERP_MEMORY_BUDGET", nullptr);
+    std::map<std::string, std::string> files{
+        {"/proc/self/cgroup", "0::/job/leaf\n"},
+        {"/proc/meminfo", "MemTotal: 67108864 kB\nMemAvailable: 33554432 kB\n"},
+        {"/sys/fs/cgroup/job/leaf/memory.max", "max\n"},
+        {"/sys/fs/cgroup/job/memory.max", "8589934592\n"},
+        {"/sys/fs/cgroup/job/memory.current", "2147483648\n"},
+        {"/sys/fs/cgroup/memory.max", "max\n"},
+    };
+    const auto read = [&](const std::string& path) {
+        const auto it = files.find(path);
+        return it == files.end() ? std::string() : it->second;
+    };
 
-    CHECK(parse_linux_psi_memory(quiet_psi) == MemoryPressureLevel::kNormal);
-    CHECK(parse_linux_psi_memory(some_psi) == MemoryPressureLevel::kWarning);
-    CHECK(parse_linux_psi_memory(full_psi) == MemoryPressureLevel::kCritical);
-    CHECK(parse_linux_psi_memory("") == MemoryPressureLevel::kNormal);
+    // Host RAM above an 8 GiB cgroup cap, with 24 GiB of CUDA capacity.
+    MachineMemory mem;
+    mem.ram_bytes = linux_ram_capacity(64 * kGiB, read);
+    mem.cuda_total_bytes = 24 * kGiB;
+    REQUIRE(mem.ram_bytes == 8 * kGiB);
 
+    // Separate device memory: the RAM rules alone, and no combined limit.
+    const MachineBudget separate = MachineBudget::for_memory(mem);
+    CHECK_FALSE(separate.shared_limit_bytes.has_value());
+    CHECK_FALSE(separate.shared_headroom_bytes(1 * kGiB, 1 * kGiB, read).has_value());
+
+    mem.cuda_shared_physical_memory = true;
+    const MachineBudget shared = MachineBudget::for_memory(mem);
+    REQUIRE(shared.shared_limit_bytes.has_value());
+    const uint64_t limit = *shared.shared_limit_bytes;
+    CHECK(limit == derive_ram_share({kSharedPoolBudgetRule.share, 0, nullptr}, 8 * kGiB));
+    CHECK(limit < 8 * kGiB);
+    CHECK(shared.history_bytes == separate.history_bytes);
+
+    // RSS and CUDA reservations both count against the one limit.
+    CHECK(shared.shared_headroom_bytes(1 * kGiB, 2 * kGiB, read) == limit - 3 * kGiB);
+    CHECK(shared.shared_headroom_bytes(limit, 0, read) == 0ull);
+    CHECK(shared.shared_headroom_bytes(1 * kGiB, limit, read) == 0ull);
+    // The room that the cgroup has left is smaller than the limit allows.
+    files["/sys/fs/cgroup/job/memory.current"] = std::to_string(8 * kGiB - 512 * kMiB) + "\n";
+    CHECK(linux_available_memory_bytes(read) == 512 * kMiB);
+    CHECK(shared.shared_headroom_bytes(1 * kGiB, 0, read) == 512 * kMiB);
+    // MemAvailable can be the smaller reading.
+    files["/sys/fs/cgroup/job/memory.current"] = "0\n";
+    files["/proc/meminfo"] = "MemAvailable: 20 kB\n";
+    CHECK(shared.shared_headroom_bytes(0, 0, read) == 20ull * 1024);
+
+    // A cgroup limit of zero is a capacity of zero, not an absent limit.
+    files["/sys/fs/cgroup/job/leaf/memory.max"] = "0\n";
+    files["/sys/fs/cgroup/job/leaf/memory.current"] = "0\n";
+    CHECK(linux_available_memory_bytes(read) == 0ull);
+    mem.ram_bytes = linux_ram_capacity(64 * kGiB, read);
+    REQUIRE(mem.ram_bytes == 0ull);
+    const MachineBudget none = MachineBudget::for_memory(mem);
+    CHECK(none.shared_limit_bytes == 0ull);
+    CHECK(none.shared_headroom_bytes(0, 0, read) == 0ull);
+
+    // An unknown capacity gets the fallback of the rule.
+    mem.ram_bytes.reset();
+    CHECK(MachineBudget::for_memory(mem).shared_limit_bytes == kSharedPoolBudgetRule.floor_bytes);
+
+    ScopedEnv override_env("CALIPER_INTERP_MEMORY_BUDGET", "3GiB");
+    mem.ram_bytes = 8 * kGiB;
+    CHECK(MachineBudget::for_memory(mem).shared_limit_bytes == 3 * kGiB);
+}
+
+TEST_CASE("memory_pressure: Linux PSI warnings and independent cgroup event baselines") {
+    using pressure_detail::LinuxPsiSource;
+    std::string psi = "some avg10=0.00 total=1000\nfull avg10=0.00 total=50\n";
+    LinuxPsiSource input([&] { return psi; }, [] { return 0.0; });
     LinuxPressureTracker tracker;
-    const std::string ev0 = "low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n";
-    // Baseline sample: non-zero historical totals do not trigger without avg10 > 0.
-    CHECK(tracker.update(quiet_psi, ev0) == MemoryPressureLevel::kNormal);
+    const auto update = [&](std::string_view events, std::string_view source = "first") {
+        return tracker.update(input.sample(), events, source);
+    };
+    CHECK(update("high 10\nmax 40\n") == MemoryPressureLevel::kNormal);
 
-    // Increase in cgroup `high` -> kWarning.
-    const std::string ev_high = "low 0\nhigh 2\nmax 0\noom 0\noom_kill 0\n";
-    CHECK(tracker.update(quiet_psi, ev_high) == MemoryPressureLevel::kWarning);
+    psi = "some avg10=0.00 total=1001\nfull avg10=0.00 total=120\n";
+    CHECK(update("high 10\nmax 40\n") == MemoryPressureLevel::kWarning);
+    psi = "some avg10=0.00 total=1001\nfull avg10=0.00 total=130\n";
+    CHECK(update("high 10\nmax 40\n") == MemoryPressureLevel::kNormal);
 
-    // Steady counters -> back to kNormal.
-    CHECK(tracker.update(quiet_psi, ev_high) == MemoryPressureLevel::kNormal);
-
-    // Increase in PSI `some` total even with avg10=0.00 -> kWarning.
-    const std::string some_delta_psi =
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=1500\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=50\n";
-    CHECK(tracker.update(some_delta_psi, ev_high) == MemoryPressureLevel::kWarning);
-
-    // Increase in PSI `full` total -> kCritical.
-    const std::string full_delta_psi =
-        "some avg10=0.00 avg60=0.00 avg300=0.00 total=1500\n"
-        "full avg10=0.00 avg60=0.00 avg300=0.00 total=120\n";
-    CHECK(tracker.update(full_delta_psi, ev_high) == MemoryPressureLevel::kCritical);
-
-    // Increase in cgroup `max` -> kCritical.
-    const std::string ev_max = "low 0\nhigh 2\nmax 1\noom 0\noom_kill 0\n";
-    CHECK(tracker.update(full_delta_psi, ev_max) == MemoryPressureLevel::kCritical);
-
-    // Increase in cgroup `oom` -> kCritical.
-    const std::string ev_oom = "low 0\nhigh 2\nmax 1\noom 1\noom_kill 0\n";
-    CHECK(tracker.update(full_delta_psi, ev_oom) == MemoryPressureLevel::kCritical);
-
-    // Increase in cgroup `oom_kill` -> kCritical.
-    const std::string ev_kill = "low 0\nhigh 2\nmax 1\noom 1\noom_kill 1\n";
-    CHECK(tracker.update(full_delta_psi, ev_kill) == MemoryPressureLevel::kCritical);
-
-    // Steady again -> kNormal.
-    CHECK(tracker.update(full_delta_psi, ev_kill) == MemoryPressureLevel::kNormal);
+    psi.clear();
+    CHECK(update("high 11\nmax 40\n") == MemoryPressureLevel::kWarning);
+    CHECK(update("high 11\nmax 40\noom 4\n") == MemoryPressureLevel::kNormal);
+    CHECK(update("max 41\noom 4\n") == MemoryPressureLevel::kCritical);
+    CHECK(update("max 41\noom 5\noom_kill 2\n") == MemoryPressureLevel::kCritical);
+    CHECK(update("high 12\noom_kill 3\n") == MemoryPressureLevel::kCritical);
+    CHECK(update("high -1\nmax bad\n") == MemoryPressureLevel::kNormal);
+    CHECK(update("high 12\nmax 41\n") == MemoryPressureLevel::kNormal);
+    CHECK(update("max 1\n") == MemoryPressureLevel::kNormal);
+    CHECK(update("max 2\n") == MemoryPressureLevel::kCritical);
+    CHECK(update("high 500\nmax 500\n", "second") == MemoryPressureLevel::kNormal);
+    CHECK(update("high 501\nmax 500\n", "second") == MemoryPressureLevel::kWarning);
 }
+
+TEST_CASE("memory_pressure: Linux PSI direct reads require an observed monotonic interval") {
+    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    using pressure_detail::read_linux_memory_pressure;
+    const std::string high = "some avg10=61.00\nfull avg10=60.01 total=1000000000\n";
+    std::string psi = "some avg10=5.00\nfull avg10=2.11 total=1000000000\n";
+    double now = 0.0;
+    pressure_detail::LinuxPsiSource input([&] { return psi; }, [&] { return now; });
+    CHECK(parse_linux_psi_memory(psi) == MemoryPressureLevel::kWarning);
+    CHECK(parse_linux_psi_memory(high) == MemoryPressureLevel::kWarning);
+    CHECK(parse_linux_psi_memory("") == MemoryPressureLevel::kNormal);
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+
+    psi = high;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    for (now = 0.5; now < 30.0; now += 0.5) {
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    }
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+    psi = "some avg10=60.00\nfull avg10=60.00\n";
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    psi = high;
+    now = 60.0;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    now += 2.0;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    for (now = 63.0; now < 90.0; ++now) {
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    }
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+
+    for (const auto* invalid : {"", "full total=1000000000", "full avg10=nan",
+                                "full avg10=inf", "full avg10=101", "full avg10=-1"}) {
+        psi = invalid;
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kNormal);
+        psi = high;
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+        const double start = now;
+        for (++now; now < start + 30.0; ++now) {
+            CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+        }
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+    }
+    now -= 1.0;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    now = std::numeric_limits<double>::quiet_NaN();
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    now = -1.0;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    now = 20000.0;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+}
+
+TEST_CASE("memory_pressure: a seldom Linux PSI reader does not join two high readings across a low interval") {
+    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    using pressure_detail::read_linux_memory_pressure;
+    uint64_t stalled_us = 1000000000;
+    double now = 0.0;
+    const auto high = [&] { return "some avg10=70.00\nfull avg10=61.00 total=" + std::to_string(stalled_us) + "\n"; };
+    std::string psi = high();
+    pressure_detail::LinuxPsiSource input([&] { return psi; }, [&] { return now; });
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+
+    // No reader for 30 seconds. Pressure was 61 percent for 20 seconds and
+    // 50 percent for 10 seconds, so the latest high interval is 10 seconds old.
+    now = 30.0;
+    stalled_us += static_cast<uint64_t>((20 * 0.61 + 10 * 0.50) * 1e6);
+    psi = high();
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+
+    // The same delay with pressure above the limit for all of it.
+    now = 60.0;
+    stalled_us += static_cast<uint64_t>(30 * 0.61 * 1e6);
+    psi = high();
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+
+    // Without the stall counter, a long delay has no evidence and starts again.
+    now = 90.0;
+    psi = "some avg10=70.00\nfull avg10=61.00\n";
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    // Readings within one window of each other continue the timer.
+    for (now = 100.0; now < 120.0; now += 10.0) {
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+    }
+    now = 120.0;
+    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+}
+
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+TEST_CASE("memory_pressure: Linux monitor observes timed PSI and retains its cgroup events") {
+    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    std::string psi = "some avg10=61.00\nfull avg10=60.01\n";
+    std::string events = "max 4\n";
+    double now = 0.0;
+    pressure_detail::LinuxPsiSource input([&] { return psi; }, [&] { return now; });
+    MemoryPressureMonitor monitor(input, [&] { return std::make_pair(std::string("test"), events); });
+    std::vector<MemoryPressureLevel> changes;
+    monitor.subscribe([&](MemoryPressureLevel level) { changes.push_back(level); });
+    CHECK(monitor.current_level() == MemoryPressureLevel::kWarning);
+    // The first update arrives late, but the original sample starts the timer.
+    for (now = 2.0; now < 30.0; now += 0.5) {
+        CHECK(monitor.sample() == MemoryPressureLevel::kWarning);
+    }
+    CHECK(pressure_detail::read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+    CHECK(monitor.sample() == MemoryPressureLevel::kCritical);
+    {
+        ScopedEnv override("CALIPER_MEMORY_PRESSURE_OVERRIDE", "normal");
+        CHECK(pressure_detail::read_linux_memory_pressure(input) == MemoryPressureLevel::kNormal);
+        CHECK(monitor.current_level() == MemoryPressureLevel::kNormal);
+    }
+    psi.clear();
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+    events = "max 5\n";
+    CHECK(pressure_detail::read_linux_memory_pressure(input) == MemoryPressureLevel::kNormal);
+    CHECK(monitor.sample() == MemoryPressureLevel::kCritical);
+    CHECK(monitor.sample() == MemoryPressureLevel::kNormal);
+    const std::vector<MemoryPressureLevel> expected = {
+        MemoryPressureLevel::kCritical, MemoryPressureLevel::kNormal,
+        MemoryPressureLevel::kCritical, MemoryPressureLevel::kNormal,
+    };
+    CHECK(changes == expected);
+}
+#endif
 
 TEST_CASE("memory_pressure: WindowsPressureTracker escalates on sustained low-memory signal") {
     WindowsPressureTracker tracker;

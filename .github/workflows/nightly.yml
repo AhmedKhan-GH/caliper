@@ -55,9 +55,19 @@ jobs:
     with:
       nightly: true
 
+  # The TSan stress job repeats the threaded suites for the time of one suite step (sanitizers.yml).
+  sanitizers:
+    needs: guard
+    if: ${{ !cancelled() && needs.guard.outputs.unchanged != 'true' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sanitizers.yml
+    with:
+      stress: true
+
   report:
     name: Report nightly failure
-    needs: [guard, native, browser]
+    needs: [guard, native, browser, sanitizers]
     if: >-
       ${{ !cancelled() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}

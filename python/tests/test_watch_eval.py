@@ -1928,6 +1928,53 @@ def test_waiting_keys_share_the_waiter_bound(eval_env):
         handle.remove()
 
 
+@pytest.mark.parametrize("evaluated_step", [0, 14, None])
+def test_late_eval_reply_keeps_its_wire_step(eval_env, evaluated_step):
+    server = caliper.serve(port=0)
+    handle = caliper.watch(nn.Sequential(nn.Linear(4, 3)), activations=False, groups=False)
+    service = eval_env.eval_service
+    view = "eval.reply.cached"
+    x = torch.ones(1, 4)
+    with eval_env.lock:
+        eval_env.state = C.RUN_RUNNING
+        eval_env.n = -1 if evaluated_step is None else evaluated_step
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS + [w.CAP_TIMELINES]) as viewer:
+            async def evaluate(request_id, tag, step):
+                await viewer.send(w.Control(request_id, "interpret", interpretation=_keyed(x, "cached", tag)))
+                await viewer.expect(w.ControlReply, lambda m: m.request_id == request_id and m.status == "queued")
+                await until(lambda: service.pending)
+                assert service.step(eval_env.n) == 1
+                reply = await viewer.expect(w.ControlReply, lambda m: m.request_id == request_id)
+                assert reply.status == "ok", reply.error
+                assert reply.result["step"] == step
+
+            async def check_snapshot(tag, step):
+                snapshot = await viewer.expect(w.Snapshot, lambda m: m.sub == 1)
+                assert snapshot.stamp is not None
+                assert snapshot.stamp.array()[0] == (w.STAMP_ABSENT if step is None else step)
+                assert snapshot.data.array()[0, :2].tolist() == [tag, -1 if step is None else step]
+
+            await evaluate(1, 101, evaluated_step)
+            await viewer.expect(w.Views, lambda m: any(e["name"] == view for e in m.views))
+
+            caliper.step(21)
+            await viewer.send(w.Subscribe(1, view, 301, max_rate=1000.0))
+            assert (await viewer.expect(w.ViewReply, lambda m: m.sub == 1)).error is None
+            await until(lambda: service.pending)
+            assert service.step(eval_env.n) == 0
+            await check_snapshot(101, evaluated_step)
+
+            await evaluate(2, 102, 21)
+            await check_snapshot(102, 21)
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+
+
 def test_keyed_replies_reach_late_subscribers_of_each_view_while_paused(eval_env):
     torch.manual_seed(5)
     model = MnistNet()

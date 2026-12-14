@@ -31,10 +31,18 @@ def wait_drawn(w, name=None, timeout=3.0):  # hang guard: stops a stuck test, no
     """Flush, then wait until the render thread drew everything published."""
     caliper.flush()
     t_end = time.perf_counter() + timeout
+    seen = None
     while time.perf_counter() < t_end:
         st = w.core.render_stats()
-        if st["queued"] == 0 and (name is None or not w.transport.claimed_slots(name)
-                                  or w.ring.view_kind(name) == 3):
+        # A view keeps the claim on the payload that it shows, thus one claim remains at most. The
+        # render thread applies a snapshot in the frame that takes it from the queue, and counts
+        # that frame at its end. Thus one more frame with an empty queue shows that the apply ended.
+        settled = st["queued"] == 0 and (name is None or len(w.transport.claimed_slots(name)) <= 1)
+        if not settled:
+            seen = None
+        elif seen is None:
+            seen = st["frames"]
+        elif not st["running"] or st["frames"] >= seen + 1:
             time.sleep(0.05)
             return
         time.sleep(0.01)
@@ -245,7 +253,36 @@ def test_claims_follow_the_kind_rules(win):
     time.sleep(0.1)
     v = win.ring._views["cl_p"]
     assert win.transport.claimed_slots("cl_p") == [v.published]   # points: current stays claimed
-    assert win.transport.claimed_slots("cl_h") == []              # heatmap: free once read_done
+    h = win.ring._views["cl_h"]
+    assert win.transport.claimed_slots("cl_h") == [h.published]   # heatmap: the hover reads the current one
+
+
+@requires_mps
+def test_a_paused_view_keeps_the_claim_on_the_payload_it_shows(win):
+    live_views_or_skip()
+    first = torch.rand(32, 32, device="mps")
+    caliper.show(first, "keep_h", rate=0)
+    torch.mps.synchronize()
+    wait_drawn(win, "keep_h")
+    v = win.ring._views["keep_h"]
+    shown = v.published
+    assert win.transport.claimed_slots("keep_h") == [shown]
+    win.core.live_set_paused(True)
+    try:
+        # More snapshots than the ring has slots: without the claim, the ring writes the shown slot.
+        for _ in range(win.ring.nslots + 1):
+            caliper.show(torch.rand(32, 32, device="mps"), "keep_h", rate=0)
+            torch.mps.synchronize()
+            wait_drawn(win, "keep_h")
+            assert win.transport.claimed_slots("keep_h") == [shown]
+        torch.mps.synchronize()
+        assert torch.equal(v.slots[shown].payload.cpu(), first.cpu())
+    finally:
+        win.core.live_set_paused(False)
+    caliper.show(torch.rand(32, 32, device="mps"), "keep_h", rate=0)
+    torch.mps.synchronize()
+    wait_drawn(win, "keep_h")
+    assert win.transport.claimed_slots("keep_h") == [v.published]
 
 
 def test_stats_report_frames_and_latency(win):

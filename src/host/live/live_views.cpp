@@ -12,9 +12,10 @@
 // rewrite every slot this view was given, except as noted):
 //   HEATMAP / IMAGE  the colormap/blit kernel of each apply reads the payload
 //                    once, into the view's own texture. read_done = 1 once the
-//                    device update of EVERY apply so far has completed, so the
-//                    last applied payload is free too. CPU payloads are copied
-//                    at apply (always 1).
+//                    device update of EVERY apply so far has completed. The hover
+//                    still reads the payload that the view shows, thus a transport
+//                    keeps its claim on that one (live_core.cpp, python/src/_native.mm).
+//                    CPU payloads are copied at apply (always 1).
 //   POINTS           the current payload is re-read by the GPU whenever the
 //                    view redraws, so it stays claimed for as long as it is
 //                    current. read_done = 1 once the last frame that drew any
@@ -864,7 +865,8 @@ extern "C" int caliper_core_live_apply(CaliperCore* core, const CaliperLiveSnaps
                      "pick another name");
 
     if (S->paused) {
-        // Display frozen: accept (the producer's claims progress), count, drop.
+        // Display frozen: accept, count, drop. The view keeps what it shows, and an attached session
+        // (live_core.cpp) keeps the claim on it.
         if (!v) {
             auto nv = std::make_unique<View>();
             nv->name = name;

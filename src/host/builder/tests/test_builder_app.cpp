@@ -38,6 +38,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "../../../../tests/test_wait.h"
 
 #ifndef _WIN32
 #include <arpa/inet.h>
@@ -910,7 +911,7 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
     });
     auto wait_for_file = [&](const std::string& file) {
         // Hang guard for the same child process that runs the UI scenario.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(30));
         while (!ended && !std::filesystem::exists(file) && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return std::filesystem::exists(file);

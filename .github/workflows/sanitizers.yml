@@ -5,30 +5,48 @@ on:
     branches: [main]
     paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
                    '.github/workflows/pages.yml']
+  merge_group:
+    types: [checks_requested]
   pull_request:
     # Every pull request runs the scope job to publish a check result. The scope job skips the
     # native macos-15 jobs on draft pull requests and on docs-only or site-only changes.
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      stress:
+        description: Run only the nightly TSan stress job
+        type: boolean
+        default: false
+  # nightly.yml calls this workflow with stress: true.
+  workflow_call:
+    inputs:
+      stress:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: sanitizers-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}
+  group: sanitizers-${{ github.ref }}${{ github.event_name == 'push' && format('-{0}', github.run_id) || '' }}${{ inputs.stress && '-stress' || '' }}
   # A newer push cancels the older run of a pull request. A run on main has its own group, thus nothing cancels it
   # and no queued run of main is replaced.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# The ASan (with UBSan) and TSan suites of the merge gate run beside the Build workflow. Each
-# native job runs tools/sanitize.sh with its flags, sanitizer options, labels, CPU-capped worker
-# counts, and timeouts: build, then CPU suites, then GPU suites on the runner's Metal device.
-# tools/sanitizer-expectations.txt lists known main failures by sanitizer, test, file:line,
-# exact doctest TEST CASE, and diagnostic text. Any unlisted failure or unknown exception fails
-# the job. Both suite steps pass --reports-dir to scripts/sanitizer_expectations.py. Only deliberate
-# crash-guard zero-page signals in test_crash_guard.cpp are classified as expected test signals
-# under ASan. Any UBSan, TSan, or unexpected ASan report (including third-party undefined behavior)
-# fails the job even when ctest exits zero and retains its full stack and first Caliper frame in
-# the summary. The GPU suites step passes --require-gpu to verify native Metal execution in each
-# required GPU and Blueprint Runtime shard individually.
+# The ASan (with UBSan) and TSan suites of the merge gate run beside the Build workflow. asan runs as one
+# native job and tsan as two shard jobs in parallel. The jobs asan and tsan report the result of their
+# native jobs. Each native job runs tools/sanitize.sh with its flags, sanitizer options, labels, CPU-capped
+# worker counts, and timeouts: build, then its CPU suites, then its GPU suites on the runner's Metal device.
+#
+# The rule of each job (scripts/sanitizer_expectations.py):
+#   - Any UBSan, TSan, or unexpected ASan report (including third-party undefined behavior) fails the job
+#     even when ctest exits zero. The summary retains its full stack and first Caliper frame. Only deliberate
+#     crash-guard zero-page signals in test_crash_guard.cpp are expected under ASan.
+#   - A crash, an abort, a timeout, an unknown exception, or a test that does not start fails the job.
+#   - asan: a plain assertion failure fails the job, unless tools/sanitizer-expectations.txt lists it by
+#     test, exact doctest TEST CASE, and diagnostic text.
+#   - tsan: a plain assertion failure with no sanitizer report is a warning annotation and does not fail the
+#     job. The macos and asan jobs run the same assertions, and an unlisted failure fails them.
+#   - The GPU suites step passes --require-gpu to verify native Metal execution in each required GPU suite
+#     of the job.
 #
 # The caches match the Build workflow: LibTorch, dependency archives, submodules, the uv cache of
 # the test Python, and sccache. sccache keys each object by the compiler, the flags, and the
@@ -75,76 +93,58 @@ jobs:
             *) echo "::error::Invalid result from the pull request path check."; exit 1 ;;
           esac
 
-  # Fixed job names remain visible when a draft defers both suites.
-  asan:
+  # As one job, tsan took about 1.5 times as long as asan (medians of 8 runs: 3948 s and 2587 s). Thus tsan
+  # runs as two shards in parallel on standard hosted runners. The blueprint shard runs the suites with the
+  # blueprint_runtime label, which run one at a time and take most of the tsan GPU time. The main shard runs
+  # the CPU suites and the other GPU suites. Each shard builds with the shared sccache. asan runs as one job.
+  # A commit that changes src/ then uses the five macOS jobs that the account runs at once: these three,
+  # macos-build of build.yml and views of web.yml.
+  asan-all:
     needs: scope
-    # Report missing or non-native PR scope even when the run is canceled.
-    if: &sanitizer-check >-
-      ${{ github.event.pull_request.draft != true &&
-          ((github.event_name == 'pull_request' &&
-            (!cancelled() || needs.scope.result != 'success' || needs.scope.outputs.native != 'true')) ||
-           (github.event_name != 'pull_request' && !cancelled() && needs.scope.result == 'success' &&
-            needs.scope.outputs.native == 'true')) }}
+    if: &shard-check ${{ !cancelled() && inputs.stress != true && needs.scope.result == 'success' && needs.scope.outputs.native == 'true' }}
     # The native suites need Apple Silicon because the libtorch archive is arm64.
-    runs-on: ${{ needs.scope.result == 'success' && needs.scope.outputs.native == 'true' && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: macos-15
     # Same job limit as macos-build in build.yml.
     timeout-minutes: 120
     env:
       SANITIZER: asan
+      SHARD: all
+      GPU_STEP: test-gpu
+      GPU_PART: all
     steps: &sanitizer-steps
-      - name: Report sanitizer scope
-        if: ${{ runner.os != 'macOS' }}
-        env:
-          SCOPE_RESULT: ${{ needs.scope.result }}
-          NATIVE: ${{ needs.scope.outputs.native }}
-        run: |
-          if [ "$SCOPE_RESULT" != success ] || [ "$NATIVE" != false ]; then
-            echo "::error::The pull request path check did not provide a valid scope."
-            exit 1
-          fi
-          echo "Native sanitizer suites are outside the scope of this pull request."
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         uses: actions/checkout@v7
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         id: source_cache
         uses: ./.github/actions/source-cache
         with:
           mode: restore
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         run: brew install ninja uv
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         id: submodule_cache
         uses: ./.github/actions/submodule-cache
         with:
           mode: restore
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         id: submodules
         run: ./init-submodules.sh
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         uses: actions/cache@v6
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         id: sccache
         uses: mozilla-actions/sccache-action@v0.0.11
         with:
           version: v0.19.0
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       # The C++ tests that invoke Python need the full test Python, as in the macos job of build.yml.
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         uses: ./.github/actions/test-python
         with:
           torch-version: ${{ env.ACCEPTANCE_TORCH_VERSION }}
@@ -152,7 +152,6 @@ jobs:
       # Rust toolchain of the runner image. Cargo's registry and the crate's target folder are cached as in build.yml,
       # under the sanitizer's build folder.
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         name: Check the Rust toolchain
         run: |
           if ! command -v rustc >/dev/null || ! command -v cargo >/dev/null; then
@@ -162,7 +161,6 @@ jobs:
           rustc --version
           cargo --version
       - timeout-minutes: 45
-        if: ${{ runner.os == 'macOS' }}
         uses: actions/cache@v6
         with:
           path: |
@@ -174,7 +172,6 @@ jobs:
       # gate does. The Build step uses the 120-minute job timeout from build.yml with no separate step
       # cap, and every other step keeps the 45-minute timeout of build.yml.
       - id: build
-        if: ${{ runner.os == 'macOS' }}
         name: Build
         run: >-
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" build
@@ -184,13 +181,13 @@ jobs:
       # The sccache counters of this build. The server stops after ten idle minutes, thus the stats step at the end
       # of the job shows only the later compiles.
       - timeout-minutes: 45
-        if: ${{ always() && steps.sccache.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: sccache --show-stats
-      # sanitize.sh exits with the status of ctest, which counts the listed failures too. The check after it
-      # verifies the exit status, JUnit results, and sanitizer report directory.
+      # sanitize.sh exits with the status of ctest, which is non-zero when a test fails. The check after it
+      # verifies the exit status, JUnit results, and sanitizer report directory, and decides the result.
       - timeout-minutes: 45
         name: CPU suites
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (env.SHARD == 'all' || env.SHARD == 'main') }}
         run: |
           set +e
           tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-cpu
@@ -201,28 +198,56 @@ jobs:
             "cmake-build-$SANITIZER/sanitize-junit-test-cpu.xml" \
             --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-test-cpu" \
             --ctest-exit-code "$rc"
-      # The suites with a GPU label run on the runner's Metal device (Apple Paravirtual device).
-      # --require-gpu fails the step if any core GPU suite skips or lacks native Metal evidence.
+      # The suites with a GPU label run on the runner's Metal device (Apple Paravirtual device). The blueprint shard
+      # runs the suites with the blueprint_runtime label, the main shard runs the other GPU suites, and asan runs both.
+      # --require-gpu fails the step if a core GPU suite of the shard skips or lacks native Metal evidence.
       - timeout-minutes: 45
         name: GPU suites
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SHARD != 'stress' }}
         run: |
           set +e
-          tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-gpu
+          tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" "$GPU_STEP"
           rc=$?
           echo "sanitize.sh exit status $rc. The check of the known failures, GPU coverage, and sanitizer reports decides the result."
           set -e
           python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
-            "cmake-build-$SANITIZER/sanitize-junit-test-gpu.xml" \
-            --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-test-gpu" \
-            --require-gpu \
+            "cmake-build-$SANITIZER/sanitize-junit-$GPU_STEP.xml" \
+            --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-$GPU_STEP" \
+            --require-gpu "$GPU_PART" \
             --ctest-exit-code "$rc"
-      # Each distinct sanitizer report with its first Caliper frame (tools/sanitize-summary.py), for both suites.
+      # The nightly stress job repeats the suites of the threaded modules (tools/sanitize.sh, STRESS_LABELS) for
+      # the time of this step. A failed pass or a sanitizer report ends the passes and fails the job. The tsan
+      # rule for a plain assertion failure does not apply here: its reason is that macos and asan run the same
+      # assertion once, and an assertion that fails only under repetition needs a classification.
+      - timeout-minutes: 45
+        name: Stress suites
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.SHARD == 'stress' }}
+        env:
+          # The 45 minutes of this step, in seconds. sanitize.sh starts a new pass only while two passes of the
+          # longest duration still fit.
+          CALIPER_STRESS_SECONDS: 2700
+        run: |
+          set +e
+          tools/sanitize.sh "$GITHUB_WORKSPACE" "$SANITIZER" test-stress
+          rc=$?
+          echo "sanitize.sh exit status $rc. The check of the last pass and of the sanitizer reports decides the result."
+          set -e
+          python3 scripts/sanitizer_expectations.py "$SANITIZER" tools/sanitizer-expectations.txt \
+            "cmake-build-$SANITIZER/sanitize-junit-test-stress.xml" \
+            --reports-dir "cmake-build-$SANITIZER/sanitizer-reports-test-stress" \
+            --ctest-exit-code "$rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=Stress suites::A pass failed. A failure under repetition needs a classification."
+            exit 1
+          fi
+      # Each distinct sanitizer report with its first Caliper frame (tools/sanitize-summary.py), for each suite of the shard.
       - timeout-minutes: 45
         name: Sanitizer reports
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          for suite in test-cpu test-gpu; do
+          suites="$GPU_STEP"
+          if [ "$SHARD" = all ] || [ "$SHARD" = main ]; then suites="test-cpu $suites"; fi
+          for suite in $suites; do
             dir="cmake-build-$SANITIZER/sanitizer-reports-$suite"
             if [ ! -d "$dir" ]; then
               echo "::error title=Sanitizer reports::Missing report directory $dir"
@@ -240,17 +265,17 @@ jobs:
           done
       # A test that skipped did not run, and it is listed as not run, never as passed. The job's result does not change.
       - timeout-minutes: 45
-        if: ${{ always() && runner.os == 'macOS' }}
+        if: ${{ always() }}
         name: CTest summary
         run: |
           mkdir -p "$RUNNER_TEMP/ctest-junit"
           cp cmake-build-"$SANITIZER"/sanitize-junit-*.xml "$RUNNER_TEMP/ctest-junit/" 2>/dev/null || true
           python3 scripts/ctest_summary.py "$RUNNER_TEMP/ctest-junit"
       - timeout-minutes: 45
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: sanitizer-${{ env.SANITIZER }}
+          name: sanitizer-${{ env.SANITIZER }}-${{ env.SHARD }}
           path: |
             cmake-build-${{ env.SANITIZER }}/sanitizer-reports-*
             cmake-build-${{ env.SANITIZER }}/sanitize-*.log
@@ -258,26 +283,119 @@ jobs:
           if-no-files-found: ignore
       # The free disk after the sanitizer build, which is several times larger than the release build.
       - timeout-minutes: 45
-        if: ${{ always() && steps.sccache.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: |
           sccache --show-stats
           df -h "$GITHUB_WORKSPACE"
       - timeout-minutes: 45
-        if: ${{ !cancelled() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && steps.source_cache.outcome == 'success' && steps.submodules.outcome == 'success' && steps.build.outcome == 'success' }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
       - timeout-minutes: 45
-        if: ${{ success() && steps.submodule_cache.outcome == 'success' && steps.submodules.outcome == 'success' && runner.os == 'macOS' }}
+        if: ${{ success() && steps.submodule_cache.outcome == 'success' && steps.submodules.outcome == 'success' }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
 
-  tsan:
+  tsan-main:
     needs: scope
-    if: *sanitizer-check
-    runs-on: ${{ needs.scope.result == 'success' && needs.scope.outputs.native == 'true' && 'macos-15' || 'ubuntu-latest' }}
+    if: *shard-check
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       SANITIZER: tsan
+      SHARD: main
+      GPU_STEP: test-gpu-other
+      GPU_PART: other
     steps: *sanitizer-steps
+
+  tsan-blueprint:
+    needs: scope
+    if: *shard-check
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      SANITIZER: tsan
+      SHARD: blueprint
+      GPU_STEP: test-gpu-blueprint
+      GPU_PART: blueprint
+    steps: *sanitizer-steps
+
+  # The nightly lane (nightly.yml, or a manual run with stress) runs only this native job. It is not a
+  # required check.
+  tsan-stress:
+    needs: scope
+    if: ${{ !cancelled() && inputs.stress == true && needs.scope.result == 'success' }}
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      SANITIZER: tsan
+      SHARD: stress
+      # The step name for the report summary. The GPU suites step does not run in this job.
+      GPU_STEP: test-stress
+    steps: *sanitizer-steps
+
+  # The required checks asan and tsan. Each reports the result of its native jobs, and passes when the pull
+  # request path check finds no native scope.
+  asan:
+    # A draft skips this job. GitHub gives a skipped job with a name expression the expression text as its
+    # name. Thus a draft run leaves no skipped check with the name asan, which branch protection would count
+    # as passed when the pull request becomes ready (the same pattern as macos in build.yml).
+    name: ${{ github.event.pull_request.draft == true && 'asan-draft' || 'asan' }}
+    needs: [scope, asan-all]
+    # Ready pull requests and merge groups report a result even if a dependency fails.
+    if: ${{ (github.event_name == 'merge_group' && always()) ||
+            github.event.pull_request.draft != true &&
+            ((github.event_name == 'pull_request' && always()) ||
+             (github.event_name != 'pull_request' && !cancelled() && inputs.stress != true &&
+              needs.scope.result == 'success' && needs.scope.outputs.native == 'true')) }}
+    runs-on: ubuntu-latest
+    # Hang guard matching the scope job.
+    timeout-minutes: 5
+    env:
+      SCOPE_RESULT: ${{ needs.scope.result }}
+      NATIVE: ${{ needs.scope.outputs.native }}
+      NATIVE_RESULTS: ${{ needs.asan-all.result }}
+    steps: &aggregate-steps
+      - name: Report the sanitizer result
+        run: |
+          if [ "$SCOPE_RESULT" != success ]; then
+            echo "::error::The pull request path check did not provide a valid scope."
+            exit 1
+          fi
+          if [ "$NATIVE" = false ] && [ "$GITHUB_EVENT_NAME" != merge_group ]; then
+            echo "Native sanitizer suites are outside the scope of this pull request."
+            exit 0
+          fi
+          if [ "$NATIVE" != true ]; then
+            echo "::error::The pull request path check did not provide a valid scope."
+            exit 1
+          fi
+          echo "native job results: $NATIVE_RESULTS"
+          if [ -z "$NATIVE_RESULTS" ]; then
+            echo "::error::No native sanitizer job gave a result."
+            exit 1
+          fi
+          for result in $NATIVE_RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::A native sanitizer job did not succeed. Its job holds the findings."
+              exit 1
+            fi
+          done
+
+  tsan:
+    name: ${{ github.event.pull_request.draft == true && 'tsan-draft' || 'tsan' }}
+    needs: [scope, tsan-main, tsan-blueprint]
+    if: ${{ (github.event_name == 'merge_group' && always()) ||
+            github.event.pull_request.draft != true &&
+            ((github.event_name == 'pull_request' && always()) ||
+             (github.event_name != 'pull_request' && !cancelled() && inputs.stress != true &&
+              needs.scope.result == 'success' && needs.scope.outputs.native == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SCOPE_RESULT: ${{ needs.scope.result }}
+      NATIVE: ${{ needs.scope.outputs.native }}
+      NATIVE_RESULTS: ${{ needs.tsan-main.result }} ${{ needs.tsan-blueprint.result }}
+    steps: *aggregate-steps
