@@ -28,10 +28,29 @@
 #include <thread>
 #include <vector>
 
+#include "../../../../tests/test_wait.h"
+
 using namespace blueprint_test;
 using nlohmann::json;
 
 #ifndef _WIN32
+
+namespace {
+
+// Deterministic startup: wait for CALIPER_AUTOLAUNCH to open the blueprint page
+// and drain the worker before sending UI input, with a wall-clock step bound
+// instead of BlueprintUiDriver::kPatience (1800 frames).
+std::string ui_startup() {
+    return "patience " + std::to_string(caliper_test::scaled_wait(30)) + "; page blueprint; worker idle; wait 5; ";
+}
+
+// Explicit wall-clock bound for inline-surface transitions that wait on the
+// Python caliper.agent sidecar or preview commit, scaled for sanitizer builds.
+std::string ui_until(const char* state, int seconds) {
+    return std::string("until ") + state + " " + std::to_string(caliper_test::scaled_wait(seconds));
+}
+
+}  // namespace
 
 TEST_CASE("widget app: ⌘K on the hidden app's blueprint page, through the sidecar, to one undo step" *
           doctest::test_suite("app")) {
@@ -80,14 +99,16 @@ TEST_CASE("widget app: ⌘K on the hidden app's blueprint page, through the side
              {"CALIPER_AGENT_TEST_SCRIPT", script},
              {"ANTHROPIC_API_KEY", fake_key},
              {"CALIPER_TEST_BLUEPRINT_UI",
-              "wait 60; focus curves; wait 3; leave; wait 10; shot focus; key cmd+k; until prompt; wait 3; "
-              "type Use a linear y axis; wait 10; shot prompt; key enter; until preview; wait 10; shot preview; "
-              "key enter; until applied; wait 10; shot accepted; quit"},
+              ui_startup() +
+                  "focus curves; wait 3; leave; wait 10; shot focus; key cmd+k; until prompt; wait 3; "
+                  "type Use a linear y axis; wait 10; shot prompt; key enter; " +
+                  ui_until("preview", 60) + "; wait 10; shot preview; key enter; " + ui_until("applied", 60) +
+                  "; wait 10; shot accepted; quit"},
              {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", shots},
-             {"CALIPER_EXIT_AFTER", "100"}};
+             {"CALIPER_EXIT_AFTER", std::to_string(caliper_test::scaled_wait(140))}};
     o.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"};
     caliper_builder::acp::RunLimits lim;
-    lim.timeout_ms = 150000;
+    lim.timeout_ms = caliper_test::scaled_wait(180000);
     const auto run = caliper_builder::acp::run_process(o, lim);
     INFO("stderr tail: " << run.err.substr(run.err.size() > 6000 ? run.err.size() - 6000 : 0));
     REQUIRE(run.error.ok());
@@ -186,11 +207,12 @@ AppRun run_target(const std::string& name, const json& steps, const std::string&
              {"ANTHROPIC_API_KEY", "sk-ant-api03-TESTONLY-inline-app-0123456789abcdef-fakeAA"},
              {"CALIPER_TEST_BLUEPRINT_UI", ui},
              {"CALIPER_TEST_BLUEPRINT_UI_SHOTS", out.shots},
-             {"CALIPER_EXIT_AFTER", "100"}};
+             {"CALIPER_EXIT_AFTER", std::to_string(caliper_test::scaled_wait(140))}};
     o.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"};
     caliper_builder::acp::RunLimits lim;
-    lim.timeout_ms = 150000;
+    lim.timeout_ms = caliper_test::scaled_wait(180000);
     const auto run = caliper_builder::acp::run_process(o, lim);
+    INFO("stderr tail: " << run.err.substr(run.err.size() > 6000 ? run.err.size() - 6000 : 0));
     REQUIRE(run.error.ok());
     out.err = run.err;
     out.code = run.status.exited ? run.status.code : -1;
@@ -231,9 +253,11 @@ TEST_CASE("widget app: a selection's table, through the sidecar, previewed besid
               tool_use("toolu_3", "layout_place", {{"panel", "selected_rows"}, {"target", "curves"}, {"where", "beside"}})})),
          text_step("A table of the selected steps beside the curves.")});
     const AppRun r = run_target("selection", steps,
-                                "wait 60; select curves 0.35 0.6; wait 10; leave; key cmd+k; until prompt; wait 3; "
-                                "type Make a table of these points; wait 5; key enter; until preview; wait 10; "
-                                "shot preview; key enter; until applied; wait 5; quit");
+                                ui_startup() +
+                                    "select curves 0.35 0.6; wait 10; leave; key cmd+k; until prompt; wait 3; "
+                                    "type Make a table of these points; wait 5; key enter; " +
+                                    ui_until("preview", 60) + "; wait 10; shot preview; key enter; " +
+                                    ui_until("applied", 60) + "; wait 5; quit");
     if (!r.ran) return;
     INFO("stderr tail: " << r.err.substr(r.err.size() > 6000 ? r.err.size() - 6000 : 0));
     CHECK(r.code == 0);
@@ -260,9 +284,11 @@ TEST_CASE("widget app: a dropped file's question, through the sidecar, answered 
     write_parquet(files + "/validation.parquet",
                   "SELECT range AS step, 0.5 + 0.1 * cos(range / 7.0) AS val_loss FROM range(50)");
     const AppRun r = run_target("file", steps,
-                                "wait 60; drop " + files + "/validation.parquet; pane source table:validation; wait 10; "
-                                "click cmdk:source:table:validation; until prompt; wait 3; type What's in this?; wait 5; "
-                                "key enter; until preview; wait 10; shot answer; quit");
+                                ui_startup() + "drop " + files +
+                                    "/validation.parquet; pane source table:validation; wait 10; "
+                                    "click cmdk:source:table:validation; until prompt; wait 3; "
+                                    "type What's in this?; wait 5; key enter; " +
+                                    ui_until("preview", 60) + "; wait 10; shot answer; quit");
     if (!r.ran) return;
     INFO("stderr tail: " << r.err.substr(r.err.size() > 6000 ? r.err.size() - 6000 : 0));
     CHECK(r.code == 0);
@@ -283,10 +309,12 @@ TEST_CASE("widget app: a property's edit, through the sidecar, previewed in its 
                                          {{"id", "attention"}, {"patch", {{"options", {{"colormap", "rdbu"}}}}}})})),
          text_step("The attention uses the diverging colormap.")});
     const AppRun r = run_target("property", steps,
-                                "wait 60; key cmd+b; wait 20; click panel:attention 0.5 0.7; pane focus attention; "
-                                "wait 10; click cmdk:prop:options.colormap; until prompt; wait 3; "
-                                "type Use the diverging colormap; wait 5; key enter; until preview; wait 10; "
-                                "shot preview; key enter; until applied; wait 5; quit");
+                                ui_startup() +
+                                    "key cmd+b; wait 20; click panel:attention 0.5 0.7; pane focus attention; "
+                                    "wait 10; click cmdk:prop:options.colormap; until prompt; wait 3; "
+                                    "type Use the diverging colormap; wait 5; key enter; " +
+                                    ui_until("preview", 60) + "; wait 10; shot preview; key enter; " +
+                                    ui_until("applied", 60) + "; wait 5; quit");
     if (!r.ran) return;
     INFO("stderr tail: " << r.err.substr(r.err.size() > 6000 ? r.err.size() - 6000 : 0));
     CHECK(r.code == 0);
@@ -311,10 +339,12 @@ TEST_CASE("widget app: a source's property edit, through the sidecar, from Prope
         {tool_step(json::array({tool_use("toolu_1", "source_patch", {{"id", "attn"}, {"patch", {{"transform", transforms}}}})})),
          text_step("The attention takes the maximum over the heads.")});
     const AppRun r = run_target("source-property", steps,
-                                "wait 60; key cmd+b; wait 20; click source:blueprint:attn; wait 10; "
-                                "click cmdk:prop:transform; until prompt; wait 3; "
-                                "type Take the maximum over the heads; wait 5; key enter; until preview; wait 10; "
-                                "shot preview; key enter; until applied; wait 5; quit");
+                                ui_startup() +
+                                    "key cmd+b; wait 20; click source:blueprint:attn; wait 10; "
+                                    "click cmdk:prop:transform; until prompt; wait 3; "
+                                    "type Take the maximum over the heads; wait 5; key enter; " +
+                                    ui_until("preview", 60) + "; wait 10; shot preview; key enter; " +
+                                    ui_until("applied", 60) + "; wait 5; quit");
     if (!r.ran) return;
     INFO("stderr tail: " << r.err.substr(r.err.size() > 6000 ? r.err.size() - 6000 : 0));
     CHECK(r.code == 0);
@@ -392,12 +422,12 @@ QuitRun quit_while_open(const std::string& name, const std::string& ui, const js
              {"CALIPER_AGENT_TEST_SCRIPT", script},
              {"ANTHROPIC_API_KEY", "sk-ant-api03-TESTONLY-inline-quit-0123456789abcdef-fakeAA"},
              {"CALIPER_TEST_BLUEPRINT_UI", ui},
-             {"CALIPER_EXIT_AFTER", "100"}};
+             {"CALIPER_EXIT_AFTER", std::to_string(caliper_test::scaled_wait(120))}};
     o.env_remove = {"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"};
     caliper_builder::Error error;
     std::unique_ptr<caliper_builder::acp::Process> p = caliper_builder::acp::Process::spawn(o, &error);
     REQUIRE_MESSAGE(p, error.message);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(100));
     char buf[4096];
     while (std::chrono::steady_clock::now() < deadline && out.err.find("[ui] done") == std::string::npos &&
            out.err.find("[ui] stopped") == std::string::npos) {
@@ -409,7 +439,7 @@ QuitRun quit_while_open(const std::string& name, const std::string& ui, const js
     }
     // SIGTERM, as the system sends it on logout: the app closes its window
     // and runs its teardown; more than 30 s and it is killed.
-    out.status = p->terminate(30000);
+    out.status = p->terminate(caliper_test::scaled_wait(30000));
     for (;;) {
         std::size_t got = 0;
         if (p->read_stderr(buf, sizeof buf, &got, 0) != caliper_builder::acp::IoStatus::ok || got == 0) break;
@@ -460,8 +490,9 @@ void check_clean_quit(const QuitRun& r, const std::set<std::string>& reports_bef
 TEST_CASE("widget app: quitting with a ⌘K prompt open on a panel exits 0" * doctest::test_suite("app")) {
     const std::set<std::string> before = crash_reports();
     const QuitRun r = quit_while_open("prompt",
-                                      "wait 60; focus curves; wait 3; leave; key cmd+k; until prompt; wait 3; "
-                                      "type Use a linear y axis; wait 10",
+                                      ui_startup() +
+                                          "focus curves; wait 3; leave; key cmd+k; until prompt; wait 3; "
+                                          "type Use a linear y axis; wait 10",
                                       linear_steps());
     if (!r.ran) return;
     CHECK(r.err.find("the surface is prompt") != std::string::npos);
@@ -471,8 +502,10 @@ TEST_CASE("widget app: quitting with a ⌘K prompt open on a panel exits 0" * do
 TEST_CASE("widget app: quitting with a ⌘K preview showing exits 0" * doctest::test_suite("app")) {
     const std::set<std::string> before = crash_reports();
     const QuitRun r = quit_while_open("preview",
-                                      "wait 60; focus curves; wait 3; leave; key cmd+k; until prompt; wait 3; "
-                                      "type Use a linear y axis; wait 5; key enter; until preview; wait 10",
+                                      ui_startup() +
+                                          "focus curves; wait 3; leave; key cmd+k; until prompt; wait 3; "
+                                          "type Use a linear y axis; wait 5; key enter; " +
+                                          ui_until("preview", 60) + "; wait 10",
                                       linear_steps());
     if (!r.ran) return;
     CHECK(r.err.find("the surface is preview") != std::string::npos);
