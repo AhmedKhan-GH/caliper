@@ -95,6 +95,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_gallery_source_views.cpp
         tests/test_gallery_unified_draw.cpp
         tests/test_gallery_gestures.cpp
+        tests/test_gallery_live_umap.cpp
         tests/test_gallery_furniture.cpp
         tests/test_gallery_linked_picks.cpp
         tests/test_gallery_gpu_marks.cpp)
