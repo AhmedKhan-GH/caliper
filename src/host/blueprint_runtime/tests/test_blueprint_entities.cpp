@@ -3620,3 +3620,546 @@ options = { min = 0.0, max = 1.0 }
     }
     CHECK(ses->values().value(state_ref("p1_clicks")).get<int>() == 1);
 }
+
+TEST_CASE("live blueprint runtime: queued action batches propagate before sibling kicks and non-UI motion keeps idle focus parallel") {
+    const std::string p0_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local cur = state.get("note") :: string
+        local next_text, changed = ui.input_text("Note", cur)
+        if changed then
+            state.set("note", next_text)
+        end
+        local p1_clicks = state.get("p1_clicks") :: number
+        state.set("p0_saw_p1_clicks", p1_clicks)
+        local p1_out = state.get("p1_out_tag") :: number
+        state.set("p0_saw_tag", p1_out)
+        ui.text(string.format("0123456789 RB note=%s p1c=%d tag=%d frame=%d", next_text, p1_clicks, p1_out, ctx.frame))
+        local scene_steps = state.get("p0_scene_steps") :: number
+        if scene_steps > 0 then
+            if scene.begin("hold_p0", 64, 32) then
+                for i = 1, scene_steps do
+                    scene.points("pts_" .. tostring(i), {xs = {i}, ys = {i}})
+                end
+                scene.finish()
+            end
+        end
+    end,
+}
+)luau";
+    const std::string p1_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local clicks = state.get("p1_clicks") :: number
+        if ui.button("BumpP1", 140, 32) then
+            clicks += 1
+            state.set("p1_clicks", clicks)
+        end
+        local cur = state.get("note") :: string
+        state.set("p1_saw_note", cur)
+        local tag = state.get("p1_tag") :: number
+        state.set("p1_out_tag", tag)
+        ui.text(string.format("0123456789 RB seen=%s clicks=%d tag=%d frame=%d", cur, clicks, tag, ctx.frame))
+        if state.get("p1_scene") :: boolean then
+            if scene.begin("hold_p1", 64, 32) then
+                scene.finish()
+            end
+        end
+    end,
+}
+)luau";
+    const std::string p2_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local cur = state.get("note") :: string
+        state.set("p2_saw_note", cur)
+        local p1_clicks = state.get("p1_clicks") :: number
+        state.set("p2_saw_p1_clicks", p1_clicks)
+        ui.text(string.format("0123456789 RB sib=%s p1c=%d frame=%d", cur, p1_clicks, ctx.frame))
+    end,
+}
+)luau";
+
+    const std::string ws = fresh_dir("live-queued-batches-r4");
+    auto opened = caliper_builder::Session::open(ws, {});
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    std::unique_ptr<caliper_builder::Session> ses = std::move(opened.session);
+
+    blueprint::Blueprint bp = parse(R"(caliper_blueprint = 4
+[[state]]
+id = "note"
+type = "text"
+default = ""
+
+[[state]]
+id = "p1_saw_note"
+type = "text"
+default = ""
+
+[[state]]
+id = "p2_saw_note"
+type = "text"
+default = ""
+
+[[state]]
+id = "p1_clicks"
+type = "integer"
+default = 0
+min = 0
+max = 20
+
+[[state]]
+id = "p0_saw_p1_clicks"
+type = "integer"
+default = 0
+min = 0
+max = 20
+
+[[state]]
+id = "p2_saw_p1_clicks"
+type = "integer"
+default = 0
+min = 0
+max = 20
+
+[[state]]
+id = "p1_tag"
+type = "integer"
+default = 0
+min = 0
+max = 100
+
+[[state]]
+id = "p1_out_tag"
+type = "integer"
+default = 0
+min = 0
+max = 100
+
+[[state]]
+id = "p0_saw_tag"
+type = "integer"
+default = 0
+min = 0
+max = 100
+
+[[state]]
+id = "p0_scene_steps"
+type = "integer"
+default = 0
+min = 0
+max = 10
+
+[[state]]
+id = "p1_scene"
+type = "boolean"
+default = false
+
+[[panel]]
+id = "p0"
+primitive = "ui"
+title = "Editor"
+
+[[panel]]
+id = "p1"
+primitive = "ui"
+title = "Action"
+
+[[panel]]
+id = "p2"
+primitive = "ui"
+title = "Reader"
+)");
+    const blueprint::Piece p0_piece = make_inline_ui_piece("live_r4_p0", p0_src);
+    const blueprint::Piece p1_piece = make_inline_ui_piece("live_r4_p1", p1_src);
+    const blueprint::Piece p2_piece = make_inline_ui_piece("live_r4_p2", p2_src);
+    bp.pieces.push_back(p0_piece);
+    bp.pieces.push_back(p1_piece);
+    bp.pieces.push_back(p2_piece);
+    const std::array<std::pair<const char*, const blueprint::Piece*>, 3> panel_pieces = {{
+        {"p0", &p0_piece},
+        {"p1", &p1_piece},
+        {"p2", &p2_piece},
+    }};
+    for (const auto& [pid, piece] : panel_pieces) {
+        blueprint::Program prog;
+        prog.id = std::string("prog_") + pid;
+        prog.panel = pid;
+        prog.piece = blueprint::PieceRef{piece->name, piece->version, piece->hash, blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(std::move(prog));
+    }
+
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}});
+    const blueprint::Blueprint open_bp = ses->open_blueprint()->blueprint;
+
+    struct ScopedImGuiContexts {
+        ImGuiContext* imgui = ImGui::CreateContext();
+        ImPlotContext* plot = ImPlot::CreateContext();
+        ImPlot3DContext* plot3d = ImPlot3D::CreateContext();
+
+        ~ScopedImGuiContexts() {
+            ImPlot3D::DestroyContext(plot3d);
+            ImPlot::DestroyContext(plot);
+            ImGui::DestroyContext(imgui);
+        }
+    };
+    ScopedLiveWaitClock wait_clock;
+    ScopedImGuiContexts contexts;
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.DisplaySize = ImVec2(960.0f, 540.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+
+    caliper_host::BlueprintTextures textures;
+    caliper_host::SessionPanelSource source(*ses);
+    BlueprintRuntime rt(textures, /*live_pieces=*/true);
+    rt.set_source(&source);
+    rt.set_instruments(&ses->events(), ses->run_control());
+    rt.set_instrument_state(&ses->values(), &ses->history());
+    rt.set_blueprint(open_bp);
+
+    const ImRect bp_area(ImVec2(0.0f, 0.0f), ImVec2(900.0f, 500.0f));
+    const ImVec2 outside_a(915.0f, 515.0f);
+    const ImVec2 outside_b(945.0f, 530.0f);
+
+    auto draw_frame = [&](ImVec2 mouse = ImVec2(-1.0f, -1.0f), bool set_button = false, bool down = false,
+                          const std::function<void()>& before_draw = nullptr) {
+        if (mouse.x >= 0.0f && mouse.y >= 0.0f) {
+            io.AddMousePosEvent(mouse.x, mouse.y);
+            if (set_button) io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        }
+        ImGui::NewFrame();
+        if (before_draw) before_draw();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("##live_r4_test", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        rt.draw(bp_area, caliper_host::BlueprintLook{});
+        ImGui::End();
+        ImGui::Render();
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    };
+
+    auto wait_until = [&](auto pred) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!pred() && std::chrono::steady_clock::now() < deadline) {
+            draw_frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(pred());
+    };
+
+    auto state_ref = [](const char* id) {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = id;
+        return ref;
+    };
+
+    auto set_state = [&](const char* id, nlohmann::json value) {
+        const auto err = ses->values().set_state(
+            id, std::move(value), "test", caliper_builder::CommandOrigin::ui, nullptr);
+        REQUIRE_MESSAGE(err.ok(), err.message);
+    };
+
+    auto prepare_ready_panel = [&](const std::string& target_id, const char* before_target,
+                                   const std::function<void(bool)>& set_scene_gate) {
+        set_scene_gate(true);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            const std::uint64_t before_frames = before_target ? rt.ui_panel_output(before_target)->frames : 0;
+            bool paused_target = false;
+            wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration) {
+                if (paused_target) return true;
+                if (before_target && rt.ui_panel_output(before_target)->frames == before_frames) return true;
+                paused_target = true;
+                wait_clock.advance(2);
+                return false;
+            };
+            draw_frame();
+            wait_clock.clock.on_await = nullptr;
+            const auto settle_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+            while (!rt.ui_panel_host(target_id)->has_ready_live_frame() &&
+                   std::chrono::steady_clock::now() < settle_deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (rt.ui_panel_host(target_id)->has_ready_live_frame()) break;
+        }
+        set_scene_gate(false);
+        REQUIRE(rt.ui_panel_host(target_id)->has_ready_live_frame());
+        for (const char* oid : {"p0", "p1", "p2"}) {
+            if (target_id == oid) continue;
+            const auto* oh = rt.ui_panel_host(oid);
+            REQUIRE(oh != nullptr);
+            CHECK_FALSE(oh->busy());
+            CHECK_FALSE(oh->has_ready_live_frame());
+        }
+    };
+
+    draw_frame(outside_a, false, false);
+    wait_until([&] {
+        for (const char* id : {"p0", "p1", "p2"}) {
+            const auto out = rt.ui_panel_output(id);
+            const auto* host = rt.ui_panel_host(id);
+            if (!out || !out->error.ok() || out->frames < 2 || !host || host->busy() || host->has_ready_live_frame())
+                return false;
+        }
+        return true;
+    });
+
+    const auto p0_out = rt.ui_panel_output("p0");
+    REQUIRE(p0_out.has_value());
+    REQUIRE_FALSE(p0_out->widgets.empty());
+    const auto& field = p0_out->widgets.front().rect;
+    const ImVec2 field_pos(field[0] + field[2] * 0.25f, field[1] + field[3] * 0.5f);
+
+    const auto p1_out = rt.ui_panel_output("p1");
+    REQUIRE(p1_out.has_value());
+    ImVec2 p1_btn(0.0f, 0.0f);
+    bool found_p1_btn = false;
+    for (const auto& w : p1_out->widgets) {
+        if (w.kind == "button" && w.label == "BumpP1") {
+            p1_btn = ImVec2(w.rect[0] + w.rect[2] * 0.5f, w.rect[1] + w.rect[3] * 0.5f);
+            found_p1_btn = true;
+            break;
+        }
+    }
+    REQUIRE(found_p1_btn);
+
+    // 1 (R3-F1): p0 queues a character during a delayed-publish frame (N). On frame N+1 with zero
+    // new host events, p0 must consume its queued batch and propagate the write before siblings kick.
+    draw_frame(field_pos, true, true);
+    draw_frame(field_pos, true, false);
+    draw_frame(outside_a, false, false);
+    draw_frame();
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+
+    prepare_ready_panel("p0", nullptr, [&](bool on) { set_state("p0_scene_steps", on ? 1 : 0); });
+
+    // Frame N: publish p0's prior ready frame while typing 'R' into p0.
+    io.AddInputCharacter('R');
+    draw_frame();
+    CHECK(rt.ui_panel_output("p0")->published);
+    CHECK(ses->values().value(state_ref("note")).get<std::string>().empty());
+    CHECK_FALSE(rt.ui_panel_host("p0")->busy());
+    CHECK_FALSE(rt.ui_panel_host("p0")->has_ready_live_frame());
+    CHECK(rt.ui_panel_host("p0")->piece_input().has_queued_action_batch());
+
+    // Frame N+1 (zero new host events): p0 consumes 'R' and propagates to p1 and p2 on this frame.
+    draw_frame(ImVec2(-1.0f, -1.0f), false, false, [&] {
+        CHECK(caliper_ui::UiPieceInput::has_pending_keyboard_input(*contexts.imgui));
+        CHECK(caliper_ui::UiPieceInput::has_pending_input(*contexts.imgui));
+    });
+    CHECK(rt.ui_panel_output("p0")->published);
+    CHECK(ses->values().value(state_ref("note")).get<std::string>() == "R");
+    CHECK(ses->values().value(state_ref("p1_saw_note")).get<std::string>() == "R");
+    CHECK(ses->values().value(state_ref("p2_saw_note")).get<std::string>() == "R");
+
+    // 2 (R3-F1): p1 at layout index 1 queues a click release during a delayed-publish frame (N)
+    // while the pointer ends outside all panels. On frame N+1 with zero new host events, p1 must
+    // run first, consume its queued click, and propagate p1_clicks == 1 to p0 and p2.
+    draw_frame(p1_btn, true, true);
+    REQUIRE(rt.ui_panel_output("p1")->published);
+    prepare_ready_panel("p1", nullptr, [&](bool on) { set_state("p1_scene", on); });
+
+    // Frame N: release BumpP1 and move pointer outside all panels in one host frame while p1 publishes.
+    io.ConfigInputTrickleEventQueue = false;
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    io.AddMousePosEvent(outside_a.x, outside_a.y);
+    draw_frame(ImVec2(-1.0f, -1.0f), false, false, [&] { io.ConfigInputTrickleEventQueue = true; });
+    CHECK(rt.ui_panel_output("p1")->published);
+    CHECK(ses->values().value(state_ref("p1_clicks")).get<int>() == 0);
+    CHECK_FALSE(rt.ui_panel_host("p1")->busy());
+    CHECK_FALSE(rt.ui_panel_host("p1")->has_ready_live_frame());
+    CHECK(rt.ui_panel_host("p1")->piece_input().has_queued_action_batch());
+    CHECK_FALSE(rt.ui_panel_host("p0")->piece_input().has_queued_action_batch());
+
+    // Frame N+1 (zero new host events, mouse outside all panels): p1 consumes its click before p0 and p2 kick.
+    draw_frame(ImVec2(-1.0f, -1.0f), false, false, [&] {
+        CHECK(io.MousePos.x == doctest::Approx(outside_a.x));
+        CHECK(io.MousePos.y == doctest::Approx(outside_a.y));
+        CHECK_FALSE(caliper_ui::UiPieceInput::has_pending_keyboard_input(*contexts.imgui));
+        CHECK(caliper_ui::UiPieceInput::has_pending_input(*contexts.imgui));
+    });
+    CHECK(rt.ui_panel_output("p1")->published);
+    CHECK(ses->values().value(state_ref("p1_clicks")).get<int>() == 1);
+    CHECK(ses->values().value(state_ref("p0_saw_p1_clicks")).get<int>() == 1);
+    CHECK(ses->values().value(state_ref("p2_saw_p1_clicks")).get<int>() == 1);
+
+    // 3 (R3-F1 busy guard): A mid-draw busy() slow p0 holding a queued batch (not ready_to_publish)
+    // must NOT starve fast idle siblings p1 and p2; once p0 finishes and becomes idle, its queued
+    // batch is consumed and propagated on the next frame.
+    set_state("note", "");
+    draw_frame(field_pos, true, true);
+    draw_frame(field_pos, true, false);
+    draw_frame(outside_a, false, false);
+    draw_frame();
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+    REQUIRE(ses->values().value(state_ref("note")).get<std::string>().empty());
+
+    // Start a 5-request slow draw on p0 and keep p0 in Generation::Drawing across three display frames
+    // while retaining wait_left_ budget for Frame N+1's on_await overlap check.
+    set_state("p0_scene_steps", 3);
+    {
+        int await_calls = 0;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration) {
+            ++await_calls;
+            if (await_calls == 1) {
+                wait_clock.advance(4);
+                return false;
+            }
+            return true;
+        };
+        draw_frame();
+        wait_clock.clock.on_await = nullptr;
+    }
+    REQUIRE(rt.ui_panel_host("p0")->busy());
+    REQUIRE_FALSE(rt.ui_panel_host("p0")->has_ready_live_frame());
+
+    // Frame N: queue character 'B' into busy p0 while p0 stays in Generation::Drawing and p1/p2 stay idle.
+    {
+        int await_calls = 0;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration) {
+            ++await_calls;
+            if (await_calls == 1) {
+                wait_clock.advance(4);
+                return false;
+            }
+            return true;
+        };
+        io.AddInputCharacter('B');
+        draw_frame();
+        wait_clock.clock.on_await = nullptr;
+    }
+    REQUIRE(rt.ui_panel_host("p0")->busy());
+    REQUIRE_FALSE(rt.ui_panel_host("p0")->has_ready_live_frame());
+    REQUIRE(rt.ui_panel_host("p0")->piece_input().has_queued_action_batch());
+    REQUIRE_FALSE(rt.ui_panel_host("p1")->busy());
+    REQUIRE_FALSE(rt.ui_panel_host("p2")->busy());
+
+    // Frame N+1 (zero new host events): busy p0 holds a queued batch, yet fast siblings p1 and p2
+    // must still kick in parallel before p0 waits and publish on frame N+1.
+    {
+        int await_calls = 0;
+        bool siblings_ready_during_p0 = false;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration remaining) {
+            ++await_calls;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < deadline) {
+                const auto* h1 = rt.ui_panel_host("p1");
+                const auto* h2 = rt.ui_panel_host("p2");
+                if (h1 && h1->has_ready_live_frame() && h2 && h2->has_ready_live_frame()) {
+                    siblings_ready_during_p0 = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            wait_clock.advance(remaining);
+            return false;
+        };
+        draw_frame();
+        wait_clock.clock.on_await = nullptr;
+
+        CHECK(await_calls == 1);
+        CHECK(siblings_ready_during_p0);
+        CHECK_FALSE(rt.ui_panel_output("p0")->published);
+        CHECK(rt.ui_panel_output("p1")->published);
+        CHECK(rt.ui_panel_output("p2")->published);
+    }
+
+    // Let p0 finish its slow frame cleanly; the queued 'B' remains pending until p0 is idle,
+    // then consumes and propagates "B" to p1 and p2 on the next frame.
+    set_state("p0_scene_steps", 0);
+    wait_until([&] { return rt.ui_panel_output("p0")->published; });
+    CHECK(ses->values().value(state_ref("note")).get<std::string>().empty());
+    CHECK_FALSE(rt.ui_panel_host("p0")->busy());
+    CHECK(rt.ui_panel_host("p0")->piece_input().has_queued_action_batch());
+
+    draw_frame();
+    CHECK(rt.ui_panel_output("p0")->published);
+    CHECK(ses->values().value(state_ref("note")).get<std::string>() == "B");
+    CHECK(ses->values().value(state_ref("p1_saw_note")).get<std::string>() == "B");
+    CHECK(ses->values().value(state_ref("p2_saw_note")).get<std::string>() == "B");
+
+    // 4 (R3-F2): While p0 holds idle text focus and the pointer moves across blank margin outside
+    // every UI panel (io.MouseDelta != 0), idle panels must still overlap in parallel and ready
+    // siblings must still partition to index 0 ahead of idle p0.
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+    REQUIRE_FALSE(caliper_ui::UiPieceInput::has_pending_input(*contexts.imgui));
+
+    // 4a: Parallel worker overlap under non-UI pointer motion.
+    set_state("p0_scene_steps", 1);
+    {
+        int await_calls = 0;
+        bool siblings_ready_during_p0 = false;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration remaining) {
+            ++await_calls;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < deadline) {
+                const auto* h1 = rt.ui_panel_host("p1");
+                const auto* h2 = rt.ui_panel_host("p2");
+                if (h1 && h1->has_ready_live_frame() && h2 && h2->has_ready_live_frame()) {
+                    siblings_ready_during_p0 = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            wait_clock.advance(remaining);
+            return false;
+        };
+        draw_frame(outside_b, false, false, [&] {
+            CHECK(io.MouseDelta.x != 0.0f);
+            CHECK(io.MouseDelta.y != 0.0f);
+            CHECK_FALSE(caliper_ui::UiPieceInput::has_pending_keyboard_input(*contexts.imgui));
+        });
+        wait_clock.clock.on_await = nullptr;
+        set_state("p0_scene_steps", 0);
+
+        CHECK(await_calls == 1);
+        CHECK(siblings_ready_during_p0);
+        CHECK_FALSE(rt.ui_panel_output("p0")->published);
+        CHECK(rt.ui_panel_output("p1")->published);
+        CHECK(rt.ui_panel_output("p2")->published);
+        wait_until([&] {
+            const auto* h0 = rt.ui_panel_host("p0");
+            return h0 && !h0->busy() && !h0->has_ready_live_frame();
+        });
+    }
+
+    // 4b: Ready sibling p1 partitions to index 0 ahead of idle focused p0 under non-UI pointer motion.
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+    set_state("p1_tag", 42);
+    prepare_ready_panel("p1", "p0", [&](bool on) { set_state("p1_scene", on); });
+    CHECK(ses->values().value(state_ref("p1_out_tag")).get<int>() == 0);
+    CHECK(ses->values().value(state_ref("p0_saw_tag")).get<int>() == 0);
+
+    draw_frame(outside_a, false, false, [&] {
+        CHECK(io.MouseDelta.x != 0.0f);
+        CHECK(io.MouseDelta.y != 0.0f);
+        CHECK(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+        CHECK_FALSE(caliper_ui::UiPieceInput::has_pending_keyboard_input(*contexts.imgui));
+    });
+    CHECK(rt.ui_panel_output("p1")->published);
+    CHECK(ses->values().value(state_ref("p1_out_tag")).get<int>() == 42);
+    CHECK(ses->values().value(state_ref("p0_saw_tag")).get<int>() == 42);
+}

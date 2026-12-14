@@ -1591,3 +1591,239 @@ end }
     p1.draw(rect1.Min, rect1.Max, in1, {});
     surface.end();
 }
+
+TEST_CASE("ui_piece: queued action batches report pending input symmetrically with can_kick") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    BudgetSurface surface;
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+
+    ClockScene p0_scene;
+    p0_scene.wait_clock = &wait_clock;
+    p0_scene.step_ms = 0;
+
+    UiPanelHost p0{UiPanelHost::Mode::Live};
+    UiPanelHost p1{UiPanelHost::Mode::Live};
+    p0.set_scene_provider(&p0_scene);
+    p0.set_piece("queued_batch_p0", "queued_batch_p0", R"luau(
+local clicks = 0
+return { draw = function(ctx: UiContext)
+    local value = state.get("note")
+    local text, changed = ui.input_text("Note", if type(value) == "string" then value else "")
+    if changed then
+        state.set("note", text)
+    end
+    if ui.button("Ping", 120, 30) then
+        clicks += 1
+    end
+    state.set("clicks", clicks)
+    if state.get("use_scene") then
+        if scene.begin("hold", 64, 32) then
+            scene.finish()
+        end
+    end
+    ui.text("0123456789 K " .. tostring(ctx.frame))
+end }
+)luau", limits);
+    p1.set_piece("queued_batch_p1", "queued_batch_p1", R"luau(
+return { draw = function(ctx: UiContext)
+    ui.text("sibling 0123456789 " .. tostring(ctx.frame))
+end }
+)luau", limits);
+
+    UiFrameInput in0;
+    in0.panel_id = "queued_batch_p0";
+    in0.states = {{"note", ""}, {"use_scene", false}};
+    UiFrameInput in1;
+    in1.panel_id = "queued_batch_p1";
+
+    const ImRect rect0({12, 12}, {300, 220});
+    const ImRect rect1({320, 12}, {620, 220});
+    const ImVec2 outside{4.0f, 4.0f};
+
+    auto read_note = [](const UiPanelDrawOutput& out, std::string* value) {
+        for (const auto& write : out.state_writes) {
+            if (write.id == "note" && write.value.is_string()) {
+                *value = write.value.get<std::string>();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto draw_pair = [&](ImVec2 pointer = {-1.0f, -1.0f}, bool down = false) {
+        surface.begin(pointer, down);
+        ++in0.frame;
+        ++in1.frame;
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        std::string next_note;
+        if (out0.published && read_note(out0, &next_note)) in0.states["note"] = next_note;
+        return std::pair{out0, out1};
+    };
+
+    const auto warmed = draw_until([&] { return draw_pair(outside, false); }, [](const auto& pair) {
+        return pair.first.published && pair.first.frames >= 2 && pair.second.published && pair.second.frames >= 2;
+    });
+
+    ImVec2 field_pos{0.0f, 0.0f};
+    ImVec2 btn_center{0.0f, 0.0f};
+    bool found_field = false;
+    bool found_btn = false;
+    for (const auto& w : warmed.first.widgets) {
+        if (w.kind == "button" && w.label == "Ping") {
+            btn_center = {w.rect[0] + w.rect[2] * 0.5f, w.rect[1] + w.rect[3] * 0.5f};
+            found_btn = true;
+        } else if (!found_field) {
+            field_pos = {w.rect[0] + w.rect[2] * 0.25f, w.rect[1] + w.rect[3] * 0.5f};
+            found_field = true;
+        }
+    }
+    REQUIRE(found_field);
+    REQUIRE(found_btn);
+
+    auto prepare_p0_ready = [&]() {
+        in0.states["use_scene"] = true;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            surface.begin();
+            ++in0.frame;
+            ++in1.frame;
+            wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration) {
+                wait_clock.advance(2);
+                return false;
+            };
+            auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+            wait_clock.clock.on_await = nullptr;
+            auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+            surface.end();
+            REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+            REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+            const auto settle = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+            while (!p0.has_ready_live_frame() && std::chrono::steady_clock::now() < settle) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if (p0.has_ready_live_frame()) break;
+        }
+        in0.states["use_scene"] = false;
+        REQUIRE(p0.has_ready_live_frame());
+        REQUIRE_FALSE(p1.busy());
+        REQUIRE_FALSE(p1.has_ready_live_frame());
+    };
+
+    // Part A: Queued text character arriving on a delayed-publish frame stays in p0.state.batches
+    // for frame N+1 and must report true from has_queued_action_batch, has_pending_keyboard_input,
+    // and has_pending_input while deferring kick_live.
+    draw_pair(field_pos, false);
+    draw_pair(field_pos, true);
+    draw_pair(field_pos, false);
+    draw_pair();
+    REQUIRE(UiPieceInput::keyboard_captured(*ImGui::GetCurrentContext()));
+    REQUIRE(UiPieceInput::keyboard_owner(*ImGui::GetCurrentContext()) == &p0.piece_input());
+
+    prepare_p0_ready();
+
+    // Frame N: publish p0's prior ready frame while typing 'K' into p0.
+    ImGui::GetIO().AddInputCharacter('K');
+    const auto pub_text = draw_pair();
+    CHECK(pub_text.first.published);
+    CHECK(in0.states["note"] == "");
+    CHECK_FALSE(p0.busy());
+    CHECK_FALSE(p0.has_ready_live_frame());
+
+    // Frame N+1 (zero new host events): queued text batch is visible to all pending-input queries.
+    {
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK(p0.piece_input().has_queued_action_batch());
+        CHECK_FALSE(p1.piece_input().has_queued_action_batch());
+        CHECK(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK(UiPieceInput::has_pending_input(ctx));
+        CHECK_FALSE(UiPieceInput::has_pending_keyboard_input(ctx, /*include_queued_batches=*/false));
+        CHECK_FALSE(UiPieceInput::has_pending_input(ctx, /*include_queued_batches=*/false));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK_FALSE(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        CHECK(out0.published);
+        std::string typed;
+        REQUIRE(read_note(out0, &typed));
+        CHECK(typed == "K");
+        in0.states["note"] = typed;
+    }
+
+    // Frame N+2 (idle): queued batch is drained and parallel kick_live resumes.
+    {
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK_FALSE(p0.piece_input().has_queued_action_batch());
+        CHECK_FALSE(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK_FALSE(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        CHECK(p1.kick_live(rect1.Min, rect1.Max, in1, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+    }
+
+    // Part B: Queued mouse button release arriving on a delayed-publish frame sets
+    // has_queued_action_batch and has_pending_input (but not has_pending_keyboard_input).
+    draw_pair(btn_center, false);
+    draw_pair(btn_center, true);
+    prepare_p0_ready();
+
+    const auto pub_click = draw_pair(btn_center, false);
+    CHECK(pub_click.first.published);
+    int clicks_during_pub = 0;
+    read_state_int(pub_click.first, "clicks", &clicks_during_pub);
+    CHECK(clicks_during_pub == 0);
+    CHECK_FALSE(p0.busy());
+    CHECK_FALSE(p0.has_ready_live_frame());
+
+    {
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK(p0.piece_input().has_queued_action_batch());
+        CHECK_FALSE(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK(UiPieceInput::has_pending_input(ctx));
+        CHECK_FALSE(UiPieceInput::has_pending_input(ctx, /*include_queued_batches=*/false));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK_FALSE(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        CHECK(out0.published);
+        int clicks_after = 0;
+        REQUIRE(read_state_int(out0, "clicks", &clicks_after));
+        CHECK(clicks_after == 1);
+    }
+
+    // Part C: Stopped/released panel must not report a queued action batch from reset/discard_hits.
+    p1.stop();
+    {
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK_FALSE(p1.piece_input().has_queued_action_batch());
+        CHECK_FALSE(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        CHECK(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+    }
+}

@@ -1947,8 +1947,7 @@ bool UiPieceInput::can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 cl
         return false;
     if (host.FrameCount <= 0 || state.observed_frame != host.FrameCount - 1)
         return false;
-    if (state.cancel_input || state.activate_body || state.dismiss_popup ||
-        state.popup_order != 0 || state.popup_measuring) {
+    if (state.cancel_input || state.popup_order != 0 || state.popup_measuring || has_queued_action_batch()) {
         return false;
     }
     if (state.display_origin.x != content_origin.x || state.display_origin.y != content_origin.y)
@@ -1987,15 +1986,6 @@ bool UiPieceInput::can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 cl
     for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
         if (io.MouseDown[button] || io.MouseClicked[button] || io.MouseReleased[button]) {
             if (pointer_is_this || router->buttons[button].hit.state == &state)
-                return false;
-        }
-    }
-
-    for (const auto& batch : state.batches) {
-        if (batch.blur || batch.dismiss_popup || ImGui::IsMousePosValid(&batch.wheel_position))
-            return false;
-        for (const auto& ev : batch.events) {
-            if (ev.Type != ImGuiInputEventType_MousePos)
                 return false;
         }
     }
@@ -2053,6 +2043,23 @@ bool UiPieceInput::can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 cl
     return true;
 }
 
+bool UiPieceInput::has_queued_action_batch() const {
+    const auto& state = *state_;
+    if (!state.host || !state.host->visible(state))
+        return false;
+    if (state.activate_body || state.dismiss_popup)
+        return true;
+    for (const auto& batch : state.batches) {
+        if (batch.blur || batch.dismiss_popup || ImGui::IsMousePosValid(&batch.wheel_position))
+            return true;
+        for (const auto& ev : batch.events) {
+            if (ev.Type != ImGuiInputEventType_MousePos)
+                return true;
+        }
+    }
+    return false;
+}
+
 const UiPieceInput* UiPieceInput::wheel_owner(ImGuiContext& host) {
     const auto* router = Host::find(host);
     if (!router || host.IO.AppFocusLost || !router->wheel_target.state)
@@ -2070,7 +2077,7 @@ const UiPieceInput* UiPieceInput::keyboard_owner(ImGuiContext& host) {
     return nullptr;
 }
 
-bool UiPieceInput::has_pending_keyboard_input(ImGuiContext& host) {
+bool UiPieceInput::has_pending_keyboard_input(ImGuiContext& host, bool include_queued_batches) {
     const auto& io = host.IO;
     if (host.NavActivateId != 0)
         return true;
@@ -2094,6 +2101,20 @@ bool UiPieceInput::has_pending_keyboard_input(ImGuiContext& host) {
         for (std::size_t i = router->next_event; i < router->pending_events.size(); ++i)
             if (is_keyboard_event(router->pending_events[i]))
                 return true;
+        if (include_queued_batches) {
+            for (const auto* state : router->pieces) {
+                if (!router->visible(*state))
+                    continue;
+                if (state->activate_body)
+                    return true;
+                for (const auto& batch : state->batches) {
+                    for (const auto& ev : batch.events) {
+                        if (is_keyboard_event(ev))
+                            return true;
+                    }
+                }
+            }
+        }
         if (router->keyboard_target() != nullptr && router->has_held_non_alias_key())
             return true;
         return false;
@@ -2113,8 +2134,8 @@ bool UiPieceInput::has_pending_keyboard_input(ImGuiContext& host) {
     return false;
 }
 
-bool UiPieceInput::has_pending_input(ImGuiContext& host) {
-    if (has_pending_keyboard_input(host))
+bool UiPieceInput::has_pending_input(ImGuiContext& host, bool include_queued_batches) {
+    if (has_pending_keyboard_input(host, include_queued_batches))
         return true;
     const auto& io = host.IO;
     if (wheel_owner(host) != nullptr)
@@ -2144,6 +2165,12 @@ bool UiPieceInput::has_pending_input(ImGuiContext& host) {
         for (std::size_t i = router->next_event; i < router->pending_events.size(); ++i)
             if (is_non_keyboard_event(router->pending_events[i]))
                 return true;
+        if (include_queued_batches) {
+            for (const auto* state : router->pieces) {
+                if (router->visible(*state) && state->input.has_queued_action_batch())
+                    return true;
+            }
+        }
         return false;
     }
     return io.AppFocusLost;
