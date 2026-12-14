@@ -91,6 +91,10 @@ bool read_state_int(const caliper_ui::UiPanelDrawOutput& out, std::string_view i
     return false;
 }
 
+bool is_live_idle(const caliper_ui::UiPanelHost& host) {
+    return !host.busy() && !host.has_ready_live_frame();
+}
+
 struct ClockScene final : caliper_ui::UiSceneProvider {
     ScopedLiveWaitClock* wait_clock = nullptr;
     int step_ms = 0;
@@ -229,7 +233,7 @@ TEST_CASE("ui_piece: shared display-frame budget caps multi-panel waits determin
     draw_until([&] {
         draw_all(1000.0);
         for (int i = 0; i < 4; ++i)
-            if (hosts[i]->frames_drawn() < 1 || hosts[i]->busy()) return false;
+            if (hosts[i]->frames_drawn() < 1 || !is_live_idle(*hosts[i])) return false;
         return true;
     }, [](bool ready) { return ready; });
 
@@ -313,7 +317,7 @@ TEST_CASE("ui_piece: automatic per-frame display budget caps direct live panels 
     draw_until([&] {
         draw_all_direct();
         for (int i = 0; i < 4; ++i)
-            if (hosts[i]->frames_drawn() < 1 || hosts[i]->busy()) return false;
+            if (hosts[i]->frames_drawn() < 1 || !is_live_idle(*hosts[i])) return false;
         return true;
     }, [](bool ready) { return ready; });
 
@@ -407,7 +411,7 @@ end }
     draw_until([&] {
         draw_kicked(1000.0);
         for (int i = 0; i < 4; ++i)
-            if (hosts[i]->frames_drawn() < 2 || hosts[i]->busy()) return false;
+            if (hosts[i]->frames_drawn() < 2 || !is_live_idle(*hosts[i])) return false;
         return true;
     }, [](bool ready) { return ready; });
 
@@ -487,7 +491,8 @@ TEST_CASE("ui_piece: mid-draw budget expiry across multiple renderer requests co
         return out;
     };
 
-    draw_until([&] { return draw_one(1000.0); }, [](const auto& out) { return out.published; });
+    draw_until([&] { return draw_one(1000.0); },
+               [&](const auto& out) { return out.published && is_live_idle(host); });
 
     scene.reset_counts();
     scene.step_ms = 6;
@@ -632,7 +637,8 @@ TEST_CASE("ui_piece: ScopedUiClock does not interfere with UiLivePanel wait budg
         return out;
     };
 
-    draw_until([&] { return draw_once(500.0); }, [](const auto& out) { return out.published; });
+    draw_until([&] { return draw_once(500.0); },
+               [&](const auto& out) { return out.published && is_live_idle(host); });
 
     // Constant ScopedUiClock(0) must still charge real monotonic wait time.
     {
@@ -702,7 +708,7 @@ end }
         surface.end();
         REQUIRE_MESSAGE(out.error.ok(), out.error.message);
         return out;
-    }, [](const auto& out) { return out.published && out.frames >= 2; });
+    }, [&](const auto& out) { return out.published && out.frames >= 2 && is_live_idle(host); });
 
     float y_before = 0.0f;
     REQUIRE(marker_y(warmed, &y_before));
@@ -790,7 +796,8 @@ end }
         return out;
     };
 
-    draw_until([&] { return draw_frame(true); }, [](const auto& out) { return out.published && out.frames >= 2; });
+    draw_until([&] { return draw_frame(true); },
+               [&](const auto& out) { return out.published && out.frames >= 2 && is_live_idle(host); });
     draw_frame();
     REQUIRE(ImGui::GetCurrentContext()->NavId == before_id);
 
@@ -889,7 +896,7 @@ TEST_CASE("ui_piece: hidden-tab return and rect move defer kick_live on transiti
         surface.end();
         REQUIRE_MESSAGE(out.error.ok(), out.error.message);
         return out;
-    }, [](const auto& out) { return out.published && out.frames >= 2; });
+    }, [&](const auto& out) { return out.published && out.frames >= 2 && is_live_idle(host); });
 
     // Steady frame at rect_a: kick_live succeeds.
     {
@@ -1012,8 +1019,8 @@ TEST_CASE("ui_piece: per-context wait hook resets across context recreation, com
                 warmup.end();
                 REQUIRE_MESSAGE(r0.error.ok(), r0.error.message);
                 REQUIRE_MESSAGE(r1.error.ok(), r1.error.message);
-                return panel.frames_drawn() >= 1 && !panel.busy() &&
-                       burner.frames_drawn() >= 1 && !burner.busy();
+                return panel.frames_drawn() >= 1 && is_live_idle(panel) &&
+                       burner.frames_drawn() >= 1 && is_live_idle(burner);
             }, [](bool ready) { return ready; });
         }
 
@@ -1057,7 +1064,7 @@ TEST_CASE("ui_piece: per-context wait hook resets across context recreation, com
                     auto r = burner.draw({320, 10}, {610, 220}, burner_in, {});
                     fresh_ctx.end();
                     REQUIRE_MESSAGE(r.error.ok(), r.error.message);
-                    return !burner.busy();
+                    return is_live_idle(burner);
                 }, [](bool idle) { return idle; });
             }
         }
@@ -1091,8 +1098,8 @@ TEST_CASE("ui_piece: per-context wait hook resets across context recreation, com
                 REQUIRE_MESSAGE(r.error.ok(), r.error.message);
             }
             surface.end();
-            return hosts[0]->frames_drawn() >= 1 && !hosts[0]->busy() &&
-                   hosts[1]->frames_drawn() >= 1 && !hosts[1]->busy();
+            return hosts[0]->frames_drawn() >= 1 && is_live_idle(*hosts[0]) &&
+                   hosts[1]->frames_drawn() >= 1 && is_live_idle(*hosts[1]);
         }, [](bool ready) { return ready; });
 
         // Panel 0 draws without explicit display_budget and burns 18 ms (3 requests x 6 ms).
@@ -1148,7 +1155,8 @@ TEST_CASE("ui_piece: per-context wait hook resets across context recreation, com
             surface.end();
             REQUIRE_MESSAGE(r0.error.ok(), r0.error.message);
             REQUIRE_MESSAGE(r1.error.ok(), r1.error.message);
-            return slow.frames_drawn() >= 1 && !slow.busy() && sibling.frames_drawn() >= 1 && !sibling.busy();
+            return slow.frames_drawn() >= 1 && is_live_idle(slow) &&
+                   sibling.frames_drawn() >= 1 && is_live_idle(sibling);
         }, [](bool ready) { return ready; });
 
         // Frame 1: slow panel burns its full 16 ms wait_left_ on 2 requests (8 ms each), leaving wait_left_ == 0.
@@ -1256,7 +1264,7 @@ TEST_CASE("ui_piece: collapsed host window skips kick_live with zero leaked GPU 
 
     // Warm up while expanded.
     draw_until([&] { return draw_in_collapsible(false, false); },
-               [](const auto& out) { return out.published && out.frames >= 2; });
+               [&](const auto& out) { return out.published && out.frames >= 2 && is_live_idle(host); });
 
     // Expanded steady frame kicks normally with balanced masks.
     scene.reset_counts();
@@ -1346,8 +1354,9 @@ end }
         return std::pair{out0, out1};
     };
 
-    const auto warmed = draw_until([&] { return draw_pair({4, 4}, false); }, [](const auto& pair) {
-        return pair.first.published && pair.first.frames >= 2 && pair.second.published && pair.second.frames >= 2;
+    const auto warmed = draw_until([&] { return draw_pair({4, 4}, false); }, [&](const auto& pair) {
+        return pair.first.published && pair.first.frames >= 2 && is_live_idle(p0) &&
+               pair.second.published && pair.second.frames >= 2 && is_live_idle(p1);
     });
     REQUIRE(warmed.first.widgets.size() == 1);
     const auto& field = warmed.first.widgets.front().rect;
@@ -1484,8 +1493,9 @@ end }
         REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
         REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
         return std::pair{out0, out1};
-    }, [](const auto& pair) {
-        return pair.first.published && pair.first.frames >= 2 && pair.second.published && pair.second.frames >= 2;
+    }, [&](const auto& pair) {
+        return pair.first.published && pair.first.frames >= 2 && is_live_idle(p0) &&
+               pair.second.published && pair.second.frames >= 2 && is_live_idle(p1);
     });
 
     ImVec2 btn_center{0.0f, 0.0f};
@@ -1666,8 +1676,9 @@ end }
         return std::pair{out0, out1};
     };
 
-    const auto warmed = draw_until([&] { return draw_pair(outside, false); }, [](const auto& pair) {
-        return pair.first.published && pair.first.frames >= 2 && pair.second.published && pair.second.frames >= 2;
+    const auto warmed = draw_until([&] { return draw_pair(outside, false); }, [&](const auto& pair) {
+        return pair.first.published && pair.first.frames >= 2 && is_live_idle(p0) &&
+               pair.second.published && pair.second.frames >= 2 && is_live_idle(p1);
     });
 
     ImVec2 field_pos{0.0f, 0.0f};
