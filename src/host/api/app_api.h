@@ -81,6 +81,13 @@ public:
     void reply_capture(uint64_t ticket, uint32_t w, uint32_t h, std::vector<uint8_t> rgba) {
         if (server_) server_->reply_capture(ticket, w, h, std::move(rgba));
     }
+    void reply_audio(uint64_t ticket, const caliper_api::AudioClip& clip) {
+        if (server_) server_->reply_audio(ticket, clip);
+    }
+    void set_audio_lookup(caliper_api::AudioLookup lookup) {
+        audio_lookup_ = lookup;
+        if (server_) server_->set_audio_lookup(std::move(lookup));
+    }
 
     // The command layer behind POST /v0/commands/{name} (api/command_gateway.h;
     // api/session_gateway.h makes one over the app's builder session). Set it
@@ -128,6 +135,7 @@ private:
     std::string file_json(const std::string& token) const;
     std::unique_ptr<caliper_api::Server> server_;
     std::shared_ptr<caliper_api::CommandGateway> gateway_;
+    caliper_api::AudioLookup audio_lookup_;
     std::string file_, file_text_;
     std::string data_folder_;
     struct AgentFile {

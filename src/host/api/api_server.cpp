@@ -3,12 +3,14 @@
 #include "api/api_server.h"
 
 #include "../../caliper_codes.gen.h"
+#include "audio/audio_gate.h"
 #include "names_gen.h"
 #include "net/json.h"
 #include "net/wire.h"
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cstring>
 #include <condition_variable>
 #include <deque>
@@ -230,6 +232,8 @@ Routed route(const std::string& method, const std::string& path) {
         r.route = Route::BlueprintPage;
     } else if (path == kSessionPath) {
         r.route = Route::Session;
+    } else if (path == kAudioPath) {
+        r.route = Route::Audio;
     } else if (tail_after(path, kBlueprintAssetHead, &r.name) && blueprint_asset(r.name)) {
         r.route = Route::BlueprintAsset;
     } else if (tail_after(path, kCommandHead, &r.name)) {
@@ -295,6 +299,64 @@ bool plausible_approval_id(const std::string& id) {
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
               c == '_' || c == ':' || c == '-'))
             return false;
+    return true;
+}
+
+bool parse_audio_query(const std::string& raw_query, AudioQuery* out, std::string* err) {
+    auto fail = [&](const std::string& msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    if (raw_query.empty()) return fail("missing 'source' and 'step' query parameters");
+    bool has_source = false;
+    bool has_step = false;
+    std::string source;
+    int64_t step = 0;
+
+    size_t pos = 0;
+    while (pos <= raw_query.size()) {
+        const size_t amp = raw_query.find('&', pos);
+        const std::string pair = raw_query.substr(pos, amp == std::string::npos ? std::string::npos : amp - pos);
+        if (!pair.empty()) {
+            const size_t eq = pair.find('=');
+            const std::string raw_k = eq == std::string::npos ? pair : pair.substr(0, eq);
+            const std::string raw_v = eq == std::string::npos ? std::string() : pair.substr(eq + 1);
+            std::string k, v;
+            if (!caliper_net::url_decode(raw_k, &k) || !caliper_net::url_decode(raw_v, &v))
+                return fail("malformed percent-encoding in query");
+            if (k == "source") {
+                if (has_source) return fail("duplicate 'source' query parameter");
+                if (v.empty()) return fail("'source' must not be empty");
+                if (v.size() > CALIPER_NET_TENSOR_NAME_MAX)
+                    return fail("'source' exceeds maximum length of 255 bytes");
+                if (v.find('\0') != std::string::npos) return fail("'source' must not contain NUL");
+                if (!caliper_net::valid_utf8(v.data(), v.size())) return fail("'source' must be valid UTF-8");
+                source = std::move(v);
+                has_source = true;
+            } else if (k == "step") {
+                if (has_step) return fail("duplicate 'step' query parameter");
+                if (v.empty()) return fail("'step' must not be empty");
+                uint64_t acc = 0;
+                for (unsigned char ch : v) {
+                    if (ch < '0' || ch > '9') return fail("'step' must be a non-negative integer");
+                    const uint64_t d = static_cast<uint64_t>(ch - '0');
+                    if (acc > (static_cast<uint64_t>(INT64_MAX) - d) / 10ull)
+                        return fail("'step' exceeds INT64_MAX");
+                    acc = acc * 10ull + d;
+                }
+                step = static_cast<int64_t>(acc);
+                has_step = true;
+            }
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    if (!has_source) return fail("missing 'source' query parameter");
+    if (!has_step) return fail("missing 'step' query parameter");
+    if (out) {
+        out->source = std::move(source);
+        out->step = step;
+    }
     return true;
 }
 
@@ -397,7 +459,8 @@ Verdict check_browser_session(const HttpRequest& r, const Routed& routed, const 
     if (asset && rt != Route::BlueprintAsset) return refuse("the asset token opens only the views' files of the blueprint page");
     if (session) {
         const bool ok = (rt == Route::Command && session_command(routed.name)) || rt == Route::Approval ||
-                        rt == Route::BlueprintPage || (rt == Route::Session && r.method == "DELETE");
+                        rt == Route::BlueprintPage || rt == Route::Audio ||
+                        (rt == Route::Session && r.method == "DELETE");
         if (!ok)
             return refuse("the browser session token runs only the commands of the app's own instrument page, Runs "
                           "panel, project tabs and review cards");
@@ -408,6 +471,10 @@ Verdict check_browser_session(const HttpRequest& r, const Routed& routed, const 
 }  // namespace
 
 Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer) {
+    return check(r, tokens, command_layer, caliper_audio::enabled());
+}
+
+Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer, bool audio_enabled) {
     Verdict v;
     if (r.has_origin && !caliper_net::wire::origin_allowed(r.origin)) {
         v.status = 403;
@@ -419,6 +486,11 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     if (!command_layer && (rt == Route::Commands || rt == Route::Command || rt == Route::Approval)) {
         v.status = 404;
         v.message = "this app has no command layer";
+        return v;
+    }
+    if (!audio_enabled && rt == Route::Audio) {
+        v.status = 404;
+        v.message = "no such endpoint in " + std::string(caliper_names::kProductHttpApiTitle) + " " CALIPER_VERSION_HTTP_API_PREFIX;
         return v;
     }
     if (v.routed.route == Route::None) {
@@ -435,16 +507,17 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     }
     std::string token_client, presented;
     bool from_query = false;
-    const std::string token_origin = tokens.find(r, r.method == "GET" && rt != Route::McpConnection, &token_client,
+    const bool query_ok = r.method == "GET" && rt != Route::McpConnection && rt != Route::Audio;
+    const std::string token_origin = tokens.find(r, query_ok, &token_client,
                                                  &v.agent_turn, &v.turn_open, &from_query, &presented);
     // The browser session token never travels in an address, and a used code
     // reaches only the exchange, which revokes its session (THE BROWSER SESSION).
     if (token_origin.empty() || (token_origin == "ui" && from_query) ||
         (token_origin == "used" && !(rt == Route::Session && r.method == "POST"))) {
         v.status = 401;
-        v.message = r.method == "GET" ? "the session token is missing or wrong"
-                                      : "the session token is missing or wrong (a POST takes it in "
-                                        "the Authorization header only)";
+        v.message = (r.method == "GET" && rt != Route::Audio)
+                        ? "the session token is missing or wrong"
+                        : "the session token is missing or wrong (Authorization Bearer header required)";
         return v;
     }
     if (rt == Route::McpConnection && (token_origin != "mcp" || v.turn_open)) {
@@ -459,9 +532,10 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     if (token_origin == "launch" || token_origin == "ui" || token_origin == "asset" || token_origin == "used")
         v.session_credential = presented;
     if (token_origin == "viewer") {
-        // The viewer token opens the blueprint page and its read-only commands only.
+        // The viewer token opens the blueprint page and its read-only commands (and /v0/audio when enabled).
         v.viewer = true;
-        if (rt != Route::BlueprintPage && rt != Route::BlueprintAsset && !(rt == Route::Command && viewer_command(v.routed.name)) &&
+        if (rt != Route::BlueprintPage && rt != Route::BlueprintAsset && rt != Route::Audio &&
+            !(rt == Route::Command && viewer_command(v.routed.name)) &&
             !(rt == Route::Session && r.method == "POST")) {
             v.status = 403;
             v.message = "the viewer token opens only the blueprint page, its views' files and the commands blueprint.get, "
@@ -530,9 +604,21 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         v.origin = token_origin;
         return v;
     }
-    if ((!length.empty() && length != "0") || !r.header("transfer-encoding").empty()) {
+    if ((!length.empty() && length != "0") || header_count(r, "transfer-encoding") > 0) {
         v.status = 413;
         v.message = std::string(caliper_names::kProductHttpApiTitle) + " " CALIPER_VERSION_HTTP_API_PREFIX " takes no request body";
+        return v;
+    }
+    if (rt == Route::Audio) {
+        AudioQuery q;
+        std::string qerr;
+        if (!parse_audio_query(r.query, &q, &qerr)) {
+            v.status = 400;
+            v.message = std::move(qerr);
+            return v;
+        }
+        v.audio_source = std::move(q.source);
+        v.audio_step = q.step;
         return v;
     }
     if (v.routed.route == Route::Launch && !plausible_instrument_id(v.routed.instrument_id)) {
@@ -613,6 +699,7 @@ struct Server::Impl {
     std::vector<Call> queue;             // not yet taken by the frame thread
     std::vector<LayerCall> layer_queue;  // not yet taken by the frame thread
     std::shared_ptr<CommandGateway> gateway;
+    AudioLookup audio_lookup;
     std::uint64_t gateway_generation = 0;
     struct RequestContext {
         std::uint64_t generation;
@@ -650,6 +737,11 @@ struct Server::Impl {
         return gateway;
     }
 
+    AudioLookup current_audio_lookup() const {
+        std::lock_guard<std::mutex> g(mu);
+        return audio_lookup;
+    }
+
     // Under mu: the counters read without the lock.
     void publish_counts() {
         queued.store(queue.size());
@@ -677,6 +769,38 @@ struct Server::Impl {
         answer(c, status, "application/json", error_json(message), std::move(extra));
     }
 
+    void answer_audio_result(ConnId c, const AudioLookupResult& res) {
+        if (res.status != 200) {
+            answer_error(c, res.status, res.error.empty() ? "audio clip not found" : res.error);
+            return;
+        }
+        const AudioClip& clip = res.clip;
+        if (clip.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || clip.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ ||
+            (clip.channels != 1 && clip.channels != 2) || clip.frames < 1 || clip.step < 0) {
+            answer_error(c, 404, "source does not hold valid audio");
+            return;
+        }
+        const uint64_t frame_bytes = static_cast<uint64_t>(clip.channels) * sizeof(float);
+        if (static_cast<uint64_t>(clip.frames) > UINT64_MAX / frame_bytes) {
+            answer_error(c, 413, "audio clip exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+            return;
+        }
+        const uint64_t total_bytes = static_cast<uint64_t>(clip.frames) * frame_bytes;
+        if (total_bytes > CALIPER_NET_RESOURCE_MAX_BYTES || clip.pcm_bytes.size() > CALIPER_NET_RESOURCE_MAX_BYTES) {
+            answer_error(c, 413, "audio clip exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+            return;
+        }
+        if (clip.pcm_bytes.size() != total_bytes) {
+            answer_error(c, 404, "audio clip byte length disagrees with shape");
+            return;
+        }
+        answer(c, 200, "application/octet-stream", clip.pcm_bytes,
+               {{"X-Caliper-Sample-Rate", std::to_string(clip.sample_rate)},
+                {"X-Caliper-Channels", std::to_string(clip.channels)},
+                {"X-Caliper-Frames", std::to_string(clip.frames)},
+                {"X-Caliper-Step", std::to_string(clip.step)}});
+    }
+
     // The hub's thread, before a request's body is read: the body of a command
     // that came with the token and an acceptable length (Verdict::body_ok), and
     // none of any other request, so that nothing is buffered for a request
@@ -684,8 +808,9 @@ struct Server::Impl {
     size_t body_limit(HttpRequest& r) {
         if (!caliper_net::wire::host_allowed(r.host, hub->port())) return 0;
         const TokenTable tokens = table();
+        const bool audio_on = server->audio_active();
         std::lock_guard<std::mutex> lock(mu);
-        const Verdict v = check(r, tokens, gateway != nullptr);
+        const Verdict v = check(r, tokens, gateway != nullptr, audio_on);
         if (v.routed.route != Route::Command || !v.body_ok) return 0;
         r.context = std::make_shared<RequestContext>(RequestContext{gateway_generation, v.agent_turn, v.turn_open});
         return kMaxCommandBody;
@@ -699,7 +824,8 @@ struct Server::Impl {
         }
         const std::shared_ptr<CommandGateway> gw = current_gateway();
         const TokenTable tokens = table();
-        const Verdict v = check(r, tokens, gw != nullptr);
+        const bool audio_on = server->audio_active();
+        const Verdict v = check(r, tokens, gw != nullptr, audio_on);
         if (v.status == 401) {
             answer_error(c, 401, v.message, {{"WWW-Authenticate", "Bearer realm=\"caliper\""}});
             return;
@@ -730,7 +856,10 @@ struct Server::Impl {
                 // check() passed: a POST carries the launch code or the viewer
                 // token, a DELETE the session token.
                 if (v.viewer) {
-                    answer(c, 200, "application/json", "{\"origin\":\"viewer\"}");
+                    caliper_net::Json j = caliper_net::Json::object();
+                    j.set("origin", "viewer");
+                    if (audio_on) j.set("audio", true);
+                    answer(c, 200, "application/json", j.dump());
                     return;
                 }
                 if (v.origin == "used") {
@@ -863,6 +992,18 @@ struct Server::Impl {
                 call.turn_open = v.turn_open;
                 call.group = r.header("x-caliper-group");
                 break;
+            case Route::Audio: {
+                if (AudioLookup lookup = current_audio_lookup()) {
+                    answer_audio_result(c, lookup(v.audio_source, v.audio_step));
+                    return;
+                }
+                call.kind = Call::Kind::Audio;
+                call.audio_source = v.audio_source;
+                call.audio_step = v.audio_step;
+                call.origin = v.origin;
+                call.client = v.client;
+                break;
+            }
             default:   // the stream path never reaches here (http_door.h)
                 answer_error(c, 404, "no such endpoint in " + std::string(caliper_names::kProductHttpApiTitle) + " " CALIPER_VERSION_HTTP_API_PREFIX);
                 return;
@@ -1105,6 +1246,10 @@ void Server::revoke_token(const std::string& token) {
 
 uint64_t Server::now_ms() const { return opt_.now_ms ? opt_.now_ms() : caliper_net::monotonic_ms(); }
 
+bool Server::audio_active() const {
+    return opt_.audio.has_value() ? *opt_.audio : caliper_audio::enabled();
+}
+
 std::string Server::fresh_token_locked() const {
     for (;;) {
         std::string t = caliper_net::random_token();
@@ -1165,6 +1310,7 @@ std::string Server::exchange_launch_code(const std::string& code) {
     j.set("token", token);
     j.set("asset_token", asset);
     j.set("origin", "ui");
+    if (audio_active()) j.set("audio", true);
     return j.dump();
 }
 
@@ -1230,11 +1376,13 @@ bool Server::start(std::string* err) {
     auto m = std::make_unique<Impl>(opt_, this);
     Impl* p = m.get();
     m->gateway = gateway_;
+    m->audio_lookup = audio_lookup_ ? audio_lookup_ : opt_.lookup_audio;
     caliper_net::HubOptions h;
     h.port = opt_.port;
     h.token = opt_.token;
     h.software_version = opt_.software_version;
     h.allow_control = opt_.allow_control;
+    h.allow_audio = audio_active();
     h.log = opt_.log;
     h.stream_path = kStreamPath;
     h.stream_alias = kStreamAlias;
@@ -1366,6 +1514,23 @@ void Server::reply_capture(uint64_t ticket, uint32_t w, uint32_t h, std::vector<
         impl_->enc_jobs.push_back({ticket, w, h, std::move(rgba)});
     }
     impl_->enc_cv.notify_one();
+}
+
+void Server::reply_audio(uint64_t ticket, const AudioClip& clip) {
+    if (!impl_) return;
+    ConnId c = 0;
+    if (!impl_->claim(ticket, &c)) return;
+    AudioLookupResult res;
+    res.status = 200;
+    res.clip = clip;
+    impl_->answer_audio_result(c, res);
+}
+
+void Server::set_audio_lookup(AudioLookup lookup) {
+    audio_lookup_ = lookup;
+    if (!impl_) return;
+    std::lock_guard<std::mutex> g(impl_->mu);
+    impl_->audio_lookup = std::move(lookup);
 }
 
 void Server::set_command_gateway(std::shared_ptr<CommandGateway> gateway) {
