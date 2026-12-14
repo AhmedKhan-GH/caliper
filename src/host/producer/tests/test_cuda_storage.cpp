@@ -241,7 +241,7 @@ TEST_CASE("Win32Handle ownership and CUDA runtime loader behave safely on Window
     } else {
         CHECK(host.cuInit == nullptr);
         error.clear();
-        CHECK(CudaStorage::create(0, &error) == nullptr);
+        CHECK_FALSE(static_cast<bool>(CudaStorage::create(0, &error)));
         CHECK_FALSE(error.empty());
     }
 }
