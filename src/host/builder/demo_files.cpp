@@ -51,7 +51,7 @@ fs::path utf8_path(const std::string& name) { return fs::path(std::u8string(name
 
 std::error_code previous_digests(const fs::path& root, const fs::path& workspace,
                                  std::map<std::string, std::string>& digests, std::set<std::string>& removed,
-                                 BlueprintRefreshes* refreshed = nullptr) {
+                                 BlueprintRefreshes* refreshed = nullptr, std::string* raw_text = nullptr) {
     std::string text;
     auto ec = caliper_workspace::read_regular(root, workspace / caliper_workspace::kBundledFiles,
                                               caliper_workspace::kBundledFilesBytes, text);
@@ -82,6 +82,7 @@ std::error_code previous_digests(const fs::path& root, const fs::path& workspace
         }
         digests.emplace(name, digest);
     }
+    if (raw_text) *raw_text = std::move(text);
     return {};
 }
 
@@ -351,13 +352,17 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
     std::map<std::string, std::string> previous;
     std::set<std::string> removed;
     BlueprintRefreshes refreshed;
-    const auto list_error = previous_digests(demos_root, workspace, previous, removed, &refreshed);
+    std::string existing_list_text;
+    const auto list_error =
+        previous_digests(demos_root, workspace, previous, removed, &refreshed, &existing_list_text);
     const bool missing_list = list_error == std::errc::no_such_file_or_directory;
     if (list_error && !missing_list) return fail(kBundledFiles, list_error);
+    bool have_existing_list = !missing_list;
     // Folders that wait in staging from an update that stopped are resolved first, at every publish, before
     // any file is copied, so that a copy cannot take the place that a folder moves back to.
     const auto staged = resolve_staging(demos_root, workspace, previous);
     std::set<fs::path> skipped, groups;
+    std::map<std::string, std::string> existing_digests, bundled_digests;
     for (const auto& rel : files) {
         if (*rel.begin() == ".caliper-files.lock" || *rel.begin() == kBundledFiles ||
             (*rel.begin() == "instruments" && std::next(rel.begin()) != rel.end() && *std::next(rel.begin()) == ".staging"))
@@ -368,12 +373,16 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
         ec = file_digest(demos_root, workspace / rel, digest);
         if (ec == std::errc::no_such_file_or_directory) continue;
         if (ec) return fail(rel, ec);
-        const auto old = previous.find(relative_name(rel));
+        const auto name = relative_name(rel);
+        existing_digests[name] = digest;
+        const auto old = previous.find(name);
         if (old != previous.end() && digest == old->second) continue;
         // A file that holds the bundled bytes already is left from an update that stopped before its list.
         std::string bundled;
         if (auto source_error = file_digest(source, rel, bundled)) return fail(rel, source_error);
-        if (digest != bundled) skipped.insert(ownership_path(rel));
+        const bool same_as_bundled = (digest == bundled);
+        bundled_digests[name] = std::move(bundled);
+        if (!same_as_bundled) skipped.insert(ownership_path(rel));
     }
     if (on_skip)
         for (const auto& path : skipped) on_skip(relative_name(path));
@@ -386,6 +395,18 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
         const auto group = ownership_path(rel);
         if (skipped.count(group)) continue;
         const auto name = relative_name(rel);
+        if (const auto existing = existing_digests.find(name); existing != existing_digests.end()) {
+            std::string source_digest;
+            if (const auto cached = bundled_digests.find(name); cached != bundled_digests.end()) {
+                source_digest = cached->second;
+            } else if (auto source_error = file_digest(source, rel, source_digest)) {
+                return fail(rel, source_error);
+            }
+            if (existing->second == source_digest) {
+                entries.emplace_back(name, std::move(source_digest));
+                continue;
+            }
+        }
 #if CALIPER_HOST_BLUEPRINT_RUNTIME
         namespace bp = caliper_builder::blueprint;
         std::string old_text;
@@ -453,7 +474,13 @@ bool publish_demo_files(const fs::path& source, const fs::path& demos_root, cons
             text = caliper_net::Json::object_of(std::move(members)).dump() + "\n";
         }
         if (text.size() > kBundledFilesBytes) return std::make_error_code(std::errc::file_too_large);
-        return write_regular(demos_root, workspace / kBundledFiles, text);
+        if (have_existing_list && text == existing_list_text) return std::error_code{};
+        auto write_ec = write_regular(demos_root, workspace / kBundledFiles, text);
+        if (!write_ec) {
+            existing_list_text = std::move(text);
+            have_existing_list = true;
+        }
+        return write_ec;
     };
     const auto old_removed = removed;
     auto apply = [&](const std::string& id, Settle result, const std::map<std::string, std::string>& listed,

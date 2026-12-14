@@ -32,6 +32,7 @@
 #ifdef _WIN32
 #include <process.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -1052,6 +1053,169 @@ TEST_CASE("demo update: a file that holds the new bundled bytes already complete
     CHECK(f.skipped.empty());
     CHECK(read_text_file(f.ws / "instruments/keep/keep.caliper.toml") == "[instrument]\nname = \"Keep 2\"\n");
     check_bundled_digest(f.ws, "instruments/keep/keep.blueprint.toml");
+}
+
+TEST_CASE("demo update: a warm materialize skips unchanged file rewrites and updates only modified bundled files") {
+    struct FileStamp {
+        fs::file_time_type mtime{};
+#ifndef _WIN32
+        ino_t inode = 0;
+#endif
+    };
+    auto read_stamp = [](const fs::path& p) {
+        std::error_code ec;
+        FileStamp s;
+        s.mtime = fs::last_write_time(p, ec);
+        REQUIRE_FALSE(ec);
+#ifndef _WIN32
+        struct stat st{};
+        REQUIRE(::lstat(p.c_str(), &st) == 0);
+        s.inode = st.st_ino;
+#endif
+        return s;
+    };
+    auto backdate = [](const fs::path& p) {
+        std::error_code ec;
+        const auto t = fs::last_write_time(p, ec);
+        REQUIRE_FALSE(ec);
+        fs::last_write_time(p, t - std::chrono::seconds(60), ec);
+        REQUIRE_FALSE(ec);
+    };
+    auto check_same_stamp = [](const FileStamp& a, const FileStamp& b) {
+        CHECK(a.mtime == b.mtime);
+#ifndef _WIN32
+        CHECK(a.inode == b.inode);
+#endif
+    };
+    auto check_changed_stamp = [](const FileStamp& a, const FileStamp& b) {
+        CHECK(a.mtime != b.mtime);
+#ifndef _WIN32
+        CHECK(a.inode != b.inode);
+#endif
+    };
+
+    TempDir tmp("warm_skip_unchanged");
+    const fs::path src = tmp.path / "bundle";
+    const fs::path demos_root = tmp.path / "demos";
+    write_text_file(src / "demo.toml",
+                    "caliper_demo = 1\nid = \"warm_skip\"\ntitle = \"Warm Skip\"\n[run]\nscript = \"run.py\"\n");
+    write_text_file(src / "run.py", "print('v1')\n");
+    write_text_file(src / "instruments/keep/keep.caliper.toml",
+                    "[instrument]\nid = 'test.keep'\nname = 'Keep'\nversion = '1.0.0'\n"
+                    "kind = 'blueprint'\nblueprint = 'keep.blueprint.toml'\n");
+    write_text_file(src / "instruments/keep/keep.blueprint.toml",
+                    "caliper_blueprint = 4\n[instrument]\ntitle = 'Keep v1'\n");
+    write_text_file(src / "instruments/other/other.caliper.toml",
+                    "[instrument]\nid = 'test.other'\nname = 'Other'\nversion = '1.0.0'\n"
+                    "kind = 'blueprint'\nblueprint = 'other.blueprint.toml'\n");
+    write_text_file(src / "instruments/other/other.blueprint.toml",
+                    "caliper_blueprint = 4\n[instrument]\ntitle = 'Other v1'\n");
+    write_text_file(src / "pieces/p/1/piece.toml", "name = 'p'\nversion = 1\n");
+
+    BuiltInDemo demo;
+    demo.id = "warm_skip";
+    demo.source_dir = src.string();
+    demo.run_script = "run.py";
+    const fs::path ws = demos_root / demo.id / "workspace";
+    const std::vector<std::string> tracked_files = {
+        "demo.toml",
+        "run.py",
+        "instruments/keep/keep.caliper.toml",
+        "instruments/keep/keep.blueprint.toml",
+        "instruments/other/other.caliper.toml",
+        "instruments/other/other.blueprint.toml",
+        "pieces/p/1/piece.toml",
+        ".caliper-bundled-files.json",
+    };
+
+    std::vector<std::string> skipped;
+    Notes notes;
+    auto run_publish = [&] {
+        skipped.clear();
+        notes.clear();
+        std::string err;
+        const bool ok = materialize_demo_workspace(
+            demo, demos_root.string(), nullptr, &err, [&](const std::string& p) { skipped.push_back(p); },
+            [&](const std::string& ev, const std::string& det) { notes.emplace_back(ev, det); });
+        INFO(err);
+        return ok;
+    };
+
+    // 1. Cold publish writes all bundled files and the manifest.
+    REQUIRE(run_publish());
+    CHECK(skipped.empty());
+    CHECK(notes.empty());
+
+    // 2. Second warm publish on an unchanged workspace preserves every inode and mtime, including the manifest.
+    std::map<std::string, FileStamp> before_warm;
+    for (const auto& rel : tracked_files) {
+        backdate(ws / rel);
+        before_warm[rel] = read_stamp(ws / rel);
+    }
+    REQUIRE(run_publish());
+    CHECK(skipped.empty());
+    CHECK(notes.empty());
+    for (const auto& rel : tracked_files) {
+        CAPTURE(rel);
+        check_same_stamp(before_warm.at(rel), read_stamp(ws / rel));
+    }
+
+    // 3. Modifying one bundled blueprint and editing a user file updates only that blueprint and the manifest.
+    const std::string local_demo = "# local user edit\n";
+    write_text_file(ws / "demo.toml", local_demo);
+    backdate(ws / "demo.toml");
+    const std::string keep_v2 = "caliper_blueprint = 4\n[instrument]\ntitle = 'Keep v2'\n";
+    write_text_file(src / "instruments/keep/keep.blueprint.toml", keep_v2);
+
+    std::map<std::string, FileStamp> before_update;
+    for (const auto& rel : tracked_files) before_update[rel] = read_stamp(ws / rel);
+
+    REQUIRE(run_publish());
+    CHECK(skipped == std::vector<std::string>{"demo.toml"});
+    CHECK(notes.empty());
+    CHECK(read_text_file(ws / "demo.toml") == local_demo);
+    CHECK(read_text_file(ws / "instruments/keep/keep.blueprint.toml") == keep_v2);
+    check_bundled_digest(ws, "instruments/keep/keep.blueprint.toml");
+
+    for (const auto& rel : tracked_files) {
+        CAPTURE(rel);
+        const auto after = read_stamp(ws / rel);
+        if (rel == "instruments/keep/keep.blueprint.toml" || rel == ".caliper-bundled-files.json") {
+            check_changed_stamp(before_update.at(rel), after);
+        } else {
+            check_same_stamp(before_update.at(rel), after);
+        }
+    }
+
+    if (caliper_host::blueprint_runtime_available()) {
+        const auto list = bundled_list(ws);
+        const std::string prefix = caliper_workspace::kRefreshedPrefix;
+        const std::string suffix = "/instruments/keep/keep.blueprint.toml";
+        const std::string v2_digest = caliper_host::sha256_hex(keep_v2.data(), keep_v2.size());
+        bool found_refresh = false;
+        for (const auto& [name, digest] : list) {
+            if (name.rfind(prefix, 0) == 0 && name.size() > suffix.size() &&
+                name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                CHECK(digest == v2_digest);
+                found_refresh = true;
+            }
+        }
+        CHECK(found_refresh);
+    }
+
+    // 4. Another warm publish with the skipped user file and refresh provenance rewrites nothing.
+    backdate(ws / "instruments/keep/keep.blueprint.toml");
+    backdate(ws / ".caliper-bundled-files.json");
+    std::map<std::string, FileStamp> before_warm_again;
+    for (const auto& rel : tracked_files) before_warm_again[rel] = read_stamp(ws / rel);
+
+    REQUIRE(run_publish());
+    CHECK(skipped == std::vector<std::string>{"demo.toml"});
+    CHECK(notes.empty());
+    for (const auto& rel : tracked_files) {
+        CAPTURE(rel);
+        check_same_stamp(before_warm_again.at(rel), read_stamp(ws / rel));
+    }
 }
 
 TEST_CASE("demo workspace: materialize_demo_workspace skips symbolic links inside demo source") {
