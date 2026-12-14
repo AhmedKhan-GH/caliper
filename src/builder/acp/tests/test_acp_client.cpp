@@ -222,8 +222,6 @@ TEST_CASE("a turn streams every kind of update") {
     AcpClient c(stub_options());
     open_session(c);
     REQUIRE(c.prompt("hello").ok());
-    CHECK(c.turn_active());
-    CHECK(c.prompt("again").code == "acp.turn_active");
     auto events = run_turn(c);
     CHECK(message_text(events) == "Hi, world.");
     const AcpEvent* thought = find(events, AcpEventKind::agent_thought_chunk);
@@ -283,6 +281,9 @@ TEST_CASE("a proposed edit arrives as a diff and waits for permission") {
     auto events = run_turn(c, [&](const AcpEvent& ev) {
         offered = ev.options;
         CHECK(ev.tool_call.id == "call_1");
+        // The stub holds the turn open until the permission reply arrives.
+        CHECK(c.turn_active());
+        CHECK(c.prompt("again").code == "acp.turn_active");
         CHECK(c.respond_permission(ev.permission_id + 100, "allow").code == "acp.unknown_permission");
         CHECK(c.respond_permission(ev.permission_id, "no-such-option").code == "acp.unknown_option");
         return std::string("allow");
@@ -315,9 +316,16 @@ TEST_CASE("a proposed edit arrives as a diff and waits for permission") {
         }
     CHECK(completed == 1);
     CHECK(message_text(events) == "Applied the change.");
-    CHECK(find(events, AcpEventKind::turn_ended)->stop_reason == "end_turn");
+    const AcpEvent* end = find(events, AcpEventKind::turn_ended);
+    REQUIRE(end);
+    CHECK(end->stop_reason == "end_turn");
+    CHECK_FALSE(c.turn_active());
     // An answered request cannot be answered twice.
     CHECK(c.respond_permission(1, "allow").code == "acp.unknown_permission");
+    // Once the held turn ends, the session accepts the next prompt.
+    REQUIRE(c.prompt("after edit").ok());
+    CHECK(message_text(run_turn(c)) == "You said: after edit");
+    CHECK_FALSE(c.turn_active());
 }
 
 TEST_CASE("a refused edit leaves the file alone") {
