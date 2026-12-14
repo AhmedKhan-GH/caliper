@@ -83,6 +83,9 @@ public:
     uint16_t minor = CALIPER_NET_PROTOCOL_MINOR;   // the minor of the frames it sends
     bool auto_attach = true;            // as caliper.serve(): attach a viewer to its one session
     bool exited = false;                // the script ended: a viewer that connects again finds the session ended
+    std::string close_on_hello;         // a refusal before WELCOME
+    bool drop_on_hello = false;
+    bool malformed_upgrade = false;
 
     // Producer-thread state (read through call()).
     caliper_net::ConnId conn = 0;
@@ -449,6 +452,14 @@ private:
         if (auto* hh = std::get_if<wire::Hello>(&m)) {
             ++hellos;
             hello_caps = hh->capabilities;
+            if (drop_on_hello) {
+                server_.shutdown(caliper_net::kCloseGoingAway, 0);   // Drop the socket before the close frame goes out.
+                return;
+            }
+            if (!close_on_hello.empty()) {
+                server_.close(conn, caliper_net::kClosePolicy, close_on_hello);
+                return;
+            }
             wire::Welcome w;
             w.role = CALIPER_NET_ROLE_PRODUCER;
             w.session = id.to_json();
@@ -519,6 +530,7 @@ private:
                 if (e.type == T::Request) {
                     const int st = wire::upgrade_status(e.request, token, port());
                     if (st) server_.reject(e.conn, st);
+                    else if (malformed_upgrade) server_.accept(e.conn, {{"bad header", "test"}});
                     else server_.accept(e.conn);
                 } else if (e.type == T::Open) {
                     conn = e.conn;
@@ -1896,6 +1908,8 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     }
     why = refused("ws://127.0.0.1:" + std::to_string(dead) + "/v3/stream?token=" + p.token);
     CHECK(why.find("cannot connect") != std::string::npos);
+    CHECK(why.find("Connection refused") != std::string::npos);
+    CHECK(why.find(p.token) == std::string::npos);
     why = refused("ws://192.168.1.2:" + port + "/v3/stream?token=" + p.token);
     CHECK(why.find("loopback") != std::string::npos);
     why = refused("ws://127.0.0.1:" + port + "/v3/stream?token=short");
@@ -1930,8 +1944,277 @@ TEST_CASE("live/net: refusals and bad links fail the attach with the reason") {
     REQUIRE_MESSAGE(caliper_core_live_attach_url(
                         core, (p.url() + "&session=" + p.id.id).c_str()) == 1, caliper_core_last_error(core));
     CHECK(status(core).pending == 0);
+    CHECK(status(core).session == p.id.id);
     CHECK(poll_until(core, [&] { return status(core).views == 5; }));
     guard.close();
+}
+
+TEST_CASE("live/net: stream diagnostics keep private link data out of the core log") {
+    std::string no_gpu;
+    LogLines log;
+    FakeProducer p;
+    p.auto_attach = false;
+    CaliperCore* core = net_core(640, 480, &no_gpu, &log);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+
+    SUBCASE("a malformed upgrade reports the local cause and endpoint") {
+        p.malformed_upgrade = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find(p.url().substr(0, p.url().find('?')) + ": malformed upgrade response") != std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("the connection drops after HELLO without a close frame") {
+        p.drop_on_hello = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("without a close frame") != std::string::npos);
+        CHECK(why.find("the server closed") == std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("the peer quotes the request target before attachment") {
+        p.close_on_hello = "refused /v3/stream?token=" + p.token;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find(p.token) == std::string::npos);
+        CHECK(log.has(why));
+    }
+    SUBCASE("a peer close reason that resembles a socket error stays private") {
+        p.close_on_hello = "recv: synthetic peer text";
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
+        const std::string why = caliper_core_last_error(core);
+        CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find("synthetic peer text") == std::string::npos);
+        CHECK_FALSE(log.has("synthetic peer text"));
+    }
+    SUBCASE("control results retain literal query markers while the App filters its log") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERPRETATION};
+        p.welcome_control = true;
+        p.script31 = true;
+        p.defer_controls = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(rc != nullptr);
+        REQUIRE(poll_until(core, [&] { return rc->have(); }));
+        REQUIRE(rc->pause());
+        REQUIRE(rc->step(1));
+        REQUIRE(rc->run("save"));
+        const auto queued = rc->interpret("trace.status", Json::object(), 0);
+        REQUIRE(queued.find("request_id"));
+        const auto request = uint32_t(queued.find("request_id")->as_double());
+        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 4; }); }));
+        const std::string saved = "saved the example with the literal ?token=";
+        const auto error = Json::object_of({{"code", "missing&token="}, {"message", "expected the label ?token="}});
+        p.call([&](FakeProducer& f) {
+            wire::ControlReply pause;
+            pause.request_id = f.controls_in[0].request_id;
+            pause.op = CALIPER_NET_OP_PAUSE;
+            pause.status = CALIPER_NET_STATUS_ERROR;
+            pause.error = Json::object();
+            pause.error.set("code", CALIPER_NET_ERR_FORBIDDEN);
+            pause.error.set("message", "cannot pause " + f.url());
+            f.send(pause);
+
+            wire::Error step;
+            step.in_reply_to = CALIPER_NET_MSG_CONTROL;
+            step.request_id = f.controls_in[1].request_id;
+            step.code = f.token;
+            step.message = "cannot step " + f.url();
+            f.send(step);
+
+            wire::ControlReply trace;
+            trace.request_id = f.controls_in[3].request_id;
+            trace.op = CALIPER_NET_OP_INTERPRET;
+            trace.status = CALIPER_NET_STATUS_ERROR;
+            trace.error = error;
+            f.send(trace);
+
+            wire::ControlReply save;
+            save.request_id = f.controls_in[2].request_id;
+            save.op = CALIPER_NET_OP_RUN;
+            save.status = CALIPER_NET_STATUS_OK;
+            save.message = saved;
+            f.send(save);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->action_result("save") != nullptr; }));
+        CHECK(rc->counts().refused == 2);
+        CHECK(rc->notice().text == "step: " + p.token + ": cannot step " + p.url());
+        CHECK_FALSE(rc->action_result("save")->error);
+        CHECK(rc->action_result("save")->text == saved);
+        const auto result = rc->interpret("trace.status", Json::object(), request);
+        REQUIRE(result.find("error"));
+        CHECK(*result.find("error") == error);
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        auto lines = rc->take_log();
+        CHECK(std::count(lines.begin(), lines.end(), "refused pause: forbidden: cannot pause " + p.url()) == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "refused " + rc->notice().text) == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "save: " + saved) == 1);
+        for (auto& line : lines) line = net->display_text(line, "control update (private)");
+        CHECK(std::count(lines.begin(), lines.end(), "control update (private)") == 3);
+        for (const auto& line : lines) {
+            CHECK(line.find(p.token) == std::string::npos);
+            CHECK(line.find("?token=") == std::string::npos);
+        }
+    }
+    SUBCASE("selection details and program refusals retain literal query markers") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_SELECTION, CALIPER_NET_CAP_PROGRAMS};
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(net != nullptr);
+        REQUIRE(rc != nullptr);
+        wire::Error refusal;
+        refusal.in_reply_to = CALIPER_NET_MSG_PROGRAM;
+        refusal.request_id = 1;
+        refusal.code = "unknown&token=";
+        refusal.message = "unknown label ?token=";
+        p.call([&](FakeProducer& f) {
+            f.send(refusal);
+            wire::Selection selection;
+            selection.space = "samples";
+            selection.items.push(1);
+            selection.details_error = "no details for the label ?token=";
+            f.send(selection);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->details() != nullptr; }));
+        CHECK(rc->details()->details_error == "no details for the label ?token=");
+        const auto answers = net->take_program_answers();
+        REQUIRE(answers.size() == 1);
+        CHECK(answers.front().request_id == refusal.request_id);
+        CHECK(answers.front().error_code == refusal.code);
+        CHECK(answers.front().error_message == refusal.message);
+    }
+    SUBCASE("text controls keep their values while the App omits private log text") {
+        p.auto_attach = true;
+        p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_TEXT_PARAMS};
+        p.welcome_control = true;
+        p.defer_controls = true;
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
+        auto* rc = caliper_live_controls(core);
+        REQUIRE(rc != nullptr);
+        const std::string current = "run-" + p.token;
+        const std::string pending = "next&token=another-synthetic-marker";
+        p.call([&](FakeProducer& f) {
+            wire::Controls c;
+            c.run.set("state", CALIPER_NET_RUN_RUNNING);
+            Json param = Json::object();
+            param.set("name", "prompt");
+            param.set("type", CALIPER_NET_PARAM_TEXT);
+            param.set("value", current);
+            param.set("pending", pending);
+            c.params.push(param);
+            param.set("name", "caption");
+            param.set("value", "ordinary text");
+            param.set("pending", "next caption");
+            c.params.push(param);
+            f.send(c);
+        });
+        REQUIRE(poll_until(core, [&] { return rc->have(); }));
+        REQUIRE(rc->state().params.size() == 2);
+        CHECK(rc->state().params.front().value == Json(current));
+        CHECK(rc->state().params.front().pending == Json(pending));
+        REQUIRE(rc->set("prompt", Json("new text")));
+        REQUIRE(rc->set("caption", Json("new caption")));
+        REQUIRE(wait_until([&] { return p.call([](FakeProducer& f) { return f.controls_in.size() == 2; }); }));
+        p.call([](FakeProducer& f) {
+            for (const auto& request : f.controls_in) {
+                wire::ControlReply reply;
+                reply.request_id = request.request_id;
+                reply.op = request.op;
+                reply.status = CALIPER_NET_STATUS_OK;
+                reply.value = request.name == "prompt" ? Json(f.url()) : request.value;
+                f.send(reply);
+            }
+        });
+        REQUIRE(poll_until(core, [&] { return rc->counts().replies == 2; }));
+        CHECK(rc->shown_value(rc->state().params.front()) == Json(p.url()));
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        auto lines = rc->take_log();
+        for (auto& line : lines) line = net->display_text(line, "control update (private)");
+        CHECK(std::count(lines.begin(), lines.end(), "control update (private)") == 3);
+        CHECK(std::count(lines.begin(), lines.end(), "param caption = ordinary text") == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "param caption pending next caption") == 1);
+        CHECK(std::count(lines.begin(), lines.end(), "set caption = new caption") == 1);
+        for (const auto& line : lines) {
+            CHECK(line.find(p.token) == std::string::npos);
+            CHECK(line.find("token=") == std::string::npos);
+        }
+    }
+    SUBCASE("the requested session is absent and the server quotes it in an error") {
+        const std::string missing = "private-missing-run";
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, (p.url() + "&session=" + missing).c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return log.has("the server does not have the requested session"); }));
+        CHECK(status(core).pending == 1);
+        wire::Error e;
+        e.in_reply_to = CALIPER_NET_MSG_ATTACH;
+        e.code = CALIPER_NET_ERR_UNKNOWN_SESSION;
+        e.message = "no session '" + missing + "'";
+        p.call([&](FakeProducer& f) { f.send(e); });
+        REQUIRE(poll_until(core, [&] { return log.has(CALIPER_NET_ERR_UNKNOWN_SESSION); }));
+        e.code = missing;   // Even the code can contain peer text.
+        p.call([&](FakeProducer& f) { f.send(e); });
+        REQUIRE(poll_until(core, [&] { return log.has("the server reported a stream error"); }));
+        CHECK_FALSE(log.has(missing));
+    }
+    SUBCASE("session status and display names through Detach") {
+        std::string logged_id, app_name;
+        SUBCASE("the selected session ID contains the token") {
+            p.id.id = "run-" + p.token + "-1";
+            p.id.script = p.id.id + ".py";
+            logged_id = app_name = p.url().substr(0, p.url().find('?'));
+        }
+        SUBCASE("ordinary session and script names stay visible") {
+            logged_id = p.id.id;
+            app_name = p.id.script;
+        }
+        // Only an ATTACH with the exact ID makes this producer send VIEWS.
+        p.views = Json::array();
+        p.start();
+        REQUIRE(caliper_core_live_attach_url(core, (p.url() + "&session=" + p.id.id).c_str()) == 1);
+        REQUIRE(poll_until(core, [&] { return !status(core).pending; }));
+        const auto st = status(core);
+        CHECK(st.session == p.id.id);
+        CHECK(st.script == p.id.script);
+
+        const auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        REQUIRE(net != nullptr);
+        CHECK(net->display_text(st.script, st.session) == app_name);
+        CHECK(net->display_text("", st.session) == logged_id);
+        CHECK(log.has("attached to the stream of session '" + logged_id + "'"));
+
+        // The API detach is silent. Draw the status controls on the offscreen
+        // canvas and press Detach to exercise the core's detach log.
+        core->canvas_mode = caliper_host::HostRenderer::CANVAS_WINDOW;
+        caliper_core_frame(core);
+        auto* window = ImGui::FindWindowByName("live###caliper.live.status");
+        REQUIRE(window != nullptr);
+        ImGui::ActivateItemByID(window->GetID("Detach"));
+        caliper_core_frame(core);
+        core->canvas_mode = caliper_host::HostRenderer::CANVAS_OFFSCREEN;
+        CHECK(status(core).session == p.id.id);
+        REQUIRE(caliper_core_live_poll(core) == -1);
+        CHECK(status(core).attached == 0);
+        CHECK(std::string(status(core).session).empty());
+        CHECK(log.has("detached from session '" + logged_id + "'"));
+    }
+    CHECK_FALSE(log.has(p.token));
+    CHECK_FALSE(log.has("?token="));
 }
 
 TEST_CASE("live/net: after a dropped connection the stream reconnects; views and the series continue") {

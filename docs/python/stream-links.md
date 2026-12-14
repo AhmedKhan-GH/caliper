@@ -69,6 +69,8 @@ caliper --url "ws://127.0.0.1:8765/v3/stream?token=$TOKEN"
 caliper-viewer --headless --url "ws://127.0.0.1:8765/v3/stream?token=$TOKEN" --exit-after 5 --stats
 ```
 
+On macOS, use a private pipe with `--url -` to keep the app's link out of process arguments. See [SSH Stream Attachment](../reference/cli.md#ssh-stream-attachment) for the command.
+
 The viewer subscribes to every view with its default data view. If the script stops or the connection drops, views keep their last rendered pixels and display a session-ended status.
 
 ## Hub Setup
