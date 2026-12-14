@@ -517,7 +517,8 @@ def find_windows_sdk_tool(
             continue
         return cand
 
-    on_path = shutil.which(tool_name, path=env_map.get("PATH"))
+    search_path = env_map.get("PATH") if env is None else env_map.get("PATH", "")
+    on_path = shutil.which(tool_name, path=search_path) if search_path else None
     if on_path:
         cand = Path(on_path)
         ver = resolve_sdk_tool_version(cand)
