@@ -815,7 +815,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     // Stage 2: run 2 warm intermediate (~40 ms) passes so GPU clocks boost and settle, then
-    // subtract constant command-buffer overhead to compute the boosted marginal slope.
+    // re-measure kShortN while boosted so cold Stage 1 clocks cannot collapse the marginal slope.
     const uint32_t raw_mid_n = static_cast<uint32_t>(std::clamp(
         std::ceil(static_cast<double>(kShortN) * 40.0 / std::max(t_short, 1e-3)),
         static_cast<double>(kMidMinN), static_cast<double>(kMidMaxN)));
@@ -834,17 +834,31 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
         t_mid = (step == 4) ? st.last_pass_ms : std::min(t_mid, st.last_pass_ms);
     }
 
-    const double slope = (n_mid > kShortN && t_mid > t_short + 1.0)
-                             ? (t_mid - t_short) / static_cast<double>(n_mid - kShortN)
-                             : (std::max(t_mid, 0.05) / static_cast<double>(n_mid));
+    w[1] = static_cast<float>(kShortN);
+    frame.step = 6;
+    REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &cal_pass, &e) == CALIPER_PRODUCER_OK);
+    REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
+    CHECK(cal_pass.ran == 1);
+    REQUIRE(st.runs == 6);
+    REQUIRE(st.last_pass_ms > 0.0);
+    CHECK(cal_pass.gpu_ms == st.last_pass_ms);
+    CHECK(cal_pass.wall_ms >= st.last_pass_ms);
+    const double t_warm_short = st.last_pass_ms;
+    const double t_base = std::min(t_short, t_warm_short);
+
+    const double avg_slope = std::max(t_mid, 0.05) / static_cast<double>(n_mid);
+    const double raw_slope = (n_mid > kShortN && t_mid > t_base + 1.0)
+                                 ? (t_mid - t_base) / static_cast<double>(n_mid - kShortN)
+                                 : avg_slope;
+    const double slope = std::max(0.5 * avg_slope, raw_slope);
     const double raw_long = static_cast<double>(n_mid) + std::ceil(std::max(0.0, 450.0 - t_mid) / slope);
     const uint32_t n_long = static_cast<uint32_t>(std::clamp(
         raw_long, static_cast<double>(n_mid), static_cast<double>(kLongMaxN)));
     w[1] = static_cast<float>(n_long);
-    MESSAGE("calibration: ", kShortN, " iterations=", t_short, " ms, ", n_mid, " iterations=", t_mid,
-            " ms; the long pass runs ", w[1], " of them");
+    MESSAGE("calibration: ", kShortN, " iterations=", t_short, " ms (warm=", t_warm_short, " ms, base=", t_base,
+            " ms), ", n_mid, " iterations=", t_mid, " ms; the long pass runs ", w[1], " of them");
 
-    frame.step = 6;
+    frame.step = 7;
     caliper_producer_pass pass{};
     const auto t0 = clock::now();
     REQUIRE(caliper_producer_run(f.rt, &prog, 1, &frame, &pass, &e) == CALIPER_PRODUCER_OK);
@@ -853,7 +867,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     REQUIRE(caliper_producer_read_status(f.rt, prog, &st) == CALIPER_PRODUCER_OK);
     MESSAGE("the long pass took ", st.last_pass_ms, " ms of GPU time; the run waited ", waited_ms, " ms");
     CHECK(st.state == CALIPER_PRODUCER_RUNNING);
-    CHECK(st.runs == 6);
+    CHECK(st.runs == 7);
     CHECK(st.stop_code == nullptr);
     CHECK(st.last_pass_ms >= 300.0);
     CHECK(pass.wall_ms >= st.last_pass_ms);
