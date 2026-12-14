@@ -19,7 +19,9 @@
 // names it lists under its own "/<token>-" prefix (plus the active rows of its
 // control table) are unlinked and the file is removed. A token another live
 // client has since re-opened is left alone (only the stale file goes).
+#include "audio/audio_gate.h"
 #include "caliper/live.h"
+#include "caliper/live_net.h"
 #include "live/live_metal.h"
 #include "live/live_shm.h"
 #include "live/live_source.h"
@@ -398,6 +400,12 @@ public:
             restore(*m);
             return false;
         }
+        if (m->kind == CALIPER_LIVE_KIND_AUDIO &&
+            (meta.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ ||
+             meta.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)) {
+            restore(*m);
+            return false;
+        }
         m->cur = s;
         fill(*m, s, meta, out);
         return true;
@@ -505,6 +513,7 @@ private:
         out->slot = s;
         out->seq = meta.seq;
         out->stamp_ns = meta.stamp_ns;
+        out->sample_rate = (m.kind == CALIPER_LIVE_KIND_AUDIO) ? meta.sample_rate : 0u;
     }
 
     Mapped* find(uint64_t key) {
@@ -518,8 +527,10 @@ private:
         if (e.struct_size < sizeof(CaliperLiveViewEntry) || !e.view_id || e.view_id > kMaxViewId ||
             e.segment != seg_name(session_, e.view_id))
             return false;
-        if (e.kind < CALIPER_LIVE_KIND_HEATMAP || e.kind > CALIPER_LIVE_KIND_HISTOGRAM ||
-            e.ndim < 1 || e.ndim > 4 || e.slot_count != kind_slots(e.kind))
+        const bool valid_kind =
+            (e.kind >= CALIPER_LIVE_KIND_HEATMAP && e.kind <= CALIPER_LIVE_KIND_HISTOGRAM) ||
+            (e.kind == CALIPER_LIVE_KIND_AUDIO && caliper_audio::enabled());
+        if (!valid_kind || e.ndim < 1 || e.ndim > 4 || e.slot_count != kind_slots(e.kind))
             return false;
         switch (e.kind) {
             case CALIPER_LIVE_KIND_HEATMAP:
@@ -531,6 +542,13 @@ private:
             case CALIPER_LIVE_KIND_POINTS:
                 if (e.dtype != CALIPER_DT_F32 || e.ndim != 2 || e.shape[1] != 3 ||
                     (e.aux_count && e.aux_count != e.shape[0]))
+                    return false;
+                break;
+            case CALIPER_LIVE_KIND_AUDIO:
+                if (e.dtype != CALIPER_DT_F32 || e.ndim != 2 ||
+                    e.shape[0] < 1 || e.shape[0] > (int64_t)CALIPER_NET_AUDIO_MAX_FRAMES ||
+                    e.shape[1] < 1 || e.shape[1] > (int64_t)CALIPER_NET_AUDIO_MAX_CHANNELS ||
+                    (uint64_t)e.shape[0] > CALIPER_NET_RESOURCE_MAX_BYTES / ((uint64_t)e.shape[1] * sizeof(float)))
                     return false;
                 break;
             default:  // Series and histogram.

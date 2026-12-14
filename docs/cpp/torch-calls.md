@@ -46,11 +46,16 @@ bool series(const torch::Tensor& values, const std::string& name, const SeriesOp
 bool histogram(Session& s, const torch::Tensor& values, const std::string& name, const HistogramOptions& opts = {});
 bool histogram(const torch::Tensor& values, const std::string& name, const HistogramOptions& opts = {});
 
+bool audio(Session& s, const std::string& name, const torch::Tensor& samples, int sample_rate,
+           const AudioOptions& opts = {});
+bool audio(const std::string& name, const torch::Tensor& samples, int sample_rate,
+           const AudioOptions& opts = {});
+
 void publish(Session& s, const std::string& name, const torch::Tensor& tensor);
 void publish(const std::string& name, const torch::Tensor& tensor);
 ```
 
-Each overload converts tensor arguments through `from_torch()` and forwards to the same-name `Session` method.
+Each view overload converts tensor arguments through `from_torch()` and forwards to the same-name `Session` method. The `audio()` overloads check tensor metadata and return `false` before device synchronization or host copy when audio is off on the session.
 
 For [Linux CUDA snapshots](zero-copy-tensors.md#linux-cuda-snapshots), call the view on the stream that writes the source. If another stream supplies data or labels, order that work before the call. Order subsequent changes after the call on the same stream. Both default and explicit streams work. Keep external streams valid until their work completes. A view call that writes a CUDA slot rejects CUDA graph capture because a replay can outlive the slot. `from_torch()` and `publish()` accept a tensor during capture.
 

@@ -87,6 +87,7 @@ class Kind(enum.IntEnum):          # CaliperLiveKind
     SCENE = 6                      # 3.2 draft, capability "scenes" (see the 3.2 block)
     TEXT = 7                       # 3.2 draft, capability "text"
     BARS = 8                       # 3.2 draft, capability "bars"
+    AUDIO = 9                      # 3.2 draft, capability "audio"
 
 
 class DType(enum.IntEnum):         # CaliperDType
@@ -159,6 +160,11 @@ CAP_ARROW_IPC = "arrow_ipc"
 CAP_CONTROLS = "controls"                  # 3.1
 CAP_SELECTION = "selection"                # 3.1
 CAP_FINISHED_RUNS = "finished_runs"        # 3.2: CONTROLS run state "finished"
+CAP_AUDIO = "audio"                        # 3.2 draft: kind audio (9)
+AUDIO_MIN_RATE_HZ = 8000
+AUDIO_MAX_RATE_HZ = 192000
+AUDIO_MAX_CHANNELS = 2
+AUDIO_MAX_FRAMES = 16760832                # largest mono clip within RESOURCE_MAX_BYTES
 
 PART_POINTS, PART_LINES, PART_ARROWS, PART_BOXES = "points", "lines", "arrows", "boxes"
 PART_MESH, PART_IMAGE, PART_CAMERA = "mesh", "image", "camera"

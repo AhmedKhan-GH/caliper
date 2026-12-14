@@ -70,6 +70,7 @@ int Session::attached() const;
 | `session_id` | `std::string` | empty | Session identifier (auto-generated `clp-<pid>-<hex>` when empty) |
 | `control` | `bool` | `true` | Allow connected loopback clients to issue run-control mutations |
 | `programs` | `bool` | `true` | Advertise GPU derive program support in `WELCOME` |
+| `audio` | `std::optional<bool>` | unset | Enable or force off Wire 3.2 `audio` negotiation (reads `CALIPER_AUDIO` when unset) |
 | `max_connections` | `int` | `64` | Maximum concurrent TCP connections (`kDefaultMaxConnections`) |
 | `series_retain` | `size_t` | `1048576` | Retained float history per series (`kSeriesNetworkRetain`, floor `4096`) |
 | `assets_dir` | `std::string` | empty | Optional folder of static Caliper Web files served over HTTP |
@@ -95,4 +96,5 @@ bool Session::wait_connected(int timeout_ms = kDefaultWaitConnectedMs) const;
 | `session_id` | `std::string` | empty | Proposed session ID (hub appends `-2`, `-3` on live collision) |
 | `control` | `bool` | `true` | Accept run controls forwarded by a hub started with `--allow-control` |
 | `programs` | `bool` | `true` | Advertise GPU derive program support to the hub |
+| `audio` | `std::optional<bool>` | unset | Enable or force off Wire 3.2 `audio` negotiation (reads `CALIPER_AUDIO` when unset) |
 | `series_retain` | `size_t` | `1048576` | Retained float history per series (`kSeriesNetworkRetain`, floor `4096`) |

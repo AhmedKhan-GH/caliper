@@ -5,7 +5,7 @@ figure: none
 
 # View and Data Calls
 
-View calls on `caliper::Session` publish heatmaps, images, point clouds, scalar series, histograms, multi-source offers, and named GPU tensors. Free functions in `namespace caliper` forward to `default_session()` unless noted as `Session`-only below.
+View calls on `caliper::Session` publish heatmaps, images, point clouds, scalar series, histograms, audio clips, multi-source offers, and named GPU tensors. Free functions in `namespace caliper` forward to `default_session()` unless noted as `Session`-only below.
 
 ## `show`
 
@@ -61,6 +61,19 @@ bool histogram(const TensorView& values, const std::string& name, const Histogra
 ```
 
 Bins all finite values of `values` into equal-width buckets. `HistogramOptions` holds `bins` (default `kDefaultHistogramBins`, `64`), `min` (`std::optional<double>`), `max` (`std::optional<double>`), and `rate_hz` (`std::optional<double>`).
+
+## `audio`
+
+```cpp
+bool audio(const std::string& name, const float* samples, size_t frames, int channels,
+           int sample_rate, const AudioOptions& opts = {});
+bool audio(const std::string& name, const TensorView& samples, int sample_rate,
+           const AudioOptions& opts = {});
+void Session::enable_audio(bool enabled);
+bool Session::audio_enabled() const;
+```
+
+Publishes frames-first float32 PCM audio with 1 or 2 channels and a sample rate from 8000 to 192000 Hz. Audio stays off by default. Enable audio with `CALIPER_AUDIO=1`, `ServeOptions::audio = true`, `ConnectOptions::audio = true`, or `Session::enable_audio(true)`. When audio is off, `audio()` checks argument metadata and returns `false` with no device copy or network send. `AudioOptions` holds `rate_hz` (`std::optional<double>`).
 
 ## Offers and Data Views
 

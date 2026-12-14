@@ -57,6 +57,16 @@ A `series` is the exception. Every call appends its values on every attached rou
       show_root_heading: false
       show_root_toc_entry: false
 
+[](){#caliper.audio}
+## `audio`
+
+Audio stays off by default. Set `CALIPER_AUDIO=1` in the environment to enable audio publication and wire capability negotiation. When audio is off, `caliper.audio` checks argument metadata and returns `False`. It performs no GPU synchronization, host copy, or route creation.
+
+::: caliper.audio
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+
 [](){#caliper.watch}
 ## `watch`
 

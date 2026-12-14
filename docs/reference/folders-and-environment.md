@@ -86,6 +86,8 @@ The `caliper` executable reads these. The first six are development hooks.
 | `CALIPER_DISPLAY_FONT` | `path` | Unset | Sets the path of the display font file in place of `CaliperDisplay-Regular.otf`. |
 | `CALIPER_HUB_FILE` | `path` | Unset | Sets the path of the hub file that `caliper serve` writes and `caliper.connect()` reads. Settings file: `hub.json`. |
 | `CALIPER_API` | `bool` | `0` | Set to `1` to serve [Caliper API](../agents/http-api.md) as `--api` does. Caliper App ignores it on Windows ([Windows Limits](cli.md#windows-limits)). Settings file: `api.json`. |
+| `CALIPER_AUDIO` | `bool` | `0` | Set to `1` to enable audio publication, wire `audio` negotiation, HTTP `/v0/audio`, playback engines, and the Luau `audio` API. |
+| `CALIPER_AUDIO_BACKEND` | `string` | Unset | Selects the desktop audio backend: empty or `auto` for native OS audio, or `null` for headless `ma_backend_null`. |
 | `CALIPER_SDK_DIR` | `path` | Unset | Sets the installed Caliper SDK prefix that [`caliper build`](instrument-commands.md#caliper-build) uses. |
 | `CALIPER_CMAKE` | `path` | Unset | Sets the CMake executable path that `caliper build` runs in place of `cmake` on `PATH`. |
 | `CALIPER_TORCH_DIR` | `path` | Unset | Sets a local LibTorch root or CMake prefix for CMake and Caliper SDK and skips the shared-cache download. |

@@ -97,6 +97,21 @@ bool view_entry(const Json& v, ViewInfo* out) {
     if (items && items->is_string()) vi.items = items->as_string();
     const Json* recorded = v.find("recorded");   // 3.2 draft
     if (recorded && !recorded->is_null() && !is_recorded(*recorded)) return false;
+    if (vi.kind == CALIPER_NET_KIND_AUDIO) {   // 3.2 draft: audio view entry
+        const Json* sr = v.find("sample_rate");
+        if (!sr || !int_in(*sr, CALIPER_NET_AUDIO_MIN_RATE_HZ, CALIPER_NET_AUDIO_MAX_RATE_HZ)) return false;
+        vi.sample_rate = u32(*sr);
+        if (vi.sources.size() != 1) return false;
+        const SourceInfo& src = vi.sources[0];
+        if (src.name != "samples" || src.dtype != "f32" || src.dims.size() != 2) return false;
+        if (src.dims[0].name != "frame" || src.dims[1].name != "channel") return false;
+        const uint64_t frames = src.dims[0].size;
+        const uint64_t channels = src.dims[1].size;
+        if (frames < 1 || frames > CALIPER_NET_AUDIO_MAX_FRAMES) return false;
+        if (channels < 1 || channels > CALIPER_NET_AUDIO_MAX_CHANNELS) return false;
+        if (frames > CALIPER_NET_RESOURCE_MAX_BYTES / (channels * 4)) return false;
+        if (def && !def->is_null() && (!def->is_object() || def->size() != 0)) return false;
+    }
     if (out) *out = std::move(vi);
     return true;
 }
@@ -262,11 +277,23 @@ void check_payload(Snapshot& s) {
         case CALIPER_NET_KIND_POINTS: want_dt = CALIPER_NET_DTYPE_F32; want_rank = 2; break;
         case CALIPER_NET_KIND_HISTOGRAM: want_dt = CALIPER_NET_DTYPE_F32; want_rank = 1; break;
         case CALIPER_NET_KIND_BARS: want_dt = CALIPER_NET_DTYPE_F32; want_rank = 1; break;   // 3.2 draft
+        case CALIPER_NET_KIND_AUDIO: want_dt = CALIPER_NET_DTYPE_F32; want_rank = 2; break;  // 3.2 draft
         default: return;   // an unknown kind: the caller ignores it
     }
     if (d.dtype != want_dt || d.shape.size() != want_rank)
         bad("kind " + std::to_string(s.kind) + ": 'data' is dtype " + std::to_string(d.dtype) + " rank " +
             std::to_string(d.shape.size()));
+    if (s.kind == CALIPER_NET_KIND_AUDIO) {
+        if (d.encoding != CALIPER_NET_ENCODING_RAW) bad("audio 'data' must use RAW encoding");
+        const int64_t frames = d.shape[0], channels = d.shape[1];
+        if (frames < 1 || frames > (int64_t)CALIPER_NET_AUDIO_MAX_FRAMES)
+            bad("audio 'data' must have 1 to " + std::to_string(CALIPER_NET_AUDIO_MAX_FRAMES) + " frames");
+        if (channels < 1 || channels > (int64_t)CALIPER_NET_AUDIO_MAX_CHANNELS)
+            bad("audio 'data' must be frames-first (F, C) with 1 or 2 channels");
+        if ((uint64_t)frames > CALIPER_NET_RESOURCE_MAX_BYTES / ((uint64_t)channels * 4ull) ||
+            d.size > CALIPER_NET_RESOURCE_MAX_BYTES)
+            bad("audio 'data' exceeds maximum byte limit");
+    }
     if (s.kind == CALIPER_NET_KIND_IMAGE && d.shape[2] != 4) bad("an image's 'data' is (H, W, 4)");
     if (s.kind == CALIPER_NET_KIND_BARS && (d.shape[0] < 1 || d.shape[0] > (int64_t)CALIPER_NET_MAX_BARS))
         bad("a bar chart has 1 to 4096 bars, got " + std::to_string(d.shape[0]));
@@ -318,6 +345,16 @@ Snapshot snapshot(const Frame& f) {
         }, "2 or 3"))
         s.points_dims = (int64_t)v->as_double();
     if (const Json* v = opt(m, "label_count", is_uint, "an unsigned integer")) s.label_count = u64(*v);
+    if (s.kind == CALIPER_NET_KIND_AUDIO) {   // 3.2 draft: audio snapshot
+        s.sample_rate = u32(req(m, "sample_rate", [](const Json& x) {
+            return int_in(x, CALIPER_NET_AUDIO_MIN_RATE_HZ, CALIPER_NET_AUDIO_MAX_RATE_HZ);
+        }, "an integer from 8000 to 192000"));
+        if (!s.stats.empty()) {
+            if (s.stats.size() != 3 || !std::isfinite(s.stats[0]) || !std::isfinite(s.stats[1]) ||
+                !std::isfinite(s.stats[2]))
+                bad("audio 'stats' must be [min, max, rms] of 3 finite floats");
+        }
+    }
     if (!s.empty) check_payload(s);
     snapshot_32(f, s);   // 3.2 draft
     return s;
@@ -468,6 +505,7 @@ Encoded to_meta(const Message& msg) {
         if (s->cursor) m.set("cursor", *s->cursor);
         if (s->empty) m.set("empty", true);
         if (!s->cadence.is_null()) m.set("cadence", s->cadence);
+        if (s->sample_rate > 0) m.set("sample_rate", s->sample_rate);
         if (!s->empty) e.sections.push_back(named(s->data, "data"));
         if (s->aux) e.sections.push_back(named(*s->aux, "aux"));
         if (s->colors) e.sections.push_back(named(*s->colors, "colors"));
