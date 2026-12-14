@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 REGISTRY_DIR_REL = "registry"
-REPO_BLOB_URL = "https://github.com/AhmedKhan-GH/caliper/blob/main"
+REPO_BLOB_URL = "https://github.com/sternbild-org/caliper/blob/main"
 
 VERSIONS_CMAKE_REL = "cmake/caliper_versions.gen.cmake"
 VERSIONS_CPP_REL = "src/caliper_versions.gen.h"

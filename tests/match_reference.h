@@ -84,7 +84,8 @@ inline const std::string& os_build() {
 }
 
 inline const char* profile(const char* adapter, const std::string& build) {
-    if (adapter && std::strcmp(adapter, "Apple Paravirtual device") == 0 && build == "24H232")
+    if (adapter && std::strcmp(adapter, "Apple Paravirtual device") == 0 &&
+        (build == "24H232" || build == "24H241"))
         return "metal-paravirtual-24H232";
     return "";
 }

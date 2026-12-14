@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="https://ahmedkhan-gh.github.io/caliper/"><b>Website</b></a> ·
-  <a href="https://ahmedkhan-gh.github.io/caliper/docs/">Documentation</a> ·
-  <a href="https://ahmedkhan-gh.github.io/caliper/examples/">Examples</a> ·
+  <a href="https://sternbild-org.github.io/caliper/"><b>Website</b></a> ·
+  <a href="https://sternbild-org.github.io/caliper/docs/">Documentation</a> ·
+  <a href="https://sternbild-org.github.io/caliper/examples/">Examples</a> ·
   <a href="docs/roadmap/milestones.md">Roadmap</a>
 </p>
 
@@ -82,14 +82,14 @@ Packaged releases run on Apple Silicon Macs with macOS 14 Sonoma or later. [Inst
 Run this command in a terminal to install the latest release.
 
 ```sh
-curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/sternbild-org/caliper/releases/latest/download/install.sh | sh
 ```
 
 The script installs Caliper App and creates a private Python 3.12 environment for Caliper Py. It links the `caliper` command in `~/.local/bin` and adds that directory to `PATH` in `~/.zprofile`. Open Caliper App after the script finishes. If `caliper` is unavailable in the current shell, open a new zsh login shell or run `~/.local/bin/caliper`. Run the script again to upgrade in place.
 
 ### Disk Image
 
-Download `Caliper-macos-arm64.dmg` from the [latest release](https://github.com/AhmedKhan-GH/caliper/releases/latest). Open the disk image and drag `Caliper.app` to Applications. Open Caliper App. For a fresh install, use **Install** for **caliper Command** and **Set Up** for **Private Python Environment** in **First-Launch Setup**. If you skip a step, complete it later in **Settings** (`⌘,`).
+Download `Caliper-macos-arm64.dmg` from the [latest release](https://github.com/sternbild-org/caliper/releases/latest). Open the disk image and drag `Caliper.app` to Applications. Open Caliper App. For a fresh install, use **Install** for **caliper Command** and **Set Up** for **Private Python Environment** in **First-Launch Setup**. If you skip a step, complete it later in **Settings** (`⌘,`).
 
 `Caliper.app` and `Caliper-macos-arm64.dmg` carry ad-hoc code signatures. If macOS blocks the first open after a browser download, follow [First Open Without Signing](docs/introduction/installation.md#first-open-without-signing).
 
@@ -227,7 +227,7 @@ For a PNG capture, use the [pinned screenshot launcher](https://github.com/Ahmed
 
 ### Circuit Trace
 
-Circuit Trace shows attribution graphs and feature steering for Gemma 2 2B. Home shows its installation status under **Demos**. Use the CLI in the pinned Circuit Trace repository to start the view. See the [examples page](https://ahmedkhan-gh.github.io/caliper/examples/).
+Circuit Trace shows attribution graphs and feature steering for Gemma 2 2B. Home shows its installation status under **Demos**. Use the CLI in the pinned Circuit Trace repository to start the view. See the [examples page](https://sternbild-org.github.io/caliper/examples/).
 
 ## Interfaces
 

@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths-ignore: ['site/**', 'docs/**', 'design/**', 'roadmap/**', 'candidates/**', 'mkdocs.yml', '**.md',
                    '.github/workflows/pages.yml']
+  merge_group:
+    types: [checks_requested]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -80,7 +82,7 @@ jobs:
   # skips its later steps when that step fails.
   #   - macos-package:      packaged Apple Silicon Caliper.app + wheel release build and
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
-  #   - windows:            ready code pull requests, pushes to main, manual dispatches, and nightly runs.
+  #   - windows:            ready code pull requests, merge groups, pushes to main, manual dispatches, and nightly runs.
   macos-build:
     # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
     # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
@@ -183,6 +185,8 @@ jobs:
       # CALIPER_EMBED_PROBE_DIR, outside the checkout, then runs the copy in its
       # offscreen mode (Skipped when the runner has no usable GPU).
       - timeout-minutes: 45
+        env:
+          AGENT_TEST_PYTHON: ${{ !inputs.nightly && format('{0}/agent-py/bin/python', runner.temp) || '' }}
         run: >-
           cmake --preset release
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
@@ -192,6 +196,7 @@ jobs:
           -DCALIPER_CPP_PROBE_DIR="$RUNNER_TEMP/cpp-probe"
           -DCALIPER_ACCEPTANCE_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
           -DCALIPER_BUILDER_TEST_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
+          -D_CALIPER_CI_AGENT_TEST_PYTHON:INTERNAL="$AGENT_TEST_PYTHON"
           -DCALIPER_WGSL_FROM_SOURCE=ON
       # Every check below runs after this step when the build worked, also when an earlier check failed,
       # as it did when the checks were separate jobs. A failed build skips them all.
@@ -287,20 +292,20 @@ jobs:
           else
             cmake --build cmake-build-release --parallel --target caliper-agent-conformance caliper-acp-harness caliper_interp_piece_gpu
           fi
-      # builder_agent_py takes its Python from the CMake cache when CMake configures, so the one build folder
-      # is configured again with the light Python for this test and then with the full Python for the rest.
-      # A configure only: it compiles nothing, and no target is built between the two.
+      # Check the light Python after the build so an import failure or timeout affects only the agent tests.
       - timeout-minutes: 45
-        name: Use the agent Python for builder_agent_py
-        id: agentcfg
+        name: Check the agent Python for builder_agent_py
+        id: agent_python_check
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
-        run: cmake cmake-build-release -DCALIPER_BUILDER_TEST_PYTHON="$RUNNER_TEMP/agent-py/bin/python"
+        run: >-
+          "$RUNNER_TEMP/agent-py/bin/python" -I -c
+          "import numpy, pydantic_ai, anthropic, openai, pytest, acp.schema, xdist"
       # The caliper-agent pytest suite (src/builder/agent/tests/), including conformance and ACP
-      # schema validation. A skip here means CALIPER_BUILDER_TEST_PYTHON was not wired correctly.
+      # schema validation. A skip here means CI did not select the agent Python.
       # With pytest-xdist installed above, CMake wires -n auto --dist worksteal into builder_agent_py.
       - timeout-minutes: 45
         name: Builder agent Python tests
-        if: ${{ !cancelled() && steps.agentcfg.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.agent_python_check.outcome == 'success' }}
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/builder-agent-py.log"
@@ -316,10 +321,6 @@ jobs:
           name: macos-agent-ctest-log
           path: cmake-build-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
-      - timeout-minutes: 45
-        name: Use the full test Python again
-        if: ${{ !cancelled() && steps.agentcfg.outcome != 'skipped' }}
-        run: cmake cmake-build-release -DCALIPER_BUILDER_TEST_PYTHON="$RUNNER_TEMP/acceptance-py/bin/python"
       # The Python group. The native sender and the three extension modules go into python/caliper here,
       # after the C++ tests and builder_agent_py ran without them, as they did in separate jobs.
       - timeout-minutes: 45
@@ -1170,7 +1171,8 @@ jobs:
     if: >-
       ${{ github.event.pull_request.draft != true &&
           ((github.event_name == 'pull_request' && (needs.scope.result != 'success' || needs.scope.outputs.native != 'true')) ||
-           (!cancelled() && (github.event_name == 'pull_request' || github.event_name == 'push' ||
+           (!cancelled() && (github.event_name == 'merge_group' ||
+                            github.event_name == 'pull_request' || github.event_name == 'push' ||
                             github.event_name == 'workflow_dispatch' || inputs.nightly))) }}
     # CPU-only: USE_CUDA falls back when no toolkit is found (CMakeLists.txt
     # "USE_CUDA is ON but no CUDA toolkit found"), libtorch comes as the CPU

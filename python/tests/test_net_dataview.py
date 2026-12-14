@@ -322,6 +322,31 @@ def test_named_points_list_labels_with_cuda_default():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("point_device", ["cpu", "cuda:0"])
+def test_named_points_subscriber_with_cuda_default(named_points_server, point_device):
+    # The senders read host memory, whatever the caller's default device is.
+    coords = torch.arange(9, dtype=torch.float32, device="cpu").reshape(3, 3)
+    labels = [2, 0, 1]
+    z = coords.to(point_device)
+
+    def step():
+        with torch.device("cuda:0"):
+            caliper.points(z, labels, "emb", classes=3, rate=0, dims=("point",))
+
+    async def go():
+        async with Client(named_points_server) as c:
+            reply = await c.subscribe(1, "emb", {}, pump=step)
+            assert reply.error is None, reply.error
+            s = await c.expect(w.Snapshot, pump=step, pred=lambda m: m.sub == 1)
+            assert s.points_dims == 3 and s.label_count == 3
+            np.testing.assert_array_equal(arr(s), coords.numpy())
+            np.testing.assert_array_equal(s.aux.array(), labels)
+            np.testing.assert_array_equal(s.stats[2:], [0, 6, 1, 7, 2, 8])
+    run(go())
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_named_numpy_points_reject_cuda_labels_with_cuda_default():
     from caliper._net_dataview import Call, DataViewEngine
 

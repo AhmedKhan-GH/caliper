@@ -703,11 +703,13 @@ class NetRing:
             g.stages = [s for s in g.stages if s.busy]
             if len(g.stages) >= STAGE_SETS:
                 return None
-            pin = data.device.type != "cpu"
-            stage = Stage(key, torch.empty(data.shape, dtype=data.dtype, pin_memory=pin),
-                          None if aux is None else torch.empty(aux.shape, dtype=torch.float32,
-                                                               pin_memory=pin),
-                          torch.zeros(_wire.MAX_STATS, dtype=torch.float32, pin_memory=pin))
+            # The senders read these buffers as host memory, so the CPU is named: without a
+            # device, the caller's default device (torch.device("cuda") as a context, or
+            # torch.set_default_device) would put them on the GPU.
+            host = {"device": "cpu", "pin_memory": data.device.type != "cpu"}
+            stage = Stage(key, torch.empty(data.shape, dtype=data.dtype, **host),
+                          None if aux is None else torch.empty(aux.shape, dtype=torch.float32, **host),
+                          torch.zeros(_wire.MAX_STATS, dtype=torch.float32, **host))
             g.stages.append(stage)
         nb = data.device.type != "cpu"
         stage.data.copy_(data, non_blocking=nb)
@@ -867,7 +869,8 @@ class NetRing:
                 buf = b
                 break
         if buf is None:
-            buf = torch.empty(max(n, SERIES_CHUNK), dtype=torch.float32, pin_memory=pin)
+            # Host memory whatever the caller's default device is, as a stage's buffers.
+            buf = torch.empty(max(n, SERIES_CHUNK), dtype=torch.float32, device="cpu", pin_memory=pin)
         buf[:n].copy_(chunk, non_blocking=pin)                # casts to float32 if needed
         mps = dev.type == "mps"
         self.counters["series_chunks"] += 1

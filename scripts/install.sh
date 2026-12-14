@@ -1,11 +1,11 @@
 #!/bin/sh
 # Caliper installer for Apple Silicon macOS (Darwin arm64).
 # Usage:
-#   curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/sternbild-org/caliper/releases/latest/download/install.sh | sh
 #   sh install.sh [options]
 set -eu
 
-RELEASE_BASE_URL="${CALIPER_RELEASE_BASE_URL:-https://github.com/AhmedKhan-GH/caliper/releases/latest/download}"
+RELEASE_BASE_URL="${CALIPER_RELEASE_BASE_URL:-https://github.com/sternbild-org/caliper/releases/latest/download}"
 ARCHIVE_NAME="Caliper-macos-arm64.tar.gz"
 CHECKSUMS_NAME="SHA256SUMS"
 UV_VERSION="0.13.1"

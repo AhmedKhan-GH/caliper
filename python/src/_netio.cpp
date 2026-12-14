@@ -7,6 +7,9 @@
 #include <nanobind/stl/vector.h>
 
 #include "net/net_sender.h"
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include "renderer/cuda_driver.h"
+#endif
 
 namespace nb = nanobind;
 using caliper_net::ConnId;
@@ -49,6 +52,12 @@ nb::dict stats_to_dict(const NetSender::Stats& st) {
 }  // namespace
 
 NB_MODULE(_netio, m) {
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+    m.def("_cuda_device_capabilities", [](int ordinal) {
+        const auto probe = caliper_host::cudadrv::query_device(ordinal);
+        return nb::make_tuple(probe.ats_access, probe.shared_physical_memory);
+    }, nb::arg("ordinal"));
+#endif
     m.doc() = "The native sender of caliper.serve() (Caliper Net wire protocol v3); internal.";
     m.attr("MAX_CONTROL_PER_CONNECTION") = caliper_net::kMaxControlPerConn;
     m.attr("MAX_CONTROL_FRAMES") = caliper_net::kMaxControlFrames;

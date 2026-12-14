@@ -595,6 +595,24 @@ endif()
 # headless (l1-survey do-not-touch): the renderer/bridge join the graph only at
 # this layer. Metal/Vulkan backends link in per-OS exactly as they did in the
 # exe. Output name `caliper` -> libcaliper.a (no clash with the `caliper` exe).
+# POSIX session client and reader. The headless tests link this without the app
+# or viewer. The Apple buffer wrapper still uses the device selected by each caller.
+if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(caliper_live_posix OBJECT
+        src/host/live/live_client.cpp
+        src/host/live/live_session.cpp)
+    target_link_libraries(caliper_live_posix PUBLIC caliper::sdk caliper_app_paths caliper_net)
+    set_target_properties(caliper_live_posix PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    if(APPLE)
+        target_sources(caliper_live_posix PRIVATE src/host/live/live_metal.mm)
+        set_source_files_properties(src/host/live/live_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_target_properties(caliper_live_posix PROPERTIES
+            OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+        target_link_libraries(caliper_live_posix PUBLIC "-framework Foundation" "-framework Metal")
+    endif()
+endif()
+
 # src/host/live: the live-streaming attach (typed views fed from shared-memory
 # or network snapshots). Listed explicitly so new files enter libcaliper and
 # caliper_embed only by design; its .mm files compile with ARC like the backend.
@@ -614,9 +632,7 @@ set(CALIPER_LIVE_SOURCES
 if(APPLE)
     set(CALIPER_LIVE_OBJCXX_SOURCES
         src/host/live/live_activity.mm
-        src/host/live/live_client.mm
         src/host/live/live_net_source.mm
-        src/host/live/live_session.mm
         src/host/live/live_views_metal.mm
     )
     set_source_files_properties(${CALIPER_LIVE_OBJCXX_SOURCES}
@@ -641,7 +657,7 @@ if(APPLE)
         ${CALIPER_LIVE_OBJCXX_SOURCES}
     )
 else()
-    # The session code is macOS-only so far; live_unsupported.cpp stands in.
+    # The native live renderer and attachment are Apple-only.
     list(APPEND CALIPER_LIVE_SOURCES
         src/host/live/live_unsupported.cpp
     )
@@ -683,6 +699,9 @@ target_include_directories(libcaliper PUBLIC
 target_link_libraries(libcaliper
     PUBLIC caliper_host_lib caliper_tensor_bridge caliper::sdk caliper::ui_stack caliper_app_paths caliper_net caliper_scene
     PRIVATE ${CALIPER_CORE_LIBS})
+if(TARGET caliper_live_posix)
+    target_link_libraries(libcaliper PRIVATE caliper_live_posix)
+endif()
 if(APPLE)
     target_link_libraries(libcaliper PUBLIC caliper_metal_backend)
 endif()
@@ -929,6 +948,18 @@ if(BUILD_TESTS)
     include(src/builder/cmake/CaliperOfflineTests.cmake)
     caliper_offline_tests()
     add_subdirectory(tests)
+
+    if(TARGET caliper_live_posix)
+        add_executable(caliper_live_posix_tests tests/test_live_posix.cpp)
+        target_link_libraries(caliper_live_posix_tests PRIVATE
+            caliper_live_posix doctest::doctest)
+        set_target_properties(caliper_live_posix_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_link_options(caliper_live_posix_tests PRIVATE "LINKER:--wrap=posix_fallocate")
+        endif()
+        add_test(NAME caliper_live_posix_tests COMMAND caliper_live_posix_tests)
+        set_tests_properties(caliper_live_posix_tests PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # caliper_sdk_install: install the SDK component and build the probe and a
     # copy of examples/hello_world against it, using only find_package(caliper-sdk),

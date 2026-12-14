@@ -8,8 +8,9 @@ const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper'
 test('GPU lasso updates both views and its versioned browser copy converges @nightly', async ({ page }, info) => {
   test.skip(info.project.name === 'canvas2d', 'GPU selection needs WebGPU');
   test.skip(!VIEWS_FILES.every(f => fs.existsSync(path.join(WASM, f))), 'needs the WebAssembly build');
-  // Hang guards allow slow software adapters without a frame-rate requirement.
   test.setTimeout(180_000);
+  // SwiftShader input can delay the final copy poll.
+  test.slow(info.project.name === 'swiftshader');
   // SwiftShader checks the same path at 10,000 rows. Hardware WebGPU checks one million.
   const layers = info.project.name === 'swiftshader' ? 1 : 100;
   const count = layers * 10_000;

@@ -91,9 +91,119 @@ The app decides which agent commands wait for your approval card, regardless of 
 
 A command that runs without a card because of a mode or rule appears as an APPLIED row that names what allowed it. An approval card for the chat agent offers Allow once, Allow always for this session, Always allow `<command>`, and Deny. The app saves Always allow rules for this agent.
 
-Settings (⌘,) configure the saved mode of the side chat and of Caliper MCP clients, Allow all included. They list saved rules under Permissions, each with Revoke. The modes and rules live in `agent-permissions.json` in the app-data folder, readable and writable only by you. The app reads Allow all only from a file without errors. No command, endpoint, Model Context Protocol tool, environment variable, command-line flag, or blueprint sets a mode.
+Settings (⌘,) configure the saved mode of the side chat and of Caliper MCP clients, Allow all included. They list saved rules under Permissions, each with Revoke. The modes and rules live in `agent-permissions.json` in the app-data folder, readable and writable only by you. You can also write this file by hand or from a script, as [Permissions File](#permissions-file) describes. No command, endpoint, Model Context Protocol tool, environment variable, command-line flag, or blueprint sets a mode or a rule.
 
-An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper AI in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
+An agent with its own file access can edit `agent-permissions.json`, thus the file gives no protection against such an agent. The app reloads the file when it changes, thus an edit by such an agent applies at its next command, not at the next launch. The side chat then shows a notice that names each change, with Revoke for each added rule, as [Change Notice](#change-notice) describes. A Python loader or a managed run is your own code, and it can also edit this file. Under Allow all, such code runs without a card. Modes do not affect Caliper AI in its widget role (⌘K), because its changes always wait in a preview until you choose Accept.
+
+## Permissions File
+
+`agent-permissions.json` in the app-data folder is a settings file that you can write by hand or from a script. The app writes the same file when you choose a mode, choose Always allow on a card, or choose Revoke in settings. The file is strict JSON in version 1, and the app keeps this format. The file must belong to you, and no other user or group may have write access to it. [App-Data Folder](../reference/folders-and-environment.md#app-data-folder) gives the folder for each OS.
+
+### File Schema
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `version` | integer | Yes | Always `1`. |
+| `modes` | object | No | The keys `chat` and `mcp`, with the values `ask`, `accept_edits`, `read_only` or `allow_all`. An absent key means `ask`. |
+| `rules` | list | No | Objects with exactly the two fields `agent` and `command`. |
+| `rules[].agent` | string | Yes | `mcp` for Caliper MCP and the other clients of Caliper API, or a side chat agent id: `claude`, `codex`, `antigravity`, `opencode`, `ollama` or `custom`. An agent id has 1 to 64 characters of `a-z`, `0-9`, `_` and `-`. |
+| `rules[].command` | string | Yes | A command name from [Caliper MCP Commands](../reference/mcp-commands.md) that a rule can cover. `run.set_param`, `run.action`, `intervene.set` and `intervene.clear` take a target after a colon, such as `run.set_param:lr`. A rule for `instrument.copy`, `instrument.rename`, `instrument.remove`, `instrument.save`, `blueprint.new`, `blueprint.open` or `instrument.open` is an error. A rule for `loader.run`, `loader.create`, `loader.update`, `run.start` or `run.fork` is an error of that rule only. It never applies, and the other rules apply, as [Rule Coverage](#rule-coverage) describes. |
+
+A file larger than 1 MiB or with more than 4096 rules has an error. [Input Safety Limits](../reference/limits.md#input-safety-limits) lists both limits.
+
+### File Examples
+
+This file lets Claude Code edit panels and lets Caliper MCP clients change one training parameter:
+
+```json
+{
+  "version": 1,
+  "modes": {"chat": "ask", "mcp": "ask"},
+  "rules": [
+    {"agent": "claude", "command": "panel.patch"},
+    {"agent": "claude", "command": "panel.create"},
+    {"agent": "mcp", "command": "run.set_param:lr"}
+  ]
+}
+```
+
+This file sets only the mode of the side chat. The `mcp` mode stays Ask, and no rule applies:
+
+```json
+{"version": 1, "modes": {"chat": "accept_edits"}}
+```
+
+This script adds one rule, with the macOS path of the app-data folder. It takes the lock that the app takes for its own saves, thus the two writes never mix. It writes a temporary file, which `mkstemp` makes with mode 0600, and then renames that file:
+
+```python
+import fcntl, json, os, pathlib, tempfile
+
+path = pathlib.Path.home() / "Library/Application Support/Caliper/agent-permissions.json"
+rule = {"agent": "mcp", "command": "run.action:save_checkpoint"}
+with open(f"{path}.lock", "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    data = json.loads(path.read_text()) if path.exists() else {"version": 1}
+    rules = data.setdefault("rules", [])
+    if rule not in rules:
+        rules.append(rule)
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+```
+
+The rename of a save, by the app or by this script, replaces a symbolic link at the path with a regular file. Thus keep the file itself in the app-data folder, and not a link to a file in another folder.
+
+### Reload
+
+The app reloads the file when it changes on disk, with no restart. Before each governed agent command, the app compares the size, modification time, identity, permission bits and owner of the file with the last read. The app also makes this check once per frame. Thus settings, the chat header, the Allow all banner and the status bar show the change at once. A reload applies a change in both directions: a new rule or a looser mode applies, and a removed rule or a stricter mode applies.
+
+When a reload changes the modes, the rules or the errors, the app writes a line to standard error and an activity log entry. The line starts with `[session] agent-permissions.json reloaded`, then it names Allow all when Allow all is on and the number of errors when the file has errors. A mode that you chose in the app and that the app could not save stays in effect after a reload. The rules for this session also stay.
+
+Each save of the app reads the file again under its lock before the app writes it, thus your edit stays in the file. An editor takes no lock. Thus an edit that an editor saves while the app writes the file can be lost. A script that takes the lock, as in the example, prevents this loss. When an editor saves the file in place, the app can read a partial file. The app then shows an error, and it reads the complete file at the next change.
+
+### Change Notice
+
+When a reload finds a change that this app did not save, the side chat shows a notice under its header. The change can come from another Caliper App, a script, an agent with file access or your own edit. The notice names each mode that changed, each rule that the file added and each rule that the file removed. A change that you make in this app, with a card, a menu or settings, shows no notice. An edit that the app reads at the start of its own save also shows in the notice.
+
+Each added rule has Revoke, which removes the rule from the file, as Revoke in settings does. The notice shows an added rule that never applies as a rule error. A mode that changed to Allow all has End, which sets Ask, as the End of the Allow all banner does. Dismiss closes the notice and keeps the file as it is. A file with errors grants nothing and does not change the notice.
+
+The notice stays until you act on each line or choose Dismiss. A change that the app read and that the writer then undoes before you act stays, and a second line shows the undo. End and Revoke show only on a line that the file still holds. The notice lasts while the workspace stays open. When the app opens a workspace, it reads the file as it is, and the notice starts empty.
+
+When the lines do not fit in the pane, the last line gives the number of the other changes. When no line fits, the heading gives this number.
+
+### Invalid File
+
+A file with an error grants nothing. No rule from it applies, and Accept edits and Allow all read as Ask. The app cannot use the file at all in these cases, and it then applies the defaults, Ask and no rules:
+
+- The app cannot read the file, or the file is larger than 1 MiB.
+- Another user owns the file, or other users or the group can write it.
+- The file is not a JSON object, or its `version` is not the integer 1.
+
+In the other cases of an error, Read only in the file still applies, because it only restricts. These cases are:
+
+- The file has a field other than `version`, `modes` and `rules`.
+- `modes` is not an object, or it has a key or a value that the table does not list.
+- `rules` is not a list, or it holds more than 4096 rules.
+- A rule is not an object with exactly the two string fields `agent` and `command`, or its agent is not an agent id.
+- A rule names a command that no rule covers. A rule for one of the five commands that can run Python code is an error of that rule only, as [Rule Coverage](#rule-coverage) describes.
+- A rule of `run.set_param`, `run.action`, `intervene.set` or `intervene.clear` has no target.
+
+Settings show the number of errors and the first error under Permissions. An error names a key of the file only when the key is a valid agent id. When you fix an error, the reload shows the next error at once. After a read fails, the app reads the file again at the next check.
+
+The app does not write over a file with errors, thus the file keeps your text. When you choose a mode or Always allow, the save fails with the message "The agent permissions could not be saved: the file has errors. Fix them, then choose again." A mode other than Allow all applies in the app at once. Allow all and an Always allow rule apply only after a successful save. The card then stays open, and you can choose Allow once or Allow always for this session. When you fix the file, the reload removes the message. A mode that you chose meanwhile stays in effect, and settings say which mode the file holds until you choose the mode again.
+
+### Rule Coverage
+
+A rule in the file covers the same agents and commands as Always allow on a card. A rule lets one agent run one command without a card. The command must be open to agents, and it must change something, because a read never asks. The commands `instrument.copy`, `instrument.rename`, `instrument.remove`, `instrument.save`, `blueprint.new`, `blueprint.open` and `instrument.open` bind their card to the content that it shows. No rule covers these seven commands, and a rule for one of them is an error. Read only beats every rule, and a card that shows data loss asks in every mode.
+
+No rule lets a Python loader or a run start run without a card. The commands `loader.run`, `loader.create` and `loader.update` can run the script of a Python loader. The commands `run.start` and `run.fork` start a managed run. No rule covers these five commands, and no card of theirs offers a rule. A rule for one of them in the file is an error of that rule only. The rule never applies, also for a loader that runs no Python, but the other rules of the file apply.
+
+The app keeps such a rule in the file when it saves. Settings show the number of such rules and the first under Permissions, and each rule has Revoke. Allow all still runs these commands without a card, and Read only still refuses them.
+
+### User-Level File
+
+The app reads one rules file, the file in the app-data folder. A workspace, a project or an instrument folder has no rules file. A file of this name in such a folder is an ordinary file. Thus a project that you download can never grant its own permissions. `CALIPER_DATA_DIR` moves the whole app-data folder, and you set it, not a project.
 
 ## Local Models
 

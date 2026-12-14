@@ -4,9 +4,8 @@
 // and the dense workstation widgets declared in sternbild_theme.h.
 //
 // UX patterns this file leans on, named where they apply:
-//   - pre-attentive colour: hue only where it means something. Bronze marks
-//     focus, selection and keys; parchment is text; secondary is metadata.
-//     No other hue reaches the chrome, so the eye finds the accent at once.
+//   - teal marks focus and selection. Gold marks a primary action or a plot
+//     highlight. Text and metadata use neutral ink.
 //   - Fitts's law: the type is small, but hit targets are the full row or
 //     plate height, never just the glyphs.
 //   - honest disabled actions: a disabled control states why it is disabled.
@@ -81,6 +80,20 @@ thread_local StatusLine g_status_line;
 // Colour through the style alpha, as ImGui's own widgets do, so BeginDisabled
 // (DisabledAlpha) and window fades apply to the house widgets too.
 ImU32 styled(ImU32 c) { return ImGui::GetColorU32(c); }
+
+struct PrimaryColors {
+    ImU32 fill;
+    ImU32 ink;
+};
+
+PrimaryColors primary_colors(bool disabled, bool hovered, bool held) {
+    if (disabled)
+        return {col::plate, col::faint};
+    if (held && hovered)
+        return {styled(col::parchment), styled(col::primary_action_ink)};
+    return {styled(hovered ? col::primary_action_hover : col::primary_action),
+            styled(col::primary_action_ink)};
+}
 
 // The accent roles in force (AccentScope); frame thread, as every control here.
 thread_local const AccentRoles* g_accent = &kHouseAccent;
@@ -331,8 +344,6 @@ void apply_style() {
     // lands on #8f897c to within a step per channel.
     st.DisabledAlpha = 0.56f;
 
-    // Pre-attentive colour: the chrome is parchment on the warm night ground
-    // in three depths; bronze appears only for focus, selection and keys.
     constexpr ImU32 clear = IM_COL32_BLACK_TRANS;
     set(st, ImGuiCol_Text, col::parchment);
     set(st, ImGuiCol_TextDisabled, col::faint);
@@ -345,19 +356,17 @@ void apply_style() {
     set(st, ImGuiCol_FrameBgHovered, col::plate_hover);
     set(st, ImGuiCol_FrameBgActive, col::plate_hover);
     set(st, ImGuiCol_TitleBg, col::ground);
-    set(st, ImGuiCol_TitleBgActive, col::ground);
+    set(st, ImGuiCol_TitleBgActive, col::selection_surface);
     set(st, ImGuiCol_TitleBgCollapsed, col::ground);
     set(st, ImGuiCol_MenuBarBg, col::ground);
     set(st, ImGuiCol_ScrollbarBg, col::ground);
     set(st, ImGuiCol_ScrollbarGrab, col::rule);
     set(st, ImGuiCol_ScrollbarGrabHovered, col::faint);
     set(st, ImGuiCol_ScrollbarGrabActive, col::faint);
-    set(st, ImGuiCol_CheckMark, col::bronze);
-    set(st, ImGuiCol_CheckboxSelectedBg, col::plate);
-    // Bronze is a mark, never a fill (SPEC §9): the check and the nav cursor
-    // stay bronze, but grabs are filled shapes, so they take the neutrals.
+    set(st, ImGuiCol_CheckMark, col::selection_mark);
+    set(st, ImGuiCol_CheckboxSelectedBg, col::selection_surface);
     set(st, ImGuiCol_SliderGrab, col::faint);
-    set(st, ImGuiCol_SliderGrabActive, col::secondary);
+    set(st, ImGuiCol_SliderGrabActive, col::selection_mark);
     // ImGui's stock button is not a house button (primary_button, key_button);
     // keep it neutral so a stray ImGui::Button never reads as an accent.
     set(st, ImGuiCol_Button, col::ground);
@@ -368,40 +377,39 @@ void apply_style() {
     set(st, ImGuiCol_HeaderActive, col::plate_hover);
     // A separator under the pointer or being dragged is a focus cue.
     set(st, ImGuiCol_Separator, col::rule);
-    set(st, ImGuiCol_SeparatorHovered, col::bronze);
-    set(st, ImGuiCol_SeparatorActive, col::bronze);
+    set(st, ImGuiCol_SeparatorHovered, col::focus_indicator);
+    set(st, ImGuiCol_SeparatorActive, col::focus_indicator);
     set(st, ImGuiCol_ResizeGrip, with_alpha(col::rule, 26));
     set(st, ImGuiCol_ResizeGripHovered, with_alpha(col::rule, 90));
     set(st, ImGuiCol_ResizeGripActive, with_alpha(col::rule, 150));
     set(st, ImGuiCol_InputTextCursor, col::parchment);
-    // Docked pane headers: every tab sits on the ground; the focused pane's
-    // current tab carries the bronze overline, an unfocused one a rule.
+    // The visible tab keeps its selection cue when focus moves to another pane.
     set(st, ImGuiCol_TabHovered, col::plate_hover);
     set(st, ImGuiCol_Tab, col::ground);
-    set(st, ImGuiCol_TabSelected, col::ground);
-    set(st, ImGuiCol_TabSelectedOverline, col::bronze);
+    set(st, ImGuiCol_TabSelected, col::selection_surface);
+    set(st, ImGuiCol_TabSelectedOverline, col::selection_mark);
     set(st, ImGuiCol_TabDimmed, col::ground);
-    set(st, ImGuiCol_TabDimmedSelected, col::ground);
-    set(st, ImGuiCol_TabDimmedSelectedOverline, col::rule);
+    set(st, ImGuiCol_TabDimmedSelected, col::selection_surface);
+    set(st, ImGuiCol_TabDimmedSelectedOverline, col::selection_mark);
     set(st, ImGuiCol_DockingPreview, with_alpha(col::bronze, 77));
     set(st, ImGuiCol_DockingEmptyBg, col::ground);
     set(st, ImGuiCol_PlotLines, col::secondary);
-    set(st, ImGuiCol_PlotLinesHovered, col::parchment);
+    set(st, ImGuiCol_PlotLinesHovered, col::plot_highlight);
     set(st, ImGuiCol_PlotHistogram, col::secondary);
-    set(st, ImGuiCol_PlotHistogramHovered, col::parchment);
+    set(st, ImGuiCol_PlotHistogramHovered, col::plot_highlight);
     set(st, ImGuiCol_TableHeaderBg, col::ground);
     set(st, ImGuiCol_TableBorderStrong, col::rule);
     set(st, ImGuiCol_TableBorderLight, col::rule);
     set(st, ImGuiCol_TableRowBg, clear);
     set(st, ImGuiCol_TableRowBgAlt, clear);
     set(st, ImGuiCol_TextLink, col::parchment);
-    set(st, ImGuiCol_TextSelectedBg, with_alpha(col::bronze, 64));
+    set(st, ImGuiCol_TextSelectedBg, ImAlphaBlendColors(col::ground, with_alpha(col::selection_mark, 153)));
     set(st, ImGuiCol_TreeLines, col::rule);
     set(st, ImGuiCol_DragDropTarget, col::bronze);
     set(st, ImGuiCol_DragDropTargetBg, clear);
     set(st, ImGuiCol_UnsavedMarker, col::parchment);
-    set(st, ImGuiCol_NavCursor, col::focus);
-    set(st, ImGuiCol_NavWindowingHighlight, with_alpha(col::bronze, 178));
+    set(st, ImGuiCol_NavCursor, col::focus_indicator);
+    set(st, ImGuiCol_NavWindowingHighlight, col::focus_indicator);
     set(st, ImGuiCol_NavWindowingDimBg, with_alpha(col::deep, 153));
     set(st, ImGuiCol_ModalWindowDimBg, with_alpha(col::deep, 153));
 }
@@ -651,16 +659,14 @@ bool key_button(const char* key, const char* action, bool enabled,
         pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
         const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
 
-        // Bronze only under the pointer (the key) and on keyboard focus (the
-        // ring outside the plate); at rest the key reads as secondary
-        // metadata. Disabled uses its own tokens rather than the style alpha,
-        // like primary_button.
+        // Give disabled buttons a known background for the faint label.
         ImU32 outline = styled(col::rule);
         ImU32 fill = 0;
         ImU32 key_ink = styled(col::secondary);
         ImU32 action_ink = styled(col::parchment);
         if (disabled) {
             outline = col::rule_faint;
+            fill = col::plate;
             key_ink = col::faint;
             action_ink = col::faint;
         } else if (held && hovered) {
@@ -721,10 +727,9 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
     // strip lifts under the pointer.
     const bool hovered = !focused && ImGui::IsWindowHovered() &&
                          ImGui::IsMouseHoveringRect(clip.Min, clip.Max, false);
-    dl->AddRectFilled(p0, p1, styled(hovered ? col::plate_hover : col::plate));
-    // Focus is pre-attentive: the focused pane's title, key and closing rule
-    // turn bronze together; every other pane stays parchment over a rule.
-    rule_h(dl, p0.x, p1.x, p1.y - 1.0f, styled(focused ? col::bronze : col::rule));
+    const ImU32 fill = focused ? col::selection_surface : (hovered ? col::plate_hover : col::plate);
+    dl->AddRectFilled(p0, p1, styled(fill));
+    rule_h(dl, p0.x, p1.x, p1.y - 1.0f, styled(focused ? col::focus_indicator : col::rule));
 
     // Text centred optically on the plate above the rule: the capitals' ink,
     // as in masthead().
@@ -742,7 +747,7 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
         upper_ascii(title, upper, sizeof(upper));
         const float tracking = metric::tracking * size;
         text_tracked(dl, ui, size, ImVec2(x, text_y),
-                     styled(focused ? col::bronze : col::parchment), upper, tracking);
+                     styled(col::parchment), upper, tracking);
         x += text_tracked_width(ui, size, upper, tracking) + metric::gap;
     }
     if (subtitle)
@@ -759,7 +764,7 @@ void pane_header(const char* title, const char* subtitle, const char* shortcut,
         const float w = mono->CalcTextSizeA(mono_size, FLT_MAX, 0.0f, shortcut).x;
         dl->AddText(mono, mono_size,
                     ImVec2(ImFloor(p1.x - kPaneInsetX - w), text_y + nudge),
-                    styled(focused ? col::bronze : col::secondary), shortcut);
+                    styled(col::secondary), shortcut);
         ImGui::PopFont();
     }
     dl->PopClipRect();
@@ -813,29 +818,10 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
     const bool pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
     const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
 
-    // States (SPEC §6.7). Disabled uses its own tokens rather than the style
-    // alpha, so the honest disabled plate is exactly rule over faint. The
-    // primary's key is in the key role (bronze in the house roles).
-    ImU32 outline = styled(col::parchment);
-    ImU32 fill = 0;
-    ImU32 ink = styled(col::parchment);
-    ImU32 key_ink = styled(accent().key);
-    if (disabled) {
-        outline = col::rule;
-        ink = col::faint;
-        key_ink = col::faint;
-    } else if (held && hovered) {
-        fill = styled(col::parchment);
-        ink = styled(col::deep);
-        key_ink = ink;
-    } else if (hovered) {
-        fill = styled(col::plate_hover);
-    }
+    const auto colors = primary_colors(disabled, hovered, held);
     ImDrawList* dl = window->DrawList;
-    // Whole-pixel corners: ImGui puts a 1 px outline of a rectangle on the half pixel inside them.
     const ImVec2 pmin(ImFloor(bb.Min.x), ImFloor(bb.Min.y)), pmax(ImFloor(bb.Max.x), ImFloor(bb.Max.y));
-    if (fill != 0) dl->AddRectFilled(pmin, pmax, fill);
-    dl->AddRect(pmin, pmax, outline, 0.0f, 0, tokens::rule::width);
+    dl->AddRectFilled(pmin, pmax, colors.fill);
 
     // Keyboard focus: a square outline 3 px outside the plate, in the focus
     // colour. Replaces ImGui's nav rectangle.
@@ -846,7 +832,7 @@ bool primary_button(const char* label, ImVec2 size_arg, const char* key) {
     }
 
     const ImVec2 text_pos(pos.x + ImFloor((size.x - run.width) * 0.5f), pos.y + text_y);
-    draw_key_run(dl, text_pos, run, key, label, label_end, font_size::ui, key_ink, ink);
+    draw_key_run(dl, text_pos, run, key, label, label_end, font_size::ui, colors.ink, colors.ink);
     ImGui::PopFont();
     return pressed;
 }
@@ -877,24 +863,15 @@ bool solid_button(const char* label) {
         bool hovered = false, held = false;
         pressed = ImGui::ButtonBehavior(bb, id, &hovered, &held);
         const bool disabled = (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0;
-        ImU32 fill = col::bronze;
-        ImU32 ink = col::deep;
-        if (disabled) {
-            fill = col::rule_faint;
-            ink = col::faint;
-        } else if (held && hovered) {
-            fill = col::parchment;
-        } else if (hovered) {
-            fill = tokens::role::accent_hover.imu32;
-        }
+        const auto colors = primary_colors(disabled, hovered, held);
         ImDrawList* dl = window->DrawList;
-        dl->AddRectFilled(bb.Min, bb.Max, fill);
+        dl->AddRectFilled(bb.Min, bb.Max, colors.fill);
         if (!disabled && g.NavId == id && g.NavCursorVisible) {
             const float d = tokens::app::focus_offset;
-            dl->AddRect(ImVec2(bb.Min.x - d, bb.Min.y - d), ImVec2(bb.Max.x + d, bb.Max.y + d), accent().focus, 0.0f,
-                        0, tokens::rule::width);
+            dl->AddRect(ImVec2(bb.Min.x - d, bb.Min.y - d), ImVec2(bb.Max.x + d, bb.Max.y + d),
+                        styled(accent().focus), 0.0f, 0, tokens::rule::width);
         }
-        dl->AddText(ImVec2(pos.x + std::floor((size.x - text.x) * 0.5f), pos.y + text_y), ink, label);
+        dl->AddText(ImVec2(pos.x + std::floor((size.x - text.x) * 0.5f), pos.y + text_y), colors.ink, label);
     }
     ImGui::PopFont();
     return pressed;
@@ -950,12 +927,11 @@ bool word_button(const char* label) {
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_pos,
                 disabled ? col::faint : styled(col::parchment), label, label_end);
 
-    // The underline is the link vocabulary: parchment under the pointer,
-    // bronze under keyboard focus, at baseline + 2.
+    // Keyboard focus keeps its teal underline when the pointer is also over the word.
     if (hovered || focused) {
         const float base = baseline_of(nullptr, font_size::ui);
         rule_h(dl, text_pos.x, text_pos.x + text.x, text_pos.y + base + 2.0f,
-               styled(focused && !hovered ? accent().focus : col::parchment));
+               styled(focused ? accent().focus : col::parchment));
     }
     ImGui::PopFont();
     return pressed;
@@ -1119,9 +1095,10 @@ void table_header_row(bool top_rule, ImFont* ui_font) {
 bool table_row_selectable(const char* id, bool selected, bool* double_clicked) {
     const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
     const float pad_y = ImGui::GetStyle().CellPadding.y;
-    ImGui::PushStyleColor(ImGuiCol_Header, col::plate);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, col::plate_hover);
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, col::plate_hover);
+    const ImU32 hover = selected ? col::selection_surface : col::plate_hover;
+    ImGui::PushStyleColor(ImGuiCol_Header, col::selection_surface);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, hover);
     // Fitts: the hit target and the fill are the whole row, padding included.
     // Selectable pads its box by half the item spacing above and below, so
     // spacing of twice the cell padding makes the box exactly metric::row.
@@ -1133,6 +1110,14 @@ bool table_row_selectable(const char* id, bool selected, bool* double_clicked) {
         ImVec2(0.0f, metric::row - 2.0f * pad_y));
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(3);
+    if (selected && ImGui::IsItemVisible()) {
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const bool in_table = ImGui::GetCurrentTable() != nullptr;
+        if (in_table) ImGui::TablePushBackgroundChannel();
+        rule_v(ImGui::GetWindowDrawList(), min.x, min.y, ImGui::GetItemRectMax().y,
+               styled(col::selection_mark));
+        if (in_table) ImGui::TablePopBackgroundChannel();
+    }
     if (double_clicked)
         *double_clicked = ImGui::IsItemHovered() &&
                           ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
@@ -1140,8 +1125,7 @@ bool table_row_selectable(const char* id, bool selected, bool* double_clicked) {
 }
 
 ImU32 row_text(bool selected, ImU32 rest) {
-    // Bloomberg: the focused row's figures turn amber; nothing else changes.
-    return selected ? col::bronze : rest;
+    return selected && rest == col::faint ? col::secondary : rest;
 }
 
 // ---- Strips -----------------------------------------------------------------------

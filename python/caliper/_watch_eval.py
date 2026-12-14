@@ -18,7 +18,7 @@ from ._codes_gen import (
     INTERPRET_RESULT_LIMIT,
 )
 from ._controls_spec import NAME_MAX, TEXT_MAX
-from ._wire_frame import MAX_VIEWS
+from ._wire_frame import MAX_VIEWS, STAMP_ABSENT
 
 __all__ = ["WatchEvalService", "Refused", "EVAL_MODULES_MAX", "EVAL_WAITERS_MAX", "EVAL_KEYS_MAX"]
 
@@ -298,8 +298,8 @@ class WatchEvalService:
         self._waiting: dict[tuple[bool, str], _Waiting] = {}  # by namespace and key, in arrival order
         self._waiter_count = 0
         self._republish_views: set[str] = set()
-        self._last_views: list[tuple[str, Any, dict]] = []
-        self._last_replies: dict[str, tuple[str, Any, dict]] = {}   # by reply view
+        self._last_views: list[tuple[str, Any, dict, int]] = []
+        self._last_replies: dict[str, tuple[str, Any, dict, int]] = {}   # by reply view
         self._owned_publications: dict[str, int] = {}
         self._last_view_names: tuple[str, ...] = ()
         self._seen_subs: set = set()
@@ -504,7 +504,7 @@ class WatchEvalService:
                 ctl._update_busy()
                 ctl.cond.notify_all()
 
-    def _show_views(self, items: list[tuple[str, Any, dict]]) -> dict:
+    def _show_views(self, items: list[tuple[str, Any, dict, int | None]]) -> dict:
         """Show ``items`` as one immediate batch; returns the error of each view that could not be shown."""
         failed: dict = {}
         if not items:
@@ -513,20 +513,24 @@ class WatchEvalService:
         routes = pkg._routes
         if not routes:
             return failed
+        immediate = [publish for route in routes
+                     if (publish := getattr(route.ring, "immediate_publish", None)) is not None]
         with ExitStack() as stack:
-            for route in routes:
-                imm = getattr(route.ring, "immediate_publish", None)
-                if imm is not None:
-                    stack.enter_context(imm())
-            for name, tensor, kwargs in items:
+            for publish in immediate:
+                stack.enter_context(publish())
+            for name, tensor, kwargs, step in items:
                 try:
-                    if kwargs:
-                        try:
-                            pkg.show(tensor, name, rate=0, **kwargs)
-                        except Exception:
+                    with ExitStack() as override:
+                        if step is not None:
+                            for publish in immediate:
+                                override.enter_context(publish(step=step))
+                        if kwargs:
+                            try:
+                                pkg.show(tensor, name, rate=0, **kwargs)
+                            except Exception:
+                                pkg.show(tensor, name, rate=0)
+                        else:
                             pkg.show(tensor, name, rate=0)
-                    else:
-                        pkg.show(tensor, name, rate=0)
                 except Exception as exc:
                     failed.setdefault(name, exc)
         return failed
@@ -552,7 +556,7 @@ class WatchEvalService:
         publications = []
         outcomes = []
         coming: list[str] = []
-        owned = {name: tensor for name, tensor, _ in cached_views if name.startswith(_OWNED_REPLY_PREFIXES)}
+        owned = {name: tensor for name, tensor, _, _ in cached_views if name.startswith(_OWNED_REPLY_PREFIXES)}
         for item in waiting:
             publication = None
             try:
@@ -574,6 +578,7 @@ class WatchEvalService:
                     if used > _programs.PUBLISHED_BYTES_MAX:
                         raise Refused(INTERPRET_RESULT_LIMIT, "The retained evaluation replies exceed the publication budget.")
                     owned = proposed
+                publication = (*publication, result["step"])
                 publications.append(publication)
                 status, payload, err = "ok", result, None
             except BaseException as exc:
@@ -603,7 +608,7 @@ class WatchEvalService:
                     pass
         return len(waiting)
 
-    def _cached_views(self) -> list[tuple[str, Any, dict]]:
+    def _cached_views(self) -> list[tuple[str, Any, dict, int]]:
         """The last snapshot of each view, for a viewer that subscribes later (under ``_lock``)."""
         return list(self._last_views) + list(self._last_replies.values())
 
@@ -621,7 +626,7 @@ class WatchEvalService:
         """Publish the tensors of the evaluations of one checkpoint, remember their views for later
         subscribers, and show them as one immediate batch with each ``cached`` snapshot that no evaluation shows.
 
-        ``publications`` holds one ``(show_items, pub_tensors, reply)`` for each evaluation. Returns the
+        ``publications`` holds one ``(show_items, pub_tensors, reply, step)`` for each evaluation. Returns the
         error of each publication that failed, by its ``id``; a publication whose tensors fail is not shown."""
         from . import _programs, _publish
         model = self._model
@@ -629,7 +634,7 @@ class WatchEvalService:
         failed: dict = {}
         published = []
         for publication in publications:
-            items, pub_tensors, _reply = publication
+            _, pub_tensors, _, _ = publication
             safe_pub = {
                 name: tensor
                 for name, tensor in pub_tensors.items()
@@ -649,12 +654,12 @@ class WatchEvalService:
                 continue
             published.append(publication)
         publications = published
-        show_items: list[tuple[str, Any, dict]] = [item for items, _, _ in publications for item in items]
-        shown = {name for name, _, _ in show_items}
+        show_items = [(*item, None) for items, _, _, _ in publications for item in items]
+        shown = {name for name, _, _, _ in show_items}
         cached = [item for item in cached if item[0] not in shown]
 
         if publications:
-            view_names = tuple(name for name, _, _ in show_items)
+            view_names = tuple(name for name, _, _, _ in show_items)
             current_subs = set()
             for route in self._pkg._routes:
                 ring = getattr(route, "ring", None)
@@ -662,18 +667,21 @@ class WatchEvalService:
                     current_subs.update(ring.snapshot_subscriptions(view_names))
             with self._lock:
                 if not self._closed:
-                    for items, _pub_tensors, reply in publications:
+                    for items, _, reply, step in publications:
+                        # None is the ring's default override, so use the wire value for absence.
+                        stamp = STAMP_ABSENT if step is None else step
+                        stamped_items = [(*item, stamp) for item in items]
                         if reply:
-                            for item in items:
+                            for item in stamped_items:
                                 self._last_replies[item[0]] = item
                         else:
-                            self._last_views = list(items)
-                    self._last_view_names = tuple(name for name, _, _ in self._cached_views())
+                            self._last_views = stamped_items
+                    self._last_view_names = tuple(name for name, _, _, _ in self._cached_views())
                     kept = set(self._last_view_names) - set(view_names)
                     self._seen_subs = {entry for entry in self._seen_subs if entry[1] in kept} | current_subs
 
         not_shown = self._show_views(show_items + list(cached))
-        self._mark_reply_views([name for items, _, reply in publications if reply for name, _, _ in items
+        self._mark_reply_views([name for items, _, reply, _ in publications if reply for name, _, _ in items
                                 if name not in not_shown])
         for publication in publications:
             for name, _, _ in publication[0]:

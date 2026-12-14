@@ -37,7 +37,7 @@ You can skip either step on first open and run it later in **Settings** (**⌘,*
 For developers and CI on Apple Silicon Macs, install the latest release with one command:
 
 ```sh
-curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/sternbild-org/caliper/releases/latest/download/install.sh | sh
 ```
 
 Pass `--from <path>` to install from a local release folder, a `.tar.gz` archive, or a `Caliper.app` bundle. Pass `--prefix <dir>` to place all installed files inside one folder. Pass `--cli-only` to link only `caliper` and update `PATH`. Pass `--runtime-only` to set up only the private Python environment.
@@ -174,7 +174,7 @@ If `Caliper.app` lives in `~/Applications`, run `sh ~/Applications/Caliper.app/C
 **From the release script:** Run `--uninstall` directly from the release URL, or add `--prefix <dir>` for a prefix install:
 
 ```sh
-curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall
+curl -fsSL https://github.com/sternbild-org/caliper/releases/latest/download/install.sh | sh -s -- --uninstall
 ```
 
 `--uninstall` removes `Caliper.app`, `~/.local/bin/caliper`, `~/Library/Caches/Caliper`, and the `# >>> caliper initialize >>>` block in `~/.zprofile`. It also removes the private runtime files (`bin/uv`, `python/`, `venv/`, and `wheels/`). It keeps every user file in the [app-data folder](../reference/folders-and-environment.md#app-data-folder), such as `workspace/`, `data/`, `demos/`, DuckDB databases, `artifacts/`, `imgui.ini`, and settings. When user files remain, the script prints the kept entries, the folder path, and the removal command.
@@ -186,7 +186,7 @@ To also delete the verified app-data folder and all user data inside it, add `--
 sh /Applications/Caliper.app/Contents/Resources/install.sh --uninstall --purge
 
 # Or from the release script:
-curl -fsSL https://github.com/AhmedKhan-GH/caliper/releases/latest/download/install.sh | sh -s -- --uninstall --purge
+curl -fsSL https://github.com/sternbild-org/caliper/releases/latest/download/install.sh | sh -s -- --uninstall --purge
 ```
 
 `--purge` requires `--uninstall` and deletes only folders that the script identifies as Caliper folders.

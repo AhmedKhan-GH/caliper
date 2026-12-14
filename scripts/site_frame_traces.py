@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = "https://github.com/AhmedKhan-GH/caliper"
+REPO = "https://github.com/sternbild-org/caliper"
 PAGE = Path(__file__).resolve().parents[1] / "site/index.html"
 
 MN = "examples/mnist/mnist.cpp"

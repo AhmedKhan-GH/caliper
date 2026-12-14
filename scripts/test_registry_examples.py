@@ -170,7 +170,7 @@ class ExamplesRegistryTest(unittest.TestCase):
         index_text = (self.root / registry.REGISTRIES_INDEX_REL).read_text(encoding="utf-8")
         self.assertIn(
             "| Examples | [`registry/examples.toml`]"
-            "(https://github.com/AhmedKhan-GH/caliper/blob/main/registry/examples.toml) |",
+            "(https://github.com/sternbild-org/caliper/blob/main/registry/examples.toml) |",
             index_text,
         )
         self.assertIn("| [Examples](../examples/index.md) |", index_text)

@@ -20,6 +20,7 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -122,6 +123,10 @@ struct ChatPane::Impl final : caliper_builder::ChatControl {
     std::vector<caliper_builder::PendingApproval> pending;   // as read while the registry was free
     std::optional<ChatDraft> draft;   // a handoff that came before the chat was made
     caliper_builder::Session* session = nullptr;   // the app's, as of the last frame
+    // The permissions file's notice as of its change serial, which no two
+    // sessions share (Session::permission_change_serial()).
+    std::uint64_t notice_serial = 0;
+    std::shared_ptr<const ChatNoticeLines> notice;
     AppSession* app = nullptr;                      // the app's session, as of the last frame
     caliper_builder::Session* control_of = nullptr; // the session this pane is the chat control of
     // What the last chat event said: the chat's state and its event stamp.
@@ -233,6 +238,26 @@ struct ChatPane::Impl final : caliper_builder::ChatControl {
             if (!session || !mode) return;
             const caliper_builder::Error e = session->set_agent_mode(caliper_builder::AgentPrincipal::chat, *mode);
             log(e ? "mode not set" : "side chat mode", caliper_builder::agent_mode_label(*mode), e ? e.code : "");
+        };
+        // The notice of what another writer changed in the permissions file,
+        // its buttons and its Dismiss (app_session.h).
+        h.permission_notice = [this]() -> std::shared_ptr<const ChatNoticeLines> {
+            if (!session) return nullptr;
+            const std::uint64_t serial = session->permission_change_serial();
+            if (serial != notice_serial || !notice) {
+                notice = std::make_shared<const ChatNoticeLines>(caliper_host::permission_notice(*session));
+                notice_serial = serial;
+            }
+            return notice;
+        };
+        h.permission_notice_act = [this](std::size_t line, const std::string& text) {
+            if (session && caliper_host::permission_notice_act(*session, line, text))
+                log("permissions notice act", text, "");
+        };
+        h.dismiss_permission_notice = [this] {
+            if (!session) return;
+            session->dismiss_permission_change();
+            log("permissions notice dismissed", "agent-permissions.json", "");
         };
         h.set_turn = [this](bool open) {
             return hooks.set_chat_turn ? hooks.set_chat_turn(agent_file, open) : std::string{};
