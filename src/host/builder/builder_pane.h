@@ -612,6 +612,7 @@ private:
     bool pieces_dirty_ = true, piece_removed_ = false;
     std::optional<std::future<caliper_builder::CommandResult>> piece_list_, piece_removal_;
     nlohmann::json pieces_;                              // Last successful piece.list result.
+    std::uint64_t pieces_revision_ = 0;
     std::vector<PaneSource> rows_;
     std::string filter_;
     std::set<std::string> expanded_;

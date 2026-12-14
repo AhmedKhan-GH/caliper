@@ -209,14 +209,17 @@ std::string catalog_short_name(std::string_view cid) {
     return colon == std::string_view::npos ? std::string(cid) : std::string(cid.substr(colon + 1));
 }
 
-// Returns the program id when `cid` is "live:program.<id>" and `<id>` exists as a non-piece program
-// (or any program) in the blueprint.
+// Returns the program id when `cid` is "live:program.<id>" and `<id>` exists as a standalone
+// (non-piece) program publishing pixels or a tensor live bridge.
 std::optional<std::string> live_bridge_program_id(std::string_view cid, const blueprint::Blueprint& bp) {
     constexpr std::string_view kPrefix = "live:program.";
     if (cid.size() <= kPrefix.size() || cid.substr(0, kPrefix.size()) != kPrefix) return std::nullopt;
     const std::string_view pid = cid.substr(kPrefix.size());
-    if (bp.find_program(pid)) return std::string(pid);
-    return std::nullopt;
+    const blueprint::Program* prog = bp.find_program(pid);
+    if (!prog || blueprint::is_piece_instance(*prog)) return std::nullopt;
+    if (prog->output.kind != blueprint::OutputKind::pixels && prog->output.kind != blueprint::OutputKind::tensor)
+        return std::nullopt;
+    return std::string(pid);
 }
 
 // Parses "program:<id>/<resource>" from Program::bind values.
@@ -605,10 +608,12 @@ struct GraphBuilder {
                         node.notes.push_back(p_name + " = " + fmt_double(std::get<double>(p_val)));
                     }
                 }
-                bool is_ui_panel = meta && meta->has_ui;
                 if (prog.panel) {
+                    bool is_ui_panel = false;
                     if (const auto* p = bp.find_panel(*prog.panel)) {
-                        if (p->primitive == blueprint::Primitive::ui) is_ui_panel = true;
+                        is_ui_panel = (p->primitive == blueprint::Primitive::ui);
+                    } else {
+                        is_ui_panel = meta && meta->has_ui;
                     }
                     const std::string out_port = is_ui_panel ? "ui" : "draw";
                     ensure_pin(node, out_port, out_port, PinDirection::output, PinKind::program,
@@ -857,10 +862,9 @@ struct GraphBuilder {
                     }
                 }
                 if (prog.panel) {
-                    std::string out_port = "draw";
-                    if (const GraphNode* pn = find_node_mut(prog_key)) {
-                        if (pn->find_pin("ui", PinDirection::output)) out_port = "ui";
-                    }
+                    const auto* target_panel = bp.find_panel(*prog.panel);
+                    const bool is_ui_panel = target_panel && target_panel->primitive == blueprint::Primitive::ui;
+                    const std::string out_port = is_ui_panel ? "ui" : "draw";
                     add_edge(EdgeKind::program_panel, prog_key, out_port, "panel:" + *prog.panel, "program",
                              "Program::panel");
                 }
@@ -1017,10 +1021,17 @@ PieceMetaLookup make_default_piece_lookup(const blueprint::Blueprint& bp, const 
                 for (const auto& p : item["params"])
                     if (p.is_string()) meta.params.push_back(p.get<std::string>());
             }
-            if (item.contains("resources") && item["resources"].is_array()) {
-                for (const auto& r : item["resources"]) {
-                    if (r.is_string()) meta.published_resources.emplace_back(r.get<std::string>(), "buffer");
-                    else if (r.is_object() && r.contains("id") && r["id"].is_string()) {
+            const json* outputs = nullptr;
+            if (item.contains("outputs")) {
+                if (item["outputs"].is_array()) outputs = &item["outputs"];
+            } else if (item.contains("resources") && item["resources"].is_array()) {
+                outputs = &item["resources"];
+            }
+            if (outputs) {
+                for (const auto& r : *outputs) {
+                    if (r.is_string()) {
+                        meta.published_resources.emplace_back(r.get<std::string>(), "buffer");
+                    } else if (r.is_object() && r.contains("id") && r["id"].is_string()) {
                         meta.published_resources.emplace_back(r["id"].get<std::string>(),
                                                               r.value("kind", std::string("buffer")));
                     }

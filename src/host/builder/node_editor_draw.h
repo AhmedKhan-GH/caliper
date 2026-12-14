@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
@@ -27,13 +28,18 @@ struct NodeEditorState {
     ImNodesEditorContext* editor = nullptr;
 
     std::string cached_text;
-    std::string cached_pieces_dump;
+    std::uint64_t cached_pieces_revision = ~std::uint64_t(0);
     float cached_text_scale = 0.0f;
     NodeGraphModel model;
     NodeGraphLayout layout;
 
     bool layout_applied = false;
     bool needs_fit = true;
+    bool pending_selection_clear = false;
+    bool user_modified_view = false;
+    bool has_fitted_pan = false;
+    float fitted_pan_x = 0.0f;
+    float fitted_pan_y = 0.0f;
     int last_selected_node_id = 0;
     std::string selected_node_key;
     std::string synced_pane_focus;
@@ -45,7 +51,7 @@ struct NodeEditorState {
 
     void reset_view();
     void ensure_projected(const caliper_builder::blueprint::Blueprint& blueprint, const std::string& canonical_text,
-                          const nlohmann::json* piece_list_result, float text_scale);
+                          const nlohmann::json* piece_list_result, std::uint64_t pieces_revision, float text_scale);
 };
 
 struct NodeEditorBarResult {
@@ -72,7 +78,7 @@ struct NodeEditorCallbacks {
 // screen rectangles in `items`.
 void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::blueprint::Blueprint* blueprint,
                             const std::string& canonical_text, const nlohmann::json* piece_list_result,
-                            const BlueprintRect& body_rect, const BlueprintLook& look,
+                            std::uint64_t pieces_revision, const BlueprintRect& body_rect, const BlueprintLook& look,
                             const std::string& current_focus_panel, const std::string& current_focus_source,
                             const NodeEditorCallbacks& callbacks, std::map<std::string, BlueprintRect>& items);
 

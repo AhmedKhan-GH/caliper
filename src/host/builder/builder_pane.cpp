@@ -202,17 +202,7 @@ bool BuilderPane::node_editor_enabled() const {
 
 bool BuilderPane::graph_mode() const { return node_editor_enabled() && graph_mode_; }
 
-void BuilderPane::set_graph_mode(bool on) {
-    if (!on) {
-        graph_mode_ = false;
-        return;
-    }
-    if (!node_editor_enabled()) return;
-    graph_mode_ = true;
-    drag_ = {};
-    hit_ = {};
-    end_gesture();
-}
+// set_graph_mode() is in builder_pane_draw.cpp, where BuilderPane::Draw is complete.
 
 std::string BuilderPane::next_group() { return prefix_ + "-" + std::to_string(++groups_); }
 
@@ -351,6 +341,7 @@ void BuilderPane::update_piece_list() {
     }
     if (pieces_ == reply.result) return;
     pieces_ = std::move(reply.result);
+    ++pieces_revision_;
     rebuild_rows();
     invalidate_caches();
 }

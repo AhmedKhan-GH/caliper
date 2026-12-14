@@ -148,6 +148,24 @@ const std::string& BuilderPane::selected_graph_node() const {
     return draw_ ? draw_->graph.selected_node_key : kEmpty;
 }
 
+void BuilderPane::set_graph_mode(bool on) {
+    if (!on) {
+        graph_mode_ = false;
+        return;
+    }
+    if (!node_editor_enabled()) return;
+    graph_mode_ = true;
+    drag_ = {};
+    hit_ = {};
+    if (draw_) {
+        draw_->dividing = false;
+        draw_->divider.clear();
+        draw_->divider_ratio = -1.0;
+        draw_->pressed = {};
+    }
+    end_gesture();
+}
+
 void BuilderPane::piece_item(const std::string& name) {
     draw_->item(name, ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
 }
@@ -543,7 +561,7 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         size_t node_count = 0;
         size_t edge_count = 0;
         if (graph_mode() && open_) {
-            d.graph.ensure_projected(open_->blueprint, open_->text, &pieces_, look.text_scale);
+            d.graph.ensure_projected(open_->blueprint, open_->text, &pieces_, pieces_revision_, look.text_scale);
             node_count = d.graph.model.nodes.size();
             edge_count = d.graph.model.edges.size();
         }
@@ -818,7 +836,8 @@ void BuilderPane::draw_graph(const BlueprintRect& rect) {
     cb.clear_focus = [this]() { clear_focus(); };
     const blueprint::Blueprint* bp = open_ ? &open_->blueprint : nullptr;
     const std::string text = open_ ? open_->text : std::string();
-    draw_node_editor_graph(d.graph, bp, text, &pieces_, rect, d.look, focus_panel_, focus_source_, cb, d.items);
+    draw_node_editor_graph(d.graph, bp, text, &pieces_, pieces_revision_, rect, d.look, focus_panel_, focus_source_,
+                           cb, d.items);
 }
 
 // ---- Sources ------------------------------------------------------------------------------

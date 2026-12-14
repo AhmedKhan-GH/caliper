@@ -20,6 +20,10 @@ namespace {
 ImVec2 v2(float x, float y) { return ImVec2(x, y); }
 BlueprintRect sr(const ImRect& r) { return {r.Min.x, r.Min.y, r.GetWidth(), r.GetHeight()}; }
 
+float safe_text_scale(float text_scale) {
+    return std::clamp(std::isfinite(text_scale) ? text_scale : 1.0f, 0.5f, 3.0f);
+}
+
 ImVec2 measure_text(ImFont* font, float size, const std::string& s) {
     ImFont* f = font ? font : ImGui::GetFont();
     return f->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str(), s.c_str() + s.size());
@@ -121,7 +125,7 @@ public:
 
 void apply_sternbild_imnodes_style(const BlueprintLook& look) {
     ImNodesStyle& st = ImNodes::GetStyle();
-    const float s = std::clamp(look.text_scale, 0.5f, 3.0f);
+    const float s = safe_text_scale(look.text_scale);
     st.GridSpacing = std::round(24.0f * s);
     st.NodeCornerRounding = 0.0f;  // Sternbild: square corners everywhere
     st.NodePadding = v2(std::round(10.0f * s), std::round(6.0f * s));
@@ -176,7 +180,7 @@ void apply_sternbild_imnodes_style(const BlueprintLook& look) {
 }
 
 float mode_button_width(const BlueprintLook& look, const std::string& label) {
-    const float pad_x = std::round(9.0f * look.text_scale);
+    const float pad_x = std::round(9.0f * safe_text_scale(look.text_scale));
     return std::round(2.0f * pad_x + measure_text(look.ui, look.ui_size, label).x);
 }
 
@@ -238,24 +242,29 @@ NodeEditorState::~NodeEditorState() {
 void NodeEditorState::reset_view() {
     layout_applied = false;
     needs_fit = true;
+    user_modified_view = false;
 }
 
 void NodeEditorState::ensure_projected(const caliper_builder::blueprint::Blueprint& blueprint,
                                        const std::string& canonical_text, const nlohmann::json* piece_list_result,
-                                       float text_scale) {
-    const std::string pieces_sig =
-        piece_list_result && !piece_list_result->is_null() ? piece_list_result->dump() : std::string();
-    const bool scale_changed = std::fabs(text_scale - cached_text_scale) > 1e-3f;
-    if (canonical_text == cached_text && pieces_sig == cached_pieces_dump && !scale_changed) return;
-
+                                       std::uint64_t pieces_revision, float text_scale) {
+    const float safe_scale = safe_text_scale(text_scale);
     const bool doc_changed = canonical_text != cached_text;
+    const bool pieces_changed = pieces_revision != cached_pieces_revision;
+    const bool scale_changed = std::fabs(safe_scale - cached_text_scale) > 1e-3f;
+    if (!doc_changed && !pieces_changed && !scale_changed) return;
+
     cached_text = canonical_text;
-    cached_pieces_dump = pieces_sig;
-    cached_text_scale = text_scale;
+    cached_pieces_revision = pieces_revision;
+    cached_text_scale = safe_scale;
 
     model = build_node_graph(blueprint, make_default_piece_lookup(blueprint, piece_list_result));
-    layout = compute_node_graph_layout(model, blueprint.x, NodeLayoutMetrics::for_text_scale(text_scale));
+    layout = compute_node_graph_layout(model, blueprint.x, NodeLayoutMetrics::for_text_scale(safe_scale));
     if (doc_changed || scale_changed) {
+        layout_applied = false;
+        needs_fit = true;
+        user_modified_view = false;
+    } else if (pieces_changed && !user_modified_view) {
         layout_applied = false;
         needs_fit = true;
     }
@@ -263,6 +272,7 @@ void NodeEditorState::ensure_projected(const caliper_builder::blueprint::Bluepri
         last_selected_node_id = 0;
         selected_node_key.clear();
         synced_pane_focus.clear();
+        pending_selection_clear = true;
     }
 }
 
@@ -270,7 +280,7 @@ NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, 
                                               bool graph_mode, size_t node_count, size_t edge_count,
                                               std::map<std::string, BlueprintRect>& items) {
     NodeEditorBarResult res;
-    const float s = std::clamp(look.text_scale, 0.5f, 3.0f);
+    const float s = safe_text_scale(look.text_scale);
     const float bar_h = std::round(28.0f * s);
     if (canvas_rect.h <= bar_h + 4.0f || canvas_rect.w <= 4.0f) {
         res.body = canvas_rect;
@@ -341,13 +351,30 @@ NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, 
 
 void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::blueprint::Blueprint* blueprint,
                             const std::string& canonical_text, const nlohmann::json* piece_list_result,
-                            const BlueprintRect& body_rect, const BlueprintLook& look,
+                            std::uint64_t pieces_revision, const BlueprintRect& body_rect, const BlueprintLook& look,
                             const std::string& current_focus_panel, const std::string& current_focus_source,
                             const NodeEditorCallbacks& callbacks, std::map<std::string, BlueprintRect>& items) {
     if (body_rect.w <= 2.0f || body_rect.h <= 2.0f) return;
 
     items["graph:canvas"] = body_rect;
     if (!blueprint) {
+        if (!state.cached_text.empty()) {
+            state.cached_text.clear();
+            state.last_selected_node_id = 0;
+            state.selected_node_key.clear();
+            state.synced_pane_focus.clear();
+            state.layout_applied = false;
+            state.needs_fit = true;
+            state.user_modified_view = false;
+            state.has_fitted_pan = false;
+            state.pending_selection_clear = true;
+            if (state.ctx && state.editor) {
+                ImNodesFrameScope scope(state.ctx, state.editor);
+                ImNodes::ClearNodeSelection();
+                ImNodes::ClearLinkSelection();
+                state.pending_selection_clear = false;
+            }
+        }
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImRect r(v2(body_rect.x, body_rect.y), v2(body_rect.right(), body_rect.bottom()));
         dl->AddRectFilled(r.Min, r.Max, look.deep);
@@ -359,7 +386,7 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
         return;
     }
 
-    state.ensure_projected(*blueprint, canonical_text, piece_list_result, look.text_scale);
+    state.ensure_projected(*blueprint, canonical_text, piece_list_result, pieces_revision, look.text_scale);
 
     if (!state.ctx) {
         ImNodes::SetImGuiContext(ImGui::GetCurrentContext());
@@ -371,7 +398,13 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
     ImNodesFrameScope scope(state.ctx, state.editor);
     apply_sternbild_imnodes_style(look);
 
-    const float s = std::clamp(look.text_scale, 0.5f, 3.0f);
+    if (state.pending_selection_clear) {
+        ImNodes::ClearNodeSelection();
+        ImNodes::ClearLinkSelection();
+        state.pending_selection_clear = false;
+    }
+
+    const float s = safe_text_scale(look.text_scale);
     const NodeLayoutMetrics lm = NodeLayoutMetrics::for_text_scale(s);
     const ImNodesStyle& nst = ImNodes::GetStyle();
     const float inner_w = std::max(120.0f * s, lm.node_width - 2.0f * nst.NodePadding.x);
@@ -387,21 +420,25 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
         state.layout_applied = true;
     }
     if (state.needs_fit) {
+        float pan_x = 0.0f;
+        float pan_y = 0.0f;
         if (!state.model.nodes.empty()) {
             const float content_w = state.layout.max_x - state.layout.min_x;
             const float content_h = state.layout.max_y - state.layout.min_y;
             const float pad_x = std::round(16.0f * s);
             const float pad_y = std::round(18.0f * s);
-            const float pan_x = content_w + 2.0f * pad_x < body_rect.w
-                                    ? std::round((body_rect.w - content_w) * 0.5f - state.layout.min_x)
-                                    : std::round(pad_x - state.layout.min_x);
-            const float pan_y = content_h + 2.0f * pad_y < body_rect.h
-                                    ? std::round((body_rect.h - content_h) * 0.5f - state.layout.min_y)
-                                    : std::round(pad_y - state.layout.min_y);
-            ImNodes::EditorContextResetPanning(v2(pan_x, pan_y));
-        } else {
-            ImNodes::EditorContextResetPanning(v2(0.0f, 0.0f));
+            pan_x = content_w + 2.0f * pad_x < body_rect.w
+                        ? std::round((body_rect.w - content_w) * 0.5f - state.layout.min_x)
+                        : std::round(pad_x - state.layout.min_x);
+            pan_y = content_h + 2.0f * pad_y < body_rect.h
+                        ? std::round((body_rect.h - content_h) * 0.5f - state.layout.min_y)
+                        : std::round(pad_y - state.layout.min_y);
         }
+        ImNodes::EditorContextResetPanning(v2(pan_x, pan_y));
+        state.fitted_pan_x = pan_x;
+        state.fitted_pan_y = pan_y;
+        state.has_fitted_pan = true;
+        state.user_modified_view = false;
         state.needs_fit = false;
     }
 
@@ -592,6 +629,27 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
         }
 
         ImNodes::EndNodeEditor();
+
+        // Track whether the user has manually panned or moved any node since auto-layout/fit.
+        if (!state.user_modified_view) {
+            if (state.has_fitted_pan) {
+                const ImVec2 cur_pan = ImNodes::EditorContextGetPanning();
+                if (std::fabs(cur_pan.x - state.fitted_pan_x) > 0.5f ||
+                    std::fabs(cur_pan.y - state.fitted_pan_y) > 0.5f) {
+                    state.user_modified_view = true;
+                }
+            }
+            if (!state.user_modified_view && state.layout.placements.size() == state.model.nodes.size()) {
+                for (size_t i = 0; i < state.model.nodes.size(); ++i) {
+                    const ImVec2 gpos = ImNodes::GetNodeGridSpacePos(state.model.nodes[i].imnodes_id);
+                    const NodePlacement& pl = state.layout.placements[i];
+                    if (std::fabs(gpos.x - pl.x) > 0.5f || std::fabs(gpos.y - pl.y) > 0.5f) {
+                        state.user_modified_view = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         // ---- Record screen rectangles for BuilderPane::item_rect()
         std::map<int, ImRect> node_rects;

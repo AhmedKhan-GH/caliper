@@ -18,3 +18,4 @@ Caliper applies small patches so `imnodes` fits Dear ImGui `1.92.9 WIP`, thread-
 - Guard `IMGUI_DEFINE_MATH_OPERATORS` with `#ifndef` in `imnodes_internal.h`.
 - Leave newly created splitter channels empty under Dear ImGui `1.92+` so `ImDrawListSplitter::SetCurrentChannel` initializes draw commands cleanly.
 - Pass `ImGuiChildFlags_Borders` and `ImGuiChildFlags_None` to `ImGui::BeginChild`, clamp tiny minimap bounds away from zero, fix an uninitialized minimap hover color in classic and light presets, and add missing `break` and `default` statements for `-Wall -Wextra`.
+- Remove destroyed node and link indices from selection lists in `ObjectPoolUpdate`, and reset active click interactions that target destroyed nodes, links, or pins.

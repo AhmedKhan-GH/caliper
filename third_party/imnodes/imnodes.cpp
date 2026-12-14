@@ -2945,24 +2945,43 @@ void ClearNodeSelection()
 {
     ImNodesEditorContext& editor = EditorContextGet();
     editor.SelectedNodeIndices.clear();
+    editor.SelectedNodeOffsets.clear();
+    if (editor.ClickInteraction.Type == ImNodesClickInteractionType_Node)
+    {
+        editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+    }
 }
 
 void ClearNodeSelection(int node_id)
 {
     ImNodesEditorContext& editor = EditorContextGet();
     ClearObjectSelection(editor.Nodes, editor.SelectedNodeIndices, node_id);
+    if (editor.ClickInteraction.Type == ImNodesClickInteractionType_Node)
+    {
+        editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+        editor.SelectedNodeOffsets.clear();
+    }
 }
 
 void ClearLinkSelection()
 {
     ImNodesEditorContext& editor = EditorContextGet();
     editor.SelectedLinkIndices.clear();
+    if (editor.ClickInteraction.Type == ImNodesClickInteractionType_Link)
+    {
+        editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+    }
 }
 
 void ClearLinkSelection(int link_id)
 {
     ImNodesEditorContext& editor = EditorContextGet();
     ClearObjectSelection(editor.Links, editor.SelectedLinkIndices, link_id);
+    if (editor.ClickInteraction.Type == ImNodesClickInteractionType_Link &&
+        editor.SelectedLinkIndices.empty())
+    {
+        editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+    }
 }
 
 void SelectNode(int node_id)

@@ -4,6 +4,7 @@
 // x.node_editor saved coordinate overrides, and headless ImGui rendering with
 // item_rect() registration and node-click focus sync.
 #include "builder/builder_pane.h"
+#include "builder/node_editor_draw.h"
 #include "builder/node_editor_layout.h"
 #include "builder/node_editor_model.h"
 
@@ -15,10 +16,14 @@
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imnodes.h>
+#include <imnodes_internal.h>
 
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -104,12 +109,22 @@ void check_unique_imnodes_ids(const NodeGraphModel& g) {
 class ReadOnlyMemoryPort : public BuilderPort {
 public:
     explicit ReadOnlyMemoryPort(blueprint::Blueprint bp, std::string id = "test") {
+        set_blueprint(std::move(bp), std::move(id));
+    }
+
+    void set_blueprint(blueprint::Blueprint bp, std::string id) {
         cb::OpenBlueprint ob;
         ob.id = std::move(id);
         ob.blueprint = std::move(bp);
         ob.text = blueprint::to_toml(ob.blueprint);
         ob.dirty = false;
         open_ = std::move(ob);
+        ++version_;
+    }
+
+    void set_piece_list(json result) {
+        piece_list_result_ = std::move(result);
+        ++version_;
     }
 
     cb::CommandResult run(cb::CommandInvocation inv) override {
@@ -131,7 +146,7 @@ public:
         cb::CommandResult r;
         if (inv.name == "piece.list") {
             r.ok = true;
-            r.result = {{"pieces", json::array()}};
+            r.result = piece_list_result_;
         } else {
             ++mutating_calls;
             r.ok = false;
@@ -144,7 +159,7 @@ public:
     std::optional<cb::OpenBlueprint> open_blueprint() const override { return open_; }
     blueprint::SourceResolver resolver() const override { return {}; }
     uint64_t catalog_revision() const override { return 1; }
-    uint64_t version() const override { return 1; }
+    uint64_t version() const override { return version_; }
     bool can_undo() const override { return false; }
     bool can_redo() const override { return false; }
 
@@ -152,6 +167,8 @@ public:
 
 private:
     std::optional<cb::OpenBlueprint> open_;
+    json piece_list_result_ = {{"pieces", json::array()}};
+    uint64_t version_ = 1;
 };
 
 struct ScopedEnvVar {
@@ -746,5 +763,590 @@ TEST_CASE("node_editor: headless ImGui render, item_rect registration, and click
             CHECK(nr.h > 20.0f);
         }
         CHECK(pane.sent().empty());
+    }
+}
+
+TEST_CASE("node_editor: imnodes pool destruction clears stale node/link selection and click interaction") {
+    HeadlessImGui ui(800.0f, 600.0f);
+    ImNodes::SetImGuiContext(ImGui::GetCurrentContext());
+    ImNodesContext* ctx = ImNodes::CreateContext();
+    ImNodesEditorContext* editor = ImNodes::EditorContextCreate();
+    ImNodes::SetCurrentContext(ctx);
+    ImNodes::EditorContextSet(editor);
+
+    auto run_editor_frame = [&](bool include_first, bool include_replacement) {
+        ImGuiIO& io = ImGui::GetIO();
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("##imnodes_pool_test", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+        ImNodes::BeginNodeEditor();
+        if (include_first) {
+            ImNodes::BeginNode(101);
+            ImNodes::BeginOutputAttribute(201);
+            ImGui::TextUnformatted("out");
+            ImNodes::EndOutputAttribute();
+            ImNodes::EndNode();
+        }
+        ImNodes::BeginNode(102);
+        ImNodes::BeginInputAttribute(202);
+        ImGui::TextUnformatted("in");
+        ImNodes::EndInputAttribute();
+        ImNodes::EndNode();
+        if (include_replacement) {
+            ImNodes::BeginNode(103);
+            ImNodes::BeginOutputAttribute(203);
+            ImGui::TextUnformatted("rep");
+            ImNodes::EndOutputAttribute();
+            ImNodes::EndNode();
+        }
+        if (include_first) ImNodes::Link(301, 201, 202);
+        if (include_replacement) ImNodes::Link(302, 203, 202);
+        ImNodes::EndNodeEditor();
+        ImGui::End();
+        ImGui::Render();
+    };
+
+    // Frame 1: create node 101 (slot 0) and link 301 (slot 0), then select node 101
+    // and simulate an active node drag interaction.
+    run_editor_frame(true, false);
+    ImNodes::SelectNode(101);
+    editor->ClickInteraction.Type = ImNodesClickInteractionType_Node;
+    REQUIRE(ImNodes::NumSelectedNodes() == 1);
+    int sel_id = 0;
+    ImNodes::GetSelectedNodes(&sel_id);
+    CHECK(sel_id == 101);
+
+    // Frame 2: drop node 101 and link 301 without calling ClearNodeSelection.
+    run_editor_frame(false, false);
+    CHECK(ImNodes::NumSelectedNodes() == 0);
+    CHECK(editor->ClickInteraction.Type == ImNodesClickInteractionType_None);
+
+    // Frame 3: submit node 103 and link 302, reusing freed slot 0; neither may be selected.
+    run_editor_frame(false, true);
+    CHECK(ImNodes::NumSelectedNodes() == 0);
+    CHECK(ImNodes::NumSelectedLinks() == 0);
+    CHECK_FALSE(ImNodes::IsNodeSelected(103));
+    CHECK_FALSE(ImNodes::IsLinkSelected(302));
+
+    // Also verify link selection and ClickInteractionType_Link cleanup on pool destruction.
+    ImNodes::SelectLink(302);
+    editor->ClickInteraction.Type = ImNodesClickInteractionType_Link;
+    REQUIRE(ImNodes::NumSelectedLinks() == 1);
+    run_editor_frame(false, false);
+    CHECK(ImNodes::NumSelectedLinks() == 0);
+    CHECK(editor->ClickInteraction.Type == ImNodesClickInteractionType_None);
+
+    run_editor_frame(true, false);
+    CHECK(ImNodes::NumSelectedLinks() == 0);
+    CHECK_FALSE(ImNodes::IsLinkSelected(301));
+
+    ImNodes::EditorContextFree(editor);
+    ImNodes::DestroyContext(ctx);
+    ImNodes::SetCurrentContext(nullptr);
+}
+
+TEST_CASE("node_editor: blueprint switch clears selection, preserves external focus sync, and reuses slots cleanly") {
+    const std::string toml_a = R"toml(
+caliper_blueprint = 4
+[instrument]
+title = "Blueprint A"
+[[panel]]
+id = "a1"
+primitive = "text"
+options = { text = "A1" }
+[[panel]]
+id = "a2"
+primitive = "text"
+options = { text = "A2" }
+)toml";
+
+    const std::string toml_b = R"toml(
+caliper_blueprint = 4
+[instrument]
+title = "Blueprint B"
+[[panel]]
+id = "b1"
+primitive = "text"
+options = { text = "B1" }
+[[panel]]
+id = "b2"
+primitive = "text"
+options = { text = "B2" }
+)toml";
+
+    const std::string toml_c = R"toml(
+caliper_blueprint = 4
+[instrument]
+title = "Blueprint C"
+[[panel]]
+id = "c1"
+primitive = "text"
+options = { text = "C1" }
+[[panel]]
+id = "c2"
+primitive = "text"
+options = { text = "C2" }
+)toml";
+
+    const auto pa = blueprint::parse_toml(toml_a);
+    const auto pb = blueprint::parse_toml(toml_b);
+    const auto pc = blueprint::parse_toml(toml_c);
+    REQUIRE(pa.ok());
+    REQUIRE(pb.ok());
+    REQUIRE(pc.ok());
+
+    auto port = std::make_unique<ReadOnlyMemoryPort>(pa.blueprint, "bp_a");
+    auto* raw = port.get();
+    BuilderPane::Options opts;
+    opts.node_editor = true;
+    BuilderPane pane(std::move(port), opts);
+    pane.set_build_mode(true);
+    pane.set_graph_mode(true);
+
+    HeadlessImGui ui(1280.0f, 800.0f);
+    ui.draw_frame(pane);
+    ui.draw_frame(pane);
+
+    // Select panel:a1 in Blueprint A.
+    BlueprintRect a1_rect;
+    REQUIRE(pane.item_rect("graph:node:panel:a1", &a1_rect));
+    ui.click_point(pane, a1_rect.x + a1_rect.w * 0.5f, a1_rect.y + 12.0f);
+    CHECK(pane.focused_panel() == "a1");
+    CHECK(pane.selected_graph_node() == "panel:a1");
+
+    // Switch to Blueprint B: selection must clear cleanly with no INT_MIN leak.
+    raw->set_blueprint(pb.blueprint, "bp_b");
+    ui.draw_frame(pane);
+    ui.draw_frame(pane);
+    CHECK(pane.focused_panel().empty());
+    CHECK(pane.selected_graph_node().empty());
+
+    // External focus sync must still select panel:b2 on Blueprint B.
+    pane.focus_panel("b2");
+    ui.draw_frame(pane);
+    CHECK(pane.selected_graph_node() == "panel:b2");
+
+    // Clear focus, then switch to Blueprint C whose nodes reuse freed pool slots from A.
+    pane.clear_focus();
+    ui.draw_frame(pane);
+    CHECK(pane.selected_graph_node().empty());
+
+    raw->set_blueprint(pc.blueprint, "bp_c");
+    ui.draw_frame(pane);
+    ui.draw_frame(pane);
+    CHECK(pane.focused_panel().empty());
+    CHECK(pane.selected_graph_node().empty());
+
+    // Clicking a node in Blueprint C still syncs focus cleanly.
+    BlueprintRect c1_rect;
+    REQUIRE(pane.item_rect("graph:node:panel:c1", &c1_rect));
+    ui.click_point(pane, c1_rect.x + c1_rect.w * 0.5f, c1_rect.y + 12.0f);
+    CHECK(pane.focused_panel() == "c1");
+    CHECK(pane.selected_graph_node() == "panel:c1");
+    CHECK(pane.sent().empty());
+    CHECK(raw->mutating_calls == 0);
+}
+
+TEST_CASE("node_editor: column sort preserves strict weak order on close barycenters") {
+    // Construct three connected sources in column 1 with barycenters 101.2 (decl 1),
+    // 100.6 (decl 2), and 100.0 (decl 3) using saved predecessor positions in column 0.
+    // Default single-pin catalog node height at scale 1.0 is 46 + 22 + 16 = 84 (half = 42).
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+x = { node_editor = { version = 1, pos = { "catalog:table:pc" = [-900.0, 59.2], "catalog:table:pb" = [-700.0, 58.6], "catalog:table:pa" = [-500.0, 58.0] } } }
+
+[[source]]
+id = "node_c"
+catalog = "table:pc"
+
+[[source]]
+id = "node_b"
+catalog = "table:pb"
+
+[[source]]
+id = "node_a"
+catalog = "table:pa"
+)toml";
+
+    const auto parsed = blueprint::parse_toml(toml);
+    std::string diags;
+    for (const auto& d : parsed.diagnostics) diags += d.code + ": " + d.message + " at " + d.path + "\n";
+    REQUIRE_MESSAGE(parsed.ok(), diags);
+
+    const NodeGraphModel g = build_node_graph(parsed.blueprint);
+    const NodeGraphLayout lay = compute_node_graph_layout(g, parsed.blueprint.x, NodeLayoutMetrics::for_text_scale(1.0f));
+    check_no_overlaps(lay, "strict-weak-order-barycenters");
+
+    const NodePlacement* pa = lay.find("source:node_a");
+    const NodePlacement* pb = lay.find("source:node_b");
+    const NodePlacement* pc = lay.find("source:node_c");
+    REQUIRE(pa != nullptr);
+    REQUIRE(pb != nullptr);
+    REQUIRE(pc != nullptr);
+    CHECK(pa->column == pb->column);
+    CHECK(pb->column == pc->column);
+    // Quantized barycenters: llround(100.0) = 100 (a), llround(100.6) = 101 (b, decl 2),
+    // llround(101.2) = 101 (c, decl 1) -> deterministic strict total order a < c < b.
+    CHECK(pa->y < pc->y);
+    CHECK(pc->y < pb->y);
+}
+
+TEST_CASE("node_editor: rejects overflowing saved positions, sanitizes NaN scale, and handles source cycles") {
+    // 1. Overflowing saved coordinates (1e100) and out-of-range coordinates (> 1e6).
+    {
+        const std::string toml = R"toml(
+caliper_blueprint = 4
+[[source]]
+id = "s1"
+catalog = "table:t1"
+[[source]]
+id = "s2"
+from = "s1"
+[[source]]
+id = "s3"
+from = "s2"
+)toml";
+        const auto parsed = blueprint::parse_toml(toml);
+        REQUIRE(parsed.ok());
+
+        const NodeGraphModel g = build_node_graph(parsed.blueprint);
+        const json bp_x = {
+            {"node_editor",
+             {{"pos",
+               {{"source:s1", {1e100, 10.0}},
+                {"source:s2", {10.0, -1e100}},
+                {"source:s3", {2.0e6, 20.0}},
+                {"catalog:table:t1", {50.0, 60.0}}}}}}};
+
+        const NodeGraphLayout lay = compute_node_graph_layout(g, bp_x);
+        check_no_overlaps(lay, "overflow-saved-pos");
+        CHECK(std::isfinite(lay.min_x));
+        CHECK(std::isfinite(lay.min_y));
+        CHECK(std::isfinite(lay.max_x));
+        CHECK(std::isfinite(lay.max_y));
+        CHECK_FALSE(lay.find("source:s1")->from_saved);
+        CHECK_FALSE(lay.find("source:s2")->from_saved);
+        CHECK_FALSE(lay.find("source:s3")->from_saved);
+        CHECK(lay.find("catalog:table:t1")->from_saved);
+        CHECK(lay.find("catalog:table:t1")->x == doctest::Approx(50.0f));
+        CHECK(lay.find("catalog:table:t1")->y == doctest::Approx(60.0f));
+    }
+
+    // 2. NaN and infinite text_scale in NodeLayoutMetrics and headless draw.
+    {
+        const float nan_scale = std::numeric_limits<float>::quiet_NaN();
+        const float inf_scale = std::numeric_limits<float>::infinity();
+        const NodeLayoutMetrics m_def = NodeLayoutMetrics::for_text_scale(1.0f);
+        const NodeLayoutMetrics m_nan = NodeLayoutMetrics::for_text_scale(nan_scale);
+        const NodeLayoutMetrics m_inf = NodeLayoutMetrics::for_text_scale(inf_scale);
+        const NodeLayoutMetrics m_ninf = NodeLayoutMetrics::for_text_scale(-inf_scale);
+        CHECK(m_nan.node_width == doctest::Approx(m_def.node_width));
+        CHECK(m_nan.column_gap == doctest::Approx(m_def.column_gap));
+        CHECK(m_inf.node_width == doctest::Approx(m_def.node_width));
+        CHECK(m_ninf.node_width == doctest::Approx(m_def.node_width));
+
+        const std::string toml = R"toml(
+caliper_blueprint = 4
+[[panel]]
+id = "p1"
+primitive = "text"
+options = { text = "Hello" }
+)toml";
+        const auto parsed = blueprint::parse_toml(toml);
+        REQUIRE(parsed.ok());
+
+        HeadlessImGui ui(800.0f, 600.0f);
+        BlueprintLook nan_look = ui.look;
+        nan_look.text_scale = nan_scale;
+        NodeEditorState state;
+        std::map<std::string, BlueprintRect> items;
+        NodeEditorCallbacks callbacks;
+
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(800.0f, 600.0f));
+        ImGui::Begin("##nan_scale_test", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+        const NodeEditorBarResult bar = draw_node_editor_mode_bar({0.0f, 0.0f, 800.0f, 600.0f}, nan_look, true, 1, 0,
+                                                                  items);
+        CHECK(std::isfinite(bar.body.x));
+        CHECK(std::isfinite(bar.body.y));
+        CHECK(std::isfinite(bar.body.w));
+        CHECK(std::isfinite(bar.body.h));
+        draw_node_editor_graph(state, &parsed.blueprint, blueprint::to_toml(parsed.blueprint), nullptr, 0, bar.body,
+                               nan_look, "", "", callbacks, items);
+        ImGui::End();
+        ImGui::Render();
+
+        const auto it = items.find("graph:node:panel:p1");
+        REQUIRE(it != items.end());
+        CHECK(std::isfinite(it->second.x));
+        CHECK(std::isfinite(it->second.y));
+        CHECK(std::isfinite(it->second.w));
+        CHECK(std::isfinite(it->second.h));
+        CHECK(it->second.w > 40.0f);
+    }
+
+    // 3. Cyclic source graph (A -> B -> A).
+    {
+        const std::string toml = R"toml(
+caliper_blueprint = 4
+[[source]]
+id = "a"
+from = "b"
+[[source]]
+id = "b"
+from = "a"
+[[panel]]
+id = "view"
+primitive = "series"
+bind = { x = "a", y = "b" }
+)toml";
+        const auto parsed = blueprint::parse_toml(toml);
+        REQUIRE(parsed.ok());
+
+        const NodeGraphModel g = build_node_graph(parsed.blueprint);
+        check_unique_imnodes_ids(g);
+        CHECK(g.has_edge("source:b", "out", "source:a", "in"));
+        CHECK(g.has_edge("source:a", "out", "source:b", "in"));
+        CHECK(g.has_edge("source:a", "out", "panel:view", "x"));
+        CHECK(g.has_edge("source:b", "out", "panel:view", "y"));
+
+        const NodeGraphLayout lay = compute_node_graph_layout(g, parsed.blueprint.x);
+        check_no_overlaps(lay, "cyclic-sources");
+        CHECK(std::isfinite(lay.min_x));
+        CHECK(std::isfinite(lay.max_x));
+    }
+}
+
+TEST_CASE("node_editor: workspace piece outputs, live_bridge filtering, and scene piece publishing ui resource") {
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+[instrument]
+title = "Piece And Bridge Edge Cases"
+
+[[piece]]
+name = "scene_with_ui_res"
+version = 1
+description = "Scene piece publishing a buffer named ui"
+[[piece.resources]]
+id = "ui"
+kind = "buffer"
+element = "vec4<f32>"
+count = 16
+publish = true
+[piece.derive]
+passes = [{ entry = "run", workgroups = [1, 1, 1], writes = ["ui"] }]
+[piece.draw]
+passes = [{ kind = "render", fragment = "fs" }]
+
+[[piece]]
+name = "res_consumer"
+version = 1
+description = "Consumes a published buffer"
+[[piece.inputs]]
+name = "buf_in"
+kind = "buffer"
+element = "vec4<f32>"
+[piece.draw]
+passes = [{ kind = "render", fragment = "fs" }]
+
+[[program]]
+id = "ws_prod"
+piece = { name = "ws_producer", version = 1, from = "workspace", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+
+[[program]]
+id = "ws_legacy"
+piece = { name = "ws_legacy_piece", version = 1, from = "workspace", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+
+[[program]]
+id = "tensor_prog"
+inputs = [{ var = "x", source = "live:in_tensor" }]
+output = { kind = "tensor", shape = [8] }
+wgsl = "@compute @workgroup_size(1) fn main() {}"
+
+[[program]]
+id = "pixels_prog"
+inputs = [{ var = "x", source = "live:in_pixels" }]
+output = { kind = "pixels", width = 16, height = 16 }
+wgsl = "@compute @workgroup_size(1) fn main() {}"
+
+[[program]]
+id = "geom_prog"
+inputs = [{ var = "x", source = "live:in_geom" }]
+output = { kind = "geometry", part = "points", panel = "scene3d", max_count = 16, arrays = ["positions"] }
+wgsl = "@compute @workgroup_size(1) fn main() {}"
+
+[[program]]
+id = "scene_prod"
+piece = { name = "scene_with_ui_res", version = 1, from = "inline", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+panel = "scene3d"
+
+[[program]]
+id = "scene_cons"
+piece = { name = "res_consumer", version = 1, from = "inline", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+bind = { buf_in = "program:scene_prod/ui" }
+panel = "scene3d"
+
+[[source]]
+id = "from_tensor"
+catalog = "live:program.tensor_prog"
+
+[[source]]
+id = "from_pixels"
+catalog = "live:program.pixels_prog"
+
+[[source]]
+id = "from_geom"
+catalog = "live:program.geom_prog"
+
+[[source]]
+id = "from_piece"
+catalog = "live:program.ws_prod"
+
+[[panel]]
+id = "scene3d"
+primitive = "scene"
+)toml";
+
+    const auto parsed = blueprint::parse_toml(toml);
+    std::string diags;
+    for (const auto& d : parsed.diagnostics) diags += d.code + ": " + d.message + " at " + d.path + "\n";
+    REQUIRE_MESSAGE(parsed.ok(), diags);
+
+    const json piece_list = {
+        {"pieces",
+         {{{"name", "ws_producer"},
+           {"version", 1},
+           {"from", "workspace"},
+           {"draws", true},
+           {"derives", true},
+           {"inputs", {"raw_in"}},
+           {"params", {"gain"}},
+           {"outputs", {"mesh_verts", {{"id", "normals"}, {"kind", "texture"}}}}},
+          {{"name", "ws_legacy_piece"},
+           {"version", 1},
+           {"from", "workspace"},
+           {"draws", false},
+           {"resources", {"legacy_buf"}}}}}};
+
+    const NodeGraphModel g = build_node_graph(parsed.blueprint, make_default_piece_lookup(parsed.blueprint, &piece_list));
+    check_unique_imnodes_ids(g);
+
+    // Workspace piece "outputs" key populates published resource pins without any consumer.
+    const GraphNode* ws = g.find_node("program:ws_prod");
+    REQUIRE(ws != nullptr);
+    CHECK(ws->find_pin("raw_in", PinDirection::input) != nullptr);
+    CHECK(ws->find_pin("param:gain", PinDirection::input) != nullptr);
+    CHECK(ws->find_pin("mesh_verts", PinDirection::output) != nullptr);
+    CHECK(ws->find_pin("normals", PinDirection::output) != nullptr);
+
+    // Fallback to "resources" works only when "outputs" is absent.
+    const GraphNode* ws_leg = g.find_node("program:ws_legacy");
+    REQUIRE(ws_leg != nullptr);
+    CHECK(ws_leg->find_pin("legacy_buf", PinDirection::output) != nullptr);
+
+    // live_bridge_program_id bridges standalone tensor and pixels programs only.
+    CHECK(g.has_edge("program:tensor_prog", "out", "source:from_tensor", "in"));
+    CHECK(g.find_node("catalog:live:program.tensor_prog") == nullptr);
+    CHECK(g.has_edge("program:pixels_prog", "out", "source:from_pixels", "in"));
+    CHECK(g.find_node("catalog:live:program.pixels_prog") == nullptr);
+
+    // Geometry programs and piece instances stay as catalog origins so edges are not dropped.
+    CHECK(g.find_node("catalog:live:program.geom_prog") != nullptr);
+    CHECK(g.has_edge("catalog:live:program.geom_prog", "out", "source:from_geom", "in"));
+    CHECK(g.find_node("catalog:live:program.ws_prod") != nullptr);
+    CHECK(g.has_edge("catalog:live:program.ws_prod", "out", "source:from_piece", "in"));
+
+    // Scene piece publishing a resource named "ui" still wires "draw" to its scene panel
+    // and keeps "ui" wired to downstream resource consumers.
+    const GraphNode* scene_prod = g.find_node("program:scene_prod");
+    REQUIRE(scene_prod != nullptr);
+    CHECK(scene_prod->find_pin("ui", PinDirection::output) != nullptr);
+    CHECK(scene_prod->find_pin("draw", PinDirection::output) != nullptr);
+    CHECK(g.has_edge("program:scene_prod", "draw", "panel:scene3d", "program"));
+    CHECK_FALSE(g.has_edge("program:scene_prod", "ui", "panel:scene3d", "program"));
+    CHECK(g.has_edge("program:scene_prod", "ui", "program:scene_cons", "buf_in"));
+}
+
+TEST_CASE("node_editor: pieces_revision re-projects async workspace pieces and set_graph_mode resets divider drag") {
+    // 1. Async piece.list update re-projects workspace piece outputs via pieces_revision_.
+    {
+        const std::string toml = R"toml(
+caliper_blueprint = 4
+[[program]]
+id = "ws_node"
+piece = { name = "late_piece", version = 1, from = "workspace", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+[[panel]]
+id = "p_left"
+primitive = "text"
+options = { text = "Left" }
+[[panel]]
+id = "p_right"
+primitive = "text"
+options = { text = "Right" }
+[layout]
+split = "horizontal"
+ratio = 0.5
+children = ["p_left", "p_right"]
+)toml";
+        const auto parsed = blueprint::parse_toml(toml);
+        REQUIRE(parsed.ok());
+
+        auto port = std::make_unique<ReadOnlyMemoryPort>(parsed.blueprint, "async_ws");
+        auto* raw = port.get();
+        BuilderPane::Options opts;
+        opts.node_editor = true;
+        BuilderPane pane(std::move(port), opts);
+        pane.set_build_mode(true);
+        pane.set_graph_mode(true);
+
+        HeadlessImGui ui(1280.0f, 800.0f);
+        ui.draw_frame(pane);
+        BlueprintRect pin_rect;
+        CHECK_FALSE(pane.item_rect("graph:pin:program:ws_node:late_out", &pin_rect));
+
+        // Deliver piece.list result after Frame 1.
+        raw->set_piece_list({{"pieces",
+                              {{{"name", "late_piece"},
+                                {"version", 1},
+                                {"from", "workspace"},
+                                {"draws", false},
+                                {"outputs", {"late_out"}}}}}});
+        ui.draw_frame(pane);
+        ui.draw_frame(pane);
+        REQUIRE(pane.item_rect("graph:pin:program:ws_node:late_out", &pin_rect));
+        CHECK(pin_rect.w > 0.0f);
+
+        // 2. Switching to graph mode cancels an active canvas divider drag cleanly.
+        pane.set_graph_mode(false);
+        ui.draw_frame(pane);
+        BlueprintRect div_rect;
+        REQUIRE(pane.item_rect("divider:", &div_rect));
+
+        ImGuiIO& io = ImGui::GetIO();
+        const float dx = div_rect.x + div_rect.w * 0.5f;
+        const float dy = div_rect.y + div_rect.h * 0.5f;
+        io.AddMousePosEvent(dx, dy);
+        ui.draw_frame(pane);
+        io.AddMouseButtonEvent(0, true);
+        ui.draw_frame(pane);
+        CHECK(pane.in_gesture());
+
+        // Enter graph mode mid-drag (mouse still down).
+        pane.set_graph_mode(true);
+        CHECK_FALSE(pane.in_gesture());
+        ui.draw_frame(pane);
+
+        // Return to canvas mode while still moving mouse: drag must NOT resume.
+        pane.set_graph_mode(false);
+        io.AddMousePosEvent(dx + 80.0f, dy);
+        ui.draw_frame(pane);
+        io.AddMouseButtonEvent(0, false);
+        ui.draw_frame(pane);
+        CHECK(pane.sent().empty());
+        CHECK(raw->mutating_calls == 0);
     }
 }

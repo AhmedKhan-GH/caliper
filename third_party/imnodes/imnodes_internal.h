@@ -403,6 +403,7 @@ static inline void ObjectPoolUpdate(ImObjectPool<T>& objects)
 template<>
 inline void ObjectPoolUpdate(ImObjectPool<ImNodeData>& nodes)
 {
+    ImNodesEditorContext& editor = EditorContextGet();
     for (int i = 0; i < nodes.InUse.size(); ++i)
     {
         if (nodes.InUse[i])
@@ -415,17 +416,111 @@ inline void ObjectPoolUpdate(ImObjectPool<ImNodeData>& nodes)
 
             if (nodes.IdMap.GetInt(id, -1) == i)
             {
-                // Remove node idx form depth stack the first time we detect that this idx slot is
+                // Remove node idx from depth stack the first time we detect that this idx slot is
                 // unused
-                ImVector<int>&   depth_stack = EditorContextGet().NodeDepthOrder;
+                ImVector<int>&   depth_stack = editor.NodeDepthOrder;
                 const int* const elem = depth_stack.find(i);
                 IM_ASSERT(elem != depth_stack.end());
                 depth_stack.erase(elem);
+
+                // Drop stale selection and active drag state referencing the destroyed slot.
+                const int* const sel = editor.SelectedNodeIndices.find(i);
+                if (sel != editor.SelectedNodeIndices.end())
+                {
+                    const int sel_pos = static_cast<int>(sel - editor.SelectedNodeIndices.begin());
+                    editor.SelectedNodeIndices.erase(sel);
+                    if (sel_pos >= 0 && sel_pos < editor.SelectedNodeOffsets.size())
+                    {
+                        editor.SelectedNodeOffsets.erase(
+                            editor.SelectedNodeOffsets.begin() + sel_pos);
+                    }
+                    if (editor.ClickInteraction.Type == ImNodesClickInteractionType_Node)
+                    {
+                        editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+                    }
+                }
+                if (GImNodes->HoveredNodeIdx == i)
+                {
+                    GImNodes->HoveredNodeIdx.Reset();
+                }
 
                 nodes.IdMap.SetInt(id, -1);
                 nodes.FreeList.push_back(i);
                 (nodes.Pool.Data + i)->~ImNodeData();
             }
+        }
+    }
+}
+
+template<>
+inline void ObjectPoolUpdate(ImObjectPool<ImPinData>& pins)
+{
+    ImNodesEditorContext& editor = EditorContextGet();
+    for (int i = 0; i < pins.InUse.size(); ++i)
+    {
+        const int id = pins.Pool[i].Id;
+
+        if (!pins.InUse[i] && pins.IdMap.GetInt(id, -1) == i)
+        {
+            if (editor.ClickInteraction.Type == ImNodesClickInteractionType_LinkCreation)
+            {
+                if (editor.ClickInteraction.LinkCreation.StartPinIdx == i)
+                {
+                    editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+                    editor.ClickInteraction.LinkCreation.EndPinIdx.Reset();
+                }
+                else if (editor.ClickInteraction.LinkCreation.EndPinIdx == i)
+                {
+                    editor.ClickInteraction.LinkCreation.EndPinIdx.Reset();
+                }
+            }
+            if (GImNodes->HoveredPinIdx == i)
+            {
+                GImNodes->HoveredPinIdx.Reset();
+            }
+
+            pins.IdMap.SetInt(id, -1);
+            pins.FreeList.push_back(i);
+            (pins.Pool.Data + i)->~ImPinData();
+        }
+    }
+}
+
+template<>
+inline void ObjectPoolUpdate(ImObjectPool<ImLinkData>& links)
+{
+    ImNodesEditorContext& editor = EditorContextGet();
+    for (int i = 0; i < links.InUse.size(); ++i)
+    {
+        const int id = links.Pool[i].Id;
+
+        if (!links.InUse[i] && links.IdMap.GetInt(id, -1) == i)
+        {
+            const int* const sel = editor.SelectedLinkIndices.find(i);
+            if (sel != editor.SelectedLinkIndices.end())
+            {
+                editor.SelectedLinkIndices.erase(sel);
+                if (editor.ClickInteraction.Type == ImNodesClickInteractionType_Link)
+                {
+                    editor.ClickInteraction.Type = ImNodesClickInteractionType_None;
+                }
+            }
+            if (GImNodes->HoveredLinkIdx == i)
+            {
+                GImNodes->HoveredLinkIdx.Reset();
+            }
+            if (GImNodes->DeletedLinkIdx == i)
+            {
+                GImNodes->DeletedLinkIdx.Reset();
+            }
+            if (GImNodes->SnapLinkIdx == i)
+            {
+                GImNodes->SnapLinkIdx.Reset();
+            }
+
+            links.IdMap.SetInt(id, -1);
+            links.FreeList.push_back(i);
+            (links.Pool.Data + i)->~ImLinkData();
         }
     }
 }

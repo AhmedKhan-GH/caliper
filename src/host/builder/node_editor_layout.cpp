@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <set>
 
@@ -11,7 +12,8 @@ namespace caliper_host {
 using nlohmann::json;
 
 NodeLayoutMetrics NodeLayoutMetrics::for_text_scale(float text_scale) {
-    const float s = std::clamp(text_scale, 0.5f, 3.0f);
+    const float safe = std::isfinite(text_scale) ? text_scale : 1.0f;
+    const float s = std::clamp(safe, 0.5f, 3.0f);
     NodeLayoutMetrics m;
     m.node_width = std::round(176.0f * s);
     m.column_gap = std::round(46.0f * s);
@@ -64,9 +66,11 @@ bool read_saved_pos(const json& blueprint_x, const std::string& key, float& out_
     const auto it = pos->find(key);
     if (it == pos->end() || !it->is_array() || it->size() != 2) return false;
     if (!(*it)[0].is_number() || !(*it)[1].is_number()) return false;
+    constexpr double kMaxSavedCoord = 1.0e6;
     const double x = (*it)[0].get<double>();
     const double y = (*it)[1].get<double>();
-    if (!std::isfinite(x) || !std::isfinite(y)) return false;
+    if (!std::isfinite(x) || !std::isfinite(y) || std::fabs(x) > kMaxSavedCoord || std::fabs(y) > kMaxSavedCoord)
+        return false;
     out_x = static_cast<float>(x);
     out_y = static_cast<float>(y);
     return true;
@@ -253,8 +257,11 @@ NodeGraphLayout compute_node_graph_layout(const NodeGraphModel& graph, const jso
                 }
             }
             if (count > 0) {
-                bary[i] = sum / static_cast<double>(count);
-                has_bary[i] = true;
+                const double mean = sum / static_cast<double>(count);
+                if (std::isfinite(mean)) {
+                    bary[i] = mean;
+                    has_bary[i] = true;
+                }
             }
         }
         std::stable_sort(list.begin(), list.end(), [&](size_t a, size_t b) -> bool {
@@ -262,7 +269,11 @@ NodeGraphLayout compute_node_graph_layout(const NodeGraphModel& graph, const jso
             const bool db = incident_count[b] == 0;
             if (da != db) return !da;  // connected nodes first, detached ones cleanly below
             if (has_bary[a] != has_bary[b]) return has_bary[a];
-            if (has_bary[a] && std::fabs(bary[a] - bary[b]) > 1.0) return bary[a] < bary[b];
+            if (has_bary[a]) {
+                const std::int64_t qa = static_cast<std::int64_t>(std::llround(bary[a]));
+                const std::int64_t qb = static_cast<std::int64_t>(std::llround(bary[b]));
+                if (qa != qb) return qa < qb;
+            }
             const int ra = category_sort_rank(graph.nodes[a].category);
             const int rb = category_sort_rank(graph.nodes[b].category);
             if (ra != rb) return ra < rb;

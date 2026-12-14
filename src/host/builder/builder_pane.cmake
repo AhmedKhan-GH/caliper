@@ -128,7 +128,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     add_executable(caliper_node_editor_tests
         ${_pane_dir}/tests/test_main.cpp
         ${_pane_dir}/tests/test_node_editor.cpp)
-    target_link_libraries(caliper_node_editor_tests PRIVATE caliper_builder_pane doctest::doctest)
+    target_link_libraries(caliper_node_editor_tests PRIVATE caliper_builder_pane caliper_imnodes doctest::doctest)
     target_include_directories(caliper_node_editor_tests PRIVATE ${THIRD_PARTY_DIR}/stb)
     target_compile_definitions(caliper_node_editor_tests PRIVATE
         CALIPER_BLUEPRINT_FIXTURES="${CMAKE_SOURCE_DIR}/src/builder/blueprint/tests/fixtures"
