@@ -422,6 +422,9 @@ CODES: dict[str, str] = {
     "program.target_cycle": "program.target_cycle",
     "program.too_large": "program.too_large",
     "program.ui_error": "program.ui_error",
+    "program.ui_module_refused": "program.ui_module_refused",
+    "program.ui_modules_foreign": "program.ui_modules_foreign",
+    "program.ui_modules_unavailable": "program.ui_modules_unavailable",
     "program.ui_over_limits": "program.ui_over_limits",
     "program.ui_over_memory": "program.ui_over_memory",
     "program.ui_over_steps": "program.ui_over_steps",
@@ -991,6 +994,9 @@ PROGRAM_RESOURCES_UNAVAILABLE = "program.resources_unavailable"
 PROGRAM_TARGET_CYCLE = "program.target_cycle"
 PROGRAM_TOO_LARGE = "program.too_large"
 PROGRAM_UI_ERROR = "program.ui_error"
+PROGRAM_UI_MODULE_REFUSED = "program.ui_module_refused"
+PROGRAM_UI_MODULES_FOREIGN = "program.ui_modules_foreign"
+PROGRAM_UI_MODULES_UNAVAILABLE = "program.ui_modules_unavailable"
 PROGRAM_UI_OVER_LIMITS = "program.ui_over_limits"
 PROGRAM_UI_OVER_MEMORY = "program.ui_over_memory"
 PROGRAM_UI_OVER_STEPS = "program.ui_over_steps"

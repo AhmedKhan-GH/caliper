@@ -107,6 +107,8 @@ target_sources(caliper_view_layer PRIVATE
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_widgets.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_graphics.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_vm_wasm.cpp
+    ${CALIPER_ROOT}/src/host/ui_piece/ui_wasm_reader.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_vector.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui.cpp
     ${CALIPER_ROOT}/src/host/ui_piece/ui_imgui_widgets.cpp
@@ -165,6 +167,13 @@ set_property(SOURCE ${CALIPER_ROOT}/src/host/live/live_scene.cpp ${CALIPER_ROOT}
     APPEND PROPERTY COMPILE_DEFINITIONS CALIPER_HAVE_SCENE_PIECES=1)
 target_link_libraries(caliper_view_layer PUBLIC caliper_blueprint_reader)
 target_compile_definitions(caliper_view_layer PUBLIC IMGUI_IMPL_WEBGPU_BACKEND_DAWN CALIPER_HAVE_UI_VM=1)
+# Compiled WebAssembly modules in UI pieces (M20), off by default. When on, the page's own
+# WebAssembly runs them (src/web_wasm_modules.cpp); when off, a piece with modules is refused.
+option(CALIPER_WEB_WASM_MODULES "Compiled WebAssembly modules in UI pieces" OFF)
+if(CALIPER_WEB_WASM_MODULES)
+    target_sources(caliper_view_layer PRIVATE src/web_wasm_modules.cpp)
+    target_compile_definitions(caliper_view_layer PUBLIC CALIPER_HAVE_WASM_MODULES=1)
+endif()
 # The scene core's arithmetic without contraction, as natively (the root CMakeLists.txt's caliper_scene),
 # so that both compute the same uniform bytes; WebAssembly has no fused multiply-add, so this only
 # states it.
@@ -229,7 +238,7 @@ target_link_options(caliper-views PRIVATE
     -sMAXIMUM_MEMORY=2048MB
     -sERROR_ON_UNDEFINED_SYMBOLS=1
     "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$UTF8ToString,$stringToNewUTF8,$stringToUTF8OnStack,$stackSave,$stackRestore,$specialHTMLTargets"
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_caliper_views_set_data_view,_caliper_views_set_toggle,_caliper_views_reset_view,_caliper_views_set_link,_caliper_views_gfx_selftest,_caliper_views_scene_selftest,_caliper_views_draw_parity,_caliper_views_scene_parity,_caliper_views_points_parity,_caliper_views_colormap_keys,_caliper_views_feed_program,_caliper_views_feed_resource,_caliper_views_set_cursor,_caliper_views_clear_resources,_caliper_views_feed_frame,_caliper_views_select,_caliper_views_set_starting,_caliper_views_feed_ui_piece,_caliper_views_feed_ui_data,_caliper_views_feed_ui_state,_caliper_views_destroy"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_caliper_views_set_data_view,_caliper_views_set_toggle,_caliper_views_reset_view,_caliper_views_set_link,_caliper_views_gfx_selftest,_caliper_views_scene_selftest,_caliper_views_draw_parity,_caliper_views_scene_parity,_caliper_views_points_parity,_caliper_views_colormap_keys,_caliper_views_feed_program,_caliper_views_feed_resource,_caliper_views_set_cursor,_caliper_views_clear_resources,_caliper_views_feed_frame,_caliper_views_select,_caliper_views_set_starting,_caliper_views_feed_ui_piece,_caliper_views_feed_ui_module,_caliper_views_feed_ui_data,_caliper_views_feed_ui_state,_caliper_views_destroy"
     "-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,stringToNewUTF8,HEAPU8"
 )
 if(CALIPER_WEB_CLOSURE AND CMAKE_BUILD_TYPE STREQUAL "Release")
@@ -238,11 +247,51 @@ endif()
 
 # The loader and the demo page sit beside the module in the build directory,
 # which is the set of files a server hands out (README.md, "Serving").
+# With compiled modules, the loader gains feedUiModule (caliper-views-loader-modules.js), inserted
+# before feedUiPiece; without them it is the source file unchanged.
+set(_caliper_loader ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js)
+if(CALIPER_WEB_WASM_MODULES)
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js _loader_text)
+    file(READ ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader-modules.js _loader_modules)
+    string(REGEX REPLACE "^(//[^\n]*\n)+" "" _loader_modules "${_loader_modules}")
+    string(FIND "${_loader_text}" "    feedUiPiece(pieceObj) {" _anchor)
+    if(_anchor EQUAL -1)
+        message(FATAL_ERROR "caliper-views-loader.js has no feedUiPiece for the module feed")
+    endif()
+    string(REPLACE "    feedUiPiece(pieceObj) {" "${_loader_modules}    feedUiPiece(pieceObj) {" _loader_text "${_loader_text}")
+    set(_caliper_loader ${CMAKE_CURRENT_BINARY_DIR}/loader-modules/caliper-views-loader.js)
+    file(WRITE ${_caliper_loader} "${_loader_text}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader-modules.js)
+endif()
 add_custom_command(TARGET caliper-views POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_CURRENT_SOURCE_DIR}/caliper-views-loader.js
+            ${_caliper_loader}
             ${CMAKE_CURRENT_SOURCE_DIR}/demo.html
             $<TARGET_FILE_DIR:caliper-views>/)
+
+# Compiled-module tests (M20): tests/ui_piece/test_ui_wasm.cpp with the page's engine backend, run
+# under Node (`node caliper-ui-wasm-tests.cjs`), which uses the same V8 WebAssembly as Chromium.
+if(CALIPER_WEB_WASM_MODULES)
+    caliper_fetch_doctest()
+    add_executable(caliper-ui-wasm-tests EXCLUDE_FROM_ALL
+        ${CALIPER_ROOT}/tests/test_main.cpp
+        ${CALIPER_ROOT}/tests/ui_piece/test_ui_wasm.cpp)
+    set_target_properties(caliper-ui-wasm-tests PROPERTIES SUFFIX ".cjs")
+    target_include_directories(caliper-ui-wasm-tests PRIVATE ${CALIPER_ROOT}/tests)
+    target_compile_definitions(caliper-ui-wasm-tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CALIPER_ROOT}")
+    target_compile_options(caliper-ui-wasm-tests PRIVATE -fwasm-exceptions)
+    target_link_libraries(caliper-ui-wasm-tests PRIVATE caliper_view_layer doctest::doctest)
+    target_link_options(caliper-ui-wasm-tests PRIVATE
+        -fwasm-exceptions
+        -sENVIRONMENT=node
+        -sNODERAWFS=1
+        -sEXIT_RUNTIME=1
+        -sINITIAL_MEMORY=16MB
+        -sALLOW_MEMORY_GROWTH=1
+        -sMAXIMUM_MEMORY=2048MB
+        -sERROR_ON_UNDEFINED_SYMBOLS=1)
+endif()
 
 # Optional repeatable WASM 100 ms UI guard benchmark (not shipped in _web/).
 add_executable(caliper-ui-bench EXCLUDE_FROM_ALL

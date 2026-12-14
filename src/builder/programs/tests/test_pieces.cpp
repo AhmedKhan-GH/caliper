@@ -13,6 +13,7 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 
@@ -904,4 +905,111 @@ TEST_CASE("ui piece manifest, hash pinning, Luau :: preservation and UI refusal 
         bad.ui->frame_ms = bad_ms;
         CHECK(cp::check_piece_manifest(bad).code == cp::kPieceBadManifest);
     }
+}
+
+namespace {
+cs::Piece module_piece() {
+    cs::Piece p;
+    p.name = "umap_view";
+    p.version = 1;
+    p.ui = cs::Ui{4.0};
+    p.files["ui.luau"] = "--!strict\nreturn { draw = function(ctx: UiContext): () end }\n";
+    return p;
+}
+}  // namespace
+
+TEST_CASE("the hash of a piece without modules is the one that the code gave before modules") {
+    // Captured from the code before [[modules]] existed.
+    CHECK(cp::piece_hash(module_piece()) ==
+          "sha256:d7ba4680d3ce2595098a9a670121487938d0788bab9e4ab2150d65977f69687a");
+}
+
+namespace {
+cs::Piece with_module(const std::string& bytes) {
+    cs::Piece p = module_piece();
+    p.modules = {cs::PieceModule{"umap", "modules/umap.wasm", 1}};
+    p.files["modules/umap.wasm"] = bytes;
+    return p;
+}
+}  // namespace
+
+TEST_CASE("a piece with a valid module declaration parses, checks and round-trips") {
+    const std::string toml =
+        "name = \"umap_view\"\nversion = 1\n\n[[modules]]\nname = \"umap\"\nfile = \"modules/umap.wasm\"\nabi = 1\n\n"
+        "[ui]\nframe_ms = 4.0\n";
+    const cs::PieceParse parsed = cs::piece_from_toml(toml);
+    REQUIRE(parsed.ok());
+    REQUIRE(parsed.piece.modules.size() == 1);
+    CHECK(parsed.piece.modules[0] == cs::PieceModule{"umap", "modules/umap.wasm", 1});
+    const cs::Piece p = with_module(std::string("\0asm\1\0\0\0", 8));
+    CHECK_MESSAGE(cp::check_piece_manifest(p).ok(), cp::check_piece_manifest(p).message);
+    CHECK(cp::check_piece_file(p, "modules/umap.wasm").ok());
+    CHECK(cp::check_piece_file(p, "modules/other.wasm").code == cp::kPieceBadPath);
+    CHECK(cp::check_piece_file(module_piece(), "modules/umap.wasm").code == cp::kPieceBadPath);
+    const cs::PieceParse again = cs::piece_from_toml(cs::piece_to_toml(p));
+    REQUIRE(again.ok());
+    CHECK(again.piece.modules == p.modules);
+}
+
+TEST_CASE("the module declaration refuses a bad name, a duplicate, a wrong file, an abi other than 1 and a missing ui") {
+    const std::string bytes("\0asm\1\0\0\0", 8);
+    for (const char* bad : {"Umap", "1umap", "um-ap", "", "um/ap", "../x"}) {
+        cs::Piece p = with_module(bytes);
+        p.modules[0].name = bad;
+        p.modules[0].file = std::string("modules/") + bad + ".wasm";
+        p.files[p.modules[0].file] = bytes;
+        CHECK_MESSAGE(cp::check_piece_manifest(p).code == cp::kPieceBadManifest, bad);
+    }
+    cs::Piece dup = with_module(bytes);
+    dup.modules.push_back(dup.modules[0]);
+    cp::Verdict v = cp::check_piece_manifest(dup);
+    CHECK(v.code == cp::kPieceBadManifest);
+    CHECK(v.message.find("Two modules have the name") != std::string::npos);
+    cs::Piece file = with_module(bytes);
+    file.modules[0].file = "modules/else.wasm";
+    CHECK(cp::check_piece_manifest(file).code == cp::kPieceBadManifest);
+    cs::Piece abi = with_module(bytes);
+    abi.modules[0].abi = 2;
+    CHECK(cp::check_piece_manifest(abi).code == cp::kPieceBadManifest);
+    cs::Piece no_ui = with_module(bytes);
+    no_ui.ui.reset();
+    no_ui.files.erase("ui.luau");
+    no_ui.draw = cs::Draw{};
+    no_ui.files["draw.wgsl"] = "x";
+    CHECK(cp::check_piece_manifest(no_ui).code == cp::kPieceBadManifest);
+    cs::Piece stray = module_piece();
+    stray.files["modules/ghost.wasm"] = bytes;
+    CHECK(cp::check_piece_manifest(stray).code == cp::kPieceBadPath);
+    const cs::PieceParse unknown = cs::piece_from_toml(
+        "name = \"a\"\nversion = 1\n[[modules]]\nname = \"u\"\nfile = \"modules/u.wasm\"\nextra = 1\n[ui]\n");
+    CHECK_FALSE(unknown.ok());
+}
+
+TEST_CASE("a declared module whose file is missing, empty or over 256 KiB is refused") {
+    cs::Piece missing = with_module("x");
+    missing.files.erase("modules/umap.wasm");
+    CHECK(cp::check_piece_manifest(missing).code == cp::kPieceBadManifest);
+    CHECK(cp::check_piece_manifest(with_module("")).code == cp::kPieceBadManifest);
+    CHECK(cp::check_piece_manifest(with_module(std::string(cs::piece_limits::kModuleBytesMax, 'a'))).ok());
+    const cp::Verdict big = cp::check_piece_manifest(with_module(std::string(cs::piece_limits::kModuleBytesMax + 1, 'a')));
+    CHECK(big.code == cp::kPieceBadPath);
+    CHECK(big.message == "The module umap is larger than the 256 KiB module limit.");
+}
+
+TEST_CASE("the hash covers each module byte raw, with CR LF kept") {
+    const std::string bytes("\0asm\r\n\1\0\0\0", 10);
+    const std::string h = cp::piece_hash(with_module(bytes));
+    CHECK(h != cp::piece_hash(module_piece()));
+    std::string changed = bytes;
+    changed[9] = 1;
+    CHECK(cp::piece_hash(with_module(changed)) != h);
+    std::string lf = bytes;
+    lf.erase(lf.find('\r'), 1);
+    CHECK(cp::piece_hash(with_module(lf)) != h);
+    cs::Piece q = with_module(bytes);
+    // The preimage: the manifest, the ui.luau part and the module part with its raw length.
+    const std::string ui = module_piece().files.at("ui.luau");
+    const std::string pre = "caliper-piece/1\n" + cp::canonical_manifest(q) + "\n--- ui.luau " + std::to_string(ui.size()) +
+                            "\n" + ui + "--- module:umap 10\n" + bytes;
+    CHECK(h == "sha256:" + cp::sha256_hex(pre));
 }

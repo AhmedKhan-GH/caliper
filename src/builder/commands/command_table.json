@@ -2890,6 +2890,33 @@
                 ],
                 "type": "object"
               },
+              "module_memory_bytes": {
+                "additionalProperties": false,
+                "description": "Current guest memory of the piece's compiled WebAssembly modules against their shared budget; present only for a piece with modules.",
+                "properties": {
+                  "limit": {
+                    "description": "Configured runaway guard ceiling.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "ratio": {
+                    "description": "Peak usage divided by limit.",
+                    "minimum": 0.0,
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Highest observed count or byte usage for this guard.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "ratio"
+                ],
+                "type": "object"
+              },
               "pick_mask_bytes": {
                 "additionalProperties": false,
                 "description": "Cumulative mask exports, GPU readbacks, and CPU mask bytes against the frame guard.",
@@ -3761,6 +3788,33 @@
                     "memory_bytes": {
                       "additionalProperties": false,
                       "description": "Peak Luau VM heap bytes against the per-VM memory guard.",
+                      "properties": {
+                        "limit": {
+                          "description": "Configured runaway guard ceiling.",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "ratio": {
+                          "description": "Peak usage divided by limit.",
+                          "minimum": 0.0,
+                          "type": "number"
+                        },
+                        "used": {
+                          "description": "Highest observed count or byte usage for this guard.",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "used",
+                        "limit",
+                        "ratio"
+                      ],
+                      "type": "object"
+                    },
+                    "module_memory_bytes": {
+                      "additionalProperties": false,
+                      "description": "Current guest memory of the piece's compiled WebAssembly modules against their shared budget; present only for a piece with modules.",
                       "properties": {
                         "limit": {
                           "description": "Configured runaway guard ceiling.",
@@ -15913,6 +15967,36 @@
                 "maxItems": 8,
                 "type": "array"
               },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "name": {
                 "description": "The piece's name, at most 32 characters; its workspace folder is pieces/<name>/<version>/.",
                 "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -18479,6 +18563,36 @@
                 "maxItems": 8,
                 "type": "array"
               },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "name": {
                 "description": "The piece's name, at most 32 characters; its workspace folder is pieces/<name>/<version>/.",
                 "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -19687,6 +19801,36 @@
                 "maxItems": 8,
                 "type": "array"
               },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "name": {
                 "description": "The piece's name, at most 32 characters; its workspace folder is pieces/<name>/<version>/.",
                 "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -20770,6 +20914,36 @@
                   "type": "object"
                 },
                 "maxItems": 8,
+                "type": "array"
+              },
+              "modules": {
+                "description": "Compiled WebAssembly modules that ui.luau calls through wasm.open (UI Pieces, Compiled Modules). Each is a binary file in the piece folder, thus an inline piece has none.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "abi": {
+                      "description": "The module ABI version; 1.",
+                      "maximum": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "file": {
+                      "description": "modules/<name>.wasm in the piece folder.",
+                      "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The name that ui.luau passes to wasm.open.",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "file"
+                  ],
+                  "type": "object"
+                },
                 "type": "array"
               },
               "name": {

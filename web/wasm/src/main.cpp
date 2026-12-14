@@ -1540,6 +1540,13 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_piece(const char* piece_json) {
     return 1;
 }
 
+// feed "ui": the bytes of one compiled module that a UI piece descriptor names by SHA-256 hex.
+EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_module(const char* hash, const std::uint8_t* bytes, int n) {
+    if (!g.cfg.ui_feed || !g.ui_piece || !hash || (!bytes && n > 0) || n < 0) return 0;
+    g.ui_piece->feed_module(hash, std::string(reinterpret_cast<const char*>(bytes), static_cast<std::size_t>(n)));
+    return 1;
+}
+
 // feed "ui": bound panel series slots and active step JSON from panel.data.
 EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_data(const char* data_json) {
     if (!g.cfg.ui_feed || !g.ui_piece || !data_json) return 0;

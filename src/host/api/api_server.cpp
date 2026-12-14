@@ -232,6 +232,8 @@ Routed route(const std::string& method, const std::string& path) {
         r.route = Route::Session;
     } else if (tail_after(path, kBlueprintAssetHead, &r.name) && blueprint_asset(r.name)) {
         r.route = Route::BlueprintAsset;
+    } else if (tail_after(path, kBlueprintModuleHead, &r.name) && !blueprint_module_hash(r.name).empty()) {
+        r.route = Route::BlueprintModule;
     } else if (tail_after(path, kCommandHead, &r.name)) {
         r.route = Route::Command;
     } else if (tail_after(path, kApprovalHead, &r.name)) {
@@ -259,6 +261,16 @@ bool blueprint_asset(const std::string& name) {
     for (const char* n : kBlueprintAssets)
         if (name == n) return true;
     return false;
+}
+
+std::string blueprint_module_hash(const std::string& name) {
+    constexpr size_t kHex = 64;
+    if (name.size() != kHex + 5 || name.compare(kHex, 5, ".wasm") != 0) return {};
+    for (size_t i = 0; i < kHex; ++i) {
+        const char c = name[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return {};
+    }
+    return name.substr(0, kHex);
 }
 
 bool viewer_command(const std::string& name) {
@@ -394,7 +406,8 @@ Verdict check_browser_session(const HttpRequest& r, const Routed& routed, const 
         return refuse("the browser session's tokens are used only by the page this server serves");
     if (launch && !(rt == Route::BlueprintPage || (rt == Route::Session && r.method == "POST")))
         return refuse("the launch code opens only the blueprint page and its exchange, POST /v0/session");
-    if (asset && rt != Route::BlueprintAsset) return refuse("the asset token opens only the views' files of the blueprint page");
+    if (asset && rt != Route::BlueprintAsset && rt != Route::BlueprintModule)
+        return refuse("the asset token opens only the views' files and the UI pieces' modules of the blueprint page");
     if (session) {
         const bool ok = (rt == Route::Command && session_command(routed.name)) || rt == Route::Approval ||
                         rt == Route::BlueprintPage || (rt == Route::Session && r.method == "DELETE");
@@ -461,10 +474,10 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
     if (token_origin == "viewer") {
         // The viewer token opens the blueprint page and its read-only commands only.
         v.viewer = true;
-        if (rt != Route::BlueprintPage && rt != Route::BlueprintAsset && !(rt == Route::Command && viewer_command(v.routed.name)) &&
+        if (rt != Route::BlueprintPage && rt != Route::BlueprintAsset && rt != Route::BlueprintModule && !(rt == Route::Command && viewer_command(v.routed.name)) &&
             !(rt == Route::Session && r.method == "POST")) {
             v.status = 403;
-            v.message = "the viewer token opens only the blueprint page, its views' files and the commands blueprint.get, "
+            v.message = "the viewer token opens only the blueprint page, its views' files, its UI pieces' modules and the commands blueprint.get, "
                         "instrument.list and panel.data";
             return v;
         }
@@ -779,6 +792,17 @@ struct Server::Impl {
                 }
                 const bool wasm = ends_with(v.routed.name, ".wasm");
                 answer(c, 200, wasm ? "application/wasm" : "text/javascript; charset=utf-8", std::move(body),
+                       {{"Cache-Control", "no-store"}, {"Referrer-Policy", "no-referrer"}});
+                return;
+            }
+            case Route::BlueprintModule: {
+                // The name is 64 lowercase hex digits and ".wasm" (routing), looked up by hash, never a path.
+                std::string body;
+                if (!opt.blueprint_module || !opt.blueprint_module(blueprint_module_hash(v.routed.name), &body)) {
+                    answer_error(c, 404, "this project has no module " + v.routed.name);
+                    return;
+                }
+                answer(c, 200, "application/wasm", std::move(body),
                        {{"Cache-Control", "no-store"}, {"Referrer-Policy", "no-referrer"}});
                 return;
             }

@@ -4012,6 +4012,31 @@ copies = [
     { file = "src/builder/include/caliper_builder/programs/pieces.h", pattern = '\bcaliper_codes::kProgramUiError\b' },
 ]
 
+[entries."program.ui_module_refused"]
+summary = "A compiled WebAssembly module of a UI piece is not valid WebAssembly, breaks the module ABI, or needs more memory at the start than its share of the piece's module budget."
+source = "src/host/ui_piece/ui_vm_wasm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm_wasm.cpp", pattern = '\bcaliper_codes::kProgramUiModuleRefused\b' },
+]
+
+[entries."program.ui_modules_foreign"]
+summary = "A blueprint from another source pins a UI piece with compiled WebAssembly modules, which run only in first-party pieces and have no approve path."
+source = "src/host/blueprint_runtime/blueprint_runtime.cpp"
+status = "active"
+copies = [
+    { file = "src/host/blueprint_runtime/blueprint_runtime.cpp", pattern = '\bcaliper_codes::kProgramUiModulesForeign\b' },
+    { file = "src/builder/session/panel_data_viewer.cpp", pattern = '\bcaliper_codes::kProgramUiModulesForeign\b' },
+]
+
+[entries."program.ui_modules_unavailable"]
+summary = "A UI piece declares compiled WebAssembly modules, and this build of Caliper has no module support (CALIPER_WITH_WASM_MODULES is off)."
+source = "src/host/ui_piece/ui_vm_wasm.cpp"
+status = "active"
+copies = [
+    { file = "src/host/ui_piece/ui_vm_wasm.cpp", pattern = '\bcaliper_codes::kProgramUiModulesUnavailable\b' },
+]
+
 [entries."program.ui_over_limits"]
 summary = "A sandboxed UI piece frame exceeds the widget, plot-point, or outbound command cap."
 source = "src/host/ui_piece/ui_vm.cpp"

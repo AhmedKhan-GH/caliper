@@ -52,6 +52,12 @@ FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace
 FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                             const blueprint::PieceRef& pin);
 
+// The bytes of the compiled module whose SHA-256 is `sha256_hex` (64 lowercase hex), among the pieces of
+// the built-in library and of the workspace folder `workspace`. False when no piece declares such a module.
+// It reads the folder and holds no state, thus any thread may call it.
+bool find_piece_module(const PieceLibrary& library, const std::string& workspace, std::string_view sha256_hex,
+                       std::string* bytes);
+
 // Checks an instance against its piece and the catalog: each input bound
 // once with the form of its kind and, when the catalog knows the tensor, its
 // dtype and rank (piece.bad_binding), a buffer input bound to a published

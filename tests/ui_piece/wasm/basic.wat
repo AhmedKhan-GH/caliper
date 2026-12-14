@@ -1,0 +1,41 @@
+;; Test module for the compiled-module ABI (tests/ui_piece/test_ui_wasm.cpp). It imports its memory,
+;; allocates with a bump pointer that never frees, and exports one function per test case.
+(module
+  (import "env" "memory" (memory 1 16))
+  (global $next (mut i32) (i32.const 1024))
+  (global $mode (mut i32) (i32.const 0))
+  (global $count (mut i32) (i32.const 0))
+  (func (export "caliper_alloc") (param $size i32) (result i32)
+    (local $p i32)
+    (if (i32.eq (global.get $mode) (i32.const 1)) (then (return (i32.const 0))))
+    (if (i32.eq (global.get $mode) (i32.const 2)) (then (return (i32.const 0x7FFFFFF0))))
+    (local.set $p (i32.and (i32.add (global.get $next) (i32.const 15)) (i32.const -16)))
+    (global.set $next (i32.add (local.get $p) (local.get $size)))
+    (block $ok
+      (loop $grow
+        (br_if $ok (i32.le_u (global.get $next) (i32.mul (memory.size) (i32.const 65536))))
+        (if (i32.eq (memory.grow (i32.const 1)) (i32.const -1)) (then (return (i32.const 0))))
+        (br $grow)))
+    (local.get $p))
+  (func (export "caliper_free") (param i32 i32))
+  (func (export "set_alloc_mode") (param i32) (global.set $mode (local.get 0)))
+  (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+  (func (export "scale") (param $p i32) (param $n i32) (param $k f32)
+    (local $end i32)
+    (local.set $end (i32.add (local.get $p) (local.get $n)))
+    (block $done
+      (loop $l
+        (br_if $done (i32.ge_u (local.get $p) (local.get $end)))
+        (f32.store (local.get $p) (f32.mul (f32.load (local.get $p)) (local.get $k)))
+        (local.set $p (i32.add (local.get $p) (i32.const 4)))
+        (br $l))))
+  (func (export "count") (result i32)
+    (global.set $count (i32.add (global.get $count) (i32.const 1)))
+    (global.get $count))
+  (func (export "pair") (result i32 f64) (i32.const 7) (f64.const 2.5))
+  (func (export "half") (param f64) (result f64) (f64.mul (local.get 0) (f64.const 0.5)))
+  (func (export "spin") (loop $l (br $l)))
+  (func (export "trap") unreachable)
+  (func (export "oob") (result i32) (i32.load (i32.const 0x7FFFFFF0)))
+  (func (export "grow") (param i32) (result i32) (memory.grow (local.get 0)))
+  (func (export "wide") (param i64) (result i64) (local.get 0)))

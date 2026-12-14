@@ -300,6 +300,22 @@ FoundPiece read_workspace_piece(const fs::path& root, const std::string& name, s
         }
         f.piece.files[file] = std::move(text);
     }
+    // A declared module is a binary file; one byte over the limit is read, thus the check refuses it by name.
+    for (const blueprint::PieceModule& m : f.piece.modules) {
+        // A name outside [a-z][a-z0-9_]* never reaches a path; the manifest check refuses it.
+        bool plain = !m.name.empty() && m.name[0] >= 'a' && m.name[0] <= 'z';
+        for (char c : m.name) plain = plain && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_');
+        if (!plain || m.file != "modules/" + m.name + ".wasm") continue;
+        std::string bytes;
+        Error e = read_inside(root, folder / "modules" / (m.name + ".wasm"), blueprint::piece_limits::kModuleBytesMax + 1,
+                              &bytes);
+        if (e.code == cp::kPieceNotFound) continue;
+        if (e) {
+            f.error = e;
+            return f;
+        }
+        f.piece.files[m.file] = std::move(bytes);
+    }
     const std::string hash = cp::piece_hash(f.piece);
     if (!f.piece.hash.empty() && f.piece.hash != hash) {
         f.error = fail(cp::kPieceHashMismatch, "The piece.toml of " + workspace_path(name, version) +
@@ -370,6 +386,7 @@ Error write_workspace_piece(const std::string& workspace, const blueprint::Piece
         return static_cast<bool>(out);
     };
     bool ok = write(tmp / "piece.toml", blueprint::piece_to_toml(piece));
+    if (!piece.modules.empty()) ok = ok && fs::create_directory(tmp / "modules", ec) && !ec;
     for (const auto& [file, text] : piece.files) ok = ok && write(tmp / file, text);
     if (ok && !samples.empty()) {
         ok = fs::create_directory(tmp / "sample", ec) && !ec;
@@ -879,6 +896,34 @@ FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace
 FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                             const blueprint::PieceRef& pin) {
     return resolve_blueprint_pin(library, WorkspaceFolderPieces(workspace), blueprint, pin);
+}
+
+namespace {
+
+bool piece_has_module(const blueprint::Piece& piece, std::string_view hash, std::string* bytes) {
+    for (const blueprint::PieceModule& m : piece.modules) {
+        const auto it = piece.files.find("modules/" + m.name + ".wasm");
+        if (it == piece.files.end() || cp::sha256_hex(it->second) != hash) continue;
+        *bytes = it->second;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool find_piece_module(const PieceLibrary& library, const std::string& workspace, std::string_view sha256_hex,
+                       std::string* bytes) {
+    for (const blueprint::Piece& p : library.pieces())
+        if (piece_has_module(p, sha256_hex, bytes)) return true;
+    fs::path root;
+    if (pieces_root(workspace, false, &root)) return false;
+    for (const std::string& name : workspace_names(root))
+        for (std::uint32_t v : workspace_versions(root, name)) {
+            const FoundPiece f = read_workspace_piece(root, name, v);
+            if (!f.error && piece_has_module(f.piece, sha256_hex, bytes)) return true;
+        }
+    return false;
 }
 
 namespace {

@@ -201,8 +201,16 @@ export interface UiPieceDescriptor {
   frame_ms?: number;
   params?: Record<string, number>;
   source: string;
+  /** Compiled WebAssembly modules of the piece, fetched by hash (docs: Compiled Modules). */
+  modules?: UiPieceModule[];
   resources?: Record<string, UiPieceResourceSlot>;
   selections?: Record<string, UiPiecePick>;
+}
+
+export interface UiPieceModule {
+  name: string;
+  /** SHA-256 hex of the module bytes; the page fetches them once from blueprint-module/<hash>.wasm. */
+  hash: string;
 }
 
 export interface UiPieceSeriesSlot {

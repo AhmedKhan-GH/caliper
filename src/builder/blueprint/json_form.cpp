@@ -876,7 +876,7 @@ public:
         if (!table(o, path, path)) return p;
         strict_keys(o, path,
                     {"name", "version", "description", "inputs", "params", "resources", "imports", "depends", "derive",
-                     "draw", "ui", "sample", "hash", "files"},
+                     "draw", "ui", "modules", "sample", "hash", "files"},
                     "a piece");
         p.name = required_string(o, "name", path, "A piece");
         if (auto v = count(o, "version", path)) p.version = *v;
@@ -983,6 +983,14 @@ public:
                 p.ui = std::move(u);
             }
         }
+        tables(o, "modules", path, [&](const json& t, const std::string& mp) {
+            strict_keys(t, mp, {"name", "file", "abi"}, "a module");
+            PieceModule m;
+            m.name = required_string(t, "name", mp, "A module");
+            m.file = required_string(t, "file", mp, "A module");
+            if (auto v = count(t, "abi", mp)) m.abi = static_cast<int>(std::min<std::uint32_t>(*v, 1'000'000));
+            p.modules.push_back(std::move(m));
+        });
         tables(o, "sample", path, [&](const json& t, const std::string& sp) {
             strict_keys(t, sp, {"input", "shape"}, "a sample");
             const std::string input = required_string(t, "input", sp, "A sample");

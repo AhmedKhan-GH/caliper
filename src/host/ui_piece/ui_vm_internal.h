@@ -2,6 +2,7 @@
 
 #include "ui_piece/ui_anim.h"
 #include "ui_piece/ui_vm.h"
+#include "ui_piece/ui_vm_wasm.h"
 
 #include "lua.h"
 #include "lualib.h"
@@ -34,6 +35,7 @@ struct UiVm::Impl {
     // Declared first so lua_close() inside ~Impl() always runs while memory is valid.
     MemoryBudget memory;
     UiFrameLimits limits;
+    UiWasmModules wasm;  // compiled modules (ui_vm_wasm.cpp)
     UiDiagnostic diagnostic;
 
     lua_State* L = nullptr;

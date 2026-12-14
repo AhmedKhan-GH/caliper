@@ -343,7 +343,8 @@ public:
             {"resources",
              {"id", "kind", "element", "struct", "fields", "count", "counted", "width", "height", "format", "texels",
               "publish", "clear", "keep"}},
-            {"depends", {"name", "version"}}};
+            {"depends", {"name", "version"}},
+            {"modules", {"name", "file", "abi"}}};
         for (const auto& [key, order] : lists) {
             auto it = j.find(key);
             if (it == j.end()) continue;

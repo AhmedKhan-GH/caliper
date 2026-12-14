@@ -919,6 +919,64 @@ The built-in MNIST workspace (`examples/mnist/`) ships five blueprint instrument
 
 Additional fixtures under `tests/fixtures/` (`tests/fixtures/signal_gain_explorer/` and `tests/fixtures/mnist_dashboard/`) verify offscreen capture, layout, and runtime checks across Caliper App and Caliper Web. [Instrument Design](../agents/instrument-design.md) explains the design method, reference breakdowns, readability budgets, and UI lint rules for UI pieces.
 
+## Compiled Modules
+
+A UI piece can include compiled WebAssembly modules for irregular CPU-heavy work that neither Luau nor WGSL does well, such as a live UMAP or t-SNE layout, a force-directed graph layout, clustering, nearest-neighbour search, or computational geometry. The script of the piece calls the module like a function, inside its frame, and draws the result. Caliper App runs each module with wasmtime (`48.0.11`, an LTS release), and Caliper Web runs it with the page's own WebAssembly engine. The same `.wasm` file runs in both hosts under one ABI. Compiled modules are part of M20 (`SPC-21`) and run only in first-party pieces.
+
+Model-side work does not need a module. A training script can import scikit-learn, umap-learn or FAISS itself and publish the result, for example a UMAP projection per probe step with `caliper.points`. A module is for work that must answer in the viewer: a layout that continues from its last positions on every frame, a layout that reacts to a drag in the frame of the drag, and work in saved instruments, recordings and Caliper Web pages that have no Python process.
+
+Support is off by default. A build with the CMake option `CALIPER_WITH_WASM_MODULES=ON` downloads the pinned wasmtime C API archive for its platform and checks it against its SHA-256 (`cmake/CaliperWasmtime.cmake`). Any other build refuses a piece that declares modules with `program.ui_modules_unavailable`.
+
+### Module Declaration
+
+A piece declares each module in `piece.toml`, and the file goes into the `modules` folder of the piece:
+
+```toml
+[[modules]]
+name = "umap"              # Luau name: [a-z][a-z0-9_]*
+file = "modules/umap.wasm" # always modules/<name>.wasm
+abi = 1
+```
+
+The piece hash covers the raw bytes of every module, thus a blueprint pin also pins its modules. A piece with modules also needs `[ui]`. A module file is at most 256 KiB (`piece_module_bytes_max`), which is the limit that Shopify Functions sets for a compiled WebAssembly function. An inline `[[piece]]` in a blueprint cannot carry a module. A blueprint from another source cannot use a piece with modules, because its review card shows only `ui.luau`. Caliper refuses it with `program.ui_modules_foreign` and offers no approval.
+
+### Module ABI
+
+A module is a core WebAssembly module with these properties:
+- It imports exactly one item, its memory, as `env.memory`: one unshared 32-bit memory. It imports no function, so it has no clock, file, network, random source or host call.
+- It defines no memory of its own. A start function is allowed, such as the one with which `wasm-ld` zeroes `.bss` in an imported memory. It runs when `wasm.open` instantiates the module, under the same guard as a call.
+- It exports `caliper_alloc(size: i32) -> i32`, which returns a 16-byte aligned block or 0, and `caliper_free(ptr: i32, size: i32)`.
+- Its other function exports take and return only `i32`, `f32` and `f64`, and they can return several values.
+
+Rust builds for `wasm32-unknown-unknown` with `-C link-arg=--import-memory -C link-arg=--max-memory=<bytes>`. C and C++ builds pass the same two flags to `wasm-ld`. The engine features match what browsers ship by default: bulk memory, sign extension, non-trapping conversions, multi-value, mutable globals, reference types and fixed-width SIMD. Caliper App turns threads, 64-bit memory, garbage collection, exceptions, tail calls and relaxed SIMD off, so a module that runs there gives the same results in Caliper Web. Caliper Web cannot turn browser features off, thus a module that uses one of them can load in the page and be refused in Caliper App. Build modules with the default features of the target.
+
+Each host first validates a module with its engine. Then one shared reader (`src/host/ui_piece/ui_wasm_reader.cpp`) checks the rules above and finds the function signatures. A module that breaks a rule is refused at load with `program.ui_module_refused` and a message that names the rule.
+
+### Luau Calls
+
+The global `wasm` exists in builds with module support. Its type definitions load in every build, so a piece with modules type-checks everywhere and a build without support refuses it with `program.ui_modules_unavailable`:
+
+```lua
+--!strict
+local umap = wasm.open("umap")                 -- the module's handle, the same on every call
+umap:call("umap_fit", features, 512, 10, 1)    -- features: a buffer of 512 * 10 f32 values; seed 1
+local epoch = umap:call("umap_step", positions, 5, -1, 0, 0) -- positions: 512 * 2 f32, filled in place
+```
+
+`wasm.open(name)` instantiates the module on its first call and returns its handle. `handle:call(export, ...)` calls a function export and returns its results as numbers. A number passes as one parameter. An `i32` parameter takes a whole number in the 32-bit signed or unsigned range, and an `i32` result comes back signed. A `buffer` passes as two `i32` parameters, its pointer and its length in bytes. Before the call, Caliper places every buffer in a block from `caliper_alloc` and copies it in. After the call, it copies each block back into its buffer and calls `caliper_free`. Thus every buffer is an in-out argument, and the module never holds a pointer into Caliper's memory. Caliper checks each block against the guest memory before it copies, and again after the call, because the module can grow its memory.
+
+An instance keeps its memory between calls and frames, so a module can keep a graph or a layout. Each piece VM has its own instances, and a new load of the piece starts new ones. A frame that Caliper discards or retries after a guard breach still ran its module calls, thus a module must treat a call as one unit of work, such as one batch of epochs, and not as one frame.
+
+A trap (an unreachable instruction, an out-of-bounds access, a division by zero, a call stack overflow, a failed allocation or a stop) raises a Luau error with the module, the export and the reason, and the error card shows it. The instance is then failed, because its memory can be inconsistent. Every later call on it raises the same error until the piece loads again.
+
+### Module Limits
+
+All modules of one piece share a memory budget equal to the Luau heap limit of the piece (64 MiB). Caliper gives each module an equal share as the maximum of its imported memory, or the maximum that the module declares when it is smaller. A module that needs more than its share at the start is refused. Growth past the maximum fails in the module (`memory.grow` returns -1). `guard_usage` reports the current module memory as `module_memory_bytes`.
+
+A module call runs inside the frame and uses the frame's runaway budget (`piece_ui_runaway_frame_ms`). A call that passes the end of that budget fails with `program.ui_over_time`, like a Luau loop. Caliper App interrupts the call at that time with wasmtime epoch interruption. One watchdog thread increments the epoch only when a call passes its deadline or the piece is stopped, and each instance checks its own deadline, so the stop of one piece never stops another. Caliper Web cannot interrupt a call on the page's main thread. It reports the error after the call returns, and only the browser's unresponsive-page prompt stops a module that never returns, as for a C callback (M29). A one-time setup call must therefore fit in the budget, or split its work over frames. The stack depth of a module is the engine's own limit and can differ between Caliper App and Caliper Web.
+
+On macOS, wasmtime turns a guest fault into a trap through Mach exception ports, which see the fault before any signal handler, so the crash guard and wasmtime do not interfere in either order of installation. On Linux, a signal handler that another component installs after wasmtime (the crash guard, a test framework or a sanitizer) sees a guest fault first and does not pass it on. Thus Caliper App on Linux turns off signal-based traps, and wasmtime uses explicit bounds checks and trap calls there. On Windows, wasmtime uses a vectored exception handler, which runs before the structured exception handling of the crash guard. The Windows build is not tested yet.
+
 ## Sandbox and Resource Limits
 
 Every UI piece runs inside an isolated Luau VM with strict capability removal, bounded memory, bounded steps, and a frame watchdog. Dear ImGui stack recovery catches every fault inside the panel boundary. A broken, infinite-loop, or memory-heavy script never aborts or freezes Caliper App or Caliper Web.
@@ -927,7 +985,7 @@ Every UI piece runs inside an isolated Luau VM with strict capability removal, b
 
 Each UI piece VM exposes zero filesystem, network, subprocess, environment, or OS access. At VM creation, the runtime opens only the eight pure standard libraries (`base`, `math`, `string`, `table`, `utf8`, `bit32`, `vector`, and `buffer`). It omits `os`, `debug`, `coroutine`, `io`, `package`, and `require` completely.
 
-Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, `anim`, and `cmd`). It also loads the six host-loaded furniture modules (`axis`, `colorbar`, `legend`, `class_bars`, `tensor_view`, and `state_typed`). Next, it calls `deep_freeze_table` and `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
+Before sandbox seal, the runtime strips `print`, `getfenv`, `setfenv`, `gcinfo`, and `newproxy` from the global table. It installs the read-only Caliper v1 modules (`ui`, `plot`, `canvas`, `scene`, `theme`, `state`, `params`, `sources`, `cursor`, `picks`, `anim`, and `cmd`), and `wasm` in builds with [compiled modules](#compiled-modules). It also loads the six host-loaded furniture modules (`axis`, `colorbar`, `legend`, `class_bars`, `tensor_view`, and `state_typed`). Next, it calls `deep_freeze_table` and `luaL_sandbox(L)` to freeze all shared library tables and metatables. Each script runs in an isolated thread environment created with `luaL_sandboxthread(L)`, thus script globals never leak between panels.
 
 ### Stack Recovery and Error Card
 
@@ -1220,7 +1278,7 @@ Python UI code inside the training script runs with full OS privileges and no sa
 
 ### Guest WebAssembly and Live C++
 
-Guest WebAssembly modules and live C++ plugins run near native speed, but both place a compiler inside every edit loop. Each panel edit needs an external toolchain such as `clang`, `rustc`, or Emscripten before Caliper loads the panel. External toolchains add build latency, setup failures, and binary compatibility hazards across macOS, Windows, and browsers. Luau avoids external compilers because `check_and_compile_ui_piece` checks and compiles `ui.luau` in memory in under a millisecond inside Caliper App and `caliper-views.wasm`.
+Guest WebAssembly modules and live C++ plugins run near native speed, but both place a compiler inside every edit loop. Each panel edit needs an external toolchain such as `clang`, `rustc`, or Emscripten before Caliper loads the panel. External toolchains add build latency, setup failures, and binary compatibility hazards across macOS, Windows, and browsers. Luau avoids external compilers because `check_and_compile_ui_piece` checks and compiles `ui.luau` in memory in under a millisecond inside Caliper App and `caliper-views.wasm`. Thus Luau stays the language of the panel, and [compiled modules](#compiled-modules) serve only the heavy computation that a panel calls. Each module is compiled once, outside the edit loop of the panel.
 
 ### Vector Surface Renderers
 

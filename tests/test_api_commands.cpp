@@ -782,6 +782,42 @@ TEST_CASE("api commands: the blueprint page's WebAssembly views come from one fo
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE("api commands: a UI piece's module comes by the SHA-256 of its bytes, with either token") {
+    const std::string hash(64, 'a');
+    const std::string wasm("\0asm\x01\0\0\0", 8);
+    caliper_api::Options o;
+    o.viewer_token = "api_viewer_token-0123456789abcdef";
+    o.blueprint_page_html = "<!doctype html><title>Blueprint</title>";
+    o.blueprint_module = [&](std::string_view h, std::string* bytes) {
+        if (h != hash) return false;
+        *bytes = wasm;
+        return true;
+    };
+    SessionApp app(o);
+    const uint16_t port = app.port();
+    const std::string q = "?token=" + o.viewer_token;
+    const Response ok = read_response(send_request(port, "GET", "/v0/blueprint-module/" + hash + ".wasm" + q, ""));
+    CHECK(ok.status == 200);
+    CHECK(ok.body == wasm);
+    CHECK(ok.headers.at("content-type") == "application/wasm");
+    const Response own = read_response(send_request(port, "GET", "/v0/blueprint-module/" + hash + ".wasm?token=" + std::string(kToken), ""));
+    CHECK(own.status == 200);
+    // An unknown hash is 404, and a request without a token is refused.
+    CHECK(read_response(send_request(port, "GET", "/v0/blueprint-module/" + std::string(64, 'b') + ".wasm" + q, "")).status == 404);
+    CHECK(read_response(send_request(port, "GET", "/v0/blueprint-module/" + hash + ".wasm", "")).status == 401);
+    // A name of another form is not routed at all.
+    for (const std::string& bad : {hash.substr(1) + ".wasm", std::string(64, 'A') + ".wasm", hash, hash + ".wasm/x",
+                                   "x/" + hash + ".wasm", hash + ".js"})
+        CHECK(read_response(send_request(port, "GET", "/v0/blueprint-module/" + bad + q, "")).status == 404);
+}
+
+TEST_CASE("api commands: the module route answers 404 when the app gives no lookup") {
+    caliper_api::Options o;
+    o.viewer_token = "api_viewer_token-0123456789abcdef";
+    SessionApp app(o);
+    CHECK(read_response(send_request(app.port(), "GET", "/v0/blueprint-module/" + std::string(64, 'a') + ".wasm?token=" + o.viewer_token, "")).status == 404);
+}
+
 TEST_CASE("api commands: a build without the views' files answers 404 for them") {
     caliper_api::Options o;
     o.viewer_token = "api_viewer_token-0123456789abcdef";

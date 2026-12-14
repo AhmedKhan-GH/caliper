@@ -3340,6 +3340,16 @@ copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kUiFileBytes = (?P<value>\d+);' },
 ]
 
+[limit.piece_module_bytes_max]
+summary = "Size ceiling in bytes of one compiled WebAssembly module file in a UI piece."
+source = "Shopify Functions caps a compiled WebAssembly module at 256 KiB (262,144 bytes), shopify.dev/docs/api/functions/latest; equal to the ui.luau source limit."
+status = "active"
+class = "input_safety"
+value = 262144
+copies = [
+    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kModuleBytesMax = (?P<value>\d+);' },
+]
+
 [limit.piece_ui_memory_bytes_max]
 summary = "Maximum Luau VM heap allocation in bytes enforced by budgeted_alloc for one UI piece."
 source = "Measured across all 8 MNIST exemplar UI pieces (max 3.68 MiB over 2,000 frames), 10K-point stress (12.02 MiB), and 128 MiB GC sweep (Mac: 16.25 ms, load avg 3.59-4.82; WASM: 11.53 ms, load avg 3.28-3.51). 64 MiB fits four runaway panels under the 2,048 MiB WASM heap ceiling."

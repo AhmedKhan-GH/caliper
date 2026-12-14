@@ -35,6 +35,8 @@ add_library(caliper_ui_vm STATIC
     ui_vm.cpp
     ui_vm_widgets.cpp
     ui_vm_graphics.cpp
+    ui_vm_wasm.cpp
+    ui_wasm_reader.cpp
 )
 target_include_directories(caliper_ui_vm PUBLIC
     ${_CALIPER_UI_PIECE_ROOT}/src/builder/include
@@ -50,6 +52,15 @@ target_link_libraries(caliper_ui_vm
 )
 if(EMSCRIPTEN)
     target_compile_options(caliper_ui_vm PUBLIC -fwasm-exceptions)
+endif()
+# Compiled WebAssembly modules (M20), off by default: CALIPER_WITH_WASM_MODULES=ON links wasmtime.
+if(NOT EMSCRIPTEN)
+    include("${_CALIPER_UI_PIECE_ROOT}/cmake/CaliperWasmtime.cmake")
+    if(TARGET caliper::wasmtime)
+        target_sources(caliper_ui_vm PRIVATE ui_wasm_wasmtime.cpp)
+        target_link_libraries(caliper_ui_vm PRIVATE caliper::wasmtime)
+        target_compile_definitions(caliper_ui_vm PUBLIC CALIPER_HAVE_WASM_MODULES=1)
+    endif()
 endif()
 set_target_properties(caliper_ui_vm PROPERTIES
     CXX_STANDARD 17

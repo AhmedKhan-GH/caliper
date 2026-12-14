@@ -1090,6 +1090,7 @@
         "derive": {"$ref": "#/$defs/piece_derive"},
         "draw": {"$ref": "#/$defs/piece_draw"},
         "ui": {"$ref": "#/$defs/piece_ui"},
+        "modules": {"type": "array", "items": {"$ref": "#/$defs/piece_module"}},
         "sample": {
           "type": "array",
           "maxItems": 8,
@@ -1127,6 +1128,16 @@
       "additionalProperties": false,
       "properties": {
         "frame_ms": {"type": "number", "exclusiveMinimum": 0, "maximum": 16}
+      }
+    },
+    "piece_module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "file"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "file": {"type": "string", "pattern": "^modules/[a-z][a-z0-9_]{0,31}\\.wasm$"},
+        "abi": {"type": "integer", "minimum": 1, "maximum": 1}
       }
     },
     "piece_input": {

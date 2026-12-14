@@ -1,0 +1,75 @@
+# .github/workflows/wasm-modules.yml
+# Compiled WebAssembly modules in UI pieces (M20, docs/development/ui-pieces.md "Compiled
+# Modules"). The feature is off by default, thus the required checks build without it. This
+# workflow builds it on and runs its tests in both hosts: Caliper App with wasmtime on macOS, and
+# the page's engine backend of caliper-views.wasm under Node. It is not a required check.
+name: Compiled modules
+on:
+  pull_request:
+    # A draft pull request starts no job (each job checks the draft flag), and marking it ready starts them.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ['src/host/ui_piece/**', 'src/host/blueprint_runtime/blueprint_runtime.cpp', 'src/builder/programs/**',
+            'src/builder/session/**', 'cmake/CaliperWasmtime.cmake', 'web/wasm/**', 'tests/ui_piece/**',
+            'tests/CMakeLists.txt', '.github/workflows/wasm-modules.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wasm-modules-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    if: ${{ github.event.pull_request.draft != true }}
+    runs-on: macos-15
+    # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
+      - run: brew install ninja
+      - run: ./init-submodules.sh
+      - name: Configure with compiled modules
+        run: cmake --preset release-notorch -DCALIPER_WITH_WASM_MODULES=ON
+      - name: Build the UI tests
+        run: cmake --build cmake-build-notorch --target caliper_ui_tests
+      - name: Run the UI tests and the fault-handler tests
+        run: ctest --test-dir cmake-build-notorch -R '^(caliper_ui_tests|caliper_ui_wasm_faults_.*)$' --output-on-failure
+
+  web:
+    if: ${{ github.event.pull_request.draft != true }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
+      - run: git submodule update --init --depth 1 third_party/imgui third_party/implot third_party/implot3d
+      - run: brew install ninja
+      - id: pin
+        run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}
+      - name: Install Emscripten
+        env:
+          EMSCRIPTEN_VERSION: ${{ steps.pin.outputs.emscripten }}
+        run: |
+          if [ ! -x "$HOME/emsdk/emsdk" ]; then
+            git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          fi
+          "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+          "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+      - name: Build the views and the module tests with compiled modules
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          emcmake cmake -S web/wasm -B web/wasm/build/modules -G Ninja -DCMAKE_BUILD_TYPE=Release -DCALIPER_WEB_WASM_MODULES=ON
+          cmake --build web/wasm/build/modules --target caliper-views caliper-ui-wasm-tests
+      - name: Run the module tests in V8
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          node web/wasm/build/modules/caliper-ui-wasm-tests.cjs
