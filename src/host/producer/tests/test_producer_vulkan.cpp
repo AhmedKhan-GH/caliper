@@ -1,4 +1,4 @@
-// The Linux producer on registered CUDA host pages and the matched Vulkan device.
+// The CUDA/Vulkan producer on registered CUDA host pages and the matched Vulkan device.
 // These device cases require the compiler, composer, CUDA and Vulkan validation.
 #include <doctest/doctest.h>
 
@@ -7,7 +7,7 @@
 #include "producer/caliper_producer_derive.h"
 #include "producer/cuda_pool.h"
 #include "producer/cuda_storage.h"
-#include "producer/producer_linux.h"
+#include "producer/producer_cuda.h"
 #include "renderer/cuda_driver.h"
 
 #include <algorithm>
@@ -22,7 +22,7 @@
 
 namespace {
 
-namespace linux_producer = caliper_producer_linux;
+namespace cuda_producer = caliper_producer_cuda;
 
 struct Error {
     caliper_producer_error value{};
@@ -71,20 +71,20 @@ struct OrdinaryCudaAllocation {
 };
 
 struct Fixture {
-    std::shared_ptr<linux_producer::CudaStorage> storage;
+    std::shared_ptr<cuda_producer::CudaStorage> storage;
     std::shared_ptr<caliper_gfx::VulkanDevice> device;
     std::shared_ptr<std::atomic<unsigned>> validation;
     caliper_producer* runtime = nullptr;
 
     Fixture() {
         std::string error;
-        storage = linux_producer::CudaStorage::create(0, &error);
+        storage = cuda_producer::CudaStorage::create(0, &error);
         REQUIRE_MESSAGE(storage, error);
         device = caliper_gfx::make_vulkan_device(storage->uuid(), &error, true);
         REQUIRE_MESSAGE(device, error);
         validation = device->validation_messages;
         Error e;
-        REQUIRE_MESSAGE(linux_producer::create(storage, device, &runtime, &e.value) == CALIPER_PRODUCER_OK, e.text());
+        REQUIRE_MESSAGE(cuda_producer::create(storage, device, &runtime, &e.value) == CALIPER_PRODUCER_OK, e.text());
     }
     ~Fixture() {
         caliper_producer_destroy(runtime);
@@ -101,7 +101,7 @@ struct Fixture {
         runtime = nullptr;
     }
     template <typename T>
-    std::shared_ptr<linux_producer::CudaAllocation> allocate(const std::vector<T>& values, uint64_t offset = 0) {
+    std::shared_ptr<cuda_producer::CudaAllocation> allocate(const std::vector<T>& values, uint64_t offset = 0) {
         std::string error;
         auto allocation = storage->allocate(offset + values.size() * sizeof(T), device->host_alignment, &error);
         REQUIRE_MESSAGE(allocation, error);
@@ -109,9 +109,9 @@ struct Fixture {
         REQUIRE_MESSAGE(storage->synchronize(&error), error);
         return allocation;
     }
-    uint32_t import(const std::shared_ptr<linux_producer::CudaAllocation>& allocation,
+    uint32_t import(const std::shared_ptr<cuda_producer::CudaAllocation>& allocation,
                     std::vector<int64_t> shape, uint64_t offset = 0, const char* name = "weight") {
-        linux_producer::CudaTensorView view;
+        cuda_producer::CudaTensorView view;
         view.cuda_data = allocation->info().cuda_base;
         view.byte_offset = offset;
         view.device_ordinal = storage->device_ordinal();
@@ -122,7 +122,7 @@ struct Fixture {
         view.generation = allocation->info().generation;
         uint32_t handle = 0;
         Error e;
-        REQUIRE_MESSAGE(linux_producer::import_tensor(runtime, name, view, allocation, &handle, &e.value) ==
+        REQUIRE_MESSAGE(cuda_producer::import_tensor(runtime, name, view, allocation, &handle, &e.value) ==
                             CALIPER_PRODUCER_OK, e.text());
         REQUIRE(handle != 0);
         return handle;
@@ -140,7 +140,7 @@ struct Fixture {
         CHECK(pass.stopped == 0);
     }
     template <typename T>
-    std::vector<T> read(const linux_producer::Output& output) {
+    std::vector<T> read(const cuda_producer::Output& output) {
         REQUIRE(output.owner);
         REQUIRE(output.metadata.byte_size % sizeof(T) == 0);
         CHECK(output.cuda_address == output.owner->info().cuda_base + output.metadata.byte_offset);
@@ -153,9 +153,9 @@ struct Fixture {
     }
     template <typename T>
     std::vector<T> resource(uint32_t program, const char* name, caliper_producer_output* metadata = nullptr) {
-        linux_producer::Resource resource;
+        cuda_producer::Resource resource;
         Error e;
-        REQUIRE_MESSAGE(linux_producer::read_resource(runtime, program, name, &resource, &e.value) ==
+        REQUIRE_MESSAGE(cuda_producer::read_resource(runtime, program, name, &resource, &e.value) ==
                             CALIPER_PRODUCER_OK, e.text());
         CHECK(resource.metadata.buffer == nullptr);
         REQUIRE(resource.bytes.size() == resource.metadata.byte_size);
@@ -196,10 +196,10 @@ uint32_t compile_tensor(Fixture& fixture, uint32_t input, const char* id = "cuda
     return program;
 }
 
-linux_producer::Output output(Fixture& fixture, uint32_t program) {
-    linux_producer::Output out;
+cuda_producer::Output output(Fixture& fixture, uint32_t program) {
+    cuda_producer::Output out;
     Error e;
-    REQUIRE_MESSAGE(linux_producer::read_output(fixture.runtime, program, "out", &out, &e.value) == CALIPER_PRODUCER_OK,
+    REQUIRE_MESSAGE(cuda_producer::read_output(fixture.runtime, program, "out", &out, &e.value) == CALIPER_PRODUCER_OK,
                     e.text());
     CHECK(out.metadata.buffer == nullptr);
     CHECK(out.metadata.count == 4);
@@ -339,7 +339,7 @@ TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
     REQUIRE(context.push(context.context) == 0);
     std::string error;
     const uint64_t bytes = 2u << 20;
-    auto segment = linux_producer::CudaPoolSegment::create(fixture.device, context.ordinal, bytes, &error);
+    auto segment = cuda_producer::CudaPoolSegment::create(fixture.device, context.ordinal, bytes, &error);
     void* previous = nullptr;
     REQUIRE(context.pop(&previous) == 0);
     REQUIRE_MESSAGE(segment, error);
@@ -368,7 +368,7 @@ TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
     CHECK(injection.submits_after_failure == 0);
 }
 
-TEST_CASE("the Linux producer retains each CUDA tensor output across another pass and removal") {
+TEST_CASE("the CUDA/Vulkan producer retains each CUDA tensor output across another pass and removal") {
     Fixture fixture;
     auto input = fixture.allocate<float>({1, 2, 3, 4});
     const uint32_t tensor = fixture.import(input, {4});
@@ -397,7 +397,7 @@ TEST_CASE("the Linux producer retains each CUDA tensor output across another pas
     CHECK(fixture.storage->live_allocations() == 0);
 }
 
-TEST_CASE("the Linux derive passes preserve state and order and reset clears and counters") {
+TEST_CASE("the CUDA/Vulkan derive passes preserve state and order and reset clears and counters") {
     Fixture fixture;
     Piece piece;
     piece.source = R"(@compute @workgroup_size(4)
@@ -437,13 +437,13 @@ fn twice(@builtin(global_invocation_id) id: vec3<u32>) {
     fixture.run(program, 40);
     CHECK(fixture.resource<uint32_t>(program, "state") == std::vector<uint32_t>(4, 6));
     CHECK(fixture.resource<uint32_t>(program, "cleared") == std::vector<uint32_t>(4, 12));
-    linux_producer::Resource rejected;
-    CHECK(linux_producer::read_resource(fixture.runtime, program, "secret", &rejected, &error.value) ==
+    cuda_producer::Resource rejected;
+    CHECK(cuda_producer::read_resource(fixture.runtime, program, "secret", &rejected, &error.value) ==
           CALIPER_PRODUCER_REFUSED);
     CHECK(error.code() == "program.unknown_resource");
 }
 
-TEST_CASE("the Linux producer returns geometry counts and exact packed pixels through CUDA owners") {
+TEST_CASE("the CUDA/Vulkan producer returns geometry counts and exact packed pixels through CUDA owners") {
     Fixture fixture;
     const char* geometry = R"(@group(0) @binding(0) var<storage, read_write> positions: array<f32>;
 @group(0) @binding(1) var<storage, read_write> count: atomic<u32>;
@@ -472,8 +472,8 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     REQUIRE_MESSAGE(caliper_producer_compile(fixture.runtime, &desc, &program, &error.value) == CALIPER_PRODUCER_OK,
                     error.text());
     fixture.run(program);
-    linux_producer::Output points;
-    REQUIRE_MESSAGE(linux_producer::read_output(fixture.runtime, program, "positions", &points, &error.value) ==
+    cuda_producer::Output points;
+    REQUIRE_MESSAGE(cuda_producer::read_output(fixture.runtime, program, "positions", &points, &error.value) ==
                         CALIPER_PRODUCER_OK, error.text());
     CHECK(points.metadata.count == 4);
     CHECK(points.metadata.words == 3);
@@ -488,8 +488,8 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     std::sort(rows.begin(), rows.end());
     CHECK(rows == std::vector<float>{0, 1, 2, 3});
     fixture.run(program, 2);
-    linux_producer::Output again;
-    REQUIRE_MESSAGE(linux_producer::read_output(fixture.runtime, program, "positions", &again, &error.value) ==
+    cuda_producer::Output again;
+    REQUIRE_MESSAGE(cuda_producer::read_output(fixture.runtime, program, "positions", &again, &error.value) ==
                         CALIPER_PRODUCER_OK, error.text());
     CHECK(again.metadata.count == 4);
 
@@ -509,15 +509,15 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) { pixels[id.x] = 0xff000000
     REQUIRE_MESSAGE(caliper_producer_compile(fixture.runtime, &desc, &program, &error.value) == CALIPER_PRODUCER_OK,
                     error.text());
     fixture.run(program);
-    linux_producer::Output image;
-    REQUIRE_MESSAGE(linux_producer::read_output(fixture.runtime, program, "pixels", &image, &error.value) ==
+    cuda_producer::Output image;
+    REQUIRE_MESSAGE(cuda_producer::read_output(fixture.runtime, program, "pixels", &image, &error.value) ==
                         CALIPER_PRODUCER_OK, error.text());
     CHECK(image.metadata.count == 4);
     CHECK(image.metadata.words == 1);
     CHECK(fixture.read<uint32_t>(image) == std::vector<uint32_t>{0xff000000, 0xff000055, 0xff0000aa, 0xff0000ff});
 }
 
-TEST_CASE("the Linux derive binder refreshes shapes and preserves optional inputs on rebind") {
+TEST_CASE("the CUDA/Vulkan derive binder refreshes shapes and preserves optional inputs on rebind") {
     Fixture fixture;
     const uint64_t offset = std::max<uint64_t>(16, fixture.device->properties.limits.minStorageBufferOffsetAlignment);
     auto allocation = fixture.allocate<float>({1, 2, 3, 4}, offset);
@@ -568,10 +568,10 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-TEST_CASE("the Linux producer refuses invalid views and write bindings before a dispatch") {
+TEST_CASE("the CUDA/Vulkan producer refuses invalid views and write bindings before a dispatch") {
     Fixture fixture;
     auto allocation = fixture.allocate<float>({1, 2, 3, 4});
-    linux_producer::CudaTensorView view;
+    cuda_producer::CudaTensorView view;
     view.cuda_data = allocation->info().cuda_base;
     view.byte_size = 16;
     view.device_ordinal = fixture.storage->device_ordinal();
@@ -580,25 +580,25 @@ TEST_CASE("the Linux producer refuses invalid views and write bindings before a 
     view.strides = {1, 2};
     uint32_t handle = 9;
     Error error;
-    CHECK(linux_producer::import_tensor(fixture.runtime, "transpose", view, allocation, &handle, &error.value) ==
+    CHECK(cuda_producer::import_tensor(fixture.runtime, "transpose", view, allocation, &handle, &error.value) ==
           CALIPER_PRODUCER_IMPORT_REFUSED);
     CHECK(handle == 0);
     CHECK(error.code() == "program.import_refused");
     view.shape = {4, 4};
     view.strides.clear();
-    CHECK(linux_producer::import_tensor(fixture.runtime, "shape", view, allocation, &handle, &error.value) ==
+    CHECK(cuda_producer::import_tensor(fixture.runtime, "shape", view, allocation, &handle, &error.value) ==
           CALIPER_PRODUCER_IMPORT_REFUSED);
     CHECK(handle == 0);
     view.shape = {2, 2};
     view.strides.clear();
     view.generation = allocation->info().generation + 1;
-    CHECK(linux_producer::import_tensor(fixture.runtime, "stale", view, allocation, &handle, &error.value) ==
+    CHECK(cuda_producer::import_tensor(fixture.runtime, "stale", view, allocation, &handle, &error.value) ==
           CALIPER_PRODUCER_IMPORT_REFUSED);
     CHECK(handle == 0);
     auto capsule = std::make_shared<int>(7);
     std::weak_ptr<int> capsule_lifetime = capsule;
     view.generation = allocation->info().generation;
-    REQUIRE_MESSAGE(linux_producer::import_tensor(fixture.runtime, "retained", view, capsule, &handle, &error.value) ==
+    REQUIRE_MESSAGE(cuda_producer::import_tensor(fixture.runtime, "retained", view, capsule, &handle, &error.value) ==
                         CALIPER_PRODUCER_OK, error.text());
     capsule.reset();
     CHECK_FALSE(capsule_lifetime.expired());
@@ -636,11 +636,11 @@ TEST_CASE("the Linux producer refuses invalid views and write bindings before a 
     CHECK(fixture.read<float>(output(fixture, valid)) == std::vector<float>{3, 5, 7, 9});
 }
 
-TEST_CASE("the Linux producer refuses an ordinary CUDA allocation without an allocation owner") {
+TEST_CASE("the CUDA/Vulkan producer refuses an ordinary CUDA allocation without an allocation owner") {
     Fixture fixture;
     OrdinaryCudaAllocation allocation(fixture.storage->device_ordinal());
     REQUIRE(allocation.address != 0);
-    linux_producer::CudaTensorView view;
+    cuda_producer::CudaTensorView view;
     view.cuda_data = allocation.address;
     view.byte_size = 16;
     view.device_ordinal = fixture.storage->device_ordinal();
@@ -648,13 +648,13 @@ TEST_CASE("the Linux producer refuses an ordinary CUDA allocation without an all
     view.shape = {4};
     uint32_t handle = 9;
     Error error;
-    CHECK(linux_producer::import_tensor(fixture.runtime, "ordinary", view, std::make_shared<int>(1), &handle,
+    CHECK(cuda_producer::import_tensor(fixture.runtime, "ordinary", view, std::make_shared<int>(1), &handle,
                                       &error.value) == CALIPER_PRODUCER_IMPORT_REFUSED);
     CHECK(handle == 0);
     CHECK(error.code() == "program.import_refused");
 }
 
-TEST_CASE("a Linux producer device loss at submit or wait stops all programs and preserves retained outputs") {
+TEST_CASE("a CUDA/Vulkan producer device loss at submit or wait stops all programs and preserves retained outputs") {
     for (const bool at_submit : {true, false}) {
         CAPTURE(at_submit);
         Fixture fixture;
@@ -685,8 +685,8 @@ TEST_CASE("a Linux producer device loss at submit or wait stops all programs and
                 REQUIRE(status.stop_code);
                 CHECK(std::string(status.stop_code) == "program.device_lost");
             }
-            linux_producer::Output rejected;
-            CHECK(linux_producer::read_output(fixture.runtime, program, "out", &rejected, &error.value) ==
+            cuda_producer::Output rejected;
+            CHECK(cuda_producer::read_output(fixture.runtime, program, "out", &rejected, &error.value) ==
                   CALIPER_PRODUCER_DEVICE_LOST);
             CHECK_FALSE(rejected.owner);
             CHECK(caliper_producer_run(fixture.runtime, &other, 1, &frame, &pass, &error.value) ==
@@ -695,7 +695,7 @@ TEST_CASE("a Linux producer device loss at submit or wait stops all programs and
         fixture.destroy_runtime();
         CHECK(fixture.read<float>(previous) == std::vector<float>{3, 5, 7, 9});
         Error error;
-        REQUIRE_MESSAGE(linux_producer::create(fixture.storage, fixture.device, &fixture.runtime, &error.value) ==
+        REQUIRE_MESSAGE(cuda_producer::create(fixture.storage, fixture.device, &fixture.runtime, &error.value) ==
                             CALIPER_PRODUCER_OK, error.text());
         const uint32_t recovered_tensor = fixture.import(allocation, {4});
         const uint32_t recovered = compile_tensor(fixture, recovered_tensor);

@@ -17,7 +17,7 @@
 #include <vector>
 
 namespace gfx = caliper_gfx;
-namespace cuda = caliper_producer_linux;
+namespace cuda = caliper_producer_cuda;
 
 namespace {
 

@@ -1,4 +1,4 @@
-// Linux Vulkan device and coherent buffers shared by the producer and the renderer.
+// Headless Vulkan device and coherent buffers shared by the producer and the renderer.
 #pragma once
 
 #include "gfx/gfx.h"

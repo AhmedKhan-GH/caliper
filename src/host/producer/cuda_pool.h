@@ -7,7 +7,7 @@
 #include <memory>
 #include <string>
 
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 
 class CudaPoolSegment {
 public:
@@ -34,4 +34,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda

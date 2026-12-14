@@ -13,7 +13,7 @@
 #include <utility>
 
 namespace {
-using namespace caliper_producer_linux;
+using namespace caliper_producer_cuda;
 
 CudaAllocationInfo allocation(uint64_t bytes = 4096) {
     CudaAllocationInfo info;

@@ -14,7 +14,7 @@
 #include <unistd.h>
 #endif
 
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 namespace {
 
 bool fail(std::string* error, std::string message) {
@@ -283,7 +283,7 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
 #else
     (void)logical_bytes;
     (void)host_alignment;
-    fail(error, "Registered producer storage requires Linux.");
+    fail(error, "Registered CUDA host storage requires Linux or Windows.");
     return {};
 #endif
 }
@@ -441,4 +441,4 @@ bool CudaStorage::copy_to_host(const std::shared_ptr<CudaAllocation>& allocation
         "cuMemcpyDtoH", error);
 }
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda

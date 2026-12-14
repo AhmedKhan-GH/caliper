@@ -417,7 +417,7 @@ def _runtime():
 
 
 def _cuda_empty(shape, *, dtype, device):
-    """Allocate a CUDA tensor with storage that the Linux producer can import in place."""
+    """Allocate a CUDA tensor with storage that the CUDA/Vulkan producer can import in place."""
     import torch
 
     device = torch.device(device)

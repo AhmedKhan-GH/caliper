@@ -15,7 +15,7 @@
 #include <unistd.h>
 #endif
 
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 namespace {
 
 namespace cu = caliper_host::cudadrv;
@@ -394,4 +394,4 @@ bool CudaPoolSegment::release(std::string* error) noexcept {
     catch (...) { impl_->stopped = true; return fail(error, "The CUDA pool release failed."); }
 }
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda

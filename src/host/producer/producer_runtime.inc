@@ -16,7 +16,7 @@
 #include "../../caliper_codes.gen.h"
 #include "gfx/gfx.h"
 #if defined(CALIPER_PRODUCER_VULKAN)
-#include "producer/producer_linux.h"
+#include "producer/producer_cuda.h"
 #include "producer/cuda_pool.h"
 #include "gfx/vulkan_backend.h"
 #include "gfx/vulkan_device.h"
@@ -196,7 +196,7 @@ struct Bound {   // one binding of the reflection, neutral of caliper-wgsl's hea
 
 struct Import {
 #if defined(CALIPER_PRODUCER_VULKAN)
-    std::shared_ptr<caliper_producer_linux::CudaImport> retained;
+    std::shared_ptr<caliper_producer_cuda::CudaImport> retained;
 #endif
     bool live = false;
     std::string name;
@@ -328,8 +328,8 @@ void write_params(Backend& be, const Prog& p) {
 struct caliper_producer {
 #if defined(CALIPER_PRODUCER_VULKAN)
     std::shared_ptr<caliper_gfx::VulkanDevice> device;
-    std::shared_ptr<caliper_producer_linux::CudaStorage> storage;
-    std::map<uint64_t, std::shared_ptr<caliper_producer_linux::CudaAllocation>> output_owners;
+    std::shared_ptr<caliper_producer_cuda::CudaStorage> storage;
+    std::map<uint64_t, std::shared_ptr<caliper_producer_cuda::CudaAllocation>> output_owners;
     bool blocked = false;
 #else
     id<MTLDevice> device = nil;
@@ -1185,7 +1185,7 @@ caliper_producer_status caliper_producer_create(void* device, caliper_producer**
     if (!out) return fail(error, CALIPER_PRODUCER_ARGUMENT, kUnavailable, "The out pointer is NULL.");
     *out = nullptr;
 #if defined(CALIPER_PRODUCER_VULKAN)
-    if (device) return fail(error, CALIPER_PRODUCER_ARGUMENT, kUnavailable, "Use the private CUDA device interface on Linux.");
+    if (device) return fail(error, CALIPER_PRODUCER_ARGUMENT, kUnavailable, "Use the private CUDA device interface for the Vulkan producer.");
     auto rt = std::make_unique<caliper_producer>();
     rt->created_ms = now_ms();
     *out = rt.release();
@@ -1214,7 +1214,7 @@ caliper_producer_status caliper_producer_import(caliper_producer* rt, const cali
     if (rt->dead) return refuse_dead(rt, error);
     const std::string name = t->name ? t->name : "";
 #if defined(CALIPER_PRODUCER_VULKAN)
-    return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused, "Use the private CUDA tensor interface on Linux.");
+    return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused, "Use the private CUDA tensor interface for the Vulkan producer.");
 #else
     CALIPER_PRODUCER_POOL {
         id obj = (__bridge id)t->buffer;
@@ -1648,7 +1648,7 @@ caliper_producer_status caliper_producer_prepare(void* device, const char* wgsl,
 #if defined(CALIPER_PRODUCER_VULKAN)
     (void)device;
     (void)entry;
-    return fail(error, CALIPER_PRODUCER_UNSUPPORTED, kUnavailable, "Use the private CUDA device interface on Linux.");
+    return fail(error, CALIPER_PRODUCER_UNSUPPORTED, kUnavailable, "Use the private CUDA device interface for the Vulkan producer.");
 #else
     CALIPER_PRODUCER_POOL {
         id<MTLDevice> dev = device ? (__bridge id<MTLDevice>)device : MTLCreateSystemDefaultDevice();
@@ -1746,10 +1746,10 @@ caliper_producer_status caliper_producer_run(caliper_producer* rt, const uint32_
         CALIPER_PRODUCER_POOL {
 #if defined(CALIPER_PRODUCER_VULKAN)
             std::string cuda_error;
-            std::vector<caliper_producer_linux::CudaPoolSegment*> segments;
+            std::vector<caliper_producer_cuda::CudaPoolSegment*> segments;
             for (uint32_t tensor : p->tensors) {
                 Import* im = import_of(rt, tensor);
-                caliper_producer_linux::CudaImport validated;
+                caliper_producer_cuda::CudaImport validated;
                 if (!im || !im->retained ||
                     !rt->storage->resolve(im->retained->view, im->retained->capsule,
                                           be.caps().limits.min_storage_buffer_offset_alignment,
@@ -1986,7 +1986,7 @@ caliper_producer_status caliper_producer_read_output(caliper_producer* rt, uint3
 #if defined(CALIPER_PRODUCER_VULKAN)
     (void)rt; (void)program; (void)name;
     if (out) *out = {};
-    return fail(error, CALIPER_PRODUCER_UNSUPPORTED, kUnavailable, "Use the retained CUDA output interface on Linux.");
+    return fail(error, CALIPER_PRODUCER_UNSUPPORTED, kUnavailable, "Use the retained CUDA output interface for the Vulkan producer.");
 #else
     return read_output_info(rt, program, name, out, error);
 #endif
@@ -2472,7 +2472,7 @@ caliper_producer_status caliper_producer_read_resource(caliper_producer* rt, uin
 #if defined(CALIPER_PRODUCER_VULKAN)
     (void)rt; (void)program; (void)resource;
     if (out) *out = {};
-    return fail(error, CALIPER_PRODUCER_UNSUPPORTED, kUnavailable, "Use the private resource readback interface on Linux.");
+    return fail(error, CALIPER_PRODUCER_UNSUPPORTED, kUnavailable, "Use the private resource readback interface for the Vulkan producer.");
 #else
     return read_resource_info(rt, program, resource, out, error);
 #endif
@@ -2487,7 +2487,7 @@ void caliper_producer_error_free(caliper_producer_error* error) {
 }  // extern "C"
 
 #if defined(CALIPER_PRODUCER_VULKAN)
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 
 caliper_producer_status create(std::shared_ptr<CudaStorage> storage,
                                std::shared_ptr<caliper_gfx::VulkanDevice> device,
@@ -2604,5 +2604,5 @@ caliper_producer_status read_resource(caliper_producer* rt, uint32_t program, co
     return fail(error, CALIPER_PRODUCER_REFUSED, kUnknownResource, "The resource is not published.");
 }
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda
 #endif

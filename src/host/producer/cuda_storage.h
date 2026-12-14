@@ -1,4 +1,4 @@
-// Private CUDA storage for the Linux producer. This header adds no public ABI.
+// Private CUDA storage for the Vulkan producer. This header adds no public ABI.
 #pragma once
 
 #include "producer/caliper_producer.h"
@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace caliper_producer_linux {
+namespace caliper_producer_cuda {
 
 class CudaPoolSegment;
 
@@ -116,4 +116,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace caliper_producer_linux
+}  // namespace caliper_producer_cuda
