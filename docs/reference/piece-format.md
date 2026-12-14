@@ -32,6 +32,7 @@ Top-level keys in `piece.toml` or an inline `[[piece]]` table.
 | `derive` | `piece_derive` | No | None |
 | `draw` | `piece_draw` | No | None |
 | `ui` | `piece_ui` | No | None |
+| `modules` | array of `piece_module` | No | max items `8` |
 | `sample` | array of `object` | No | max items `8` |
 | `hash` | `string` | No | pattern `^sha256:\[0-9a-f\]{64}$` |
 | `files` | `object` | No | None |
@@ -143,6 +144,16 @@ Keys of the `[ui]` table that runs a sandboxed Luau script in a `ui` panel every
 |---|---|---|---|
 | `frame_ms` | `number` | No | above `0` to `16` |
 
+### Module Table Keys
+
+Keys of each `[[modules]]` table, a compiled WebAssembly module that `ui.luau` calls through `wasm.open` (UI Pieces, Compiled Modules).
+
+| Key | Type | Required | Constraints |
+|---|---|---|---|
+| `name` | `string` | Yes | pattern `^\[a-z\]\[a-z0-9_\]{0,31}$` |
+| `file` | `string` | Yes | pattern `^modules/\[a-z\]\[a-z0-9_\]{0,31}\.wasm$` |
+| `abi` | `integer` | No | None |
+
 ## Manifest Enumerations
 
 The value types in `src/builder/include/caliper_builder/blueprint/piece.h` define fixed string enumerations for piece manifests and program pins.
@@ -164,6 +175,7 @@ The manifest validator in `src/builder/programs/piece_checks.cpp` checks every p
 | `kParams` | `16` | Piece limit |
 | `kResources` | `8` | published or private resources of a piece |
 | `kImports` | `8` | lib modules |
+| `kModules` | `8` | compiled WebAssembly modules of a piece |
 | `kDepends` | `8` | Piece limit |
 | `kFields` | `16` | fields of one layout |
 | `kStrideMax` | `256` | bytes of one element |
@@ -182,6 +194,7 @@ The manifest validator in `src/builder/programs/piece_checks.cpp` checks every p
 | `kFileBytes` | `65,536` | each WGSL file |
 | `kUiFileBytes` | `262,144` | ui.luau source file |
 | `kSampleBytes` | `1,048,576 (1 MiB)` | all sample files of a piece |
+| `kModuleBytesMax` | `262,144` | one compiled WebAssembly module file, modules/&lt;name&gt;.wasm |
 | `kInstancesMax` | `4,194,304` | Piece limit |
 | `kVerticesMax` | `65,536` | vertices of one instance |
 | `kWorkgroupsMax` | `65,535` | each of three dispatch counts |

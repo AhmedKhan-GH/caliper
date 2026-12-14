@@ -255,6 +255,7 @@ SCHEMA_SECTIONS = [
     ("piece_draw", "Draw Table Keys", "Keys of the `[draw]` table that runs each viewer frame on Metal, Vulkan, or WebGPU."),
     ("piece_draw_pass", "Draw Pass Keys", "Keys of each `[[draw.passes]]` compute or render pass entry."),
     ("piece_ui", "UI Table Keys", "Keys of the `[ui]` table that runs a sandboxed Luau script in a `ui` panel every frame."),
+    ("piece_module", "Module Table Keys", "Keys of each `[[modules]]` table, a compiled WebAssembly module that `ui.luau` calls through `wasm.open` (UI Pieces, Compiled Modules)."),
 ]
 
 

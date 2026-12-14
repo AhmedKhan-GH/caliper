@@ -795,11 +795,14 @@ private:
         if (!p_.ui)
             return fail(kPieceBadManifest, "A piece with modules also has a ui table, because its modules serve ui.luau.",
                         "modules");
+        if (p_.modules.size() > pl::kModules)
+            return fail(kPieceBadManifest,
+                        "A piece declares at most " + std::to_string(pl::kModules) + " modules.", "modules");
         std::set<std::string> seen;
         for (std::size_t i = 0; i < p_.modules.size(); ++i) {
             const blueprint::PieceModule& m = p_.modules[i];
             const std::string where = at("modules", i);
-            bool ok = !m.name.empty() && m.name[0] >= 'a' && m.name[0] <= 'z';
+            bool ok = !m.name.empty() && m.name.size() <= pl::kNameMax && m.name[0] >= 'a' && m.name[0] <= 'z';
             for (char c : m.name) ok = ok && ((c >= 'a' && c <= 'z') || digit(c) || c == '_');
             if (!ok)
                 return fail(kPieceBadManifest,

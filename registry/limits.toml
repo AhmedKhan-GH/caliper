@@ -3340,6 +3340,17 @@ copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kUiFileBytes = (?P<value>\d+);' },
 ]
 
+[limit.piece_modules_max]
+summary = "Maximum compiled WebAssembly modules that one UI piece declares in piece.toml."
+source = "Matches the other tables of a piece (inputs, resources and lib imports, 8 each); the 64 MiB module memory budget of a piece then gives each module at least 8 MiB."
+status = "active"
+class = "input_safety"
+value = 8
+copies = [
+    { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kModules = (?P<value>\d+);' },
+    { file = "src/builder/blueprint/schema/caliper-blueprint-v4.schema.json", pattern = '"modules": \{"type": "array", "maxItems": (?P<value>\d+),' },
+]
+
 [limit.piece_module_bytes_max]
 summary = "Size ceiling in bytes of one compiled WebAssembly module file in a UI piece."
 source = "Shopify Functions caps a compiled WebAssembly module at 256 KiB (262,144 bytes), shopify.dev/docs/api/functions/latest; equal to the ui.luau source limit."
