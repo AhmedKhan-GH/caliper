@@ -12,7 +12,6 @@
 #include <vector>
 
 #if defined(__linux__)
-#include <dlfcn.h>
 #include <unistd.h>
 #endif
 
@@ -20,7 +19,6 @@ namespace caliper_producer_linux {
 namespace {
 
 namespace cu = caliper_host::cudadrv;
-constexpr unsigned kOpaqueFd = 1;
 constexpr auto kMemoryHandle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
 constexpr auto kSemaphoreHandle = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
 constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
@@ -37,91 +35,25 @@ bool vk_ok(VkResult result, const char* operation, std::string* error) {
     return false;
 }
 
-struct Driver {
-    cu::CUresult (*init)(unsigned) = nullptr;
-    cu::CUresult (*device_get)(cu::CUdevice*, int) = nullptr;
-    cu::CUresult (*device_uuid)(cu::CUuuid*, cu::CUdevice) = nullptr;
-    cu::CUresult (*primary_retain)(cu::CUcontext*, cu::CUdevice) = nullptr;
-    cu::CUresult (*primary_release)(cu::CUdevice) = nullptr;
-    cu::CUresult (*context_current)(cu::CUcontext*) = nullptr;
-    cu::CUresult (*context_push)(cu::CUcontext) = nullptr;
-    cu::CUresult (*context_pop)(cu::CUcontext*) = nullptr;
-    cu::CUresult (*synchronize)() = nullptr;
-    cu::CUresult (*import_memory)(cu::CUexternalMemory*, const cu::ExternalMemoryHandleDesc*) = nullptr;
-    cu::CUresult (*map_memory)(cu::CUdeviceptr*, cu::CUexternalMemory, const cu::ExternalMemoryBufferDesc*) = nullptr;
-    cu::CUresult (*destroy_memory)(cu::CUexternalMemory) = nullptr;
-    cu::CUresult (*free_memory)(cu::CUdeviceptr) = nullptr;
-    cu::CUresult (*import_semaphore)(cu::CUexternalSemaphore*, const cu::ExternalSemaphoreHandleDesc*) = nullptr;
-    cu::CUresult (*signal)(const cu::CUexternalSemaphore*, const cu::ExternalSemaphoreSignalParams*, unsigned, cu::CUstream) = nullptr;
-    cu::CUresult (*wait)(const cu::CUexternalSemaphore*, const cu::ExternalSemaphoreWaitParams*, unsigned, cu::CUstream) = nullptr;
-    cu::CUresult (*destroy_semaphore)(cu::CUexternalSemaphore) = nullptr;
-    cu::CUresult (*error_name)(cu::CUresult, const char**) = nullptr;
-};
-
-const Driver* load_driver() {
-#if defined(__linux__)
-    void* library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-    if (!library) return nullptr;
-    static Driver driver;
-    struct Entry { void** destination; const char* name; };
-    const Entry entries[]{
-        {reinterpret_cast<void**>(&driver.init), "cuInit"},
-        {reinterpret_cast<void**>(&driver.device_get), "cuDeviceGet"},
-        {reinterpret_cast<void**>(&driver.primary_retain), "cuDevicePrimaryCtxRetain"},
-        {reinterpret_cast<void**>(&driver.primary_release), "cuDevicePrimaryCtxRelease_v2"},
-        {reinterpret_cast<void**>(&driver.context_current), "cuCtxGetCurrent"},
-        {reinterpret_cast<void**>(&driver.context_push), "cuCtxPushCurrent_v2"},
-        {reinterpret_cast<void**>(&driver.context_pop), "cuCtxPopCurrent_v2"},
-        {reinterpret_cast<void**>(&driver.synchronize), "cuCtxSynchronize"},
-        {reinterpret_cast<void**>(&driver.import_memory), "cuImportExternalMemory"},
-        {reinterpret_cast<void**>(&driver.map_memory), "cuExternalMemoryGetMappedBuffer"},
-        {reinterpret_cast<void**>(&driver.destroy_memory), "cuDestroyExternalMemory"},
-        {reinterpret_cast<void**>(&driver.free_memory), "cuMemFree_v2"},
-        {reinterpret_cast<void**>(&driver.import_semaphore), "cuImportExternalSemaphore"},
-        {reinterpret_cast<void**>(&driver.signal), "cuSignalExternalSemaphoresAsync"},
-        {reinterpret_cast<void**>(&driver.wait), "cuWaitExternalSemaphoresAsync"},
-        {reinterpret_cast<void**>(&driver.destroy_semaphore), "cuDestroyExternalSemaphore"},
-        {reinterpret_cast<void**>(&driver.error_name), "cuGetErrorName"},
-    };
-    for (const auto& entry : entries) {
-        *entry.destination = dlsym(library, entry.name);
-        if (!*entry.destination) { dlclose(library); return nullptr; }
-    }
-    auto** uuid = reinterpret_cast<void**>(&driver.device_uuid);
-    *uuid = dlsym(library, "cuDeviceGetUuid_v2");
-    if (!*uuid) *uuid = dlsym(library, "cuDeviceGetUuid");
-    if (!*uuid || driver.init(0) != cu::CUDA_SUCCESS) { dlclose(library); return nullptr; }
-    // Allocation owners can outlive the runtime. The driver stays loaded for their cleanup.
-    return &driver;
-#else
-    return nullptr;
-#endif
-}
-
-const Driver* cuda_driver() {
-    static const Driver* driver = load_driver();
-    return driver;
-}
-
-bool cuda_ok(const Driver& driver, cu::CUresult result, const char* operation, std::string* error) {
+bool cuda_ok(const cu::HostApi& driver, cu::CUresult result, const char* operation, std::string* error) {
     if (result == cu::CUDA_SUCCESS) return true;
     const char* name = nullptr;
-    driver.error_name(result, &name);
+    driver.cuGetErrorName(result, &name);
     if (error) *error = std::string(operation) + " failed with " + (name ? name : std::to_string(result)) + ".";
     return false;
 }
 
 class CurrentContext {
 public:
-    CurrentContext(const Driver& driver, cu::CUcontext context, std::string* error) : driver_(driver) {
-        active_ = cuda_ok(driver_, driver_.context_push(context), "cuCtxPushCurrent", error);
+    CurrentContext(const cu::HostApi& driver, cu::CUcontext context, std::string* error) : driver_(driver) {
+        active_ = cuda_ok(driver_, driver_.cuCtxPushCurrent(context), "cuCtxPushCurrent", error);
     }
     ~CurrentContext() {
-        if (active_) { cu::CUcontext old = nullptr; driver_.context_pop(&old); }
+        if (active_) { cu::CUcontext old = nullptr; driver_.cuCtxPopCurrent(&old); }
     }
     explicit operator bool() const { return active_; }
 private:
-    const Driver& driver_;
+    const cu::HostApi& driver_;
     bool active_ = false;
 };
 
@@ -142,7 +74,7 @@ template <class T> T instance_function(const caliper_gfx::VulkanDevice& device, 
 
 struct CudaPoolSegment::Impl {
     std::shared_ptr<caliper_gfx::VulkanDevice> device;
-    const Driver* driver = nullptr;
+    const cu::HostApi* driver = nullptr;
     cu::CUdevice cuda_device = 0;
     cu::CUcontext context = nullptr;
     std::thread::id thread = std::this_thread::get_id();
@@ -180,11 +112,12 @@ struct CudaPoolSegment::Impl {
             return fail(error, "The CUDA pool needs a valid device, FD interop and an aligned nonempty allocation.");
         if (!device->vk.vkGetMemoryFdKHR || !device->vk.vkGetSemaphoreFdKHR)
             return fail(error, "The Vulkan device lacks the FD export functions.");
-        driver = cuda_driver();
-        if (!driver) return fail(error, "The CUDA driver lacks the external memory functions.");
+        const cu::HostApi& host = cu::host_api();
+        if (!host.ok) return fail(error, "The CUDA driver lacks the external memory functions.");
+        driver = &host;
         cu::CUuuid cuda_uuid{};
-        if (!cuda_ok(*driver, driver->device_get(&cuda_device, ordinal), "cuDeviceGet", error) ||
-            !cuda_ok(*driver, driver->device_uuid(&cuda_uuid, cuda_device), "cuDeviceGetUuid", error)) return false;
+        if (!cuda_ok(*driver, driver->cuDeviceGet(&cuda_device, ordinal), "cuDeviceGet", error) ||
+            !cuda_ok(*driver, driver->cuDeviceGetUuid(&cuda_uuid, cuda_device), "cuDeviceGetUuid", error)) return false;
         if (std::memcmp(cuda_uuid.bytes, device->uuid.data(), device->uuid.size()))
             return fail(error, "The CUDA pool and Vulkan device UUIDs differ.");
         auto groups_query = instance_function<PFN_vkEnumeratePhysicalDeviceGroups>(*device, "vkEnumeratePhysicalDeviceGroups");
@@ -233,9 +166,9 @@ struct CudaPoolSegment::Impl {
         if (!(semaphore_properties.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) ||
             !(semaphore_properties.compatibleHandleTypes & kSemaphoreHandle))
             return fail(error, "Vulkan cannot export CUDA pool semaphores.");
-        if (!cuda_ok(*driver, driver->primary_retain(&context, cuda_device), "cuDevicePrimaryCtxRetain", error)) return false;
+        if (!cuda_ok(*driver, driver->cuDevicePrimaryCtxRetain(&context, cuda_device), "cuDevicePrimaryCtxRetain", error)) return false;
         cu::CUcontext current = nullptr;
-        if (!cuda_ok(*driver, driver->context_current(&current), "cuCtxGetCurrent", error)) return false;
+        if (!cuda_ok(*driver, driver->cuCtxGetCurrent(&current), "cuCtxGetCurrent", error)) return false;
         if (current != context) return fail(error, "The CUDA pool needs the device's current primary context.");
         CurrentContext active(*driver, context, error);
         if (!active) return false;
@@ -288,14 +221,14 @@ struct CudaPoolSegment::Impl {
         Fd fd;
         if (!vk_ok(vk.vkGetMemoryFdKHR(device->device, &get, &fd.value), "vkGetMemoryFdKHR", error)) return false;
         cu::ExternalMemoryHandleDesc import{};
-        import.type = kOpaqueFd;
+        import.type = cu::kExtMemHandleTypeOpaqueFd;
         import.handle.fd = fd.value;
         import.size = allocation.allocationSize;
-        if (!cuda_ok(*driver, driver->import_memory(&external_memory, &import), "cuImportExternalMemory", error)) return false;
+        if (!cuda_ok(*driver, driver->cuImportExternalMemory(&external_memory, &import), "cuImportExternalMemory", error)) return false;
         fd.value = -1;
         cu::ExternalMemoryBufferDesc mapping{};
         mapping.size = bytes;
-        if (!cuda_ok(*driver, driver->map_memory(&pointer, external_memory, &mapping), "cuExternalMemoryGetMappedBuffer", error) ||
+        if (!cuda_ok(*driver, driver->cuExternalMemoryGetMappedBuffer(&pointer, external_memory, &mapping), "cuExternalMemoryGetMappedBuffer", error) ||
             !make_semaphore(&to_cuda, &cuda_ready, error) || !make_semaphore(&to_vulkan, &cuda_done, error)) return false;
         VkCommandPoolCreateInfo pool{};
         pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -329,9 +262,9 @@ struct CudaPoolSegment::Impl {
         Fd fd;
         if (!vk_ok(device->vk.vkGetSemaphoreFdKHR(device->device, &get, &fd.value), "vkGetSemaphoreFdKHR", error)) return false;
         cu::ExternalSemaphoreHandleDesc import{};
-        import.type = kOpaqueFd;
+        import.type = cu::kExtSemHandleTypeOpaqueFd;
         import.handle.fd = fd.value;
-        if (!cuda_ok(*driver, driver->import_semaphore(cuda, &import), "cuImportExternalSemaphore", error)) return false;
+        if (!cuda_ok(*driver, driver->cuImportExternalSemaphore(cuda, &import), "cuImportExternalSemaphore", error)) return false;
         fd.value = -1;
         return true;
     }
@@ -347,7 +280,7 @@ struct CudaPoolSegment::Impl {
         const auto& vk = device->vk;
         if (acquire) {
             cu::ExternalSemaphoreSignalParams signal{};
-            if (!cuda_ok(*driver, driver->signal(&cuda_done, &signal, 1, nullptr), "cuSignalExternalSemaphoresAsync", error)) return false;
+            if (!cuda_ok(*driver, driver->cuSignalExternalSemaphoresAsync(&cuda_done, &signal, 1, nullptr), "cuSignalExternalSemaphoresAsync", error)) return false;
         }
         if (!vk_ok(vk.vkResetFences(device->device, 1, &fence), "vkResetFences", error) ||
             !vk_ok(vk.vkResetCommandBuffer(command, 0), "vkResetCommandBuffer", error)) return false;
@@ -382,8 +315,8 @@ struct CudaPoolSegment::Impl {
                    "vkWaitForFences", error)) return false;
         if (!acquire) {
             cu::ExternalSemaphoreWaitParams wait{};
-            if (!cuda_ok(*driver, driver->wait(&cuda_ready, &wait, 1, nullptr), "cuWaitExternalSemaphoresAsync", error) ||
-                !cuda_ok(*driver, driver->synchronize(), "cuCtxSynchronize", error)) return false;
+            if (!cuda_ok(*driver, driver->cuWaitExternalSemaphoresAsync(&cuda_ready, &wait, 1, nullptr), "cuWaitExternalSemaphoresAsync", error) ||
+                !cuda_ok(*driver, driver->cuCtxSynchronize(), "cuCtxSynchronize", error)) return false;
         }
         access = target;
         stopped = false;
@@ -394,17 +327,17 @@ struct CudaPoolSegment::Impl {
         if (thread != std::this_thread::get_id()) return false;
         if (context) {
             CurrentContext active(*driver, context, nullptr);
-            if (!active || driver->synchronize() != cu::CUDA_SUCCESS) return false;
+            if (!active || driver->cuCtxSynchronize() != cu::CUDA_SUCCESS) return false;
             const VkResult idle = device->vk.vkDeviceWaitIdle(device->device);
             if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) return false;
             // No ownership transfer is attempted here. Both APIs confirmed their work ended.
-            if (pointer && driver->free_memory(pointer) != cu::CUDA_SUCCESS) return false;
+            if (pointer && driver->cuMemFree(pointer) != cu::CUDA_SUCCESS) return false;
             pointer = 0;
-            if (external_memory && driver->destroy_memory(external_memory) != cu::CUDA_SUCCESS) return false;
+            if (external_memory && driver->cuDestroyExternalMemory(external_memory) != cu::CUDA_SUCCESS) return false;
             external_memory = nullptr;
-            if (cuda_ready && driver->destroy_semaphore(cuda_ready) != cu::CUDA_SUCCESS) return false;
+            if (cuda_ready && driver->cuDestroyExternalSemaphore(cuda_ready) != cu::CUDA_SUCCESS) return false;
             cuda_ready = nullptr;
-            if (cuda_done && driver->destroy_semaphore(cuda_done) != cu::CUDA_SUCCESS) return false;
+            if (cuda_done && driver->cuDestroyExternalSemaphore(cuda_done) != cu::CUDA_SUCCESS) return false;
             cuda_done = nullptr;
         }
         if (device && device->device) {
@@ -421,7 +354,7 @@ struct CudaPoolSegment::Impl {
         to_cuda = to_vulkan = VK_NULL_HANDLE;
         buffer = VK_NULL_HANDLE;
         memory = VK_NULL_HANDLE;
-        if (context && driver->primary_release(cuda_device) != cu::CUDA_SUCCESS) return false;
+        if (context && driver->cuDevicePrimaryCtxRelease(cuda_device) != cu::CUDA_SUCCESS) return false;
         context = nullptr;
         return true;
     }
