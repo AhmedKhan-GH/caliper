@@ -333,7 +333,7 @@ TEST_CASE("chat app: plot attention entropy per layer while it trains, from the 
     REQUIRE_MESSAGE(!link.empty(), out);
 
     const std::string ui =
-        "wait 120; chat open; wait 10; chat focus; wait 5; type Plot attention entropy per layer while it trains; "
+        "page live; wait 120; chat open; wait 10; chat focus; wait 5; type Plot attention entropy per layer while it trains; "
         "wait 3; key enter; chat item tool catalog.list completed; wait 5; shot live-1; chat item stop - DONE; "
         "wait 60; shot live-2a; wait 90; shot live-2b; chat focus; wait 3; "
         "type Compare the first and the last layer; wait 3; key enter; chat until exited; wait 30; quit";
@@ -573,7 +573,7 @@ TEST_CASE("chat app: Caliper's modes for the chat's agent, the card's three answ
     std::ofstream(decisions).close();
     const std::string d = decisions.string();
     const std::string ui =
-        "wait 60; chat open; wait 10; chat mode allow_all; wait 5; shot m-allow-all-status; "
+        "page blueprint; worker idle; wait 5; chat open; wait 10; chat mode allow_all; wait 5; shot m-allow-all-status; "
         // The settings show it, and the person turns the chat's back to Ask there.
         "settings open; wait 5; shot m-allow-all-settings; settings perm chat ask; settings close; wait 3; "
         "chat focus; wait 3; chat mode ask; "
@@ -711,7 +711,7 @@ TEST_CASE("chat app: a rule that the person writes into agent-permissions.json w
     const fs::path decisions = root / "decisions.txt";
     std::ofstream(decisions).close();
     const std::string ui =
-        "wait 60; chat open; wait 10; "
+        "page blueprint; worker idle; wait 5; chat open; wait 10; "
         // Settings list no rule and show the file's error.
         "settings open; settings rules 0; wait 5; shot r-error; settings close; wait 3; "
         // The agent's edit waits on a card, and the person denies it.
