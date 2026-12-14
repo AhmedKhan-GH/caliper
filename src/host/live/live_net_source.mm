@@ -1520,7 +1520,14 @@ private:
     }
 
     void on_views(const wire::Views& v) {
-        timelines_listed_ = views_list_step_timeline(v);
+        // The step is the first value of a stamp only when the first timeline
+        // is the sequence `step`; the codec refuses other VIEWS, and this
+        // reads nothing as the step when a timeline of another kind is first.
+        const Json* first = v.timelines.is_array() && !v.timelines.items().empty() ? &v.timelines.items().front() : nullptr;
+        const Json* kind = first && first->is_object() ? first->find("kind") : nullptr;
+        const Json* name = first && first->is_object() ? first->find("name") : nullptr;
+        timelines_listed_ = kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE && name &&
+                            name->is_string() && name->as_string() == "step";
         if (!v.session) {   // detached: the views keep their last pixels
             session_id_.clear();
             forget_session_state();

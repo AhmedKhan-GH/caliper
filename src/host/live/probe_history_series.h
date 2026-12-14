@@ -36,16 +36,6 @@ inline std::optional<ProbeHistoryColumn> probe_history_column(std::string_view n
     return result;
 }
 
-inline bool views_list_step_timeline(const caliper_net::wire::Views& views) {
-    const auto& timelines = views.timelines;
-    if (!timelines.is_array() || timelines.items().empty()) return false;
-    const auto& first = timelines.items().front();
-    const auto* kind = first.find("kind");
-    const auto* name = first.find("name");
-    return kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE &&
-           name && name->is_string() && name->as_string() == "step";
-}
-
 // Preserve the Retention selection when more than one row count is complete.
 inline std::optional<std::size_t> probe_history_offer_rows(const caliper_net::wire::Views& views,
                                                           bool step_listed) {

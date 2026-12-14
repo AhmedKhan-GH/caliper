@@ -98,11 +98,11 @@ bool RunConnection::open(const std::string& link, std::string* error) {
     interpretation_ = false;
     text_params_ = false;
     timelines_listed_ = false;
-    probe_offer_rows_.reset();
     controls_ = json();
     interpretation_replies_.clear();
     subscribed_.clear();
     sub_views_.clear();
+    probe_offer_rows_.reset();
     snapshots_.clear();
     snapshot_history_bytes_ = 0;
     next_history_order_ = 0;
@@ -222,7 +222,11 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
         text_params_ = std::find(w->capabilities.begin(), w->capabilities.end(), CALIPER_NET_CAP_TEXT_PARAMS) != w->capabilities.end();
         if (const Json* id = w->session.find("id"); id && id->is_string()) session_ = id->as_string();
     } else if (const auto* v = std::get_if<wire::Views>(&msg)) {
-        timelines_listed_ = caliper_live::views_list_step_timeline(*v);
+        const Json* first = v->timelines.is_array() && !v->timelines.items().empty() ? &v->timelines.items().front() : nullptr;
+        const Json* kind = first && first->is_object() ? first->find("kind") : nullptr;
+        const Json* name = first && first->is_object() ? first->find("name") : nullptr;
+        timelines_listed_ = kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE &&
+                            name && name->is_string() && name->as_string() == "step";
         probe_offer_rows_ = caliper_live::probe_history_offer_rows(*v, timelines_listed_);
         for (const wire::ViewInfo& info : v->list) {
             const bool is_series = info.kind == CALIPER_NET_KIND_SERIES;
