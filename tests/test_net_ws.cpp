@@ -782,13 +782,54 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
     Pump p{&s};
     Raw r(s.port());
     const ConnId c = upgrade_raw(s, p, r);
-    // The peer never reads: fill the socket, then the queue, to within a
-    // few bytes of its limit.
-    for (size_t n : {size_t(16) << 10, size_t(1) << 10, size_t(64), size_t(1)}) {
-        auto b = std::make_shared<const Bytes>(n, uint8_t(7));
-        while (s.send(c, b)) p.once();
+    // The peer never reads: fill both loopback socket buffers and the send
+    // queue, then keep topping up until poll flushes drain zero bytes after
+    // the peer acknowledges every in-flight segment.
+    const std::shared_ptr<const Bytes> chunks[] = {
+        std::make_shared<const Bytes>(size_t(16) << 10, uint8_t(7)),
+        std::make_shared<const Bytes>(size_t(1) << 10, uint8_t(7)),
+        std::make_shared<const Bytes>(size_t(64), uint8_t(7)),
+        std::make_shared<const Bytes>(size_t(1), uint8_t(7)),
+    };
+    const std::string probe_pong = client_frame(0x8A, "");
+    const auto fill_end =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(10000));   // hang guard
+    int settled_rounds = 0;
+    while (settled_rounds < 2 && s.is_open(c) && std::chrono::steady_clock::now() < fill_end) {
+        for (const auto& b : chunks) {
+            while (s.is_open(c) && std::chrono::steady_clock::now() < fill_end && s.send(c, b)) p.once(0);
+        }
+        const size_t before = s.queued_bytes(c);
+        if (before + 15 <= so.max_queued_bytes || before > so.max_queued_bytes) {
+            settled_rounds = 0;
+            continue;
+        }
+        p.once(5);
+        if (s.queued_bytes(c) != before) {
+            settled_rounds = 0;
+            continue;
+        }
+        // An unsolicited empty pong triggers a client TCP segment that
+        // piggybacks any delayed ACK and window update without queueing server
+        // outbound bytes.
+        const size_t pongs_before = Pump::count(p.sev, Type::Pong, c);
+        r.send_all(probe_pong);
+        while (s.is_open(c) && Pump::count(p.sev, Type::Pong, c) == pongs_before &&
+               std::chrono::steady_clock::now() < fill_end) {
+            p.once(1);
+        }
+        if (Pump::count(p.sev, Type::Pong, c) == pongs_before || s.queued_bytes(c) != before) {
+            settled_rounds = 0;
+            continue;
+        }
+        p.once(5);
+        if (s.is_open(c) && s.queued_bytes(c) == before) ++settled_rounds;
+        else settled_rounds = 0;
     }
-    CHECK(s.queued_bytes(c) + 15 > so.max_queued_bytes);
+    REQUIRE(settled_rounds == 2);
+    REQUIRE(s.is_open(c));
+    REQUIRE(s.queued_bytes(c) + 15 > so.max_queued_bytes);
+    CHECK(s.queued_bytes(c) <= so.max_queued_bytes);
     r.send_all(client_frame(0x89, std::string(125, 'x')));
     REQUIRE(p.until([&] { return Pump::find(p.sev, Type::Closed, c) != nullptr; }, 10000));   // hang guard
     const Event* e = Pump::find(p.sev, Type::Closed, c);
