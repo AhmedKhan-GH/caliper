@@ -26,11 +26,12 @@ public:
     std::string session_file() const;
     bool attached() const;
 
-    bool publish_snapshot(const std::string& name, const PreparedSnapshot& snap, uint64_t stamp_ns,
-                          uint32_t sample_rate = 0);
+    bool publish_snapshot(const std::string& name, const PreparedSnapshot& snap, uint64_t stamp_ns);
     bool append_series(const std::string& name, const float* values, size_t count, uint64_t stamp_ns,
                        bool publish = true);
     void remove_view(const std::string& name);
+    bool publish_audio_snapshot(const std::string& name, const PreparedSnapshot& snap, uint64_t stamp_ns,
+                                uint32_t sample_rate);
 
 private:
     struct Impl;

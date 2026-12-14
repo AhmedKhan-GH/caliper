@@ -1297,14 +1297,12 @@ void SessionImpl::sync_views() {
 }
 
 std::shared_ptr<NetSender::Snap> SessionImpl::make_net_snap(const std::string& view_name, uint64_t seq,
-                                                            uint64_t stamp_ns, const PreparedSnapshot& ps,
-                                                            uint32_t sample_rate) const {
+                                                            uint64_t stamp_ns, const PreparedSnapshot& ps) const {
     auto s = std::make_shared<NetSender::Snap>();
     s->view = view_name;
     s->seq = seq;
     s->stamp_ns = stamp_ns;
     s->kind = ps.kind;
-    s->sample_rate = sample_rate;
     s->colormap = ps.colormap;
     s->flags = ps.flags;
     s->vmin = ps.vmin;
@@ -1330,6 +1328,7 @@ std::shared_ptr<NetSender::Snap> SessionImpl::make_net_snap(const std::string& v
 
 void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& view_name,
                                          const Json& resolved_dv) {
+    if (publish_audio_group_snapshot(group_id, view_name)) return;
     std::function<TensorView()> getter;
     std::optional<TensorView> cached_tensor;
     std::optional<TensorView> cached_aux;
@@ -1341,7 +1340,6 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
     std::optional<double> vmin, vmax;
     bool raw = false;
     uint64_t seq = 0;
-    uint32_t sample_rate = 0;
 
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -1353,12 +1351,10 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
         vmin = vr.vmin;
         vmax = vr.vmax;
         raw = vr.raw;
-        sample_rate = vr.audio_sample_rate;
         seq = ++vr.seq;
         cached_aux = vr.latest_aux;
         cached_classes = vr.latest_classes;
-        if ((vr.kind == CALIPER_NET_KIND_HISTOGRAM || vr.kind == CALIPER_NET_KIND_AUDIO) &&
-            vr.latest_snap.has_value()) {
+        if (vr.kind == CALIPER_NET_KIND_HISTOGRAM && vr.latest_snap.has_value()) {
             cached_snap = vr.latest_snap;
         } else {
             std::string src_name;
@@ -1409,7 +1405,7 @@ void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& vi
         }
     }
 
-    auto snap = make_net_snap(view_name, seq, mono_ns(), ps, sample_rate);
+    auto snap = make_net_snap(view_name, seq, mono_ns(), ps);
     std::lock_guard<std::mutex> lk(mu_);
     if (net_) net_->publish_snap(group_id, std::move(snap));
 }
@@ -1863,6 +1859,27 @@ void SessionImpl::enable_audio(bool enabled) {
     sync_views();
 }
 
+bool SessionImpl::publish_audio_group_snapshot(int64_t group_id, const std::string& view_name) {
+    std::optional<PreparedSnapshot> cached_audio;
+    uint64_t seq = 0;
+    uint32_t sample_rate = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto vit = views_.find(view_name);
+        if (vit == views_.end() || vit->second.kind != CALIPER_NET_KIND_AUDIO) return false;
+        ViewRecord& vr = vit->second;
+        if (!vr.latest_audio_snap.has_value()) return true;
+        cached_audio = vr.latest_audio_snap;
+        sample_rate = vr.audio_sample_rate;
+        seq = ++vr.seq;
+    }
+    auto snap = make_net_snap(view_name, seq, mono_ns(), *cached_audio);
+    snap->sample_rate = sample_rate;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (net_) net_->publish_snap(group_id, std::move(snap));
+    return true;
+}
+
 bool SessionImpl::audio_publish_f32(const std::string& name, const float* samples, int64_t frames,
                                     int64_t channels, int sample_rate, const AudioOptions& opts,
                                     uint64_t now) {
@@ -1934,7 +1951,7 @@ bool SessionImpl::audio_publish_f32(const std::string& name, const float* sample
         vr.last_emit_ns = now;
         vr.seq++;
         seq = vr.seq;
-        vr.latest_snap = ps;
+        vr.latest_audio_snap = ps;
         local_active = local_.is_open();
 
         if (offer_changed) {
@@ -1949,11 +1966,12 @@ bool SessionImpl::audio_publish_f32(const std::string& name, const float* sample
 
     if (local_active) {
         std::lock_guard<std::mutex> lk(mu_);
-        if (local_.is_open()) local_.publish_snapshot(name, ps, now, rate_hz_u32);
+        if (local_.is_open()) local_.publish_audio_snapshot(name, ps, now, rate_hz_u32);
     }
 
     if (!target_groups.empty()) {
-        auto snap = make_net_snap(name, seq, now, ps, rate_hz_u32);
+        auto snap = make_net_snap(name, seq, now, ps);
+        snap->sample_rate = rate_hz_u32;
         std::lock_guard<std::mutex> lk(mu_);
         if (net_) {
             for (int64_t gid : target_groups) net_->publish_snap(gid, snap);

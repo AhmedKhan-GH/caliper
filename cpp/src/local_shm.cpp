@@ -421,16 +421,13 @@ bool LocalShmClient::attached() const {
 }
 
 bool LocalShmClient::publish_snapshot(const std::string& name, const PreparedSnapshot& snap,
-                                      uint64_t stamp_ns, uint32_t sample_rate) {
+                                      uint64_t stamp_ns) {
     std::lock_guard<std::mutex> lk(impl_->mu);
     if (!impl_->open) return false;
 
     SegmentKey key;
     key.kind = static_cast<uint32_t>(snap.kind);
-    if (key.kind == CALIPER_LIVE_KIND_AUDIO &&
-        (sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)) {
-        return false;
-    }
+    if (key.kind == CALIPER_LIVE_KIND_AUDIO) return false;
     key.dtype = (snap.dtype == CALIPER_NET_DTYPE_U8) ? CALIPER_DT_U8 : CALIPER_DT_F32;
     key.shape = snap.shape;
     // live.h points require (N, 3) f32.
@@ -485,7 +482,57 @@ bool LocalShmClient::publish_snapshot(const std::string& name, const PreparedSna
     meta.points_dims = snap.points_dims.has_value() ? static_cast<int32_t>(*snap.points_dims) : 0;
     meta.label_count = snap.label_count.has_value() ? static_cast<int32_t>(*snap.label_count) : 0;
     meta.stats_count = static_cast<int32_t>(nstats > 0 ? nstats : 2);
-    meta.sample_rate = (key.kind == CALIPER_LIVE_KIND_AUDIO) ? sample_rate : 0u;
+    meta.sample_rate = 0;
+    store_seqcst(&h->published_slot, static_cast<uint32_t>(slot));
+    store_release(&h->stamp_ns, stamp_ns);
+    store_release(&h->seq, seq);
+    return true;
+}
+
+bool LocalShmClient::publish_audio_snapshot(const std::string& name, const PreparedSnapshot& snap,
+                                            uint64_t stamp_ns, uint32_t sample_rate) {
+    if (snap.kind != CALIPER_LIVE_KIND_AUDIO ||
+        sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (!impl_->open) return false;
+
+    SegmentKey key;
+    key.kind = CALIPER_LIVE_KIND_AUDIO;
+    key.dtype = CALIPER_DT_F32;
+    key.shape = snap.shape;
+    key.aux_count = 0;
+
+    Segment* s = impl_->get_or_create_locked(name, key);
+    if (!s) return false;
+    const int slot = impl_->acquire_slot(s);
+    if (slot < 0) return false;
+
+    auto* base = static_cast<uint8_t*>(s->base);
+    if (!snap.data.empty() && snap.data.size() <= s->layout.payload_bytes)
+        std::memcpy(base + s->layout.slot_offset[slot], snap.data.data(), snap.data.size());
+
+    auto* stats_out = reinterpret_cast<float*>(base + s->layout.stats_offset[slot]);
+    const size_t max_stats = s->layout.stats_bytes / sizeof(float);
+    std::memset(stats_out, 0, static_cast<size_t>(s->layout.stats_bytes));
+    const size_t nstats = std::min(snap.stats.size(), max_stats);
+    for (size_t i = 0; i < nstats; ++i) stats_out[i] = static_cast<float>(snap.stats[i]);
+
+    CaliperLiveSegmentHeader* h = s->hdr;
+    const uint64_t seq = h->seq + 1;
+    CaliperLiveSlotMeta& meta = h->slot[slot];
+    meta.seq = seq;
+    meta.stamp_ns = stamp_ns;
+    meta.colormap = 0;
+    meta.flags = 0;
+    meta.vmin = 0.0f;
+    meta.vmax = 1.0f;
+    meta.series_total = 0;
+    meta.points_dims = 0;
+    meta.label_count = 0;
+    meta.stats_count = static_cast<int32_t>(nstats > 0 ? nstats : 2);
+    meta.sample_rate = sample_rate;
     store_seqcst(&h->published_slot, static_cast<uint32_t>(slot));
     store_release(&h->stamp_ns, stamp_ns);
     store_release(&h->seq, seq);
@@ -574,12 +621,12 @@ bool LocalShmClient::is_open() const { return false; }
 std::string LocalShmClient::session() const { return {}; }
 std::string LocalShmClient::session_file() const { return {}; }
 bool LocalShmClient::attached() const { return false; }
-bool LocalShmClient::publish_snapshot(const std::string&, const PreparedSnapshot&, uint64_t,
-                                      uint32_t) {
-    return false;
-}
+bool LocalShmClient::publish_snapshot(const std::string&, const PreparedSnapshot&, uint64_t) { return false; }
 bool LocalShmClient::append_series(const std::string&, const float*, size_t, uint64_t, bool) { return false; }
 void LocalShmClient::remove_view(const std::string&) {}
+bool LocalShmClient::publish_audio_snapshot(const std::string&, const PreparedSnapshot&, uint64_t, uint32_t) {
+    return false;
+}
 
 }  // namespace caliper::detail
 

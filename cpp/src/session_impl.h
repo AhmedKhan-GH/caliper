@@ -42,7 +42,6 @@ struct ViewRecord {
     std::optional<TensorView> latest_aux;
     std::optional<int> latest_classes;
     std::optional<PreparedSnapshot> latest_snap;
-    uint32_t audio_sample_rate = 0;
     int32_t colormap = CALIPER_NET_COLORMAP_VIRIDIS;
     std::optional<double> vmin;
     std::optional<double> vmax;
@@ -55,6 +54,8 @@ struct ViewRecord {
     std::shared_ptr<SceneRecord> scene;
     std::map<std::pair<std::string, std::string>, std::string> scene_prog_ids;
     std::map<std::pair<std::string, std::string>, uint64_t> scene_last_emit_ns;
+    std::optional<PreparedSnapshot> latest_audio_snap;
+    uint32_t audio_sample_rate = 0;
 };
 
 struct GroupRecord {
@@ -213,11 +214,11 @@ private:
     bool effective_audio_locked() const;
     bool audio_publish_f32(const std::string& name, const float* samples, int64_t frames,
                            int64_t channels, int sample_rate, const AudioOptions& opts, uint64_t now);
+    bool publish_audio_group_snapshot(int64_t group_id, const std::string& view_name);
     void sync_views();
     std::shared_ptr<caliper_net::NetSender::Snap> make_net_snap(const std::string& view_name, uint64_t seq,
                                                                 uint64_t stamp_ns,
-                                                                const PreparedSnapshot& ps,
-                                                                uint32_t sample_rate = 0) const;
+                                                                const PreparedSnapshot& ps) const;
     void publish_group_snapshot(int64_t group_id, const std::string& view_name,
                                 const caliper_net::Json& resolved_dv);
     bool emit_scene_batch(const std::string& scene_name, const std::string& path, const std::string& part,
