@@ -527,22 +527,33 @@ if(WIN32)
     unset(CMAKE_POLICY_VERSION_MINIMUM)
     message(STATUS "    ✓ ZLIB + CURL configured (static, Schannel TLS)")
 
-    # --- Vulkan backend toolchain (Windows, Phase 4) ---
-    # No Vulkan SDK required on the machine: headers + the volk loader come in
-    # as FetchContent (the runtime vulkan-1.dll ships with the GPU driver),
-    # and glslang builds from source to compile colormap.comp to a SPIR-V
-    # header at build time. One consistent vulkan-sdk tag for all three.
-    message(STATUS "  Configuring Vulkan headers + volk + glslang...")
+endif()
+
+# The headless producer needs only Vulkan headers and the runtime loader.
+# The Windows renderer also compiles GLSL for its desktop shaders.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(CALIPER_WITH_VULKAN "Build the headless Vulkan compute backend" ON)
+endif()
+if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN))
     set(_VK_TAG "vulkan-sdk-1.3.290.0")
     caliper_declare_archive(vulkan-headers
         URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/${_VK_TAG}.tar.gz
         URL_HASH SHA256=5b186e1492d97c44102fe858fb9f222b55524a8b6da940a8795c9e326ae6d722
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-    set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_WIN32_KHR)   # win32 entry points
+    if(WIN32)
+        set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_WIN32_KHR)
+    endif()
     caliper_declare_archive(volk
         URL https://github.com/zeux/volk/archive/refs/tags/${_VK_TAG}.tar.gz
         URL_HASH SHA256=bb6a6d616c0f2bbd5d180da982a6d92a0948581cec937de69f17883980c6ca06
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(vulkan-headers)
+    set(VULKAN_HEADERS_INSTALL_DIR "${vulkan-headers_SOURCE_DIR}" CACHE PATH "" FORCE)
+    FetchContent_MakeAvailable(volk)
+    set_target_properties(volk PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
+
+if(WIN32)
     set(ENABLE_OPT OFF CACHE BOOL "" FORCE)              # no SPIRV-Tools dep
     set(ENABLE_HLSL OFF CACHE BOOL "" FORCE)
     set(ENABLE_SPVREMAPPER OFF CACHE BOOL "" FORCE)
@@ -553,12 +564,7 @@ if(WIN32)
         URL https://github.com/KhronosGroup/glslang/archive/refs/tags/${_VK_TAG}.tar.gz
         URL_HASH SHA256=77eddfa8d6d4015a7257efa991246524ab189c7dabb86980bfef93d9599ab1bd
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-    # volk at this tag locates headers via VULKAN_HEADERS_INSTALL_DIR (a path
-    # it appends /include to), not the Vulkan::Headers target — populate the
-    # headers first and point volk at their source dir.
-    FetchContent_MakeAvailable(vulkan-headers)
-    set(VULKAN_HEADERS_INSTALL_DIR "${vulkan-headers_SOURCE_DIR}" CACHE PATH "" FORCE)
-    FetchContent_MakeAvailable(volk glslang)
+    FetchContent_MakeAvailable(glslang)
     message(STATUS "    ✓ Vulkan toolchain configured (headers + volk + glslang)")
 endif()
 
