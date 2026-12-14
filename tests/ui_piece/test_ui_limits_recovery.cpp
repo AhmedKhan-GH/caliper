@@ -3142,7 +3142,7 @@ end }
         CHECK(out.state_writes.front().value == 7);
     }
 
-    SUBCASE("held upload closes key-mask frame immediately on shared host and promotes or discards snapshots (R2-F1)") {
+    SUBCASE("held upload closes key-mask frame immediately on shared host and promotes or discards captures (R2-F1, R3-F1)") {
         struct SharedMaskUploadProvider final : caliper_ui::UiSceneProvider {
             bool complete = false;
             bool frame_active = false;
@@ -3151,8 +3151,8 @@ end }
             int rollbacks = 0;
             std::set<std::string> skipped;
             std::set<std::string> next_mutated_spaces;
-            std::map<std::string, std::shared_ptr<const caliper_pick::MaskSnapshot>> snapshots;
-            std::map<std::string, caliper_pick::MaskSnapshot> applied_snapshots;
+            std::map<std::string, std::shared_ptr<const int>> captures;
+            std::map<std::string, int> applied_captures;
 
             std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
             BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
@@ -3179,27 +3179,19 @@ end }
                 skipped.insert(spaces.begin(), spaces.end());
             }
             std::set<std::string> mutated_key_mask_spaces() const override { return next_mutated_spaces; }
-            std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override {
-                const auto it = snapshots.find(std::string(space));
-                return it == snapshots.end() ? nullptr : it->second;
+            std::shared_ptr<const void> capture_key_mask_selection(const std::string& space) override {
+                const auto it = captures.find(space);
+                return it == captures.end() ? nullptr : it->second;
             }
-            void apply_key_mask_snapshot(const std::string& space,
-                                         const caliper_pick::MaskSnapshot& snapshot) override {
-                applied_snapshots[space] = snapshot;
+            void apply_captured_key_mask(const std::string& space,
+                                         const std::shared_ptr<const void>& capture) override {
+                if (capture) applied_captures[space] = *static_cast<const int*>(capture.get());
             }
-        };
-
-        auto make_snapshot = [](std::uint32_t key, std::uint64_t version) {
-            auto s = std::make_shared<caliper_pick::MaskSnapshot>();
-            s->capacity = 32;
-            s->count = 1;
-            s->version = version;
-            s->bits = {1u << key};
-            return s;
         };
 
         // 1) Shared synchronous host: Panel A enters wait_for_sources with NO mutated GPU masks;
-        //    frame closes immediately (commit), sibling Panel B draws cleanly with no error card.
+        //    frame unconditionally rolls back immediately so mirrored CPU picks never leak, and
+        //    sibling Panel B draws cleanly with no error card.
         {
             SharedMaskUploadProvider provider;
             HeadlessImGui ui;
@@ -3243,14 +3235,16 @@ end }
             CHECK(wait_a.loading);
             CHECK_FALSE(provider.frame_active);
             CHECK(provider.begins == 1);
-            CHECK(provider.commits == 1);
-            CHECK(provider.rollbacks == 0);
+            CHECK(provider.commits == 0);
+            CHECK(provider.rollbacks == 1);
             const auto draw_b = panel_b.draw(ImVec2(320, 30), ImVec2(600, 220), input_b, caliper_ui::sternbild_ui_look());
             ImGui::End();
             ui.end_frame();
             CHECK(draw_b.error.ok());
             CHECK_FALSE(draw_b.error_card);
             CHECK_FALSE(provider.frame_active);
+            CHECK(provider.commits == 1);
+            CHECK(provider.rollbacks == 1);
             REQUIRE(draw_b.state_writes.size() == 1);
             CHECK(draw_b.state_writes.front().id == "b_ok");
 
@@ -3265,15 +3259,15 @@ end }
             CHECK(promoted.state_writes.size() == 1);
             REQUIRE(promoted.cursor_writes.size() == 1);
             CHECK(promoted.cursor_writes.front().step == 7);
-            CHECK(provider.applied_snapshots.empty());
+            CHECK(provider.applied_captures.empty());
         }
 
         // 2) Shared synchronous host: Panel A mutates GPU mask "items" during wait_for_sources.
-        //    Mask rolls back immediately on Frame 1 so Panel B draws cleanly; clean promotion re-applies snapshot.
+        //    Mask rolls back immediately on Frame 1 so Panel B draws cleanly; clean promotion re-applies capture.
         {
             SharedMaskUploadProvider provider;
             provider.next_mutated_spaces = {"items"};
-            provider.snapshots["items"] = make_snapshot(5, 7);
+            provider.captures["items"] = std::make_shared<const int>(5);
             HeadlessImGui ui;
             caliper_ui::UiPanelHost panel_a;
             caliper_ui::UiPanelHost panel_b;
@@ -3315,7 +3309,7 @@ end }
             CHECK_FALSE(draw_b.error_card);
             CHECK(provider.commits == 1);
 
-            // Clean promotion re-applies the captured post-gesture snapshot for "items".
+            // Clean promotion re-applies the captured post-gesture selection for "items".
             provider.complete = true;
             ui.new_frame();
             ImGui::Begin("Shared Mutated Promote 2");
@@ -3324,16 +3318,16 @@ end }
             ui.end_frame();
             REQUIRE_FALSE(promoted.loading);
             CHECK(promoted.state_writes.size() == 1);
-            REQUIRE(provider.applied_snapshots.count("items") == 1);
-            CHECK(provider.applied_snapshots["items"].selected(5));
-            CHECK(provider.applied_snapshots["items"].count == 1);
+            REQUIRE(provider.applied_captures.count("items") == 1);
+            CHECK(provider.applied_captures["items"] == 5);
+            CHECK(provider.captures["items"].use_count() == 1);
         }
 
-        // 3) Stale promotion discards pending mask snapshot without modifying provider or setting skip-all.
+        // 3) Stale promotion discards pending mask capture without modifying provider or setting skip-all.
         {
             SharedMaskUploadProvider provider;
             provider.next_mutated_spaces = {"items"};
-            provider.snapshots["items"] = make_snapshot(5, 7);
+            provider.captures["items"] = std::make_shared<const int>(5);
             HeadlessImGui ui;
             caliper_ui::UiPanelHost host;
             host.set_scene_provider(&provider);
@@ -3373,6 +3367,7 @@ end }
             CHECK(provider.begins == 1);
             CHECK(provider.commits == 0);
             CHECK(provider.rollbacks == 1);
+            CHECK(provider.captures["items"].use_count() == 2);
 
             // External edit to read param "gain" while upload waits.
             input.params["gain"] = 5.0;
@@ -3383,16 +3378,17 @@ end }
             CHECK(promoted.cursor_writes.empty());
             CHECK(promoted.commands.empty());
             CHECK(promoted.commands_queued == 0);
-            CHECK(provider.applied_snapshots.empty());
+            CHECK(provider.applied_captures.empty());
+            CHECK(provider.captures["items"].use_count() == 1);
             CHECK(provider.skipped.count("") == 0);
         }
 
-        // 4) set_scene_provider(nullptr) or swap during a held upload discards the pending frame and snapshot.
+        // 4) set_scene_provider(nullptr) or swap during a held upload discards the pending frame and capture.
         {
             SharedMaskUploadProvider old_provider;
             SharedMaskUploadProvider new_provider;
             old_provider.next_mutated_spaces = {"items"};
-            old_provider.snapshots["items"] = make_snapshot(5, 7);
+            old_provider.captures["items"] = std::make_shared<const int>(5);
             new_provider.complete = true;
             HeadlessImGui ui;
             caliper_ui::UiPanelHost host;
@@ -3424,26 +3420,28 @@ end }
             REQUIRE(waiting.loading);
             CHECK_FALSE(old_provider.frame_active);
             CHECK(old_provider.rollbacks == 1);
+            CHECK(old_provider.captures["items"].use_count() == 2);
 
-            // Detach provider while upload is held; pending frame & mask snapshot must be cleared.
+            // Detach provider while upload is held; pending frame & mask capture must be cleared.
             host.set_scene_provider(nullptr);
+            CHECK(old_provider.captures["items"].use_count() == 1);
             host.set_scene_provider(&new_provider);
             input.states["tag"] = 2;
             const auto fresh = draw();
             REQUIRE_FALSE(fresh.loading);
-            CHECK(new_provider.applied_snapshots.empty());
+            CHECK(new_provider.applied_captures.empty());
             REQUIRE(fresh.state_writes.size() == 1);
             CHECK(fresh.state_writes.front().id == "out_tag");
             CHECK(fresh.state_writes.front().value == 2);
         }
 
         // 5) Teardown/reset paths (reset_frames, set_piece, set_refused, set_foreign_review, ~UiPanelHost)
-        //    never leave an open key-mask frame on the provider.
+        //    never leave an open key-mask frame on the provider and release held captures.
         for (const int teardown : {0, 1, 2, 3, 4}) {
             CAPTURE(teardown);
             SharedMaskUploadProvider provider;
             provider.next_mutated_spaces = {"items"};
-            provider.snapshots["items"] = make_snapshot(5, 7);
+            provider.captures["items"] = std::make_shared<const int>(5);
             HeadlessImGui ui;
             {
                 caliper_ui::UiPanelHost host;
@@ -3480,7 +3478,8 @@ end }
             CHECK_FALSE(provider.frame_active);
             CHECK(provider.commits == 0);
             CHECK(provider.rollbacks == 1);
-            CHECK(provider.applied_snapshots.empty());
+            CHECK(provider.applied_captures.empty());
+            CHECK(provider.captures["items"].use_count() == 1);
         }
     }
 

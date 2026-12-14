@@ -2106,23 +2106,30 @@ std::set<std::string> UiSceneHost::mutated_key_mask_spaces() const {
     return {};
 }
 
-void UiSceneHost::apply_key_mask_snapshot(const std::string& space,
-                                          const caliper_pick::MaskSnapshot& snapshot) {
+std::shared_ptr<const void> UiSceneHost::capture_key_mask_selection(const std::string& space) {
+#if defined(CALIPER_HAVE_DRAW)
+    return impl_->masks ? impl_->masks->capture_selection(space) : nullptr;
+#else
+    (void)space;
+    return {};
+#endif
+}
+
+void UiSceneHost::apply_captured_key_mask(const std::string& space,
+                                          const std::shared_ptr<const void>& capture) {
 #if defined(CALIPER_HAVE_DRAW)
     auto* masks = ensure_key_masks();
-    if (!masks) return;
-    const std::uint32_t needed_cap = snapshot.capacity
-        ? snapshot.capacity
-        : std::uint32_t(std::min<std::size_t>(snapshot.bits.size() * 32u, caliper_pick::kMaskKeysMax));
-    if (!masks->ensure(space, needed_cap)) return;
+    if (!masks || !capture || !masks->has_capture(capture)) return;
+    if (!masks->ensure(space, 0)) return;
     impl_->sync_cpu_masks();
-    masks->apply_selection_snapshot(space, snapshot);
+    if (!masks->apply_captured_selection(space, capture)) return;
     for (auto& [key, viewport] : impl_->viewports)
         if (viewport->owned_view) viewport->owned_view->refresh_key_colors();
+    masks->readback(caliper_ui::UiPieceRenderOwner::frame());
     impl_->refresh_cpu_highlights();
 #else
     (void)space;
-    (void)snapshot;
+    (void)capture;
 #endif
 }
 

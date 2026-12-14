@@ -15,11 +15,21 @@ struct KeyMaskOp {
 // Operation 0 clears a region selection. Operation 1 clears hover.
 // Operation 2 resolves hover. Operation 3 replaces selection on an ID hit.
 // Operation 4 copies a saved mask through the read-only buffer binding.
+// Operation 5 restores saved selection count and bits while keeping current hover and capacity.
 @compute @workgroup_size(64)
 fn key_mask_op(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (op.operation == 4u) {
         if (i < 4u + (op.capacity + 31u) / 32u) { atomicStore(&mask[i], keys[i]); }
+        return;
+    }
+    if (op.operation == 5u) {
+        if (i == 0u) {
+            atomicStore(&mask[1], keys[1]);
+            atomicStore(&mask[2], op.capacity);
+            atomicStore(&mask[3], op.version);
+        }
+        if (i >= 4u && i < 4u + (op.capacity + 31u) / 32u) { atomicStore(&mask[i], keys[i]); }
         return;
     }
     if (op.operation == 0u) {

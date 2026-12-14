@@ -2321,7 +2321,7 @@ struct UiPanelHost::Impl {
     std::set<std::string> pending_param_reads;
     std::set<std::string> pending_key_space_reads;
     std::set<std::string> pending_mutated_mask_spaces;
-    std::map<std::string, std::shared_ptr<const caliper_pick::MaskSnapshot>> pending_mask_snapshots;
+    std::map<std::string, std::shared_ptr<const void>> pending_mask_captures;
     UiStagedScan pending_staged_scan;
     UiStagedScan active_scan;
 
@@ -2336,7 +2336,7 @@ struct UiPanelHost::Impl {
         pending_param_reads.clear();
         pending_key_space_reads.clear();
         pending_mutated_mask_spaces.clear();
-        pending_mask_snapshots.clear();
+        pending_mask_captures.clear();
         pending_staged_scan.clear();
     }
     std::int64_t upload_start = 0;
@@ -2768,10 +2768,13 @@ UiPanelDrawOutput UiPanelHost::draw(
                 out.commands_queued,
                 impl_->pending_mutated_mask_spaces);
             const bool commit_masks = !filter.dropped_effects && !filter.dropped_picks && !filter.key_space_conflict;
-            if (commit_masks && impl_->scene_provider) {
-                for (const auto& [space, snap] : impl_->pending_mask_snapshots) {
-                    if (snap) impl_->scene_provider->apply_key_mask_snapshot(space, *snap);
+            if (commit_masks && impl_->scene_provider && !impl_->pending_mask_captures.empty()) {
+                impl_->scene_provider->set_key_spaces(&input.key_spaces);
+                for (const auto& [space, cap] : impl_->pending_mask_captures) {
+                    if (cap) impl_->scene_provider->apply_captured_key_mask(space, cap);
                 }
+                impl_->pending_mask_captures.clear();
+                impl_->scene_provider->set_key_spaces(nullptr);
             }
             impl_->clear_pending_upload();
             impl_->shown_step = out.source_gate.step;
@@ -3277,18 +3280,14 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->pending_key_space_reads = std::move(res.key_space_reads);
         impl_->pending_mutated_mask_spaces = impl_->scene_provider
             ? impl_->scene_provider->mutated_key_mask_spaces() : std::set<std::string>{};
-        impl_->pending_mask_snapshots.clear();
-        if (impl_->pending_mutated_mask_spaces.empty()) {
-            key_mask_guard.finish(true);
-        } else {
-            if (impl_->scene_provider) {
-                for (const auto& space : impl_->pending_mutated_mask_spaces) {
-                    if (auto snap = impl_->scene_provider->key_mask_snapshot(space))
-                        impl_->pending_mask_snapshots.emplace(space, std::move(snap));
-                }
+        impl_->pending_mask_captures.clear();
+        if (impl_->scene_provider) {
+            for (const auto& space : impl_->pending_mutated_mask_spaces) {
+                if (auto cap = impl_->scene_provider->capture_key_mask_selection(space))
+                    impl_->pending_mask_captures.emplace(space, std::move(cap));
             }
-            key_mask_guard.finish(false);
         }
+        key_mask_guard.finish(false);
         impl_->pending_staged_scan = std::move(impl_->active_scan);
         impl_->active_scan.clear();
         impl_->scan_writes.clear();

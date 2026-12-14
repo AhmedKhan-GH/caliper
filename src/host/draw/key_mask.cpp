@@ -24,8 +24,22 @@ void decode(KeyMasks::Space& space, const std::uint8_t* bytes, std::uint32_t cap
 }
 }
 
-KeyMasks::KeyMasks(gfx::Backend& gfx, const gfx::ProgramDesc* programs) : gfx_(gfx) {
-    blocking_ = (gfx_.caps().bits & gfx::kCapBlockingWait) && (gfx_.caps().bits & gfx::kCapPersistentMap);
+struct KeyMasks::CaptureToken {
+    KeyMasks* owner = nullptr;
+    std::weak_ptr<int> lifetime;
+    std::uint64_t id = 0;
+
+    CaptureToken(KeyMasks* owner, const std::shared_ptr<int>& life, std::uint64_t id)
+        : owner(owner), lifetime(life), id(id) {}
+    ~CaptureToken() {
+        if (const auto alive = lifetime.lock()) {
+            owner->discard_captured(id);
+        }
+    }
+};
+
+KeyMasks::KeyMasks(gfx::Backend& gfx, const gfx::ProgramDesc* programs, bool allow_blocking) : gfx_(gfx) {
+    blocking_ = allow_blocking && (gfx_.caps().bits & gfx::kCapBlockingWait) && (gfx_.caps().bits & gfx::kCapPersistentMap);
     if (programs) {
         program_ = gfx_.create_program(programs[std::size_t(gfx::shaders::ProgramId::key_mask)]);
         if (program_) pipeline_ = gfx_.create_compute_pipeline({program_, "key_mask_op"});
@@ -39,6 +53,10 @@ KeyMasks::KeyMasks(gfx::Backend& gfx, const gfx::ProgramDesc* programs) : gfx_(g
 }
 
 KeyMasks::~KeyMasks() {
+    lifetime_.reset();
+    for (auto& [id, cap] : captured_)
+        if (cap.buffer) gfx_.release(cap.buffer);
+    captured_.clear();
     for (auto& [name, space] : saved_spaces_)
         if (space.buffer) gfx_.release(space.buffer);
     for (auto& [name, space] : spaces_) {
@@ -122,30 +140,58 @@ void KeyMasks::mirror(const std::string& name, const caliper_pick::MaskSnapshot&
     gfx_.write_buffer(space->buffer, 12, &version, 4);
 }
 
-void KeyMasks::apply_selection_snapshot(const std::string& name, const caliper_pick::MaskSnapshot& copy) {
-    const std::uint32_t needed_cap = copy.capacity
-        ? copy.capacity
-        : std::uint32_t(std::min<std::size_t>(copy.bits.size() * 32u, caliper_pick::kMaskKeysMax));
-    auto* space = ensure(name, needed_cap);
-    if (!space) return;
+void KeyMasks::discard_captured(std::uint64_t id) {
+    const auto it = captured_.find(id);
+    if (it == captured_.end()) return;
+    if (it->second.buffer) gfx_.release(it->second.buffer);
+    captured_.erase(it);
+}
+
+KeyMasks::Capture KeyMasks::capture_selection(const std::string& name) {
+    const auto it = spaces_.find(name);
+    if (it == spaces_.end() || !it->second.buffer) return {};
+    const auto buf = gfx_.create_buffer({kMaskBytes, gfx::kStorage, false, "captured key-space mask"});
+    if (!buf) return {};
+    Space target;
+    target.buffer = buf;
+    target.capacity = caliper_pick::kMaskKeysMax;
+    if (!operation(target, 4, {}, 0, -1, -1, it->second.buffer)) {
+        gfx_.release(buf);
+        return {};
+    }
+    const auto id = ++next_capture_id_;
+    captured_.emplace(id, CapturedMask{buf, it->second.capacity});
+    return std::make_shared<CaptureToken>(this, lifetime_, id);
+}
+
+bool KeyMasks::has_capture(const Capture& capture) const {
+    if (!capture) return false;
+    const auto* token = static_cast<const CaptureToken*>(capture.get());
+    return token->owner == this && token->lifetime.lock() == lifetime_ && captured_.count(token->id) > 0;
+}
+
+bool KeyMasks::apply_captured_selection(const std::string& name, const Capture& capture) {
+    if (!capture) return false;
+    const auto* token = static_cast<const CaptureToken*>(capture.get());
+    if (token->owner != this || token->lifetime.lock() != lifetime_) return false;
+    const auto it = captured_.find(token->id);
+    if (it == captured_.end()) return false;
+    const auto cap = it->second;
+    captured_.erase(it);
+    if (!cap.buffer) return false;
+    auto* space = ensure(name, cap.capacity);
+    if (!space) {
+        gfx_.release(cap.buffer);
+        return false;
+    }
     if (space->pending) {
         gfx_.release(space->pending);
         space->pending = {};
     }
-    std::vector<std::uint32_t> words((space->capacity + 31u) / 32u, 0);
-    std::copy_n(copy.bits.begin(), std::min(copy.bits.size(), words.size()), words.begin());
-    if (!gfx_.write_buffer(space->buffer, 4, &copy.count, 4)) return;
-    if (!words.empty() && !gfx_.write_buffer(space->buffer, 16, words.data(), words.size() * 4)) return;
     change(*space, true, false);
-    const auto version = std::uint32_t(space->version);
-    gfx_.write_buffer(space->buffer, 12, &version, 4);
-    auto snap = std::make_shared<caliper_pick::MaskSnapshot>();
-    snap->hovered = space->snapshot ? space->snapshot->hovered : caliper_pick::kNoKey;
-    snap->count = copy.count;
-    snap->capacity = space->capacity;
-    snap->bits = std::move(words);
-    snap->version = space->version;
-    space->snapshot = std::move(snap);
+    const bool ok = operation(*space, 5, {}, 0, -1, -1, cap.buffer);
+    gfx_.release(cap.buffer);
+    return ok;
 }
 
 bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids, std::uint32_t pick_id, int x, int y,
@@ -174,7 +220,7 @@ bool KeyMasks::operation(Space& space, std::uint32_t operation, gfx::Texture ids
     op.capacity = space.capacity;
     gfx::Frame frame;
     const auto offset = frame.uniform(&op, sizeof(op));
-    const auto groups = operation == 4 ? (4u + (space.capacity + 31u) / 32u + 63u) / 64u :
+    const auto groups = (operation == 4 || operation == 5) ? (4u + (space.capacity + 31u) / 32u + 63u) / 64u :
         (operation == 0 || operation == 3) ? (space.capacity + 2047u) / 2048u : 1u;
     frame.dispatch(pipeline_, {&group, 1}, {&offset, 1}, std::max(1u, groups), 1, 1);
     const bool ok = gfx_.submit(std::move(frame)) != 0;
@@ -319,6 +365,7 @@ std::uint64_t KeyMasks::memory_bytes() const {
     };
     count(spaces_, false);
     count(saved_spaces_, true);
+    bytes += captured_.size() * kMaskBytes;
     return bytes;
 }
 }  // namespace caliper_draw

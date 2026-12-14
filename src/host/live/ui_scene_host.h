@@ -103,8 +103,9 @@ public:
     void finish_key_mask_frame(bool commit) override;
     void skip_key_mask_merge(const std::set<std::string>& spaces) override;
     std::set<std::string> mutated_key_mask_spaces() const override;
-    void apply_key_mask_snapshot(const std::string& space,
-                                 const caliper_pick::MaskSnapshot& snapshot) override;
+    std::shared_ptr<const void> capture_key_mask_selection(const std::string& space) override;
+    void apply_captured_key_mask(const std::string& space,
+                                 const std::shared_ptr<const void>& capture) override;
     std::uint64_t key_mask_readback_bytes() const override;
     std::uint64_t key_mask_memory() const override;
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
