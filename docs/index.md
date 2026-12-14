@@ -32,18 +32,19 @@ Both forms open in the same workspace and attach to a live model run or inspect 
 
 ## Backends
 
-Caliper draws GPU tensors on native backends. As a result, values reach the screen without a CPU round trip. On macOS, Metal reads PyTorch MPS buffers directly in place. On Windows, Vulkan receives CUDA tensor updates straight into device images. In a web browser, Caliper JS draws snapshots with WebGPU when available and Canvas 2D otherwise.
+Caliper draws GPU tensors on native desktop backends and streams live views from headless Linux hosts. On macOS, Metal reads PyTorch MPS buffers directly in place without a CPU round trip. On Windows, Vulkan receives CUDA tensor updates straight into device images. On Linux `aarch64`, headless CUDA streaming sends snapshots over `caliper._netio` and `libcaliper_cpp.so` to Caliper App or Caliper Web. In a web browser, Caliper JS draws snapshots with WebGPU when available and Canvas 2D otherwise.
 
 Caliper App provides no native fallback renderer. When neither Metal nor Vulkan starts, the app refuses with the backend name and cause ([No Fallback Renderer](instruments/rendering.md#no-fallback-renderer)). The app reports the active transfer path on every image and claims zero-copy only when that path ran ([Rendering](instruments/rendering.md)).
 
 ## Entry Points
 
-Readers pick one path from the table below based on their goal. Every user installation command lives on [Installation](introduction/installation.md).
+Developers who arrive from GitHub can start at [Getting Started](introduction/getting-started.md) for installation, a first live run, a first instrument, and the documentation map. Other readers pick a path from the table below based on their goal. [Installation](introduction/installation.md) covers the macOS install script, disk image, `caliper setup`, `caliper demo`, the Linux CUDA wheel, and source builds.
 
 | Goal | Page | Scope |
 |---|---|---|
+| Install and run a first example | [Getting Started](introduction/getting-started.md) | macOS install, first Python live run, first instrument, and doc map |
 | Watch a recorded run in the browser | [First Look](introduction/first-look.md) | Live replay of the first MNIST training epoch with step controls |
-| Build Caliper App and Caliper Py | [Installation](introduction/installation.md) | Platform requirements, source builds, wheel extras, and checks |
+| Install or build Caliper | [Installation](introduction/installation.md) | macOS script and disk image, `caliper setup`, `caliper demo`, Linux CUDA wheel, and source builds |
 | Understand the layers and rules | [Architecture](introduction/architecture.md) | Downward dependency rule, frame loop, and the Caliper C++ view part |
 | Stream tensors from PyTorch | [Caliper Py](python/index.md) | View calls, live sessions, notebooks, and Caliper Web |
 | Display live runs or replays in a browser | [Caliper JS](web/index.md) | Custom elements, static replays, `caliper serve`, and WebGPU |
