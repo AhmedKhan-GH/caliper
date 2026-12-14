@@ -4,6 +4,9 @@
 // pollution or Win32 type collisions.
 #pragma once
 
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
 #include <vulkan/vulkan_core.h>
 
 #include <cstdint>
@@ -88,7 +91,8 @@ bool create_win32_surface(VkInstance instance, void* hwnd, VkSurfaceKHR* out_sur
                           std::string* error = nullptr);
 
 // Queries vkGetPhysicalDeviceWin32PresentationSupportKHR for the given queue family.
-bool physical_device_win32_presentation_support(VkPhysicalDevice physical,
+bool physical_device_win32_presentation_support(VkInstance instance,
+                                                VkPhysicalDevice physical,
                                                 uint32_t queue_family_index) noexcept;
 
 }  // namespace caliper_gfx

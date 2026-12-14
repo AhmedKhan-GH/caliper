@@ -30,17 +30,27 @@ void close_win32_handle(void* handle) noexcept {
 
 Win32Handle duplicate_win32_handle(void* source_handle, std::string* error) {
 #ifdef _WIN32
-    if (source_handle == nullptr) {
-        if (error) *error = "Cannot duplicate a null Win32 handle.";
+    if (source_handle == nullptr || source_handle == INVALID_HANDLE_VALUE) {
+        if (error) *error = "Cannot duplicate a null or invalid Win32 handle.";
         return {};
     }
     HANDLE dup = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(source_handle),
-                         GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS) ||
-        dup == nullptr) {
+    const BOOL ok = DuplicateHandle(GetCurrentProcess(), static_cast<HANDLE>(source_handle),
+                                    GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    if (!ok) {
+        const DWORD last_error = GetLastError();
+        if (dup != nullptr && dup != INVALID_HANDLE_VALUE) {
+            CloseHandle(dup);
+        }
         if (error) {
             *error = "DuplicateHandle failed with Win32 error " +
-                     std::to_string(static_cast<unsigned long>(GetLastError())) + ".";
+                     std::to_string(static_cast<unsigned long>(last_error)) + ".";
+        }
+        return {};
+    }
+    if (dup == nullptr || dup == INVALID_HANDLE_VALUE) {
+        if (error) {
+            *error = "DuplicateHandle returned a null or invalid Win32 handle.";
         }
         return {};
     }
@@ -87,9 +97,15 @@ Win32Handle export_memory_win32_handle(const VolkDeviceTable& vk, VkDevice devic
     info.handleType = handle_type;
     HANDLE handle = nullptr;
     const VkResult r = vk.vkGetMemoryWin32HandleKHR(device, &info, &handle);
-    if (r != VK_SUCCESS || handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+    if (r != VK_SUCCESS) {
         if (error) {
             *error = "vkGetMemoryWin32HandleKHR failed with VkResult " + std::to_string(r) + ".";
+        }
+        return {};
+    }
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        if (error) {
+            *error = "vkGetMemoryWin32HandleKHR returned a null or invalid Win32 handle.";
         }
         return {};
     }
@@ -115,9 +131,15 @@ Win32Handle export_semaphore_win32_handle(const VolkDeviceTable& vk, VkDevice de
     info.handleType = handle_type;
     HANDLE handle = nullptr;
     const VkResult r = vk.vkGetSemaphoreWin32HandleKHR(device, &info, &handle);
-    if (r != VK_SUCCESS || handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+    if (r != VK_SUCCESS) {
         if (error) {
             *error = "vkGetSemaphoreWin32HandleKHR failed with VkResult " + std::to_string(r) + ".";
+        }
+        return {};
+    }
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        if (error) {
+            *error = "vkGetSemaphoreWin32HandleKHR returned a null or invalid Win32 handle.";
         }
         return {};
     }
@@ -137,14 +159,14 @@ bool create_win32_surface(VkInstance instance, void* hwnd, VkSurfaceKHR* out_sur
         if (error) *error = "Invalid arguments to create_win32_surface.";
         return false;
     }
-    PFN_vkCreateWin32SurfaceKHR create_fn = nullptr;
-    if (vkGetInstanceProcAddr) {
-        create_fn = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
-            vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR"));
+    if (!vkGetInstanceProcAddr) {
+        if (error) *error = "vkGetInstanceProcAddr is unavailable.";
+        return false;
     }
-    if (!create_fn) create_fn = vkCreateWin32SurfaceKHR;
+    auto create_fn = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
+        vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR"));
     if (!create_fn) {
-        if (error) *error = "vkCreateWin32SurfaceKHR is unavailable.";
+        if (error) *error = "vkCreateWin32SurfaceKHR is unavailable on this Vulkan instance.";
         return false;
     }
     VkWin32SurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
@@ -165,13 +187,19 @@ bool create_win32_surface(VkInstance instance, void* hwnd, VkSurfaceKHR* out_sur
 #endif
 }
 
-bool physical_device_win32_presentation_support(VkPhysicalDevice physical,
+bool physical_device_win32_presentation_support(VkInstance instance,
+                                                VkPhysicalDevice physical,
                                                 uint32_t queue_family_index) noexcept {
 #ifdef _WIN32
-    if (physical == VK_NULL_HANDLE || !vkGetPhysicalDeviceWin32PresentationSupportKHR) return false;
-    return vkGetPhysicalDeviceWin32PresentationSupportKHR(physical, queue_family_index) == VK_TRUE;
+    if (instance == VK_NULL_HANDLE || physical == VK_NULL_HANDLE || !vkGetInstanceProcAddr) {
+        return false;
+    }
+    auto support_fn = reinterpret_cast<PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR>(
+        vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceWin32PresentationSupportKHR"));
+    if (!support_fn) return false;
+    return support_fn(physical, queue_family_index) == VK_TRUE;
 #else
-    (void)physical; (void)queue_family_index;
+    (void)instance; (void)physical; (void)queue_family_index;
     return false;
 #endif
 }

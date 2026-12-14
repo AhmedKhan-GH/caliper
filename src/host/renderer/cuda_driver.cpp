@@ -71,21 +71,21 @@ const Api* load() {
         !resolve(lib, a.cuDeviceGetCount,                "cuDeviceGetCount") ||
         !resolve(lib, a.cuDeviceGetName,                 "cuDeviceGetName") ||
         !resolve(lib, a.cuDeviceGetUuid,                 "cuDeviceGetUuid_v2", "cuDeviceGetUuid") ||
-        !resolve(lib, a.cuDeviceTotalMem,                "cuDeviceTotalMem_v2", "cuDeviceTotalMem") ||
-        !resolve(lib, a.cuMemGetInfo,                    "cuMemGetInfo_v2", "cuMemGetInfo") ||
+        !resolve(lib, a.cuDeviceTotalMem,                "cuDeviceTotalMem_v2") ||
+        !resolve(lib, a.cuMemGetInfo,                    "cuMemGetInfo_v2") ||
         !resolve(lib, a.cuDevicePrimaryCtxRetain,        "cuDevicePrimaryCtxRetain") ||
-        !resolve(lib, a.cuDevicePrimaryCtxRelease,       "cuDevicePrimaryCtxRelease_v2", "cuDevicePrimaryCtxRelease") ||
+        !resolve(lib, a.cuDevicePrimaryCtxRelease,       "cuDevicePrimaryCtxRelease_v2") ||
         !resolve(lib, a.cuCtxSetCurrent,                 "cuCtxSetCurrent") ||
         !resolve(lib, a.cuCtxSynchronize,                "cuCtxSynchronize") ||
-        !resolve(lib, a.cuMemcpyDtoD,                    "cuMemcpyDtoD_v2", "cuMemcpyDtoD") ||
-        !resolve(lib, a.cuMemGetAddressRange,            "cuMemGetAddressRange_v2", "cuMemGetAddressRange") ||
-        !resolve(lib, a.cuMemAlloc,                      "cuMemAlloc_v2", "cuMemAlloc") ||
-        !resolve(lib, a.cuMemcpyHtoD,                    "cuMemcpyHtoD_v2", "cuMemcpyHtoD") ||
-        !resolve(lib, a.cuMemFree,                       "cuMemFree_v2", "cuMemFree") ||
+        !resolve(lib, a.cuMemcpyDtoD,                    "cuMemcpyDtoD_v2") ||
+        !resolve(lib, a.cuMemGetAddressRange,            "cuMemGetAddressRange_v2") ||
+        !resolve(lib, a.cuMemAlloc,                      "cuMemAlloc_v2") ||
+        !resolve(lib, a.cuMemcpyHtoD,                    "cuMemcpyHtoD_v2") ||
+        !resolve(lib, a.cuMemFree,                       "cuMemFree_v2") ||
         !resolve(lib, a.cuImportExternalMemory,          "cuImportExternalMemory") ||
         !resolve(lib, a.cuExternalMemoryGetMappedBuffer, "cuExternalMemoryGetMappedBuffer") ||
         !resolve(lib, a.cuDestroyExternalMemory,         "cuDestroyExternalMemory") ||
-        !resolve(lib, a.cuMemcpyDtoDAsync,               "cuMemcpyDtoDAsync_v2", "cuMemcpyDtoDAsync") ||
+        !resolve(lib, a.cuMemcpyDtoDAsync,               "cuMemcpyDtoDAsync_v2") ||
         !resolve(lib, a.cuImportExternalSemaphore,       "cuImportExternalSemaphore") ||
         !resolve(lib, a.cuSignalExternalSemaphoresAsync, "cuSignalExternalSemaphoresAsync") ||
         !resolve(lib, a.cuDestroyExternalSemaphore,      "cuDestroyExternalSemaphore") ||
@@ -144,6 +144,49 @@ const DirectApi* load_direct() {
     return &d;
 }
 
+HostApi load_host() {
+    void* lib = shared_lib();
+    if (!lib) return {};
+
+    HostApi h{};
+    if (!resolve(lib, h.cuInit,                          "cuInit") ||
+        !resolve(lib, h.cuDeviceGet,                     "cuDeviceGet") ||
+        !resolve(lib, h.cuDeviceGetCount,                "cuDeviceGetCount") ||
+        !resolve(lib, h.cuDeviceGetAttribute,            "cuDeviceGetAttribute") ||
+        !resolve(lib, h.cuDeviceGetUuid,                 "cuDeviceGetUuid_v2", "cuDeviceGetUuid") ||
+        !resolve(lib, h.cuDevicePrimaryCtxRetain,        "cuDevicePrimaryCtxRetain") ||
+        !resolve(lib, h.cuDevicePrimaryCtxRelease,       "cuDevicePrimaryCtxRelease_v2") ||
+        !resolve(lib, h.cuCtxGetCurrent,                 "cuCtxGetCurrent") ||
+        !resolve(lib, h.cuCtxSetCurrent,                 "cuCtxSetCurrent") ||
+        !resolve(lib, h.cuCtxPushCurrent,                "cuCtxPushCurrent_v2") ||
+        !resolve(lib, h.cuCtxPopCurrent,                 "cuCtxPopCurrent_v2") ||
+        !resolve(lib, h.cuCtxSynchronize,                "cuCtxSynchronize") ||
+        !resolve(lib, h.cuMemHostRegister,               "cuMemHostRegister_v2") ||
+        !resolve(lib, h.cuMemHostUnregister,             "cuMemHostUnregister") ||
+        !resolve(lib, h.cuMemHostGetDevicePointer,       "cuMemHostGetDevicePointer_v2") ||
+        !resolve(lib, h.cuMemGetAddressRange,            "cuMemGetAddressRange_v2") ||
+        !resolve(lib, h.cuMemAlloc,                      "cuMemAlloc_v2") ||
+        !resolve(lib, h.cuMemFree,                       "cuMemFree_v2") ||
+        !resolve(lib, h.cuMemcpyHtoD,                    "cuMemcpyHtoD_v2") ||
+        !resolve(lib, h.cuMemcpyDtoH,                    "cuMemcpyDtoH_v2") ||
+        !resolve(lib, h.cuMemcpyDtoD,                    "cuMemcpyDtoD_v2") ||
+        !resolve(lib, h.cuMemcpyDtoDAsync,               "cuMemcpyDtoDAsync_v2") ||
+        !resolve(lib, h.cuImportExternalMemory,          "cuImportExternalMemory") ||
+        !resolve(lib, h.cuExternalMemoryGetMappedBuffer, "cuExternalMemoryGetMappedBuffer") ||
+        !resolve(lib, h.cuDestroyExternalMemory,         "cuDestroyExternalMemory") ||
+        !resolve(lib, h.cuImportExternalSemaphore,       "cuImportExternalSemaphore") ||
+        !resolve(lib, h.cuSignalExternalSemaphoresAsync, "cuSignalExternalSemaphoresAsync") ||
+        !resolve(lib, h.cuWaitExternalSemaphoresAsync,   "cuWaitExternalSemaphoresAsync") ||
+        !resolve(lib, h.cuDestroyExternalSemaphore,      "cuDestroyExternalSemaphore") ||
+        !resolve(lib, h.cuGetErrorName,                  "cuGetErrorName")) {
+        return {};
+    }
+    resolve(lib, h.cuDeviceGetLuid, "cuDeviceGetLuid");
+    if (h.cuInit(0) != CUDA_SUCCESS) return {};
+    h.ok = true;
+    return h;
+}
+
 }  // namespace
 
 const Api* api() {
@@ -159,49 +202,6 @@ const VmmApi* vmm_api() {
 const DirectApi* direct_api() {
     static const DirectApi* d = load_direct();
     return d;
-}
-
-HostApi load_host() {
-    void* lib = shared_lib();
-    if (!lib) return {};
-
-    HostApi h{};
-    if (!resolve(lib, h.cuInit,                          "cuInit") ||
-        !resolve(lib, h.cuDeviceGet,                     "cuDeviceGet") ||
-        !resolve(lib, h.cuDeviceGetCount,                "cuDeviceGetCount") ||
-        !resolve(lib, h.cuDeviceGetAttribute,            "cuDeviceGetAttribute") ||
-        !resolve(lib, h.cuDeviceGetUuid,                 "cuDeviceGetUuid_v2", "cuDeviceGetUuid") ||
-        !resolve(lib, h.cuDevicePrimaryCtxRetain,        "cuDevicePrimaryCtxRetain") ||
-        !resolve(lib, h.cuDevicePrimaryCtxRelease,       "cuDevicePrimaryCtxRelease_v2", "cuDevicePrimaryCtxRelease") ||
-        !resolve(lib, h.cuCtxGetCurrent,                 "cuCtxGetCurrent") ||
-        !resolve(lib, h.cuCtxSetCurrent,                 "cuCtxSetCurrent") ||
-        !resolve(lib, h.cuCtxPushCurrent,                "cuCtxPushCurrent_v2", "cuCtxPushCurrent") ||
-        !resolve(lib, h.cuCtxPopCurrent,                 "cuCtxPopCurrent_v2", "cuCtxPopCurrent") ||
-        !resolve(lib, h.cuCtxSynchronize,                "cuCtxSynchronize") ||
-        !resolve(lib, h.cuMemHostRegister,               "cuMemHostRegister_v2", "cuMemHostRegister") ||
-        !resolve(lib, h.cuMemHostUnregister,             "cuMemHostUnregister") ||
-        !resolve(lib, h.cuMemHostGetDevicePointer,       "cuMemHostGetDevicePointer_v2", "cuMemHostGetDevicePointer") ||
-        !resolve(lib, h.cuMemGetAddressRange,            "cuMemGetAddressRange_v2", "cuMemGetAddressRange") ||
-        !resolve(lib, h.cuMemAlloc,                      "cuMemAlloc_v2", "cuMemAlloc") ||
-        !resolve(lib, h.cuMemFree,                       "cuMemFree_v2", "cuMemFree") ||
-        !resolve(lib, h.cuMemcpyHtoD,                    "cuMemcpyHtoD_v2", "cuMemcpyHtoD") ||
-        !resolve(lib, h.cuMemcpyDtoH,                    "cuMemcpyDtoH_v2", "cuMemcpyDtoH") ||
-        !resolve(lib, h.cuMemcpyDtoD,                    "cuMemcpyDtoD_v2", "cuMemcpyDtoD") ||
-        !resolve(lib, h.cuMemcpyDtoDAsync,               "cuMemcpyDtoDAsync_v2", "cuMemcpyDtoDAsync") ||
-        !resolve(lib, h.cuImportExternalMemory,          "cuImportExternalMemory") ||
-        !resolve(lib, h.cuExternalMemoryGetMappedBuffer, "cuExternalMemoryGetMappedBuffer") ||
-        !resolve(lib, h.cuDestroyExternalMemory,         "cuDestroyExternalMemory") ||
-        !resolve(lib, h.cuImportExternalSemaphore,       "cuImportExternalSemaphore") ||
-        !resolve(lib, h.cuSignalExternalSemaphoresAsync, "cuSignalExternalSemaphoresAsync") ||
-        !resolve(lib, h.cuWaitExternalSemaphoresAsync,   "cuWaitExternalSemaphoresAsync") ||
-        !resolve(lib, h.cuDestroyExternalSemaphore,      "cuDestroyExternalSemaphore") ||
-        !resolve(lib, h.cuGetErrorName,                  "cuGetErrorName")) {
-        return {};
-    }
-    resolve(lib, h.cuDeviceGetLuid, "cuDeviceGetLuid");
-    if (h.cuInit(0) != CUDA_SUCCESS) return {};
-    h.ok = true;
-    return h;
 }
 
 const HostApi& host_api() {

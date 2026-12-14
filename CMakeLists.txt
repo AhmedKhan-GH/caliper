@@ -591,8 +591,8 @@ if(WIN32)
         PRIVATE IMGUI_IMPL_VULKAN_USE_VOLK
                 VK_USE_PLATFORM_WIN32_KHR)
     target_link_libraries(caliper_vulkan_backend
-        PUBLIC caliper::sdk caliper_tensor_bridge caliper_cuda_driver caliper_gfx volk::volk
-        PRIVATE caliper::ui_stack imgui_backends glfw)
+        PUBLIC caliper::sdk caliper_tensor_bridge
+        PRIVATE caliper_cuda_driver caliper_gfx volk::volk caliper::ui_stack imgui_backends glfw)
     set_target_properties(caliper_vulkan_backend PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         POSITION_INDEPENDENT_CODE ON)

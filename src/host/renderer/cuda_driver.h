@@ -426,11 +426,6 @@ struct HostApi {
     CUresult (*cuGetErrorName)(CUresult err, const char** str) = nullptr;
 };
 
-// Resolves and initializes the host/producer CUDA driver table. Returns an empty
-// HostApi (ok == false) when the driver is absent, any required symbol is missing,
-// or cuInit(0) fails.
-HostApi load_host();
-
 // Cached process-lifetime HostApi reference. The underlying driver library stays
 // loaded so cached function pointers stay valid through late capsule teardown.
 const HostApi& host_api();
