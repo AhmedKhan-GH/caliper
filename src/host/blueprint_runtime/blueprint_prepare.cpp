@@ -1,6 +1,7 @@
 // blueprint_prepare.cpp: the data of one blueprint panel made ready to draw
 // (blueprint_prepare.h).
 #include "blueprint_runtime/blueprint_prepare.h"
+#include "audio/audio_gate.h"
 #include "../../caliper_codes.gen.h"
 #include "gfx/colormap_tables.h"
 #include <caliper_builder/blueprint/colormaps.h>
@@ -722,6 +723,9 @@ void prepare_text(PreparedPanel& p, const blueprint::Panel& panel, const PanelDa
 
 void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) {
     p.ui.bound_sources = d.sources;
+    const bool audio_on = caliper_audio::enabled();
+    p.ui.audio = caliper_ui::UiAudioInfo{};
+    p.ui.audio.enabled = audio_on;
     static std::atomic<std::uint64_t> g_raw_source_serial{1};
     for (const SlotData& s : d.slots) {
         if (s.index != 0) continue;
@@ -736,6 +740,20 @@ void prepare_ui(PreparedPanel& p, const PanelData& d, const PrepareLimits& lim) 
             raw.serial = g_raw_source_serial.fetch_add(1, std::memory_order_relaxed);
             raw.tensor = s.tensor;  // O(1) shared_ptr copy; zero byte copy
             p.ui.raw_sources[s.slot] = std::move(raw);
+
+            // Audio tensors bypass Luau tensor/series tables so zero PCM floats enter Luau heaps.
+            if (s.tensor.sample_rate_hz() > 0) {
+                if (audio_on && s.tensor.dtype() == DType::f32 && s.tensor.rank() == 2 &&
+                    s.tensor.shape()[0] >= 1 && (s.tensor.shape()[1] == 1 || s.tensor.shape()[1] == 2)) {
+                    caliper_ui::UiAudioClipMeta meta;
+                    meta.sample_rate = s.tensor.sample_rate_hz();
+                    meta.channels = static_cast<std::uint32_t>(s.tensor.shape()[1]);
+                    meta.frames = static_cast<std::uint64_t>(s.tensor.shape()[0]);
+                    meta.duration_s = static_cast<double>(meta.frames) / static_cast<double>(meta.sample_rate);
+                    p.ui.audio.clips[s.slot] = meta;
+                }
+                continue;
+            }
 
             const std::uint64_t total = s.tensor.numel();
             if (total <= caliper_ui::limits::kTensorValuesMax) {

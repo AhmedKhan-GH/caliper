@@ -42,6 +42,7 @@
 #include "host/live/live_views_state.h"   // the views' header look
 #include "host/live/live_scene.h"
 #include "host/api/app_api.h"
+#include "caliper/live_net.h"
 #include "host/api/window_captures.h"
 #include "host/open_url.h"
 #include "host/builder/app_hooks.h"
@@ -2500,8 +2501,65 @@ private:
                 case caliper_api::Call::Kind::Capture:
                     captures_.add(c.ticket);
                     break;
+                case caliper_api::Call::Kind::Audio:
+                    api_audio(c);
+                    break;
             }
         }
+    }
+
+    // GET /v0/audio?source=<id>&step=<step>: resolves raw float32 PCM from the
+    // active workspace's StepHistory on the frame thread so no race occurs with
+    // workspace switches or teardown.
+    void api_audio(const caliper_api::Call& c) {
+#if CALIPER_WITH_BUILDER
+        caliper_builder::Session* bs = session_ ? session_->session() : nullptr;
+        if (!bs) {
+            api_.reply_error(c.ticket, 404, "no open workspace session");
+            return;
+        }
+        auto found = bs->history().at(c.audio_source, c.audio_step);
+        if (!found && c.audio_source.rfind("live:", 0) != 0) {
+            found = bs->history().at("live:" + c.audio_source, c.audio_step);
+        }
+        if (!found) {
+            api_.reply_error(c.ticket, 404, "audio clip not found");
+            return;
+        }
+        const caliper_builder::TensorData& t = found->second;
+        const std::uint32_t sr = t.sample_rate_hz();
+        if (!t.valid() || sr < CALIPER_NET_AUDIO_MIN_RATE_HZ || sr > CALIPER_NET_AUDIO_MAX_RATE_HZ ||
+            t.dtype() != caliper_builder::DType::f32 || t.rank() != 2 || t.shape()[0] < 1 ||
+            (t.shape()[1] != 1 && t.shape()[1] != 2) || t.data() == nullptr) {
+            api_.reply_error(c.ticket, 404, "source does not hold valid audio");
+            return;
+        }
+        const std::uint64_t frames = static_cast<std::uint64_t>(t.shape()[0]);
+        const std::uint64_t channels = static_cast<std::uint64_t>(t.shape()[1]);
+        const std::uint64_t frame_bytes = channels * sizeof(float);
+        if (frames > UINT64_MAX / frame_bytes) {
+            api_.reply_error(c.ticket, 413, "audio clip exceeds maximum byte limit");
+            return;
+        }
+        const std::uint64_t total_bytes = frames * frame_bytes;
+        if (total_bytes > CALIPER_NET_RESOURCE_MAX_BYTES) {
+            api_.reply_error(c.ticket, 413, "audio clip exceeds maximum byte limit");
+            return;
+        }
+        if (t.nbytes() != total_bytes) {
+            api_.reply_error(c.ticket, 404, "audio clip byte length disagrees with shape");
+            return;
+        }
+        caliper_api::AudioClip clip;
+        clip.sample_rate = static_cast<std::int32_t>(sr);
+        clip.channels = static_cast<std::int32_t>(channels);
+        clip.frames = static_cast<std::int64_t>(frames);
+        clip.step = found->first;
+        clip.pcm_bytes.assign(reinterpret_cast<const char*>(t.data()), static_cast<std::size_t>(total_bytes));
+        api_.reply_audio(c.ticket, std::move(clip));
+#else
+        api_.reply_error(c.ticket, 404, "builder is not in this build");
+#endif
     }
 
     // POST /v0/instruments/{id}/launch and the session's app.launch: opens
