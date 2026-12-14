@@ -1497,7 +1497,6 @@ void DrawPin(ImNodesEditorContext& editor, const int pin_idx)
 void DrawNode(ImNodesEditorContext& editor, const int node_idx)
 {
     const ImNodeData& node = editor.Nodes.Pool[node_idx];
-    ImGui::SetCursorPos(node.Origin + editor.Panning);
 
     const bool node_hovered =
         GImNodes->HoveredNodeIdx == node_idx &&
@@ -2480,6 +2479,12 @@ void EndNodeEditor()
     // Finally, merge the draw channels
     GImNodes->CanvasDrawList->ChannelsMerge();
 
+    // Dear ImGui 1.92 forbids leaving SetCursorPos() extending bounds without an item.
+    if (ImGui::GetCurrentWindow()->DC.IsSetPos)
+    {
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    }
+
     // pop style
     ImGui::EndChild();      // end scrolling region
     ImGui::PopStyleColor(); // pop child window background color
@@ -2557,6 +2562,13 @@ void EndNode()
     GImNodes->CurrentScope = ImNodesScope_Editor;
 
     ImNodesEditorContext& editor = EditorContextGet();
+
+    // Dear ImGui 1.92 forbids SetCursorPos() (e.g. in EndNodeTitleBar() on a node with
+    // no attributes) extending group bounds without submitting an item before EndGroup().
+    if (ImGui::GetCurrentWindow()->DC.IsSetPos)
+    {
+        ImGui::Dummy(ImVec2(0.0f, 0.0f));
+    }
 
     // The node's rectangle depends on the ImGui UI group size.
     ImGui::EndGroup();

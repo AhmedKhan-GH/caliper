@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <queue>
 #include <set>
 #include <utility>
 
@@ -82,12 +83,40 @@ std::string unique_state_id(const std::string& base, const blueprint::Blueprint&
     });
 }
 
+bool is_valid_entity_path_str(const std::string& path) {
+    if (path.empty() || path.size() > 255) return false;
+    std::size_t segments = 1;
+    std::size_t len = 0;
+    for (char ch : path) {
+        if (ch == '/') {
+            if (len == 0) return false;
+            ++segments;
+            len = 0;
+            continue;
+        }
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+        if (!ok) return false;
+        ++len;
+    }
+    return len > 0 && segments <= 8;
+}
+
 std::string unique_entity_path(const std::string& base, const blueprint::Panel& panel) {
     auto taken = [&](const std::string& cand) {
         for (const auto& e : panel.entities)
             if (e.path == cand) return true;
         return false;
     };
+    if (is_valid_entity_path_str(base)) {
+        if (!taken(base)) return base;
+        for (int n = 2; n < 10000; ++n) {
+            const std::string suffix = "_" + std::to_string(n);
+            std::string cand = base.substr(0, std::min<size_t>(base.size(), 255 - suffix.size()));
+            while (!cand.empty() && cand.back() == '/') cand.pop_back();
+            cand += suffix;
+            if (is_valid_entity_path_str(cand) && !taken(cand)) return cand;
+        }
+    }
     return unique_id(base, taken);
 }
 
@@ -125,6 +154,13 @@ bool parse_transform_step_port(std::string_view port, size_t& step_index, std::s
     return true;
 }
 
+bool source_has_transform_x(const blueprint::Source& src) {
+    for (const auto& tr : src.transforms) {
+        if (!tr.x.is_null()) return true;
+    }
+    return false;
+}
+
 // Strips top-level "x" from serialized transform objects so source.patch matches command_table.json.
 json transforms_for_patch(const blueprint::Source& src) {
     json src_args = cb::source_command_args(src);
@@ -134,16 +170,27 @@ json transforms_for_patch(const blueprint::Source& src) {
     return json::array();
 }
 
-json entity_for_set(const blueprint::Entity& ent) {
-    json j = blueprint::to_json(ent);
-    j.erase("x");
-    return j;
+json entity_for_set(const blueprint::Entity& ent) { return blueprint::to_json(ent); }
+
+json annotation_for_set(const blueprint::Annotation& ann) { return blueprint::to_json(ann); }
+
+// Produces an RFC 7386 merge-patch Reference object that nulls absent Reference keys
+// so rewiring across reference kinds (e.g. control -> state, or state:cursor with
+// field -> plain state) removes stale keys cleanly on panel.patch / program.patch / control.patch.
+json reference_for_merge_patch(json ref) {
+    for (const char* k : {"control", "selection", "state", "field", "entity", "default"}) {
+        if (!ref.contains(k)) ref[k] = nullptr;
+    }
+    return ref;
 }
 
-json annotation_for_set(const blueprint::Annotation& ann) {
-    json j = blueprint::to_json(ann);
-    j.erase("x");
-    return j;
+bool piece_has_published_resource(const std::optional<PieceMetadata>& meta, std::string_view port) {
+    if (!meta) return false;
+    for (const auto& [rid, rkind] : meta->published_resources) {
+        (void)rkind;
+        if (rid == port) return true;
+    }
+    return false;
 }
 
 const blueprint::Entity* find_entity(const blueprint::Blueprint& bp, const std::string& panel_id,
@@ -444,8 +491,8 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
     if (!src || !dst) return refuse(caliper_codes::kBuilderNoTarget, "Could not resolve graph wire endpoints.");
 
     // Normalize direction if caller passed (input, output) instead of (output, input).
-    if (!src->find_pin(from_port, PinDirection::output) && src->find_pin(from_port, PinDirection::input) &&
-        dst->find_pin(to_port, PinDirection::output)) {
+    if ((!src->find_pin(from_port, PinDirection::output) || !dst->find_pin(to_port, PinDirection::input)) &&
+        src->find_pin(from_port, PinDirection::input) && dst->find_pin(to_port, PinDirection::output)) {
         std::swap(from_key, to_key);
         std::swap(from_port, to_port);
         std::swap(src, dst);
@@ -507,6 +554,50 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
                 return refuse(caliper_codes::kBlueprintReferenceType,
                               "Transform step " + ref_key + " takes a state, control, or selection reference.");
             }
+            if (source_has_transform_x(*dst_src)) {
+                const auto parsed_ref = blueprint::parse_reference(*ref);
+                if (!parsed_ref) {
+                    return refuse(caliper_codes::kBlueprintBadReference,
+                                  "Could not encode reference for transform step " + ref_key + ".");
+                }
+                blueprint::Blueprint next = bp;
+                for (auto& s : next.sources) {
+                    if (s.id == dst_src->id && step_idx < s.transforms.size()) {
+                        auto& tr = s.transforms[step_idx];
+                        tr.references[ref_key] = *parsed_ref;
+                        if (ref_key == "index") {
+                            tr.index.reset();
+                            tr.start.reset();
+                            tr.stop.reset();
+                            tr.step.reset();
+                            tr.references.erase("start");
+                            tr.references.erase("stop");
+                            tr.references.erase("step");
+                        } else if (ref_key == "start" || ref_key == "stop" || ref_key == "step") {
+                            if (ref_key == "start") tr.start.reset();
+                            if (ref_key == "stop") tr.stop.reset();
+                            if (ref_key == "step") tr.step.reset();
+                            tr.index.reset();
+                            tr.references.erase("index");
+                            if (tr.op == blueprint::TransformOp::window) {
+                                tr.steps.reset();
+                                tr.references.erase("steps");
+                            }
+                        } else if (ref_key == "steps") {
+                            tr.steps.reset();
+                            tr.start.reset();
+                            tr.stop.reset();
+                            tr.references.erase("start");
+                            tr.references.erase("stop");
+                        }
+                        break;
+                    }
+                }
+                next.version = std::max(next.version, blueprint::required_version(next));
+                plan.commands.push_back(make_cmd("blueprint.set_text", {{"text", blueprint::to_toml(next)}}));
+                plan.focus_source = "blueprint:" + dst_src->id;
+                return plan;
+            }
             json arr = transforms_for_patch(*dst_src);
             if (step_idx >= arr.size() || !arr[step_idx].is_object()) {
                 return refuse(caliper_codes::kBlueprintBadTransform, "Transform step could not be serialized.");
@@ -553,7 +644,7 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
             const blueprint::Panel* pnl = bp.find_panel(src->blueprint_id);
             if (!pnl) return refuse(caliper_codes::kPanelNotFound, "Panel " + src->blueprint_id + " not found.");
             const std::string field = default_pick_field_for_state(bp, dst->blueprint_id);
-            json select = {{"state", dst->blueprint_id}, {"field", field}};
+            json select = {{"state", dst->blueprint_id}, {"field", field}, {"entity", nullptr}};
             plan.commands.push_back(
                 make_cmd("panel.patch", {{"id", pnl->id}, {"patch", {{"options", {{"select", std::move(select)}}}}}}));
             plan.focus_panel = pnl->id;
@@ -598,8 +689,9 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
                 return refuse(caliper_codes::kBlueprintReferenceType,
                               "Program parameter " + param_name + " takes a state, control, or selection reference.");
             }
-            plan.commands.push_back(
-                make_cmd("program.patch", {{"id", prog->id}, {"patch", {{"params", {{param_name, *ref}}}}}}));
+            plan.commands.push_back(make_cmd(
+                "program.patch",
+                {{"id", prog->id}, {"patch", {{"params", {{param_name, reference_for_merge_patch(*ref)}}}}}}));
             return plan;
         }
 
@@ -608,11 +700,21 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
             std::string target_val;
             if (src->category == NodeCategory::catalog && from_port == "out") {
                 target_val = src->blueprint_id;
-            } else if (src->category == NodeCategory::piece && from_port != "draw" && from_port != "ui") {
-                target_val = "program:" + src->blueprint_id + "/" + from_port;
+            } else if (src->category == NodeCategory::piece) {
+                const blueprint::Program* src_prog = bp.find_program(src->blueprint_id);
+                const auto lookup = make_default_piece_lookup(bp, ctx_.piece_list_result);
+                const std::optional<PieceMetadata> meta =
+                    (src_prog && blueprint::is_piece_instance(*src_prog) && lookup) ? lookup(*src_prog->piece)
+                                                                                   : std::nullopt;
+                const bool is_published = piece_has_published_resource(meta, from_port);
+                const bool panel_only_port = (from_port == "draw" || from_port == "ui") && !is_published;
+                if (!panel_only_port) {
+                    target_val = "program:" + src->blueprint_id + "/" + from_port;
+                }
             } else if (src->category == NodeCategory::program && from_port == "out") {
                 target_val = "live:program." + src->blueprint_id;
-            } else {
+            }
+            if (target_val.empty()) {
                 return refuse(caliper_codes::kPieceBadBinding,
                               "A piece input binds live:<tensor> or program:<id>/<resource>.");
             }
@@ -622,12 +724,13 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
         } else {
             // Standalone WGSL program: update Program::inputs array entry for `var = to_port`.
             std::string live_src;
-            if (src->category == NodeCategory::catalog && from_port == "out") {
+            if (src->category == NodeCategory::catalog && from_port == "out" &&
+                src->blueprint_id.rfind("live:", 0) == 0) {
                 live_src = src->blueprint_id;
             } else if (src->category == NodeCategory::program && from_port == "out") {
                 live_src = "live:program." + src->blueprint_id;
             } else {
-                return refuse(caliper_codes::kProgramOverLimits,
+                return refuse(caliper_codes::kBlueprintBadBinding,
                               "A GPU program input reads a live:<tensor> catalog stream.");
             }
             json inputs = json::array();
@@ -657,6 +760,20 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
         // Mechanism 5: Program Panel -> panel:<id>.program
         if (to_port == "program") {
             if (src->category == NodeCategory::piece && (from_port == "draw" || from_port == "ui")) {
+                const blueprint::Program* src_prog = bp.find_program(src->blueprint_id);
+                const auto lookup = make_default_piece_lookup(bp, ctx_.piece_list_result);
+                const std::optional<PieceMetadata> meta =
+                    (src_prog && blueprint::is_piece_instance(*src_prog) && lookup) ? lookup(*src_prog->piece)
+                                                                                   : std::nullopt;
+                if (meta) {
+                    const bool valid_panel_out =
+                        (from_port == "draw" && meta->has_draw) || (from_port == "ui" && meta->has_ui);
+                    if (!valid_panel_out) {
+                        return refuse(caliper_codes::kProgramBadTarget,
+                                      "Output " + from_port + " on piece " + src->blueprint_id +
+                                          " is a published resource, not a panel draw/ui output.");
+                    }
+                }
                 plan.commands.push_back(
                     make_cmd("program.patch", {{"id", src->blueprint_id}, {"patch", {{"panel", panel->id}}}}));
                 plan.focus_panel = panel->id;
@@ -703,8 +820,10 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
                     return refuse(caliper_codes::kBlueprintReferenceType,
                                   "Text field " + fname + " takes a state, control, or selection reference.");
                 }
-                plan.commands.push_back(
-                    make_cmd("panel.patch", {{"id", panel->id}, {"patch", {{"options", {{"fields", {{fname, *ref}}}}}}}}));
+                plan.commands.push_back(make_cmd(
+                    "panel.patch",
+                    {{"id", panel->id},
+                     {"patch", {{"options", {{"fields", {{fname, reference_for_merge_patch(*ref)}}}}}}}}));
                 plan.focus_panel = panel->id;
                 return plan;
             }
@@ -752,8 +871,9 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
                               "Panel option " + rest + " takes a state, control, or selection reference.");
             }
             if (rest == "range" || rest == "x_range" || rest == "y_range") {
-                plan.commands.push_back(
-                    make_cmd("panel.patch", {{"id", panel->id}, {"patch", {{"options", {{rest, *ref}}}}}}));
+                plan.commands.push_back(make_cmd(
+                    "panel.patch",
+                    {{"id", panel->id}, {"patch", {{"options", {{rest, reference_for_merge_patch(*ref)}}}}}}));
             } else {
                 // Panel options such as colormap accept a Reference in blueprint files
                 // while panel.patch's schema restricts them to string|null.
@@ -770,6 +890,7 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
                         break;
                     }
                 }
+                next.version = std::max(next.version, blueprint::required_version(next));
                 plan.commands.push_back(make_cmd("blueprint.set_text", {{"text", blueprint::to_toml(next)}}));
             }
             plan.focus_panel = panel->id;
@@ -793,32 +914,65 @@ NodeEditPlan NodeEditPlanner::plan_connect(const std::string& from_node_in, cons
             return plan;
         }
 
-        // Mechanism 6 (Panel::bind.<slot>) — including compound catalog -> panel and state reference -> slot!
-        std::string slot_name = unwrap_panel_slot_port(to_port);
-        const bool is_ui_new_slot = (to_port == "+bind" && panel->primitive == blueprint::Primitive::ui);
-
-        // State/control reference into a panel bind slot (e.g. text state whose choices are source ids).
-        if (const auto ref = build_reference_json(*src, from_port, slot_name)) {
-            if (is_ui_new_slot) {
-                slot_name = unique_id(src->blueprint_id, [&](const std::string& s) { return panel->bind.count(s) != 0; });
+        // Annotation bound text source field: ann.<aid>.text.<fname>
+        if (to_port.rfind("ann.", 0) == 0) {
+            const std::string after_ann = to_port.substr(4);
+            const size_t dot = after_ann.find('.');
+            if (dot == std::string::npos || dot == 0 || dot + 1 >= after_ann.size()) {
+                return refuse(caliper_codes::kBlueprintBadValue, "Invalid annotation pin " + to_port + ".");
             }
-            plan.commands.push_back(
-                make_cmd("panel.patch", {{"id", panel->id}, {"patch", {{"bind", {{slot_name, *ref}}}}}}));
+            const std::string aid = after_ann.substr(0, dot);
+            const std::string afield = after_ann.substr(dot + 1);
+            if (afield.rfind("text.", 0) != 0 || afield.size() <= 5) {
+                return refuse(caliper_codes::kBlueprintBadValue, "Unsupported annotation field " + afield + ".");
+            }
+            const std::string fname = afield.substr(5);
+            const blueprint::Annotation* ann = find_annotation(*panel, aid);
+            if (!ann) return refuse(caliper_codes::kAnnotationNotFound, "Annotation " + aid + " not found.");
+            std::string binding;
+            if (src->category == NodeCategory::source) {
+                binding = (from_port.size() > 1 && from_port[0] == '.') ? (src->blueprint_id + from_port)
+                                                                        : src->blueprint_id;
+            } else if (src->category == NodeCategory::catalog && from_port == "out") {
+                binding = resolve_or_add_catalog_source(bp, src->blueprint_id, plan.commands);
+            } else {
+                return refuse(caliper_codes::kBlueprintBadBinding,
+                              "Annotation text field accepts a source or catalog output.");
+            }
+            json aj = annotation_for_set(*ann);
+            if (!aj.contains("fields") || !aj["fields"].is_object()) aj["fields"] = json::object();
+            aj["fields"][fname] = binding;
+            plan.commands.push_back(make_cmd("annotation.set", {{"panel", panel->id}, {"annotation", std::move(aj)}}));
             plan.focus_panel = panel->id;
             return plan;
         }
 
+        // Mechanism 6 (Panel::bind.<slot>) — including compound catalog -> panel and state reference -> slot!
+        std::string slot_name = unwrap_panel_slot_port(to_port);
+        const bool is_ui_new_slot = (to_port == "+bind" && panel->primitive == blueprint::Primitive::ui);
+
+        auto is_reserved_ui_slot = [](const std::string& s) {
+            return s == blueprint::kSceneSlot || s == "rows" || s == "program" || s == "pick" || s == "entities";
+        };
         auto ui_slot_taken = [&](const std::string& s) {
-            return panel->bind.count(s) != 0 || s == blueprint::kSceneSlot || s == "program" || s == "pick" ||
-                   s == "entities";
+            return panel->bind.count(s) != 0 || is_reserved_ui_slot(s);
         };
         auto alloc_ui_slot = [&](const std::string& base) {
-            std::string candidate = (base == blueprint::kSceneSlot || base == "program" || base == "pick" ||
-                                     base == "entities")
-                                        ? ("data_" + base)
-                                        : base;
+            std::string candidate = is_reserved_ui_slot(base) ? ("data_" + base) : base;
             return unique_id(std::move(candidate), ui_slot_taken);
         };
+
+        // State/control reference into a panel bind slot (e.g. text state whose choices are source ids).
+        if (const auto ref = build_reference_json(*src, from_port, slot_name)) {
+            if (is_ui_new_slot) {
+                slot_name = alloc_ui_slot(src->blueprint_id);
+            }
+            plan.commands.push_back(make_cmd(
+                "panel.patch",
+                {{"id", panel->id}, {"patch", {{"bind", {{slot_name, reference_for_merge_patch(*ref)}}}}}}));
+            plan.focus_panel = panel->id;
+            return plan;
+        }
 
         std::string binding;
         if (src->category == NodeCategory::catalog && from_port == "out") {
@@ -951,6 +1105,32 @@ NodeEditPlan NodeEditPlanner::plan_disconnect(const GraphEdge& edge) const {
         const blueprint::Source* dst_src = bp.find_source(dst->blueprint_id);
         if (dst_src && parse_transform_step_port(edge.to_port, step_idx, ref_key) &&
             step_idx < dst_src->transforms.size()) {
+            if (source_has_transform_x(*dst_src)) {
+                blueprint::Blueprint next = bp;
+                for (auto& s : next.sources) {
+                    if (s.id == dst_src->id && step_idx < s.transforms.size()) {
+                        auto& tr = s.transforms[step_idx];
+                        std::optional<std::int64_t> fallback_int;
+                        if (const auto rit = tr.references.find(ref_key);
+                            rit != tr.references.end() && rit->second.fallback.is_number_integer()) {
+                            fallback_int = rit->second.fallback.get<std::int64_t>();
+                        }
+                        tr.references.erase(ref_key);
+                        if (fallback_int) {
+                            if (ref_key == "index") tr.index = *fallback_int;
+                            else if (ref_key == "start") tr.start = *fallback_int;
+                            else if (ref_key == "stop") tr.stop = *fallback_int;
+                            else if (ref_key == "step") tr.step = *fallback_int;
+                            else if (ref_key == "steps") tr.steps = *fallback_int;
+                        } else if (ref_key == "index" && tr.op == blueprint::TransformOp::slice) {
+                            tr.index = 0;
+                        }
+                        break;
+                    }
+                }
+                plan.commands.push_back(make_cmd("blueprint.set_text", {{"text", blueprint::to_toml(next)}}));
+                return plan;
+            }
             json arr = transforms_for_patch(*dst_src);
             if (step_idx >= arr.size() || !arr[step_idx].is_object()) {
                 return refuse(caliper_codes::kBlueprintBadTransform, "Transform step could not be serialized.");
@@ -1094,19 +1274,84 @@ NodeEditPlan NodeEditPlanner::plan_disconnect(const GraphEdge& edge) const {
                 if (!ann) return refuse(caliper_codes::kAnnotationNotFound, "Annotation not found.");
                 json aj = annotation_for_set(*ann);
                 if (afield == "value") {
-                    aj["value"] = 0.0;
+                    if (const auto ref = blueprint::parse_reference(ann->value);
+                        ref && ref->fallback.is_number()) {
+                        aj["value"] = ref->fallback;
+                    } else {
+                        aj["value"] = 0.0;
+                    }
                 } else if (afield == "range") {
-                    aj["range"] = json::array({0.0, 1.0});
+                    if (const auto ref = blueprint::parse_reference(ann->range);
+                        ref && ref->fallback.is_array() && ref->fallback.size() == 2 &&
+                        ref->fallback[0].is_number() && ref->fallback[1].is_number() &&
+                        ref->fallback[0].get<double>() <= ref->fallback[1].get<double>()) {
+                        aj["range"] = ref->fallback;
+                    } else {
+                        aj["range"] = json::array({0.0, 1.0});
+                    }
                 } else if (afield == "range[0]" || afield == "range[1]") {
                     const size_t idx = afield == "range[0]" ? 0u : 1u;
+                    const size_t other = 1u - idx;
                     if (aj.contains("range") && aj["range"].is_array() && aj["range"].size() == 2) {
-                        aj["range"][idx] = idx == 0u ? 0.0 : 1.0;
+                        const auto ref = (ann->range.is_array() && ann->range.size() == 2)
+                                             ? blueprint::parse_reference(ann->range[idx])
+                                             : std::nullopt;
+                        const bool has_fb = ref && ref->fallback.is_number();
+                        const bool other_num = aj["range"][other].is_number();
+                        if (has_fb) {
+                            json chosen = ref->fallback;
+                            if (other_num) {
+                                const double fv = chosen.get<double>();
+                                const double ov = aj["range"][other].get<double>();
+                                if (idx == 0u && fv > ov) chosen = aj["range"][other];
+                                if (idx == 1u && fv < ov) chosen = aj["range"][other];
+                            }
+                            aj["range"][idx] = std::move(chosen);
+                        } else if (other_num) {
+                            const double ov = aj["range"][other].get<double>();
+                            if (idx == 0u) {
+                                aj["range"][0] = (0.0 <= ov) ? 0.0 : (ov - 1.0);
+                            } else {
+                                aj["range"][1] = (ov <= 1.0) ? 1.0 : (ov + 1.0);
+                            }
+                        } else {
+                            aj["range"][idx] = idx == 0u ? 0.0 : 1.0;
+                        }
                     }
                 } else if (afield == "at") {
-                    aj["at"] = json::array({0.0, 0.0});
+                    const bool is_scene = panel->primitive == blueprint::Primitive::scene;
+                    const size_t coords = is_scene ? 3u : 2u;
+                    json fallback_at;
+                    if (const auto ref = blueprint::parse_reference(ann->at); ref && !ref->fallback.is_null()) {
+                        const json& fb = ref->fallback;
+                        if (fb.is_array() && fb.size() == coords) {
+                            bool all_num = true;
+                            for (size_t i = 0; i < coords; ++i)
+                                if (!fb[i].is_number()) all_num = false;
+                            if (all_num) fallback_at = fb;
+                        } else if (is_scene && fb.is_object() && !blueprint::looks_like_reference(fb) &&
+                                   fb.contains("entity") && fb["entity"].is_string() && fb.contains("index") &&
+                                   fb["index"].is_number_integer() && fb["index"].get<std::int64_t>() >= 0) {
+                            const std::string ep = fb["entity"].get<std::string>();
+                            for (const auto& e : panel->entities) {
+                                if (e.path == ep) {
+                                    fallback_at = fb;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!fallback_at.is_null()) {
+                        aj["at"] = std::move(fallback_at);
+                    } else {
+                        aj["at"] = is_scene ? json::array({0.0, 0.0, 0.0}) : json::array({0.0, 0.0});
+                    }
                 } else if (afield.rfind("text.", 0) == 0) {
                     const std::string fname = afield.substr(5);
-                    if (aj.contains("fields") && aj["fields"].is_object()) aj["fields"].erase(fname);
+                    if (aj.contains("fields") && aj["fields"].is_object()) {
+                        aj["fields"].erase(fname);
+                        if (aj["fields"].empty()) aj.erase("fields");
+                    }
                 }
                 plan.commands.push_back(
                     make_cmd("annotation.set", {{"panel", panel->id}, {"annotation", std::move(aj)}}));
@@ -1121,6 +1366,29 @@ NodeEditPlan NodeEditPlanner::plan_disconnect(const GraphEdge& edge) const {
             const std::string fname = edge.to_port.substr(5);
             plan.commands.push_back(make_cmd(
                 "panel.patch", {{"id", panel->id}, {"patch", {{"options", {{"fields", {{fname, nullptr}}}}}}}}));
+            return plan;
+        }
+
+        if (edge.to_port.rfind("ann.", 0) == 0) {
+            const std::string after_ann = edge.to_port.substr(4);
+            const size_t dot = after_ann.find('.');
+            if (dot == std::string::npos || dot == 0 || dot + 1 >= after_ann.size()) {
+                return refuse(caliper_codes::kBlueprintBadValue, "Invalid annotation pin.");
+            }
+            const std::string aid = after_ann.substr(0, dot);
+            const std::string afield = after_ann.substr(dot + 1);
+            if (afield.rfind("text.", 0) != 0 || afield.size() <= 5) {
+                return refuse(caliper_codes::kBlueprintBadValue, "Unsupported annotation field " + afield + ".");
+            }
+            const std::string fname = afield.substr(5);
+            const blueprint::Annotation* ann = find_annotation(*panel, aid);
+            if (!ann) return refuse(caliper_codes::kAnnotationNotFound, "Annotation not found.");
+            json aj = annotation_for_set(*ann);
+            if (aj.contains("fields") && aj["fields"].is_object()) {
+                aj["fields"].erase(fname);
+                if (aj["fields"].empty()) aj.erase("fields");
+            }
+            plan.commands.push_back(make_cmd("annotation.set", {{"panel", panel->id}, {"annotation", std::move(aj)}}));
             return plan;
         }
 
@@ -1241,29 +1509,95 @@ NodeEditPlan NodeEditPlanner::plan_delete_nodes(const std::vector<std::string>& 
         return refuse(caliper_codes::kBuilderNothing, "No removable nodes selected.");
     }
 
-    // Order removals so dependents go before providers (entities -> programs -> panels -> controls -> sources -> states).
-    std::stable_sort(targets.begin(), targets.end(), [](const GraphNode* a, const GraphNode* b) {
-        const int pa = delete_priority(a->category);
-        const int pb = delete_priority(b->category);
-        if (pa != pb) return pa < pb;
-        // Within sources and programs, remove later declarations first so derived items go before parents.
-        if (a->category == NodeCategory::source || a->category == NodeCategory::program ||
-            a->category == NodeCategory::piece) {
-            return a->declaration_order > b->declaration_order;
-        }
-        return a->declaration_order < b->declaration_order;
-    });
-
-    // Skip deleting entities whose parent panel is already being deleted in the same batch.
+    // Skip deleting entities whose parent panel is already being deleted in the same batch,
+    // and fold their outgoing blueprint references onto their parent panel so panel deletion
+    // still precedes anything its owned entities depend on.
     std::set<std::string> deleted_panels;
     for (const GraphNode* n : targets)
         if (n->category == NodeCategory::panel) deleted_panels.insert(n->blueprint_id);
 
-    NodeEditPlan plan;
+    std::vector<const GraphNode*> effective;
+    effective.reserve(targets.size());
+    std::map<std::string, size_t> index_of;
     for (const GraphNode* n : targets) {
+        if (n->category == NodeCategory::entity && deleted_panels.count(n->parent_panel_id)) continue;
+        index_of[n->key] = effective.size();
+        effective.push_back(n);
+    }
+
+    auto map_to_target = [&](const std::string& node_key) -> std::optional<size_t> {
+        if (const auto it = index_of.find(node_key); it != index_of.end()) return it->second;
+        if (const GraphNode* n = ctx_.model.find_node(node_key);
+            n && n->category == NodeCategory::entity && deleted_panels.count(n->parent_panel_id)) {
+            if (const auto pit = index_of.find("panel:" + n->parent_panel_id); pit != index_of.end()) {
+                return pit->second;
+            }
+        }
+        return std::nullopt;
+    };
+
+    // Build deletion precedence DAG: edge `dep -> prov` means `dep` must be deleted before `prov`.
+    const size_t N = effective.size();
+    std::vector<std::set<size_t>> adj(N);
+    std::vector<size_t> in_degree(N, 0);
+    for (const GraphEdge& edge : ctx_.model.edges) {
+        const bool from_depends_on_to =
+            edge.kind == EdgeKind::program_panel || edge.kind == EdgeKind::state_write ||
+            (edge.kind == EdgeKind::panel_bind && edge.to_port == "entities");
+        const std::string& dep_key = from_depends_on_to ? edge.from_node : edge.to_node;
+        const std::string& prov_key = from_depends_on_to ? edge.to_node : edge.from_node;
+        const auto dep_idx = map_to_target(dep_key);
+        const auto prov_idx = map_to_target(prov_key);
+        if (dep_idx && prov_idx && *dep_idx != *prov_idx) {
+            if (adj[*dep_idx].insert(*prov_idx).second) {
+                ++in_degree[*prov_idx];
+            }
+        }
+    }
+
+    auto comes_before = [](const GraphNode* a, const GraphNode* b) {
+        const int pa = delete_priority(a->category);
+        const int pb = delete_priority(b->category);
+        if (pa != pb) return pa < pb;
+        if (a->category == NodeCategory::source || a->category == NodeCategory::program ||
+            a->category == NodeCategory::piece) {
+            if (a->declaration_order != b->declaration_order) return a->declaration_order > b->declaration_order;
+        } else {
+            if (a->declaration_order != b->declaration_order) return a->declaration_order < b->declaration_order;
+        }
+        return a->key < b->key;
+    };
+
+    auto pq_cmp = [&](size_t a, size_t b) { return comes_before(effective[b], effective[a]); };
+    std::priority_queue<size_t, std::vector<size_t>, decltype(pq_cmp)> ready(pq_cmp);
+    for (size_t i = 0; i < N; ++i) {
+        if (in_degree[i] == 0) ready.push(i);
+    }
+
+    std::vector<const GraphNode*> ordered;
+    ordered.reserve(N);
+    std::vector<bool> emitted(N, false);
+    while (!ready.empty()) {
+        const size_t u = ready.top();
+        ready.pop();
+        emitted[u] = true;
+        ordered.push_back(effective[u]);
+        for (size_t v : adj[u]) {
+            if (--in_degree[v] == 0) ready.push(v);
+        }
+    }
+    if (ordered.size() < N) {
+        std::vector<const GraphNode*> rest;
+        for (size_t i = 0; i < N; ++i)
+            if (!emitted[i]) rest.push_back(effective[i]);
+        std::sort(rest.begin(), rest.end(), comes_before);
+        ordered.insert(ordered.end(), rest.begin(), rest.end());
+    }
+
+    NodeEditPlan plan;
+    for (const GraphNode* n : ordered) {
         switch (n->category) {
             case NodeCategory::entity:
-                if (deleted_panels.count(n->parent_panel_id)) break;
                 plan.commands.push_back(
                     make_cmd("entity.remove", {{"panel", n->parent_panel_id}, {"path", n->blueprint_id}}));
                 break;
@@ -1360,7 +1694,27 @@ NodeEditPlan NodeEditPlanner::plan_add_node(const NodeAddRequest& req) const {
                 args["bind"] = "state:" + req.arg;
                 if (const auto* st = bp.find_state(req.arg)) {
                     if (!st->min || !st->max) {
-                        args["options"] = {{"min", st->min.value_or(0.0)}, {"max", st->max.value_or(10.0)}};
+                        double lo = 0.0;
+                        double hi = 10.0;
+                        const bool has_def = st->default_value.is_number();
+                        const double def_val = has_def ? st->default_value.get<double>() : 0.0;
+                        if (st->min && !st->max) {
+                            lo = *st->min;
+                            hi = (lo < 10.0 && (!has_def || def_val <= 10.0))
+                                     ? 10.0
+                                     : std::max(lo + 10.0, has_def ? def_val : lo + 10.0);
+                        } else if (!st->min && st->max) {
+                            hi = *st->max;
+                            lo = (hi > 0.0 && (!has_def || def_val >= 0.0))
+                                     ? 0.0
+                                     : std::min(hi - 10.0, has_def ? def_val : hi - 10.0);
+                        } else if (has_def) {
+                            lo = std::min(0.0, def_val);
+                            hi = std::max(10.0, def_val);
+                            if (!(lo < hi)) hi = lo + 10.0;
+                        }
+                        if (!(lo < hi)) hi = lo + 1.0;
+                        args["options"] = {{"min", lo}, {"max", hi}};
                     }
                 }
             }
@@ -1495,8 +1849,9 @@ NodeEditPlan NodeEditPlanner::plan_add_node(const NodeAddRequest& req) const {
             const std::string prog_id = pane_program_id(name, bp);
             json create = {{"id", prog_id}, {"piece", {{"name", name}, {"version", version}, {"from", from}}}};
 
-            // Bind panel if the piece draws or runs a UI script.
+            // Resolve target panel (deferring panel.create until required piece inputs pass).
             std::string panel_id = req.target_panel;
+            bool create_ui_panel = false;
             if (has_ui) {
                 if (panel_id.empty()) {
                     std::set<std::string> taken_ui;
@@ -1515,7 +1870,7 @@ NodeEditPlan NodeEditPlanner::plan_add_node(const NodeAddRequest& req) const {
                 }
                 if (panel_id.empty()) {
                     panel_id = unique_panel_or_control_id("ui", bp);
-                    plan.commands.push_back(make_cmd("panel.create", {{"id", panel_id}, {"primitive", "ui"}}));
+                    create_ui_panel = true;
                 }
                 create["panel"] = panel_id;
             } else if (has_draw) {
@@ -1540,7 +1895,8 @@ NodeEditPlan NodeEditPlanner::plan_add_node(const NodeAddRequest& req) const {
                 create["panel"] = panel_id;
             }
 
-            // Auto-bind required piece inputs when compatible live streams or published buffers exist.
+            // Auto-bind and precheck required piece inputs BEFORE emitting panel.create + program.create
+            // so a refused add never rolls back panel.create onto the Redo stack.
             if (def && !def->inputs.empty()) {
                 json bind = json::object();
                 const auto live_cids = collect_known_live_catalogs(ctx_);
@@ -1584,10 +1940,19 @@ NodeEditPlan NodeEditPlanner::plan_add_node(const NodeAddRequest& req) const {
                             if (bind.contains(in.name)) break;
                         }
                     }
+                    if (!bind.contains(in.name)) {
+                        return refuse(caliper_codes::kPieceBadBinding,
+                                      "Piece " + name + " requires input " + in.name +
+                                          ", which has no compatible live source or published buffer.",
+                                      "bind." + in.name);
+                    }
                 }
                 if (!bind.empty()) create["bind"] = std::move(bind);
             }
 
+            if (create_ui_panel) {
+                plan.commands.push_back(make_cmd("panel.create", {{"id", panel_id}, {"primitive", "ui"}}));
+            }
             plan.commands.push_back(make_cmd("program.create", std::move(create)));
             if (!panel_id.empty()) plan.focus_panel = panel_id;
             plan.select_node = "program:" + prog_id;

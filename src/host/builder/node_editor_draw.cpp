@@ -404,8 +404,9 @@ void NodeEditorState::ensure_projected(const caliper_builder::blueprint::Bluepri
                                        std::uint64_t pieces_revision, float text_scale, std::uint64_t document_id,
                                        const std::string& open_id) {
     const float safe_scale = safe_text_scale(text_scale);
-    const bool first_or_switched =
-        cached_text.empty() || document_id != cached_document_id || open_id != cached_open_id;
+    const bool switched_doc =
+        !cached_text.empty() && (document_id != cached_document_id || open_id != cached_open_id);
+    const bool first_or_switched = cached_text.empty() || switched_doc;
     const bool doc_changed = canonical_text != cached_text;
     const bool pieces_changed = pieces_revision != cached_pieces_revision;
     const bool scale_changed = std::fabs(safe_scale - cached_text_scale) > 1e-3f;
@@ -430,6 +431,7 @@ void NodeEditorState::ensure_projected(const caliper_builder::blueprint::Bluepri
         selected_node_keys.clear();
         selected_link_keys.clear();
         synced_pane_focus.clear();
+        if (switched_doc) pending_select_node.clear();
         pending_selection_clear = true;
     } else if (doc_changed) {
         // Same document updated (edit, drag commit, Undo, Redo, Auto Layout, or Agent):
@@ -564,6 +566,7 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             state.selected_node_keys.clear();
             state.selected_link_keys.clear();
             state.synced_pane_focus.clear();
+            state.pending_select_node.clear();
             state.baseline_grid_pos.clear();
             state.layout_applied = false;
             state.needs_fit = true;
@@ -813,6 +816,10 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                 }
             }
 
+            if (node.notes.empty() && rows == 0) {
+                ImGui::Dummy(v2(0.0f, 0.0f));
+            }
+
             ImNodes::EndNode();
             ImNodes::PopColorStyle();  // NodeOutline
             ImNodes::PopColorStyle();  // TitleBarSelected
@@ -1046,6 +1053,8 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
         pop_popup_style();
 
         // ---- Pending post-add selection
+        // Keep pending_select_node across frames until the newly added node projects
+        // into state.model (or the open document switches).
         if (!state.pending_select_node.empty()) {
             if (const GraphNode* added = state.model.find_node(state.pending_select_node)) {
                 ImNodes::ClearNodeSelection();
@@ -1053,8 +1062,8 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                 ImNodes::SelectNode(added->imnodes_id);
                 state.last_selected_node_id = 0;  // let selection sync below focus the new node
                 state.selected_node_key = added->key;
+                state.pending_select_node.clear();
             }
-            state.pending_select_node.clear();
         }
 
         // ---- Selection sync: graph click -> BuilderPane focus, and external focus -> graph selection
