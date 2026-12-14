@@ -1110,6 +1110,21 @@ caliper_ui::UiFrameInput build_ui_frame_input(
     if (prior_implicit_hovers) {
         input.prior_implicit_hovers = *prior_implicit_hovers;
     }
+    if (caliper_audio::enabled()) {
+        input.audio.enabled = true;
+        input.audio.clips = ui_data.audio.clips;
+        if (input.audio.clips.empty()) {
+            for (const auto& [slot, rs] : ui_data.raw_sources) {
+                caliper_ui::UiAudioClipMeta meta;
+                if (audio_clip_meta_from_tensor(rs.tensor, &meta)) {
+                    input.audio.clips[slot] = meta;
+                }
+            }
+        }
+        if (input.audio.clips.size() == 1) {
+            input.audio.active_source = input.audio.clips.begin()->first;
+        }
+    }
     return input;
 }
 
@@ -4135,32 +4150,6 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         }
                         if (!omit_legacy_hover) hovered = &hit->second;
                     }
-                    if (caliper_audio::enabled() && !panel_preview &&
-                        ui_states_->audio_sync.loaded.has_value() &&
-                        ui_states_->audio_sync.loaded->panel_id == panel_id) {
-                        const std::string active_slot = ui_states_->audio_sync.loaded->slot;
-                        const auto rit = ui_data.raw_sources.find(active_slot);
-                        if (rit == ui_data.raw_sources.end() ||
-                            !audio_clip_data_from_tensor(rit->second.tensor)) {
-                            audio_engine_.pause();
-                            audio_engine_.clear_clip();
-                            ui_states_->audio_sync.reset();
-                        } else {
-                            const auto cur_id =
-                                UiPanelStates::make_audio_track_identity(panel_id, active_slot, rit->second);
-                            if (cur_id != *ui_states_->audio_sync.loaded) {
-                                audio_engine_.pause();
-                                if (auto clip = audio_clip_data_from_tensor(rit->second.tensor)) {
-                                    audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/true);
-                                    ui_states_->audio_sync.loaded = cur_id;
-                                    if (history_) {
-                                        const caliper_builder::CursorState cur = history_->cursor();
-                                        ui_states_->audio_sync.cursor_step = cur.live ? cur.latest : cur.step;
-                                    }
-                                }
-                            }
-                        }
-                    }
                     auto input = build_ui_frame_input(
                         shown, panel_id, *prog, ce.resolved, content, ui_states_->frame_counter,
                         /*viewer_only=*/panel_preview, values_, history_, ui_data, hovered,
@@ -4171,14 +4160,31 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     input.run_state = ui_states_->run_state;
                     input.run = displayed_run;
                     input.held_mark_in_chrome = title_strip;
+
                     if (caliper_audio::enabled()) {
-                        input.audio.enabled = true;
-                        input.audio.clips = ui_data.audio.clips;
-                        if (input.audio.clips.empty()) {
-                            for (const auto& [slot, rs] : ui_data.raw_sources) {
-                                caliper_ui::UiAudioClipMeta meta;
-                                if (audio_clip_meta_from_tensor(rs.tensor, &meta)) {
-                                    input.audio.clips[slot] = meta;
+                        if (!panel_preview &&
+                            ui_states_->audio_sync.loaded.has_value() &&
+                            ui_states_->audio_sync.loaded->panel_id == panel_id) {
+                            const std::string active_slot = ui_states_->audio_sync.loaded->slot;
+                            const auto rit = ui_data.raw_sources.find(active_slot);
+                            if (rit == ui_data.raw_sources.end() ||
+                                !audio_clip_data_from_tensor(rit->second.tensor)) {
+                                audio_engine_.pause();
+                                audio_engine_.clear_clip();
+                                ui_states_->audio_sync.reset();
+                            } else {
+                                const auto cur_id =
+                                    UiPanelStates::make_audio_track_identity(panel_id, active_slot, rit->second);
+                                if (cur_id != *ui_states_->audio_sync.loaded) {
+                                    audio_engine_.pause();
+                                    if (auto clip = audio_clip_data_from_tensor(rit->second.tensor)) {
+                                        audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/true);
+                                        ui_states_->audio_sync.loaded = cur_id;
+                                        if (history_) {
+                                            const caliper_builder::CursorState cur = history_->cursor();
+                                            ui_states_->audio_sync.cursor_step = cur.live ? cur.latest : cur.step;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4188,15 +4194,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                             input.audio.active_source = ui_states_->audio_sync.loaded->slot;
                             input.audio.playing = audio_engine_.playing();
                             input.audio.position_s = audio_engine_.position();
-                        } else {
-                            input.audio.playing = false;
-                            input.audio.position_s = 0.0;
-                            if (input.audio.clips.size() == 1) {
-                                input.audio.active_source = input.audio.clips.begin()->first;
-                            }
                         }
-                    } else {
-                        input.audio = caliper_ui::UiAudioInfo{};
                     }
 
                     // Scene uniforms use private values until the complete frame is visible.
