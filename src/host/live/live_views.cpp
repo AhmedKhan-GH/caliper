@@ -23,6 +23,7 @@
 //                    (their imports are released then). A CPU payload is copied
 //                    by the layer at apply and is free at once.
 //   SERIES/HISTOGRAM copied at apply; always 1.
+#include "caliper/live_net.h"
 #include "caliper/live_views.h"
 
 #include "embed/embed_core.h"
@@ -81,6 +82,7 @@ const char* kind_name(int32_t k) {
         case CALIPER_LIVE_KIND_SERIES:    return "series";
         case CALIPER_LIVE_KIND_HISTOGRAM: return "histogram";
         case kKindScene:                  return "scene";
+        case kKindAudio:                  return "audio";
         default:                          return "?";
     }
 }
@@ -780,6 +782,97 @@ bool set_payload_map(CaliperCore* core, const char* name, const caliper_live::Pa
     View* v = core ? find(core, name) : nullptr;
     if (!v) return false;
     v->map = map;
+    return true;
+}
+
+bool audio_apply(CaliperCore* core, const std::string& name, const caliper_live::Snapshot& snap,
+                 std::string* why) {
+    auto afail = [&](const std::string& w) {
+        if (why) *why = w;
+        return false;
+    };
+    if (!core) return afail("audio_apply: null core");
+    if (name.empty()) return afail("audio_apply: name must be non-empty");
+    if (snap.kind != CALIPER_LIVE_KIND_AUDIO) return afail("audio_apply: kind must be CALIPER_LIVE_KIND_AUDIO");
+    if (snap.dtype != CALIPER_DT_F32 || snap.ndim != 2)
+        return afail("audio_apply: audio payload must be 2-D f32 (F, C)");
+    const int64_t frames = snap.shape[0];
+    const int64_t channels = snap.shape[1];
+    if (frames < 1 || frames > (int64_t)CALIPER_NET_AUDIO_MAX_FRAMES ||
+        channels < 1 || channels > (int64_t)CALIPER_NET_AUDIO_MAX_CHANNELS)
+        return afail("audio_apply: invalid frames or channels");
+    if ((uint64_t)frames > CALIPER_NET_RESOURCE_MAX_BYTES / ((uint64_t)channels * sizeof(float)))
+        return afail("audio_apply: payload exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+    if (snap.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || snap.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)
+        return afail("audio_apply: sample_rate must be in 8000..192000");
+    if (!snap.host_base) return afail("audio_apply: host_base is null");
+
+    const auto t0 = std::chrono::steady_clock::now();
+    CaliperLiveViewsState* S = state(core);
+    View* v = find(core, name.c_str());
+    if (S->paused) {
+        if (!v) {
+            auto nv = std::make_unique<View>();
+            nv->name = name;
+            nv->kind = kKindAudio;
+            v = nv.get();
+            S->views.push_back(std::move(nv));
+        }
+        ++v->dropped;
+        return true;
+    }
+
+    std::unique_ptr<View> fresh;
+    View* target = v;
+    if (!v || v->kind != kKindAudio) {
+        fresh = std::make_unique<View>();
+        fresh->name = name;
+        fresh->kind = kKindAudio;
+        if (v) {
+            fresh->placed = v->placed;
+            fresh->pos_x = v->pos_x;
+            fresh->pos_y = v->pos_y;
+            fresh->size_x = v->size_x;
+            fresh->size_y = v->size_y;
+        }
+        target = fresh.get();
+    }
+
+    const size_t total_floats = static_cast<size_t>(frames) * static_cast<size_t>(channels);
+    const uint8_t* src = static_cast<const uint8_t*>(snap.host_base) + snap.byte_offset;
+    target->audio_samples.resize(total_floats);
+    std::memcpy(target->audio_samples.data(), src, total_floats * sizeof(float));
+    target->audio_sample_rate = snap.sample_rate;
+    target->audio_frames = frames;
+    target->audio_channels = static_cast<int32_t>(channels);
+    target->count = frames;
+    target->path = "cpu-read";
+    target->imported = false;
+
+    caliper_stats::begin_update(core, name);
+    caliper_stats::note_copy(core, name, static_cast<uint64_t>(total_floats) * sizeof(float));
+
+    if (fresh) {
+        if (v) {
+            release_typed(core, *v);
+            for (auto& p : S->views)
+                if (p.get() == v) {
+                    p = std::move(fresh);
+                    break;
+                }
+        } else {
+            S->views.push_back(std::move(fresh));
+        }
+    }
+    View& t = *find(core, name.c_str());
+    if (t.creates == 0) t.creates = 1;
+    ++t.updates;
+    t.seq = snap.seq;
+    t.stamp_ns = snap.stamp_ns;
+    t.step = snap.step;
+    const uint64_t now = now_ns();
+    t.latency_ms = (snap.stamp_ns && now > snap.stamp_ns) ? (double)(now - snap.stamp_ns) * 1e-6 : 0.0;
+    t.last_apply_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return true;
 }
 

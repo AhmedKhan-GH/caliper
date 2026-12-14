@@ -12,6 +12,7 @@
 #include "live/scene_queue.h"
 
 #include "../../caliper_versions.gen.h"
+#include "audio/audio_gate.h"
 #include "live/live_shm.h"   // now_ns
 #include "net/wire.h"
 #include "net/ws.h"
@@ -85,6 +86,7 @@ struct SlotMeta {
     uint64_t seq = 0;        // the local publish counter
     uint64_t stamp_ns = 0;
     int64_t  step = INT64_MIN;   // the step stamp; INT64_MIN when none
+    uint32_t sample_rate = 0;    // audio sample rate in Hz, 0 for non-audio
     uint64_t copied = 0;     // bytes received into the slot (Snapshot::copied_bytes)
 };
 
@@ -741,6 +743,7 @@ private:
         out->seq = m.seq;
         out->stamp_ns = m.stamp_ns;
         out->step = m.step;
+        out->sample_rate = m.sample_rate;
         out->map = s.map.axes.empty() ? nullptr : &s.map;
         out->copied_bytes = m.copied;
     }
@@ -865,6 +868,7 @@ private:
                                           CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_INTERVENTIONS, CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
                                           CALIPER_NET_CAP_TIMELINES, CALIPER_NET_CAP_RESOURCES, CALIPER_NET_CAP_SCENE_PIECES,
                                           CALIPER_NET_CAP_FINISHED_RUNS};
+                        if (caliper_audio::enabled()) h.capabilities.push_back(CALIPER_NET_CAP_AUDIO);
                         Json sw = Json::object();
                         sw.set("name", "caliper-app");
                         sw.set("version", CALIPER_VERSION_PRODUCT);
@@ -1546,7 +1550,8 @@ private:
         std::vector<std::shared_ptr<NetView>> next;
         for (const wire::ViewInfo& vi : v.list) {
             if ((vi.kind < CALIPER_LIVE_KIND_HEATMAP || vi.kind > CALIPER_LIVE_KIND_HISTOGRAM) &&
-                vi.kind != CALIPER_NET_KIND_SCENE)
+                vi.kind != CALIPER_NET_KIND_SCENE &&
+                !(vi.kind == CALIPER_NET_KIND_AUDIO && caliper_audio::enabled()))
                 continue;
             std::shared_ptr<NetView> keep;
             if (same_session)
@@ -1644,6 +1649,7 @@ private:
                         " for a view of kind " + std::to_string(v.kind));
             return;
         }
+        if (s.kind == CALIPER_NET_KIND_AUDIO && !caliper_audio::enabled()) return;
         const wire::Section& d = s.data;
         if (d.encoding != CALIPER_NET_ENCODING_RAW || (s.aux && s.aux->encoding != CALIPER_NET_ENCODING_RAW)) {
             unsupported(v.name, "section encoding " + std::to_string(d.encoding));
@@ -1665,6 +1671,7 @@ private:
         m.vmin = (float)s.vmin;
         m.vmax = (float)s.vmax;
         m.stamp_ns = s.stamp_ns;
+        m.sample_rate = v.kind == CALIPER_LIVE_KIND_AUDIO ? s.sample_rate : 0u;
         // The step is the first value of the stamp, when VIEWS listed the sequence `step` first.
         if (timelines_listed_ && s.stamp && s.stamp->is(CALIPER_NET_DTYPE_I64, 1) && s.stamp->shape[0] >= 1) {
             int64_t step = 0;
@@ -1750,6 +1757,7 @@ private:
             snapshot.ndim = m.ndim;
             std::copy(std::begin(m.shape), std::end(m.shape), snapshot.shape);
             snapshot.step = m.step;
+            snapshot.sample_rate = m.sample_rate;
             snapshot.map = &slot.map;
             snapshot.copied_bytes = payload;
             std::lock_guard<std::mutex> lock(retention_->mutex);

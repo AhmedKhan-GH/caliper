@@ -16,8 +16,15 @@
 // reference drops. The MTLBuffer's deallocator does the munmap, so pages that a
 // still-running GPU command buffer references outlive the segment object.
 #include "caliper/live.h"
+#include "caliper/live_net.h"
 #include "live/live_metal.h"
 #include "live/live_shm.h"
+
+static_assert(sizeof(CaliperLiveSlotMeta) == 72, "CaliperLiveSlotMeta size must match protocol v2");
+static_assert(offsetof(CaliperLiveSlotMeta, sample_rate) == 68, "CaliperLiveSlotMeta::sample_rate offset");
+static_assert(sizeof(CaliperLiveViewEntry) == 200, "CaliperLiveViewEntry size must match protocol v2");
+static_assert(sizeof(CaliperLiveSegmentHeader) == 440, "CaliperLiveSegmentHeader size must match protocol v2");
+static_assert(sizeof(CaliperLivePublish) == 56, "CaliperLivePublish size must match protocol v2");
 
 #include <algorithm>
 #include <atomic>
@@ -377,6 +384,14 @@ CaliperLiveSegment* caliper_live_client_add_view(CaliperLiveClient* c,
                                                                  : "a histogram is a 1-D f32 (B,) of bin counts");
             if (d->shape[0] < 1 || d->shape[0] > (1 << 24)) return vfail("length must be in 1..16777216");
             break;
+        case CALIPER_LIVE_KIND_AUDIO:
+            if (d->dtype != CALIPER_DT_F32 || d->ndim != 2 ||
+                d->shape[0] < 1 || d->shape[0] > (int64_t)CALIPER_NET_AUDIO_MAX_FRAMES ||
+                d->shape[1] < 1 || d->shape[1] > (int64_t)CALIPER_NET_AUDIO_MAX_CHANNELS)
+                return vfail("audio is a 2-D f32 (F,C) with F >= 1 and C in {1, 2}");
+            if ((uint64_t)d->shape[0] > CALIPER_NET_RESOURCE_MAX_BYTES / ((uint64_t)d->shape[1] * sizeof(float)))
+                return vfail("audio payload exceeds CALIPER_NET_RESOURCE_MAX_BYTES");
+            break;
         default:
             return vfail("unknown view kind " + std::to_string(d->kind));
     }
@@ -684,6 +699,12 @@ static int publish_impl(CaliperLiveSegment* s, int slot, const CaliperLivePublis
     meta.stats_count = m->stats_count > 0
                            ? std::min<int32_t>(m->stats_count, (int32_t)(h->stats_bytes / sizeof(float)))
                            : 2;
+    if (s->kind != CALIPER_LIVE_KIND_AUDIO) {
+        meta.sample_rate = 0;
+    } else if (meta.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ ||
+               meta.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ) {
+        return fail(0, "live_publish: audio slot sample_rate must be in 8000..192000");
+    }
     store_seqcst(&h->published_slot, (uint32_t)slot);   // releases the meta above
     store_release(&h->stamp_ns, m->stamp_ns);
     store_release(&h->seq, seq);
@@ -701,6 +722,17 @@ int caliper_live_segment_publish_slot(CaliperLiveSegment* s, int slot, const Cal
 
 void caliper_live_segment_abandon(CaliperLiveSegment* s, int slot) {
     if (s && slot >= 0 && slot < (int)s->layout.slot_count) s->inflight &= ~(1u << slot);
+}
+
+int caliper_live_segment_set_audio_rate(CaliperLiveSegment* s, int slot, uint32_t sample_rate) {
+    if (!s || s->removed) return fail(0, "live_set_audio_rate: segment removed");
+    if (s->kind != CALIPER_LIVE_KIND_AUDIO) return fail(0, "live_set_audio_rate: view is not audio");
+    if (slot < 0 || slot >= (int)s->layout.slot_count)
+        return fail(0, "live_set_audio_rate: slot " + std::to_string(slot) + " out of range");
+    if (sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)
+        return fail(0, "live_set_audio_rate: sample_rate must be in 8000..192000");
+    s->hdr->slot[slot].sample_rate = sample_rate;
+    return 1;
 }
 
 }  // extern "C"

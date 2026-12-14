@@ -575,12 +575,32 @@ void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const Pa
     json series = json::object();
     json tensors = json::object();
     json raw_sources = json::object();
+    json audio_sources = json::object();
     json tables = json::object();
     for (const SlotData& s : d.slots) {
         if (s.index != 0) continue;
 
         if (s.kind == SlotData::Kind::tensor && s.tensor.valid()) {
             const TensorData& t = s.tensor;
+            if (t.sample_rate_hz() > 0) {
+                if (t.dtype() == DType::f32 && t.rank() == 2 && t.shape()[0] >= 1 &&
+                    (t.shape()[1] == 1 || t.shape()[1] == 2)) {
+                    const std::int64_t frames = t.shape()[0];
+                    const std::int64_t channels = t.shape()[1];
+                    const std::uint32_t sample_rate = t.sample_rate_hz();
+                    const double duration_s = static_cast<double>(frames) / static_cast<double>(sample_rate);
+                    const std::optional<std::int64_t> audio_step = s.step ? s.step : s.snapshot_step;
+                    audio_sources[s.slot] = {{"source", s.source.empty() ? s.slot : s.source},
+                                             {"slot", s.slot},
+                                             {"sample_rate", sample_rate},
+                                             {"channels", channels},
+                                             {"frames", frames},
+                                             {"duration_s", duration_s},
+                                             {"step", audio_step ? json(*audio_step) : json(nullptr)},
+                                             {"generation", s.generation}};
+                }
+                continue;
+            }
             const std::uint64_t total = t.numel();
             // The browser keeps raw tensor bytes outside the Luau heap. Its WireArray
             // decoder accepts at most 32 MiB of base64 for one source.
@@ -690,6 +710,7 @@ void encode_ui(Encoded& e, const blueprint::Panel&, const PanelData& d, const Pa
         series[s.slot] = {{"x", vector_json(l.x)}, {"y", vector_json(l.y)}};
     }
     e.data = {{"series", std::move(series)}, {"tensors", std::move(tensors)}, {"raw_sources", std::move(raw_sources)}, {"tables", std::move(tables)}};
+    if (!audio_sources.empty()) e.data["audio_sources"] = std::move(audio_sources);
 }
 
 }  // namespace
