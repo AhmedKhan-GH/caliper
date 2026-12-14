@@ -17,9 +17,9 @@ The app sends each program of the open blueprint to the script that it is attach
 
 ## Linux CUDA Inputs
 
-The Linux producer needs a build with the Vulkan backend and the Python producer module. The CUDA and Vulkan devices must have the same UUID. All tensor inputs of one pass must use one CUDA device.
+The [Linux wheel](../development/setup-and-build.md#linux-training-build) includes `caliper._producer`, which runs WGSL compute passes on Vulkan. The CUDA and Vulkan devices must have the same UUID. All tensor inputs of one pass must use one CUDA device.
 
-Caliper can import a contiguous tensor from its registered host memory or its Vulkan memory pool. The producer retains the allocation and reads the tensor in place. A CUDA address alone does not identify compatible memory. The producer returns `program.import_refused` for an unsupported allocation. If the Vulkan device fails, allocate new pool tensors on the replacement device.
+Caliper can import a contiguous tensor from its registered host memory or its Vulkan memory pool. The producer retains the allocation and reads the tensor in place. The default PyTorch CUDA allocator does not supply either type of storage. The producer returns `program.import_refused` for an unsupported allocation. If the Vulkan device fails, allocate new pool tensors on the replacement device.
 
 A remote install can stay in `waiting` until the next model step or paused pass. The model thread owns the CUDA allocations and creates the runtime. Before a pass, the producer waits for the CUDA writes to finish.
 
@@ -101,7 +101,7 @@ Without the compiler library, `program.create` applies the edit with the warning
 | `memory_bytes`, `memory_limit_bytes` | The memory in use and its budget |
 | `error`, `warning`, `sha256` | The last error and any active warning as `code`, `message`, `line` and `column`, and the SHA-256 of the source that the runtime executes |
 
-The state `review` belongs to a blueprint from someone else. The object `provenance` of the blueprint marks such a blueprint, and a program in it runs only when its SHA-256 is in the list `reviewed`. No command writes `provenance`. The review card that adds a hash is not built yet.
+A program from a [foreign blueprint](pieces.md#foreign-blueprints) stays in `review` until `provenance.reviewed` contains its source hash. For a piece, the person selects **Approve piece** in Caliper App to record that hash. Agents cannot approve a piece through `provenance.approve`.
 
 ## Program Events
 

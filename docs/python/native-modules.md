@@ -4,7 +4,7 @@ kind: concept
 
 # Native Modules
 
-On macOS, Caliper Py contains four native extensions for rendering, shared memory, network I/O, and GPU compute. On Linux, the [training wheel](../development/setup-and-build.md#linux-training-build) contains the network extension `caliper._netio`. Each extension loads when a script uses its feature.
+The [Linux wheel](../development/setup-and-build.md#linux-training-build) includes three native extensions. `caliper._netio` sends network streams, `caliper._live` manages local sessions, and `caliper._producer` runs GPU programs. The macOS wheel also includes `caliper._native` for windows and offscreen views. Each extension loads when a script uses its feature.
 
 ```mermaid
 flowchart TB
@@ -14,9 +14,9 @@ flowchart TB
     pkg -->|serve, connect| netio["caliper._netio"]
     pkg -->|GPU derive passes| prod["caliper._producer"]
     native --> embed["Caliper C++ View Part C Interface"]
-    live --> shm["POSIX Shared Memory and Metal"]
+    live --> shm["POSIX Shared Memory"]
     netio --> ws["Caliper Net WebSocket"]
-    prod --> wgsl["caliper-wgsl and Metal Compute"]
+    prod --> wgsl["caliper-wgsl and Vulkan or Metal"]
 ```
 
 Each native extension isolates one runtime subsystem behind a narrow nanobind boundary so importing `caliper` stays fast and never pulls in AppKit, GLFW, Metal, or PyTorch prematurely.
@@ -28,7 +28,7 @@ Each native extension isolates one runtime subsystem behind a narrow nanobind bo
 | `caliper._native` | `python/src/_native.mm` | In-process `libcaliper` core, window, offscreen canvas, and Metal rendering | `caliper.window()`, `caliper.offscreen()`, or native constants |
 | `caliper._live` | `python/src/_live.cpp` | POSIX shared-memory live session client, DLPack slots, and discovery | First view call (default) or `caliper.session()` |
 | `caliper._netio` | `python/src/_netio.cpp` | GIL-free WebSocket server and hub client for the Caliper Net wire protocol | `caliper.serve()` or `caliper.connect()` |
-| `caliper._producer` | `python/src/_producer.mm` | Headless Metal WGSL derive runtime for sandboxed pieces and operators | First GPU program or piece sent to a watched run |
+| `caliper._producer` | `python/src/_producer.cpp` (Linux), `python/src/_producer.mm` (macOS) | Headless WGSL compute for programs, pieces, and operators | First GPU program or piece sent to a watched run |
 
 ## Caliper C++ View Part Core
 
@@ -56,8 +56,10 @@ When `caliper._netio` is not built or when `CALIPER_NETIO=0` is set, `caliper.se
 
 ## GPU Derive Runtime
 
-`caliper._producer` binds the producer compute runtime (`src/host/producer/caliper_producer.h`) and loads lazily through `python/caliper/_programs.py` only when a viewer sends a GPU program or piece to a watched script. Scripts that stream ordinary views never load `_producer`.
+`python/caliper/_programs.py` loads `caliper._producer` on demand. Both platforms use `python/src/_producer_binding.inc` to call the runtime in `src/host/producer/`. Scripts that only stream ordinary views do not need this module.
 
-On first use, `Runtime` opens a headless `caliper_gfx::Backend` on the Metal device of the first bound tensor with its own command queue. It compiles WGSL derive shaders through `caliper-wgsl` and enforces three independent read-only guards on model tensors: Naga WGSL validation, binder reflection checks, and read-only `ExternalBuffer` protections.
+On macOS, `Runtime` opens a Metal queue on the device of the first bound tensor. On Linux, the model thread opens a Vulkan queue on the device with the same UUID as the CUDA device. Both backends use `caliper-wgsl` to compile shaders. WGSL validation, the binder, and the graphics layer each enforce read-only access to input tensors.
+
+Linux programs need [compatible CUDA storage](../agents/gpu-programs.md#linux-cuda-inputs). If a tensor uses the default PyTorch CUDA allocator, the producer reports `program.import_refused`. Network streams can still send that tensor.
 
 `_producer` imports PyTorch tensors in place from DLPack capsules without copying bytes, executes due derive passes on its command queue, and hands outputs back as DLPack capsules over runtime-owned buffers. Any sandbox violation or runtime error raises `ProducerError` with a structured error code, source location, and message so the panel displays the refusal without crashing the training script. Build options for all four native modules live in [Setup and Build](../development/setup-and-build.md).

@@ -39,11 +39,13 @@ The following tests validate the graphics layer. `caliper_tests --test-case="gfx
 
 The Linux backend selects the Vulkan device with the same UUID as the CUDA device. It needs Vulkan 1.1 and `VK_EXT_external_memory_host`. The backend loads the driver at run time. It has no window or presentation queue.
 
-The producer owns each host allocation and registers its pages with CUDA. Vulkan checks the address, size, storage usage and memory type before it imports those pages. The allocation must cover the full buffer, including alignment. A descriptor exposes only the requested range. Packed inputs include the last complete word. The producer refuses an unknown owner or an incompatible view.
+For a CUDA memory pool, Vulkan allocates device memory and exports it to CUDA. The model thread limits the pool to the tensors that programs need. External semaphores and queue ownership transfers order CUDA writes and Vulkan reads. The producer never maps pool storage for CPU access.
+
+For the host memory path, the producer owns each host allocation and registers its pages with CUDA. Vulkan checks the address, size, storage usage and memory type before it imports those pages. The allocation must cover the full buffer, including alignment. A descriptor exposes only the requested range. Packed inputs include the last complete word. The producer refuses an unknown owner or an incompatible view.
 
 The caller must complete all CUDA writes before submission. The backend orders compute passes with barriers and retains each allocation until the queue fence signals completion. Check `submit_failure()` after `wait()` before use of a result. A rejected submission has no serial.
 
-The Linux build enables `CALIPER_WITH_VULKAN` by default. For device tests, configure the `release-notorch` preset with `-DCALIPER_TEST_VULKAN_CUDA=ON`. Build and run `caliper_gfx_vulkan_tests` on a compatible device with the Khronos validation layer. This test requires the WGSL compiler and CUDA support for coherent host pages.
+The Linux build enables `CALIPER_WITH_VULKAN` by default. For device tests, configure the `release-notorch` preset with `-DCALIPER_TEST_VULKAN_CUDA=ON`. Build and run `caliper_gfx_vulkan_tests` and `caliper_producer_tests` with the Khronos validation layer. The device tests need the WGSL compiler, the program sandbox, and CUDA support for coherent host pages.
 
 ## Colormap by Keys
 
