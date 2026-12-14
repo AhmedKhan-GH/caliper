@@ -266,7 +266,7 @@ SharedBytes Hub::Impl::controls_for(const Peer& p, const Session& s, const Share
     if (!p.cap_interventions && s.controls_plain) {
         frame = s.controls_plain;
     } else if (p.cap_interventions && compact &&
-               (!s.has_controls_points || p.sent_points_rev == s.controls_points_rev)) {
+               s.has_controls_points && p.sent_points_rev == s.controls_points_rev) {
         frame = compact;
     } else {
         frame = s.controls;

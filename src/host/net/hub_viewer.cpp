@@ -93,6 +93,9 @@ void Hub::Impl::attach(Peer& p, const std::string& sid) {
     if (p.attached == sid) {   // already there: confirm
         Session* s = sid.empty() ? nullptr : &sessions.at(sid);
         p.sent_points_rev = 0;
+        p.pending_controls.reset();
+        p.pending_controls_rev = 0;
+        if (!s) drop_held_controls(p);
         offer_views(p, s);
         if (s) send_state(p, *s);
         return;

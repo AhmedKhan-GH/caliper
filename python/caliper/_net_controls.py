@@ -315,6 +315,9 @@ class ControlsPort:
                     elif not has_iv:
                         ln._iv_points_rev = None
                         ln._iv_points_frame = None
+                    else:
+                        ln._iv_points_rev = None
+                        ln._iv_points_frame = frame if not self.native else None
         for meta in selections.values():
             frame = _wire.encode_frame(_wire.MsgType.SELECTION, meta)
             for ln in links:

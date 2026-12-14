@@ -222,7 +222,7 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
         if (const Json* id = w->session.find("id"); id && id->is_string()) session_ = id->as_string();
     } else if (const auto* v = std::get_if<wire::Views>(&msg)) {
         const std::string next_session = v->session.value_or("");
-        if (!v->session || (!session_.empty() && next_session != session_)) controls_ = json();
+        if (!v->session || next_session != session_) controls_ = json();
         session_ = next_session;
         const Json* first = v->timelines.is_array() && !v->timelines.items().empty() ? &v->timelines.items().front() : nullptr;
         const Json* kind = first && first->is_object() ? first->find("kind") : nullptr;
