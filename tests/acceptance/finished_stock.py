@@ -175,12 +175,20 @@ def values_snapshot(s: Session, name: str) -> dict:
     if name == "class_separation":
         projection = class_projection_values(s)
         inspector = s.call("panel_data", {"panel": "digit_inspector"})["data"]
-        series = inspector["series"]["accuracy"]
-        x = decode_values(series["x"]).copy()
-        y = decode_values(series["y"]).copy()
+        accuracy = inspector["tensors"]["accuracy"]
+        x = decode_values(accuracy["steps"]).copy()
+        y = decode_values(accuracy["values"]).copy()
+        loss = inspector["tensors"]["loss"]
+        lx = decode_values(loss["steps"]).copy()
+        ly = decode_values(loss["values"]).copy()
+        trajectory = inspector["tensors"]["trajectory"]
+        tx = decode_values(trajectory["steps"]).copy()
         return {
             "accuracy_x": ((x.size,), x),
             "accuracy_y": ((y.size,), y),
+            "loss_x": ((lx.size,), lx),
+            "loss_y": ((ly.size,), ly),
+            "trajectory_x": ((tx.size,), tx),
             **projection,
         }
     if name == "stroke_evidence":
@@ -489,11 +497,13 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 except Fail:
                     shape = None
                 accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
+                loss = [source for source in cursor.get("sources", []) if source["id"] == "loss"]
                 accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
-                                             "accuracy": accuracy, "live_shape": shape})
-                return any(source.get("last") == 399 for source in accuracy)
+                                             "accuracy": accuracy, "loss": loss, "live_shape": shape})
+                return (any(source.get("last") == 399 for source in accuracy)
+                        and any(source.get("last") == 399 for source in loss))
             try:
-                s.until("Class Separation final accuracy flush", final_accuracy_ready, 45)
+                s.until("Class Separation final accuracy and loss flush", final_accuracy_ready, 45)
             except Fail as error:
                 live = s.call("catalog_sample", {"id": "live:accuracy", "start": [0], "count": [1]})
                 kept = s.call("catalog_sample", {"id": f"run:{rid}/accuracy", "start": [0], "count": [1]})
@@ -506,15 +516,28 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Class Separation held final accuracy", lambda: (lambda values: values if int(values["accuracy_x"][1][-1]) == 399 else None)
+            s.until("Class Separation held final accuracy and loss",
+                    lambda: (lambda values: values if (values["accuracy_x"][1].size > 0
+                                                       and int(values["accuracy_x"][1][-1]) == 399
+                                                       and values["loss_x"][1].size > 0
+                                                       and int(values["loss_x"][1][-1]) == 399) else None)
                     (values_snapshot(s, "class_separation")), 45)
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "class_separation":
+            # The stock run uses --steps 400 and --probe-every 2 in examples/mnist/demo.toml.
+            batch_steps = np.arange(400)
             steps = final_values["accuracy_x"][1]
             accuracy = final_values["accuracy_y"][1]
-            if steps.size < 2 or int(steps[-1]) != 399 or not np.isfinite(accuracy).all():
-                raise Fail(f"Class Separation final accuracy is incomplete: {steps[-5:]}, {accuracy[-5:]}")
+            if not np.array_equal(steps, batch_steps) or not np.isfinite(accuracy).all():
+                raise Fail(f"Class Separation final accuracy is incomplete: {steps[:5]}..{steps[-5:]}, {accuracy[-5:]}")
+            loss_steps = final_values["loss_x"][1]
+            loss_vals = final_values["loss_y"][1]
+            if not np.array_equal(loss_steps, batch_steps) or not np.isfinite(loss_vals).all():
+                raise Fail(f"Class Separation final loss is incomplete: {loss_steps[:5]}..{loss_steps[-5:]}, {loss_vals[-5:]}")
+            traj_steps = final_values["trajectory_x"][1]
+            if not np.array_equal(traj_steps, [0, 1, *range(2, 401, 2)]):
+                raise Fail(f"Class Separation final digit trace is incomplete: {traj_steps[:5]}..{traj_steps[-5:]}")
         elif spatial is not None:
             landscape = s.call("panel_data", {"panel": "landscape"})["data"]
             final_replies = spatial_replies(s, landscape, 400)
@@ -526,8 +549,8 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             direct_prediction = int(natural_probabilities.argmax())
             curves_at_finish = spatial_curves(s)
             for measure, (steps, accuracy) in curves_at_finish.items():
-                if not steps.size or not np.isfinite(accuracy).all():
-                    raise Fail(f"Spatial Robustness has no complete {measure} history: {steps}, {accuracy}")
+                if not steps.size or int(steps[0]) != 0 or not np.isfinite(accuracy).all():
+                    raise Fail(f"Spatial Robustness has no complete {measure} history from step 0: {steps}, {accuracy}")
         else:
             shape, flat = final_values["eval_result"]
             if len(shape) != 2 or shape[1] != 795:
@@ -604,6 +627,14 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 kept = final_steps <= held_step
                 np.testing.assert_array_equal(actual["accuracy_x"][1], final_steps[kept])
                 np.testing.assert_array_equal(actual["accuracy_y"][1], final_accuracy[kept])
+                final_loss_steps = final_values["loss_x"][1]
+                final_loss = final_values["loss_y"][1]
+                kept_loss = final_loss_steps <= held_step
+                np.testing.assert_array_equal(actual["loss_x"][1], final_loss_steps[kept_loss])
+                np.testing.assert_array_equal(actual["loss_y"][1], final_loss[kept_loss])
+                final_traj_steps = final_values["trajectory_x"][1]
+                kept_traj = final_traj_steps <= held_step
+                np.testing.assert_array_equal(actual["trajectory_x"][1], final_traj_steps[kept_traj])
                 check_class_logits(s, held_step, early_values[name], actual)
         if name == "digit_occlusion":
             check_occlusion_map(s)
