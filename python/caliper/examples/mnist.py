@@ -25,6 +25,7 @@ import argparse
 from contextlib import nullcontext
 import os
 from pathlib import Path
+import struct
 import sys
 import time
 
@@ -33,8 +34,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.optim.lr_scheduler import StepLR
-from torch.utils.data import DataLoader
-from torchvision import datasets, transforms
+from torch.utils.data import DataLoader, Dataset
 
 import caliper
 # --8<-- [end:imports]
@@ -87,20 +87,98 @@ class Net(nn.Module):
 
 
 # --8<-- [start:data]
+_MNIST_RAW_FILES = (
+    "train-images-idx3-ubyte",
+    "train-labels-idx1-ubyte",
+    "t10k-images-idx3-ubyte",
+    "t10k-labels-idx1-ubyte",
+)
+
+
+def _read_idx_images(path: Path) -> torch.Tensor:
+    buf = bytearray(path.read_bytes())
+    if len(buf) < 16:
+        raise ValueError(f"{path}: IDX image header truncated ({len(buf)} bytes)")
+    magic, count, rows, cols = struct.unpack_from(">IIII", buf, 0)
+    if magic != 2051:
+        raise ValueError(f"{path}: unexpected IDX image magic {magic:#010x} (expected 0x00000803)")
+    if rows <= 0 or cols <= 0:
+        raise ValueError(f"{path}: invalid IDX image dimensions ({rows}, {cols})")
+    expected = 16 + count * rows * cols
+    if len(buf) != expected:
+        raise ValueError(f"{path}: expected {expected} bytes for ({count}, {rows}, {cols}) images, got {len(buf)}")
+    if count == 0:
+        return torch.empty((0, rows, cols), dtype=torch.uint8)
+    return torch.frombuffer(memoryview(buf)[16:], dtype=torch.uint8).reshape(count, rows, cols)
+
+
+def _read_idx_labels(path: Path) -> torch.Tensor:
+    buf = bytearray(path.read_bytes())
+    if len(buf) < 8:
+        raise ValueError(f"{path}: IDX label header truncated ({len(buf)} bytes)")
+    magic, count = struct.unpack_from(">II", buf, 0)
+    if magic != 2049:
+        raise ValueError(f"{path}: unexpected IDX label magic {magic:#010x} (expected 0x00000801)")
+    expected = 8 + count
+    if len(buf) != expected:
+        raise ValueError(f"{path}: expected {expected} bytes for {count} labels, got {len(buf)}")
+    if count == 0:
+        return torch.empty((0,), dtype=torch.long)
+    return torch.frombuffer(memoryview(buf)[8:], dtype=torch.uint8).to(dtype=torch.long)
+
+
+class _IdxMnistDataset(Dataset):
+    def __init__(self, root: Path, train: bool, images: torch.Tensor, labels: torch.Tensor) -> None:
+        if images.size(0) != labels.size(0):
+            raise ValueError(
+                f"MNIST image count ({images.size(0)}) does not match label count ({labels.size(0)})"
+            )
+        self.root = str(root)
+        self.train = train
+        self.data = images
+        self.targets = labels
+        self._mean = torch.as_tensor(MNIST_MEAN, dtype=torch.float32).view(-1, 1, 1)
+        self._std = torch.as_tensor(MNIST_STD, dtype=torch.float32).view(-1, 1, 1)
+
+    def __len__(self) -> int:
+        return int(self.data.size(0))
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, int]:
+        image = self.data[index].unsqueeze(0).to(dtype=torch.float32).div(255).sub_(self._mean).div_(self._std)
+        return image, int(self.targets[index])
+
+
 def load_mnist(
     data_dir: Path,
     batch_size: int,
     test_batch_size: int,
-) -> tuple[DataLoader, DataLoader, datasets.MNIST]:
-    """Download MNIST into ``data_dir`` if absent and return train/test loaders."""
-    transform = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize(MNIST_MEAN, MNIST_STD),
-    ])
+) -> tuple[DataLoader, DataLoader, Dataset]:
+    """Load MNIST from local IDX files in ``data_dir``, or download via torchvision if absent."""
     data_dir = data_dir.expanduser()
     data_dir.mkdir(parents=True, exist_ok=True)
-    train_set = datasets.MNIST(root=str(data_dir), train=True, download=True, transform=transform)
-    test_set = datasets.MNIST(root=str(data_dir), train=False, download=True, transform=transform)
+    raw_dir = data_dir / "MNIST" / "raw"
+    if all((raw_dir / name).is_file() for name in _MNIST_RAW_FILES):
+        train_set: Dataset = _IdxMnistDataset(
+            data_dir,
+            True,
+            _read_idx_images(raw_dir / _MNIST_RAW_FILES[0]),
+            _read_idx_labels(raw_dir / _MNIST_RAW_FILES[1]),
+        )
+        test_set: Dataset = _IdxMnistDataset(
+            data_dir,
+            False,
+            _read_idx_images(raw_dir / _MNIST_RAW_FILES[2]),
+            _read_idx_labels(raw_dir / _MNIST_RAW_FILES[3]),
+        )
+    else:
+        from torchvision import datasets, transforms
+
+        transform = transforms.Compose([
+            transforms.ToTensor(),
+            transforms.Normalize(MNIST_MEAN, MNIST_STD),
+        ])
+        train_set = datasets.MNIST(root=str(data_dir), train=True, download=True, transform=transform)
+        test_set = datasets.MNIST(root=str(data_dir), train=False, download=True, transform=transform)
     train_loader = DataLoader(train_set, batch_size=batch_size, shuffle=True)
     test_loader = DataLoader(test_set, batch_size=test_batch_size, shuffle=False)
     return train_loader, test_loader, test_set
@@ -108,7 +186,7 @@ def load_mnist(
 
 
 def make_probe(
-    test_set: datasets.MNIST,
+    test_set: Dataset,
     count: int,
     device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
