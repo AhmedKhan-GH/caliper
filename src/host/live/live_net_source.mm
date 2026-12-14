@@ -1181,6 +1181,12 @@ private:
     void on_controls(const wire::Controls& c) {
         Controls parsed = parse_controls(c);
         std::lock_guard<std::mutex> g(mu_);
+        if (parsed.interventions.is_object() && parsed.interventions.find("points") == nullptr) {
+            const Json* prev = controls_.interventions.is_object()
+                                   ? controls_.interventions.find("points")
+                                   : nullptr;
+            parsed.interventions.set("points", (prev && prev->is_array()) ? *prev : Json::array());
+        }
         parsed.version = controls_.version + 1;
         controls_ = std::move(parsed);
         have_controls_ = true;

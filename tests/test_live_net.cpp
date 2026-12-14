@@ -4852,3 +4852,141 @@ TEST_CASE("live/net: stamped series deltas fill per-value steps and view step wh
     CHECK(steps == std::vector<int64_t>{0, 1, 5, 8, INT64_MIN, INT64_MIN, INT64_MIN, 12});
     CHECK(view_info(core, "loss").step == 12);
 }
+
+TEST_CASE("live/net: compact CONTROLS retains session intervention points and clears them on session change") {
+    std::string no_gpu;
+    CaliperCore* core = net_core(96, 64, &no_gpu);
+    if (!core) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << no_gpu);
+    CoreGuard guard{core};
+
+    FakeProducer p;
+    p.minor = CALIPER_NET_MINOR_3_2;
+    p.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS};
+    p.welcome_control = true;
+    p.start();
+    REQUIRE_MESSAGE(caliper_core_live_attach_url(core, p.url().c_str()) == 1, caliper_core_last_error(core));
+    caliper_live::Source* src = caliper_live_stream(core);
+    REQUIRE(src != nullptr);
+    REQUIRE(poll_until(core, [&] { return p.call([](FakeProducer& f) { return f.sub_of.size(); }) == 5; }));
+
+    auto make_point = [](const char* name) {
+        Json pt = Json::object();
+        pt.set("point", name);
+        pt.set("module", name);
+        pt.set("kind", "module");
+        return pt;
+    };
+    auto make_active = [](const char* name, uint64_t since) {
+        Json act = Json::object();
+        act.set("point", name);
+        act.set("op", "ablate");
+        act.set("state", "active");
+        act.set("since_step", since);
+        return act;
+    };
+
+    // 1. Full CONTROLS with 2 points.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(1));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        Json pts = Json::array();
+        pts.push(make_point("conv1"));
+        pts.push(make_point("fc1"));
+        c.interventions.set("points", pts);
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    caliper_live::Controls st;
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 1; }));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 2);
+
+    // 2. Compact CONTROLS omitting points retains prior points and updates active/step.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(2));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        Json act = Json::array();
+        act.push(make_active("conv1", 2));
+        c.interventions.set("active", act);
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 2; }));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 2);
+    CHECK(st.interventions.find("points")->at(0).find("point")->as_string() == "conv1");
+    REQUIRE(st.interventions.find("active") != nullptr);
+    CHECK(st.interventions.find("active")->size() == 1);
+
+    // 3. Explicit empty points replaces retained points.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(3));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        c.interventions.set("points", Json::array());
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 3; }));
+    REQUIRE(st.interventions.is_object());
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 0);
+
+    // 4. Populate points again, then switch sessions via VIEWS: stale points must not carry over.
+    p.call([&](FakeProducer& f) {
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(4));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        Json pts = Json::array();
+        pts.push(make_point("conv1"));
+        c.interventions.set("points", pts);
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 4; }));
+    REQUIRE(st.interventions.find("points")->size() == 1);
+
+    p.call([&](FakeProducer& f) {
+        wire::Views next;
+        next.session = "clp-test-next";
+        next.views = f.views;
+        f.send(next);
+        wire::Controls c;
+        c.run = Json::object();
+        c.run.set("state", CALIPER_NET_RUN_RUNNING);
+        c.run.set("step", uint64_t(1));
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        c.interventions.set("active", Json::array());
+        f.send(c);
+        return 0;
+    });
+    REQUIRE(poll_until(core, [&] { return src->controls(&st) && st.step == 1 && st.interventions.is_object(); }));
+    REQUIRE(st.interventions.find("points") != nullptr);
+    CHECK(st.interventions.find("points")->size() == 0);
+    guard.close();
+}

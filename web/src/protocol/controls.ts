@@ -219,12 +219,13 @@ function isPointEntry(v: unknown): boolean {
     && (!present(o.type) || isName(o.type)) && (!present(o.shape) || listOf(isSafeUint, MAX_SHAPE_DIMS)(o.shape));
 }
 
-/** CONTROLS' interventions: points (at most MAX_POINTS_LISTED) and active (at most MAX_INTERVENTIONS). */
+/** CONTROLS' interventions: optional points (at most MAX_POINTS_LISTED) and required active (at most MAX_INTERVENTIONS). */
 function isInterventions(v: unknown): boolean {
   if (!isObj(v)) return false;
   const o = v as Record<string, unknown>;
   const source = numberSources.get(o)?.active;
-  return listOf(isPointEntry, MAX_POINTS_LISTED)(o.points) && Array.isArray(o.active) && o.active.length <= MAX_INTERVENTIONS
+  return (o.points === undefined || listOf(isPointEntry, MAX_POINTS_LISTED)(o.points))
+    && Array.isArray(o.active) && o.active.length <= MAX_INTERVENTIONS
     && o.active.every((x, i) => isInterventionSpec(x, true, sourceField(source, i)));
 }
 

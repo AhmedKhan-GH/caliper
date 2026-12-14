@@ -75,11 +75,15 @@ def peer_caps(announced) -> frozenset:
     return _CAPS & frozenset(announced or ())
 
 
-def _for_peer(meta: dict, link) -> dict:
+def _for_peer(meta: dict, link, include_points: bool = True) -> dict:
     """A CONTROLS meta limited to the capabilities that ``link`` announced."""
     out = meta
-    if "interventions" in meta and _wire.CAP_INTERVENTIONS not in link.caps:
-        out = {k: v for k, v in out.items() if k != "interventions"}
+    if "interventions" in meta:
+        if _wire.CAP_INTERVENTIONS not in link.caps:
+            out = {k: v for k, v in out.items() if k != "interventions"}
+        elif not include_points and "points" in meta["interventions"]:
+            iv = {k: v for k, v in meta["interventions"].items() if k != "points"}
+            out = {**out, "interventions": iv}
     if "params" in out and _wire.CAP_TEXT_PARAMS not in link.caps:
         out = {**out, "params": [p for p in out["params"] if p["type"] != _wire.PARAM_TEXT]}
     if (out.get("run", {}).get("state") == _wire.RUN_FINISHED and
@@ -115,13 +119,18 @@ class ControlsPort:
         _controls.CONTROLS.wait_hooks.append(self._before_wait)
 
     # -- what caliper._controls calls (any thread) ---------------------------------------
-    def broadcast(self, type_, meta, after_data: bool = False) -> None:
+    def broadcast_controls(self, meta, after_data: bool = False, points_rev=None) -> None:
         with self._lock:
-            if int(type_) == _wire.MsgType.CONTROLS:
-                self._controls = meta
-                self._after_data = self._after_data or after_data
-            else:
-                self._selections[meta["space"]] = meta
+            self._controls = (meta, points_rev)
+            self._after_data = self._after_data or after_data
+        self._kick()
+
+    def broadcast(self, type_, meta, after_data: bool = False) -> None:
+        if int(type_) == _wire.MsgType.CONTROLS:
+            self.broadcast_controls(meta, after_data=after_data, points_rev=None)
+            return
+        with self._lock:
+            self._selections[meta["space"]] = meta
         self._kick()
 
     def reply(self, conn, meta) -> None:
@@ -207,14 +216,27 @@ class ControlsPort:
 
     def on_attach(self, link) -> None:
         """``link`` was attached: its state follows the VIEWS of the attachment."""
-        for type_, meta in self.route.snapshot_state():
+        link._iv_points_rev = None
+        link._iv_points_frame = None
+        items, points_rev = self.route.snapshot_state_with_rev()
+        for type_, meta in items:
             cap = _wire.CAP_CONTROLS if type_ == _wire.MsgType.CONTROLS else _wire.CAP_SELECTION
             if cap in link.caps:
-                frame = _wire.encode_frame(type_, _for_peer(meta, link))
+                if type_ == _wire.MsgType.CONTROLS:
+                    frame = _wire.encode_frame(type_, _for_peer(meta, link, include_points=True))
+                else:
+                    frame = _wire.encode_frame(type_, meta)
                 if self.native:
                     self.server.nio.send_after_views(link.conn, frame)
                 else:
                     self._send(link, frame)           # the VIEWS marker is already queued
+                if (type_ == _wire.MsgType.CONTROLS
+                        and _wire.CAP_INTERVENTIONS in link.caps
+                        and "interventions" in meta
+                        and points_rev is not None):
+                    link._iv_points_rev = points_rev
+                    if not self.native:
+                        link._iv_points_frame = frame
         self.programs.on_attach(link)
 
     def annotate(self, entries: list) -> list:
@@ -255,15 +277,44 @@ class ControlsPort:
             return
         links = [ln for ln in list(self.server.producer.links) if ln.attached and not ln.closed]
         if controls is not None:
-            frames = {}                               # with or without "interventions"
+            controls_meta, points_rev = controls
+            has_iv = "interventions" in controls_meta
+            frames = {}                               # by peer capabilities and whether points go out
+            controls_key = (int(_wire.MsgType.CONTROLS),)
             for ln in links:
-                if _wire.CAP_CONTROLS in ln.caps:
-                    meta = _for_peer(controls, ln)
-                    key = (_wire.CAP_INTERVENTIONS in ln.caps, _wire.CAP_TEXT_PARAMS in ln.caps,
-                           _wire.CAP_FINISHED_RUNS in ln.caps)
-                    if key not in frames:
-                        frames[key] = _wire.encode_frame(_wire.MsgType.CONTROLS, meta)
-                    self._send(ln, frames[key])
+                if _wire.CAP_CONTROLS not in ln.caps:
+                    continue
+                has_iv_cap = _wire.CAP_INTERVENTIONS in ln.caps
+                if has_iv and has_iv_cap:
+                    queued_points = (
+                        not self.native
+                        and getattr(ln, "_iv_points_frame", None) is not None
+                        and ln._coalesced.get(controls_key) is ln._iv_points_frame
+                    )
+                    need_points = (
+                        points_rev is None
+                        or getattr(ln, "_iv_points_rev", None) != points_rev
+                        or queued_points
+                    )
+                else:
+                    need_points = False
+                key = (has_iv_cap, need_points, _wire.CAP_TEXT_PARAMS in ln.caps,
+                       _wire.CAP_FINISHED_RUNS in ln.caps)
+                if key not in frames:
+                    frames[key] = _wire.encode_frame(
+                        _wire.MsgType.CONTROLS,
+                        _for_peer(controls_meta, ln, include_points=need_points),
+                    )
+                frame = frames[key]
+                self._send(ln, frame)
+                if has_iv_cap:
+                    if has_iv and points_rev is not None:
+                        ln._iv_points_rev = points_rev
+                        if not self.native:
+                            ln._iv_points_frame = frame if need_points else None
+                    elif not has_iv:
+                        ln._iv_points_rev = None
+                        ln._iv_points_frame = None
         for meta in selections.values():
             frame = _wire.encode_frame(_wire.MsgType.SELECTION, meta)
             for ln in links:

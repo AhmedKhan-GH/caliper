@@ -97,6 +97,7 @@ bool RunConnection::open(const std::string& link, std::string* error) {
     interpretation_ = false;
     text_params_ = false;
     timelines_listed_ = false;
+    session_.clear();
     controls_ = json();
     interpretation_replies_.clear();
     subscribed_.clear();
@@ -220,6 +221,9 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
         text_params_ = std::find(w->capabilities.begin(), w->capabilities.end(), CALIPER_NET_CAP_TEXT_PARAMS) != w->capabilities.end();
         if (const Json* id = w->session.find("id"); id && id->is_string()) session_ = id->as_string();
     } else if (const auto* v = std::get_if<wire::Views>(&msg)) {
+        const std::string next_session = v->session.value_or("");
+        if (!v->session || (!session_.empty() && next_session != session_)) controls_ = json();
+        session_ = next_session;
         const Json* first = v->timelines.is_array() && !v->timelines.items().empty() ? &v->timelines.items().front() : nullptr;
         const Json* kind = first && first->is_object() ? first->find("kind") : nullptr;
         const Json* name = first && first->is_object() ? first->find("name") : nullptr;
@@ -351,8 +355,19 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
             ser.first += drop;
         }
     } else if (const auto* c = std::get_if<wire::Controls>(&msg)) {
+        json prev_points;
+        if (controls_.is_object() && controls_.contains("interventions") &&
+            controls_["interventions"].is_object() && controls_["interventions"].contains("points") &&
+            controls_["interventions"]["points"].is_array()) {
+            prev_points = controls_["interventions"]["points"];
+        }
         controls_ = json{{"run", from_net(c->run)}, {"params", from_net(c->params)}, {"actions", from_net(c->actions)}};
-        if (!c->interventions.is_null()) controls_["interventions"] = from_net(c->interventions);
+        if (!c->interventions.is_null()) {
+            json iv = from_net(c->interventions);
+            if (iv.is_object() && !iv.contains("points"))
+                iv["points"] = prev_points.is_array() ? std::move(prev_points) : json::array();
+            controls_["interventions"] = std::move(iv);
+        }
     } else if (const auto* cr = std::get_if<wire::ControlReply>(&msg)) {
         Reply rep;
         rep.request_id = cr->request_id;

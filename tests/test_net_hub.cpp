@@ -2848,3 +2848,57 @@ TEST_CASE("net/hub: adding stamps to an existing series keeps its retained byte 
     REQUIRE(w.until([&] { return h.stats().retained_series_bytes >= minimum * row_bytes; }));
     CHECK(h.stats().retained_series_bytes <= o.max_retained_bytes);
 }
+
+TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delivers points to the viewer") {
+    HubRunner h;
+    World w;
+    std::vector<std::string> pcaps = kProducer31;
+    pcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
+    auto p = producer(w, h, "clp-held-iv", 1, 1, pcaps, true);
+    std::vector<std::string> vcaps = kCaps31;
+    vcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
+    auto v = viewer(w, h, vcaps);
+    REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
+    v->subscribe(1, "heat", 1, Json(), 0.2);   // one snapshot per 5 s after a burst of two
+    REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
+    for (int i = 1; i <= 2; ++i) {
+        p->snapshot((float)i);
+        REQUIRE(w.until([&] { return v->snapshots(1).size() == (size_t)i; }));
+    }
+
+    auto send_iv = [&](uint64_t step, bool with_points, const char* pt_name) {
+        wire::Controls c;
+        c.run = obj({{"state", CALIPER_NET_RUN_RUNNING}, {"step", step}});
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        if (with_points) {
+            Json pts = Json::array();
+            pts.push(obj({{"point", pt_name}, {"module", pt_name}, {"kind", "module"}}));
+            c.interventions.set("points", pts);
+        }
+        c.interventions.set("active", Json::array());
+        p->send(c);
+    };
+
+    // Queue a rate-limited snapshot so the next CONTROLS (with new points) is held,
+    // then immediately send a compact CONTROLS (without points) while still held.
+    p->snapshot(3);
+    send_iv(10, true, "conv1");
+    REQUIRE(w.until([&] { return h.stats().controls_held == 1; }));
+    send_iv(11, false, nullptr);
+
+    // When the hold expires, the viewer must receive the latest step AND the new points table.
+    REQUIRE(w.until([&] {
+        const auto* c = v->last<wire::Controls>();
+        const Json* st = c ? c->run.find("step") : nullptr;
+        return st && st->as_double() == 11.0;
+    }, 5000));
+    const wire::Controls* got = v->last<wire::Controls>();
+    REQUIRE(got != nullptr);
+    REQUIRE(got->interventions.is_object());
+    REQUIRE(got->interventions.find("points") != nullptr);
+    REQUIRE(got->interventions.find("points")->size() == 1);
+    CHECK(got->interventions.find("points")->at(0).find("point")->as_string() == "conv1");
+    CHECK(h.stats().retained_control_bytes > 0);
+}

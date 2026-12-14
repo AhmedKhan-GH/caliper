@@ -1087,3 +1087,149 @@ def test_finished_state_is_paused_for_a_peer_without_finished_runs():
     assert meta["run"]["state"] == C.RUN_FINISHED
     assert w.CAP_FINISHED_RUNS in _net_controls.peer_caps([w.CAP_FINISHED_RUNS])
     assert w.CAP_FINISHED_RUNS in _net_controls.capabilities(True)
+
+
+def test_interventions_points_dedup_step1_shapes_and_late_joiner(server, ctl):
+    model = torch.nn.Sequential(torch.nn.Linear(4, 6), torch.nn.ReLU(), torch.nn.Linear(6, 2))
+    x = torch.randn(2, 4)
+    lr = ctl.param("lr", 0.1, min=0.0, max=1.0)
+    svc = ctl.interventions_on(model)
+    iv_caps = CAPS + [w.CAP_INTERVENTIONS]
+
+    async def go():
+        async with Viewer(server, caps=iv_caps) as v1, Viewer(server, caps=CAPS) as v31:
+            c1_init = await v1.expect(w.Controls, lambda m: m.interventions is not None)
+            assert "points" in c1_init.interventions and len(c1_init.interventions["points"]) > 0
+            assert all(p.get("shape") is None for p in c1_init.interventions["points"])
+            c31_init = await v31.expect(w.Controls)
+            assert c31_init.interventions is None
+
+            # Step 1 captures tensor shapes and resends points with shapes.
+            model(x)
+            ctl.step(1)
+            c1_step1 = await v1.expect(
+                w.Controls,
+                lambda m: m.interventions is not None and "points" in m.interventions
+                and any(p.get("shape") is not None for p in m.interventions["points"]),
+            )
+            shaped_points = c1_step1.interventions["points"]
+            assert any(p.get("shape") == [2, 6] for p in shaped_points)
+
+            # Steady-state control update omits points for v1.
+            await v1.send(w.Control(1, w.OP_SET, name="lr", value=0.25))
+            reply = await v1.expect(w.ControlReply, lambda m: m.request_id == 1)
+            assert reply.status == w.STATUS_OK
+            c1_compact = await v1.expect(
+                w.Controls,
+                lambda m: any(p["name"] == "lr" and p.get("pending") == 0.25 for p in m.params),
+            )
+            assert c1_compact.interventions is not None
+            assert "points" not in c1_compact.interventions
+            assert c1_compact.interventions["active"] == []
+
+            # Late joiner receives full points (with shapes) right after VIEWS, then compact updates.
+            async with Viewer(server, caps=iv_caps) as v2:
+                c2_init = await v2.expect(w.Controls, lambda m: m.interventions is not None)
+                assert c2_init.interventions.get("points") == shaped_points
+
+                model(x)
+                ctl.step(2)
+                c1_step2 = await v1.expect(
+                    w.Controls,
+                    lambda m: any(p["name"] == "lr" and p["value"] == 0.25 and "pending" not in p for p in m.params),
+                )
+                c2_step2 = await v2.expect(
+                    w.Controls,
+                    lambda m: any(p["name"] == "lr" and p["value"] == 0.25 and "pending" not in p for p in m.params),
+                )
+                assert c1_step2.interventions is not None and "points" not in c1_step2.interventions
+                assert c2_step2.interventions is not None and "points" not in c2_step2.interventions
+
+            # Turning interventions off resets link state so re-enabling sends points again.
+            svc.remove()
+            c1_off = await v1.expect(w.Controls, lambda m: m.interventions is None)
+            assert c1_off.interventions is None
+
+            svc2 = ctl.interventions_on(torch.nn.Sequential(torch.nn.Linear(4, 3)))
+            try:
+                c1_on = await v1.expect(w.Controls, lambda m: m.interventions is not None)
+                assert "points" in c1_on.interventions and len(c1_on.interventions["points"]) > 0
+            finally:
+                svc2.remove()
+
+            c31_last = await v31.expect(w.Controls, lambda m: any(p["name"] == "lr" and p["value"] == 0.25 for p in m.params))
+            assert c31_last.interventions is None
+            assert lr.value == 0.25
+
+    try:
+        run(go())
+    finally:
+        svc.remove()
+
+
+def test_controls_port_held_frame_does_not_mark_points_sent():
+    import types
+    from caliper import _net_controls
+
+    class _DummyProducer:
+        def __init__(self, links):
+            self.links = links
+            self.pumps = 0
+
+        def pump_once(self):
+            self.pumps += 1
+
+    class _DummyLoop:
+        def call_later(self, delay, fn):
+            pass
+
+        def call_soon_threadsafe(self, fn):
+            pass
+
+    class _DummyLink:
+        def __init__(self):
+            self.caps = frozenset(CAPS + [w.CAP_INTERVENTIONS])
+            self.attached = True
+            self.closed = False
+            self.subs = {}
+            self._coalesced = {}
+            self.pushed = []
+
+        def push(self, frame):
+            self.pushed.append(frame)
+
+    link = _DummyLink()
+    server = types.SimpleNamespace(
+        producer=_DummyProducer([link]),
+        _loop=_DummyLoop(),
+        closed=False,
+    )
+    port = _net_controls.ControlsPort(server, allow=True, native=False)
+    try:
+        port._data_pending = lambda: True
+        meta = {
+            "run": {"state": C.RUN_PAUSED, "step": 1},
+            "params": [],
+            "actions": [],
+            "interventions": {"points": [{"point": "fc", "module": "fc", "kind": "module"}], "active": []},
+        }
+        port.broadcast_controls(meta, after_data=True, points_rev=1)
+        port.flush(final=False)
+        assert port.holding()
+        assert len(link.pushed) == 0
+        assert getattr(link, "_iv_points_rev", None) is None
+
+        port._data_pending = lambda: False
+        port.flush(final=False)
+        assert not port.holding()
+        assert len(link.pushed) == 1
+        assert getattr(link, "_iv_points_rev", None) == 1
+        assert "points" in w.decode_frame(link.pushed[0]).meta["interventions"]
+
+        # Next flush with the same points_rev omits points.
+        port.broadcast_controls(meta, after_data=False, points_rev=1)
+        port.flush(final=False)
+        assert len(link.pushed) == 2
+        assert "points" not in w.decode_frame(link.pushed[1]).meta["interventions"]
+    finally:
+        port.detach()

@@ -92,6 +92,7 @@ size_t Hub::Impl::live_count() const {
 void Hub::Impl::attach(Peer& p, const std::string& sid) {
     if (p.attached == sid) {   // already there: confirm
         Session* s = sid.empty() ? nullptr : &sessions.at(sid);
+        p.sent_points_rev = 0;
         offer_views(p, s);
         if (s) send_state(p, *s);
         return;
@@ -117,6 +118,8 @@ void Hub::Impl::detach_all(Peer& p) {
     // The views, controls, state, selections and draw halves of the session it leaves are not sent.
     p.pending_views = false;
     p.pending_controls.reset();
+    p.sent_points_rev = 0;
+    p.pending_controls_rev = 0;
     p.pending_program_state.reset();
     p.pending_selections.clear();
     p.pending_draw_halves.clear();

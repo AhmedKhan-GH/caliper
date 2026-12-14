@@ -1342,3 +1342,89 @@ TEST_CASE("net/hub 3.2: slow viewer backpressures PROGRAM_STATE, draw halves, an
     CHECK(h.hub->stats().overflow_closes == 0);
     CHECK(h.hub->stats().backpressured > 0);
 }
+
+TEST_CASE("net/hub 3.2: compact CONTROLS forwards without points while late joiners keep the cached points table") {
+    Runner h;
+    World32 w;
+    auto p = cap_producer(w, h, {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS});
+    const std::vector<std::string> with = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS};
+    auto a = scene_viewer(w, h, with);
+    auto b = scene_viewer(w, h, {CALIPER_NET_CAP_CONTROLS});
+
+    // 1. Producer sends full CONTROLS with 2 intervention points.
+    const wire::Controls full = std::get<wire::Controls>(golden32("controls_interventions"));
+    p->send(full);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 1 && b->all<wire::Controls>().size() == 1; }));
+    REQUIRE(a->last<wire::Controls>()->interventions.is_object());
+    REQUIRE(a->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(a->last<wire::Controls>()->interventions.find("points")->size() == 2);
+    CHECK(b->last<wire::Controls>()->interventions.is_null());
+
+    // 2. Producer sends compact CONTROLS (omitting points, updating run step).
+    wire::Controls compact = full;
+    compact.run.set("step", uint64_t(42));
+    compact.interventions.erase("points");
+    p->send(compact);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 2 && b->all<wire::Controls>().size() == 2; }));
+    REQUIRE(a->last<wire::Controls>()->interventions.is_object());
+    CHECK(a->last<wire::Controls>()->interventions.find("points") == nullptr);
+    CHECK(a->last<wire::Controls>()->run.find("step")->as_double() == 42.0);
+    CHECK(b->last<wire::Controls>()->interventions.is_null());
+    CHECK(b->last<wire::Controls>()->run.find("step")->as_double() == 42.0);
+
+    // 3. A late joiner attaches after the compact CONTROLS and receives the merged full points table + latest step.
+    auto late = scene_viewer(w, h, with);
+    REQUIRE(w.until([&] { return late->all<wire::Controls>().size() == 1; }));
+    REQUIRE(late->last<wire::Controls>()->interventions.is_object());
+    REQUIRE(late->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(late->last<wire::Controls>()->interventions.find("points")->size() == 2);
+    CHECK(late->last<wire::Controls>()->run.find("step")->as_double() == 42.0);
+
+    // 4. Subsequent compact CONTROLS goes compact to both already-attached viewers.
+    wire::Controls compact2 = compact;
+    compact2.run.set("step", uint64_t(43));
+    p->send(compact2);
+    REQUIRE(w.until([&] {
+        return a->all<wire::Controls>().size() == 3 && late->all<wire::Controls>().size() == 2;
+    }));
+    CHECK(a->last<wire::Controls>()->interventions.find("points") == nullptr);
+    CHECK(late->last<wire::Controls>()->interventions.find("points") == nullptr);
+    CHECK(late->last<wire::Controls>()->run.find("step")->as_double() == 43.0);
+
+    // 5. Producer updates points (e.g., shape capture): both attached viewers and a new late joiner get the new table.
+    wire::Controls shaped = full;
+    shaped.run.set("step", uint64_t(44));
+    Json extra = Json::object();
+    extra.set("point", "fc2");
+    extra.set("module", "fc2");
+    extra.set("kind", "module");
+    Json pts = *shaped.interventions.find("points");
+    pts.push(extra);
+    shaped.interventions.set("points", pts);
+    p->send(shaped);
+    REQUIRE(w.until([&] {
+        return a->all<wire::Controls>().size() == 4 && late->all<wire::Controls>().size() == 3;
+    }));
+    REQUIRE(a->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(a->last<wire::Controls>()->interventions.find("points")->size() == 3);
+    REQUIRE(late->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(late->last<wire::Controls>()->interventions.find("points")->size() == 3);
+
+    // 6. Turning interventions off clears the cached points table.
+    wire::Controls off = compact2;
+    off.run.set("step", uint64_t(45));
+    off.interventions = Json();
+    p->send(off);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 5; }));
+    CHECK(a->last<wire::Controls>()->interventions.is_null());
+
+    wire::Controls compact_after_off = compact2;
+    compact_after_off.run.set("step", uint64_t(46));
+    p->send(compact_after_off);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 6; }));
+    auto late2 = scene_viewer(w, h, with);
+    REQUIRE(w.until([&] { return late2->all<wire::Controls>().size() == 1; }));
+    REQUIRE(late2->last<wire::Controls>()->interventions.is_object());
+    REQUIRE(late2->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(late2->last<wire::Controls>()->interventions.find("points")->size() == 0);
+}
