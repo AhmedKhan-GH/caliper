@@ -7,9 +7,10 @@
 #include "net/json.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -18,6 +19,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -32,6 +34,8 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <crt_externs.h>
+#include <limits.h>
+#include <sys/attr.h>
 #else
 extern char** environ;
 #endif
@@ -245,19 +249,29 @@ std::string trim_ascii(const std::string& s) {
     return s.substr(start, end - start);
 }
 
+bool is_ascii_alpha(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+bool is_ascii_digit(char c) {
+    return c >= '0' && c <= '9';
+}
+
 std::string lower_ascii(std::string s) {
     for (char& c : s) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
     }
     return s;
 }
 
 bool is_ident_start(char c) {
-    return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+    return is_ascii_alpha(c) || c == '_';
 }
 
 bool is_ident_char(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    return is_ascii_alpha(c) || is_ascii_digit(c) || c == '_';
 }
 
 bool is_valid_py_ident(const std::string& s) {
@@ -265,6 +279,28 @@ bool is_valid_py_ident(const std::string& s) {
     for (size_t i = 1; i < s.size(); ++i) {
         if (!is_ident_char(s[i])) return false;
     }
+    return true;
+}
+
+bool parse_major_minor(const std::string& s,
+                       bool exact_end,
+                       std::string* out_major_minor,
+                       std::string* out_tag_xy) {
+    size_t i = 0;
+    while (i < s.size() && is_ascii_digit(s[i])) ++i;
+    if (i == 0 || i >= s.size() || s[i] != '.') return false;
+    const size_t dot = i;
+    ++i;
+    const size_t minor_start = i;
+    while (i < s.size() && is_ascii_digit(s[i])) ++i;
+    if (i == minor_start) return false;
+    if (exact_end) {
+        if (i != s.size()) return false;
+    } else if (i < s.size() && s[i] != '.') {
+        return false;
+    }
+    if (out_major_minor) *out_major_minor = s.substr(0, i);
+    if (out_tag_xy) *out_tag_xy = s.substr(0, dot) + s.substr(minor_start, i - minor_start);
     return true;
 }
 
@@ -291,13 +327,15 @@ bool read_bounded_file(const fs::path& p, size_t max_bytes, std::string* out) {
     return true;
 }
 
-bool parse_isolated_pyvenv_cfg(const fs::path& cfg_path) {
+bool parse_isolated_pyvenv_cfg(const fs::path& cfg_path, std::string* out_major_minor) {
+    out_major_minor->clear();
     std::string text;
     if (!read_bounded_file(cfg_path, 64u * 1024u, &text)) return false;
 
     bool has_marker = false;
     bool has_include_system = false;
-    bool include_system_is_false = true;
+    bool include_system_is_false = false;
+    std::string major_minor;
 
     size_t pos = 0;
     while (pos < text.size()) {
@@ -314,29 +352,49 @@ bool parse_isolated_pyvenv_cfg(const fs::path& cfg_path) {
                 } else if (key == "include-system-site-packages") {
                     has_include_system = true;
                     include_system_is_false = (lower_ascii(val) == "false");
+                } else if ((key == "version" || key == "version_info") && !val.empty()) {
+                    std::string parsed_mm;
+                    if (!parse_major_minor(val, false, &parsed_mm, nullptr)) return false;
+                    if (!major_minor.empty() && major_minor != parsed_mm) return false;
+                    major_minor = std::move(parsed_mm);
                 }
             }
         }
         pos = (nl == text.size()) ? text.size() : (nl + 1);
     }
-    return has_marker && (!has_include_system || include_system_is_false);
+    // CPython Lib/site.py defaults system_site = "true" when include-system-site-packages is omitted.
+    if (!(has_marker && has_include_system && include_system_is_false)) return false;
+    *out_major_minor = std::move(major_minor);
+    return true;
 }
 
-bool find_single_venv_site_packages(const fs::path& venv_dir, fs::path* out) {
-    out->clear();
+bool is_real_fs_error(fs::file_status st, const std::error_code& ec) {
+    return ec && st.type() != fs::file_type::not_found;
+}
+
+bool find_single_venv_site_packages(const fs::path& venv_dir,
+                                    const std::string& expected_major_minor,
+                                    fs::path* out_sp,
+                                    std::string* out_py_tag_xy) {
+    out_sp->clear();
+    out_py_tag_xy->clear();
     const fs::path lib_dir = venv_dir / "lib";
     std::error_code ec;
-    if (!fs::is_directory(lib_dir, ec) || ec) return false;
+    const fs::file_status lib_st = fs::status(lib_dir, ec);
+    if (is_real_fs_error(lib_st, ec) || lib_st.type() != fs::file_type::directory) return false;
 
     // On multi-lib Linux hosts, fall back if lib64 is a distinct directory rather than a symlink to lib.
     const fs::path lib64_dir = venv_dir / "lib64";
     std::error_code ec64;
-    if (fs::exists(lib64_dir, ec64) && !ec64) {
+    const fs::file_status st64 = fs::symlink_status(lib64_dir, ec64);
+    if (is_real_fs_error(st64, ec64)) return false;
+    if (st64.type() != fs::file_type::not_found) {
         std::error_code eq_ec;
         if (!fs::equivalent(lib64_dir, lib_dir, eq_ec) || eq_ec) return false;
     }
 
     fs::path found;
+    std::string found_dir_name;
     int match_count = 0;
     fs::directory_iterator it(lib_dir, ec);
     if (ec) return false;
@@ -346,46 +404,69 @@ bool find_single_venv_site_packages(const fs::path& venv_dir, fs::path* out) {
         if (name.size() <= 6 || name.rfind("python", 0) != 0) continue;
         const fs::path sp = entry_path / "site-packages";
         std::error_code spec;
-        if (fs::is_directory(sp, spec) && !spec) {
+        const fs::file_status sp_st = fs::status(sp, spec);
+        if (is_real_fs_error(sp_st, spec)) return false;
+        if (sp_st.type() == fs::file_type::directory) {
             found = sp;
+            found_dir_name = name;
             ++match_count;
             if (match_count > 1) return false;
         }
     }
     if (ec || match_count != 1) return false;
-    *out = std::move(found);
+
+    std::string dir_major_minor;
+    std::string py_tag_xy;
+    if (!parse_major_minor(found_dir_name.substr(6), true, &dir_major_minor, &py_tag_xy)) {
+        return false;
+    }
+    if (!expected_major_minor.empty() && dir_major_minor != expected_major_minor) {
+        return false;
+    }
+    *out_sp = std::move(found);
+    *out_py_tag_xy = std::move(py_tag_xy);
     return true;
 }
 
-std::string extract_so_module_stem(const std::string& fname) {
-    if (fname.size() <= 3 || fname.compare(fname.size() - 3, 3, ".so") != 0) return {};
+enum class SoMatchKind {
+    None,
+    Exact,
+    Uncertain,
+};
+
+SoMatchKind classify_so_filename(const std::string& fname,
+                                 const std::string& py_tag_xy,
+                                 std::string* out_stem) {
+    out_stem->clear();
+    if (fname.size() <= 3 || fname.compare(fname.size() - 3, 3, ".so") != 0) {
+        return SoMatchKind::None;
+    }
     const size_t dot = fname.find('.');
-    if (dot == std::string::npos || dot == 0) return {};
-    const std::string suffix = fname.substr(dot);
-    if (suffix != ".so") {
-        if (suffix.size() <= 4 || suffix.find('.', 1) != suffix.size() - 3) return {};
+    if (dot == std::string::npos || dot == 0) {
+        return SoMatchKind::None;
     }
     const std::string stem = fname.substr(0, dot);
-    return is_valid_py_ident(stem) ? stem : std::string();
+    if (!is_valid_py_ident(stem)) {
+        return SoMatchKind::None;
+    }
+    *out_stem = stem;
+    const std::string suffix = fname.substr(dot);
+    if (suffix == ".so" || suffix == ".abi3.so") {
+        return SoMatchKind::Exact;
+    }
+#ifdef __APPLE__
+    if (!py_tag_xy.empty() && suffix == ".cpython-" + py_tag_xy + "-darwin.so") {
+        return SoMatchKind::Exact;
+    }
+#else
+    (void)py_tag_xy;
+#endif
+    return SoMatchKind::Uncertain;
 }
 
-bool dir_has_so_module(const fs::path& dir, const std::string& mod_name, bool* io_error) {
-    *io_error = false;
-    std::error_code ec;
-    fs::directory_iterator it(dir, ec);
-    if (ec) {
-        *io_error = true;
-        return false;
-    }
-    for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
-        const fs::path p = it->path();
-        const std::string stem = extract_so_module_stem(p.filename().string());
-        if (stem != mod_name) continue;
-        std::error_code fec;
-        if (fs::is_regular_file(p, fec) && !fec) return true;
-    }
-    if (ec) *io_error = true;
-    return false;
+bool is_site_customize_entry(const std::string& fname) {
+    return fname == "sitecustomize" || fname == "usercustomize" ||
+           fname.rfind("sitecustomize.", 0) == 0 || fname.rfind("usercustomize.", 0) == 0;
 }
 
 bool is_benign_pth_file(const fs::path& p, const std::string& fname, bool* saw_distutils_shim) {
@@ -406,61 +487,247 @@ bool is_benign_pth_file(const fs::path& p, const std::string& fname, bool* saw_d
     if (active_lines.empty()) return true;
     if (active_lines.size() == 1) {
         const std::string& line = active_lines[0];
+        static constexpr const char* kDistutilsPthWithSemi =
+            "import os; var = 'SETUPTOOLS_USE_DISTUTILS'; "
+            "enabled = os.environ.get(var, 'local') == 'local'; "
+            "enabled and __import__('_distutils_hack').add_shim();";
+        static constexpr const char* kDistutilsPthNoSemi =
+            "import os; var = 'SETUPTOOLS_USE_DISTUTILS'; "
+            "enabled = os.environ.get(var, 'local') == 'local'; "
+            "enabled and __import__('_distutils_hack').add_shim()";
         if (fname == "distutils-precedence.pth" &&
-            line.rfind("import os;", 0) == 0 &&
-            line.find("_distutils_hack") != std::string::npos &&
-            line.find("add_shim()") != std::string::npos &&
-            line.find("sys.") == std::string::npos &&
-            line.find("meta_path") == std::string::npos) {
+            (line == kDistutilsPthWithSemi || line == kDistutilsPthNoSemi)) {
             *saw_distutils_shim = true;
             return true;
         }
         if (fname == "_virtualenv.pth" && line == "import _virtualenv") {
+            *saw_distutils_shim = true;
             return true;
         }
     }
     return false;
 }
 
-bool matches_top_level_def_or_assign(const std::string& line, const std::string& attr) {
-    if (line.empty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#') return false;
+struct DirListing {
+    std::set<std::string> entries;
+    std::map<std::string, std::vector<std::string>> so_by_stem;
+};
 
-    auto skip_ws = [&](size_t i) -> size_t {
-        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
-        return i;
-    };
+void index_so_candidate(const std::string& fname, DirListing* listing) {
+    if (fname.size() <= 3 || fname.compare(fname.size() - 3, 3, ".so") != 0) return;
+    const size_t dot = fname.find('.');
+    if (dot == std::string::npos || dot == 0) return;
+    const std::string stem = fname.substr(0, dot);
+    if (!is_valid_py_ident(stem)) return;
+    listing->so_by_stem[stem].push_back(fname);
+}
 
-    size_t i = 0;
-    if (line.compare(0, 5, "async") == 0 && line.size() > 5 && (line[5] == ' ' || line[5] == '\t')) {
-        i = skip_ws(5);
-        if (line.compare(i, 3, "def") != 0 || i + 3 >= line.size() || (line[i + 3] != ' ' && line[i + 3] != '\t')) {
+const DirListing* list_dir_cached(const fs::path& dir,
+                                  std::map<fs::path, DirListing>* cache,
+                                  bool* io_error) {
+    *io_error = false;
+    auto found = cache->find(dir);
+    if (found != cache->end()) return &found->second;
+
+    DirListing listing;
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    if (ec) {
+        *io_error = true;
+        return nullptr;
+    }
+    for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
+        const std::string fname = it->path().filename().string();
+        listing.entries.insert(fname);
+        index_so_candidate(fname, &listing);
+    }
+    if (ec) {
+        *io_error = true;
+        return nullptr;
+    }
+    auto inserted = cache->emplace(dir, std::move(listing));
+    return &inserted.first->second;
+}
+
+bool dir_has_exact_regular_file(const fs::path& dir,
+                                const DirListing& listing,
+                                const std::string& name,
+                                bool* io_error) {
+    *io_error = false;
+    if (listing.entries.count(name) == 0) return false;
+    std::error_code ec;
+    const fs::file_status st = fs::status(dir / name, ec);
+    if (is_real_fs_error(st, ec)) {
+        *io_error = true;
+        return false;
+    }
+    return st.type() == fs::file_type::regular;
+}
+
+bool dir_has_exact_directory(const fs::path& dir,
+                             const DirListing& listing,
+                             const std::string& name,
+                             bool* io_error) {
+    *io_error = false;
+    if (listing.entries.count(name) == 0) return false;
+    std::error_code ec;
+    const fs::file_status st = fs::status(dir / name, ec);
+    if (is_real_fs_error(st, ec)) {
+        *io_error = true;
+        return false;
+    }
+    return st.type() == fs::file_type::directory;
+}
+
+ProbePresence dir_check_so_module(const fs::path& dir,
+                                  const DirListing& listing,
+                                  const std::string& mod_name,
+                                  const std::string& py_tag_xy) {
+    const auto it = listing.so_by_stem.find(mod_name);
+    if (it == listing.so_by_stem.end()) return ProbePresence::Absent;
+
+    bool saw_exact = false;
+    bool saw_uncertain = false;
+    for (const std::string& fname : it->second) {
+        std::error_code ec;
+        const fs::file_status st = fs::status(dir / fname, ec);
+        if (is_real_fs_error(st, ec)) return ProbePresence::Uncertain;
+        if (st.type() != fs::file_type::regular) continue;
+        std::string stem;
+        const SoMatchKind kind = classify_so_filename(fname, py_tag_xy, &stem);
+        if (kind == SoMatchKind::Exact) {
+            saw_exact = true;
+        } else if (kind == SoMatchKind::Uncertain) {
+            saw_uncertain = true;
+        }
+    }
+    if (saw_exact) return ProbePresence::Present;
+    if (saw_uncertain) return ProbePresence::Uncertain;
+    return ProbePresence::Absent;
+}
+
+bool dir_has_pycache_pyc(const fs::path& dir,
+                         const DirListing& listing,
+                         const std::string& mod_name,
+                         std::map<fs::path, DirListing>* dir_cache,
+                         bool* io_error) {
+    *io_error = false;
+    if (listing.entries.count("__pycache__") == 0) return false;
+    const fs::path pycache_dir = dir / "__pycache__";
+    const DirListing* pc = nullptr;
+    const auto cached = dir_cache->find(pycache_dir);
+    if (cached != dir_cache->end()) {
+        pc = &cached->second;
+    } else {
+        if (!dir_has_exact_directory(dir, listing, "__pycache__", io_error)) {
             return false;
         }
-        i = skip_ws(i + 3);
-        if (line.compare(i, attr.size(), attr) != 0) return false;
-        i = skip_ws(i + attr.size());
-        return i < line.size() && line[i] == '(';
+        pc = list_dir_cached(pycache_dir, dir_cache, io_error);
+        if (!pc) return false;
     }
-    if (line.compare(0, 3, "def") == 0 && line.size() > 3 && (line[3] == ' ' || line[3] == '\t')) {
-        i = skip_ws(3);
-        if (line.compare(i, attr.size(), attr) != 0) return false;
-        i = skip_ws(i + attr.size());
-        return i < line.size() && line[i] == '(';
-    }
-    if (line.compare(0, 5, "class") == 0 && line.size() > 5 && (line[5] == ' ' || line[5] == '\t')) {
-        i = skip_ws(5);
-        if (line.compare(i, attr.size(), attr) != 0) return false;
-        i = skip_ws(i + attr.size());
-        return i < line.size() && (line[i] == '(' || line[i] == ':');
-    }
-    if (line.compare(0, attr.size(), attr) == 0 &&
-        (line.size() == attr.size() || !is_ident_char(line[attr.size()]))) {
-        i = skip_ws(attr.size());
-        if (i < line.size() && line[i] == '=' && (i + 1 >= line.size() || line[i + 1] != '=')) {
-            return true;
+    const std::string prefix = mod_name + ".";
+    for (const std::string& entry : pc->entries) {
+        if (entry.size() > prefix.size() + 4 &&
+            entry.compare(0, prefix.size(), prefix) == 0 &&
+            entry.compare(entry.size() - 4, 4, ".pyc") == 0) {
+            bool file_io_err = false;
+            if (dir_has_exact_regular_file(pycache_dir, *pc, entry, &file_io_err)) {
+                return true;
+            }
+            if (file_io_err) {
+                *io_error = true;
+                return false;
+            }
         }
     }
     return false;
+}
+
+bool is_py_string_prefix(std::string_view tok) {
+    if (tok.empty() || tok.size() > 2) return false;
+    auto lc = [](char c) -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    const char a = lc(tok[0]);
+    if (tok.size() == 1) {
+        return a == 'r' || a == 'u' || a == 'b' || a == 'f';
+    }
+    const char b = lc(tok[1]);
+    return (a == 'r' && (b == 'b' || b == 'f')) ||
+           ((a == 'b' || a == 'f') && b == 'r');
+}
+
+bool is_mutating_dynamic_token(std::string_view tok) {
+    return tok == "globals" || tok == "locals" || tok == "vars" ||
+           tok == "exec" || tok == "eval" || tok == "setattr" ||
+           tok == "delattr" || tok == "import_module" || tok == "__import__" ||
+           tok == "modules" || tok == "__dict__";
+}
+
+bool dir_has_exact_regular_file_scan(const fs::path& dir,
+                                     std::string_view target_name,
+                                     bool* io_error) {
+    *io_error = false;
+#ifdef __APPLE__
+    const fs::path full_path = dir / fs::path(target_name);
+    struct attrlist al{};
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_NAME;
+    struct NameAttrBuf {
+        uint32_t length;
+        attrreference_t name_ref;
+        char name_buf[NAME_MAX + 1];
+    } buf{};
+    if (::getattrlist(full_path.c_str(), &al, &buf, sizeof(buf), FSOPT_NOFOLLOW) == 0) {
+        const size_t ref_off = offsetof(NameAttrBuf, name_ref);
+        if (buf.name_ref.attr_dataoffset >= 0 &&
+            buf.name_ref.attr_length > 0 &&
+            ref_off + static_cast<size_t>(buf.name_ref.attr_dataoffset) + buf.name_ref.attr_length <= sizeof(buf)) {
+            const char* name_ptr = reinterpret_cast<const char*>(&buf.name_ref) + buf.name_ref.attr_dataoffset;
+            const size_t actual_len = ::strnlen(name_ptr, buf.name_ref.attr_length);
+            if (std::string_view(name_ptr, actual_len) != target_name) {
+                return false;
+            }
+            std::error_code ec;
+            const fs::file_status st = fs::status(full_path, ec);
+            if (is_real_fs_error(st, ec)) {
+                *io_error = true;
+                return false;
+            }
+            return st.type() == fs::file_type::regular;
+        }
+    } else {
+        if (errno == ENOENT || errno == ENOTDIR) return false;
+        if (errno != ENOTSUP && errno != EOPNOTSUPP && errno != EINVAL) {
+            *io_error = true;
+            return false;
+        }
+    }
+#endif
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    if (ec) {
+        *io_error = true;
+        return false;
+    }
+    bool found_entry = false;
+    for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
+        if (it->path().filename().native() == target_name) {
+            found_entry = true;
+            break;
+        }
+    }
+    if (ec) {
+        *io_error = true;
+        return false;
+    }
+    if (!found_entry) return false;
+    const fs::file_status st = fs::status(dir / fs::path(target_name), ec);
+    if (is_real_fs_error(st, ec)) {
+        *io_error = true;
+        return false;
+    }
+    return st.type() == fs::file_type::regular;
 }
 
 ProbePresence probe_py_file_top_level_attr(const fs::path& init_py,
@@ -476,122 +743,429 @@ ProbePresence probe_py_file_top_level_attr(const fs::path& init_py,
     }
     const std::string& text = it->second;
 
-    char triple_quote = 0;
-    bool defined_top_level = false;
-    bool saw_del_attr = false;
-    bool saw_attr_token = false;
-    bool saw_dynamic = false;
-    bool uncertain_syntax = false;
-
-    size_t pos = 0;
-    while (pos < text.size()) {
-        size_t nl = text.find('\n', pos);
-        if (nl == std::string::npos) nl = text.size();
-        size_t line_end = nl;
-        if (line_end > pos && text[line_end - 1] == '\r') --line_end;
-        const std::string line = text.substr(pos, line_end - pos);
-        pos = (nl == text.size()) ? text.size() : (nl + 1);
-
-        if (triple_quote == 0 && matches_top_level_def_or_assign(line, attr)) {
-            defined_top_level = true;
-        }
-
-        std::string prev_ident;
-        bool in_del_stmt = false;
-        size_t i = 0;
-        while (i < line.size()) {
-            if (triple_quote != 0) {
-                if (line[i] == '\\') {
-                    if (i + 1 >= line.size()) break;
-                    i += 2;
-                    continue;
+    // Defer BOM, NUL bytes, and PEP 263 coding cookies to Tier 2 ast.parse(bytes).
+    if (text.size() >= 3 &&
+        static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB &&
+        static_cast<unsigned char>(text[2]) == 0xBF) {
+        return ProbePresence::Uncertain;
+    }
+    if (text.size() >= 2 &&
+        ((static_cast<unsigned char>(text[0]) == 0xFF && static_cast<unsigned char>(text[1]) == 0xFE) ||
+         (static_cast<unsigned char>(text[0]) == 0xFE && static_cast<unsigned char>(text[1]) == 0xFF))) {
+        return ProbePresence::Uncertain;
+    }
+    if (text.find('\0') != std::string::npos) {
+        return ProbePresence::Uncertain;
+    }
+    {
+        const std::string_view text_view(text);
+        size_t line_pos = 0;
+        for (int line_no = 0; line_no < 2 && line_pos < text_view.size(); ++line_no) {
+            size_t nl = text_view.find('\n', line_pos);
+            if (nl == std::string_view::npos) nl = text_view.size();
+            const std::string_view l = text_view.substr(line_pos, nl - line_pos);
+            const size_t hash = l.find('#');
+            if (hash != std::string_view::npos) {
+                const std::string_view comment = l.substr(hash);
+                if (comment.find("coding:") != std::string_view::npos ||
+                    comment.find("coding=") != std::string_view::npos) {
+                    return ProbePresence::Uncertain;
                 }
-                if (line[i] == triple_quote && i + 2 < line.size() &&
-                    line[i + 1] == triple_quote && line[i + 2] == triple_quote) {
-                    triple_quote = 0;
-                    i += 3;
-                    prev_ident.clear();
-                    continue;
-                }
-                ++i;
-                continue;
             }
-
-            const char c = line[i];
-            if (c == '#') break;
-            if (c == '"' || c == '\'') {
-                prev_ident.clear();
-                if (i + 2 < line.size() && line[i + 1] == c && line[i + 2] == c) {
-                    triple_quote = c;
-                    i += 3;
-                    continue;
-                }
-                ++i;
-                bool closed = false;
-                while (i < line.size()) {
-                    if (line[i] == '\\') {
-                        if (i + 1 >= line.size()) {
-                            uncertain_syntax = true;
-                            break;
-                        }
-                        i += 2;
-                        continue;
-                    }
-                    if (line[i] == c) {
-                        closed = true;
-                        ++i;
-                        break;
-                    }
-                    ++i;
-                }
-                if (!closed) {
-                    uncertain_syntax = true;
-                    break;
-                }
-                continue;
-            }
-            if (is_ident_start(c)) {
-                const size_t start = i;
-                while (i < line.size() && is_ident_char(line[i])) ++i;
-                const std::string tok = line.substr(start, i - start);
-                if (tok == "del") {
-                    in_del_stmt = true;
-                } else if (tok == attr) {
-                    saw_attr_token = true;
-                    if (in_del_stmt) saw_del_attr = true;
-                }
-                if (tok == "__getattr__" || tok == "setattr" || tok == "globals" ||
-                    tok == "locals" || tok == "vars" || tok == "exec" || tok == "eval" ||
-                    tok == "__dict__") {
-                    saw_dynamic = true;
-                }
-                prev_ident = tok;
-                continue;
-            }
-            if (c == '*') {
-                if (prev_ident == "import") saw_dynamic = true;
-                prev_ident.clear();
-                ++i;
-                continue;
-            }
-            if (c == ';') {
-                in_del_stmt = false;
-                prev_ident.clear();
-                ++i;
-                continue;
-            }
-            if (c == ' ' || c == '\t') {
-                ++i;
-                continue;
-            }
-            prev_ident.clear();
-            ++i;
+            line_pos = (nl == text_view.size()) ? text_view.size() : (nl + 1);
         }
     }
 
-    if (triple_quote != 0 || uncertain_syntax) return ProbePresence::Uncertain;
-    if (defined_top_level && !saw_del_attr) return ProbePresence::Present;
-    if (!saw_attr_token && !saw_dynamic) return ProbePresence::Absent;
+    enum class TopStmtMatch {
+        None,
+        Start,
+        SawAsync,
+        SawDef,
+        SawDefAttr,
+        SawClass,
+        SawClassAttr,
+        SawAttr,
+        SawAttrColon,
+    };
+
+    char quote_char = 0;
+    bool triple_quoted = false;
+    std::vector<char> bracket_stack;
+
+    bool at_physical_line_start = true;
+    size_t current_line_indent = 0;
+    bool line_continued = false;
+
+    bool stmt_active = false;
+    bool in_top_level_def_body = false;
+    bool current_stmt_is_top_level_def = false;
+    bool past_def_colon = false;
+    bool had_inline_def_body = false;
+
+    TopStmtMatch top_match = TopStmtMatch::None;
+    bool in_del_stmt = false;
+    std::string_view prev_ident;
+
+    bool defined_top_level = false;
+    bool saw_del_attr = false;
+    bool saw_attr_token = false;
+    bool saw_any_dynamic = false;
+    bool saw_exec_level_mutating_dynamic = false;
+
+    auto begin_token_in_stmt = [&]() {
+        const bool was_continued = line_continued;
+        line_continued = false;
+        at_physical_line_start = false;
+        if (!stmt_active) {
+            stmt_active = true;
+            in_del_stmt = false;
+            prev_ident = {};
+            current_stmt_is_top_level_def = false;
+            past_def_colon = false;
+            had_inline_def_body = false;
+            if (!was_continued && current_line_indent == 0) {
+                in_top_level_def_body = false;
+                top_match = TopStmtMatch::Start;
+            } else {
+                top_match = TopStmtMatch::None;
+            }
+        } else if (current_stmt_is_top_level_def && past_def_colon) {
+            had_inline_def_body = true;
+        }
+    };
+
+    auto finish_logical_stmt = [&]() -> bool {
+        if (!stmt_active) return true;
+        if (current_stmt_is_top_level_def) {
+            if (!past_def_colon) return false;
+            in_top_level_def_body = !had_inline_def_body;
+        }
+        stmt_active = false;
+        current_stmt_is_top_level_def = false;
+        past_def_colon = false;
+        had_inline_def_body = false;
+        top_match = TopStmtMatch::None;
+        in_del_stmt = false;
+        prev_ident = {};
+        return true;
+    };
+
+    auto enter_string = [&](size_t& idx, char q) {
+        if (idx + 2 < text.size() && text[idx + 1] == q && text[idx + 2] == q) {
+            quote_char = q;
+            triple_quoted = true;
+            idx += 3;
+        } else {
+            quote_char = q;
+            triple_quoted = false;
+            idx += 1;
+        }
+        if (top_match != TopStmtMatch::SawAttrColon) {
+            top_match = TopStmtMatch::None;
+        }
+        prev_ident = {};
+    };
+
+    size_t i = 0;
+    while (i < text.size()) {
+        const char c = text[i];
+
+        if (quote_char != 0) {
+            if (c == '\\') {
+                if (i + 1 >= text.size()) return ProbePresence::Uncertain;
+                if (text[i + 1] == '\r' && i + 2 < text.size() && text[i + 2] == '\n') {
+                    i += 3;
+                } else {
+                    i += 2;
+                }
+                continue;
+            }
+            if (triple_quoted) {
+                if (c == quote_char && i + 2 < text.size() &&
+                    text[i + 1] == quote_char && text[i + 2] == quote_char) {
+                    quote_char = 0;
+                    triple_quoted = false;
+                    i += 3;
+                    continue;
+                }
+                ++i;
+                continue;
+            }
+            if (c == '\n' || c == '\r') {
+                return ProbePresence::Uncertain;
+            }
+            if (c == quote_char) {
+                quote_char = 0;
+                ++i;
+                continue;
+            }
+            ++i;
+            continue;
+        }
+
+        if (c == ' ' || c == '\t') {
+            if (at_physical_line_start) {
+                ++current_line_indent;
+            }
+            ++i;
+            continue;
+        }
+        if (c == '\r') {
+            ++i;
+            continue;
+        }
+        if (c == '\n') {
+            if (line_continued) return ProbePresence::Uncertain;
+            if (bracket_stack.empty()) {
+                if (!finish_logical_stmt()) return ProbePresence::Uncertain;
+            }
+            at_physical_line_start = true;
+            current_line_indent = 0;
+            ++i;
+            continue;
+        }
+        if (c == '#') {
+            if (line_continued) return ProbePresence::Uncertain;
+            while (i < text.size() && text[i] != '\n') ++i;
+            continue;
+        }
+        if (c == '\\') {
+            size_t next = i + 1;
+            if (next < text.size() && text[next] == '\r') ++next;
+            if (next < text.size() && text[next] == '\n') {
+                line_continued = true;
+                at_physical_line_start = true;
+                if (stmt_active) current_line_indent = 0;
+                i = next + 1;
+                continue;
+            }
+            return ProbePresence::Uncertain;
+        }
+        if (static_cast<unsigned char>(c) >= 0x80) {
+            return ProbePresence::Uncertain;
+        }
+        if (c == '"' || c == '\'') {
+            begin_token_in_stmt();
+            enter_string(i, c);
+            continue;
+        }
+        if (is_ident_start(c)) {
+            begin_token_in_stmt();
+            const size_t start = i;
+            while (i < text.size() && is_ident_char(text[i])) ++i;
+            const std::string_view tok(text.data() + start, i - start);
+
+            if (i < text.size() && (text[i] == '"' || text[i] == '\'') && is_py_string_prefix(tok)) {
+                enter_string(i, text[i]);
+                continue;
+            }
+
+            if (tok == "del") {
+                in_del_stmt = true;
+            } else if (tok == attr) {
+                saw_attr_token = true;
+                if (in_del_stmt) saw_del_attr = true;
+            }
+
+            if (tok == "__getattr__") {
+                saw_any_dynamic = true;
+            } else if (is_mutating_dynamic_token(tok)) {
+                saw_any_dynamic = true;
+                if (!(in_top_level_def_body || past_def_colon)) {
+                    saw_exec_level_mutating_dynamic = true;
+                }
+            }
+
+            if (bracket_stack.empty()) {
+                switch (top_match) {
+                    case TopStmtMatch::Start:
+                        if (tok == "async") {
+                            top_match = TopStmtMatch::SawAsync;
+                        } else if (tok == "def") {
+                            top_match = TopStmtMatch::SawDef;
+                            current_stmt_is_top_level_def = true;
+                        } else if (tok == "class") {
+                            top_match = TopStmtMatch::SawClass;
+                        } else if (tok == attr) {
+                            top_match = TopStmtMatch::SawAttr;
+                        } else {
+                            top_match = TopStmtMatch::None;
+                        }
+                        break;
+                    case TopStmtMatch::SawAsync:
+                        if (tok == "def") {
+                            top_match = TopStmtMatch::SawDef;
+                            current_stmt_is_top_level_def = true;
+                        } else {
+                            top_match = TopStmtMatch::None;
+                        }
+                        break;
+                    case TopStmtMatch::SawDef:
+                        top_match = (tok == attr) ? TopStmtMatch::SawDefAttr : TopStmtMatch::None;
+                        break;
+                    case TopStmtMatch::SawClass:
+                        top_match = (tok == attr) ? TopStmtMatch::SawClassAttr : TopStmtMatch::None;
+                        break;
+                    case TopStmtMatch::SawAttrColon:
+                        break;
+                    case TopStmtMatch::None:
+                    case TopStmtMatch::SawDefAttr:
+                    case TopStmtMatch::SawClassAttr:
+                    case TopStmtMatch::SawAttr:
+                        top_match = TopStmtMatch::None;
+                        break;
+                }
+            }
+            prev_ident = tok;
+            continue;
+        }
+        if (c == '(' || c == '[' || c == '{') {
+            begin_token_in_stmt();
+            if (c == '(' && bracket_stack.empty()) {
+                if (top_match == TopStmtMatch::SawDefAttr || top_match == TopStmtMatch::SawClassAttr) {
+                    defined_top_level = true;
+                    top_match = TopStmtMatch::None;
+                } else if (top_match != TopStmtMatch::SawAttrColon) {
+                    top_match = TopStmtMatch::None;
+                }
+            } else if (top_match != TopStmtMatch::SawAttrColon) {
+                top_match = TopStmtMatch::None;
+            }
+            bracket_stack.push_back(c);
+            prev_ident = {};
+            ++i;
+            continue;
+        }
+        if (c == ')' || c == ']' || c == '}') {
+            begin_token_in_stmt();
+            const char expected = (c == ')') ? '(' : (c == ']' ? '[' : '{');
+            if (bracket_stack.empty() || bracket_stack.back() != expected) {
+                return ProbePresence::Uncertain;
+            }
+            bracket_stack.pop_back();
+            if (top_match != TopStmtMatch::SawAttrColon) {
+                top_match = TopStmtMatch::None;
+            }
+            prev_ident = {};
+            ++i;
+            continue;
+        }
+        if (c == ';') {
+            begin_token_in_stmt();
+            if (bracket_stack.empty()) {
+                top_match = TopStmtMatch::None;
+                in_del_stmt = false;
+            }
+            prev_ident = {};
+            ++i;
+            continue;
+        }
+        if (c == '*') {
+            begin_token_in_stmt();
+            if (prev_ident == "import") {
+                saw_any_dynamic = true;
+            }
+            if (top_match != TopStmtMatch::SawAttrColon) {
+                top_match = TopStmtMatch::None;
+            }
+            prev_ident = {};
+            if (i + 1 < text.size() && text[i + 1] == '*') {
+                i += 2;
+                if (i < text.size() && text[i] == '=') ++i;
+            } else if (i + 1 < text.size() && text[i + 1] == '=') {
+                i += 2;
+            } else {
+                ++i;
+            }
+            continue;
+        }
+        if (c == ':') {
+            begin_token_in_stmt();
+            if (i + 1 < text.size() && text[i + 1] == '=') {
+                if (top_match != TopStmtMatch::SawAttrColon) {
+                    top_match = TopStmtMatch::None;
+                }
+                prev_ident = {};
+                i += 2;
+                continue;
+            }
+            if (bracket_stack.empty()) {
+                if (current_stmt_is_top_level_def && !past_def_colon) {
+                    past_def_colon = true;
+                }
+                if (top_match == TopStmtMatch::SawClassAttr) {
+                    defined_top_level = true;
+                    top_match = TopStmtMatch::None;
+                } else if (top_match == TopStmtMatch::SawAttr) {
+                    top_match = TopStmtMatch::SawAttrColon;
+                } else if (top_match != TopStmtMatch::SawAttrColon) {
+                    top_match = TopStmtMatch::None;
+                }
+            }
+            prev_ident = {};
+            ++i;
+            continue;
+        }
+        if (c == '=') {
+            begin_token_in_stmt();
+            if (i + 1 < text.size() && text[i + 1] == '=') {
+                if (top_match != TopStmtMatch::SawAttrColon) {
+                    top_match = TopStmtMatch::None;
+                }
+                prev_ident = {};
+                i += 2;
+                continue;
+            }
+            if (bracket_stack.empty() &&
+                (top_match == TopStmtMatch::SawAttr || top_match == TopStmtMatch::SawAttrColon)) {
+                defined_top_level = true;
+                top_match = TopStmtMatch::None;
+            } else if (top_match != TopStmtMatch::SawAttrColon) {
+                top_match = TopStmtMatch::None;
+            }
+            prev_ident = {};
+            ++i;
+            continue;
+        }
+        if (c == '!' || c == '<' || c == '>' || c == '+' || c == '-' ||
+            c == '/' || c == '%' || c == '&' || c == '|' || c == '^' || c == '@') {
+            begin_token_in_stmt();
+            if (top_match != TopStmtMatch::SawAttrColon) {
+                top_match = TopStmtMatch::None;
+            }
+            prev_ident = {};
+            if ((c == '<' || c == '>' || c == '/') && i + 1 < text.size() && text[i + 1] == c) {
+                i += 2;
+                if (i < text.size() && text[i] == '=') ++i;
+            } else if (i + 1 < text.size() && text[i + 1] == '=') {
+                i += 2;
+            } else {
+                ++i;
+            }
+            continue;
+        }
+
+        begin_token_in_stmt();
+        if (top_match != TopStmtMatch::SawAttrColon) {
+            top_match = TopStmtMatch::None;
+        }
+        prev_ident = {};
+        ++i;
+    }
+
+    if (quote_char != 0 || !bracket_stack.empty() || line_continued) {
+        return ProbePresence::Uncertain;
+    }
+    if (!finish_logical_stmt()) {
+        return ProbePresence::Uncertain;
+    }
+    if (defined_top_level && !saw_del_attr && !saw_exec_level_mutating_dynamic) {
+        return ProbePresence::Present;
+    }
+    if (!defined_top_level && !saw_attr_token && !saw_any_dynamic) {
+        return ProbePresence::Absent;
+    }
     return ProbePresence::Uncertain;
 }
 
@@ -600,6 +1174,12 @@ bool probe_isolated_venv_modules(const std::string& python_exe,
                                  std::map<std::string, bool>* out) {
     out->clear();
     if (python_exe.empty()) return false;
+
+#ifdef __APPLE__
+    if (const char* launcher = std::getenv("__PYVENV_LAUNCHER__"); launcher && *launcher) {
+        return false;
+    }
+#endif
 
     const fs::path py_path = fs::path(python_exe).lexically_normal();
     if (!is_program(py_path)) return false;
@@ -613,54 +1193,76 @@ bool probe_isolated_venv_modules(const std::string& python_exe,
     const fs::path venv_dir = bin_dir.parent_path();
     if (venv_dir.empty()) return false;
 
+    // CPython Lib/site.py checks bin/pyvenv.cfg before venv/pyvenv.cfg.
+    const fs::path bin_cfg_path = bin_dir / "pyvenv.cfg";
+    std::error_code bin_cfg_ec;
+    const fs::file_status bin_cfg_st = fs::symlink_status(bin_cfg_path, bin_cfg_ec);
+    if (is_real_fs_error(bin_cfg_st, bin_cfg_ec) || bin_cfg_st.type() != fs::file_type::not_found) {
+        return false;
+    }
+
     const fs::path cfg_path = venv_dir / "pyvenv.cfg";
     std::error_code ec;
-    if (!fs::is_regular_file(cfg_path, ec) || ec) return false;
-    if (!parse_isolated_pyvenv_cfg(cfg_path)) return false;
+    const fs::file_status cfg_st = fs::status(cfg_path, ec);
+    if (is_real_fs_error(cfg_st, ec) || cfg_st.type() != fs::file_type::regular) return false;
+
+    std::string cfg_major_minor;
+    if (!parse_isolated_pyvenv_cfg(cfg_path, &cfg_major_minor)) return false;
 
     fs::path site_packages;
-    if (!find_single_venv_site_packages(venv_dir, &site_packages)) return false;
+    std::string py_tag_xy;
+    if (!find_single_venv_site_packages(venv_dir, cfg_major_minor, &site_packages, &py_tag_xy)) {
+        return false;
+    }
 
-    bool has_active_pth = false;
     bool saw_distutils_shim = false;
-    std::set<std::string> top_level_so_modules;
+    DirListing sp_listing;
 
     fs::directory_iterator sp_it(site_packages, ec);
     if (ec) return false;
     for (const fs::directory_iterator end; !ec && sp_it != end; sp_it.increment(ec)) {
         const fs::path p = sp_it->path();
         const std::string fname = p.filename().string();
-        if (fname == "sitecustomize.py" || fname == "usercustomize.py") {
-            has_active_pth = true;
-            continue;
+        if (is_site_customize_entry(fname)) {
+            return false;
         }
-        if (fname.size() > 9 && fname.compare(fname.size() - 9, 9, ".egg-link") == 0) {
-            has_active_pth = true;
-            continue;
+        if (fname.size() >= 9 && fname.compare(fname.size() - 9, 9, ".egg-link") == 0) {
+            return false;
         }
-        if (fname.size() > 4 && fname.compare(fname.size() - 4, 4, ".pth") == 0) {
+        if (fname.size() >= 4 && fname.compare(fname.size() - 4, 4, ".pth") == 0) {
             std::error_code fec;
-            if (fs::is_regular_file(p, fec) && !fec) {
-                if (!is_benign_pth_file(p, fname, &saw_distutils_shim)) {
-                    has_active_pth = true;
-                }
-            } else {
-                has_active_pth = true;
+            const fs::file_status fst = fs::status(p, fec);
+            if (is_real_fs_error(fst, fec) || fst.type() != fs::file_type::regular) {
+                return false;
+            }
+            if (!is_benign_pth_file(p, fname, &saw_distutils_shim)) {
+                return false;
             }
             continue;
         }
-        const std::string stem = extract_so_module_stem(fname);
-        if (!stem.empty()) {
-            std::error_code fec;
-            if (fs::is_regular_file(p, fec) && !fec) {
-                top_level_so_modules.insert(stem);
-            }
-        }
+        sp_listing.entries.insert(fname);
+        index_so_candidate(fname, &sp_listing);
     }
     if (ec) return false;
 
+    std::map<fs::path, DirListing> dir_cache;
+    dir_cache.emplace(site_packages, std::move(sp_listing));
+
     std::map<fs::path, std::string> init_file_cache;
     std::map<std::string, bool> results;
+
+    auto dir_has_exact_init_py = [&](const fs::path& pkg_dir, bool cache_listing, bool* io_err) -> bool {
+        const auto cached = dir_cache.find(pkg_dir);
+        if (cached != dir_cache.end()) {
+            return dir_has_exact_regular_file(pkg_dir, cached->second, "__init__.py", io_err);
+        }
+        if (cache_listing) {
+            const DirListing* pkg_listing = list_dir_cached(pkg_dir, &dir_cache, io_err);
+            if (!pkg_listing || *io_err) return false;
+            return dir_has_exact_regular_file(pkg_dir, *pkg_listing, "__init__.py", io_err);
+        }
+        return dir_has_exact_regular_file_scan(pkg_dir, "__init__.py", io_err);
+    };
 
     auto check_module = [&](const std::string& mod) -> ProbePresence {
         if (saw_distutils_shim &&
@@ -682,75 +1284,87 @@ bool probe_isolated_venv_modules(const std::string& python_exe,
         }
         if (parts.empty()) return ProbePresence::Uncertain;
 
+        auto check_leaf_in_dir = [&](const fs::path& dir,
+                                     const DirListing& listing,
+                                     const std::string& leaf,
+                                     bool allow_attr_scan) -> ProbePresence {
+            bool io_err = false;
+            if (dir_has_exact_directory(dir, listing, leaf, &io_err)) {
+                if (dir_has_exact_init_py(dir / leaf, false, &io_err)) {
+                    return ProbePresence::Present;
+                }
+                // Covers I/O errors, sourceless __init__.pyc packages, and PEP 420 namespace packages.
+                return ProbePresence::Uncertain;
+            }
+            if (io_err) return ProbePresence::Uncertain;
+
+            if (dir_has_exact_regular_file(dir, listing, leaf + ".py", &io_err)) {
+                return ProbePresence::Present;
+            }
+            if (io_err) return ProbePresence::Uncertain;
+
+            const ProbePresence so_presence = dir_check_so_module(dir, listing, leaf, py_tag_xy);
+            if (so_presence != ProbePresence::Absent) {
+                return so_presence;
+            }
+
+            if (dir_has_exact_regular_file(dir, listing, leaf + ".pyc", &io_err) || io_err) {
+                return ProbePresence::Uncertain;
+            }
+            if (dir_has_pycache_pyc(dir, listing, leaf, &dir_cache, &io_err) || io_err) {
+                return ProbePresence::Uncertain;
+            }
+
+            if (allow_attr_scan) {
+                return probe_py_file_top_level_attr(dir / "__init__.py", leaf, &init_file_cache);
+            }
+            return ProbePresence::Absent;
+        };
+
+        const DirListing& root_listing = dir_cache.at(site_packages);
         if (parts.size() == 1) {
-            const std::string& name = parts[0];
-            std::error_code fec;
-            if (fs::is_regular_file(site_packages / name / "__init__.py", fec) && !fec) {
-                return ProbePresence::Present;
+            return check_leaf_in_dir(site_packages, root_listing, parts[0], false);
+        }
+
+        fs::path dir = site_packages;
+        const DirListing* listing = &root_listing;
+        for (size_t i = 0; i + 1 < parts.size(); ++i) {
+            const std::string& seg = parts[i];
+            bool io_err = false;
+            if (dir_has_exact_directory(dir, *listing, seg, &io_err)) {
+                const fs::path sub_dir = dir / seg;
+                if (dir_has_exact_init_py(sub_dir, true, &io_err)) {
+                    dir = sub_dir;
+                    listing = &dir_cache.at(dir);
+                    continue;
+                }
+                // Covers I/O errors, sourceless __init__.pyc packages, and PEP 420 namespace packages.
+                return ProbePresence::Uncertain;
             }
-            fec.clear();
-            if (fs::is_regular_file(site_packages / (name + ".py"), fec) && !fec) {
-                return ProbePresence::Present;
+            if (io_err) return ProbePresence::Uncertain;
+
+            if (dir_has_exact_regular_file(dir, *listing, seg + ".py", &io_err) || io_err) {
+                return ProbePresence::Uncertain;
             }
-            if (top_level_so_modules.count(name) > 0) {
-                return ProbePresence::Present;
+            if (dir_check_so_module(dir, *listing, seg, py_tag_xy) != ProbePresence::Absent) {
+                return ProbePresence::Uncertain;
             }
-            fec.clear();
-            if (fs::is_directory(site_packages / name, fec) && !fec) {
+            if (dir_has_exact_regular_file(dir, *listing, seg + ".pyc", &io_err) || io_err) {
+                return ProbePresence::Uncertain;
+            }
+            if (dir_has_pycache_pyc(dir, *listing, seg, &dir_cache, &io_err) || io_err) {
                 return ProbePresence::Uncertain;
             }
             return ProbePresence::Absent;
         }
 
-        fs::path dir = site_packages;
-        for (size_t i = 0; i + 1 < parts.size(); ++i) {
-            const std::string& seg = parts[i];
-            const fs::path sub_dir = dir / seg;
-            std::error_code fec;
-            if (fs::is_regular_file(sub_dir / "__init__.py", fec) && !fec) {
-                dir = sub_dir;
-                continue;
-            }
-            fec.clear();
-            if (fs::is_directory(sub_dir, fec) && !fec) return ProbePresence::Uncertain;
-            fec.clear();
-            if (fs::is_regular_file(dir / (seg + ".py"), fec) && !fec) return ProbePresence::Uncertain;
-            if (i == 0) {
-                if (top_level_so_modules.count(seg) > 0) return ProbePresence::Uncertain;
-            } else {
-                bool io_err = false;
-                if (dir_has_so_module(dir, seg, &io_err) || io_err) return ProbePresence::Uncertain;
-            }
-            return ProbePresence::Absent;
-        }
-
-        const std::string& leaf = parts.back();
-        std::error_code fec;
-        if (fs::is_regular_file(dir / leaf / "__init__.py", fec) && !fec) {
-            return ProbePresence::Present;
-        }
-        fec.clear();
-        if (fs::is_regular_file(dir / (leaf + ".py"), fec) && !fec) {
-            return ProbePresence::Present;
-        }
-        bool io_err = false;
-        if (dir_has_so_module(dir, leaf, &io_err)) return ProbePresence::Present;
-        if (io_err) return ProbePresence::Uncertain;
-        fec.clear();
-        if (fs::is_directory(dir / leaf, fec) && !fec) return ProbePresence::Uncertain;
-
-        return probe_py_file_top_level_attr(dir / "__init__.py", leaf, &init_file_cache);
+        return check_leaf_in_dir(dir, *listing, parts.back(), true);
     };
 
     for (const std::string& mod : modules) {
         const ProbePresence presence = check_module(mod);
         if (presence == ProbePresence::Uncertain) return false;
-        if (presence == ProbePresence::Absent) {
-            if (has_active_pth) return false;
-            results[mod] = false;
-        } else {
-            results[mod] = true;
-        }
+        results[mod] = (presence == ProbePresence::Present);
     }
 
     *out = std::move(results);
@@ -765,6 +1379,16 @@ bool run_probe_python(const std::string& python_exe,
     static const char kProbeCode[] =
         "import importlib.machinery, importlib.util, json, os, sys\n"
         "_ast_cache = {}\n"
+        "_dir_cache = {}\n"
+        "def _dir_entries(d):\n"
+        "    e = _dir_cache.get(d)\n"
+        "    if e is None:\n"
+        "        try:\n"
+        "            e = set(os.listdir(d))\n"
+        "        except OSError:\n"
+        "            e = set()\n"
+        "        _dir_cache[d] = e\n"
+        "    return e\n"
         "def _has_attr_static(origin, attr):\n"
         "    if not origin or not origin.endswith('.py') or not os.path.isfile(origin):\n"
         "        return False\n"
@@ -773,7 +1397,7 @@ bool run_probe_python(const std::string& python_exe,
         "    import ast\n"
         "    tree = _ast_cache.get(origin)\n"
         "    if tree is None:\n"
-        "        with open(origin, 'r', encoding='utf-8', errors='ignore') as f:\n"
+        "        with open(origin, 'rb') as f:\n"
         "            tree = ast.parse(f.read(), filename=origin)\n"
         "        _ast_cache[origin] = tree\n"
         "    found = False\n"
@@ -790,9 +1414,8 @@ bool run_probe_python(const std::string& python_exe,
         "        return False\n"
         "    for node in ast.walk(tree):\n"
         "        if isinstance(node, ast.Delete):\n"
-        "            for t in node.targets:\n"
-        "                if isinstance(t, ast.Name) and t.id == attr:\n"
-        "                    return False\n"
+        "            if any(isinstance(n, ast.Name) and n.id == attr for n in ast.walk(node)):\n"
+        "                return False\n"
         "    return True\n"
         "def _has_dotted_static(m):\n"
         "    parts = m.split('.')\n"
@@ -808,20 +1431,28 @@ bool run_probe_python(const std::string& python_exe,
         "            return None\n"
         "        nxt = None\n"
         "        for d in locs:\n"
-        "            p = os.path.join(d, sub, '__init__.py')\n"
-        "            if os.path.isfile(p):\n"
-        "                nxt = (os.path.join(d, sub), p)\n"
-        "                break\n"
+        "            if sub in _dir_entries(d):\n"
+        "                sub_dir = os.path.join(d, sub)\n"
+        "                if '__init__.py' in _dir_entries(sub_dir):\n"
+        "                    p = os.path.join(sub_dir, '__init__.py')\n"
+        "                    if os.path.isfile(p):\n"
+        "                        nxt = (sub_dir, p)\n"
+        "                        break\n"
         "        if nxt is None:\n"
         "            return None\n"
         "        locs, origin = [nxt[0]], nxt[1]\n"
         "    leaf = parts[-1]\n"
         "    if locs:\n"
         "        for d in locs:\n"
-        "            if os.path.isfile(os.path.join(d, leaf, '__init__.py')) or os.path.isfile(os.path.join(d, leaf + '.py')):\n"
+        "            entries = _dir_entries(d)\n"
+        "            if leaf in entries:\n"
+        "                sub_dir = os.path.join(d, leaf)\n"
+        "                if '__init__.py' in _dir_entries(sub_dir) and os.path.isfile(os.path.join(sub_dir, '__init__.py')):\n"
+        "                    return True\n"
+        "            if (leaf + '.py') in entries and os.path.isfile(os.path.join(d, leaf + '.py')):\n"
         "                return True\n"
         "            for suf in importlib.machinery.EXTENSION_SUFFIXES:\n"
-        "                if os.path.isfile(os.path.join(d, leaf + suf)):\n"
+        "                if (leaf + suf) in entries and os.path.isfile(os.path.join(d, leaf + suf)):\n"
         "                    return True\n"
         "    if _has_attr_static(origin, leaf):\n"
         "        return True\n"

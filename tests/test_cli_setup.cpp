@@ -2,6 +2,7 @@
 // and setup parsing in src/host/host_cli.h).
 #include <doctest/doctest.h>
 
+#include "../app_paths.h"
 #include "cli_setup.h"
 #include "host_cli.h"
 #include "net/json.h"
@@ -744,9 +745,24 @@ std::string find_system_python3() {
     return {};
 }
 
+std::string shell_single_quote(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') {
+            out += "'\\''";
+        } else {
+            out.push_back(c);
+        }
+    }
+    out.push_back('\'');
+    return out;
+}
+
 bool query_python_info(const std::string& python3, std::string* real_exe, std::string* major_minor) {
-    const std::string cmd = "'" + python3 +
-                            "' -c 'import sys; print(sys.executable); "
+    if (python3.empty()) return false;
+    const std::string cmd = shell_single_quote(python3) +
+                            " -c 'import os, sys; "
+                            "print(os.path.realpath(getattr(sys, \"_base_executable\", sys.executable))); "
                             "print(f\"{sys.version_info[0]}.{sys.version_info[1]}\")'";
     FILE* pipe = ::popen(cmd.c_str(), "r");
     if (!pipe) return false;
@@ -764,9 +780,37 @@ bool query_python_info(const std::string& python3, std::string* real_exe, std::s
     return !real_exe->empty() && !major_minor->empty();
 }
 
+fs::path find_repo_caliper_init() {
+    auto search_up = [](fs::path dir) -> fs::path {
+        for (int depth = 0; depth < 6 && !dir.empty(); ++depth) {
+            const fs::path cand = dir / "python" / "caliper" / "__init__.py";
+            std::error_code ec;
+            if (fs::is_regular_file(cand, ec) && !ec) return cand;
+            if (!dir.has_parent_path() || dir.parent_path() == dir) break;
+            dir = dir.parent_path();
+        }
+        return {};
+    };
+    const fs::path file_path(__FILE__);
+    if (file_path.is_absolute()) {
+        const fs::path cand = file_path.parent_path().parent_path() / "python" / "caliper" / "__init__.py";
+        std::error_code ec;
+        if (fs::is_regular_file(cand, ec) && !ec) return cand;
+    }
+    if (const fs::path p = search_up(fs::current_path()); !p.empty()) return p;
+    const std::string exe_dir = caliper::executable_dir();
+    if (!exe_dir.empty()) {
+        if (const fs::path p = search_up(fs::path(exe_dir)); !p.empty()) return p;
+    }
+    return {};
+}
+
 }  // namespace
 
 TEST_CASE("cli setup: fast isolated venv probe reads site-packages without spawning python") {
+    ScopedEnvVar pyvenv_launcher("__PYVENV_LAUNCHER__");
+    pyvenv_launcher.unset();
+
     TempDir t("fast-venv");
     const fs::path sentinel = t.path / "python_spawned.txt";
     const fs::path base_py = t.path / "python" / "bin" / "python3.12";
@@ -783,23 +827,32 @@ TEST_CASE("cli setup: fast isolated venv probe reads site-packages without spawn
                "home = /nonexistent/base/bin\n"
                "implementation = CPython\n"
                "uv = 0.13.1\n"
+               "version_info = 3.12\n"
                "include-system-site-packages = false\n");
 
-    // Standard setuptools distutils-precedence.pth must not defeat the fast path.
+    // Standard setuptools distutils-precedence.pth, _virtualenv.pth, and comment-only .pth stay on Tier 1.
     write_text(site_packages / "distutils-precedence.pth",
                "import os; var = 'SETUPTOOLS_USE_DISTUTILS'; "
                "enabled = os.environ.get(var, 'local') == 'local'; "
                "enabled and __import__('_distutils_hack').add_shim(); \n");
+    write_text(site_packages / "_virtualenv.pth", "# virtualenv shim\nimport _virtualenv\n");
+    write_text(site_packages / "empty_comments.pth", "# just a comment\n\n");
 
+    // Mirror real caliper/__init__.py structure: module __getattr__, indented sys.modules.get, and def finish().
     write_text(site_packages / "caliper" / "__init__.py",
                "\"\"\"Caliper package docstring.\"\"\"\n"
                "__version__ = '0.1.0'\n"
+               "def __getattr__(name):\n"
+               "    raise AttributeError(name)\n"
+               "def remove(name: str) -> bool:\n"
+               "    sc = sys.modules.get(__name__ + '._scene')\n"
+               "    return sc is not None\n"
                "def finish() -> None:\n"
                "    pass\n");
     write_text(site_packages / "caliper" / "agent" / "__init__.py", "");
     write_text(site_packages / "torch" / "__init__.py", "");
     write_text(site_packages / "torchvision.py", "");
-    write_text(site_packages / "anywidget.cpython-312-darwin.so", "fake-so");
+    write_text(site_packages / "anywidget.abi3.so", "fake-so");
 
     const SetupEnvironmentState st = probe_setup_environment(t.path.string());
     CHECK(st.has_python);
@@ -812,12 +865,31 @@ TEST_CASE("cli setup: fast isolated venv probe reads site-packages without spawn
     CHECK(feature_installed(st, "notebook"));
     CHECK_FALSE(fs::exists(sentinel));
 
-    // PEP 405 default: absent include-system-site-packages means false (isolated).
-    write_text(venv_dir / "pyvenv.cfg", "home = /nonexistent/base/bin\n");
-    const SetupEnvironmentState st_default = probe_setup_environment(t.path.string());
-    CHECK(st_default.has_caliper);
-    CHECK(st_default.has_agent);
-    CHECK(feature_installed(st_default, "examples"));
+#ifdef __APPLE__
+    // Exact host macOS CPython tag matches in Tier 1 without spawning Python.
+    fs::remove(site_packages / "anywidget.abi3.so");
+    write_text(site_packages / "anywidget.cpython-312-darwin.so", "fake-so");
+    const SetupEnvironmentState st_darwin_so = probe_setup_environment(t.path.string());
+    CHECK(feature_installed(st_darwin_so, "notebook"));
+    CHECK_FALSE(fs::exists(sentinel));
+#endif
+
+    // Real repository python/caliper/__init__.py must resolve caliper.finish on Tier 1 without spawning Python.
+    const fs::path repo_caliper_init = find_repo_caliper_init();
+    REQUIRE_MESSAGE(!repo_caliper_init.empty(), "python/caliper/__init__.py not found");
+    fs::copy_file(repo_caliper_init, site_packages / "caliper" / "__init__.py",
+                  fs::copy_options::overwrite_existing);
+    const SetupEnvironmentState st_real_init = probe_setup_environment(t.path.string());
+    CHECK(st_real_init.has_caliper);
+    CHECK(st_real_init.has_agent);
+    CHECK(feature_installed(st_real_init, "examples"));
+    CHECK_FALSE(fs::exists(sentinel));
+
+    // Annotated assignment with a value defines finish at top level on Tier 1.
+    write_text(site_packages / "caliper" / "__init__.py",
+               "finish: object = lambda: None\n");
+    const SetupEnvironmentState st_ann = probe_setup_environment(t.path.string());
+    CHECK(feature_installed(st_ann, "examples"));
     CHECK_FALSE(fs::exists(sentinel));
 
     // Absent def finish() (even when mentioned inside a triple-quoted docstring) reports examples=false without spawn.
@@ -835,9 +907,41 @@ TEST_CASE("cli setup: fast isolated venv probe reads site-packages without spawn
     CHECK_FALSE(feature_installed(st_no_finish, "interp"));
     CHECK(feature_installed(st_no_finish, "notebook"));
     CHECK_FALSE(fs::exists(sentinel));
+
+    // Exact-case matching: wrong-case Torch and caliper/Agent do not match even on case-insensitive APFS.
+    {
+        TempDir tc("fast-venv-case");
+        const fs::path tc_sentinel = tc.path / "python_spawned.txt";
+        const fs::path tc_base = tc.path / "python" / "bin" / "python3.12";
+        const fs::path tc_venv = tc.path / "venv";
+        const fs::path tc_py = tc_venv / "bin" / "python";
+        const fs::path tc_sp = tc_venv / "lib" / "python3.12" / "site-packages";
+
+        write_text(tc_base, "#!/bin/sh\necho spawned > \"" + tc_sentinel.string() + "\"\nexit 99\n", true);
+        fs::create_directories(tc_py.parent_path());
+        fs::create_symlink(fs::path("../../python/bin/python3.12"), tc_py);
+        write_text(tc_venv / "pyvenv.cfg",
+                   "home = /nonexistent/base/bin\n"
+                   "include-system-site-packages = false\n");
+        write_text(tc_sp / "caliper" / "__init__.py", "def finish():\n    pass\n");
+        write_text(tc_sp / "caliper" / "Agent" / "__init__.py", "");
+        write_text(tc_sp / "Torch" / "__init__.py", "");
+        write_text(tc_sp / "Anywidget.so", "fake-so");
+
+        const SetupEnvironmentState st_case = probe_setup_environment(tc.path.string());
+        CHECK(st_case.has_caliper);
+        CHECK_FALSE(st_case.has_agent);
+        CHECK_FALSE(feature_installed(st_case, "torch"));
+        CHECK_FALSE(feature_installed(st_case, "examples"));
+        CHECK_FALSE(feature_installed(st_case, "notebook"));
+        CHECK_FALSE(fs::exists(tc_sentinel));
+    }
 }
 
-TEST_CASE("cli setup: isolated venv probe falls back to python on pth, system site-packages, and uncertain symbols") {
+TEST_CASE("cli setup: isolated venv probe falls back to python on pth, config, abi, pyc, and lexical edge cases") {
+    ScopedEnvVar pyvenv_launcher("__PYVENV_LAUNCHER__");
+    pyvenv_launcher.unset();
+
     const std::string fallback_json =
         "{\"caliper\":true,\"caliper.agent\":false,\"torch\":true,\"torchvision\":true,"
         "\"caliper.finish\":true,\"transformers\":true,\"transformer_lens\":true,"
@@ -860,18 +964,204 @@ TEST_CASE("cli setup: isolated venv probe falls back to python on pth, system si
         return sp;
     };
 
-    // Custom .pth file with missing interp packages falls back to run_probe_python.
+    const std::string iso_cfg =
+        "home = /base/bin\nversion_info = 3.12\ninclude-system-site-packages = false\n";
+
+    // Omitted include-system-site-packages defaults to true in CPython Lib/site.py and must fall back to Tier 2.
     {
-        TempDir t("fallback-pth");
+        TempDir t("fallback-omitted-sys");
         const fs::path sentinel = t.path / "fallback.txt";
-        const fs::path sp = make_venv(t, "home = /base/bin\ninclude-system-site-packages = false\n", sentinel);
-        write_text(sp / "editable_interp.pth", "/editable/interp/src\n");
+        make_venv(t, "home = /base/bin\n", sentinel);
 
         const SetupEnvironmentState st = probe_setup_environment(t.path.string());
         CHECK(fs::exists(sentinel));
-        CHECK(st.has_caliper);
-        CHECK_FALSE(st.has_agent);
         CHECK(feature_installed(st, "interp"));
+    }
+
+    // bin/pyvenv.cfg takes precedence over venv/pyvenv.cfg in CPython and must fall back to Tier 2.
+    {
+        TempDir t("fallback-bin-cfg");
+        const fs::path sentinel = t.path / "fallback.txt";
+        make_venv(t, iso_cfg, sentinel);
+        write_text(t.path / "venv" / "bin" / "pyvenv.cfg",
+                   "home = /base/bin\ninclude-system-site-packages = true\n");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+        CHECK(feature_installed(st, "interp"));
+    }
+
+    // Mismatched version_info in pyvenv.cfg vs lib/python3.12 must fall back to Tier 2.
+    {
+        TempDir t("fallback-version-mismatch");
+        const fs::path sentinel = t.path / "fallback.txt";
+        make_venv(t, "home = /base/bin\nversion_info = 3.11\ninclude-system-site-packages = false\n", sentinel);
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+        CHECK(feature_installed(st, "interp"));
+    }
+
+#ifdef __APPLE__
+    // Non-empty __PYVENV_LAUNCHER__ on macOS alters CPython site resolution and must fall back to Tier 2.
+    {
+        TempDir t("fallback-launcher");
+        const fs::path sentinel = t.path / "fallback.txt";
+        make_venv(t, iso_cfg, sentinel);
+        ScopedEnvVar launcher("__PYVENV_LAUNCHER__");
+        launcher.set("/usr/bin/python3");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+        CHECK(feature_installed(st, "interp"));
+    }
+#endif
+
+    // Active PEP 660 .pth hook must fail closed to Tier 2 even when EVERY probed module exists locally.
+    {
+        TempDir t("fallback-pth-all-present");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "transformers" / "__init__.py", "");
+        write_text(sp / "transformer_lens" / "__init__.py", "");
+        write_text(sp / "sae_lens" / "__init__.py", "");
+        write_text(sp / "nnsight" / "__init__.py", "");
+        write_text(sp / "circuit_tracer" / "__init__.py", "");
+        write_text(sp / "anywidget" / "__init__.py", "");
+        write_text(sp / "__editable__.caliper-0.1.0.pth", "import __editable___caliper_0_1_0_finder\n");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+        CHECK_FALSE(st.has_agent);
+        CHECK_FALSE(feature_installed(st, "notebook"));
+    }
+
+    // Literal ".pth" file is loaded by site.addsitedir and must fall back to Tier 2.
+    {
+        TempDir t("fallback-literal-pth");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / ".pth", "/extra/site\n");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+
+    // Modified distutils-precedence.pth must fall back to Tier 2.
+    {
+        TempDir t("fallback-modified-distutils-pth");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "distutils-precedence.pth",
+                   "import os; var = 'SETUPTOOLS_USE_DISTUTILS'; "
+                   "enabled = os.environ.get(var, 'local') == 'local'; "
+                   "enabled and __import__('_distutils_hack').add_shim(); "
+                   "__import__('custom_hook').install()\n");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+
+    // sitecustomize package directory, .pyc, and usercustomize.so must all fail closed to Tier 2.
+    {
+        TempDir t("fallback-sitecustomize-dir");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "sitecustomize" / "__init__.py", "");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+        CHECK_FALSE(st.has_agent);
+    }
+    {
+        TempDir t("fallback-sitecustomize-pyc");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "sitecustomize.pyc", "fake-pyc");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+    {
+        TempDir t("fallback-usercustomize-so");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "usercustomize.so", "fake-so");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+
+    // Mismatched or arbitrary .so ABI tags must fall back to Tier 2 rather than returning Present.
+    {
+        TempDir t("fallback-bad-abi-so");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "anywidget.cpython-311-darwin.so", "fake-so");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+        CHECK_FALSE(feature_installed(st, "notebook"));
+    }
+    {
+        TempDir t("fallback-old-so");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        fs::remove_all(sp / "torch");
+        write_text(sp / "torch.old.so", "fake-so");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+
+    // Sourceless .pyc files (direct, __pycache__, and __init__.pyc) must fall back to Tier 2.
+    {
+        TempDir t("fallback-sourceless-pyc");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "anywidget.pyc", "fake-pyc");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+    {
+        TempDir t("fallback-pycache-pyc");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "__pycache__" / "anywidget.cpython-312.pyc", "fake-pyc");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+    {
+        TempDir t("fallback-init-pyc");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        fs::remove(sp / "torch" / "__init__.py");
+        write_text(sp / "torch" / "__init__.pyc", "fake-pyc");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+    {
+        TempDir t("fallback-init-wrong-case");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        fs::remove(sp / "torch" / "__init__.py");
+        write_text(sp / "torch" / "__INIT__.py", "");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
+    }
+    {
+        TempDir t("fallback-submod-pyc");
+        const fs::path sentinel = t.path / "fallback.txt";
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        fs::remove_all(sp / "caliper" / "agent");
+        write_text(sp / "caliper" / "agent.pyc", "fake-pyc");
+
+        const SetupEnvironmentState st = probe_setup_environment(t.path.string());
+        CHECK(fs::exists(sentinel));
     }
 
     // include-system-site-packages = true skips Tier 1 and runs run_probe_python.
@@ -887,16 +1177,30 @@ TEST_CASE("cli setup: isolated venv probe falls back to python on pth, system si
         CHECK(feature_installed(st, "interp"));
     }
 
-    // Re-exported caliper.finish (uncertain without importing) falls back to run_probe_python.
-    {
-        TempDir t("fallback-reexport");
+    // Lexical scanner edge cases must fall back to Tier 2 instead of false positives or false negatives.
+    const std::vector<std::pair<std::string, std::string>> lexical_fallback_cases = {
+        {"reexport", "from ._internal import finish\n"},
+        {"kwarg-in-call", "configure(\nfinish=True\n)\n"},
+        {"backslash-if", "if False: \\\nfinish = 1\n"},
+        {"backslash-def", "def _helper(): \\\nfinish = 1\n"},
+        {"bare-ann", "finish: int\n"},
+        {"del-tuple-multiline", "def finish():\n    pass\ndel (\n    finish,\n    other\n)\n"},
+        {"del-backslash", "def finish():\n    pass\ndel \\\n    finish\n"},
+        {"unclosed-bracket", "def finish():\n    pass\ndef broken(\n"},
+        {"star-import-multiline", "from ._impl import \\\n    *\n"},
+        {"sys-modules-replace", "import sys\ndef finish():\n    pass\nsys.modules[__name__] = object()\n"},
+        {"sys-modules-absent", "import sys\nsys.modules[__name__] = object()\n"},
+        {"delattr-top-level", "import sys\ndef finish():\n    pass\ndelattr(sys.modules[__name__], 'finish')\n"},
+    };
+    for (const auto& [label, init_src] : lexical_fallback_cases) {
+        CAPTURE(label);
+        TempDir t("fallback-lex-" + label);
         const fs::path sentinel = t.path / "fallback.txt";
-        const fs::path sp = make_venv(t, "home = /base/bin\ninclude-system-site-packages = false\n", sentinel);
-        write_text(sp / "caliper" / "__init__.py", "from ._internal import finish\n");
+        const fs::path sp = make_venv(t, iso_cfg, sentinel);
+        write_text(sp / "caliper" / "__init__.py", init_src);
 
         const SetupEnvironmentState st = probe_setup_environment(t.path.string());
         CHECK(fs::exists(sentinel));
-        CHECK(feature_installed(st, "examples"));
         CHECK(feature_installed(st, "interp"));
     }
 
@@ -904,7 +1208,7 @@ TEST_CASE("cli setup: isolated venv probe falls back to python on pth, system si
     {
         TempDir t("fallback-multi-sp");
         const fs::path sentinel = t.path / "fallback.txt";
-        make_venv(t, "home = /base/bin\ninclude-system-site-packages = false\n", sentinel);
+        make_venv(t, iso_cfg, sentinel);
         fs::create_directories(t.path / "venv" / "lib" / "python3.11" / "site-packages");
 
         const SetupEnvironmentState st = probe_setup_environment(t.path.string());
@@ -958,7 +1262,7 @@ TEST_CASE("cli setup: broken base-interpreter symlink and non-executable python 
     }
 }
 
-TEST_CASE("cli setup: Tier 2 python probe avoids importing caliper for caliper.agent and caliper.finish") {
+TEST_CASE("cli setup: Tier 2 python probe avoids importing caliper and handles encoding, del, and case") {
     const std::string py3 = find_system_python3();
     REQUIRE_MESSAGE(!py3.empty(), "python3 is required for Tier 2 probe tests");
     std::string real_exe;
@@ -976,7 +1280,7 @@ TEST_CASE("cli setup: Tier 2 python probe avoids importing caliper for caliper.a
     write_text(venv_dir / "pyvenv.cfg",
                "home = " + fs::path(real_exe).parent_path().string() + "\n"
                "include-system-site-packages = false\n");
-    // A custom .pth file with missing interp packages forces Tier 2 while keeping the venv isolated.
+    // A custom .pth file forces Tier 2 while keeping the venv isolated.
     write_text(sp / "force_tier2.pth", (t.path / "nonexistent-extra-site").string() + "\n");
     write_text(sp / "caliper" / "__init__.py",
                "with open(r\"" + imported_flag.string() + "\", \"w\") as _f:\n"
@@ -997,7 +1301,56 @@ TEST_CASE("cli setup: Tier 2 python probe avoids importing caliper for caliper.a
     CHECK_FALSE(feature_installed(st_static, "notebook"));
     CHECK_FALSE(fs::exists(imported_flag));
 
-    // Dynamic __getattr__ export still resolves via Tier 2 import fallback.
+    // UTF-8 BOM parses natively via binary ast.parse without importing caliper.
+    write_text(sp / "caliper" / "__init__.py",
+               "\xef\xbb\xbf"
+               "with open(r\"" + imported_flag.string() + "\", \"w\") as _f:\n"
+               "    _f.write(\"imported\")\n"
+               "def finish() -> None:\n"
+               "    pass\n");
+    const SetupEnvironmentState st_bom = probe_setup_environment(t.path.string());
+    CHECK(feature_installed(st_bom, "examples"));
+    CHECK_FALSE(fs::exists(imported_flag));
+
+    // PEP 263 Latin-1 identifier finish\xe9 must not collapse to finish in Tier 2.
+    write_text(sp / "caliper" / "__init__.py",
+               "# -*- coding: latin-1 -*-\n"
+               "finish\xe9 = 1\n");
+    const SetupEnvironmentState st_latin1 = probe_setup_environment(t.path.string());
+    CHECK(st_latin1.has_caliper);
+    CHECK_FALSE(feature_installed(st_latin1, "examples"));
+
+    // Tuple and list del statements must prevent static false positives in Tier 2.
+    write_text(sp / "caliper" / "__init__.py",
+               "other = 1\n"
+               "def finish():\n"
+               "    pass\n"
+               "del (finish, other)\n");
+    const SetupEnvironmentState st_del_tuple = probe_setup_environment(t.path.string());
+    CHECK_FALSE(feature_installed(st_del_tuple, "examples"));
+
+    write_text(sp / "caliper" / "__init__.py",
+               "other = 1\n"
+               "def finish():\n"
+               "    pass\n"
+               "del [finish, other]\n");
+    const SetupEnvironmentState st_del_list = probe_setup_environment(t.path.string());
+    CHECK_FALSE(feature_installed(st_del_list, "examples"));
+
+    // Exact-case submodule check in Tier 2 rejects wrong-case caliper/Agent even on APFS.
+    fs::remove_all(sp / "caliper" / "agent");
+    write_text(sp / "caliper" / "Agent" / "__init__.py", "");
+    write_text(sp / "caliper" / "__init__.py", "def finish():\n    pass\n");
+    const SetupEnvironmentState st_case_t2 = probe_setup_environment(t.path.string());
+    CHECK(st_case_t2.has_caliper);
+    CHECK_FALSE(st_case_t2.has_agent);
+    CHECK(feature_installed(st_case_t2, "examples"));
+
+    // Restore lowercase agent and verify dynamic __getattr__ export still resolves via Tier 2 import fallback.
+    fs::remove_all(sp / "caliper" / "Agent");
+    write_text(sp / "caliper" / "agent" / "__init__.py", "");
+    std::error_code rm_ec;
+    fs::remove(imported_flag, rm_ec);
     write_text(sp / "caliper" / "__init__.py",
                "with open(r\"" + imported_flag.string() + "\", \"w\") as _f:\n"
                "    _f.write(\"imported\")\n"
