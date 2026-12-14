@@ -944,7 +944,7 @@ The piece hash covers the raw bytes of every module, thus a blueprint pin also p
 
 A module is a core WebAssembly module with these properties:
 - It imports exactly one item, its memory, as `env.memory`: one unshared 32-bit memory. It imports no function, so it has no clock, file, network, random source or host call.
-- It defines no memory of its own and has no start function.
+- It defines no memory of its own. A start function is allowed, such as the one with which `wasm-ld` zeroes `.bss` in an imported memory. It runs when `wasm.open` instantiates the module, under the same guard as a call.
 - It exports `caliper_alloc(size: i32) -> i32`, which returns a 16-byte aligned block or 0, and `caliper_free(ptr: i32, size: i32)`.
 - Its other function exports take and return only `i32`, `f32` and `f64`, and they can return several values.
 

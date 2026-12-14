@@ -114,7 +114,6 @@ TEST_CASE("ui_wasm: modules that break the ABI are refused at load") {
     } cases[] = {
         {"import_func.wasm", "imports env.log"},
         {"own_memory.wasm", "defines its own memory"},
-        {"start.wasm", "has a start function"},
         {"no_alloc.wasm", "does not export caliper_alloc"},
         {"big_memory.wasm", "more than its share"},
     };
@@ -218,6 +217,17 @@ TEST_CASE("ui_wasm: a call past the frame deadline reports the runaway error") {
     CHECK(res.error.code == caliper_codes::kProgramUiOverTime);
     CHECK(res.error.message.find("in the call to spin of the module basic") != std::string::npos);
     CHECK(took < std::chrono::seconds(5));
+}
+
+TEST_CASE("ui_wasm: a start function runs under the frame deadline") {
+    caliper_ui::UiVm vm;
+    caliper_ui::UiFrameLimits lim;
+    lim.max_frame_ms = 30.0;
+    vm.set_modules({caliper_ui::UiModuleFile{"basic", fixture("start.wasm")}});
+    CHECK_FALSE(vm.load(piece(""), lim));  // the piece opens the module at load
+    CHECK(vm.diagnostic().code == caliper_codes::kProgramUiOverTime);
+    CHECK_MESSAGE(vm.diagnostic().message.find("in the start of the module basic") != std::string::npos,
+                  vm.diagnostic().message);
 }
 
 TEST_CASE("ui_wasm: cancel stops a call in flight from another thread") {

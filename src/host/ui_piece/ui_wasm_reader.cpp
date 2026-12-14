@@ -181,9 +181,8 @@ ReadResult read_module(std::string_view bytes) {
                 }
                 break;
             }
-            case 8:  // start
-                return refuse("The module has a start function. A compiled module runs code only when a piece "
-                              "calls it.");
+            // A start section (8) is allowed: wasm-ld emits one that zeroes .bss when the memory is
+            // imported. It runs at instantiation, which runs under the call guard.
             default:  // custom and other sections
                 break;
         }

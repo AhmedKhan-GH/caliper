@@ -52,8 +52,8 @@ struct ReadResult {
 
 // Reads the type, import, function, memory, export and start sections of a valid module and
 // applies ABI version 1: the only import is a 32-bit, unshared memory `env.memory`, the module
-// defines no memory and no start function, and it exports caliper_alloc (i32) -> i32 and
-// caliper_free (i32, i32). Every read is bounds-checked, so malformed input is refused, never
+// defines no memory, and it exports caliper_alloc (i32) -> i32 and caliper_free (i32, i32). A start
+// function is allowed; it runs at instantiation under the call guard. Every read is bounds-checked, so malformed input is refused, never
 // read past its end.
 ReadResult read_module(std::string_view bytes);
 
