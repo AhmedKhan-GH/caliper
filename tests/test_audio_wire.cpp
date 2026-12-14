@@ -521,7 +521,7 @@ TEST_CASE("audio hub: default allow_audio=false hides kind 9 and refuses SUBSCRI
     viewer.send(a);
 
     REQUIRE(pump_until({&producer, &viewer}, [&] {
-        return viewer.last<wire::Views>() != nullptr && !viewer.last<wire::Views>()->views.empty();
+        return viewer.last<wire::Views>() != nullptr && viewer.last<wire::Views>()->views.size() > 0;
     }));
     const auto* got_views = viewer.last<wire::Views>();
     REQUIRE(got_views->views.size() == 1);
@@ -569,7 +569,7 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
 
     REQUIRE(pump_until({&producer, &audio_viewer, &plain_viewer}, [&] {
         return audio_viewer.last<wire::Views>() != nullptr && audio_viewer.last<wire::Views>()->views.size() == 2 &&
-               plain_viewer.last<wire::Views>() != nullptr && !plain_viewer.last<wire::Views>()->views.empty();
+               plain_viewer.last<wire::Views>() != nullptr && plain_viewer.last<wire::Views>()->views.size() > 0;
     }));
     REQUIRE(plain_viewer.last<wire::Views>()->views.size() == 1);
     CHECK(plain_viewer.last<wire::Views>()->views.at(0).find("name")->as_string() == "loss");
