@@ -99,8 +99,8 @@ TEST_CASE("audio retention: Condition 1 default StepHistory evicts at 128 MiB pe
         REQUIRE(got.has_value());
         CHECK(got->first == step);
         const TensorData& t = got->second;
-        CHECK(t.dtype == DType::f32);
-        CHECK(t.shape == std::vector<std::int64_t>{kFrames, kChannels});
+        CHECK(t.dtype() == DType::f32);
+        CHECK(t.shape() == std::vector<std::int64_t>{kFrames, kChannels});
         CHECK(t.sample_rate_hz() == 48000u);
         CHECK(t.nbytes() == kClipBytes);
         CHECK(t.element(0) == doctest::Approx(static_cast<double>(step) * 0.01));
@@ -157,7 +157,7 @@ TEST_CASE("audio retention: Condition 1 smaller 64 MiB global StepHistory budget
     REQUIRE(got.has_value());
     CHECK(got->first == 40);
     CHECK(got->second.sample_rate_hz() == 48000u);
-    CHECK(got->second.shape == std::vector<std::int64_t>{kFrames, kChannels});
+    CHECK(got->second.shape() == std::vector<std::int64_t>{kFrames, kChannels});
     CHECK(got->second.element(0) == doctest::Approx(40.0 * 0.005));
     CHECK(got->second.element(kElems - 1) == doctest::Approx(-40.0 * 0.015));
 }
@@ -199,7 +199,7 @@ TEST_CASE("audio retention: LiveCatalog apply fallback and panel_data encode_ui 
     const ServedData served = catalog->read("live:speech", {});
     REQUIRE(served.error.ok());
     CHECK(served.tensor.sample_rate_hz() == 16000u);
-    CHECK(served.tensor.shape == std::vector<std::int64_t>{1600, 2});
+    CHECK(served.tensor.shape() == std::vector<std::int64_t>{1600, 2});
 
     const auto kept = history.at("speech", 7);
     REQUIRE(kept.has_value());
@@ -208,13 +208,13 @@ TEST_CASE("audio retention: LiveCatalog apply fallback and panel_data encode_ui 
 
     // panel_data encode_ui puts audio metadata in data["audio_sources"] and skips tensors/series/raw_sources.
     PanelData pd;
-    pd.panel_id = "stage";
-    pd.primitive = "ui";
+    pd.panel = "stage";
+    pd.primitive = blueprint::Primitive::ui;
     pd.generation = 3;
 
     SlotData audio_slot;
     audio_slot.slot = "speech_audio";
-    audio_slot.source_id = "speech";
+    audio_slot.source = "speech";
     audio_slot.tensor = served.tensor;
     audio_slot.step = 7;
     audio_slot.generation = 3;
@@ -222,10 +222,10 @@ TEST_CASE("audio retention: LiveCatalog apply fallback and panel_data encode_ui 
 
     SlotData mel_slot;
     mel_slot.slot = "mel";
-    mel_slot.source_id = "mel";
-    mel_slot.tensor.dtype = DType::f32;
-    mel_slot.tensor.shape = {2, 2};
-    mel_slot.tensor.bytes = std::make_shared<std::vector<std::uint8_t>>(16, 0);
+    mel_slot.source = "mel";
+    auto mel_alloc = TensorData::allocate(DType::f32, {2, 2});
+    REQUIRE(mel_alloc.error.ok());
+    mel_slot.tensor = std::move(mel_alloc.tensor);
     mel_slot.step = 7;
     mel_slot.generation = 3;
     pd.slots.push_back(std::move(mel_slot));
@@ -252,8 +252,8 @@ TEST_CASE("audio retention: LiveCatalog apply fallback and panel_data encode_ui 
 
     // A UI panel without audio slots omits "audio_sources".
     PanelData pd_plain;
-    pd_plain.panel_id = "stage";
-    pd_plain.primitive = "ui";
+    pd_plain.panel = "stage";
+    pd_plain.primitive = blueprint::Primitive::ui;
     pd_plain.generation = 4;
     pd_plain.slots.push_back(pd.slots[1]);
     const nlohmann::json plain_res = panel_data_result(bp, pd_plain, 2);
