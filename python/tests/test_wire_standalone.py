@@ -283,3 +283,34 @@ def test_feature_interventions_round_trip_without_package(wire, encode):
     with pytest.raises(wire.MessageError):
         wire.decode(_raw(wire, wire.MsgType.CONTROL,
                          {"request_id": 1, "op": "intervene", "intervene": {"set": invalid}}))
+
+
+def test_controls_interventions_optional_points_and_rejection(wire, encode):
+    spec = {"point": "blocks.0.attn", "op": "ablate", "state": "active", "since_step": 2}
+    compact = wire.Controls({"state": "running", "step": 2}, [], interventions={"active": [spec]})
+    raw = encode(compact)
+    decoded_frame = wire.decode_frame(raw)
+    assert "points" not in decoded_frame.meta["interventions"]
+    assert decoded_frame.meta["interventions"]["active"] == [spec]
+    decoded = wire.decode(raw)
+    assert decoded == compact
+    assert "points" not in decoded.to_meta()["interventions"]
+
+    none_points = wire.Controls({"state": "running"}, [], interventions={"points": None, "active": []})
+    assert "points" not in none_points.to_meta()["interventions"]
+    assert "points" not in wire.decode_frame(encode(none_points)).meta["interventions"]
+
+    empty_points = wire.Controls({"state": "running"}, [], interventions={"points": [], "active": []})
+    assert wire.decode_frame(encode(empty_points)).meta["interventions"]["points"] == []
+
+    for bad_iv in (
+        {"points": None, "active": []},
+        {"points": "bad", "active": []},
+        {"points": [{"point": f"m{i}", "module": f"m{i}", "kind": "module"} for i in range(4097)], "active": []},
+        {"points": []},
+    ):
+        with pytest.raises(wire.MessageError) as exc_info:
+            wire.decode(_raw(wire, wire.MsgType.CONTROLS, {
+                "run": {"state": "running"}, "params": [], "actions": [], "interventions": bad_iv,
+            }))
+        assert exc_info.value.code == wire.ERR_BAD_REQUEST

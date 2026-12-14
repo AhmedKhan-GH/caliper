@@ -672,3 +672,76 @@ test('Socket Audio Opt-In Announces CAP_AUDIO and Exposes Decoded KIND_AUDIO Sna
   peer.receive({ type: 'views', session: 'next-run', views: [] });
   assert.equal(client.audioSnapshots.size, 0);
 });
+
+test('Socket Retains Intervention Points Across Compact Controls and Resets on Session Change', (t) => {
+  const { client, peer } = connected(t, {
+    serverCaps: [...caps, CAP.interventions],
+    sessionCaps: [...caps, CAP.interventions],
+    controls: false,
+  });
+  const seen: Array<{ step?: number; points?: number; active?: number }> = [];
+  client.listen({
+    onControls: (c) => {
+      if (!c) seen.push({});
+      else seen.push({ step: c.run.step, points: c.interventions?.points?.length, active: c.interventions?.active.length });
+    },
+  });
+
+  const pts = [
+    { point: 'conv1', module: 'conv1', kind: 'module' },
+    { point: 'fc1', module: 'fc1', kind: 'module' },
+  ];
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 1 },
+    params: [],
+    actions: [],
+    interventions: { points: pts, active: [] },
+  });
+  assert.equal(client.controls?.interventions?.points?.length, 2);
+
+  // Compact CONTROLS without points keeps the 2 points and updates active/step.
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 2 },
+    params: [],
+    actions: [],
+    interventions: { active: [{ point: 'conv1', op: 'ablate', state: 'active', since_step: 2 }] },
+  });
+  assert.deepEqual(client.controls?.interventions?.points, pts);
+  assert.equal(client.controls?.interventions?.active.length, 1);
+  assert.deepEqual(seen.at(-1), { step: 2, points: 2, active: 1 });
+
+  // Explicit empty points replaces retained points.
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 3 },
+    params: [],
+    actions: [],
+    interventions: { points: [], active: [] },
+  });
+  assert.deepEqual(client.controls?.interventions?.points, []);
+
+  // Re-populate points, then switch session via VIEWS: stale points must not carry over.
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 4 },
+    params: [],
+    actions: [],
+    interventions: { points: pts, active: [] },
+  });
+  assert.equal(client.controls?.interventions?.points?.length, 2);
+
+  const current = () => client.controls;
+  peer.receive({ type: 'views', session: 'next', views: [] });
+  assert.equal(current(), null);
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 1 },
+    params: [],
+    actions: [],
+    interventions: { active: [] },
+  });
+  assert.deepEqual(current()?.interventions?.points, []);
+  assert.deepEqual(seen.at(-1), { step: 1, points: 0, active: 0 });
+});

@@ -1027,7 +1027,7 @@ test('golden values of programs and interventions', async () => {
   expect((frame32('control_reply_intervene') as { op: string }).op).toBe('intervene');
   const c = frame32('controls_interventions') as ControlsMsg;
   expect(c.interventions!.points).toHaveLength(2);
-  expect(c.interventions!.points.map((x) => x.kind)).toEqual(['module', 'head']);
+  expect(c.interventions!.points!.map((x) => x.kind)).toEqual(['module', 'head']);
   expect(c.interventions!.active[0].state).toBe('active');
   expect((decode(new Uint8Array(fs.readFileSync(path.join(goldenFrames(), 'v3_1', 'controls.bin')))) as ControlsMsg).interventions).toBeUndefined();
 });

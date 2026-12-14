@@ -291,6 +291,9 @@ void Hub::Impl::forget_meta(Session& s) {
     s.text_params.clear();
     if (s.controls_plain) meta_bytes -= s.controls_plain->size();
     s.controls_plain.reset();
+    s.controls_points = Json();
+    s.has_controls_points = false;
+    s.controls_points_rev = 0;
     if (s.program_state) meta_bytes -= s.program_state->size();
     s.program_state.reset();
     forget_programs(s);   // 3.2 draft
@@ -454,10 +457,30 @@ void Hub::Impl::producer_controls(Session& s, const wire::Controls& m, SharedByt
             s.text_params.insert(param.find("name")->as_string());
     if (s.controls) meta_bytes -= s.controls->size();
     if (s.controls_plain) meta_bytes -= s.controls_plain->size();
-    s.controls = buf;
+    s.controls.reset();
     s.controls_plain.reset();
-    meta_bytes += buf->size();
-    if (!m.interventions.is_null()) {
+    SharedBytes compact;
+    if (m.interventions.is_null()) {
+        s.controls_points = Json();
+        s.has_controls_points = false;
+        s.controls_points_rev = 0;
+        s.controls = buf;
+    } else {
+        if (const Json* pts = m.interventions.find("points")) {
+            s.controls_points = *pts;
+            s.has_controls_points = true;
+            s.controls_points_rev = ++s.next_controls_points_rev;
+            s.controls = buf;
+        } else {
+            wire::Controls full = m;
+            full.interventions.set("points", s.has_controls_points ? s.controls_points : Json::array());
+            std::vector<uint8_t> fb;
+            if (wire::encode(wire::Message(full), &fb))
+                s.controls = std::make_shared<const Bytes>(std::move(fb));
+            else
+                s.controls = buf;
+            compact = buf;
+        }
         wire::Controls plain = m;
         plain.interventions = Json();
         std::vector<uint8_t> b;
@@ -466,9 +489,13 @@ void Hub::Impl::producer_controls(Session& s, const wire::Controls& m, SharedByt
             meta_bytes += s.controls_plain->size();
         }
     }
+    if (s.controls) meta_bytes += s.controls->size();
     for (ConnId v : s.viewers) {
         auto pt = peers.find(v);
-        if (pt != peers.end() && !pt->second.closing) deliver_controls(pt->second, controls_for(pt->second, s));
+        if (pt != peers.end() && !pt->second.closing) {
+            const uint64_t rev = pt->second.cap_interventions ? s.controls_points_rev : 0;
+            deliver_controls(pt->second, controls_for(pt->second, s, compact), rev);
+        }
     }
     if (retained() > opt.max_retained_bytes) enforce_budget();
 }
