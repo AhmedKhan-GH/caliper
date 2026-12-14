@@ -83,9 +83,14 @@ jobs:
           mode: restore
       - run: ./init-submodules.sh
       - name: Configure with the library
-        run: >-
-          cmake --preset release-notorch -DCALIPER_WITH_BUILDER=OFF
-          -DCALIPER_WGSL_LIBRARY="$PWD/wgsl-out/lib/${{ runner.os == 'Windows' && 'caliper_wgsl.lib' || 'libcaliper_wgsl.a' }}"
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            wgsl_lib="$(cygpath -m "$PWD")/wgsl-out/lib/caliper_wgsl.lib"
+          else
+            wgsl_lib="$PWD/wgsl-out/lib/libcaliper_wgsl.a"
+          fi
+          cmake --preset release-notorch -DCALIPER_WITH_BUILDER=OFF \
+            -DCALIPER_WGSL_LIBRARY="$wgsl_lib"
       - name: Build and run the C test
         run: |
           cmake --build cmake-build-notorch --target caliper_wgsl_tests --parallel

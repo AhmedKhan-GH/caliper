@@ -1374,14 +1374,38 @@ jobs:
           test -f "$icd_dir/vulkan_lvp.dll"
           test -f "$icd_dir/lvp_icd.x86_64.json"
 
+          # Normalize lvp_icd.x86_64.json so library_path points cleanly to the
+          # sibling vulkan_lvp.dll regardless of cache provenance.
+          python - "$(cygpath -w "$icd_dir")" <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          icd_dir = Path(sys.argv[1])
+          dll_path = icd_dir / "vulkan_lvp.dll"
+          manifest_path = icd_dir / "lvp_icd.x86_64.json"
+          if not dll_path.is_file():
+              raise SystemExit(f"missing Lavapipe DLL next to manifest: {dll_path}")
+          data = json.loads(manifest_path.read_text(encoding="utf-8"))
+          if not isinstance(data, dict) or not isinstance(data.get("ICD"), dict):
+              raise SystemExit(f"unexpected ICD manifest structure in {manifest_path}: {data!r}")
+          data["ICD"]["library_path"] = ".\\vulkan_lvp.dll"
+          manifest_path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+          PY
+
+          # Hosted windows-latest runners execute as High-Integrity runneradmin, where
+          # Khronos vulkan-1.dll ignores VK_DRIVER_FILES and discovers ICDs from HKLM.
+          icd_manifest_win="$(cygpath -w "$icd_dir/lvp_icd.x86_64.json")"
+          MSYS_NO_PATHCONV=1 reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' \
+            /v "$icd_manifest_win" /t REG_DWORD /d 0 /f
+
           # Keep vulkan-1.dll strictly outside the build and package directories.
           rm -rf "$RUNNER_TEMP/vk-loader-bin"
           mkdir -p "$RUNNER_TEMP/vk-loader-bin"
           cp "$loader_dir/vulkan-1.dll" "$RUNNER_TEMP/vk-loader-bin/"
           if [ -f "$loader_dir/vulkaninfo.exe" ]; then
             cp "$loader_dir/vulkaninfo.exe" "$RUNNER_TEMP/vk-loader-bin/"
-            PATH="$RUNNER_TEMP/vk-loader-bin:$PATH" \
-              VK_DRIVER_FILES="$(cygpath -w "$icd_dir/lvp_icd.x86_64.json")" \
+            export PATH="$(cygpath -u "$RUNNER_TEMP")/vk-loader-bin:$PATH"
+            VK_DRIVER_FILES="$icd_manifest_win" \
               "$RUNNER_TEMP/vk-loader-bin/vulkaninfo.exe" --summary
           fi
       - id: sccache
@@ -1410,7 +1434,7 @@ jobs:
       - name: Run CTest Lane
         if: ${{ runner.os == 'Windows' }}
         run: |
-          export PATH="$RUNNER_TEMP/vk-loader-bin:$PATH"
+          export PATH="$(cygpath -u "$RUNNER_TEMP")/vk-loader-bin:$PATH"
           export VK_DRIVER_FILES="$(cygpath -w "$HOME/.cache/caliper/win-vulkan-icd/icd/lvp_icd.x86_64.json")"
           if [ "${{ inputs.nightly }}" = true ]; then
             ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
@@ -1421,7 +1445,7 @@ jobs:
         if: ${{ !inputs.nightly && runner.os == 'Windows' }}
         run: |
           set -euo pipefail
-          export PATH="$RUNNER_TEMP/vk-loader-bin:$PATH"
+          export PATH="$(cygpath -u "$RUNNER_TEMP")/vk-loader-bin:$PATH"
           export VK_DRIVER_FILES="$(cygpath -w "$HOME/.cache/caliper/win-vulkan-icd/icd/lvp_icd.x86_64.json")"
 
           set +e
@@ -1455,6 +1479,13 @@ jobs:
           name: windows-ctest-log
           path: cmake-build-release/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
+      - name: Unregister software Vulkan Lavapipe ICD
+        if: ${{ always() && runner.os == 'Windows' }}
+        run: |
+          icd_dir="$HOME/.cache/caliper/win-vulkan-icd/icd"
+          icd_manifest_win="$(cygpath -w "$icd_dir/lvp_icd.x86_64.json")"
+          MSYS_NO_PATHCONV=1 reg.exe delete 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' \
+            /v "$icd_manifest_win" /f || true
       # Build hello_world and the MNIST instrument against the installed SDK, as on macOS.
       - if: ${{ !inputs.nightly && runner.os == 'Windows' }}
         run: >-
@@ -1508,7 +1539,7 @@ jobs:
           wheel_path="$(ls "$RUNNER_TEMP/wheelhouse"/caliper-*-win_amd64.whl | head -n 1)"
           test -f "$wheel_path"
           uv venv --python 3.12 "$RUNNER_TEMP/wheel-venv"
-          uv pip install --python "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" "$wheel_path" pytest pyyaml
+          uv pip install --python "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" "$wheel_path" pytest pyyaml pillow
           "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" -c \
             "import caliper._netio, caliper._producer; assert caliper._producer.ABI_VERSION == 6; print('win_amd64 wheel OK, producer ABI:', caliper._producer.ABI_VERSION)"
           "$RUNNER_TEMP/wheel-venv/Scripts/python.exe" -m pytest --noconftest python/tests/test_package_windows.py -v
@@ -1551,7 +1582,9 @@ jobs:
               assert actual_hex == expected_hex, f"SHA-256 mismatch for {filename}"
 
           # Confirm zero forbidden driver/ICD files exist inside any archive.
-          forbidden = {"vulkan-1.dll", "nvcuda.dll", "vulkan_lvp.dll", "libvulkan_lvp.dll", "vk_swiftshader.dll"}
+          sys.path.insert(0, str(Path("scripts").resolve()))
+          from package_windows import is_forbidden_runtime_file
+
           for archive in (
               dist / "Caliper-windows-x64.zip",
               dist / "Caliper-windows-x64.msix",
@@ -1560,8 +1593,10 @@ jobs:
           ):
               with zipfile.ZipFile(archive) as zf:
                   for info in zf.infolist():
-                      base = Path(info.filename).name.lower()
-                      assert base not in forbidden, f"forbidden file {info.filename} in {archive.name}"
+                      if not info.is_dir():
+                          assert not is_forbidden_runtime_file(info.filename), (
+                              f"forbidden file {info.filename} in {archive.name}"
+                          )
           print("Dry-run Windows package verification passed:", [name for _, name in sums])
           PY
       - if: ${{ always() && runner.os == 'Windows' }}
