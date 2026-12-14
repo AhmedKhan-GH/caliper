@@ -60,7 +60,7 @@ Both processes map the segment as one shared-storage `MTLBuffer`. As a result, t
 
 The GPU computes autoscale ranges with `torch.aminmax(src, out=...)` directly into the slot's metadata area. A points view also computes its bounding box on the device, and a histogram view bins values on the device. Caliper never calls `.item()`, `.cpu()`, or `synchronize()` on the hot path. Always pass device tensors such as `loss` directly to `caliper.series(loss, "loss")` instead of `loss.item()`, because `.item()` forces PyTorch to drain the GPU on every step.
 
-An MPS tensor incurs no host copy at any stage. Caliper copies a CPU tensor once into shared pages, and it moves a tensor on another device to the CPU first.
+An MPS tensor incurs no host copy at any stage. On Linux, a CUDA tensor incurs no host copy when its device reports both pageable-memory attributes. Caliper copies a CPU tensor once into shared pages, and it moves a tensor on another device to the CPU first.
 
 ### Slot Ring
 
@@ -105,11 +105,11 @@ Caliper App or Caliper Viewer is the primary local mode. Because the viewer runs
 
 ## Limits
 
-Local shared-memory sessions operate on macOS with Metal on Apple silicon only, with no Windows or Linux shared-memory path.
+Local shared-memory sessions operate on macOS with Metal on Apple silicon. On Linux, Caliper Py can produce a local session, and a CUDA device that reports both pageable-memory attributes writes its slots without a host copy. A local viewer for Linux is not available yet. Windows has no shared-memory path.
 
 | Limit | Value |
 |---|---|
-| Platform | macOS with Metal on Apple silicon |
+| Platform | macOS with Metal on Apple silicon. Linux for the Caliper Py producer |
 | Viewers per Local Session | 1 |
 | Slots per View | 3, or 1 for a series |
 | Default Rate Limit | 60 Hz |

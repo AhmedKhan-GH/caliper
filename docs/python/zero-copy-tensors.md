@@ -55,6 +55,14 @@ Caliper App needs no CUDA toolkit install. It loads the CUDA driver interface dy
 
 For any CPU tensor, the bridge stages pixels through host memory. It applies the colormap on the CPU into an RGBA scratch buffer and uploads that buffer once. Instrument ABI, texture behavior, and visual output match GPU paths with one added staging upload. Windows uses this path when Vulkan initializes without CUDA interop pairing. When neither Metal nor Vulkan can initialize, Caliper refuses to start and prints the cause rather than falling back to software rendering ([No Fallback Renderer](../instruments/rendering.md#no-fallback-renderer)).
 
+## Linux CUDA Session
+
+A local Python session uses shared snapshot slots when the CUDA device supports pageable memory access and uses host page tables. The Linux wheel supplies the POSIX client. Caliper reserves space for each view and touches its data pages before PyTorch imports the slots. A DLPack `kDLCUDA` tensor uses the address of its slot in the mapping on the source tensor's CUDA device.
+
+The producer uses `copy_` and `aminmax` to write the snapshot and its range on the calling thread's CUDA stream. The publisher polls a `torch.cuda.Event` on that stream and publishes the slot after completion. A CPU reader in another process can then read the shared bytes. An unsupported CUDA device skips the local snapshot. If a network route is active, it uses its own host snapshot plan.
+
+A local CUDA series uses the CPU path. Caliper detaches the CUDA value, copies it to the CPU, converts it to float32 when necessary, and appends it to the single shared slot. A later append can update that slot before the next publish. The snapshot claims protect separate slots, and the series format has no claim that protects a later append. A Metal series can append on MPS.
+
 ## Data Crossings per Path
 
 | Path | Host Copies | GPU Copies | Conversion Work |

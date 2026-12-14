@@ -522,6 +522,8 @@ public:
     void open_local(const LocalOptions& opts = {});
     void close_local();
     bool local_open() const;
+    // Only the local reader heartbeat counts here, even when serve() is active.
+    bool local_attached() const;
     std::string local_session() const;
     std::string local_session_file() const;
 

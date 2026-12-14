@@ -3,6 +3,9 @@
 // (show/points/histogram), and data-view resolution & execution for caliper_cpp.
 #include "caliper/caliper.hpp"
 #include "caliper/live_net.h"
+#ifdef __linux__
+#include "caliper/detail/local_cuda.hpp"
+#endif
 #include "net/json.h"
 
 #include <cstdint>
@@ -80,6 +83,19 @@ PreparedSnapshot prepare_points(const TensorView& xyz_cpu, const TensorView* aux
                                 std::optional<double> vmax, bool pad_z_to_3);
 PreparedSnapshot prepare_histogram(const TensorView& vals_cpu, int bins, std::optional<double> lo_opt,
                                    std::optional<double> hi_opt);
+
+#ifdef __linux__
+struct CudaPlan {
+    PreparedSnapshot meta;
+    CudaSlot slot;
+};
+
+std::optional<CudaPlan> cuda_heatmap(const SourceDesc& src, int64_t kind, const caliper_net::Json& resolved,
+                                     int32_t colormap, std::optional<double> vmin,
+                                     std::optional<double> vmax, bool raw);
+CudaPlan cuda_points(const TensorView& xyz, const TensorView* aux, const PointsOptions& opts, int32_t cmap);
+CudaPlan cuda_histogram(const TensorView& tensor, const HistogramOptions& opts);
+#endif
 
 // Data-view helpers (matching python/caliper/_dataview.py).
 bool is_image_hwc(const TensorView& tv);
