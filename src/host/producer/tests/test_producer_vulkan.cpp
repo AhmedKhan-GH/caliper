@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <ostream>
@@ -23,6 +24,19 @@
 namespace {
 
 namespace cuda_producer = caliper_producer_cuda;
+
+bool require_gpu_env() {
+    const char* value = std::getenv("CALIPER_REQUIRE_GPU");
+    return value && std::strcmp(value, "1") == 0;
+}
+
+#ifdef CALIPER_TEST_VULKAN_CUDA
+constexpr bool kRequireCudaBuild = true;
+#else
+constexpr bool kRequireCudaBuild = false;
+#endif
+
+bool require_cuda_gpu() { return require_gpu_env() || kRequireCudaBuild; }
 
 struct Error {
     caliper_producer_error value{};
@@ -76,16 +90,31 @@ struct Fixture {
     std::shared_ptr<std::atomic<unsigned>> validation;
     caliper_producer* runtime = nullptr;
 
-    Fixture() {
+    Fixture() = default;
+    bool open() {
+        static bool unavailable_cached = false;
+        if (unavailable_cached && !require_cuda_gpu()) return false;
         std::string error;
         storage = cuda_producer::CudaStorage::create(0, &error);
-        REQUIRE_MESSAGE(storage, error);
+        if (!storage) {
+            if (require_cuda_gpu()) REQUIRE_MESSAGE(storage, error);
+            unavailable_cached = true;
+            return false;
+        }
         device = caliper_gfx::make_vulkan_device(
             storage->uuid(), storage->luid_valid() ? &storage->luid() : nullptr, storage->node_mask(), &error, true);
-        REQUIRE_MESSAGE(device, error);
+        if (!device) {
+            std::string close_error;
+            storage->close(&close_error);
+            storage.reset();
+            if (require_cuda_gpu()) REQUIRE_MESSAGE(device, error);
+            unavailable_cached = true;
+            return false;
+        }
         validation = device->validation_messages;
         Error e;
         REQUIRE_MESSAGE(cuda_producer::create(storage, device, &runtime, &e.value) == CALIPER_PRODUCER_OK, e.text());
+        return true;
     }
     ~Fixture() {
         caliper_producer_destroy(runtime);
@@ -334,6 +363,7 @@ FailureInjection* FailureInjection::active = nullptr;
 
 TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
     Fixture fixture;
+    if (!fixture.open()) return;
     auto& storage = *fixture.storage;
     OrdinaryCudaAllocation context(storage.device_ordinal());
     REQUIRE(context.address != 0);
@@ -371,6 +401,7 @@ TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
 
 TEST_CASE("the CUDA/Vulkan producer retains each CUDA tensor output across another pass and removal") {
     Fixture fixture;
+    if (!fixture.open()) return;
     auto input = fixture.allocate<float>({1, 2, 3, 4});
     const uint32_t tensor = fixture.import(input, {4});
     const uint32_t program = compile_tensor(fixture, tensor);
@@ -400,6 +431,7 @@ TEST_CASE("the CUDA/Vulkan producer retains each CUDA tensor output across anoth
 
 TEST_CASE("the CUDA/Vulkan derive passes preserve state and order and reset clears and counters") {
     Fixture fixture;
+    if (!fixture.open()) return;
     Piece piece;
     piece.source = R"(@compute @workgroup_size(4)
 fn grow(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -446,6 +478,7 @@ fn twice(@builtin(global_invocation_id) id: vec3<u32>) {
 
 TEST_CASE("the CUDA/Vulkan producer returns geometry counts and exact packed pixels through CUDA owners") {
     Fixture fixture;
+    if (!fixture.open()) return;
     const char* geometry = R"(@group(0) @binding(0) var<storage, read_write> positions: array<f32>;
 @group(0) @binding(1) var<storage, read_write> count: atomic<u32>;
 @compute @workgroup_size(4)
@@ -520,6 +553,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) { pixels[id.x] = 0xff000000
 
 TEST_CASE("the CUDA/Vulkan derive binder refreshes shapes and preserves optional inputs on rebind") {
     Fixture fixture;
+    if (!fixture.open()) return;
     const uint64_t offset = std::max<uint64_t>(16, fixture.device->properties.limits.minStorageBufferOffsetAlignment);
     auto allocation = fixture.allocate<float>({1, 2, 3, 4}, offset);
     const uint32_t initial = fixture.import(allocation, {2, 2}, offset);
@@ -571,6 +605,7 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) {
 
 TEST_CASE("the CUDA/Vulkan producer refuses invalid views and write bindings before a dispatch") {
     Fixture fixture;
+    if (!fixture.open()) return;
     auto allocation = fixture.allocate<float>({1, 2, 3, 4});
     cuda_producer::CudaTensorView view;
     view.cuda_data = allocation->info().cuda_base;
@@ -639,6 +674,7 @@ TEST_CASE("the CUDA/Vulkan producer refuses invalid views and write bindings bef
 
 TEST_CASE("the CUDA/Vulkan producer refuses an ordinary CUDA allocation without an allocation owner") {
     Fixture fixture;
+    if (!fixture.open()) return;
     OrdinaryCudaAllocation allocation(fixture.storage->device_ordinal());
     REQUIRE(allocation.address != 0);
     cuda_producer::CudaTensorView view;
@@ -659,6 +695,7 @@ TEST_CASE("a CUDA/Vulkan producer device loss at submit or wait stops all progra
     for (const bool at_submit : {true, false}) {
         CAPTURE(at_submit);
         Fixture fixture;
+        if (!fixture.open()) return;
         auto allocation = fixture.allocate<float>({1, 2, 3, 4});
         const uint32_t tensor = fixture.import(allocation, {4});
         const uint32_t program = compile_tensor(fixture, tensor);

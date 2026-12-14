@@ -1,12 +1,19 @@
-// Headless Vulkan compute on CUDA-owned pages. Run on the GB10 with validation enabled.
+// Headless Vulkan compute tests (pure Vulkan + optional CUDA-matched interop).
 #include "gfx/vulkan_backend.h"
 #include "gfx/vulkan_device.h"
 #include "producer/cuda_storage.h"
+
+#ifdef _WIN32
+#include "gfx/vulkan_win32.h"
+#elif defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <caliper/wgsl.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
@@ -24,6 +31,71 @@ namespace {
 constexpr uint32_t kElements = 73;
 constexpr uint32_t kMask = 0x5197a23du;
 constexpr uint8_t kGuard = 0xa5;
+constexpr int kSkipExitCode = 77;
+
+bool require_gpu_env() {
+    const char* value = std::getenv("CALIPER_REQUIRE_GPU");
+    return value && std::strcmp(value, "1") == 0;
+}
+
+#ifdef CALIPER_TEST_VULKAN_CUDA
+constexpr bool kRequireCudaBuild = true;
+#else
+constexpr bool kRequireCudaBuild = false;
+#endif
+
+void require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+struct HostPages {
+    std::shared_ptr<void> owner;
+    void* base = nullptr;
+    uint64_t bytes = 0;
+    uint64_t offset = 0;
+    std::vector<uint8_t> original;
+    gfx::Buffer buffer;
+};
+
+HostPages allocate_host_pages(uint64_t offset, uint64_t host_alignment, bool input) {
+    HostPages result;
+    result.offset = offset;
+    uint64_t granularity = 4096;
+#ifdef _WIN32
+    granularity = caliper_gfx::win32_allocation_granularity();
+    require(granularity >= 4096 && (granularity & (granularity - 1)) == 0,
+            "invalid Windows allocation granularity");
+#elif defined(__linux__)
+    const long page = sysconf(_SC_PAGESIZE);
+    require(page > 0 && (uint64_t(page) & (uint64_t(page) - 1)) == 0, "invalid Linux page size");
+    granularity = uint64_t(page);
+#endif
+    const uint64_t alignment = std::max<uint64_t>(host_alignment, granularity);
+    const uint64_t needed = offset + kElements * sizeof(uint32_t) + host_alignment;
+    const uint64_t bytes = (needed + alignment - 1) & ~(alignment - 1);
+    void* raw = nullptr;
+#ifdef _WIN32
+    raw = caliper_gfx::win32_virtual_alloc(size_t(bytes));
+    require(raw != nullptr, "win32_virtual_alloc failed");
+    require(reinterpret_cast<uintptr_t>(raw) % alignment == 0, "win32_virtual_alloc alignment mismatch");
+    result.owner = std::shared_ptr<void>(raw, [](void* p) { caliper_gfx::win32_virtual_free(p); });
+#else
+    require(posix_memalign(&raw, size_t(alignment), size_t(bytes)) == 0 && raw != nullptr,
+            "posix_memalign failed");
+    result.owner = std::shared_ptr<void>(raw, &std::free);
+#endif
+    result.base = raw;
+    result.bytes = bytes;
+    result.original.assign(size_t(bytes), kGuard);
+    if (input) {
+        for (uint32_t i = 0; i < kElements; ++i) {
+            const uint32_t value = i * 17u + 3u;
+            std::memcpy(result.original.data() + size_t(offset + i * sizeof(uint32_t)), &value, sizeof(value));
+        }
+    }
+    std::memcpy(result.base, result.original.data(), result.original.size());
+    return result;
+}
 
 const char* kSource = R"wgsl(
 @group(1) @binding(2) var<storage, read> source: array<u32>;
@@ -45,10 +117,6 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
     result[i] = temporary[i] + 9u;
 }
 )wgsl";
-
-void require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
-}
 
 void cuda_check(bool condition, const std::string& operation, const std::string& error) {
     require(condition, operation + " " + error);
@@ -416,13 +484,277 @@ void compute(cuda::CudaStorage& storage, gfx::VulkanDevice& device, gfx::Backend
     backend.poll();
 }
 
-void run(int ordinal) {
-    require(caliper_wgsl_abi_version() == CALIPER_WGSL_ABI_VERSION &&
-                std::strcmp(caliper_wgsl_naga_version(), "30.0.2") == 0,
-            "WGSL compiler ABI or locked Naga version differs");
+void headless_compute(gfx::Backend& backend) {
+    require(backend.caps().has(gfx::kCapPersistentMap) && backend.caps().has(gfx::kCapBlockingWait),
+            "Vulkan backend lacks required headless compute capabilities");
+    const uint64_t storage_alignment = backend.caps().limits.min_storage_buffer_offset_alignment;
+    require(storage_alignment != 0, "Vulkan reported no storage offset alignment");
+    const uint64_t offset = std::max<uint64_t>(64, storage_alignment);
+    const uint64_t buf_bytes = offset * 4 + kElements * sizeof(uint32_t) + offset;
+
+    auto make_buf = [&](uint64_t slice_offset, bool input, const char* label,
+                        std::vector<uint8_t>* original) -> gfx::Buffer {
+        gfx::Buffer buf = backend.create_buffer({buf_bytes, gfx::kStorage, true, label});
+        require(bool(buf), "create_buffer failed " + backend.last_error());
+        void* mapped = backend.mapped(buf);
+        require(mapped != nullptr, "coherent buffer mapping is null");
+        original->assign(size_t(buf_bytes), kGuard);
+        if (input) {
+            for (uint32_t i = 0; i < kElements; ++i)
+                store_word(original, slice_offset + i * sizeof(uint32_t), i * 17u + 3u);
+        }
+        std::memcpy(mapped, original->data(), original->size());
+        return buf;
+    };
+
+    std::vector<uint8_t> in_orig, tmp_orig, out_orig;
+    const uint64_t in_off = offset;
+    const uint64_t tmp_off = offset * 2;
+    const uint64_t out_off = offset * 3;
+    gfx::Buffer in_buf = make_buf(in_off, true, "headless_in", &in_orig);
+    gfx::Buffer tmp_buf = make_buf(tmp_off, false, "headless_tmp", &tmp_orig);
+    gfx::Buffer out_buf = make_buf(out_off, false, "headless_out", &out_orig);
+
+    const Kernel prepare = compile(backend, "prepare");
+    const Kernel finish = compile(backend, "finish");
+
+    auto make_group = [&](gfx::Program program, uint32_t idx, uint32_t binding, gfx::Buffer b, uint64_t off) {
+        gfx::BindGroupDesc d;
+        d.program = program;
+        d.group = idx;
+        d.entry_count = 1;
+        d.entries[0].binding = binding;
+        d.entries[0].buffer = b;
+        d.entries[0].offset = off;
+        d.entries[0].size = kElements * sizeof(uint32_t);
+        return d;
+    };
+    auto in_group = backend.create_bind_group(make_group(prepare.program, 1, 2, in_buf, in_off));
+    auto tmp_group = backend.create_bind_group(make_group(prepare.program, 2, 2, tmp_buf, tmp_off));
+    auto out_desc = make_group(finish.program, 2, 2, tmp_buf, tmp_off);
+    out_desc.entry_count = 2;
+    out_desc.entries[1] = make_group(finish.program, 2, 6, out_buf, out_off).entries[0];
+    auto out_group = backend.create_bind_group(out_desc);
+    require(bool(in_group) && bool(tmp_group) && bool(out_group),
+            "headless compute bind group failed " + backend.last_error());
+
+    const auto serial = dispatch(backend, prepare, finish, in_group, tmp_group, out_group);
+    wait(backend, serial);
+
+    auto expected_tmp = tmp_orig;
+    auto expected_out = out_orig;
+    for (uint32_t i = 0; i < kElements; ++i) {
+        const uint32_t value = i == 0 ? kElements : ((i * 17u + 3u) ^ kMask);
+        store_word(&expected_tmp, tmp_off + i * sizeof(uint32_t), value);
+        store_word(&expected_out, out_off + i * sizeof(uint32_t), value + 9u);
+    }
+    require(std::memcmp(backend.mapped(in_buf), in_orig.data(), in_orig.size()) == 0,
+            "headless input buffer was modified");
+    require(std::memcmp(backend.mapped(tmp_buf), expected_tmp.data(), expected_tmp.size()) == 0,
+            "headless intermediate buffer or guard bytes mismatch");
+    require(std::memcmp(backend.mapped(out_buf), expected_out.data(), expected_out.size()) == 0,
+            "headless output buffer or guard bytes mismatch");
+
+    backend.release(in_group);
+    backend.release(tmp_group);
+    backend.release(out_group);
+    backend.release(prepare.pipeline);
+    backend.release(finish.pipeline);
+    backend.release(prepare.program);
+    backend.release(finish.program);
+    backend.release(in_buf);
+    backend.release(tmp_buf);
+    backend.release(out_buf);
+    backend.poll();
+    (void)backend.take_stats();
+    std::cout << "Vulkan headless compute and bounds checks passed\n";
+}
+
+void headless_host_import(gfx::VulkanDevice& device, gfx::Backend& backend) {
+    const uint64_t storage_alignment = backend.caps().limits.min_storage_buffer_offset_alignment;
+    const uint64_t offset = std::max<uint64_t>(device.host_alignment, storage_alignment);
+    auto input = allocate_host_pages(offset, device.host_alignment, true);
+    auto temporary = allocate_host_pages(offset * 2, device.host_alignment, false);
+    auto output = allocate_host_pages(offset * 3, device.host_alignment, false);
+
+    auto ext_of = [](const HostPages& pages, bool read_only) {
+        gfx::ExternalBuffer ext;
+        ext.kind = gfx::ExternalKind::HostMemory;
+        ext.handle = pages.base;
+        ext.size = pages.bytes;
+        ext.usage = gfx::kStorage;
+        ext.allow_copy = false;
+        ext.transient = false;
+        ext.read_only = read_only;
+        ext.owner = pages.owner;
+        return ext;
+    };
+
+    auto invalid = ext_of(input, true);
+    invalid.owner.reset();
+    require(!backend.import_buffer(invalid).buffer, "headless host import accepted absent owner");
+    invalid = ext_of(input, true);
+    invalid.handle = static_cast<uint8_t*>(invalid.handle) + 1;
+    require(!backend.import_buffer(invalid).buffer, "headless host import accepted misaligned pointer");
+    invalid = ext_of(input, true);
+    invalid.size -= 1;
+    require(!backend.import_buffer(invalid).buffer, "headless host import accepted misaligned size");
+    invalid = ext_of(input, true);
+    invalid.transient = true;
+    require(!backend.import_buffer(invalid).buffer, "headless host import accepted transient buffer");
+
+    auto do_import = [&](HostPages* pages, bool read_only) {
+        const auto imported = backend.import_buffer(ext_of(*pages, read_only));
+        require(bool(imported.buffer), "headless host import failed " + imported.reason);
+        require(imported.route == gfx::Route::InPlace && imported.bytes_copied == 0,
+                "headless host import copied payload");
+        require(backend.mapped(imported.buffer) == pages->base, "headless host mapping differs");
+        pages->buffer = imported.buffer;
+    };
+    do_import(&input, true);
+    do_import(&temporary, false);
+    do_import(&output, false);
+
+    const Kernel prepare = compile(backend, "prepare");
+    const Kernel finish = compile(backend, "finish");
+
+    auto make_group = [&](gfx::Program program, uint32_t idx, uint32_t binding, const HostPages& pages) {
+        gfx::BindGroupDesc d;
+        d.program = program;
+        d.group = idx;
+        d.entry_count = 1;
+        d.entries[0].binding = binding;
+        d.entries[0].buffer = pages.buffer;
+        d.entries[0].offset = pages.offset;
+        d.entries[0].size = kElements * sizeof(uint32_t);
+        return d;
+    };
+    {
+        auto bad = make_group(prepare.program, 2, 2, input);
+        require(!backend.create_bind_group(bad), "headless read_write accepted read-only host import");
+        bad = make_group(prepare.program, 1, 2, input);
+        bad.entries[0].offset += 1;
+        require(!backend.create_bind_group(bad), "headless binding accepted misaligned offset");
+        bad = make_group(prepare.program, 1, 2, input);
+        bad.entries[0].offset = input.bytes;
+        require(!backend.create_bind_group(bad), "headless binding accepted range past host allocation");
+    }
+    auto in_group = backend.create_bind_group(make_group(prepare.program, 1, 2, input));
+    auto tmp_group = backend.create_bind_group(make_group(prepare.program, 2, 2, temporary));
+    auto out_desc = make_group(finish.program, 2, 2, temporary);
+    out_desc.entry_count = 2;
+    out_desc.entries[1] = make_group(finish.program, 2, 6, output).entries[0];
+    auto out_group = backend.create_bind_group(out_desc);
+    require(bool(in_group) && bool(tmp_group) && bool(out_group),
+            "headless host bind group failed " + backend.last_error());
+
+    const auto first = dispatch(backend, prepare, finish, in_group, tmp_group, out_group);
+    wait(backend, first);
+
+    auto expected_tmp = temporary.original;
+    auto expected_out = output.original;
+    for (uint32_t i = 0; i < kElements; ++i) {
+        const uint32_t value = i == 0 ? kElements : ((i * 17u + 3u) ^ kMask);
+        store_word(&expected_tmp, temporary.offset + i * sizeof(uint32_t), value);
+        store_word(&expected_out, output.offset + i * sizeof(uint32_t), value + 9u);
+    }
+    require(std::memcmp(input.base, input.original.data(), input.original.size()) == 0,
+            "headless host input was modified");
+    require(std::memcmp(temporary.base, expected_tmp.data(), expected_tmp.size()) == 0,
+            "headless host temporary mismatch");
+    require(std::memcmp(output.base, expected_out.data(), expected_out.size()) == 0,
+            "headless host output mismatch");
+
+    auto retiring = allocate_host_pages(offset, device.host_alignment, true);
+    do_import(&retiring, true);
+    auto retiring_group = backend.create_bind_group(make_group(prepare.program, 1, 2, retiring));
+    require(bool(retiring_group), "headless retirement bind group failed");
+    std::weak_ptr<void> pending = retiring.owner;
+    gfx::Serial second = 0;
+    {
+        UnreportedProgress unreported(device);
+        second = dispatch(backend, prepare, finish, retiring_group, tmp_group, out_group);
+        require(second > first, "headless submit serial did not advance");
+        backend.release(retiring_group);
+        backend.release(retiring.buffer);
+        retiring.owner.reset();
+        require(!backend.alive(retiring.buffer), "released host import stayed visible");
+        require(!backend.completed(second), "unreported headless submit marked complete");
+        require(!pending.expired(), "unfinished headless submit lost host owner");
+    }
+    require(device.vk.vkQueueWaitIdle(device.queue) == VK_SUCCESS, "headless queue wait failed");
+    require(backend.completed(second), "completed did not observe signaled headless fence");
+    backend.poll();
+    require(pending.expired(), "completed headless import still retains host owner");
+
+    const gfx::Stats stats = backend.take_stats();
+    require(stats.imports_in_place == 4 && stats.imports_copied == 0 && stats.copies == 0 &&
+                stats.submits == 2 && stats.dispatches == 4,
+            "headless host import stats mismatch");
+
+    backend.release(in_group);
+    backend.release(tmp_group);
+    backend.release(out_group);
+    backend.release(prepare.pipeline);
+    backend.release(finish.pipeline);
+    backend.release(prepare.program);
+    backend.release(finish.program);
+    backend.release(input.buffer);
+    backend.release(temporary.buffer);
+    backend.release(output.buffer);
+    backend.poll();
+    std::cout << "Vulkan headless HostMemory import and retirement passed\n";
+}
+
+int run_headless(bool require_gpu) {
+    std::string error;
+    bool validation_enabled = true;
+    std::shared_ptr<std::atomic<unsigned>> validation_messages;
+    {
+        auto device = gfx::make_headless_vulkan_device(&error, true);
+        if (!device && !require_gpu) {
+            std::string fallback_error;
+            device = gfx::make_headless_vulkan_device(&fallback_error, false);
+            if (device) {
+                validation_enabled = false;
+                std::cout << "Vulkan validation layer unavailable (" << error
+                          << "); continuing headless tests without validation\n";
+            } else {
+                error = fallback_error;
+            }
+        }
+        if (!device) {
+            if (require_gpu) throw std::runtime_error("Headless Vulkan device unavailable " + error);
+            std::cout << "caliper_gfx_vulkan_tests skipped: no Vulkan 1.1 ICD (" << error << ")\n";
+            return kSkipExitCode;
+        }
+        validation_messages = device->validation_messages;
+        std::cout << "Vulkan headless device selected: " << device->properties.deviceName << '\n';
+        auto backend = gfx::make_vulkan_backend(device, &error);
+        require(bool(backend), "Headless Vulkan backend unavailable " + error);
+        retained_buffer(*backend, *device);
+        headless_compute(*backend);
+        if (backend->caps().has(gfx::kCapImportHostMemory)) {
+            headless_host_import(*device, *backend);
+        } else {
+            std::cout << "Vulkan headless device omits VK_EXT_external_memory_host; skipping host import subtest\n";
+        }
+    }
+    if (validation_enabled && validation_messages) {
+        std::cout << "Vulkan headless validation warnings and errors " << validation_messages->load() << '\n';
+        require(validation_messages->load() == 0, "Headless Vulkan validation reported a warning or error");
+    }
+    return 0;
+}
+
+void run_cuda(int ordinal, bool require_gpu) {
     std::string error;
     auto storage = cuda::CudaStorage::create(ordinal, &error);
-    require(bool(storage), "CUDA storage unavailable " + error);
+    if (!storage) {
+        if (require_gpu) throw std::runtime_error("CUDA storage unavailable " + error);
+        std::cout << "Vulkan CUDA interop subtests skipped (no CUDA device: " << error << ")\n";
+        return;
+    }
     try {
         std::shared_ptr<std::atomic<unsigned>> validation_messages;
         {
@@ -430,8 +762,28 @@ void run(int ordinal) {
             wrong_uuid[0] ^= 0xffu;
             require(!gfx::make_vulkan_device(wrong_uuid, &error, true),
                     "Vulkan device selection accepted a different CUDA UUID");
-            auto device = gfx::make_vulkan_device(storage->uuid(), &error, true);
-            require(bool(device), "Vulkan device unavailable " + error);
+            if (storage->luid_valid()) {
+                auto wrong_luid = storage->luid();
+                wrong_luid[0] ^= 0xffu;
+                require(!gfx::make_vulkan_device(storage->uuid(), &wrong_luid, storage->node_mask(), &error, true),
+                        "Vulkan device selection accepted a different WDDM LUID");
+                require(!gfx::make_vulkan_device(storage->uuid(), &storage->luid(), 0x3u, &error, true),
+                        "Vulkan device selection accepted a multi-bit WDDM node mask");
+                const uint32_t wrong_node_mask = storage->node_mask() == 1u ? 2u : 1u;
+                require(!gfx::make_vulkan_device(storage->uuid(), &storage->luid(), wrong_node_mask, &error, true),
+                        "Vulkan device selection accepted a mismatched single-bit WDDM node mask");
+                require(!gfx::make_vulkan_device(storage->uuid(), &error, true),
+                        "Vulkan device selection accepted UUID-only match on a WDDM adapter");
+            }
+            auto device = gfx::make_vulkan_device(
+                storage->uuid(), storage->luid_valid() ? &storage->luid() : nullptr,
+                storage->node_mask(), &error, true);
+            if (!device) {
+                if (require_gpu) throw std::runtime_error("Vulkan device unavailable " + error);
+                std::cout << "Vulkan CUDA interop subtests skipped (no matching Vulkan ICD: " << error << ")\n";
+                storage->close(&error);
+                return;
+            }
             require(device->host_alignment != 0, "Vulkan reported no host import alignment");
             validation_messages = device->validation_messages;
             require(bool(validation_messages), "Vulkan validation callback count is unavailable");
@@ -466,7 +818,13 @@ int main(int argc, char** argv) {
             ordinal = std::stoi(argv[1], &consumed);
             require(consumed == std::strlen(argv[1]) && ordinal >= 0, "invalid CUDA device ordinal");
         }
-        run(ordinal);
+        require(caliper_wgsl_abi_version() == CALIPER_WGSL_ABI_VERSION &&
+                    std::strcmp(caliper_wgsl_naga_version(), "30.0.2") == 0,
+                "WGSL compiler ABI or locked Naga version differs");
+        const bool require_gpu = require_gpu_env() || kRequireCudaBuild;
+        const int headless_rc = run_headless(require_gpu);
+        if (headless_rc != 0) return headless_rc;
+        run_cuda(ordinal, require_gpu);
         std::cout << "caliper_gfx_vulkan_tests passed\n";
         return 0;
     } catch (const std::exception& error) {

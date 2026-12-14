@@ -479,8 +479,8 @@ def _input_device(tensors):
         raise _Refused(PROGRAM_IMPORT_REFUSED, "The producer needs every input on the same CUDA device.")
     # Network installs run on the program thread. Only the model thread can resolve
     # its CUDA allocation owners. Its next step or paused pass completes the install.
-    # A derive without bound inputs also creates the Linux runtime on first use.
-    if (cuda or (not devices and sys.platform == "linux")) and _STATE["model_thread"] is not None and \
+    # A derive without bound inputs also creates the CUDA/Vulkan runtime on first use.
+    if (cuda or (not devices and sys.platform in ("linux", "win32"))) and _STATE["model_thread"] is not None and \
             _STATE["model_thread"] is not threading.current_thread():
         raise _Waiting(cuda[0] if cuda else "cuda")
     return cuda[0] if cuda else None

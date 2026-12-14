@@ -3,9 +3,9 @@
 # module caliper._producer links: the graphics layer without a window, the
 # runtime WGSL compiler and the sandbox of caliper_builder_programs.
 #
-# Linux needs both checked WGSL translation and the declaration sandbox.
+# Linux and Windows Vulkan producers need both checked WGSL translation and the declaration sandbox.
 # Other configurations keep the unsupported implementation.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32) AND CALIPER_WITH_VULKAN
    AND TARGET caliper::wgsl AND TARGET caliper_builder_programs)
     set(_producer_vulkan ON)
 endif()
@@ -17,7 +17,7 @@ if(APPLE)
 elseif(_producer_vulkan)
     add_library(caliper_producer STATIC producer_vulkan.cpp cuda_pool.cpp)
     target_compile_definitions(caliper_producer PUBLIC CALIPER_PRODUCER_HAVE_VULKAN=1)
-    target_link_libraries(caliper_producer PUBLIC caliper_gfx caliper_cuda_storage PRIVATE volk::volk)
+    target_link_libraries(caliper_producer PUBLIC caliper_gfx caliper_cuda_storage volk::volk)
 else()
     add_library(caliper_producer STATIC producer.cpp derive.cpp)
 endif()
@@ -74,27 +74,35 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN) OR WIN32)
     endif()
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN)
+if((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR WIN32) AND CALIPER_WITH_VULKAN)
     target_sources(caliper_gfx PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../gfx/vulkan_device.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../gfx/vulkan_backend.cpp)
     target_link_libraries(caliper_gfx PRIVATE volk::volk)
 
+    option(CALIPER_TEST_VULKAN_CUDA "Run the CUDA and Vulkan device tests" OFF)
     if(BUILD_TESTS AND TARGET caliper::wgsl)
         add_executable(caliper_gfx_vulkan_tests ../gfx/tests/test_vulkan.cpp)
         target_link_libraries(caliper_gfx_vulkan_tests PRIVATE
             caliper_gfx caliper_cuda_storage caliper::wgsl volk::volk)
-        option(CALIPER_TEST_VULKAN_CUDA "Run the CUDA and Vulkan device tests" OFF)
         if(CALIPER_TEST_VULKAN_CUDA)
-            if(_producer_vulkan AND TARGET caliper_producer_tests)
-                target_sources(caliper_producer_tests PRIVATE tests/test_producer_vulkan.cpp)
-                target_link_libraries(caliper_producer_tests PRIVATE volk::volk)
-                set_tests_properties(caliper_producer_tests PROPERTIES RESOURCE_LOCK gpu
-                    ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
-            endif()
-            add_test(NAME caliper_gfx_vulkan_tests COMMAND caliper_gfx_vulkan_tests)
-            set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES LABELS gfx RESOURCE_LOCK gpu
-                ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
+            target_compile_definitions(caliper_gfx_vulkan_tests PRIVATE CALIPER_TEST_VULKAN_CUDA=1)
         endif()
+        add_test(NAME caliper_gfx_vulkan_tests COMMAND caliper_gfx_vulkan_tests)
+        set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES
+            LABELS gfx
+            RESOURCE_LOCK gpu
+            SKIP_RETURN_CODE 77
+            ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
+    endif()
+    if(_producer_vulkan AND TARGET caliper_producer_tests)
+        target_sources(caliper_producer_tests PRIVATE tests/test_producer_vulkan.cpp)
+        target_link_libraries(caliper_producer_tests PRIVATE volk::volk)
+        if(CALIPER_TEST_VULKAN_CUDA)
+            target_compile_definitions(caliper_producer_tests PRIVATE CALIPER_TEST_VULKAN_CUDA=1)
+        endif()
+        set_tests_properties(caliper_producer_tests PROPERTIES
+            RESOURCE_LOCK gpu
+            ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
     endif()
 endif()

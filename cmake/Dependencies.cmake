@@ -531,8 +531,8 @@ endif()
 
 # The headless producer needs only Vulkan headers and the runtime loader.
 # The Windows renderer also compiles GLSL for its desktop shaders.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    option(CALIPER_WITH_VULKAN "Build the headless Vulkan compute backend" ON)
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(CALIPER_WITH_VULKAN "Build the headless Vulkan graphics layer" ON)
 endif()
 if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN))
     set(_VK_TAG "vulkan-sdk-1.3.290.0")
