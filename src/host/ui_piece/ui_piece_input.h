@@ -65,6 +65,7 @@ public:
     bool can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 clip_min, ImVec2 clip_max) const;
     static const UiPieceInput* wheel_owner(ImGuiContext& host);
     static const UiPieceInput* keyboard_owner(ImGuiContext& host);
+    static bool has_pending_keyboard_input(ImGuiContext& host);
     static bool has_pending_input(ImGuiContext& host);
 
 private:

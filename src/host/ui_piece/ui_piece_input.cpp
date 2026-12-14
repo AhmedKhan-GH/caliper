@@ -2012,7 +2012,7 @@ bool UiPieceInput::can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 cl
         return false;
     }
 
-    const auto event_blocks_kick = [&](const ImGuiInputEvent& ev) {
+    const auto event_blocks_kick = [&](const ImGuiInputEvent& ev, bool unrouted) {
         switch (ev.Type) {
         case ImGuiInputEventType_Focus:
         case ImGuiInputEventType_MouseWheel:
@@ -2021,7 +2021,7 @@ bool UiPieceInput::can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 cl
             const int button = ev.MouseButton.Button;
             const bool owns_button = button >= 0 && button < ImGuiMouseButton_COUNT &&
                 router->buttons[button].hit.state == &state;
-            return pointer_is_this || owns_button;
+            return unrouted || pointer_is_this || owns_button;
         }
         case ImGuiInputEventType_Text:
             return targets_keyboard;
@@ -2040,14 +2040,14 @@ bool UiPieceInput::can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 cl
 
     if (uncollected) {
         for (const auto& ev : host.InputEventsTrail)
-            if (event_blocks_kick(ev))
+            if (event_blocks_kick(ev, /*unrouted=*/true))
                 return false;
     }
     for (const auto& ev : host.InputEventsQueue)
-        if (event_blocks_kick(ev))
+        if (event_blocks_kick(ev, /*unrouted=*/uncollected))
             return false;
     for (std::size_t i = router->next_event; i < router->pending_events.size(); ++i)
-        if (event_blocks_kick(router->pending_events[i]))
+        if (event_blocks_kick(router->pending_events[i], /*unrouted=*/true))
             return false;
 
     return true;
@@ -2070,49 +2070,35 @@ const UiPieceInput* UiPieceInput::keyboard_owner(ImGuiContext& host) {
     return nullptr;
 }
 
-bool UiPieceInput::has_pending_input(ImGuiContext& host) {
+bool UiPieceInput::has_pending_keyboard_input(ImGuiContext& host) {
     const auto& io = host.IO;
     if (host.NavActivateId != 0)
         return true;
-    if (wheel_owner(host) != nullptr)
-        return true;
-    if (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f)
-        return true;
     if (!io.InputQueueCharacters.empty())
         return true;
-    if (keyboard_captured(host))
-        return true;
-    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
-        if (io.MouseDown[button] || io.MouseClicked[button] || io.MouseReleased[button])
-            return true;
-    }
-    const auto is_pending_event = [](const ImGuiInputEvent& ev) {
-        return ev.Type == ImGuiInputEventType_Key || ev.Type == ImGuiInputEventType_Text ||
-            ev.Type == ImGuiInputEventType_Focus || ev.Type == ImGuiInputEventType_MouseButton ||
-            ev.Type == ImGuiInputEventType_MouseWheel;
+    const auto is_keyboard_event = [](const ImGuiInputEvent& ev) {
+        return ev.Type == ImGuiInputEventType_Key || ev.Type == ImGuiInputEventType_Text;
     };
     for (const auto& ev : host.InputEventsQueue)
-        if (is_pending_event(ev))
+        if (is_keyboard_event(ev))
             return true;
     const auto* router = Host::find(host);
     if (!router || router->sampled_frame != host.FrameCount) {
         for (const auto& ev : host.InputEventsTrail)
-            if (is_pending_event(ev))
+            if (is_keyboard_event(ev))
                 return true;
     }
     if (router) {
-        if (router->focused == io.AppFocusLost)
-            return true;
         if (router->has_modifier_transition() || router->has_named_key_transition(nullptr))
             return true;
         for (std::size_t i = router->next_event; i < router->pending_events.size(); ++i)
-            if (is_pending_event(router->pending_events[i]))
+            if (is_keyboard_event(router->pending_events[i]))
                 return true;
         if (router->keyboard_target() != nullptr && router->has_held_non_alias_key())
             return true;
         return false;
     }
-    if (io.KeyCtrl || io.KeyShift || io.KeyAlt || io.KeySuper || io.KeyMods != 0 || io.AppFocusLost)
+    if (io.KeyCtrl || io.KeyShift || io.KeyAlt || io.KeySuper || io.KeyMods != 0)
         return true;
     for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; ++key) {
         const auto code = static_cast<ImGuiKey>(key);
@@ -2125,6 +2111,42 @@ bool UiPieceInput::has_pending_input(ImGuiContext& host) {
             return true;
     }
     return false;
+}
+
+bool UiPieceInput::has_pending_input(ImGuiContext& host) {
+    if (has_pending_keyboard_input(host))
+        return true;
+    const auto& io = host.IO;
+    if (wheel_owner(host) != nullptr)
+        return true;
+    if (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f)
+        return true;
+    for (int button = 0; button < ImGuiMouseButton_COUNT; ++button) {
+        if (io.MouseDown[button] || io.MouseClicked[button] || io.MouseReleased[button])
+            return true;
+    }
+    const auto is_non_keyboard_event = [](const ImGuiInputEvent& ev) {
+        return ev.Type == ImGuiInputEventType_Focus || ev.Type == ImGuiInputEventType_MouseButton ||
+            ev.Type == ImGuiInputEventType_MouseWheel;
+    };
+    for (const auto& ev : host.InputEventsQueue)
+        if (is_non_keyboard_event(ev))
+            return true;
+    const auto* router = Host::find(host);
+    if (!router || router->sampled_frame != host.FrameCount) {
+        for (const auto& ev : host.InputEventsTrail)
+            if (is_non_keyboard_event(ev))
+                return true;
+    }
+    if (router) {
+        if (router->focused == io.AppFocusLost)
+            return true;
+        for (std::size_t i = router->next_event; i < router->pending_events.size(); ++i)
+            if (is_non_keyboard_event(router->pending_events[i]))
+                return true;
+        return false;
+    }
+    return io.AppFocusLost;
 }
 
 }  // namespace caliper_ui

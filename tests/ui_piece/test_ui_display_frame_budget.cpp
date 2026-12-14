@@ -1287,3 +1287,307 @@ TEST_CASE("ui_piece: collapsed host window skips kick_live with zero leaked GPU 
     CHECK(scene.mask_commits == 1);
     CHECK(scene.mask_aborts == 0);
 }
+
+TEST_CASE("ui_piece: idle focused input_text reports no pending input and allows parallel kick_live") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    BudgetSurface surface;
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+
+    UiPanelHost p0{UiPanelHost::Mode::Live};
+    UiPanelHost p1{UiPanelHost::Mode::Live};
+    p0.set_piece("idle_text_p0", "idle_text_p0", R"luau(
+return { draw = function(_ctx: UiContext)
+    local value = state.get("note")
+    local text, changed = ui.input_text("Note", if type(value) == "string" then value else "")
+    if changed then
+        state.set("note", text)
+    end
+    ui.text("0123456789 x")
+end }
+)luau", limits);
+    p1.set_piece("idle_text_p1", "idle_text_p1", R"luau(
+return { draw = function(ctx: UiContext)
+    ui.text("sibling 0123456789 " .. tostring(ctx.frame))
+end }
+)luau", limits);
+
+    UiFrameInput in0;
+    in0.panel_id = "idle_text_p0";
+    in0.states = {{"note", ""}};
+    UiFrameInput in1;
+    in1.panel_id = "idle_text_p1";
+
+    const ImRect rect0({12, 12}, {300, 200});
+    const ImRect rect1({320, 12}, {620, 200});
+
+    auto read_note = [](const UiPanelDrawOutput& out, std::string* value) {
+        for (const auto& write : out.state_writes) {
+            if (write.id == "note" && write.value.is_string()) {
+                *value = write.value.get<std::string>();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto draw_pair = [&](ImVec2 pointer = {-1.0f, -1.0f}, bool down = false) {
+        surface.begin(pointer, down);
+        ++in0.frame;
+        ++in1.frame;
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        std::string next_note;
+        if (out0.published && read_note(out0, &next_note)) in0.states["note"] = next_note;
+        return std::pair{out0, out1};
+    };
+
+    const auto warmed = draw_until([&] { return draw_pair({4, 4}, false); }, [](const auto& pair) {
+        return pair.first.published && pair.first.frames >= 2 && pair.second.published && pair.second.frames >= 2;
+    });
+    REQUIRE(warmed.first.widgets.size() == 1);
+    const auto& field = warmed.first.widgets.front().rect;
+    const ImVec2 field_pos{field[0] + field[2] * 0.25f, field[1] + field[3] * 0.5f};
+
+    // Click inside p0's input_text so p0 holds active text focus.
+    draw_pair(field_pos, false);
+    draw_pair(field_pos, true);
+    draw_pair(field_pos, false);
+    draw_pair();  // Settle release frame.
+
+    // Idle frame with active text focus: keyboard_captured is true, yet has_pending_input
+    // must be false and kick_live must succeed in parallel across both panels.
+    {
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK(UiPieceInput::keyboard_captured(ctx));
+        CHECK(UiPieceInput::keyboard_owner(ctx) == &p0.piece_input());
+        CHECK_FALSE(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK_FALSE(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        CHECK(p1.kick_live(rect1.Min, rect1.Max, in1, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        CHECK(out0.published);
+        CHECK(out1.published);
+    }
+
+    // Moving pointer onto sibling p1 without key/text input must still report no pending keyboard input.
+    {
+        ImGui::GetIO().AddMousePosEvent(420.0f, 90.0f);
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK(ctx.IO.MouseDelta.x != 0.0f);
+        CHECK(UiPieceInput::keyboard_captured(ctx));
+        CHECK_FALSE(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK_FALSE(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        ++in1.frame;
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+    }
+
+    // Real character input into focused p0 must report pending keyboard input and defer kick_live on p0.
+    {
+        ImGui::GetIO().AddInputCharacter('x');
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK_FALSE(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        std::string typed;
+        REQUIRE(read_note(out0, &typed));
+        CHECK(typed == "x");
+        in0.states["note"] = typed;
+    }
+
+    // Following idle frame resumes parallel kick_live across both panels.
+    {
+        surface.begin();
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK(UiPieceInput::keyboard_captured(ctx));
+        CHECK_FALSE(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        CHECK(p1.kick_live(rect1.Min, rect1.Max, in1, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        CHECK(out0.published);
+        CHECK(out1.published);
+    }
+}
+
+TEST_CASE("ui_piece: single-frame enter click leave defers kick_live before observe") {
+    using namespace caliper_ui;
+    ScopedLiveWaitClock wait_clock;
+    BudgetSurface surface;
+    UiFrameLimits limits;
+    limits.quality_frame_ms = limits::kQualityFrameMs;
+
+    UiPanelHost p0{UiPanelHost::Mode::Live};
+    UiPanelHost p1{UiPanelHost::Mode::Live};
+    p0.set_piece("click_leave_p0", "click_leave_p0", R"luau(
+local clicks = 0
+return { draw = function(_ctx: UiContext)
+    if ui.button("Ping", 120, 30) then
+        clicks += 1
+    end
+    ui.text("0123456789")
+    state.set("clicks", clicks)
+end }
+)luau", limits);
+    p1.set_piece("click_leave_p1", "click_leave_p1", R"luau(
+return { draw = function(ctx: UiContext)
+    ui.text("sibling 0123456789 " .. tostring(ctx.frame))
+end }
+)luau", limits);
+
+    UiFrameInput in0;
+    in0.panel_id = "click_leave_p0";
+    UiFrameInput in1;
+    in1.panel_id = "click_leave_p1";
+
+    const ImRect rect0({20, 20}, {260, 200});
+    const ImRect rect1({280, 20}, {560, 200});
+    const ImVec2 outside{5.0f, 5.0f};
+
+    const auto warmed = draw_until([&] {
+        surface.begin(outside, false);
+        ++in0.frame;
+        ++in1.frame;
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        return std::pair{out0, out1};
+    }, [](const auto& pair) {
+        return pair.first.published && pair.first.frames >= 2 && pair.second.published && pair.second.frames >= 2;
+    });
+
+    ImVec2 btn_center{0.0f, 0.0f};
+    bool found_btn = false;
+    for (const auto& w : warmed.first.widgets) {
+        if (w.kind == "button" && w.label == "Ping") {
+            btn_center = {w.rect[0] + w.rect[2] * 0.5f, w.rect[1] + w.rect[3] * 0.5f};
+            found_btn = true;
+            break;
+        }
+    }
+    REQUIRE(found_btn);
+
+    // Steady idle frame allows parallel kick_live on both panels.
+    {
+        surface.begin();
+        ++in0.frame;
+        ++in1.frame;
+        CHECK(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        CHECK(p1.kick_live(rect1.Min, rect1.Max, in1, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+    }
+
+    // Single-frame enter + click + leave in InputEventsTrail with final pointer outside all panels:
+    // io.MouseDown/Clicked/Released are all false, yet can_kick must defer while uncollected is true.
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigInputTrickleEventQueue = false;
+    io.AddMousePosEvent(btn_center.x, btn_center.y);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    io.AddMousePosEvent(outside.x, outside.y);
+    {
+        surface.begin();
+        // Restore trickling after NewFrame() so the private context steps press then release cleanly
+        // while the host InputEventsTrail holds all four events from the single host frame.
+        io.ConfigInputTrickleEventQueue = true;
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK(ctx.IO.MousePos.x == doctest::Approx(outside.x));
+        CHECK(ctx.IO.MousePos.y == doctest::Approx(outside.y));
+        CHECK_FALSE(ctx.IO.MouseDown[ImGuiMouseButton_Left]);
+        CHECK_FALSE(ctx.IO.MouseClicked[ImGuiMouseButton_Left]);
+        CHECK_FALSE(ctx.IO.MouseReleased[ImGuiMouseButton_Left]);
+        CHECK_FALSE(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK_FALSE(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        CHECK_FALSE(p1.kick_live(rect1.Min, rect1.Max, in1, {}));
+
+        // After p0 observes and collects the router events, sibling p1 can kick on the same frame.
+        // The private context trickles down and up across two private frames, so follow up with one frame
+        // to observe the completed button click.
+        const auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        CHECK(p1.kick_live(rect1.Min, rect1.Max, in1, {}));
+        const auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+        CHECK(out0.published);
+        CHECK(out1.published);
+        int clicks = 0;
+        read_state_int(out0, "clicks", &clicks);
+        if (clicks == 0) {
+            surface.begin();
+            ++in0.frame;
+            ++in1.frame;
+            const auto next0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+            const auto next1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+            surface.end();
+            REQUIRE_MESSAGE(next0.error.ok(), next0.error.message);
+            REQUIRE_MESSAGE(next1.error.ok(), next1.error.message);
+            CHECK(next0.published);
+            REQUIRE(read_state_int(next0, "clicks", &clicks));
+        }
+        CHECK(clicks == 1);
+    }
+
+    // Queued MouseButton in InputEventsQueue while uncollected is true also defers kick_live.
+    {
+        surface.begin();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        auto& ctx = *ImGui::GetCurrentContext();
+        CHECK_FALSE(UiPieceInput::has_pending_keyboard_input(ctx));
+        CHECK(UiPieceInput::has_pending_input(ctx));
+        ++in0.frame;
+        ++in1.frame;
+        CHECK_FALSE(p0.kick_live(rect0.Min, rect0.Max, in0, {}));
+        auto out0 = p0.draw(rect0.Min, rect0.Max, in0, {});
+        auto out1 = p1.draw(rect1.Min, rect1.Max, in1, {});
+        surface.end();
+        REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
+        REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
+    }
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    surface.begin();
+    ++in0.frame;
+    ++in1.frame;
+    p0.draw(rect0.Min, rect0.Max, in0, {});
+    p1.draw(rect1.Min, rect1.Max, in1, {});
+    surface.end();
+}

@@ -2869,15 +2869,15 @@ TEST_CASE("live blueprint runtime: multi-panel page shares display budget, overl
 return {
     draw = function(ctx: UiContext): ()
         local g = state.get("gain") :: number
-        local spin = state.get("spin_p0") :: number
-        local acc = 0.0
-        for i = 1, spin do
-            acc += ((i * 1.0001) % 7.0) * 0.001
-        end
         if ui.button("Bump") then
             state.set("gain", g + 0.25)
         end
-        ui.text(string.format("writer 0123456789 frame=%d gain=%.2f acc=%.1f", ctx.frame, g, acc))
+        ui.text(string.format("writer 0123456789 frame=%d gain=%.2f", ctx.frame, g))
+        if state.get("use_scene") :: boolean then
+            if scene.begin("hold", 64, 32) then
+                scene.finish()
+            end
+        end
     end,
 }
 )luau";
@@ -2913,11 +2913,9 @@ min = 0.0
 max = 2.0
 
 [[state]]
-id = "spin_p0"
-type = "number"
-default = 0
-min = 0
-max = 5000000
+id = "use_scene"
+type = "boolean"
+default = false
 
 [[panel]]
 id = "p0"
@@ -3040,13 +3038,15 @@ title = "Reader 3"
     });
 
     // 1. Verify multi-panel worker overlap, shared display-frame budget capping, and single reserve_() per panel.
-    auto set_spin = [&](int iters) {
+    // A renderer-service request gate keeps p0 deterministically in Generation::Drawing until UiLivePanel::draw
+    // polls/awaits it, independent of CPU speed or OS thread scheduling.
+    auto set_use_scene = [&](bool enabled) {
         const auto err = ses->values().set_state(
-            "spin_p0", nlohmann::json(iters), "test", caliper_builder::CommandOrigin::ui, nullptr);
+            "use_scene", nlohmann::json(enabled), "test", caliper_builder::CommandOrigin::ui, nullptr);
         REQUIRE_MESSAGE(err.ok(), err.message);
     };
     {
-        set_spin(600000);
+        set_use_scene(true);
         int await_calls = 0;
         double first_budget_ms = 0.0;
         bool siblings_ready_during_p0 = false;
@@ -3071,7 +3071,7 @@ title = "Reader 3"
         };
         draw_frame();
         wait_clock.clock.on_await = nullptr;
-        set_spin(0);
+        set_use_scene(false);
 
         CHECK(await_calls == 1);
         CHECK(first_budget_ms == doctest::Approx(caliper_ui::limits::kQualityFrameMs));
@@ -3153,7 +3153,6 @@ title = "Reader 3"
     draw_frame(bump_center, /*set_button=*/true, /*down=*/true);
     REQUIRE(rt.ui_panel_output("p0")->published);
     {
-        set_spin(600000);
         int await_calls = 0;
         wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration) {
             ++await_calls;
@@ -3166,7 +3165,6 @@ title = "Reader 3"
         };
         draw_frame(bump_center, /*set_button=*/true, /*down=*/false);
         wait_clock.clock.on_await = nullptr;
-        set_spin(0);
     }
     CHECK_FALSE(rt.ui_panel_output("p0")->published);
     CHECK(ses->values().value(gain_ref) == doctest::Approx(0.75));
@@ -3196,4 +3194,429 @@ title = "Reader 3"
         REQUIRE(out.has_value());
         CHECK(out->error.ok());
     }
+}
+
+TEST_CASE("live blueprint runtime: idle text focus yields to hover and overlap, control hover keeps keyboard priority, and ready panels preempt passive hover") {
+    const std::string text_panel_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local cur = state.get("note") :: string
+        local next_text, changed = ui.input_text("Note", cur)
+        if changed then
+            state.set("note", next_text)
+        end
+        local hovered = state.get("p1_hovered") :: number
+        state.set("p0_saw_hover", hovered)
+        ui.text(string.format("0123456789 QZ note=%s hover=%d frame=%d", next_text, hovered, ctx.frame))
+        if state.get("use_scene") :: boolean then
+            if scene.begin("hold", 64, 32) then
+                scene.finish()
+            end
+        end
+    end,
+}
+)luau";
+    const std::string hover_panel_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local clicks = state.get("p1_clicks") :: number
+        if ui.button("HoverTarget", 140, 32) then
+            clicks += 1
+            state.set("p1_clicks", clicks)
+        end
+        local hovered = if ui.item_hovered() then 1 else 0
+        state.set("p1_hovered", hovered)
+        local cur = state.get("note") :: string
+        state.set("note_seen", cur)
+        ui.text(string.format("0123456789 QZ seen=%s clicks=%d hov=%d frame=%d", cur, clicks, hovered, ctx.frame))
+    end,
+}
+)luau";
+    const std::string sibling_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local cur = state.get("note") :: string
+        state.set("p2_saw_note", cur)
+        ui.text(string.format("0123456789 QZ sib=%s frame=%d", cur, ctx.frame))
+    end,
+}
+)luau";
+
+    const std::string ws = fresh_dir("live-input-priority-r2");
+    auto opened = caliper_builder::Session::open(ws, {});
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    std::unique_ptr<caliper_builder::Session> ses = std::move(opened.session);
+
+    blueprint::Blueprint bp = parse(R"(caliper_blueprint = 4
+[[state]]
+id = "ctrl_val"
+type = "number"
+default = 0.5
+min = 0.0
+max = 1.0
+
+[[state]]
+id = "note"
+type = "text"
+default = ""
+
+[[state]]
+id = "note_seen"
+type = "text"
+default = ""
+
+[[state]]
+id = "p2_saw_note"
+type = "text"
+default = ""
+
+[[state]]
+id = "p1_hovered"
+type = "integer"
+default = 0
+min = 0
+max = 10
+
+[[state]]
+id = "p0_saw_hover"
+type = "integer"
+default = 0
+min = 0
+max = 10
+
+[[state]]
+id = "p1_clicks"
+type = "integer"
+default = 0
+min = 0
+max = 10
+
+[[state]]
+id = "use_scene"
+type = "boolean"
+default = false
+
+[[panel]]
+id = "p0"
+primitive = "ui"
+title = "Editor"
+
+[[panel]]
+id = "p1"
+primitive = "ui"
+title = "Hover"
+
+[[panel]]
+id = "p2"
+primitive = "ui"
+title = "Sibling"
+
+[[control]]
+id = "ctrl"
+kind = "slider"
+title = "Control"
+bind = "state:ctrl_val"
+options = { min = 0.0, max = 1.0 }
+)");
+    const blueprint::Piece text_piece = make_inline_ui_piece("live_text_focus_panel", text_panel_src);
+    const blueprint::Piece hover_piece = make_inline_ui_piece("live_hover_priority_panel", hover_panel_src);
+    const blueprint::Piece sib_piece = make_inline_ui_piece("live_sibling_priority_panel", sibling_src);
+    bp.pieces.push_back(text_piece);
+    bp.pieces.push_back(hover_piece);
+    bp.pieces.push_back(sib_piece);
+    const std::array<std::pair<const char*, const blueprint::Piece*>, 3> panel_pieces = {{
+        {"p0", &text_piece},
+        {"p1", &hover_piece},
+        {"p2", &sib_piece},
+    }};
+    for (const auto& [pid, piece] : panel_pieces) {
+        blueprint::Program prog;
+        prog.id = std::string("prog_") + pid;
+        prog.panel = pid;
+        prog.piece = blueprint::PieceRef{piece->name, piece->version, piece->hash, blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(std::move(prog));
+    }
+
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}});
+    const blueprint::Blueprint open_bp = ses->open_blueprint()->blueprint;
+
+    struct ScopedImGuiContexts {
+        ImGuiContext* imgui = ImGui::CreateContext();
+        ImPlotContext* plot = ImPlot::CreateContext();
+        ImPlot3DContext* plot3d = ImPlot3D::CreateContext();
+
+        ~ScopedImGuiContexts() {
+            ImPlot3D::DestroyContext(plot3d);
+            ImPlot::DestroyContext(plot);
+            ImGui::DestroyContext(imgui);
+        }
+    };
+    ScopedLiveWaitClock wait_clock;
+    ScopedImGuiContexts contexts;
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.DisplaySize = ImVec2(960.0f, 540.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+
+    caliper_host::BlueprintTextures textures;
+    caliper_host::SessionPanelSource source(*ses);
+    BlueprintRuntime rt(textures, /*live_pieces=*/true);
+    rt.set_source(&source);
+    rt.set_instruments(&ses->events(), ses->run_control());
+    rt.set_instrument_state(&ses->values(), &ses->history());
+    rt.set_blueprint(open_bp);
+
+    const ImRect bp_area(ImVec2(0.0f, 0.0f), ImVec2(900.0f, 500.0f));
+    const ImVec2 outside_pos(930.0f, 520.0f);
+
+    auto draw_frame = [&](ImVec2 mouse = ImVec2(-1.0f, -1.0f), bool set_button = false, bool down = false) {
+        if (mouse.x >= 0.0f && mouse.y >= 0.0f) {
+            io.AddMousePosEvent(mouse.x, mouse.y);
+            if (set_button) io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        }
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("##live_r2_priority_test", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        rt.draw(bp_area, caliper_host::BlueprintLook{});
+        ImGui::End();
+        ImGui::Render();
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    };
+
+    auto wait_until = [&](auto pred) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!pred() && std::chrono::steady_clock::now() < deadline) {
+            draw_frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(pred());
+    };
+
+    auto state_ref = [](const char* id) {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = id;
+        return ref;
+    };
+
+    draw_frame(outside_pos, false, false);
+    wait_until([&] {
+        for (const char* id : {"p0", "p1", "p2"}) {
+            const auto out = rt.ui_panel_output(id);
+            const auto* host = rt.ui_panel_host(id);
+            if (!out || !out->error.ok() || out->frames < 2 || !host || host->busy() || host->has_ready_live_frame())
+                return false;
+        }
+        return rt.last_draw_links().control_rects.count("ctrl") == 1;
+    });
+
+    // Locate p0's input_text, p1's HoverTarget button, and ctrl's slider rect.
+    const auto p0_out = rt.ui_panel_output("p0");
+    REQUIRE(p0_out.has_value());
+    REQUIRE_FALSE(p0_out->widgets.empty());
+    const auto& field = p0_out->widgets.front().rect;
+    const ImVec2 field_pos(field[0] + field[2] * 0.25f, field[1] + field[3] * 0.5f);
+
+    const auto p1_out = rt.ui_panel_output("p1");
+    REQUIRE(p1_out.has_value());
+    ImVec2 hover_btn(0.0f, 0.0f);
+    bool found_hover_btn = false;
+    for (const auto& w : p1_out->widgets) {
+        if (w.kind == "button" && w.label == "HoverTarget") {
+            hover_btn = ImVec2(w.rect[0] + w.rect[2] * 0.5f, w.rect[1] + w.rect[3] * 0.5f);
+            found_hover_btn = true;
+            break;
+        }
+    }
+    REQUIRE(found_hover_btn);
+
+    const ImRect ctrl_rect = rt.last_draw_links().control_rects.at("ctrl");
+    const ImVec2 ctrl_center((ctrl_rect.Min.x + ctrl_rect.Max.x) * 0.5f, (ctrl_rect.Min.y + ctrl_rect.Max.y) * 0.5f);
+
+    // Focus p0's ui.input_text widget via click.
+    draw_frame(field_pos, true, true);
+    draw_frame(field_pos, true, false);
+    draw_frame();
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+    CHECK_FALSE(caliper_ui::UiPieceInput::has_pending_input(*contexts.imgui));
+
+    // A (R2-F1): On an idle frame while p0 holds active text focus, siblings p1 and p2 must still
+    // kick in parallel before p0 awaits (zero serial fallback).
+    {
+        const auto err = ses->values().set_state(
+            "use_scene", nlohmann::json(true), "test", caliper_builder::CommandOrigin::ui, nullptr);
+        REQUIRE_MESSAGE(err.ok(), err.message);
+        int await_calls = 0;
+        bool siblings_ready_during_p0 = false;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration remaining) {
+            ++await_calls;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (std::chrono::steady_clock::now() < deadline) {
+                const auto* h1 = rt.ui_panel_host("p1");
+                const auto* h2 = rt.ui_panel_host("p2");
+                if (h1 && h1->has_ready_live_frame() && h2 && h2->has_ready_live_frame()) {
+                    siblings_ready_during_p0 = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            wait_clock.advance(remaining);
+            return false;
+        };
+        draw_frame();
+        wait_clock.clock.on_await = nullptr;
+        REQUIRE_MESSAGE(
+            ses->values().set_state("use_scene", nlohmann::json(false), "test",
+                                    caliper_builder::CommandOrigin::ui, nullptr).ok(),
+            "clear use_scene");
+
+        CHECK(await_calls == 1);
+        CHECK(siblings_ready_during_p0);
+        CHECK_FALSE(rt.ui_panel_output("p0")->published);
+        CHECK(rt.ui_panel_output("p1")->published);
+        CHECK(rt.ui_panel_output("p2")->published);
+        wait_until([&] {
+            const auto* h0 = rt.ui_panel_host("p0");
+            return h0 && !h0->busy() && !h0->has_ready_live_frame();
+        });
+    }
+
+    // B (R2-F1): Moving the mouse onto sibling p1 while p0 holds idle text focus must prioritize p1
+    // so p1's hover write reaches p0 on the exact same frame.
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+    draw_frame(hover_btn, false, false);
+    CHECK(ses->values().value(state_ref("p1_hovered")).get<int>() == 1);
+    CHECK(ses->values().value(state_ref("p0_saw_hover")).get<int>() == 1);
+    CHECK(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+
+    // C (R2-F2): Resting the mouse passively over Pass-0 control leaf `ctrl` must NOT suppress
+    // keyboard priority when typing or pressing keys into focused p0.
+    draw_frame(ctrl_center, false, false);
+    draw_frame();  // Stationary passive hover over control leaf.
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+
+    io.AddInputCharacter('Q');
+    draw_frame();
+    CHECK(ses->values().value(state_ref("note")).get<std::string>() == "Q");
+    CHECK(ses->values().value(state_ref("note_seen")).get<std::string>() == "Q");
+    CHECK(ses->values().value(state_ref("p2_saw_note")).get<std::string>() == "Q");
+
+    // Non-character key (Backspace) while mouse rests passively over `ctrl` also propagates same-frame.
+    io.AddKeyEvent(ImGuiKey_Backspace, true);
+    draw_frame();
+    const bool erased_on_press = ses->values().value(state_ref("note")).get<std::string>().empty();
+    if (erased_on_press) {
+        CHECK(ses->values().value(state_ref("note_seen")).get<std::string>().empty());
+        CHECK(ses->values().value(state_ref("p2_saw_note")).get<std::string>().empty());
+    }
+    io.AddKeyEvent(ImGuiKey_Backspace, false);
+    draw_frame();
+    CHECK(ses->values().value(state_ref("note")).get<std::string>().empty());
+    CHECK(ses->values().value(state_ref("note_seen")).get<std::string>().empty());
+    CHECK(ses->values().value(state_ref("p2_saw_note")).get<std::string>().empty());
+
+    // D (R2-F4): While the mouse rests passively over p1 (idle hover, MouseDelta == 0), a completed
+    // delayed write in p0 must partition ahead of passively hovered p1 so p1 sees the write on that frame.
+    draw_frame(hover_btn, false, false);
+    draw_frame();  // Stationary passive hover over p1 (MouseDelta == 0).
+    REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
+    {
+        int await_calls = 0;
+        wait_clock.clock.on_await = [&](std::chrono::steady_clock::duration) {
+            ++await_calls;
+            if (await_calls == 1) {
+                wait_clock.advance(10);
+                return false;
+            }
+            return true;
+        };
+        io.AddInputCharacter('Z');
+        draw_frame();
+        wait_clock.clock.on_await = nullptr;
+    }
+    CHECK_FALSE(rt.ui_panel_output("p0")->published);
+    CHECK(ses->values().value(state_ref("note")).get<std::string>().empty());
+    CHECK(ses->values().value(state_ref("note_seen")).get<std::string>().empty());
+
+    const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!rt.ui_panel_host("p0")->has_ready_live_frame() && std::chrono::steady_clock::now() < ready_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(rt.ui_panel_host("p0")->has_ready_live_frame());
+    REQUIRE_FALSE(rt.ui_panel_host("p1")->busy());
+    REQUIRE_FALSE(rt.ui_panel_host("p1")->has_ready_live_frame());
+
+    // Idle frame with mouse still resting passively over p1: ready p0 must partition to index 0
+    // ahead of passively hovered p1, publishing "Z" before p1 and p2 kick.
+    draw_frame();
+    CHECK(rt.ui_panel_output("p0")->published);
+    CHECK(ses->values().value(state_ref("note")).get<std::string>() == "Z");
+    CHECK(ses->values().value(state_ref("note_seen")).get<std::string>() == "Z");
+    CHECK(ses->values().value(state_ref("p2_saw_note")).get<std::string>() == "Z");
+
+    // E (R2-F2): Single-frame enter + click + leave on p1 ending outside all panels leaves
+    // priority_ui_panel empty and drag_hold false, yet defer_first_kick + unrouted MouseButton
+    // guard must preserve the click without prematurely kicking p1 before observe().
+    draw_frame(outside_pos, false, false);
+    draw_frame();
+    io.ConfigInputTrickleEventQueue = false;
+    io.AddMousePosEvent(hover_btn.x, hover_btn.y);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    io.AddMousePosEvent(outside_pos.x, outside_pos.y);
+    {
+        ImGui::NewFrame();
+        // Restore trickling after NewFrame() so p1's private context steps press then release cleanly
+        // while the host InputEventsTrail holds all four events from the single host frame.
+        io.ConfigInputTrickleEventQueue = true;
+        CHECK(io.MousePos.x == doctest::Approx(outside_pos.x));
+        CHECK(io.MousePos.y == doctest::Approx(outside_pos.y));
+        CHECK_FALSE(io.MouseDown[ImGuiMouseButton_Left]);
+        CHECK_FALSE(io.MouseClicked[ImGuiMouseButton_Left]);
+        CHECK_FALSE(io.MouseReleased[ImGuiMouseButton_Left]);
+        CHECK_FALSE(caliper_ui::UiPieceInput::has_pending_keyboard_input(*contexts.imgui));
+        CHECK(caliper_ui::UiPieceInput::has_pending_input(*contexts.imgui));
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("##live_r2_priority_test", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        rt.draw(bp_area, caliper_host::BlueprintLook{});
+        ImGui::End();
+        ImGui::Render();
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+    if (ses->values().value(state_ref("p1_clicks")).get<int>() == 0) {
+        // Private context trickles down and up across two private frames.
+        draw_frame();
+    }
+    CHECK(ses->values().value(state_ref("p1_clicks")).get<int>() == 1);
 }

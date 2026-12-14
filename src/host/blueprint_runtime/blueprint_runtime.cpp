@@ -4030,7 +4030,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             if (e.view.data.primitive == blueprint::Primitive::ui) {
                 e.view.ui = [this, &shown, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
                              title_strip = e.view.show_title, out_changed, out_cursor_changed, &live_display_budget,
-                             &ui_panel_cache_key, &make_panel_ui_frame_input](
+                             &ui_panel_cache_key, &resolve_panel_legacy_hover, &make_panel_ui_frame_input](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
                     const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
@@ -4074,18 +4074,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     std::map<std::string, caliper_ui::UiPickData> prior_implicit_hovers;
                     ui_states_->key_spaces.build_read_snapshot(panel_id, &read_key_spaces, &prior_implicit_hovers);
                     if (!live) provider.merge_key_masks(&read_key_spaces);
-                    const nlohmann::json* hovered = nullptr;
-                    if (const auto hit = ui_states_->last_hovered.find(panel_id); hit != ui_states_->last_hovered.end()) {
-                        bool omit_legacy_hover = false;
-                        if (hit->second.is_object()) {
-                            const std::string hsp =
-                                (hit->second.contains("space") && hit->second["space"].is_string())
-                                    ? hit->second["space"].get<std::string>()
-                                    : std::string("default");
-                            if (prior_implicit_hovers.count(hsp) > 0) omit_legacy_hover = true;
-                        }
-                        if (!omit_legacy_hover) hovered = &hit->second;
-                    }
+                    const nlohmann::json* hovered = resolve_panel_legacy_hover(panel_id, prior_implicit_hovers);
                     auto input = make_panel_ui_frame_input(
                         panel_id, *prog, ce.resolved, content, panel_preview, ui_data, title_strip, hovered,
                         &read_key_spaces, &prior_implicit_hovers);
@@ -4382,7 +4371,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     const std::string keyboard_panel = ui_panel_for_input(caliper_ui::UiPieceInput::keyboard_owner(context));
     const bool pending_ui_input = caliper_ui::UiPieceInput::has_pending_input(context);
     const bool has_wheel_input = !wheel_panel.empty() || io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f;
-    const bool has_keyboard_input = pending_ui_input && !drag_hold && !has_wheel_input;
+    const bool has_keyboard_input =
+        caliper_ui::UiPieceInput::has_pending_keyboard_input(context) && !drag_hold && !has_wheel_input;
 
     // If the pointer is inside a control leaf (or dragging/releasing one), run controls in Pass 0 so
     // control edits update every UI and non-UI panel on the same frame.
@@ -4430,23 +4420,21 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         ui_states_->last_interacted_ui_panel = popup_panel;
     } else if (!wheel_panel.empty()) {
         priority_ui_panel = wheel_panel;
+    } else if (!popup && !keyboard_panel.empty() && has_keyboard_input) {
+        priority_ui_panel = keyboard_panel;
     } else if (!pointer_in_control && !popup) {
-        if (!keyboard_panel.empty() && has_keyboard_input) {
+        for (std::size_t idx : ui_indices) {
+            if (rect_contains_mouse(layout_.panels[idx].rect)) {
+                priority_ui_panel = layout_.panels[idx].id;
+                ui_states_->last_interacted_ui_panel = priority_ui_panel;
+                break;
+            }
+        }
+        if (!drag_hold && priority_ui_panel.empty()) {
+            ui_states_->last_interacted_ui_panel.clear();
+        }
+        if (priority_ui_panel.empty() && !keyboard_panel.empty()) {
             priority_ui_panel = keyboard_panel;
-        } else {
-            for (std::size_t idx : ui_indices) {
-                if (rect_contains_mouse(layout_.panels[idx].rect)) {
-                    priority_ui_panel = layout_.panels[idx].id;
-                    ui_states_->last_interacted_ui_panel = priority_ui_panel;
-                    break;
-                }
-            }
-            if (!drag_hold && priority_ui_panel.empty()) {
-                ui_states_->last_interacted_ui_panel.clear();
-            }
-            if (priority_ui_panel.empty() && !keyboard_panel.empty()) {
-                priority_ui_panel = keyboard_panel;
-            }
         }
     }
     if (!priority_ui_panel.empty() && ui_indices.size() > 1) {
@@ -4458,8 +4446,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             }
         }
     }
+    const bool has_ui_input =
+        drag_hold || !popup_panel.empty() || !wheel_panel.empty() ||
+        io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f ||
+        pending_ui_input;
+    const bool has_priority_input = !priority_ui_panel.empty() && has_ui_input;
+    const bool defer_first_kick = has_priority_input || pending_ui_input;
     if (ui_states_->live && ui_indices.size() > 1) {
-        const std::size_t ready_start = priority_ui_panel.empty() ? 0 : 1;
+        const std::size_t ready_start = has_priority_input ? 1 : 0;
         std::stable_partition(
             ui_indices.begin() + static_cast<std::ptrdiff_t>(ready_start),
             ui_indices.end(),
@@ -4492,10 +4486,6 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         ui_states_->last_hovered.erase(owner);
         ui_states_->last_draw_links.ui_writers.push_back(owner);
     }
-    const bool has_ui_input =
-        drag_hold || !popup_panel.empty() || !wheel_panel.empty() ||
-        io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f ||
-        pending_ui_input;
     // Pre-dispatch idle live UI panels so multiple workers overlap on the same display frame
     // while sharing one kQualityFrameMs display-frame wait budget.
     const auto kick_live_ui_panels = [&](std::size_t from) {
@@ -4561,15 +4551,14 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         }
         return false;
     };
-    const bool defer_siblings = !priority_ui_panel.empty() && has_ui_input;
     bool kicked_siblings = false;
-    if (!defer_siblings && !has_ready_live_from(0)) {
+    if (!defer_first_kick && !has_ready_live_from(0)) {
         kick_live_ui_panels(0);
         kicked_siblings = true;
     }
     bool pending_cursor_changed = false;
     for (std::size_t k = 0; k < ui_indices.size(); ++k) {
-        if (!kicked_siblings && (!defer_siblings || k > 0) && !has_ready_live_from(k)) {
+        if (!kicked_siblings && (!defer_first_kick || k > 0) && !has_ready_live_from(k)) {
             kick_live_ui_panels(k);
             kicked_siblings = true;
         }
