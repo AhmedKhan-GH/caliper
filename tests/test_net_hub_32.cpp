@@ -73,6 +73,7 @@ struct In {
 
 class Client {
 public:
+    explicit Client(caliper_net::Options opt = {}) : client_(std::move(opt)) {}
     virtual ~Client() = default;
     bool connect(const std::string& url) {
         std::string err;
@@ -1341,4 +1342,418 @@ TEST_CASE("net/hub 3.2: slow viewer backpressures PROGRAM_STATE, draw halves, an
     }, 15000));
     CHECK(h.hub->stats().overflow_closes == 0);
     CHECK(h.hub->stats().backpressured > 0);
+}
+
+TEST_CASE("net/hub 3.2: compact CONTROLS forwards without points while late joiners keep the cached points table") {
+    Runner h;
+    World32 w;
+    auto p = cap_producer(w, h, {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS});
+    const std::vector<std::string> with = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS};
+    auto a = scene_viewer(w, h, with);
+    auto b = scene_viewer(w, h, {CALIPER_NET_CAP_CONTROLS});
+
+    // 1. Producer sends full CONTROLS with 2 intervention points.
+    const wire::Controls full = std::get<wire::Controls>(golden32("controls_interventions"));
+    p->send(full);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 1 && b->all<wire::Controls>().size() == 1; }));
+    REQUIRE(a->last<wire::Controls>()->interventions.is_object());
+    REQUIRE(a->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(a->last<wire::Controls>()->interventions.find("points")->size() == 2);
+    CHECK(b->last<wire::Controls>()->interventions.is_null());
+
+    // 2. Producer sends compact CONTROLS (omitting points, updating run step).
+    wire::Controls compact = full;
+    compact.run.set("step", uint64_t(42));
+    compact.interventions.erase("points");
+    p->send(compact);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 2 && b->all<wire::Controls>().size() == 2; }));
+    REQUIRE(a->last<wire::Controls>()->interventions.is_object());
+    CHECK(a->last<wire::Controls>()->interventions.find("points") == nullptr);
+    CHECK(a->last<wire::Controls>()->run.find("step")->as_double() == 42.0);
+    CHECK(b->last<wire::Controls>()->interventions.is_null());
+    CHECK(b->last<wire::Controls>()->run.find("step")->as_double() == 42.0);
+
+    // 3. A late joiner attaches after the compact CONTROLS and receives the merged full points table + latest step.
+    auto late = scene_viewer(w, h, with);
+    REQUIRE(w.until([&] { return late->all<wire::Controls>().size() == 1; }));
+    REQUIRE(late->last<wire::Controls>()->interventions.is_object());
+    REQUIRE(late->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(late->last<wire::Controls>()->interventions.find("points")->size() == 2);
+    CHECK(late->last<wire::Controls>()->run.find("step")->as_double() == 42.0);
+
+    // 4. Subsequent compact CONTROLS goes compact to both already-attached viewers.
+    wire::Controls compact2 = compact;
+    compact2.run.set("step", uint64_t(43));
+    p->send(compact2);
+    REQUIRE(w.until([&] {
+        return a->all<wire::Controls>().size() == 3 && late->all<wire::Controls>().size() == 2;
+    }));
+    CHECK(a->last<wire::Controls>()->interventions.find("points") == nullptr);
+    CHECK(late->last<wire::Controls>()->interventions.find("points") == nullptr);
+    CHECK(late->last<wire::Controls>()->run.find("step")->as_double() == 43.0);
+
+    // 5. Producer updates points (e.g., shape capture): both attached viewers and a new late joiner get the new table.
+    wire::Controls shaped = full;
+    shaped.run.set("step", uint64_t(44));
+    Json extra = Json::object();
+    extra.set("point", "fc2");
+    extra.set("module", "fc2");
+    extra.set("kind", "module");
+    Json pts = *shaped.interventions.find("points");
+    pts.push(extra);
+    shaped.interventions.set("points", pts);
+    p->send(shaped);
+    REQUIRE(w.until([&] {
+        return a->all<wire::Controls>().size() == 4 && late->all<wire::Controls>().size() == 3;
+    }));
+    REQUIRE(a->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(a->last<wire::Controls>()->interventions.find("points")->size() == 3);
+    REQUIRE(late->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(late->last<wire::Controls>()->interventions.find("points")->size() == 3);
+
+    // 6. Turning interventions off clears the cached points table.
+    wire::Controls off = compact2;
+    off.run.set("step", uint64_t(45));
+    off.interventions = Json();
+    p->send(off);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 5; }));
+    CHECK(a->last<wire::Controls>()->interventions.is_null());
+
+    wire::Controls compact_after_off = compact2;
+    compact_after_off.run.set("step", uint64_t(46));
+    p->send(compact_after_off);
+    REQUIRE(w.until([&] { return a->all<wire::Controls>().size() == 6; }));
+    auto late2 = scene_viewer(w, h, with);
+    REQUIRE(w.until([&] { return late2->all<wire::Controls>().size() == 1; }));
+    REQUIRE(late2->last<wire::Controls>()->interventions.is_object());
+    REQUIRE(late2->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(late2->last<wire::Controls>()->interventions.find("points")->size() == 0);
+}
+
+namespace {
+
+// A producer with a heatmap view ("heat") and arbitrary capabilities, for testing
+// Hub ordering holds and backpressure around CONTROLS point deduplication.
+class IvHeatProducer : public Client {
+public:
+    explicit IvHeatProducer(std::vector<std::string> caps) : caps_(std::move(caps)) {}
+    bool welcomed = false;
+    std::string session_id;
+    std::map<uint32_t, std::string> subs;
+    uint64_t seq = 0;
+
+    void snapshot(float fill) {
+        const int H = 4, W = 8;
+        std::vector<float> data((size_t)H * W, fill);
+        ++seq;
+        for (const auto& kv : subs) {
+            if (kv.second != "heat") continue;
+            wire::Snapshot s;
+            s.sub = kv.first;
+            s.view = "heat";
+            s.seq = seq;
+            s.stamp_ns = mono_ns32();
+            s.kind = CALIPER_NET_KIND_HEATMAP;
+            s.data_view = Json::object();
+            s.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {H, W}, data.data(), data.size() * 4);
+            s.flags = CALIPER_NET_SNAP_AUTO_VMIN | CALIPER_NET_SNAP_AUTO_VMAX;
+            s.stats = {fill, fill};
+            send(s);
+        }
+    }
+
+protected:
+    void on_open() override {
+        wire::Hello h;
+        h.role = CALIPER_NET_ROLE_PRODUCER;
+        h.capabilities = caps_;
+        wire::Identity id;
+        id.id = "clp-iv-flow";
+        id.script = "iv_flow.py";
+        id.pid = 9;
+        id.start_unix_ms = 1763200000000ull;
+        h.session = id.to_json();
+        send(h);
+    }
+    void on(In& in) override {
+        if (auto* w = std::get_if<wire::Welcome>(&in.m)) {
+            welcomed = true;
+            if (const Json* id = w->session.find("id"); id && id->is_string()) session_id = id->as_string();
+            wire::Views v;
+            Json heat = Json::object();
+            heat.set("id", 1);
+            heat.set("name", "heat");
+            heat.set("kind", (int)CALIPER_NET_KIND_HEATMAP);
+            Json src = Json::object();
+            src.set("name", "w");
+            src.set("dtype", "f32");
+            Json dims = Json::array();
+            for (const char* d : {"rows", "cols"}) {
+                Json e = Json::object();
+                e.set("name", d);
+                e.set("size", 64);
+                dims.push(e);
+            }
+            src.set("dims", dims);
+            Json sources = Json::array();
+            sources.push(src);
+            heat.set("sources", sources);
+            v.views.push(heat);
+            send(v);
+        } else if (auto* s = std::get_if<wire::Subscribe>(&in.m)) {
+            subs[s->sub] = s->view;
+            wire::ViewReply r;
+            r.request_id = s->request_id;
+            r.sub = s->sub;
+            r.view = s->view;
+            r.data_view = Json::object();
+            send(r);
+        } else if (auto* u = std::get_if<wire::Unsubscribe>(&in.m)) {
+            subs.erase(u->sub);
+        }
+    }
+
+private:
+    std::vector<std::string> caps_;
+};
+
+std::unique_ptr<IvHeatProducer> iv_heat_producer(World32& w, const Runner& h, std::vector<std::string> caps) {
+    auto p = std::make_unique<IvHeatProducer>(std::move(caps));
+    REQUIRE(p->connect(h.url()));
+    w.peers.push_back(p.get());
+    REQUIRE(w.until([&] { return p->welcomed; }));
+    return p;
+}
+
+}  // namespace
+
+TEST_CASE("net/hub 3.2: compact CONTROLS after a held off-frame sends empty points instead of stale compact") {
+    Runner h;
+    World32 w;
+    const std::vector<std::string> caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS};
+    auto p = iv_heat_producer(w, h, caps);
+    // Connect v before obs so v's ConnId is smaller and hub delivers to v before obs in each broadcast.
+    auto v = scene_viewer(w, h, caps);
+    auto obs = scene_viewer(w, h, caps);
+
+    subscribe(*v, 1, "heat", 0.2);   // 1 snapshot per 5 s after burst of 2
+    REQUIRE(w.until([&] { return reply_of(*v, 1) != nullptr && !p->subs.empty(); }));
+
+    // 1. Deliver full CONTROLS with 2 points so v records sent_points_rev = 1.
+    const wire::Controls full = std::get<wire::Controls>(golden32("controls_interventions"));
+    p->send(full);
+    REQUIRE(w.until([&] { return v->all<wire::Controls>().size() == 1 && obs->all<wire::Controls>().size() == 1; }));
+    REQUIRE(v->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(v->last<wire::Controls>()->interventions.find("points")->size() == 2);
+
+    // Consume v's burst of 2 snapshots, then queue a 3rd snapshot held by max_rate.
+    for (int i = 1; i <= 2; ++i) {
+        p->snapshot((float)i);
+        REQUIRE(w.until([&] { return v->all<wire::Snapshot>().size() == (size_t)i; }));
+    }
+    p->snapshot(3.0f);
+
+    // 2. Producer sends an off-frame (no interventions); hub holds it on v while sent_points_rev stays 1.
+    wire::Controls off = full;
+    off.run.set("step", uint64_t(10));
+    off.interventions = Json();
+    p->send(off);
+    REQUIRE(w.until([&] {
+        const auto* c = obs->last<wire::Controls>();
+        const Json* st = c ? c->run.find("step") : nullptr;
+        return st && st->as_double() == 10.0 && h.hub->stats().controls_held == 1;
+    }));
+    CHECK(v->all<wire::Controls>().size() == 1);
+
+    // 3. Producer sends a compact CONTROLS (omitting points) while has_controls_points is false.
+    wire::Controls compact = full;
+    compact.run.set("step", uint64_t(11));
+    compact.interventions.erase("points");
+    p->send(compact);
+    REQUIRE(w.until([&] {
+        const auto* c = obs->last<wire::Controls>();
+        const Json* st = c ? c->run.find("step") : nullptr;
+        return st && st->as_double() == 11.0;
+    }));
+
+    // Release v's hold immediately by unsubscribing from "heat".
+    wire::Unsubscribe unsub;
+    unsub.sub = 1;
+    v->send(unsub);
+    REQUIRE(w.until([&] {
+        const auto* c = v->last<wire::Controls>();
+        const Json* st = c ? c->run.find("step") : nullptr;
+        return st && st->as_double() == 11.0;
+    }));
+    // v never saw the superseded off-frame, so it must receive explicit empty points to clear its table.
+    CHECK(v->all<wire::Controls>().size() == 2);
+    const wire::Controls* got = v->last<wire::Controls>();
+    REQUIRE(got->interventions.is_object());
+    REQUIRE(got->interventions.find("points") != nullptr);
+    CHECK(got->interventions.find("points")->size() == 0);
+}
+
+TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale pending CONTROLS and delivers points") {
+    const std::vector<std::string> caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS,
+                                           CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_RESOURCES};
+    Runner h(size_t(4) << 20, true, 32 * 1024);
+    World32 w;
+    auto p = iv_heat_producer(w, h, caps);
+    // Connect v before obs so v's ConnId is smaller and hub updates v before obs on every broadcast.
+    // Give v a 512-byte read budget so a single poll() flushes ATTACH without draining the backpressured queue.
+    caliper_net::Options vopt;
+    vopt.read_budget_bytes = 512;
+    auto v = std::make_unique<Client>(vopt);
+    REQUIRE(v->connect(h.url()));
+    auto drain_v = [&] {
+        for (int i = 0; i < 64; ++i) v->poll();
+    };
+    REQUIRE(w.until([&] {
+        drain_v();
+        return v->open;
+    }));
+    {
+        wire::Hello hello;
+        hello.role = CALIPER_NET_ROLE_VIEWER;
+        hello.capabilities = caps;
+        v->send(hello);
+    }
+    REQUIRE(w.until([&] {
+        drain_v();
+        return v->last<wire::Views>() && v->last<wire::Views>()->session;
+    }));
+    auto obs = scene_viewer(w, h, caps);
+
+    subscribe(*v, 1, "heat", 0.2);   // rate-limited after burst of 2
+    subscribe(*obs, 1, "heat", 60.0);
+    REQUIRE(w.until([&] {
+        drain_v();
+        return reply_of(*v, 1) != nullptr && reply_of(*obs, 1) != nullptr && !p->subs.empty();
+    }));
+
+    const wire::Program draw = std::get<wire::Program>(golden32("program_set_piece_draw"));
+    const wire::Controls full = std::get<wire::Controls>(golden32("controls_interventions"));
+    p->send(draw);
+    p->send(full);
+    REQUIRE(w.until([&] {
+        drain_v();
+        return v->all<wire::Program>().size() == 1 && v->all<wire::Controls>().size() == 1 &&
+               obs->all<wire::Controls>().size() == 1;
+    }));
+    REQUIRE(v->last<wire::Controls>()->interventions.find("points") != nullptr);
+    CHECK(v->last<wire::Controls>()->interventions.find("points")->size() == 2);
+
+    for (int i = 1; i <= 2; ++i) {
+        p->snapshot((float)i);
+        REQUIRE(w.until([&] {
+            drain_v();
+            return v->all<wire::Snapshot>().size() == (size_t)i && obs->all<wire::Snapshot>().size() == (size_t)i;
+        }));
+    }
+
+    // Stop polling v and fill its socket and ws send queue so a compact CONTROLS lands in v.pending_controls.
+    const std::vector<uint8_t> payload(16 * 1024, 0x3Cu);
+    auto send_res = [&](uint64_t step) {
+        wire::Resource r;
+        r.program = draw.id;
+        r.resource = "heads";
+        r.step = step;
+        r.count = uint32_t(payload.size() / 4);
+        r.stride = 4;
+        r.data = wire::Section::make(CALIPER_NET_SECTION_RESOURCE, CALIPER_NET_DTYPE_U8,
+                                     {(int64_t)payload.size()}, payload.data(), payload.size());
+        p->send(r);
+    };
+    const auto stall_limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);   // hang guard
+    for (uint64_t step = 1;
+         (h.hub->stats().queued_bytes == 0 || h.hub->stats().resources_superseded < 3) &&
+         std::chrono::steady_clock::now() < stall_limit;
+         ++step) {
+        send_res(step);
+        p->poll();
+        obs->poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(h.hub->stats().queued_bytes > 0);
+    REQUIRE(h.hub->stats().resources_superseded >= 3);
+
+    bool pending_queued = false;
+    for (uint64_t step = 2; step < 500 && !pending_queued; ++step) {
+        const uint64_t co_before = h.hub->stats().controls_out;
+        wire::Controls compact = full;
+        compact.run.set("step", step);
+        compact.interventions.erase("points");
+        p->send(compact);
+        REQUIRE(w.until([&] {
+            const auto* c = obs->last<wire::Controls>();
+            const Json* st = c ? c->run.find("step") : nullptr;
+            return st && st->as_double() == (double)step;
+        }));
+        if (h.hub->stats().controls_out == co_before + 1) pending_queued = true;
+    }
+    REQUIRE(pending_queued);
+
+    // Queue a rate-limited snapshot on v, then send same-session ATTACH while v stays backpressured.
+    p->snapshot(3.0f);
+    REQUIRE(w.until([&] { return obs->all<wire::Snapshot>().size() == 3; }));
+    const size_t views_before = v->all<wire::Views>().size();
+    wire::Attach reattach;
+    reattach.session = p->session_id;
+    v->send(reattach);
+    v->poll();   // flush ATTACH to the hub while reading at most 512 bytes
+    REQUIRE(w.until([&] { return h.hub->stats().controls_held == 1; }));
+    CHECK(h.hub->stats().queued_bytes > 0);
+
+    // Resume reading on v so its send queue drains and flush_meta delivers the re-attach VIEWS.
+    REQUIRE(w.until([&] {
+        drain_v();
+        return v->all<wire::Views>().size() == views_before + 1 && h.hub->stats().queued_bytes == 0;
+    }, 15000));
+
+    // Send another compact CONTROLS before v's held frame releases; v must still get full points.
+    wire::Controls compact_after = full;
+    compact_after.run.set("step", uint64_t(999));
+    compact_after.interventions.erase("points");
+    p->send(compact_after);
+    REQUIRE(w.until([&] {
+        drain_v();
+        const auto* c = obs->last<wire::Controls>();
+        const Json* st = c ? c->run.find("step") : nullptr;
+        return st && st->as_double() == 999.0;
+    }));
+
+    wire::Unsubscribe unsub;
+    unsub.sub = 1;
+    v->send(unsub);
+    REQUIRE(w.until([&] {
+        drain_v();
+        const auto* c = v->last<wire::Controls>();
+        const Json* st = c ? c->run.find("step") : nullptr;
+        return st && st->as_double() == 999.0;
+    }));
+
+    size_t seen_views = 0;
+    size_t reattach_views_idx = v->inbox.size();
+    for (size_t i = 0; i < v->inbox.size(); ++i) {
+        if (std::holds_alternative<wire::Views>(v->inbox[i].m)) {
+            ++seen_views;
+            if (seen_views == views_before + 1) {
+                reattach_views_idx = i;
+                break;
+            }
+        }
+    }
+    REQUIRE(reattach_views_idx < v->inbox.size());
+    std::vector<const wire::Controls*> after_reattach;
+    for (size_t i = reattach_views_idx + 1; i < v->inbox.size(); ++i)
+        if (const auto* c = std::get_if<wire::Controls>(&v->inbox[i].m)) after_reattach.push_back(c);
+    REQUIRE(!after_reattach.empty());
+    // No stale compact pending_controls leaked after VIEWS, and the released frame carries full points.
+    REQUIRE(after_reattach.front()->interventions.is_object());
+    REQUIRE(after_reattach.front()->interventions.find("points") != nullptr);
+    CHECK(after_reattach.front()->interventions.find("points")->size() == 2);
+    CHECK(after_reattach.back()->run.find("step")->as_double() == 999.0);
+    REQUIRE(after_reattach.back()->interventions.find("points") != nullptr);
+    CHECK(after_reattach.back()->interventions.find("points")->size() == 2);
+    CHECK(h.hub->stats().overflow_closes == 0);
 }

@@ -521,8 +521,8 @@ protected:
     }
 
 public:
-    // 3.1: the run state and one parameter, "lr".
-    void send_controls(const char* state, double lr, int64_t step = -1) {
+    // The run state, "lr" and an optional text parameter for the App.
+    void send_controls(const char* state, double lr, int64_t step = -1, const std::string& prompt = {}) {
         wire::Controls c;
         c.run.set("state", state);
         if (step >= 0) c.run.set("step", step);
@@ -533,6 +533,9 @@ public:
         param.set("min", 1e-05);
         param.set("max", 0.1);
         c.params.push(param);
+        if (!prompt.empty())
+            c.params.push(Json::object_of({{"name", "prompt"}, {"type", CALIPER_NET_PARAM_TEXT},
+                                           {"value", prompt}, {"pending", "next prompt"}}));
         Json action = Json::object();
         action.set("name", "save");
         action.set("running", false);
@@ -2186,21 +2189,27 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     o.allow_control = allow_control;
     HubRunner h(o);
     World w;
-    auto p = producer(w, h, "clp-app", 4242, 1763200000000ull,
-                      {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SELECTION}, true);
+    auto caps = kProducer31;
+    if (allow_control) caps.push_back(CALIPER_NET_CAP_TEXT_PARAMS);
+    auto p = producer(w, h, "clp-app", 4242, 1763200000000ull, caps, true);
     // As caliper.step(step) does: the first checkpoint says running at step 0,
     // and no CONTROLS follows while the loop runs on (the step in CONTROLS is
     // that of the last change of state).
     int64_t step = 0, state_step = 0;
-    p->send_controls(CALIPER_NET_RUN_RUNNING, 0.001, state_step);
+    p->send_controls(CALIPER_NET_RUN_RUNNING, 0.001, state_step, allow_control ? kToken : "");
     const fs::path dir = caliper_test::unique_temp_path(std::string("caliper-app-live-") + (allow_control ? "a" : "b"));
     fs::remove_all(dir);
     fs::create_directories(dir / "data");
     fs::create_directories(dir / "user");
+    // Exercise the private route once and keep the direct link in the other run.
+    std::optional<std::string> input;
+    if (allow_control)
+        input = "http://127.0.0.1:" + std::to_string(h.port()) + "/private_path_fixture?token=" +
+                kToken + "&session=clp-app\r\n";
     Proc app;
-    REQUIRE(app.start(exe, {"--hidden", "--url", h.url(), "--api", "--api-port", "0"},
+    REQUIRE(app.start(exe, {"--hidden", "--url", input ? "-" : h.url(), "--api", "--api-port", "0"},
                       {"CALIPER_DATA_DIR=" + (dir / "data").string(), "CALIPER_USER_INSTRUMENTS_DIR=" + (dir / "user").string(),
-                       "CALIPER_WINDOW_SIZE=1280x800", "CALIPER_TEST_UI=" + ui}));
+                       "CALIPER_WINDOW_SIZE=1280x800", "CALIPER_TEST_UI=" + ui}, input));
     std::string state = CALIPER_NET_RUN_RUNNING;
     double lr = 0.001;
     size_t controls_seen = 0, events_seen = 0;
@@ -2277,9 +2286,16 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
                                          << "\n" << app.text);
     }
     out.text = app.text;
+    if (input) {
+        CHECK(out.text.find(kToken) == std::string::npos);
+        CHECK(out.text.find("private_path_fixture") == std::string::npos);
+    }
     out.controls = p->controls_in;
     out.events = p->events;
     fs::remove_all(dir);
+    // Exit 2 means the CLI refused the input before the renderer could start.
+    if (input && app.status != -1 && WIFEXITED(app.status))
+        REQUIRE_MESSAGE(WEXITSTATUS(app.status) != 2, "the app refused the valid stream link on stdin");
     return out;
 }
 
@@ -2322,6 +2338,8 @@ TEST_CASE("app: the hidden app's run bar controls a script through a hub with --
     CHECK(has(a.text, "[ui] bar shows 'paused at step " + std::to_string(a.paused_at) + "'\n"));
     // The page shows what the script echoed.
     CHECK(has(a.text, "[live] controls on"));
+    CHECK(has(a.text, "[live] control update (private)"));
+    CHECK(has(a.text, "[live] param prompt pending next prompt"));
     CHECK(has(a.text, "[live] run paused"));
     CHECK(has(a.text, "[live] param lr = 0.02"));
     CHECK(has(a.text, "[live] save: saved at step 7"));
@@ -2847,4 +2865,58 @@ TEST_CASE("net/hub: adding stamps to an existing series keeps its retained byte 
     p->send(series);
     REQUIRE(w.until([&] { return h.stats().retained_series_bytes >= minimum * row_bytes; }));
     CHECK(h.stats().retained_series_bytes <= o.max_retained_bytes);
+}
+
+TEST_CASE("net/hub: compact CONTROLS replacing a held points update still delivers points to the viewer") {
+    HubRunner h;
+    World w;
+    std::vector<std::string> pcaps = kProducer31;
+    pcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
+    auto p = producer(w, h, "clp-held-iv", 1, 1, pcaps, true);
+    std::vector<std::string> vcaps = kCaps31;
+    vcaps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
+    auto v = viewer(w, h, vcaps);
+    REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
+    v->subscribe(1, "heat", 1, Json(), 0.2);   // one snapshot per 5 s after a burst of two
+    REQUIRE(w.until([&] { return v->reply(1) && p->subs_of("heat").size() == 1; }));
+    for (int i = 1; i <= 2; ++i) {
+        p->snapshot((float)i);
+        REQUIRE(w.until([&] { return v->snapshots(1).size() == (size_t)i; }));
+    }
+
+    auto send_iv = [&](uint64_t step, bool with_points, const char* pt_name) {
+        wire::Controls c;
+        c.run = obj({{"state", CALIPER_NET_RUN_RUNNING}, {"step", step}});
+        c.params = Json::array();
+        c.actions = Json::array();
+        c.interventions = Json::object();
+        if (with_points) {
+            Json pts = Json::array();
+            pts.push(obj({{"point", pt_name}, {"module", pt_name}, {"kind", "module"}}));
+            c.interventions.set("points", pts);
+        }
+        c.interventions.set("active", Json::array());
+        p->send(c);
+    };
+
+    // Queue a rate-limited snapshot so the next CONTROLS (with new points) is held,
+    // then immediately send a compact CONTROLS (without points) while still held.
+    p->snapshot(3);
+    send_iv(10, true, "conv1");
+    REQUIRE(w.until([&] { return h.stats().controls_held == 1; }));
+    send_iv(11, false, nullptr);
+
+    // When the hold expires, the viewer must receive the latest step AND the new points table.
+    REQUIRE(w.until([&] {
+        const auto* c = v->last<wire::Controls>();
+        const Json* st = c ? c->run.find("step") : nullptr;
+        return st && st->as_double() == 11.0;
+    }, 5000));
+    const wire::Controls* got = v->last<wire::Controls>();
+    REQUIRE(got != nullptr);
+    REQUIRE(got->interventions.is_object());
+    REQUIRE(got->interventions.find("points") != nullptr);
+    REQUIRE(got->interventions.find("points")->size() == 1);
+    CHECK(got->interventions.find("points")->at(0).find("point")->as_string() == "conv1");
+    CHECK(h.stats().retained_control_bytes > 0);
 }
