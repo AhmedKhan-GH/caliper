@@ -572,6 +572,7 @@ const std::pair<const char*, const char*> kFragments[] = {
     {"guard_usage", R"json({"type": "object", "additionalProperties": false, "required": [], "properties": {
         "memory_bytes": {"$use": "guard_entry", "description": "Peak Luau VM heap bytes against the per-VM memory guard."},
         "source_bytes": {"$use": "guard_entry", "description": "Loaded ui.luau UTF-8 source bytes against the source size guard."},
+        "module_memory_bytes": {"$use": "guard_entry", "description": "Current guest memory of the piece's compiled WebAssembly modules against their shared budget; present only for a piece with modules."},
         "steps": {"$use": "guard_entry", "description": "Highest per-frame Luau safepoint steps against the step guard."},
         "widgets": {"$use": "guard_entry", "description": "Highest per-frame UI widget count against the widget guard."},
         "canvas_primitives": {"$use": "guard_entry", "description": "Highest per-frame canvas primitive count against the canvas primitive guard."},
