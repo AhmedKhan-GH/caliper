@@ -21,7 +21,7 @@ Both roles act on the app through its command layer. Every blueprint edit is a c
 
 The app identifies each command sender from the request token, not from request headers. Commands with the token in `api.json` from Caliper API require review. Commands from the chat agent and Caliper AI use separate tokens and also require review. Only your session token runs commands without review. The app prints it when the HTTP interface starts, or reads it from your token file (`--api-token-file`). The app writes that session token to no file ([Caliper API](http-api.md#command-origin)).
 
-You review a pending change on its approval card. The card opens in a strip at the bottom of the window, above the jobs tray, on any page. It shows the origin badge (`MCP agent`, `Side chat`, `Widget agent`, or `API`), the command, and its target, such as "panel.patch · Loss and accuracy". For a blueprint edit, it shows each changed key with its old and new values, the validator warnings, and the full diff under Diff. For saved data, it shows what the command would overwrite or delete, such as "Instrument run42-dashboard overwritten".
+You review a pending change on its approval card. The card opens in a strip at the bottom of the window, above the jobs tray, on any page. It shows the command, its target, and the origin badge (`MCP agent`, `Side chat`, `Widget agent`, `API`, `App`, or `Caliper Web`). For example, a card can show "panel.patch · Loss and accuracy". For a blueprint edit, it shows each changed key with its old and new values, the validator warnings, and the full diff under Diff. For saved data, it shows what the command would overwrite or delete, such as "Instrument run42-dashboard overwritten".
 
 The card also shows the time limit, two minutes at most. On the blueprint page, the target panel carries a REVIEW mark. Approve applies the exact change that the card shows. It refuses the change if a newer blueprint edit alters the meaning of the change. Deny rejects the request, and the app withdraws a request that expires. Activity records each request when it starts and when it ends.
 
@@ -82,6 +82,23 @@ Caliper AI reads only what the app gives it and what its commands return. It tal
 The chat agent can write a loader script, fix a file, or look up information. Its own tools act outside the app, thus a file edit made with them bypasses the app journal and undo history. An agent in a mode that skips permission prompts edits files without review. You keep control through its permission prompts, which the app shows, and through its settings and modes.
 
 Caliper AI in its widget role can use only the commands that apply to its target and preview their change first. It cannot delete or overwrite saved data, run a loader, change files, or run shell commands. A rejected change leaves nothing behind.
+
+## Approval Modes and Permissions
+
+Caliper App controls which agent commands wait on approval cards through four modes. In the side chat input, `Shift-Tab` cycles the first three modes, while the header menu and Settings select all four. Modes do not apply to Caliper AI in its widget role, because every widget change waits in a preview until you accept it.
+
+| File Value | Label | Behavior |
+|---|---|---|
+| `ask` | `Ask` | Default mode. Open-blueprint edits, saved-data changes, and code execution wait on a card. |
+| `accept_edits` | `Accept edits` | Open-blueprint edits apply at once. Other governed commands still wait on a card. |
+| `read_only` | `Read only` | Permits reads, dry runs, and preview edits. Refuses every other change. |
+| `allow_all` | `Allow all` | Runs governed commands without a card, except saved-instrument overwrites and unsaved-blueprint replacements. |
+
+The app stores modes and saved allow rules in `agent-permissions.json` inside the app-data folder. That JSON file holds `version` (`1`), `modes.chat`, `modes.mcp`, and `rules` entries that pair an `agent` identifier with a `command`. Caliper App checks this file once per frame and before each governed command, then reloads changes from disk without a restart.
+
+Five commands that execute code never match saved allow rules: `loader.run`, `loader.create`, `loader.update`, `run.start`, and `run.fork`. A saved rule for any of those five commands never applies and reports a rule error, while valid rules in the file still apply.
+
+When an external edit changes `agent-permissions.json` on disk, the side chat shows a `PERMISSIONS` banner under its header. The banner lists each mode or rule change and offers `Dismiss` to close the notice. It also provides `End` to return `Allow all` to `Ask` and `Revoke` to remove an added rule. [Side Chat](side-chat.md#permissions-file) documents the full schema, reload rules, and change notice.
 
 ## Chat Handoff
 
