@@ -37,6 +37,12 @@ constexpr double kDefaultRateHz = 60.0;
 constexpr int kDefaultMaxConnections = 64;
 constexpr int kDefaultHistogramBins = 64;
 constexpr int kDefaultWaitConnectedMs = 10000;
+constexpr int kAudioMinSampleRateHz = 8000;
+constexpr int kAudioMaxSampleRateHz = 192000;
+constexpr int kAudioMaxChannels = 2;
+constexpr size_t kAudioMaxFrames = 16760832;
+constexpr size_t kAudioMaxBytes = 67043328;
+constexpr size_t kViewNameMaxBytes = 63;
 
 // ---- Tensor types and views -------------------------------------------------
 
@@ -191,6 +197,7 @@ enum class ViewKind : int32_t {
     Series = 4,
     Histogram = 5,
     Scene = 6,
+    Audio = 9,
 };
 
 struct ShowOptions {
@@ -223,6 +230,10 @@ struct HistogramOptions {
     int bins = kDefaultHistogramBins;
     std::optional<double> min;
     std::optional<double> max;
+    std::optional<double> rate_hz;
+};
+
+struct AudioOptions {
     std::optional<double> rate_hz;
 };
 
@@ -263,6 +274,7 @@ struct ServeOptions {
     int max_connections = kDefaultMaxConnections;
     size_t series_retain = kSeriesNetworkRetain;
     std::string assets_dir;
+    std::optional<bool> audio;
 };
 
 struct ConnectOptions {
@@ -272,6 +284,7 @@ struct ConnectOptions {
     bool control = true;
     bool programs = true;
     size_t series_retain = kSeriesNetworkRetain;
+    std::optional<bool> audio;
 };
 
 // ---- Run control and linked selection ---------------------------------------
@@ -549,6 +562,10 @@ public:
     bool series(const float* values, size_t count, const std::string& name, const SeriesOptions& opts = {});
     bool series(const TensorView& values, const std::string& name, const SeriesOptions& opts = {});
     bool histogram(const TensorView& values, const std::string& name, const HistogramOptions& opts = {});
+    bool audio(const std::string& name, const float* samples, size_t frames, int channels,
+               int sample_rate, const AudioOptions& opts = {});
+    bool audio(const std::string& name, const TensorView& samples, int sample_rate,
+               const AudioOptions& opts = {});
 
     void offer(const std::string& view_name, const std::vector<OfferSource>& sources,
                const OfferOptions& opts = {});
@@ -564,6 +581,8 @@ public:
     void unpublish(const std::string& name);
     void enable_programs(bool enabled);
     void enable_interventions(bool enabled);
+    void enable_audio(bool enabled);
+    bool audio_enabled() const;
     void set_pre_program_sync(std::function<void()> fn);
     bool producer_loaded() const;
 
@@ -715,6 +734,14 @@ inline bool series(const TensorView& values, const std::string& name, const Seri
 inline bool histogram(const TensorView& values, const std::string& name,
                       const HistogramOptions& opts = {}) {
     return default_session().histogram(values, name, opts);
+}
+inline bool audio(const std::string& name, const float* samples, size_t frames, int channels,
+                  int sample_rate, const AudioOptions& opts = {}) {
+    return default_session().audio(name, samples, frames, channels, sample_rate, opts);
+}
+inline bool audio(const std::string& name, const TensorView& samples, int sample_rate,
+                  const AudioOptions& opts = {}) {
+    return default_session().audio(name, samples, sample_rate, opts);
 }
 inline void offer(const std::string& view_name, const std::vector<OfferSource>& sources,
                   const OfferOptions& opts = {}) {

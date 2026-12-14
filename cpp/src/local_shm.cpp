@@ -421,12 +421,16 @@ bool LocalShmClient::attached() const {
 }
 
 bool LocalShmClient::publish_snapshot(const std::string& name, const PreparedSnapshot& snap,
-                                      uint64_t stamp_ns) {
+                                      uint64_t stamp_ns, uint32_t sample_rate) {
     std::lock_guard<std::mutex> lk(impl_->mu);
     if (!impl_->open) return false;
 
     SegmentKey key;
     key.kind = static_cast<uint32_t>(snap.kind);
+    if (key.kind == CALIPER_LIVE_KIND_AUDIO &&
+        (sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)) {
+        return false;
+    }
     key.dtype = (snap.dtype == CALIPER_NET_DTYPE_U8) ? CALIPER_DT_U8 : CALIPER_DT_F32;
     key.shape = snap.shape;
     // live.h points require (N, 3) f32.
@@ -481,6 +485,7 @@ bool LocalShmClient::publish_snapshot(const std::string& name, const PreparedSna
     meta.points_dims = snap.points_dims.has_value() ? static_cast<int32_t>(*snap.points_dims) : 0;
     meta.label_count = snap.label_count.has_value() ? static_cast<int32_t>(*snap.label_count) : 0;
     meta.stats_count = static_cast<int32_t>(nstats > 0 ? nstats : 2);
+    meta.sample_rate = (key.kind == CALIPER_LIVE_KIND_AUDIO) ? sample_rate : 0u;
     store_seqcst(&h->published_slot, static_cast<uint32_t>(slot));
     store_release(&h->stamp_ns, stamp_ns);
     store_release(&h->seq, seq);
@@ -530,6 +535,7 @@ bool LocalShmClient::append_series(const std::string& name, const float* values,
     meta.points_dims = 0;
     meta.label_count = 0;
     meta.stats_count = 2;
+    meta.sample_rate = 0;
     store_seqcst(&h->published_slot, 0u);
     store_release(&h->stamp_ns, stamp_ns);
     store_release(&h->seq, seq);
@@ -568,7 +574,10 @@ bool LocalShmClient::is_open() const { return false; }
 std::string LocalShmClient::session() const { return {}; }
 std::string LocalShmClient::session_file() const { return {}; }
 bool LocalShmClient::attached() const { return false; }
-bool LocalShmClient::publish_snapshot(const std::string&, const PreparedSnapshot&, uint64_t) { return false; }
+bool LocalShmClient::publish_snapshot(const std::string&, const PreparedSnapshot&, uint64_t,
+                                      uint32_t) {
+    return false;
+}
 bool LocalShmClient::append_series(const std::string&, const float*, size_t, uint64_t, bool) { return false; }
 void LocalShmClient::remove_view(const std::string&) {}
 

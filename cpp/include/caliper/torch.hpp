@@ -173,6 +173,77 @@ inline bool histogram(const torch::Tensor& values, const std::string& name,
     return histogram(default_session(), values, name, opts);
 }
 
+inline bool audio(Session& s, const std::string& name, const torch::Tensor& samples, int sample_rate,
+                  const AudioOptions& opts = {}) {
+    if (name.empty() || name.size() > kViewNameMaxBytes || name.find("##") != std::string::npos ||
+        name.find('\0') != std::string::npos) {
+        throw std::invalid_argument("invalid audio view name: '" + name + "'");
+    }
+    if (sample_rate < kAudioMinSampleRateHz || sample_rate > kAudioMaxSampleRateHz) {
+        throw std::invalid_argument("audio sample_rate must be between 8000 and 192000 Hz");
+    }
+    if (opts.rate_hz.has_value() && (!std::isfinite(*opts.rate_hz) || *opts.rate_hz < 0.0)) {
+        throw std::invalid_argument("audio rate_hz must be finite and non-negative");
+    }
+    if (!samples.defined()) {
+        throw std::invalid_argument("audio: tensor is undefined");
+    }
+    if (!samples.is_floating_point()) {
+        throw std::invalid_argument("audio samples must use a floating-point dtype");
+    }
+    const int64_t ndim = samples.dim();
+    int64_t frames = 0;
+    int64_t channels = 0;
+    if (ndim == 1) {
+        frames = samples.size(0);
+        channels = 1;
+    } else if (ndim == 2) {
+        frames = samples.size(0);
+        channels = samples.size(1);
+        if (frames <= 0 || channels <= 0) {
+            throw std::invalid_argument("audio samples must have positive shape");
+        }
+        if (channels != 1 && channels != 2) {
+            if ((frames == 1 || frames == 2) && channels > 2) {
+                throw std::invalid_argument(
+                    "audio samples use frames-first [frames, channels] layout; transpose channels-first "
+                    "input before calling audio()");
+            }
+            throw std::invalid_argument("audio channels must be 1 (mono) or 2 (stereo)");
+        }
+    } else {
+        throw std::invalid_argument("audio samples must be 1-D [frames] or 2-D [frames, channels]");
+    }
+    if (frames < 1) {
+        throw std::invalid_argument("audio samples must contain at least one frame");
+    }
+    if (static_cast<uint64_t>(frames) > kAudioMaxFrames ||
+        static_cast<uint64_t>(frames) * static_cast<uint64_t>(channels) * sizeof(float) > kAudioMaxBytes) {
+        throw std::invalid_argument("audio payload exceeds maximum frame byte limit");
+    }
+    if (!s.audio_enabled()) {
+        return false;
+    }
+    at::DisableRecordFunctionGuard no_rf;
+    torch::Tensor t = samples.detach();
+    if (t.scalar_type() != torch::kFloat32) {
+        t = t.to(torch::kFloat32);
+    }
+    if (!t.is_cpu()) {
+        t = t.to(torch::kCPU, /*non_blocking=*/false);
+    }
+    if (!t.is_contiguous()) {
+        t = t.contiguous();
+    }
+    return s.audio(name, t.data_ptr<float>(), static_cast<size_t>(frames), static_cast<int>(channels),
+                   sample_rate, opts);
+}
+
+inline bool audio(const std::string& name, const torch::Tensor& samples, int sample_rate,
+                  const AudioOptions& opts = {}) {
+    return audio(default_session(), name, samples, sample_rate, opts);
+}
+
 inline void publish(Session& s, const std::string& name, const torch::Tensor& tensor) {
     s.publish(name, from_torch(tensor));
 }
