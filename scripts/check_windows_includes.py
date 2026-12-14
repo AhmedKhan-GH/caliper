@@ -122,6 +122,7 @@ WINDOWS_ONLY = {
     "python/src/_producer.cpp": "src/host/producer/tests/test_producer.cpp",
     "src/host/live/live_unsupported.cpp": "src/host/live/live_controls.cpp",
     "src/host/renderer/vulkan_renderer.cpp": "src/host/core_lifecycle.cpp",
+    "src/host/win32_cli_launcher.cpp": "src/host/instrument_loader.cpp",
     "examples/embed_host/main_win32.cpp": "tests/test_embed.cpp",
     "tests/sdk_install_probe/probe.cpp": "tests/test_sugar.cpp",
 }
