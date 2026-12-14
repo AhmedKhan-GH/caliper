@@ -243,7 +243,8 @@ def _stage_pcm(is_torch: bool, src: Any, frames: int, channels: int) -> tuple[np
         pcm = np.array(cpu.numpy(), dtype="<f4", copy=True, order="C").reshape(frames, channels)
     else:
         arr = src if isinstance(src, np.ndarray) else np.asarray(src)
-        pcm = np.array(arr, dtype="<f4", copy=True, order="C").reshape(frames, channels)
+        with np.errstate(over="ignore"):
+            pcm = np.array(arr, dtype="<f4", copy=True, order="C").reshape(frames, channels)
         if not bool(np.isfinite(pcm).all()):
             raise ValueError("caliper.audio samples must be finite (no NaN or Inf)")
         vmin = float(pcm.min())
