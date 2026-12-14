@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <tuple>
@@ -231,6 +232,119 @@ std::uint64_t LiveCatalog::now() const {
                                           .count());
 }
 
+namespace {
+constexpr char kProbeLogits[] = "probe.class_separation.logits";
+constexpr char kProbeCatalog[] = "live:probe.class_separation.logits";
+}  // namespace
+
+void LiveCatalog::reset_probe() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    probe_ = {};
+    if (options_.history) options_.history->reserve_frames(0);
+}
+
+void LiveCatalog::set_probe_offer(const std::string& session, std::optional<std::size_t> rows,
+                                  const std::map<std::string, std::uint64_t>& series_ids) {
+    if (!options_.history) return;
+    auto ids = caliper_live::probe_history_offer_ids(series_ids, rows);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (session == probe_.session && ids == probe_.ids) return;
+    // An offer with different identities cannot complete an earlier matrix.
+    // Withdrawal alone leaves the last live result intact.
+    if ((!probe_.session.empty() && session != probe_.session) || (!ids.empty() && !probe_.ids.empty()))
+        options_.history->forget_view(kProbeCatalog);
+    probe_ = {};
+    options_.history->reserve_frames(0);
+    probe_.session = session;
+    probe_.ids = std::move(ids);
+    probe_.epoch = options_.history->epoch();
+}
+
+void LiveCatalog::retain_column(const std::string& session, const std::string& name, std::uint64_t id,
+                                std::uint64_t start, const std::vector<float>& values,
+                                const std::vector<std::int64_t>& steps) {
+    const auto column = caliper_live::probe_history_column(name);
+    if (!options_.history || !column || values.empty() || values.size() != steps.size() ||
+        values.size() > std::numeric_limits<std::uint64_t>::max() - start) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto offered = probe_.ids.find(name);
+    if (session != probe_.session || offered == probe_.ids.end() || offered->second != id || probe_.rejected) return;
+    auto& history = *options_.history;
+    const auto epoch = history.epoch();
+    if (epoch != probe_.epoch) {
+        probe_.pending.clear();
+        history.reserve_frames(0);
+        probe_.epoch = epoch;
+    }
+    constexpr auto classes = caliper_live::kProbeClasses;
+    const auto rows = column->rows;
+    const auto bytes = rows * classes * sizeof(float);
+    std::map<std::int64_t, TensorData> ready;
+    auto reject = [&] {
+        probe_.rejected = true;
+        probe_.pending.clear();
+        history.reserve_frames(0);
+    };
+    for (std::size_t at = 0; at < values.size();) {
+        const auto index = start + at;
+        const auto sequence = index / rows;
+        const auto row = static_cast<std::size_t>(index % rows);
+        const auto count = std::min(rows - row, values.size() - at);
+        const auto step = steps[at];
+        const auto* data = values.data() + at;
+        at += count;
+        if (sequence < probe_.first || step == INT64_MIN ||
+            !std::all_of(steps.begin() + at - count, steps.begin() + at,
+                         [step](auto stamp) { return stamp == step; })) continue;
+        auto it = probe_.pending.find(sequence);
+        if (it == probe_.pending.end()) {
+            if (row != 0) continue;  // The producer dropped the beginning of this frame.
+            if (!history.reserve_frames((probe_.pending.size() + ready.size() + 1) * bytes)) return reject();
+            auto tensor = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(rows), classes});
+            if (tensor.error) return reject();
+            it = probe_.pending.emplace(sequence, PartialFrame{step, std::move(tensor.tensor)}).first;
+        }
+        auto& frame = it->second;
+        auto& filled = frame.filled[column->column];
+        if (frame.step != step || row > filled) continue;
+        auto* out = reinterpret_cast<float*>(frame.logits.mutable_data());
+        for (std::size_t i = 0; i < count; ++i)
+            out[(row + i) * classes + column->column] = data[i];
+        filled = std::max(filled, row + count);
+        if (std::all_of(frame.filled.begin(), frame.filled.end(), [rows](auto n) { return n == rows; })) {
+            ready[step] = std::move(frame.logits);
+            // Columns arrive in index order. No earlier gap can now be completed.
+            probe_.first = sequence + 1;
+            probe_.pending.erase(probe_.pending.begin(), std::next(it));
+        }
+    }
+    if (!ready.empty())
+        history.refill_view(kProbeCatalog, CALIPER_LIVE_KIND_HEATMAP, ready, probe_.pending.size() * bytes);
+}
+
+void LiveCatalog::refresh_probe() {
+    if (!options_.history || probe_.ids.empty()) return;
+    auto found = views_.find(kProbeLogits);
+    if (found == views_.end()) return;
+    auto& view = found->second;
+    if (probe_.rejected || !probe_.pending.empty())
+        view.history_note = "Complete probe history is unavailable. The chart shows the available steps.";
+    if (probe_.rejected) return;
+    const auto latest = options_.history->at(kProbeCatalog, INT64_MAX);
+    if (!latest) return;
+    if (view.copy.valid() && view.copy_step && *view.copy_step >= latest->first && view.has_payload) return;
+    // A late viewer can receive the archived columns before its first snapshot.
+    // The ordinary snapshot path remains independent of the column offer.
+    view.step = view.copy_step = latest->first;
+    view.copy = latest->second;
+    view.shape = view.copy.shape();
+    view.dtype = view.copy.dtype();
+    view.bytes = view.copy.nbytes();
+    view.has_payload = view.readable = true;
+    view.generation = next_generation_++;
+    ++served_version_;
+}
+
 void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
     if (!options_.history || snapshot.step == INT64_MIN || !snapshot.host_base) return;
     ViewFrame f;
@@ -374,6 +488,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         std::lock_guard<std::mutex> lock(mutex_);
         set_publication(std::move(state));
         if (!attached) {
+            probe_ = {};
+            if (options_.history) options_.history->reserve_frames(0);
             if (attached_ || !views_.empty()) {
                 ++revision_;
                 ++served_version_;
@@ -407,6 +523,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         for (const ViewFrame& f : views) {
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
+            if (f.name == kProbeLogits && !probe_.ids.empty() && !f.has_payload && v.copy.valid()) continue;
             const auto served_fields = [](const View& x) { return std::make_tuple(x.has_payload, x.bytes, x.readable); };
             const auto served_before = served_fields(v);
             if (fresh) {
@@ -508,7 +625,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         if (r.error) continue;
         made.emplace_back(f, std::move(r.tensor));
     }
-    if (made.empty() && series.empty()) return;
+    if (made.empty() && series.empty()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refresh_probe();
+        return;
+    }
     const std::map<std::string, std::string> notes = keep_steps(made, steps, series);
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& [name, note] : notes)
@@ -525,6 +646,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         v.copied_at = t;
         ++copies_;
     }
+    refresh_probe();
 }
 
 CatalogEntry LiveCatalog::entry_of(const View& v) const {

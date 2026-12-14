@@ -923,3 +923,77 @@ TEST_CASE("another attachment to a kept run keeps the older steps and gives no w
     CHECK(kept_steps_of(f.history, "act") == std::vector<std::int64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
     CHECK(warnings_of(*f.catalog, "live:act").empty());
 }
+
+TEST_CASE("probe columns supplement ordinary logits without a replay barrier") {
+    constexpr auto name = "probe.class_separation.logits";
+    constexpr auto id = "live:probe.class_separation.logits";
+    const auto column = [](int c) { return "probe.class_separation.logits_history.2." + std::to_string(c); };
+    constexpr auto bytes = 2 * 10 * sizeof(float);
+    StepHistory history(2 * bytes);
+    history.select_run("mnist");
+    auto parsed = blueprint::parse_toml("caliper_blueprint = 4\n[[source]]\nid = \"probe\"\n"
+                                        "catalog = \"live:probe.class_separation.logits\"\nhistory = 4\n");
+    REQUIRE(parsed.ok());
+    history.configure(parsed.blueprint);
+    LiveCatalog::Options options;
+    options.history = &history;
+    LiveCatalog catalog(options);
+    std::map<std::string, std::uint64_t> offer;
+    for (int c = 0; c < 10; ++c) offer[column(c)] = c + 1;
+    catalog.set_probe_offer("session", 2, offer);
+    const auto send = [&](int c, std::uint64_t start, std::vector<float> values, std::vector<std::int64_t> steps) {
+        catalog.retain_column("session", column(c), c + 1, start, values, steps);
+    };
+    const auto ordinary = [&](int step) {
+        const std::vector<float> values(20, float(step));
+        auto f = frame(name, step + 1, values, step);
+        f.shape = {2, 10};
+        catalog.apply(true, "session", {f});
+        CHECK(catalog.step(id) == step);
+        CHECK(catalog.read(id, {}).tensor.element(0) == float(step));
+    };
+    SUBCASE("empty or incomplete offers do not suppress either snapshot") {
+        ordinary(0);
+        ordinary(1);
+        send(0, 0, {0}, {0});
+        ordinary(2);
+    }
+    SUBCASE("partial columns join once and share the exact budget with the window") {
+        for (int c = 0; c < 9; ++c) send(c, 0, {float(c), 10.f, 20.f, 30.f}, {0, 0, 7, 7});
+        CHECK(history.window("probe", 0, 7).empty());
+        send(9, 0, {9}, {0});
+        CHECK(history.window("probe", 0, 7).empty());
+        send(9, 1, {19, 29, 39}, {0, 7, 7});
+        const auto kept = history.window("probe", 0, 7);
+        REQUIRE(kept.size() == 2);
+        CHECK(kept.front().first == 0);
+        CHECK(kept.back().first == 7);
+        CHECK(kept.front().second.element(9) == 9);
+        CHECK(kept.back().second.element(19) == 39);
+        CHECK(history.retained_bytes() == 2 * bytes);
+        LiveCatalog::ViewFrame empty;
+        empty.name = name;
+        empty.kind = CALIPER_LIVE_KIND_HEATMAP;
+        catalog.apply(true, "session", {empty});
+        CHECK(catalog.step(id) == 7);
+        CHECK(catalog.read(id, {}).tensor.element(19) == 39);
+        ordinary(8);
+    }
+    SUBCASE("a rejected batch stays rejected across a smaller chunk of the same offer") {
+        send(0, 0, {0, 0, 1, 1, 2, 2}, {0, 0, 1, 1, 2, 2});
+        catalog.set_probe_offer("session", 2, offer);
+        for (int c = 0; c < 10; ++c) send(c, 6, {3, 3}, {3, 3});
+        CHECK(history.window("probe", 0, 3).empty());
+        ordinary(4);
+        CHECK_FALSE(warnings_of(catalog, id).empty());
+    }
+    SUBCASE("a replacement column cannot complete a matrix of the old group") {
+        for (int c = 0; c < 9; ++c) send(c, 0, {0, 1}, {0, 0});
+        offer[column(9)] = 100;
+        catalog.set_probe_offer("session", 2, offer);
+        catalog.retain_column("session", column(9), 100, 0, {2, 3}, {0, 0});
+        CHECK(history.window("probe", 0, 0).empty());
+        catalog.apply(false, {}, {});
+        CHECK(history.retained_bytes() == 0);
+    }
+}
