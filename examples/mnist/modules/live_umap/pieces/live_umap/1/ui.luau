@@ -44,7 +44,7 @@ end
 
 return {
 	draw = function(_ctx: UiContext): ()
-		local per_frame = math.clamp(math.floor((params.get("epochs_per_frame") or 5) + 0.5), 1, 50)
+		local per_frame = math.clamp(math.floor((params.get("epochs_per_frame") or 5) + 0.5), 1, 10)
 
 		-- Labels arrive once, and a new generation of the logits starts a fit.
 		if #labels == 0 then
@@ -59,12 +59,15 @@ return {
 		if logits_t ~= nil and #logits_t.values >= DIMS then
 			local count = math.min(math.floor(#logits_t.values / DIMS), MAX_DIGITS)
 			local generation = logits_t.generation or 0
-			if generation ~= fitted_generation or count ~= n then
+			-- A new probe step starts a fit only after the current one finishes its 500 epochs, so every
+			-- fit runs umap-learn's full schedule from the previous layout and the picture does not churn.
+			if count ~= n or (generation ~= fitted_generation and (epoch >= 500 or fitted_generation < 0)) then
 				-- The module wants buffers of exactly n * d and n * 2 floats.
 				if count ~= n then
 					features = buffer.create(count * DIMS * 4)
 					positions = buffer.create(count * 2 * 4)
 					have_layout = false
+					pinned = -1
 				end
 				for k = 1, count * DIMS do
 					buffer.writef32(features, (k - 1) * 4, logits_t.values[k])
@@ -123,10 +126,14 @@ return {
 		if drag.started and nearest >= 0 then
 			pinned = nearest
 		end
-		if pinned >= 0 and (drag.active or drag.started) and not drag.released and not drag.cancelled then
+		if pinned >= 0 and (drag.active or drag.started or drag.cancelled) and not drag.released then
+			-- On Escape, canvas.drag gives the drag origin, so the point goes back there and is released.
 			pin = pinned
 			pin_x = min_x + (gx - off_x) / scale
 			pin_y = min_y + (gy - off_y) / scale
+			if drag.cancelled then
+				pinned = -1
+			end
 		else
 			pinned = -1
 		end
@@ -157,6 +164,6 @@ return {
 		end
 		canvas.finish()
 
-		ui.text_muted(string.format("UMAP epoch %d of 500, %d digits. Drag a point to pin it.", math.max(epoch, 0), n))
+		ui.text_muted(string.format("UMAP epoch %d of 500, %d digits. Drag a point to pin it.", math.clamp(epoch, 0, 500), n))
 	end,
 }

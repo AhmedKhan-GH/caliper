@@ -7,11 +7,14 @@
 //! pruning of edges below `max weight / n_epochs`, `min_dist = 0.1` and `spread = 1.0` (thus the
 //! curve parameters `a` and `b` below, from umap-learn's `find_ab_params`), negative sample rate
 //! 5, repulsion strength 1, learning rate 1 with linear decay, gradient clip 4, and 500 epochs for
-//! fewer than 10,000 points. It differs in three ways:
-//! - The first layout starts from uniform random positions in [-10, 10] (umap-learn's
-//!   `init="random"`), not from a spectral layout.
-//! - A new fit keeps the current positions when the point count is the same, which is umap-learn's
-//!   `init=<previous embedding>`, so the picture does not jump when a new probe step arrives.
+//! fewer than 10,000 points. With 15 or fewer points it uses n - 1 neighbours, as umap-learn does.
+//! It differs in these ways:
+//! - The first layout starts from uniform random positions in [0, 10] (umap-learn's
+//!   `init="random"` after its rescale to [0, 10]), not from a spectral layout.
+//! - A new fit keeps the current positions when the point count is the same, like umap-learn's
+//!   `init=<previous embedding>`, but without umap-learn's rescale of that embedding to [0, 10], so
+//!   the picture continues from where it is.
+//! - The attractive gradient computes pow(d, b - 1) as pow(d, b) / d, with one powf.
 //! - A pinned point (a drag) stays where the pointer puts it while the others move. While a point
 //!   is pinned, the edges of the pinned point and of its graph neighbours learn at a rate of at
 //!   least 0.3, and after the release that floor decays by d3-force's default alpha decay per epoch
@@ -111,8 +114,10 @@ pub extern "C" fn caliper_free(ptr: i32, size: i32) {
 /// directed edges, or -1 when the sizes do not match.
 #[no_mangle]
 pub extern "C" fn umap_fit(data: i32, len: i32, n: i32, d: i32, seed: i32) -> i32 {
-    let (n, d) = (n as usize, d as usize);
-    if n < 2 || d == 0 || len as usize != n * d * 4 {
+    let (Ok(n), Ok(d), Ok(len)) = (usize::try_from(n), usize::try_from(d), usize::try_from(len)) else {
+        return -1;
+    };
+    if n < 2 || d == 0 || n.checked_mul(d).and_then(|v| v.checked_mul(4)) != Some(len) {
         return -1;
     }
     let x = unsafe { std::slice::from_raw_parts(data as *const f32, n * d) };
@@ -120,9 +125,16 @@ pub extern "C" fn umap_fit(data: i32, len: i32, n: i32, d: i32, seed: i32) -> i3
     if s.n != n {
         s.n = n;
         s.rng = 0x9E37_79B9_7F4A_7C15 ^ (seed as u32 as u64);
-        s.embedding = (0..n * 2).map(|_| next_f32(&mut s.rng) * 20.0 - 10.0).collect();
+        s.embedding = (0..n * 2).map(|_| next_f32(&mut s.rng) * 10.0).collect();
     }
-    let k = N_NEIGHBORS.min(n);
+    let k = if n <= N_NEIGHBORS { n - 1 } else { N_NEIGHBORS };
+    if k < 2 {
+        s.edges.clear();
+        s.epoch = 0;
+        s.hot = vec![false; n];
+        s.hot_pin = -1;
+        return 0;
+    }
 
     // Exact k nearest neighbours; the point itself has distance 0 and comes first.
     let mut knn_idx = vec![0u32; n * k];
@@ -138,7 +150,9 @@ pub extern "C" fn umap_fit(data: i32, len: i32, n: i32, d: i32, seed: i32) -> i3
                 let diff = xi[t] - xj[t];
                 sum += diff * diff;
             }
-            row.push((if i == j { -1.0 } else { sum.sqrt() }, j as u32));
+            // A non-finite distance (NaN input) sorts last in every engine.
+            let dist = if i == j { -1.0 } else if sum.is_finite() { sum.sqrt() } else { f32::INFINITY };
+            row.push((dist, j as u32));
         }
         row.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0));
         row[..k].sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -289,7 +303,7 @@ fn run_epoch(s: &mut Umap, pin: Option<usize>) {
 #[no_mangle]
 pub extern "C" fn umap_step(positions: i32, len: i32, epochs: i32, pin: i32, pin_x: f32, pin_y: f32) -> i32 {
     let s = state();
-    if s.n == 0 || len as usize != s.n * 8 {
+    if s.n == 0 || usize::try_from(len).ok() != s.n.checked_mul(8) {
         return -1;
     }
     let pin = if pin >= 0 && (pin as usize) < s.n { Some(pin as usize) } else { None };

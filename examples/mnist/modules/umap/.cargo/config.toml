@@ -1,4 +1,0 @@
-# The module ABI of compiled modules: the module imports its memory as env.memory and declares the
-# 64 MiB module budget of a piece as its maximum; the host lowers it to the module's share.
-[target.wasm32-unknown-unknown]
-rustflags = ["-C", "link-arg=--import-memory", "-C", "link-arg=--max-memory=67108864"]

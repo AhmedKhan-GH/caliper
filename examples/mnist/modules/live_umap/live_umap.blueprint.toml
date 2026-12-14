@@ -26,7 +26,7 @@ bind = { labels = "probe_labels", logits = "probe_logits" }
 [[program]]
 id = "live_umap_ui"
 title = "Live UMAP UI"
-piece = { from = "workspace", hash = "sha256:098c424841ddd010a6e48baabb42c58f71094d9c02914088f2d6f4f460ff039b", name = "live_umap", version = 1 }
+piece = { from = "workspace", hash = "sha256:d339905d88f88266e87df3122976b7c71e4d3e4f95e01f7d36627953d2da999d", name = "live_umap", version = 1 }
 panel = "umap_layout"
 
 [layout]

@@ -1,5 +1,6 @@
 # The UMAP module of the live_umap piece (docs/development/ui-pieces.md "Compiled Modules").
-# Build: python3 scripts/build_modules.py (wasm32-unknown-unknown, imported memory, no other import).
+# Build: python3 scripts/build_modules.py, which holds the target and the link flags of the module
+# ABI (imported memory, no other import). A plain `cargo build` gives a module that Caliper refuses.
 [package]
 name = "caliper-umap"
 version = "0.1.0"

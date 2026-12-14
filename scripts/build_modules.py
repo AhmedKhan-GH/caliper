@@ -3,8 +3,8 @@
 
 docs/development/ui-pieces.md ("Compiled Modules") describes the module ABI. Each entry below is a
 Rust crate and the piece file that its module goes to. The crate pins its compiler in
-rust-toolchain.toml and its link flags in .cargo/config.toml; this script adds path remapping, so
-the bytes do not depend on the checkout or the home folder.
+rust-toolchain.toml. This script holds the only copy of the flags: the link flags of the module ABI
+and path remapping, so the bytes do not depend on the checkout or the home folder.
 
     python3 scripts/build_modules.py            build and copy every module into its piece
     python3 scripts/build_modules.py --check    build and fail when a committed module differs
@@ -37,6 +37,7 @@ def build(crate: Path, lib: str, target_dir: Path) -> bytes:
         f"--remap-path-prefix={sysroot}=rust",
     ]
     env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir), RUSTFLAGS=" ".join(flags))
+    env.pop("CARGO_ENCODED_RUSTFLAGS", None)  # it would override RUSTFLAGS
     subprocess.run(["cargo", "build", "--release", "--locked", "--target", TARGET], cwd=crate, env=env, check=True)
     return (target_dir / TARGET / "release" / f"{lib}.wasm").read_bytes()
 

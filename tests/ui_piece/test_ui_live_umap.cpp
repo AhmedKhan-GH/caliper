@@ -2,7 +2,6 @@
 // global `wasm`. web/wasm builds this file into caliper-ui-wasm-tests too, so the layout hash below
 // checks that Caliper App and Caliper Web compute the same layout bit for bit.
 
-#include "caliper_codes.gen.h"
 #include "ui_piece/ui_vm.h"
 
 #include <doctest/doctest.h>
@@ -14,17 +13,6 @@
 #if CALIPER_HAVE_WASM_MODULES
 
 namespace {
-
-class NullBackend : public caliper_ui::UiBackend {
-public:
-    void text(std::string_view, bool, bool) override {}
-    bool button(std::string_view, float, float) override { return false; }
-    std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
-    std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
-    bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
-    void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
-    void plot_finish() override {}
-};
 
 // Ten clusters of 512 points in 10 dimensions (a cluster's own axis at 4, uniform noise of +-1),
 // a full 500-epoch schedule, then one epoch with point 0 pinned 5 units to the right.
@@ -47,6 +35,7 @@ local pos = buffer.create(N * 8)
 local epoch = 0
 while epoch < 500 do
     epoch = umap:call("umap_step", pos, 50, -1, 0, 0)
+    assert(epoch >= 0, "umap_step refused its arguments")
 end
 assert(epoch == 500, "the schedule ends at 500 epochs")
 assert(umap:call("umap_step", pos, 50, -1, 0, 0) == 500, "no epoch runs after the schedule")
@@ -95,6 +84,13 @@ for i = 1, N - 1 do
 end
 assert(mates / nm > 2 * (others / nn), string.format("drag: mates %.4f others %.4f", mates / nm, others / nn))
 
+-- The pinned path hashes the same in both hosts too.
+local h2 = 0
+for o = 0, N * 8 - 4, 4 do
+    h2 = (h2 * 31 + buffer.readu32(pos, o)) % 4294967296
+end
+PINNED_HASH = h2
+
 return { draw = function(ctx: UiContext): () end }
 )luau";
 
@@ -116,8 +112,12 @@ TEST_CASE("ui_wasm_umap: the live_umap module separates clusters, follows a pin 
     vm.set_modules({caliper_ui::UiModuleFile{"umap", module_bytes()}});
     // LAYOUT_HASH is a script global; the script fails the load if any assertion fails.
     std::string script(kScript);
-    const std::string expected = "1814218125";  // the same in Caliper App (wasmtime) and Caliper Web (V8)
+    // The same in Caliper App (wasmtime) and Caliper Web (V8): after the schedule, and after the pin.
+    const std::string expected = "4222730722";
+    const std::string expected_pinned = "3509999110";
     script.replace(script.find("LAYOUT_HASH = h"), 15, "assert(h == " + expected + ", string.format('layout hash %.0f', h))");
+    script.replace(script.find("PINNED_HASH = h2"), 16,
+                   "assert(h2 == " + expected_pinned + ", string.format('pinned hash %.0f', h2))");
     const bool ok = vm.load(script, lim);
     CHECK_MESSAGE(ok, vm.diagnostic().code << ": " << vm.diagnostic().message);
 }
