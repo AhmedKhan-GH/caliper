@@ -529,6 +529,11 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         refused.routed = v.routed;
         return refused;
     }
+    if (rt == Route::Audio && token_origin != "ui" && token_origin != "viewer") {
+        v.status = 403;
+        v.message = "this endpoint requires a browser session or viewer token";
+        return v;
+    }
     if (token_origin == "launch" || token_origin == "ui" || token_origin == "asset" || token_origin == "used")
         v.session_credential = presented;
     if (token_origin == "viewer") {
@@ -603,6 +608,18 @@ Verdict check(const HttpRequest& r, const TokenTable& tokens, bool command_layer
         // request becomes api by leaving it out or by naming another origin.
         v.origin = token_origin;
         return v;
+    }
+    if (rt == Route::Audio) {
+        if (header_count(r, "authorization") > 1) {
+            v.status = 400;
+            v.message = "the authorization header is repeated";
+            return v;
+        }
+        if (header_count(r, "content-length") > 1) {
+            v.status = 400;
+            v.message = "the content-length header is repeated";
+            return v;
+        }
     }
     if ((!length.empty() && length != "0") || header_count(r, "transfer-encoding") > 0) {
         v.status = 413;
@@ -769,12 +786,12 @@ struct Server::Impl {
         answer(c, status, "application/json", error_json(message), std::move(extra));
     }
 
-    void answer_audio_result(ConnId c, const AudioLookupResult& res) {
+    void answer_audio_result(ConnId c, AudioLookupResult res) {
         if (res.status != 200) {
             answer_error(c, res.status, res.error.empty() ? "audio clip not found" : res.error);
             return;
         }
-        const AudioClip& clip = res.clip;
+        AudioClip& clip = res.clip;
         if (clip.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ || clip.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ ||
             (clip.channels != 1 && clip.channels != 2) || clip.frames < 1 || clip.step < 0) {
             answer_error(c, 404, "source does not hold valid audio");
@@ -794,7 +811,7 @@ struct Server::Impl {
             answer_error(c, 404, "audio clip byte length disagrees with shape");
             return;
         }
-        answer(c, 200, "application/octet-stream", clip.pcm_bytes,
+        answer(c, 200, "application/octet-stream", std::move(clip.pcm_bytes),
                {{"X-Caliper-Sample-Rate", std::to_string(clip.sample_rate)},
                 {"X-Caliper-Channels", std::to_string(clip.channels)},
                 {"X-Caliper-Frames", std::to_string(clip.frames)},
@@ -1516,14 +1533,14 @@ void Server::reply_capture(uint64_t ticket, uint32_t w, uint32_t h, std::vector<
     impl_->enc_cv.notify_one();
 }
 
-void Server::reply_audio(uint64_t ticket, const AudioClip& clip) {
+void Server::reply_audio(uint64_t ticket, AudioClip clip) {
     if (!impl_) return;
     ConnId c = 0;
     if (!impl_->claim(ticket, &c)) return;
     AudioLookupResult res;
     res.status = 200;
-    res.clip = clip;
-    impl_->answer_audio_result(c, res);
+    res.clip = std::move(clip);
+    impl_->answer_audio_result(c, std::move(res));
 }
 
 void Server::set_audio_lookup(AudioLookup lookup) {

@@ -529,7 +529,7 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
     Json list = Json::array();
     std::map<std::string, ViewInfo> index;
     for (size_t i = 0; i < m.list.size() && i < CALIPER_NET_MAX_VIEWS; ++i) {
-        if (!opt.allow_audio && m.list[i].kind == CALIPER_NET_KIND_AUDIO) continue;
+        if ((!opt.allow_audio || !s.audio_cap) && m.list[i].kind == CALIPER_NET_KIND_AUDIO) continue;
         list.push(m.views.at(i));
         index[m.list[i].name] = ViewInfo{m.list[i].id, m.list[i].kind};
     }

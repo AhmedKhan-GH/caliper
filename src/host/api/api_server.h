@@ -457,7 +457,7 @@ public:
     // the encoder thread turns into the PNG.
     void reply_capture(uint64_t ticket, uint32_t w, uint32_t h, std::vector<uint8_t> rgba);
     // Answers an Audio call with raw little-endian float32 PCM and metadata headers.
-    void reply_audio(uint64_t ticket, const AudioClip& clip);
+    void reply_audio(uint64_t ticket, AudioClip clip);
     // Installs or replaces a direct audio clip lookup handler (thread-safe).
     void set_audio_lookup(AudioLookup lookup);
     // take() also hands the command requests and approval lookups that wait

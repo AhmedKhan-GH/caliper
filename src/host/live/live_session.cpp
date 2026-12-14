@@ -19,6 +19,7 @@
 // names it lists under its own "/<token>-" prefix (plus the active rows of its
 // control table) are unlinked and the file is removed. A token another live
 // client has since re-opened is left alone (only the stale file goes).
+#include "audio/audio_gate.h"
 #include "caliper/live.h"
 #include "caliper/live_net.h"
 #include "live/live_metal.h"
@@ -344,7 +345,7 @@ private:
             return false;
         const bool valid_kind =
             (e.kind >= CALIPER_LIVE_KIND_HEATMAP && e.kind <= CALIPER_LIVE_KIND_HISTOGRAM) ||
-            e.kind == CALIPER_LIVE_KIND_AUDIO;
+            (e.kind == CALIPER_LIVE_KIND_AUDIO && caliper_audio::enabled());
         if (!valid_kind || e.ndim < 1 || e.ndim > 4 || e.slot_count != kind_slots(e.kind))
             return false;
         switch (e.kind) {

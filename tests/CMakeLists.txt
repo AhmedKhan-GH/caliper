@@ -102,6 +102,10 @@ if(NOT WIN32)
     target_sources(caliper_tests PRIVATE test_net_hub_32.cpp)   # the scenes of the 3.2 draft
 endif()
 target_link_libraries(caliper_tests PRIVATE caliper_net)
+if(TARGET caliper_live_posix)
+    target_link_libraries(caliper_tests PRIVATE caliper_live_posix)
+    target_compile_definitions(caliper_tests PRIVATE CALIPER_TESTS_HAVE_LIVE_POSIX=1)
+endif()
 set_target_properties(caliper_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 
 # The graphics layer's core on its recording backend, with no GPU (src/host/gfx).

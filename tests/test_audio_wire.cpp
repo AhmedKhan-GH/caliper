@@ -14,6 +14,11 @@
 #  include "net/net_sender.h"
 #  include "net/ws.h"
 #  include "test_wait.h"
+#  if defined(CALIPER_TESTS_HAVE_LIVE_POSIX)
+#    include "caliper/live.h"
+#    include "live/live_metal.h"
+#    include "live/live_source.h"
+#  endif
 
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
@@ -650,6 +655,39 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
         REQUIRE(got->data.size == pcm.size() * sizeof(float));
         CHECK(std::memcmp(got->data.data, pcm.data(), got->data.size) == 0);
     }
+
+    // Producer without "audio" capability cannot advertise kind 9 views even when hub allow_audio=true.
+    {
+        Json plain_ident = wire::Identity{"prod-no-audio-cap", "no_audio.py", 103, 1}.to_json();
+        WsPeer plain_producer(CALIPER_NET_ROLE_PRODUCER, {CALIPER_NET_CAP_TIMELINES}, plain_ident);
+        WsPeer viewer2(CALIPER_NET_ROLE_VIEWER, {CALIPER_NET_CAP_AUDIO, CALIPER_NET_CAP_TIMELINES});
+        REQUIRE(plain_producer.connect(runner.url()));
+        REQUIRE(viewer2.connect(runner.url()));
+        REQUIRE(pump_until({&plain_producer, &viewer2},
+                           [&] { return plain_producer.welcomed && viewer2.welcomed; }));
+
+        wire::Views pv;
+        pv.views.push(make_series_view_entry(1, "loss"));
+        pv.views.push(make_audio_view_entry(2, "speech", 16, 2, 48000));
+        plain_producer.send(pv);
+
+        wire::Attach pa;
+        pa.session = "prod-no-audio-cap";
+        viewer2.send(pa);
+        REQUIRE(pump_until({&plain_producer, &viewer2},
+                           [&] { return viewer2.last<wire::Views>() != nullptr && viewer2.last<wire::Views>()->views.size() > 0; }));
+        REQUIRE(viewer2.last<wire::Views>()->views.size() == 1);
+        CHECK(viewer2.last<wire::Views>()->views.at(0).find("name")->as_string() == "loss");
+
+        wire::Subscribe sub;
+        sub.request_id = 10;
+        sub.sub = 1;
+        sub.view = "speech";
+        sub.data_view = Json::object();
+        viewer2.send(sub);
+        REQUIRE(pump_until({&plain_producer, &viewer2}, [&] { return viewer2.last<wire::ViewReply>() != nullptr; }));
+        CHECK(viewer2.last<wire::ViewReply>()->error.find("code")->as_string() == CALIPER_NET_ERR_UNKNOWN_VIEW);
+    }
 }
 
 TEST_CASE("audio NetSender: capability gating, without_audio, and 26-arg publish overload") {
@@ -836,6 +874,7 @@ TEST_CASE("audio HTTP: Condition 4 all 10 security stages on GET /v0/audio") {
     env.set("1");
 
     const std::string kApiTok = "audio_sec_api_tk-0123456789abcde";
+    const std::string kMcpTok = "audio_sec_mcp_tk-0123456789abcde";
     const std::string kViewer = "audio_sec_viewer-0123456789abcde";
 
     std::vector<float> pcm(32);
@@ -846,6 +885,7 @@ TEST_CASE("audio HTTP: Condition 4 all 10 security stages on GET /v0/audio") {
     caliper_api::Options opt;
     opt.port = 0;
     opt.token = kApiTok;
+    opt.mcp_token = kMcpTok;
     opt.viewer_token = kViewer;
     opt.blueprint_page_html = "<html>sec</html>";
     opt.lookup_audio = [pcm](const std::string& source, int64_t step) -> caliper_api::AudioLookupResult {
@@ -875,6 +915,8 @@ TEST_CASE("audio HTTP: Condition 4 all 10 security stages on GET /v0/audio") {
     std::string err;
     REQUIRE_MESSAGE(srv.start(&err), err);
     const uint16_t port = srv.port();
+    const std::string agent_token = srv.issue_token("agent", "chat");
+    REQUIRE_FALSE(agent_token.empty());
 
     // First test unused launch code scope -> 403 before exchanging it.
     const std::string launch_code = srv.issue_launch_code();
@@ -922,19 +964,32 @@ TEST_CASE("audio HTTP: Condition 4 all 10 security stages on GET /v0/audio") {
     CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
                    "Authorization: Bearer " + launch_code + "\r\n").status == 401);
 
-    // Stage 5: Scope check (asset -> 403; ui, viewer, api -> 200).
+    // Stage 5: Scope check (launch, asset, api, mcp, agent -> 403; ui, viewer -> 200).
     CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
                    "Authorization: Bearer " + asset_token + "\r\n").status == 403);
     CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
-                   "Authorization: Bearer " + kViewer + "\r\n").status == 200);
+                   "Authorization: Bearer " + kApiTok + "\r\n").status == 403);
     CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
-                   "Authorization: Bearer " + kApiTok + "\r\n").status == 200);
+                   "Authorization: Bearer " + kMcpTok + "\r\n").status == 403);
+    CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
+                   "Authorization: Bearer " + agent_token + "\r\n").status == 403);
+    CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10", ui_auth).status == 200);
+    CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
+                   "Authorization: Bearer " + kViewer + "\r\n").status == 200);
 
-    // Stage 6: Zero request body (413 on non-zero Content-Length or Transfer-Encoding).
+    // Stage 6: Zero request body and duplicate header rejection (413 on non-zero body / TE, 400 on duplicates).
     CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
                    ui_auth + "Content-Length: 4\r\n", {}, "abcd").status == 413);
     CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
                    ui_auth + "Transfer-Encoding: chunked\r\n", {}, "0\r\n\r\n").status == 413);
+    CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
+                   ui_auth + "Content-Length: 0\r\nContent-Length: 16\r\n").status == 400);
+    CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
+                   ui_auth + "Content-Length: 0\r\nContent-Length: 0\r\n").status == 400);
+    CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
+                   ui_auth + "Authorization: Bearer " + kViewer + "\r\n").status == 400);
+    CHECK(http_req(port, "GET", "/v0/audio?source=speech&step=10",
+                   ui_auth + "Authorization: Bearer wrong_token_0123456789abcdef\r\n").status == 400);
 
     // Stage 7: Strict source and step query validation (400).
     const std::string long_src(CALIPER_NET_TENSOR_NAME_MAX + 1, 'a');
@@ -984,6 +1039,138 @@ TEST_CASE("audio HTTP: Condition 4 all 10 security stages on GET /v0/audio") {
 
     srv.stop();
 }
+
+#if defined(CALIPER_TESTS_HAVE_LIVE_POSIX)
+TEST_CASE("audio shm: ShmSource skips CALIPER_LIVE_KIND_AUDIO when CALIPER_AUDIO is off") {
+    void* dev_ptr = nullptr;
+#  ifdef __APPLE__
+    auto dev = caliper_live::retain_metal_device(nullptr);
+    if (!dev) return;
+    dev_ptr = dev.get();
+#  endif
+
+    EnvGuard env(caliper_env::kAudio);
+    const std::string session = "aud-" + std::to_string(getpid());
+
+    CaliperLiveClientDesc cdesc{};
+    cdesc.struct_size = sizeof(cdesc);
+    cdesc.session = session.c_str();
+    cdesc.script = "test_audio_shm_gate";
+    cdesc.flags = CALIPER_LIVE_CLIENT_NO_SESSION_FILE;
+    std::unique_ptr<CaliperLiveClient, decltype(&caliper_live_client_close)> client(
+        caliper_live_client_open(&cdesc), caliper_live_client_close);
+    REQUIRE_MESSAGE(client != nullptr, caliper_live_last_error());
+
+    CaliperLiveViewDesc sdesc{};
+    sdesc.struct_size = sizeof(sdesc);
+    sdesc.name = "loss";
+    sdesc.kind = CALIPER_LIVE_KIND_SERIES;
+    sdesc.dtype = CALIPER_DT_F32;
+    sdesc.ndim = 1;
+    sdesc.shape[0] = 64;
+    CaliperLiveSegment* series_seg = caliper_live_client_add_view(client.get(), &sdesc);
+    REQUIRE_MESSAGE(series_seg != nullptr, caliper_live_last_error());
+    {
+        CaliperLiveSegmentInfo sinfo{};
+        sinfo.struct_size = sizeof(sinfo);
+        REQUIRE(caliper_live_segment_info(series_seg, &sinfo) == 1);
+        const int slot = caliper_live_segment_acquire(series_seg, nullptr);
+        REQUIRE(slot == 0);
+        auto* dst = reinterpret_cast<float*>(static_cast<uint8_t*>(sinfo.host_ptr) + sinfo.slot_offset[slot]);
+        dst[0] = 0.5f;
+        CaliperLivePublish pub{};
+        pub.struct_size = sizeof(pub);
+        pub.stamp_ns = caliper_live_now_ns();
+        pub.series_total = 1;
+        pub.stats_count = 2;
+        REQUIRE(caliper_live_segment_publish(series_seg, slot, &pub) == 1);
+    }
+
+    const std::vector<float> pcm = {-0.5f, 0.5f, -0.25f, 0.25f, 0.125f, -0.125f, 0.75f, -0.75f};
+    CaliperLiveViewDesc adesc{};
+    adesc.struct_size = sizeof(adesc);
+    adesc.name = "speech";
+    adesc.kind = CALIPER_LIVE_KIND_AUDIO;
+    adesc.dtype = CALIPER_DT_F32;
+    adesc.ndim = 2;
+    adesc.shape[0] = 4;
+    adesc.shape[1] = 2;
+    CaliperLiveSegment* audio_seg = caliper_live_client_add_view(client.get(), &adesc);
+    REQUIRE_MESSAGE(audio_seg != nullptr, caliper_live_last_error());
+    {
+        CaliperLiveSegmentInfo ainfo{};
+        ainfo.struct_size = sizeof(ainfo);
+        REQUIRE(caliper_live_segment_info(audio_seg, &ainfo) == 1);
+        const int slot = caliper_live_segment_acquire(audio_seg, nullptr);
+        REQUIRE(slot >= 0);
+        auto* dst = static_cast<uint8_t*>(ainfo.host_ptr) + ainfo.slot_offset[slot];
+        std::memcpy(dst, pcm.data(), pcm.size() * sizeof(float));
+        auto* stats = reinterpret_cast<float*>(static_cast<uint8_t*>(ainfo.host_ptr) + ainfo.stats_offset[slot]);
+        stats[0] = -0.75f;
+        stats[1] = 0.75f;
+        stats[2] = 0.5f;
+        REQUIRE(caliper_live_segment_set_audio_rate(audio_seg, slot, 48000u) == 1);
+        CaliperLivePublish pub{};
+        pub.struct_size = sizeof(pub);
+        pub.stamp_ns = caliper_live_now_ns();
+        pub.stats_count = 3;
+        REQUIRE(caliper_live_segment_publish(audio_seg, slot, &pub) == 1);
+    }
+
+    env.unset();
+    CHECK_FALSE(caliper_audio::enabled());
+    {
+        std::string err;
+        auto src = caliper_live::open_shm_source(session, dev_ptr, &err, nullptr);
+        REQUIRE_MESSAGE(src != nullptr, err);
+        std::vector<caliper_live::SourceView> views;
+        REQUIRE(src->sync(&views));
+        REQUIRE(views.size() == 1);
+        CHECK(views[0].name == "loss");
+        CHECK(views[0].kind == CALIPER_LIVE_KIND_SERIES);
+    }
+
+    env.set("0");
+    CHECK_FALSE(caliper_audio::enabled());
+    {
+        std::string err;
+        auto src = caliper_live::open_shm_source(session, dev_ptr, &err, nullptr);
+        REQUIRE_MESSAGE(src != nullptr, err);
+        std::vector<caliper_live::SourceView> views;
+        REQUIRE(src->sync(&views));
+        REQUIRE(views.size() == 1);
+        CHECK(views[0].name == "loss");
+        CHECK(views[0].kind == CALIPER_LIVE_KIND_SERIES);
+    }
+
+    env.set("1");
+    CHECK(caliper_audio::enabled());
+    {
+        std::string err;
+        auto src = caliper_live::open_shm_source(session, dev_ptr, &err, nullptr);
+        REQUIRE_MESSAGE(src != nullptr, err);
+        std::vector<caliper_live::SourceView> views;
+        REQUIRE(src->sync(&views));
+        REQUIRE(views.size() == 2);
+        uint64_t audio_key = 0;
+        for (const auto& v : views) {
+            if (v.name == "speech") {
+                CHECK(v.kind == CALIPER_LIVE_KIND_AUDIO);
+                audio_key = v.key;
+            }
+        }
+        REQUIRE(audio_key != 0);
+        caliper_live::Snapshot snap{};
+        REQUIRE(src->take(audio_key, 0, &snap));
+        CHECK(snap.kind == CALIPER_LIVE_KIND_AUDIO);
+        CHECK(snap.sample_rate == 48000u);
+        CHECK(snap.shape[0] == 4);
+        CHECK(snap.shape[1] == 2);
+        const auto* got = static_cast<const uint8_t*>(snap.host_base) + snap.byte_offset;
+        CHECK(std::memcmp(got, pcm.data(), pcm.size() * sizeof(float)) == 0);
+    }
+}
+#endif  // defined(CALIPER_TESTS_HAVE_LIVE_POSIX)
 
 #endif  // !defined(_WIN32)
 
