@@ -67,6 +67,13 @@ struct AudioEnvGuard {
     }
 };
 
+int64_t json_i64(const Json* v) {
+    int64_t out = -1;
+    REQUIRE(v != nullptr);
+    REQUIRE(v->get_i64(&out));
+    return out;
+}
+
 }  // namespace
 
 TEST_SUITE("audio") {
@@ -254,15 +261,15 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
     bool saw_half = false;
     for (const auto& entry : av.views.items()) {
         const std::string n = entry.find("name")->as_string();
-        CHECK(entry.find("kind")->as_int() == CALIPER_NET_KIND_AUDIO);
+        CHECK(json_i64(entry.find("kind")) == CALIPER_NET_KIND_AUDIO);
         CHECK(entry.find("default")->is_object());
         CHECK(entry.find("default")->size() == 0);
         if (n == "speech") {
             saw_speech = true;
-            CHECK(entry.find("sample_rate")->as_int() == 48000);
+            CHECK(json_i64(entry.find("sample_rate")) == 48000);
         } else if (n == "half_mono") {
             saw_half = true;
-            CHECK(entry.find("sample_rate")->as_int() == 16000);
+            CHECK(json_i64(entry.find("sample_rate")) == 16000);
         }
     }
     CHECK(saw_speech);
@@ -318,7 +325,7 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
         CHECK(snap.sample_rate == 48000);
         CHECK(snap.data.shape == std::vector<int64_t>{16, 2});
         REQUIRE(snap.data.size == pcm.size() * sizeof(float));
-        CHECK(std::memcmp(snap.data.bytes, pcm.data(), snap.data.size) == 0);
+        CHECK(std::memcmp(snap.data.data, pcm.data(), snap.data.size) == 0);
         REQUIRE(snap.stats.size() == 3);
     }
 

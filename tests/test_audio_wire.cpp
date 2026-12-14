@@ -110,6 +110,13 @@ bool has_cap(const std::vector<std::string>& caps, const char* name) {
     return std::find(caps.begin(), caps.end(), name) != caps.end();
 }
 
+int64_t json_i64(const Json* v) {
+    int64_t out = -1;
+    REQUIRE(v != nullptr);
+    REQUIRE(v->get_i64(&out));
+    return out;
+}
+
 #if !defined(_WIN32)
 
 const std::string kAudioHubToken = "audio_hub_token-0123456789abcdef";
@@ -305,9 +312,9 @@ TEST_CASE("audio wire 3.2: VIEWS and SNAPSHOT round-trip with sample_rate, stats
     const auto* views_in = std::get_if<wire::Views>(&decoded_views_msg);
     REQUIRE(views_in != nullptr);
     REQUIRE(views_in->views.size() == 2);
-    CHECK(views_in->views.at(0).find("kind")->as_int() == CALIPER_NET_KIND_AUDIO);
-    CHECK(views_in->views.at(0).find("sample_rate")->as_int() == 16000);
-    CHECK(views_in->views.at(1).find("sample_rate")->as_int() == 48000);
+    CHECK(json_i64(views_in->views.at(0).find("kind")) == CALIPER_NET_KIND_AUDIO);
+    CHECK(json_i64(views_in->views.at(0).find("sample_rate")) == 16000);
+    CHECK(json_i64(views_in->views.at(1).find("sample_rate")) == 48000);
 
     // Stereo float32 SNAPSHOT round-trip with stats and stamp.
     std::vector<float> pcm(32);
@@ -324,17 +331,10 @@ TEST_CASE("audio wire 3.2: VIEWS and SNAPSHOT round-trip with sample_rate, stats
     snap_out.kind = CALIPER_NET_KIND_AUDIO;
     snap_out.sample_rate = 48000;
     snap_out.stats = {-0.5, 0.5, 0.298142};
-    snap_out.data.codec = CALIPER_NET_CODEC_RAW;
-    snap_out.data.dtype = CALIPER_NET_DTYPE_F32;
-    snap_out.data.shape = {16, 2};
-    snap_out.data.bytes = reinterpret_cast<const uint8_t*>(pcm.data());
-    snap_out.data.size = pcm.size() * sizeof(float);
-    snap_out.has_stamp = true;
-    snap_out.stamp.codec = CALIPER_NET_CODEC_RAW;
-    snap_out.stamp.dtype = CALIPER_NET_DTYPE_I64;
-    snap_out.stamp.shape = {2};
-    snap_out.stamp.bytes = reinterpret_cast<const uint8_t*>(stamp_vals);
-    snap_out.stamp.size = sizeof(stamp_vals);
+    snap_out.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {16, 2},
+                                       reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float));
+    snap_out.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2},
+                                        reinterpret_cast<const uint8_t*>(stamp_vals), sizeof(stamp_vals));
 
     Bytes encoded_snap;
     REQUIRE_MESSAGE(wire::encode(snap_out, &encoded_snap, &err), err);
@@ -351,15 +351,15 @@ TEST_CASE("audio wire 3.2: VIEWS and SNAPSHOT round-trip with sample_rate, stats
     CHECK(snap_in->data.dtype == CALIPER_NET_DTYPE_F32);
     CHECK(snap_in->data.shape == std::vector<int64_t>{16, 2});
     REQUIRE(snap_in->data.size == pcm.size() * sizeof(float));
-    CHECK(std::memcmp(snap_in->data.bytes, pcm.data(), snap_in->data.size) == 0);
+    CHECK(std::memcmp(snap_in->data.data, pcm.data(), snap_in->data.size) == 0);
     REQUIRE(snap_in->stats.size() == 3);
     CHECK(snap_in->stats[0] == doctest::Approx(-0.5));
     CHECK(snap_in->stats[1] == doctest::Approx(0.5));
     CHECK(snap_in->stats[2] == doctest::Approx(0.298142));
-    REQUIRE(snap_in->has_stamp);
-    REQUIRE(snap_in->stamp.size == sizeof(stamp_vals));
+    REQUIRE(snap_in->stamp.has_value());
+    REQUIRE(snap_in->stamp->size == sizeof(stamp_vals));
     int64_t got_stamp[2] = {0, 0};
-    std::memcpy(got_stamp, snap_in->stamp.bytes, sizeof(got_stamp));
+    std::memcpy(got_stamp, snap_in->stamp->data, sizeof(got_stamp));
     CHECK(got_stamp[0] == 42);
     CHECK(got_stamp[1] == 1700000000000000000LL);
 }
@@ -444,11 +444,8 @@ TEST_CASE("audio wire 3.2: rejects invalid VIEWS and SNAPSHOT fields") {
         s.stamp_ns = 100;
         s.kind = CALIPER_NET_KIND_AUDIO;
         s.sample_rate = 48000;
-        s.data.codec = CALIPER_NET_CODEC_RAW;
-        s.data.dtype = CALIPER_NET_DTYPE_F32;
-        s.data.shape = {16, 2};
-        s.data.bytes = reinterpret_cast<const uint8_t*>(buf.data());
-        s.data.size = buf.size() * sizeof(float);
+        s.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {16, 2},
+                                    reinterpret_cast<const uint8_t*>(buf.data()), buf.size() * sizeof(float));
         return s;
     };
 
@@ -488,7 +485,7 @@ TEST_CASE("audio wire 3.2: rejects invalid VIEWS and SNAPSHOT fields") {
         std::vector<float> three_ch(30, 0.0f);
         auto s = base_snap();
         s.data.shape = {10, 3};
-        s.data.bytes = reinterpret_cast<const uint8_t*>(three_ch.data());
+        s.data.data = reinterpret_cast<const uint8_t*>(three_ch.data());
         s.data.size = three_ch.size() * sizeof(float);
         CHECK_FALSE(decode_snap(s).ok());
     }
@@ -574,8 +571,8 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
     CHECK(plain_viewer.last<wire::Views>()->views.size() == 1);
     CHECK(plain_viewer.last<wire::Views>()->views.at(0).find("name")->as_string() == "loss");
     REQUIRE(audio_viewer.last<wire::Views>()->views.size() == 2);
-    CHECK(audio_viewer.last<wire::Views>()->views.at(1).find("kind")->as_int() == CALIPER_NET_KIND_AUDIO);
-    CHECK(audio_viewer.last<wire::Views>()->views.at(1).find("sample_rate")->as_int() == 48000);
+    CHECK(json_i64(audio_viewer.last<wire::Views>()->views.at(1).find("kind")) == CALIPER_NET_KIND_AUDIO);
+    CHECK(json_i64(audio_viewer.last<wire::Views>()->views.at(1).find("sample_rate")) == 48000);
 
     // Plain viewer cannot subscribe to kind 9.
     {
@@ -630,11 +627,8 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
         snap.kind = CALIPER_NET_KIND_AUDIO;
         snap.sample_rate = 48000;
         snap.stats = {-1.0, 1.0, 0.707};
-        snap.data.codec = CALIPER_NET_CODEC_RAW;
-        snap.data.dtype = CALIPER_NET_DTYPE_F32;
-        snap.data.shape = {16, 2};
-        snap.data.bytes = reinterpret_cast<const uint8_t*>(pcm.data());
-        snap.data.size = pcm.size() * sizeof(float);
+        snap.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {16, 2},
+                                       reinterpret_cast<const uint8_t*>(pcm.data()), pcm.size() * sizeof(float));
         producer.send(snap);
 
         REQUIRE(pump_until({&producer, &audio_viewer}, [&] { return audio_viewer.last<wire::Snapshot>() != nullptr; }));
@@ -644,7 +638,7 @@ TEST_CASE("audio hub: allow_audio=true forwards bit-exact audio and hides from n
         CHECK(got->sample_rate == 48000);
         CHECK(got->data.shape == std::vector<int64_t>{16, 2});
         REQUIRE(got->data.size == pcm.size() * sizeof(float));
-        CHECK(std::memcmp(got->data.bytes, pcm.data(), got->data.size) == 0);
+        CHECK(std::memcmp(got->data.data, pcm.data(), got->data.size) == 0);
     }
 }
 
@@ -734,7 +728,7 @@ TEST_CASE("audio NetSender: capability gating, without_audio, and 26-arg publish
         CHECK(got->sample_rate == 48000);
         CHECK(got->data.shape == std::vector<int64_t>{4, 2});
         REQUIRE(got->data.size == pcm.size() * sizeof(float));
-        CHECK(std::memcmp(got->data.bytes, pcm.data(), got->data.size) == 0);
+        CHECK(std::memcmp(got->data.data, pcm.data(), got->data.size) == 0);
         REQUIRE(got->stats.size() == 3);
         CHECK(got->stats[0] == doctest::Approx(-1.0));
         CHECK(got->stats[1] == doctest::Approx(1.0));
