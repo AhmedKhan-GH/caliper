@@ -62,6 +62,16 @@ Open the printed `viewers` link (`http://127.0.0.1:7340/?token=<token>`) in a br
 
 If a script exits, the hub retains that session in state `ended` for 24 hours (up to 32 ended sessions). Browser viewers keep their last drawn views. New tabs still inspect retained series curves (up to `1,048,576` values per series) and the latest watched data views. See [Network Streams](../python/stream-links.md#hub-setup) for memory budgets, eviction order, and backpressure rules.
 
+## Remote Hub Tunnels
+
+To watch a remote Linux machine with CUDA or NVIDIA GB10, start `caliper serve` on that remote machine. Connect training scripts on that machine with `caliper.connect()`, or serve one script directly with `caliper.serve()`. Because both bind only to `127.0.0.1`, forward the hub port to your local machine with SSH:
+
+```sh
+ssh -L 7340:127.0.0.1:7340 <user>@<host>
+```
+
+Use `<port>:127.0.0.1:<port>` when the remote hub or `caliper.serve()` listens on a different port. Then open the printed `http://127.0.0.1:7340/?token=<token>` link in Caliper Web inside your local browser. The browser reaches the remote hub through local loopback, so every `Host` and `Origin` rule passes unchanged. SSH encrypts all stream traffic between both machines while the hub remains closed to external network connections.
+
 ## Static File and Origin Rules
 
 `caliper serve` serves both static browser assets and the `/v3/stream` WebSocket through the same loopback HTTP door (`src/host/net/http_door.h`). Every request follows these checks:

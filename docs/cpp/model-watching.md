@@ -37,7 +37,7 @@ An optimizer argument activates five behaviors automatically:
 - **Post-backward checkpoint:** Queues a callback at the end of `loss.backward()` that calls `Session::step()` before `optimizer.step()` updates weights. Do not call `caliper::step()` manually when you pass an optimizer.
 - **Loss and `lr` curves:** Publishes the `loss` series from the last 0-D loss tensor and `lr` from group 0.
 - **Live `lr` slider:** Registers a log-scale `lr` parameter from `start_lr / 1000` to `max(start_lr * 10, 2.0)`. A viewer edit scales every parameter group by the same factor.
-- **3-D module graph:** Publishes the `model` 3-D scene with one box per module. It also enables GPU programs and installs `torch::mps::commit()` on macOS.
+- **3-D module graph:** Publishes the `model` 3-D scene with one box per module. On macOS, it also enables GPU programs and installs `torch::mps::commit()` for Apple Silicon MPS.
 
 ## Model-Only Watch
 
@@ -78,5 +78,7 @@ caliper::show(conv1_act, "conv1.act");
 caliper::series(loss, "loss");
 caliper::publish("fc1.weight", model->fc1->weight);
 ```
+
+On Linux, CMake builds `libcaliper_cpp.so` for headless network sessions and CUDA tensor sends ([Linux Training Build](../development/setup-and-build.md#linux-training-build)). CUDA tensors synchronize when `libcaliper_cpp.so` copies them into host wire buffers for subscribed viewers. `torch::mps::commit()` applies only to Apple Silicon MPS. Bridge a remote session on Linux CUDA to Caliper App on macOS (`caliper --url`) or Caliper Web with `ssh -L`. `Caliper::Embed` targets macOS and Windows, and `libcaliper_producer.dylib` loads on macOS only. Linux training binaries run headless without embedded windows or GPU derive programs.
 
 See [LibTorch Adapter Calls](torch-calls.md) for every overload and option field. For a complete training program that pairs `caliper::watch()` with live views, GPU probe tensors, and `Caliper::Embed`, see `examples/mnist/train.cpp` in [MNIST](../examples/mnist.md#caliper-c-training-program).
