@@ -111,6 +111,34 @@ jobs:
           node check.mjs --build ../build --out "$RUNNER_TEMP/shots/points.png" --view embedding --kind points --dims 2 --frames 20
           node multi.mjs --build ../build --out "$RUNNER_TEMP/shots/multi.png" --destroy 1
           node cross_origin.mjs --build ../build --out "$RUNNER_TEMP/shots/cross-origin.png"
+      # Offer only the Release module and its checksums to Build on this PR.
+      - name: Stage the PR views
+        id: stage-pr-views
+        if: ${{ github.event_name == 'pull_request' && !inputs.nightly }}
+        continue-on-error: true
+        run: |
+          PYTHONPATH=scripts python -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          import wasm_views
+
+          stage = Path(os.environ["RUNNER_TEMP"]) / "caliper-pr-views"
+          stage.mkdir()
+          files = {name: (wasm_views.PACKAGE_WEB / name).read_bytes() for name in wasm_views.FILES}
+          wasm_views.install(files, [stage])
+          checksums = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+          (stage / "sha256.json").write_text(json.dumps(checksums), encoding="utf-8")
+          PY
+      - name: Save the PR views
+        if: ${{ github.event_name == 'pull_request' && !inputs.nightly && steps.stage-pr-views.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/caliper-pr-views
+          key: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
       # The colormap's boundary cases from the C++ (tests/shaders/colormap_cases_tool.cpp),
       # which the browser rows of the colormap by keys and the Canvas 2D colormap compare with.
       - name: Write the colormap's cases

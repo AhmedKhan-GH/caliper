@@ -790,15 +790,49 @@ jobs:
       # This runner draws on Metal, so an exit 77 of any tool (no Metal device) is an error, as is
       # any other failure. With CALIPER_REQUIRE_PARITY_APP=1 a browser test fails where it would skip
       # its comparison for a missing app side, fixture or module. The browser also draws the fixture
-      # over a live connection from tests/draw_parity/serve_fixture.py, with the Python above. The
-      # module is built here with the pinned Emscripten into a folder of its own; a failed module build
-      # fails the step before any browser runs.
+      # over a live connection from tests/draw_parity/serve_fixture.py, with the Python above. Use the
+      # exact PR module if it is ready and valid. Otherwise build it with the pinned Emscripten.
+      # Both paths put the module outside the checkout before any browser runs.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: emscripten-pin
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
       - timeout-minutes: 45
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        name: Restore the PR views
+        id: restore-pr-views
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'pull_request' && !inputs.nightly }}
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/caliper-pr-views
+          key: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}-${{ github.sha }}
+      - timeout-minutes: 45
+        name: Validate the PR views
+        id: validate-pr-views
+        if: ${{ !cancelled() && steps.restore-pr-views.outcome == 'success' && steps.restore-pr-views.outputs.cache-hit == 'true' }}
+        continue-on-error: true
+        run: |
+          PYTHONPATH=scripts python3 -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          import wasm_views
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          stage = temp / "caliper-pr-views"
+          files = {name: (stage / name).read_bytes() for name in wasm_views.FILES}
+          if problems := wasm_views.problems(files):
+              raise SystemExit("Invalid PR views: " + ", ".join(problems))
+          checksums = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+          if checksums != json.loads((stage / "sha256.json").read_text(encoding="utf-8")):
+              raise SystemExit("PR views checksum mismatch")
+          wasm_views.install(files, [temp / "draw-parity-views"])
+          print("Using the exact PR views from Browser views")
+          PY
+      - timeout-minutes: 45
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.validate-pr-views.outcome != 'success' }}
         uses: actions/cache@v6
         with:
           path: ~/emsdk
@@ -809,6 +843,7 @@ jobs:
         id: fixtures
         env:
           EMSCRIPTEN_VERSION: ${{ steps.emscripten-pin.outputs.emscripten }}
+          PR_VIEWS_OUTCOME: ${{ steps.validate-pr-views.outcome }}
         run: |
           set -o pipefail
           # The C++ CTest run wrote this folder, so a stale file must not satisfy the test -s check below.
@@ -828,14 +863,16 @@ jobs:
             exit 1
           fi
           test -s cmake-build-release/tests/interp_pieces/out/frames.bin && test -s cmake-build-release/tests/interp_pieces/out/plan.json
-          if [ ! -x "$HOME/emsdk/emsdk" ]; then
-            git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          if [ "$PR_VIEWS_OUTCOME" != success ]; then
+            if [ ! -x "$HOME/emsdk/emsdk" ]; then
+              git clone --depth 1 --branch "$EMSCRIPTEN_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+            fi
+            "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
+            "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+            rm -rf "$RUNNER_TEMP/draw-parity-views"
+            EMSDK="$HOME/emsdk" python3 scripts/build_wasm.py --build-dir "$RUNNER_TEMP/draw-parity-wasm" \
+              --out "$RUNNER_TEMP/draw-parity-views"
           fi
-          "$HOME/emsdk/emsdk" install "$EMSCRIPTEN_VERSION"
-          "$HOME/emsdk/emsdk" activate "$EMSCRIPTEN_VERSION"
-          rm -rf "$RUNNER_TEMP/draw-parity-views"
-          EMSDK="$HOME/emsdk" python3 scripts/build_wasm.py --build-dir "$RUNNER_TEMP/draw-parity-wasm" \
-            --out "$RUNNER_TEMP/draw-parity-views"
           cd web
           npm ci
           node build.mjs
