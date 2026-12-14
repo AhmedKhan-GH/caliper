@@ -16,7 +16,7 @@ import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { PanelProgress } from './draw.js';
 import type { Rect } from './layout.js';
 import type { ModuleProgram, ViewerProgram, ViewerResource } from './programs.js';
-import type { Blueprint, BlueprintPanel, CursorInfo, UiPieceDescriptor, UiPiecePayload, UiPiecePick } from './types.js';
+import type { Blueprint, BlueprintPanel, CursorInfo, UiPieceDescriptor, UiPieceModule, UiPiecePayload, UiPiecePick } from './types.js';
 
 export interface ModuleUiWidget {
   kind: string;
@@ -60,6 +60,8 @@ interface UiHandle {
   ready: Promise<void>;
   readonly stats: { ui?: string | ModuleUiStats; programs?: string | ModuleProgram[]; [k: string]: unknown };
   feedUiPiece(piece: UiPieceDescriptor | null): boolean;
+  /** Absent from loaders older than compiled modules; such a page refuses a piece with modules. */
+  feedUiModule?(hash: string, bytes: Uint8Array): boolean;
   feedUiData(data: {
     bound_sources?: UiPiecePayload['bound_sources'];
     series: Record<string, unknown>;
@@ -169,6 +171,11 @@ export class UiPieceViews {
   private runState = '';
   /** Page-local picks emitted by UI pieces (null marks a cleared selection). */
   readonly localPicks: Record<string, UiPiecePick | null> = {};
+  /** Compiled module bytes by SHA-256 hex, fetched once per page, and the hashes each handle has. */
+  private readonly moduleBytes = new Map<string, Uint8Array>();
+  private readonly moduleFetches = new Set<string>();
+  private readonly moduleFailed = new Set<string>();
+  private readonly fedModules = new WeakMap<UiHandle, Set<string>>();
 
   constructor(
     private readonly area: HTMLElement,
@@ -467,11 +474,46 @@ export class UiPieceViews {
     const { resources: _res, selections: _sel, ...pieceBase } = piece;
     const effectivePiece: UiPieceDescriptor = { ...pieceBase, params: mergedParams };
     const pieceJson = JSON.stringify(effectivePiece);
-    if (m.lastPieceJson !== pieceJson && h.feedUiPiece(effectivePiece)) {
+    if (m.lastPieceJson !== pieceJson && this.feedModules(h, piece.modules) && h.feedUiPiece(effectivePiece)) {
       m.lastPieceJson = pieceJson;
     }
 
     this.feedPrograms(m, effectiveCursor, effectiveStep);
+  }
+
+  /**
+   * Feeds each compiled module that a piece names to the handle before the piece itself. Returns
+   * false while a module is still being fetched; the fetch feeds every mount again when it ends. A
+   * module that cannot be fetched is left out, and the views module then refuses the piece.
+   */
+  private feedModules(h: UiHandle, modules: UiPieceModule[] | undefined): boolean {
+    if (!modules?.length || typeof h.feedUiModule !== 'function') return true;
+    let fed = this.fedModules.get(h);
+    if (!fed) this.fedModules.set(h, (fed = new Set()));
+    let ready = true;
+    for (const mod of modules) {
+      if (fed.has(mod.hash) || this.moduleFailed.has(mod.hash)) continue;
+      const bytes = this.moduleBytes.get(mod.hash);
+      if (bytes) {
+        if (h.feedUiModule(mod.hash, bytes)) fed.add(mod.hash);
+        continue;
+      }
+      ready = false;
+      if (this.moduleFetches.has(mod.hash)) continue;
+      this.moduleFetches.add(mod.hash);
+      const url = new URL(
+        `/${HTTP_API_PREFIX}/blueprint-module/${encodeURIComponent(mod.hash)}.wasm?token=${encodeURIComponent(this.assetToken())}`,
+        this.base);
+      fetch(url.href)
+        .then(r => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then(b => { this.moduleBytes.set(mod.hash, new Uint8Array(b)); })
+        .catch(() => { this.moduleFailed.add(mod.hash); })
+        .finally(() => {
+          this.moduleFetches.delete(mod.hash);
+          for (const mm of this.mounts.values()) if (mm.handle && mm.payload?.ui_piece) this.feed(mm);
+        });
+    }
+    return ready;
   }
 
   /** Feeds embedded [draw] programs, step-versioned resources, selections, and cursor to a UI mount. */

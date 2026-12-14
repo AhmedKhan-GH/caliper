@@ -47,6 +47,10 @@ public:
     // or null to clear the active piece. Returns true when valid JSON was accepted.
     bool feed_piece(const char* piece_json);
 
+    // Keeps the bytes of a compiled module by the SHA-256 hex that the descriptor's "modules"
+    // entries name ({name, hash}); the page feeds each module before the piece that uses it.
+    void feed_module(std::string hash, std::string bytes);
+
     // Updates bound series, tensors, tables, resources, selections, hovered, and active step from JSON.
     bool feed_data(const char* data_json);
 
@@ -78,6 +82,7 @@ private:
     std::string piece_hash_;
     std::string piece_state_;
     std::string piece_source_;
+    std::map<std::string, std::string> module_bytes_;  // compiled modules by SHA-256 hex
     nlohmann::json states_ = nlohmann::json::object();
     nlohmann::json selections_ = nlohmann::json::object();
     nlohmann::json hovered_ = nullptr;

@@ -357,6 +357,10 @@ void WebUiPieceController::reset_gpu() {
     web_programs_ = nullptr;
 }
 
+void WebUiPieceController::feed_module(std::string hash, std::string bytes) {
+    module_bytes_[std::move(hash)] = std::move(bytes);
+}
+
 bool WebUiPieceController::feed_piece(const char* piece_json) {
     if (!piece_json) return false;
     const std::size_t len = std::strlen(piece_json);
@@ -448,7 +452,27 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
         caliper_ui::UiFrameLimits limits{};
         limits.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, frame_ms);
         limits.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
-        host_.set_piece(id, hash, source, limits);
+        std::vector<caliper_ui::UiModuleFile> modules;
+        std::string missing;
+        if (const auto mit = j.find("modules"); mit != j.end() && mit->is_array()) {
+            for (const auto& m : *mit) {
+                if (!m.is_object()) continue;
+                const auto bytes = module_bytes_.find(string_field(m, "hash"));
+                if (bytes == module_bytes_.end()) {
+                    missing = string_field(m, "name");
+                    break;
+                }
+                modules.push_back(caliper_ui::UiModuleFile{string_field(m, "name"), bytes->second});
+            }
+        }
+        if (missing.empty()) {
+            host_.set_piece(id, hash, source, limits, std::move(modules));
+        } else {
+            caliper_ui::UiDiagnostic diag;
+            diag.code = caliper_codes::kProgramUiModuleRefused;
+            diag.message = "The page has no bytes for the module " + missing + ".";
+            host_.set_refused(id, std::move(diag));
+        }
     }
 
     if (changed_piece) {

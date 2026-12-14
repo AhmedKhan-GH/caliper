@@ -276,6 +276,7 @@ int l_wasm_call(lua_State* L) {
         if (b.len == 0) continue;
         wasm::Value size;
         size.i32 = static_cast<std::int32_t>(b.len);
+        one[0].type = wasm::ValType::I32;
         guest_call(L, impl, e, wasm::kAllocExport, {size}, one, guard);
         b.ptr = static_cast<std::uint32_t>(one[0].i32);
     }
@@ -293,6 +294,7 @@ int l_wasm_call(lua_State* L) {
     }
 
     std::vector<wasm::Value> results(sig.results.size());
+    for (std::size_t i = 0; i < results.size(); ++i) results[i].type = sig.results[i];
     guest_call(L, impl, e, fn, args, results, guard);
 
     // Copy back after the call, then free. The guest can have grown its memory, so the size is

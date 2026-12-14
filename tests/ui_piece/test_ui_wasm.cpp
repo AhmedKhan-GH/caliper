@@ -1,7 +1,8 @@
 // Compiled WebAssembly modules of UI pieces (docs/development/ui-pieces.md "Compiled Modules"):
 // the module ABI, the Luau global `wasm`, the refusals, the memory cap, the frame deadline and
 // cancellation. The fixtures in tests/ui_piece/wasm are committed .wasm files with their .wat
-// source; Caliper Web's tests use the same bytes.
+// source. web/wasm builds this same file into caliper-ui-wasm-tests, which runs it under Node with
+// the page's engine backend (web/wasm/src/web_wasm_modules.cpp), so both hosts pass one test.
 
 #include "caliper_codes.gen.h"
 #include "ui_piece/ui_vm.h"
@@ -203,6 +204,9 @@ TEST_CASE("ui_wasm: guest memory stays under its cap and guest pointers are chec
     }
 }
 
+// Caliper Web cannot interrupt a call on the page's main thread (docs: Module Limits), so the
+// deadline and cancel cases run only natively.
+#ifndef __EMSCRIPTEN__
 TEST_CASE("ui_wasm: a call past the frame deadline reports the runaway error") {
     caliper_ui::UiVm vm;
     caliper_ui::UiFrameLimits lim;
@@ -241,6 +245,8 @@ TEST_CASE("ui_wasm: cancel stops a call in flight from another thread") {
         CHECK_MESSAGE(res.error.message.find(expect) != std::string::npos, res.error.message);
     }
 }
+
+#endif
 
 TEST_CASE("ui_wasm: the type checker knows the wasm global") {
     CHECK(caliper_ui::check_and_compile_ui_piece(piece("local x: number = m:call(\"add\", 1, 2)")).ok());

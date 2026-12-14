@@ -307,6 +307,24 @@ export async function mountCaliperViews(container, options = {}) {
       return ok;
     },
     // feed 'ui': one UI piece payload ({id, piece, state, error, frame_ms, params, source}) or null.
+    // The bytes of a compiled module (a Uint8Array) under its SHA-256 hex, before the piece that
+    // names it in "modules" (docs/development/ui-pieces.md, Compiled Modules).
+    feedUiModule(hash, bytes) {
+      if (destroyed || (feed !== 'ui' && kind !== 'ui')) return false;
+      const name = module.stringToNewUTF8(String(hash));
+      const at = bytes.length ? module._malloc(bytes.length) : 0;
+      if (bytes.length && !at) {
+        module._free(name);
+        return false;
+      }
+      try {
+        if (bytes.length) module.HEAPU8.set(bytes, at);
+        return module._caliper_views_feed_ui_module(name, at, bytes.length) === 1;
+      } finally {
+        if (at) module._free(at);
+        module._free(name);
+      }
+    },
     feedUiPiece(pieceObj) {
       if (destroyed || (feed !== 'ui' && kind !== 'ui')) return false;
       const ptr = module.stringToNewUTF8(JSON.stringify(pieceObj ?? null));
