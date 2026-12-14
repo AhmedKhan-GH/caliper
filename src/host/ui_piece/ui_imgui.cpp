@@ -2502,12 +2502,26 @@ void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
     impl_->foreign_review = std::move(info);
 }
 
+#ifndef __EMSCRIPTEN__
+bool UiPanelHost::kick_live(
+    ImVec2 content_min,
+    ImVec2 content_max,
+    const UiFrameInput& input,
+    const UiLookColors& look) {
+    if (!impl_->live || !impl_->has_piece || impl_->refused || impl_->foreign_review.has_value())
+        return false;
+    return impl_->live->kick(content_min, content_max, input, look);
+}
+#endif
+
 UiPanelDrawOutput UiPanelHost::draw(
     ImVec2 content_min,
     ImVec2 content_max,
     const UiFrameInput& input,
     const UiLookColors& look,
-    bool stock_plot_selection) {
+    bool stock_plot_selection,
+    UiLiveFrameBudget* display_budget) {
+    (void)display_budget;
     UiPanelDrawOutput out;
     out.frames = impl_->frames;
 
@@ -2530,7 +2544,7 @@ UiPanelDrawOutput UiPanelHost::draw(
 #ifndef __EMSCRIPTEN__
     if (impl_->live) {
         control_press();
-        out = impl_->live->draw(content_min, content_max, input, look);
+        out = impl_->live->draw(content_min, content_max, input, look, display_budget);
         impl_->frames = out.frames;
         return out;
     }

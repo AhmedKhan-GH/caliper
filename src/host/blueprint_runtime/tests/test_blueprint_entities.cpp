@@ -2859,3 +2859,202 @@ title = "Control"
     ses->set_run_control(nullptr);
     ImGui::DestroyContext(ctx);
 }
+
+#include <thread>
+
+TEST_CASE("live blueprint runtime: multi-panel page shares display budget, overlaps idle workers, and keeps interactive writes") {
+    const std::string writer_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local g = state.get("gain") :: number
+        if ui.button("Bump") then
+            state.set("gain", g + 0.25)
+        end
+        ui.text(string.format("writer frame=%d gain=%.2f", ctx.frame, g))
+    end,
+}
+)luau";
+    const std::string reader_src = R"luau(
+--!strict
+return {
+    draw = function(ctx: UiContext): ()
+        local g = state.get("gain") :: number
+        ui.text(string.format("reader frame=%d gain=%.2f", ctx.frame, g))
+        state.set("seen", g)
+    end,
+}
+)luau";
+
+    const std::string ws = fresh_dir("live-multi-panel-budget");
+    auto opened = caliper_builder::Session::open(ws, {});
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    std::unique_ptr<caliper_builder::Session> ses = std::move(opened.session);
+
+    blueprint::Blueprint bp = parse(R"(caliper_blueprint = 4
+[[state]]
+id = "gain"
+type = "number"
+default = 0.25
+min = 0.0
+max = 2.0
+
+[[state]]
+id = "seen"
+type = "number"
+default = 0.0
+min = 0.0
+max = 2.0
+
+[[panel]]
+id = "p0"
+primitive = "ui"
+title = "Writer"
+
+[[panel]]
+id = "p1"
+primitive = "ui"
+title = "Reader 1"
+
+[[panel]]
+id = "p2"
+primitive = "ui"
+title = "Reader 2"
+
+[[panel]]
+id = "p3"
+primitive = "ui"
+title = "Reader 3"
+)");
+    const blueprint::Piece writer_piece = make_inline_ui_piece("live_writer_panel", writer_src);
+    const blueprint::Piece reader_piece = make_inline_ui_piece("live_reader_panel", reader_src);
+    bp.pieces.push_back(writer_piece);
+    bp.pieces.push_back(reader_piece);
+    for (int i = 0; i < 4; ++i) {
+        blueprint::Program prog;
+        prog.id = "prog_p" + std::to_string(i);
+        prog.panel = "p" + std::to_string(i);
+        const blueprint::Piece& piece = (i == 0) ? writer_piece : reader_piece;
+        prog.piece = blueprint::PieceRef{piece.name, piece.version, piece.hash, blueprint::PieceFrom::inline_piece};
+        bp.programs.push_back(std::move(prog));
+    }
+
+    ok(*ses, "blueprint.new");
+    ok(*ses, "blueprint.set_text", {{"text", blueprint::to_toml(bp)}});
+    const blueprint::Blueprint open_bp = ses->open_blueprint()->blueprint;
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImPlotContext* plot_ctx = ImPlot::CreateContext();
+    ImPlot3DContext* plot3d_ctx = ImPlot3D::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.DisplaySize = ImVec2(960.0f, 540.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
+
+    caliper_host::BlueprintTextures textures;
+    caliper_host::SessionPanelSource source(*ses);
+    BlueprintRuntime rt(textures, /*live_pieces=*/true);
+    rt.set_source(&source);
+    rt.set_instruments(&ses->events(), ses->run_control());
+    rt.set_instrument_state(&ses->values(), &ses->history());
+    rt.set_blueprint(open_bp);
+
+    auto draw_frame = [&](ImVec2 mouse = ImVec2(-1.0f, -1.0f), bool down = false) {
+        if (mouse.x >= 0.0f && mouse.y >= 0.0f) {
+            io.AddMousePosEvent(mouse.x, mouse.y);
+            io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+        }
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("##live_multi_panel_test", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        rt.draw(ImRect(ImVec2(0.0f, 0.0f), io.DisplaySize), caliper_host::BlueprintLook{});
+        ImGui::End();
+        ImGui::Render();
+        for (auto* texture : ImGui::GetPlatformIO().Textures) {
+            if (texture->Status == ImTextureStatus_WantCreate ||
+                texture->Status == ImTextureStatus_WantUpdates) {
+                texture->SetTexID(reinterpret_cast<ImTextureID>(texture));
+                texture->SetStatus(ImTextureStatus_OK);
+            } else if (texture->Status == ImTextureStatus_WantDestroy) {
+                texture->SetTexID(ImTextureID_Invalid);
+                texture->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    };
+
+    auto wait_until = [&](auto pred) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!pred() && std::chrono::steady_clock::now() < deadline) {
+            draw_frame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(pred());
+    };
+
+    // All four live panels load and publish through BlueprintRuntime::draw (exercising kick_live).
+    wait_until([&] {
+        for (int i = 0; i < 4; ++i) {
+            const auto out = rt.ui_panel_output("p" + std::to_string(i));
+            if (!out || !out->error.ok() || out->frames < 3) return false;
+        }
+        return true;
+    });
+
+    // Find the "Bump" button on panel p0 and click it: priority_ui_panel still handles input
+    // and updates shared state for sibling live panels.
+    const auto p0_out = rt.ui_panel_output("p0");
+    REQUIRE(p0_out.has_value());
+    ImVec2 bump_center{0.0f, 0.0f};
+    bool found_bump = false;
+    for (const auto& w : p0_out->widgets) {
+        if (w.kind == "button" && w.label == "Bump") {
+            bump_center = ImVec2(w.rect[0] + w.rect[2] * 0.5f, w.rect[1] + w.rect[3] * 0.5f);
+            found_bump = true;
+            break;
+        }
+    }
+    REQUIRE(found_bump);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    // Press, publish, then release on "Bump".
+    bool press_published = false;
+    while (!press_published && std::chrono::steady_clock::now() < deadline) {
+        draw_frame(bump_center, true);
+        const auto out = rt.ui_panel_output("p0");
+        press_published = out && out->published;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(press_published);
+
+    blueprint::Reference gain_ref;
+    gain_ref.kind = blueprint::Reference::Kind::state;
+    gain_ref.target = "gain";
+    blueprint::Reference seen_ref;
+    seen_ref.kind = blueprint::Reference::Kind::state;
+    seen_ref.target = "seen";
+
+    bool propagated = false;
+    while (!propagated && std::chrono::steady_clock::now() < deadline) {
+        draw_frame(bump_center, false);
+        const double g = ses->values().value(gain_ref).get<double>();
+        const double s = ses->values().value(seen_ref).get<double>();
+        if (std::abs(g - 0.5) < 1e-6 && std::abs(s - 0.5) < 1e-6) propagated = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(propagated);
+    CHECK(ses->values().value(gain_ref) == doctest::Approx(0.5));
+    CHECK(ses->values().value(seen_ref) == doctest::Approx(0.5));
+    for (int i = 0; i < 4; ++i) {
+        const auto out = rt.ui_panel_output("p" + std::to_string(i));
+        REQUIRE(out.has_value());
+        CHECK(out->error.ok());
+    }
+
+    ImPlot3D::DestroyContext(plot3d_ctx);
+    ImPlot::DestroyContext(plot_ctx);
+    ImGui::DestroyContext(ctx);
+}

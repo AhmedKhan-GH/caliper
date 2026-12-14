@@ -530,7 +530,75 @@ void UiLivePanel::control(ImVec2 min, ImVec2 max, const UiLookColors& look, UiPa
     out.widgets.push_back({"button", action, {left, top, button_.GetWidth(), height}});
 }
 
-UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look) {
+bool UiLivePanel::kick(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look) {
+    if (stopped || !diagnostic.ok() || !worker_ || candidate_.pixels.valid()) return false;
+    if (worker_->phase.load() != Generation::Idle) return false;
+    UiPieceContextScope parent;
+    auto& display = *parent.imgui;
+    ImGuiWindow* host_window = display.CurrentWindow;
+    if (!host_window || host_window->Hidden || display.IO.AppFocusLost) return false;
+    const ImRect bounds(min, ImVec2(std::max(min.x + 1.f, max.x), std::max(min.y + 1.f, max.y)));
+    ImRect clip = bounds;
+    clip.ClipWith(host_window->ClipRect);
+    if (clip.GetWidth() <= 0 || clip.GetHeight() <= 0) return false;
+    // Defer to draw() when an overlay or active pointer/keyboard event needs observe() first.
+    if (UiPieceInput::popup_owner(display) || UiPieceInput::keyboard_captured(display) ||
+        !display.IO.InputQueueCharacters.empty())
+        return false;
+    const auto& io = display.IO;
+    auto any_of_mouse = [](const bool (&flags)[ImGuiMouseButton_COUNT]) {
+        for (bool f : flags)
+            if (f) return true;
+        return false;
+    };
+    const bool pointer_event = io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
+        any_of_mouse(io.MouseDown) || any_of_mouse(io.MouseClicked) || any_of_mouse(io.MouseReleased);
+    const bool pointer_in = ImGui::IsMousePosValid(&io.MousePos) && clip.Contains(io.MousePos);
+    if (pointer_event && (pointer_in || UiPieceInput::pointer_owner(display) == &input_)) return false;
+    UiPieceRenderOwner owner(&display);
+    const auto& viewport = *ImGui::GetWindowViewport();
+    const ImRect surface(viewport.Pos, ImVec2(viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y));
+    images_.prepare(&display);
+    if (shown_.pixels.valid() && !shown_.pixels.belongs_to(&display)) shown_ = {};
+    if (shown_.pixels.valid()) {
+        std::vector<UiPieceOverlay> overlays;
+        if (shown_.pixels.recorded_popup(min, surface, overlays) != UiPiecePopup::None) return false;
+    }
+    auto bindings = input.bound_sources;
+    bool external = false;
+    if (provider_) {
+        auto panel = provider_->panel_sources(input.panel_id);
+        if (shown_.scene) {
+            auto prior = provider_->current_sources(shown_.scene);
+            panel.insert(panel.end(), prior.begin(), prior.end());
+        }
+        external = !panel.empty();
+        bindings.insert(bindings.end(), panel.begin(), panel.end());
+    }
+    const auto gate = caliper::source_gate(bindings, cursor_step(input));
+    if (gate.unavailable) return false;
+    const bool retained = !gate.complete();
+    if (retained && !(shown_.sources && (!external || shown_.scene))) return false;
+    auto next = input;
+    next.bound_sources = std::move(bindings);
+    if (retained) {
+        const auto& prior = *shown_.sources;
+        next.bound_sources = prior.bound_sources;
+        next.series = prior.series;
+        next.tensors = prior.tensors;
+        next.tables = prior.tables;
+        next.resources = prior.resources;
+        next.raw_sources = prior.raw_sources;
+        next.source_resolver = {};
+        next.step = prior.step;
+        next.source_revision = prior.source_revision;
+    }
+    dispatch(parent, viewport, clip, min, max, look, std::move(next), retained);
+    return worker_ && worker_->phase.load() != Generation::Idle;
+}
+
+UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look,
+                                    UiLiveFrameBudget* display_budget) {
     UiPanelDrawOutput out;
     UiPieceContextScope parent;
     auto& display = *parent.imgui;
@@ -617,22 +685,56 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             // per frame and the display holds the last frame. A hidden panel
             // and a budget below one clock tick get no wait.
             using Wait = std::chrono::steady_clock;
-            const auto budget = hidden ? Wait::duration::zero()
-                                       : std::chrono::duration_cast<Wait::duration>(wait_left_);
-            const auto entered = Wait::now();
+            struct DisplayFrameWait {
+                const ImGuiContext* context = nullptr;
+                int frame = -1;
+                double time = -1.0;
+                double spent_ms = 0.0;
+            };
+            thread_local DisplayFrameWait display_wait;
+            if (display_wait.context != &display || display_wait.frame != display.FrameCount ||
+                display_wait.time != display.Time) {
+                display_wait = {&display, display.FrameCount, display.Time, 0.0};
+            }
+            const double shared_left_ms = display_budget
+                ? std::max(0.0, display_budget->remaining_ms)
+                : std::max(0.0, limits_.quality_frame_ms - display_wait.spent_ms);
+            const double panel_left_ms = std::max(0.0, wait_left_.count());
+            const double allowed_ms = hidden ? 0.0 : std::min(panel_left_ms, shared_left_ms);
+            const auto budget = std::chrono::duration_cast<Wait::duration>(
+                std::chrono::duration<double, std::milli>(allowed_ms));
+            const auto& override_clock = UiClock::override_now();
+            const auto entered = override_clock ? override_clock() : Wait::now();
             bool waited = false;
+            bool timed_out = false;
             for (;;) {
                 if (auto failure = generation->service.poll(renderer)) {
                     if (generation == worker_) cancel(failure);
                     break;
                 }
-                if (generation != worker_ || budget <= budget.zero() || Wait::now() - entered >= budget) break;
+                const auto now = override_clock ? override_clock() : Wait::now();
+                const auto spent = now - entered;
+                if (generation != worker_ || budget <= budget.zero() || spent >= budget) break;
+                const auto deadline = override_clock ? (Wait::now() + (budget - spent)) : (entered + budget);
                 const bool more = generation->service.await_request(
-                    entered + budget, [&] { return generation->phase != Generation::Drawing; });
+                    deadline, [&] { return generation->phase != Generation::Drawing; });
                 waited = true;
-                if (!more) break;
+                if (!more) {
+                    if (generation == worker_ && generation->phase == Generation::Drawing) timed_out = true;
+                    break;
+                }
             }
-            if (budget > budget.zero()) wait_left_ -= Wait::now() - entered;
+            if (budget > budget.zero()) {
+                const auto now = override_clock ? override_clock() : Wait::now();
+                auto elapsed = now - entered;
+                if (override_clock && timed_out && elapsed < budget) elapsed = budget;
+                if (elapsed < Wait::duration::zero()) elapsed = Wait::duration::zero();
+                const auto elapsed_ms = std::chrono::duration<double, std::milli>(elapsed);
+                wait_left_ = std::max(std::chrono::duration<double, std::milli>::zero(), wait_left_ - elapsed_ms);
+                display_wait.spent_ms += elapsed_ms.count();
+                if (display_budget)
+                    display_budget->remaining_ms = std::max(0.0, display_budget->remaining_ms - elapsed_ms.count());
+            }
             if (waited && generation == worker_) phase = generation->phase.load();
         }
         if (phase == Generation::Failed) diagnostic = generation->error;

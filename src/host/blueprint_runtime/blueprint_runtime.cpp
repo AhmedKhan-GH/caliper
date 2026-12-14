@@ -3797,6 +3797,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return false;
     };
 
+    caliper_ui::UiLiveFrameBudget live_display_budget;
     auto draw_layout_panel = [&](const BlueprintLayoutPanel& lp,
                                  const std::map<std::string, caliper_draw::DrawStatus>& draw_statuses,
                                  bool* out_changed, bool* out_cursor_changed) {
@@ -3961,7 +3962,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             e.view.instruments = &instruments;
             if (e.view.data.primitive == blueprint::Primitive::ui) {
                 e.view.ui = [this, &shown, displayed_run, panel_id = lp.id, panel_preview = e.view.preview, &ui_data = e.view.data.ui,
-                             title_strip = e.view.show_title, out_changed, out_cursor_changed](
+                             title_strip = e.view.show_title, out_changed, out_cursor_changed, &live_display_budget](
                                 const ImRect& content, const BlueprintLook& look) -> bool {
                     const std::string workspace = ui_states_->active_workspace();
                     const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
@@ -4076,7 +4077,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     provider.set_pre_render_writes_hook(nullptr);
 
                     give_program_cursor(ui_states_->active_program_host(), history_);
-                    caliper_ui::UiPanelDrawOutput out = host->draw(content.Min, content.Max, input, to_ui_look(look));
+                    caliper_ui::UiPanelDrawOutput out = host->draw(
+                        content.Min, content.Max, input, to_ui_look(look), false, live ? &live_display_budget : nullptr);
                     if (!live) provider.set_key_spaces(nullptr);
                     provider.set_pre_render_writes_ex_hook(nullptr);
                     provider.set_pre_render_writes_hook(nullptr);
@@ -4399,6 +4401,98 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         ui_states_->last_hovered.erase(owner);
         ui_states_->last_draw_links.ui_writers.push_back(owner);
     }
+    const bool has_ui_input =
+        drag_hold || !popup_panel.empty() ||
+        io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f ||
+        io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
+        !io.InputQueueCharacters.empty() ||
+        caliper_ui::UiPieceInput::keyboard_captured(context);
+    // Pre-dispatch idle live UI panels so multiple workers overlap on the same display frame
+    // while sharing one kQualityFrameMs display-frame wait budget.
+    const auto kick_live_ui_panels = [&](std::size_t from) {
+        if (!ui_states_->live || ui_indices.size() <= 1 || from >= ui_indices.size()) return;
+        if (blueprint_preview_ || shown.provenance.foreign) return;
+        if (run_state == "starting" || run_state == "loading") return;
+        const std::string workspace = ui_states_->active_workspace();
+        const caliper_builder::WorkspacePieces& pieces = ui_states_->workspace_pieces_for(workspace);
+        const float fb_scale =
+            ImGui::GetIO().DisplayFramebufferScale.x > 0.0f ? ImGui::GetIO().DisplayFramebufferScale.x : 1.0f;
+        const caliper_ui::UiLookColors ui_look = to_ui_look(L);
+        const float pad = std::round(8.0f * L.text_scale);
+        const float py = std::round(6.0f * L.text_scale);
+        for (std::size_t j = from; j < ui_indices.size(); ++j) {
+            const BlueprintLayoutPanel& lp = layout_.panels[ui_indices[j]];
+            if (lp.control || previews_.count(lp.id) != 0) continue;
+            const auto it = entries_.find(lp.id);
+            if (it == entries_.end()) continue;
+            const Entry& e = it->second;
+            if (e.view.data.primitive != blueprint::Primitive::ui || !e.view.data.state.ready() ||
+                is_placeholder_panel(e.view))
+                continue;
+            const ImRect r(ImVec2(lp.rect.x, lp.rect.y), ImVec2(lp.rect.right(), lp.rect.bottom()));
+            if (r.GetWidth() < 1.0f || r.GetHeight() < 1.0f) continue;
+            const auto host_it = ui_states_->hosts.find(lp.id);
+            if (host_it == ui_states_->hosts.end() || !host_it->second) continue;
+            const blueprint::Program* prog = find_ui_program(shown, lp.id, pieces);
+            if (!prog || !prog->piece) continue;
+            const blueprint::PieceRef& ref = *prog->piece;
+            const std::string cache_key =
+                prog->id + "\x1f" + ref.name + "@" + std::to_string(ref.version) + "\x1f" +
+                blueprint::piece_from_name(ref.from) + "\x1f" + ref.hash + "\x1f" + workspace + "\x1f" +
+                std::to_string(ui_states_->blueprint_gen) + "\x1f" "0";
+            const auto ce_it = ui_states_->cache.find(lp.id);
+            if (ce_it == ui_states_->cache.end() || ce_it->second.key != cache_key) continue;
+            const ResolvedUiProgram& resolved = ce_it->second.resolved;
+            if (resolved.foreign_review.has_value() || !resolved.refusal.ok()) continue;
+            const bool title_strip = !lp.tab;
+            const float hh = blueprint_panel_strip_height(L, title_strip, r.GetHeight());
+            float band = 0.0f;
+            if (reserve_) {
+                BlueprintPanelFrame pre;
+                pre.id = lp.id;
+                pre.rect = r;
+                pre.header = ImRect(r.Min, ImVec2(r.Max.x, r.Min.y + hh));
+                pre.band = ImRect(pre.header.GetBL(), pre.header.GetBR());
+                pre.preview = false;
+                band = reserve_(pre);
+            }
+            const float bh = std::max(0.0f, std::min(std::round(band), r.Max.y - (r.Min.y + hh)));
+            const float top = r.Min.y + hh + bh;
+            const ImRect content(ImVec2(r.Min.x + pad, top + py), ImVec2(r.Max.x - pad, r.Max.y - py));
+            if (content.GetWidth() < 8.0f || content.GetHeight() < 8.0f) continue;
+            auto& provider = ui_states_->provider(lp.id);
+            provider.set_pixel_scale(fb_scale);
+            host_it->second->set_scene_provider(&provider);
+            std::map<std::string, caliper_ui::UiKeySpaceSnapshot> read_key_spaces;
+            std::map<std::string, caliper_ui::UiPickData> prior_implicit_hovers;
+            ui_states_->key_spaces.build_read_snapshot(lp.id, &read_key_spaces, &prior_implicit_hovers);
+            const nlohmann::json* hovered = nullptr;
+            if (const auto hit = ui_states_->last_hovered.find(lp.id); hit != ui_states_->last_hovered.end()) {
+                bool omit_legacy_hover = false;
+                if (hit->second.is_object()) {
+                    const std::string hsp =
+                        (hit->second.contains("space") && hit->second["space"].is_string())
+                            ? hit->second["space"].get<std::string>()
+                            : std::string("default");
+                    if (prior_implicit_hovers.count(hsp) > 0) omit_legacy_hover = true;
+                }
+                if (!omit_legacy_hover) hovered = &hit->second;
+            }
+            auto input = build_ui_frame_input(
+                shown, lp.id, *prog, resolved, content, ui_states_->frame_counter,
+                /*viewer_only=*/false, values_, history_, e.view.data.ui, hovered,
+                &read_key_spaces, ui_states_->key_spaces.global_version,
+                ui_states_->key_spaces.next_seq, &ui_states_->key_spaces.panel_selection_space,
+                &prior_implicit_hovers);
+            input.can_evaluate = ui_states_->can_evaluate;
+            input.run_state = ui_states_->run_state;
+            input.run = displayed_run;
+            input.held_mark_in_chrome = title_strip;
+            host_it->second->kick_live(content.Min, content.Max, input, ui_look);
+        }
+    };
+    const bool defer_siblings = !priority_ui_panel.empty() && has_ui_input;
+    if (!defer_siblings) kick_live_ui_panels(0);
     bool pending_cursor_changed = false;
     for (std::size_t k = 0; k < ui_indices.size(); ++k) {
         bool panel_changed = false;
@@ -4416,6 +4510,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 pending_cursor_changed = false;
             }
         }
+        if (defer_siblings && k == 0) kick_live_ui_panels(1);
     }
     if (needs_update) {
         mark_non_ui_stale(pending_cursor_changed);

@@ -247,6 +247,7 @@ add_executable(caliper_ui_tests
     test_main.cpp
     ui_piece/test_ui_piece.cpp
     ui_piece/test_ui_limits_recovery.cpp
+    ui_piece/test_ui_display_frame_budget.cpp
     ui_piece/test_ui_anim.cpp
     ui_piece/test_ui_area.cpp
     ui_piece/test_ui_private_context.cpp
