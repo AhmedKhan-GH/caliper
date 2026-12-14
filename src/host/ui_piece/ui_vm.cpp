@@ -1,9 +1,12 @@
 #include "../../builder/load_log.h"
 #include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_vm_internal.h"
+#include "ui_piece/ui_audio_defs.h"
+#include "ui_piece/ui_audio_vm.h"
 #include "ui_piece/ui_defs.h"
 #include "ui_piece/ui_host_modules.h"
 
+#include "audio/audio_gate.h"
 #include "caliper_codes.gen.h"
 #include "gfx/colormap_coeffs.h"
 #include "gfx/colormap_tables.h"
@@ -2091,6 +2094,9 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "cmd", kCmdFuncs);
 
     install_host_modules(state);
+    if (caliper_audio::enabled()) {
+        register_ui_audio_library(state);
+    }
 
     luaL_sandbox(state);
     lua_gc(state, LUA_GCSETGOAL, 125);
@@ -3643,9 +3649,19 @@ UiCheckResult check_and_compile_ui_piece(
             kUiPieceDefinitions,
             "@caliper",
             /*captureComments=*/false);
+        bool audio_defs_ok = true;
+        if (caliper_audio::enabled()) {
+            const Luau::LoadDefinitionFileResult audio_def_res = frontend.loadDefinitionFile(
+                frontend.globals,
+                frontend.globals.globalScope,
+                kUiAudioDefinitions,
+                "@caliper_audio",
+                /*captureComments=*/false);
+            audio_defs_ok = audio_def_res.success;
+        }
         Luau::freeze(frontend.globals.globalTypes);
 
-        if (!def_res.success) {
+        if (!def_res.success || !audio_defs_ok) {
             out.diagnostic.code = caliper_codes::kPieceUiParseError;
             out.diagnostic.message = "Internal error loading built-in UI piece type definitions.";
             return out;
@@ -4785,6 +4801,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         }
     } cleanup{impl_.get(), base_top, prev_cursor_frame};
 
+    ScopedUiAudioFrame audio_frame(impl_.get(), input.audio);
+
     impl_->synchronous_steps = 0;
     lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
     lua_pushcfunction(impl_->T, &call_draw_protected, "caliper_draw_trampoline");
@@ -4996,6 +5014,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cursor_writes.clear();
     if (cursor_frame.folded_write.has_value())
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
+    out.audio_actions = audio_frame.take_actions();
     out.scan = std::move(impl_->pending_scan);
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();

@@ -142,6 +142,7 @@ struct UiPanelDrawOutput {
     std::optional<UiPickData> hover_pick;
     std::vector<UiHoverWrite> hover_writes;
     std::vector<UiCursorWrite> cursor_writes;
+    std::vector<UiAudioAction> audio_actions;
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;
     std::uint64_t frames = 0;

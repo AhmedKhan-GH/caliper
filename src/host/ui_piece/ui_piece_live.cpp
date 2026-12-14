@@ -84,6 +84,7 @@ void record_output(UiPanelDrawOutput& out, UiFrameResult&& result) {
     out.hover_pick = std::move(result.hover_pick);
     out.hover_writes = std::move(result.hover_writes);
     out.cursor_writes = std::move(result.cursor_writes);
+    out.audio_actions = std::move(result.audio_actions);
     out.commands = std::move(result.commands);
     out.commands_queued = result.commands_queued;
 }

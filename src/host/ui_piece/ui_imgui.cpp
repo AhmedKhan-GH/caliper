@@ -2618,6 +2618,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.hover_pick.reset();
         out.hover_writes.clear();
         out.cursor_writes.clear();
+        out.audio_actions.clear();
         out.commands.clear();
         out.commands_queued = 0;
         if (out.kept_last_good_frame) {
@@ -3181,6 +3182,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.hover_pick = std::move(res.hover_pick);
         out.hover_writes = std::move(res.hover_writes);
         out.cursor_writes = std::move(res.cursor_writes);
+        out.audio_actions = std::move(res.audio_actions);
         out.commands = std::move(res.commands);
         out.commands_queued = res.commands_queued;
         impl_->pending_output = out;
@@ -3225,6 +3227,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.hover_pick = std::move(res.hover_pick);
     out.hover_writes = std::move(res.hover_writes);
     out.cursor_writes = std::move(res.cursor_writes);
+    out.audio_actions = std::move(res.audio_actions);
     out.commands = std::move(res.commands);
     out.commands_queued = res.commands_queued;
     if (waiting_gate) {
