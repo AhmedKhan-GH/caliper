@@ -1,0 +1,19 @@
+name = "live_umap"
+version = 1
+description = "Live UMAP layout of the 512 MNIST probe digits from a compiled WebAssembly module, where dragging a point pins it while the others move."
+
+[[params]]
+name = "epochs_per_frame"
+type = "i32"
+default = 5
+min = 1
+max = 50
+title = "Epochs per Frame"
+
+[ui]
+frame_ms = 16
+
+[[modules]]
+name = "umap"
+file = "modules/umap.wasm"
+abi = 1

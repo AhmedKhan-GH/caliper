@@ -1,0 +1,8 @@
+[instrument]
+id = "ai.caliperapp.live-umap"
+name = "Live UMAP"
+version = "0.1.0"
+kind = "blueprint"
+tag = "Demo"
+summary = "A live UMAP layout of 512 MNIST probe digits that runs as a compiled WebAssembly module, where dragging a digit pins it while the rest move."
+blueprint = "live_umap.blueprint.toml"

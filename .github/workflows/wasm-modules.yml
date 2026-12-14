@@ -10,7 +10,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: ['src/host/ui_piece/**', 'src/host/blueprint_runtime/blueprint_runtime.cpp', 'src/builder/programs/**',
             'src/builder/session/**', 'cmake/CaliperWasmtime.cmake', 'web/wasm/**', 'tests/ui_piece/**',
-            'tests/CMakeLists.txt', '.github/workflows/wasm-modules.yml']
+            'tests/CMakeLists.txt', 'examples/mnist/modules/**', 'scripts/build_modules.py',
+            '.github/workflows/wasm-modules.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -37,6 +38,10 @@ jobs:
         run: cmake --build cmake-build-notorch --target caliper_ui_tests
       - name: Run the UI tests and the fault-handler tests
         run: ctest --test-dir cmake-build-notorch -R '^(caliper_ui_tests|caliper_ui_wasm_faults_.*)$' --output-on-failure
+      # The committed demo module must match a build of its source with the pinned Rust release
+      # (examples/mnist/modules/umap/rust-toolchain.toml, which rustup installs on first use).
+      - name: Check the committed modules against their sources
+        run: python3 scripts/build_modules.py --check
 
   web:
     if: ${{ github.event.pull_request.draft != true }}

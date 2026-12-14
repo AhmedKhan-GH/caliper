@@ -276,7 +276,8 @@ if(CALIPER_WEB_WASM_MODULES)
     caliper_fetch_doctest()
     add_executable(caliper-ui-wasm-tests EXCLUDE_FROM_ALL
         ${CALIPER_ROOT}/tests/test_main.cpp
-        ${CALIPER_ROOT}/tests/ui_piece/test_ui_wasm.cpp)
+        ${CALIPER_ROOT}/tests/ui_piece/test_ui_wasm.cpp
+        ${CALIPER_ROOT}/tests/ui_piece/test_ui_live_umap.cpp)
     set_target_properties(caliper-ui-wasm-tests PROPERTIES SUFFIX ".cjs")
     target_include_directories(caliper-ui-wasm-tests PRIVATE ${CALIPER_ROOT}/tests)
     target_compile_definitions(caliper-ui-wasm-tests PRIVATE CALIPER_TEST_SOURCE_ROOT="${CALIPER_ROOT}")

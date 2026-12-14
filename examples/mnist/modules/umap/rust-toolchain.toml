@@ -1,0 +1,6 @@
+# The module bytes are committed, so the compiler is pinned: scripts/build_modules.py --check
+# rebuilds them with this release and compares.
+[toolchain]
+channel = "1.99.1"
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"
