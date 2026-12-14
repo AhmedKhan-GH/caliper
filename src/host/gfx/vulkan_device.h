@@ -11,6 +11,14 @@ namespace caliper_gfx {
 
 struct VulkanDevice;
 
+// Adapter identity used to match a Vulkan physical device to a CUDA device.
+struct VulkanAdapterMatch {
+    std::array<uint8_t, VK_UUID_SIZE> uuid{};
+    std::array<uint8_t, VK_LUID_SIZE> luid{};
+    uint32_t node_mask = 0;
+    bool luid_valid = false;
+};
+
 // A retained buffer created on this Vulkan device. The exporting pool owns both handles.
 struct VulkanBufferView {
     VkDevice device;
@@ -52,8 +60,12 @@ struct VulkanDevice {
     VolkDeviceTable vk{};
     VkPhysicalDeviceProperties properties{};
     std::array<uint8_t, VK_UUID_SIZE> uuid{};
+    std::array<uint8_t, VK_LUID_SIZE> luid{};
+    uint32_t node_mask = 0;
+    bool luid_valid = false;
+    bool singleton_group = true;
     VkDeviceSize host_alignment = 0;
-    bool external_fd = false;
+    bool external_memory = false;
     std::shared_ptr<std::atomic<unsigned>> validation_messages = std::make_shared<std::atomic<unsigned>>(0);
 
     bool allocate(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage, std::string* error);
@@ -61,10 +73,13 @@ struct VulkanDevice {
     bool retain_buffer(VulkanBuffer& out, const ExternalBuffer& ext, std::string* error);
 
 private:
-    friend std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>&,
-                                                            std::string*, bool);
+    static std::shared_ptr<VulkanDevice> create(const VulkanAdapterMatch* match,
+                                                std::string* error, bool validation);
+    friend std::shared_ptr<VulkanDevice> make_vulkan_device(const VulkanAdapterMatch&, std::string*, bool);
+    friend std::shared_ptr<VulkanDevice> make_headless_vulkan_device(std::string*, bool);
     bool make_buffer(VulkanBuffer& out, VkDeviceSize bytes, VkBufferUsageFlags usage,
-                     const ExternalBuffer* ext, std::string* error);
+                     const ExternalBuffer* ext, VkExternalMemoryHandleTypeFlagBits host_handle_type,
+                     std::string* error);
     VkPhysicalDeviceMemoryProperties memory_{};
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
     PFN_vkDestroyInstance destroy_instance_ = nullptr;
@@ -73,7 +88,15 @@ private:
 };
 
 // No surface, swapchain, or preference for a discrete GPU. Validation is opt-in for device tests.
+std::shared_ptr<VulkanDevice> make_vulkan_device(const VulkanAdapterMatch& match,
+                                                 std::string* error, bool validation = false);
+std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>& uuid,
+                                                 const std::array<uint8_t, VK_LUID_SIZE>* luid,
+                                                 uint32_t node_mask,
+                                                 std::string* error, bool validation = false);
 std::shared_ptr<VulkanDevice> make_vulkan_device(const std::array<uint8_t, VK_UUID_SIZE>& uuid,
                                                  std::string* error, bool validation = false);
+// Pure-Vulkan offscreen compute device for caliper_gfx without a CUDA adapter match.
+std::shared_ptr<VulkanDevice> make_headless_vulkan_device(std::string* error, bool validation = false);
 
 }  // namespace caliper_gfx

@@ -212,7 +212,8 @@ std::shared_ptr<CudaDeviceState> cuda_state(int ordinal) {
     // Host allocations survive device loss. Existing pools keep their original device.
     auto storage = previous == devices.end() ? CudaStorage::create(ordinal, &error) : (*previous)->storage;
     if (!storage) raise(CALIPER_PRODUCER_UNSUPPORTED, caliper_codes::kProgramUnavailable, error);
-    auto device = caliper_gfx::make_vulkan_device(storage->uuid(), &error);
+    auto device = caliper_gfx::make_vulkan_device(
+        storage->uuid(), storage->luid_valid() ? &storage->luid() : nullptr, storage->node_mask(), &error);
     if (!device) raise(CALIPER_PRODUCER_UNSUPPORTED, caliper_codes::kProgramUnavailable, error);
     auto state = std::make_shared<CudaDeviceState>();
     state->storage = std::move(storage);

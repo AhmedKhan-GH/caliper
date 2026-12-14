@@ -2497,6 +2497,18 @@ caliper_producer_status create(std::shared_ptr<CudaStorage> storage,
     if (!storage || !device || storage->uuid() != device->uuid)
         return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused,
                     "The CUDA and Vulkan device UUIDs must match.");
+    if (!device->singleton_group)
+        return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused,
+                    "CUDA interop needs a single-device Vulkan physical device group.");
+    if (storage->luid_valid() || device->luid_valid) {
+        if (!storage->luid_valid() || !device->luid_valid ||
+            storage->luid() != device->luid ||
+            storage->node_mask() != device->node_mask ||
+            storage->node_mask() == 0 ||
+            (storage->node_mask() & (storage->node_mask() - 1)) != 0)
+            return fail(error, CALIPER_PRODUCER_IMPORT_REFUSED, kImportRefused,
+                        "The CUDA and Vulkan WDDM LUID and node mask must match.");
+    }
     auto runtime = std::make_unique<caliper_producer>();
     std::string why;
     runtime->be = make_vulkan_backend(device, &why);

@@ -108,7 +108,7 @@ struct CudaPoolSegment::Impl {
     }
 
     bool initialize(int ordinal, std::string* error) {
-        if (!device || !device->device || !device->queue || !device->external_fd || ordinal < 0 || !bytes || bytes % 4)
+        if (!device || !device->device || !device->queue || !device->external_memory || ordinal < 0 || !bytes || bytes % 4)
             return fail(error, "The CUDA pool needs a valid device, FD interop and an aligned nonempty allocation.");
         if (!device->vk.vkGetMemoryFdKHR || !device->vk.vkGetSemaphoreFdKHR)
             return fail(error, "The Vulkan device lacks the FD export functions.");

@@ -80,7 +80,8 @@ struct Fixture {
         std::string error;
         storage = cuda_producer::CudaStorage::create(0, &error);
         REQUIRE_MESSAGE(storage, error);
-        device = caliper_gfx::make_vulkan_device(storage->uuid(), &error, true);
+        device = caliper_gfx::make_vulkan_device(
+            storage->uuid(), storage->luid_valid() ? &storage->luid() : nullptr, storage->node_mask(), &error, true);
         REQUIRE_MESSAGE(device, error);
         validation = device->validation_messages;
         Error e;
