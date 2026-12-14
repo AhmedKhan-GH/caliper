@@ -979,6 +979,17 @@ TEST_CASE("probe columns supplement ordinary logits without a replay barrier") {
         CHECK(catalog.read(id, {}).tensor.element(19) == 39);
         ordinary(8);
     }
+    SUBCASE("a prefix that arrives after the last snapshot invalidates the cached trace") {
+        ordinary(7);
+        const auto before = catalog.generation(id);
+        auto held = catalog.served_state();
+        for (int c = 0; c < 10; ++c) send(c, 0, {0, 0}, {0, 0});
+        CHECK(catalog.generation(id) > before);
+        CHECK(catalog.served_state() != held);
+        CHECK(catalog.step(id) == 7);
+        CHECK(catalog.read(id, {}).tensor.element(0) == 7);
+        CHECK(kept_steps_of(history, "probe") == std::vector<std::int64_t>{0, 7});
+    }
     SUBCASE("a rejected batch stays rejected across a smaller chunk of the same offer") {
         send(0, 0, {0, 0, 1, 1, 2, 2}, {0, 0, 1, 1, 2, 2});
         catalog.set_probe_offer("session", 2, offer);

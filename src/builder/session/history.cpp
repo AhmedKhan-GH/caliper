@@ -612,6 +612,22 @@ struct StepHistory::Impl {
         return std::prev(ring.values.end(), depth);
     }
 
+    void restore_direct_windows() {
+        if (pressure) return;
+        for (auto& [_, ring] : rings) {
+            const auto* archive = archive_of(ring);
+            if (!archive) continue;
+            ring.values.clear();
+            ring.bytes = 0;
+            for (auto it = first_of(*archive, ring.depth); it != archive->values.end(); ++it) {
+                ring.shape = it->second.shape();
+                ring.dtype = it->second.dtype();
+                ring.values.emplace(*it);
+                ring.bytes += it->second.nbytes();
+            }
+        }
+    }
+
     auto first_visible(const std::string& id, const Ring& ring, std::int64_t floor) const {
         const auto first = ring.raw_view ? first_of(ring, instrument_depths.at(id)) : ring.values.begin();
         return first != ring.values.end() && first->first < floor ? ring.values.lower_bound(floor) : first;
@@ -932,16 +948,7 @@ void StepHistory::shrink_for_pressure() {
 void StepHistory::resume_after_pressure() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->pressure = false;
-    for (auto& [_, ring] : impl_->rings) {
-        const auto* archive = impl_->archive_of(ring);
-        if (!archive) continue;
-        ring.values.clear();
-        ring.bytes = 0;
-        for (auto it = Impl::first_of(*archive, ring.depth); it != archive->values.end(); ++it) {
-            ring.values.emplace(*it);
-            ring.bytes += it->second.nbytes();
-        }
-    }
+    impl_->restore_direct_windows();
     impl_->bounds();
 }
 
@@ -1044,6 +1051,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
         it = next;
     }
     impl_->apply_budget();
+    impl_->restore_direct_windows();
     // The transport's speed applies when the blueprint opens or the option changes.
     std::optional<double> speed;
     for (const blueprint::Control& c : blueprint.controls)
@@ -1169,11 +1177,17 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
     append_to(catalog_id, step, one.tensor, true, true, kind, {});
 }
 
-bool StepHistory::reserve_frames(std::uint64_t bytes) {
+bool StepHistory::reserve_frames(const std::string& catalog_id, std::uint64_t bytes) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     if (bytes > kHistorySourceBytes || bytes > impl_->budget_bytes - std::min(impl_->resource_bytes, impl_->budget_bytes))
         return false;
     if (bytes == impl_->pending_bytes) return true;
+    // A snapshot may precede the first column. Charge its direct bindings
+    // once before the reservation can evict that snapshot.
+    if (auto raw = impl_->rings.find(catalog_id); bytes && raw != impl_->rings.end() && raw->second.raw_view) {
+        raw->second.archive = true;
+        raw->second.plan.requested = blueprint::limits::kHistorySteps;
+    }
     impl_->pending_bytes = bytes;
     if (bytes == 0 || impl_->bytes() > impl_->budget_bytes) {
         impl_->apply_budget();

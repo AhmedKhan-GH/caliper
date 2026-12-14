@@ -1024,8 +1024,8 @@ TEST_CASE("a complete archive shares its exact byte budget with a late direct wi
     const auto source = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n");
     auto a = filled({2, 10}, 1), b = filled({2, 10}, 2);
     StepHistory h(a.nbytes() + b.nbytes());
-    REQUIRE(h.reserve_frames(h.budget_bytes()));
-    CHECK_FALSE(h.reserve_frames(h.budget_bytes() + 1));
+    REQUIRE(h.reserve_frames("live:act", h.budget_bytes()));
+    CHECK_FALSE(h.reserve_frames("live:act", h.budget_bytes() + 1));
     h.refill_view("live:act", 1, {{0, a}, {4, b}}, 0);
     h.configure(source);
     const auto window = h.window("act", 0, 4);
@@ -1036,6 +1036,10 @@ TEST_CASE("a complete archive shares its exact byte budget with a late direct wi
     h.shrink_for_pressure();
     CHECK(h.window("act", 0, 4).size() == 1);
     h.resume_after_pressure();
+    CHECK(h.window("act", 0, 4).size() == 2);
+    h.configure(parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 1\n"));
+    CHECK(h.window("act", 0, 4).size() == 1);
+    h.configure(source);
     CHECK(h.window("act", 0, 4).size() == 2);
     h.forget_view("live:act");
     CHECK(h.window("act", 0, 4).empty());

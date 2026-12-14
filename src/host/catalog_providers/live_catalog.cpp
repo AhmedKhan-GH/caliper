@@ -240,7 +240,7 @@ constexpr char kProbeCatalog[] = "live:probe.class_separation.logits";
 void LiveCatalog::reset_probe() {
     std::lock_guard<std::mutex> lock(mutex_);
     probe_ = {};
-    if (options_.history) options_.history->reserve_frames(0);
+    if (options_.history) options_.history->reserve_frames(kProbeCatalog, 0);
 }
 
 void LiveCatalog::set_probe_offer(const std::string& session, std::optional<std::size_t> rows,
@@ -254,7 +254,7 @@ void LiveCatalog::set_probe_offer(const std::string& session, std::optional<std:
     if ((!probe_.session.empty() && session != probe_.session) || (!ids.empty() && !probe_.ids.empty()))
         options_.history->forget_view(kProbeCatalog);
     probe_ = {};
-    options_.history->reserve_frames(0);
+    options_.history->reserve_frames(kProbeCatalog, 0);
     probe_.session = session;
     probe_.ids = std::move(ids);
     probe_.epoch = options_.history->epoch();
@@ -273,7 +273,7 @@ void LiveCatalog::retain_column(const std::string& session, const std::string& n
     const auto epoch = history.epoch();
     if (epoch != probe_.epoch) {
         probe_.pending.clear();
-        history.reserve_frames(0);
+        history.reserve_frames(kProbeCatalog, 0);
         probe_.epoch = epoch;
     }
     constexpr auto classes = caliper_live::kProbeClasses;
@@ -283,7 +283,7 @@ void LiveCatalog::retain_column(const std::string& session, const std::string& n
     auto reject = [&] {
         probe_.rejected = true;
         probe_.pending.clear();
-        history.reserve_frames(0);
+        history.reserve_frames(kProbeCatalog, 0);
     };
     for (std::size_t at = 0; at < values.size();) {
         const auto index = start + at;
@@ -299,7 +299,7 @@ void LiveCatalog::retain_column(const std::string& session, const std::string& n
         auto it = probe_.pending.find(sequence);
         if (it == probe_.pending.end()) {
             if (row != 0) continue;  // The producer dropped the beginning of this frame.
-            if (!history.reserve_frames((probe_.pending.size() + ready.size() + 1) * bytes)) return reject();
+            if (!history.reserve_frames(kProbeCatalog, (probe_.pending.size() + ready.size() + 1) * bytes)) return reject();
             auto tensor = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(rows), classes});
             if (tensor.error) return reject();
             it = probe_.pending.emplace(sequence, PartialFrame{step, std::move(tensor.tensor)}).first;
@@ -318,8 +318,14 @@ void LiveCatalog::retain_column(const std::string& session, const std::string& n
             probe_.pending.erase(probe_.pending.begin(), std::next(it));
         }
     }
-    if (!ready.empty())
-        history.refill_view(kProbeCatalog, CALIPER_LIVE_KIND_HEATMAP, ready, probe_.pending.size() * bytes);
+    if (ready.empty()) return;
+    history.refill_view(kProbeCatalog, CALIPER_LIVE_KIND_HEATMAP, ready, probe_.pending.size() * bytes);
+    // A late prefix changes the window even when the ordinary snapshot
+    // already shows the last step. Invalidate the served panel in that case.
+    if (auto current = views_.find(kProbeLogits); current != views_.end() && current->second.copy.valid()) {
+        current->second.generation = next_generation_++;
+        ++served_version_;
+    }
 }
 
 void LiveCatalog::refresh_probe() {
@@ -327,14 +333,15 @@ void LiveCatalog::refresh_probe() {
     auto found = views_.find(kProbeLogits);
     if (found == views_.end()) return;
     auto& view = found->second;
-    if (probe_.rejected || !probe_.pending.empty())
-        view.history_note = "Complete probe history is unavailable. The chart shows the available steps.";
+    view.history_note = probe_.rejected || !probe_.pending.empty()
+        ? "Complete probe history is unavailable. The chart shows the available steps." : "";
     if (probe_.rejected) return;
     const auto latest = options_.history->at(kProbeCatalog, INT64_MAX);
     if (!latest) return;
     if (view.copy.valid() && view.copy_step && *view.copy_step >= latest->first && view.has_payload) return;
     // A late viewer can receive the archived columns before its first snapshot.
     // The ordinary snapshot path remains independent of the column offer.
+    if (!view.has_payload || view.shape != latest->second.shape()) ++revision_;
     view.step = view.copy_step = latest->first;
     view.copy = latest->second;
     view.shape = view.copy.shape();
@@ -489,7 +496,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         set_publication(std::move(state));
         if (!attached) {
             probe_ = {};
-            if (options_.history) options_.history->reserve_frames(0);
+            if (options_.history) options_.history->reserve_frames(kProbeCatalog, 0);
             if (attached_ || !views_.empty()) {
                 ++revision_;
                 ++served_version_;

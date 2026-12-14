@@ -277,7 +277,7 @@ public:
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
     // Reserve the payload of incomplete columns before assembly. Completed
     // tensors move from this reservation into the raw view under the same lock.
-    bool reserve_frames(std::uint64_t bytes);
+    bool reserve_frames(const std::string& catalog_id, std::uint64_t bytes);
     // Fill the archive from stamped frames, also when newer snapshots arrived
     // first. Backfill never starts an epoch or changes the live append boundary.
     void refill_view(const std::string& catalog_id, std::uint32_t kind,
