@@ -7,12 +7,15 @@
 #include "net/json.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 #include <system_error>
@@ -224,14 +227,613 @@ void kill_and_reap(pid_t pid) {
     }
 }
 
+enum class ProbePresence {
+    Present,
+    Absent,
+    Uncertain,
+};
+
+std::string trim_ascii(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r' || s[start] == '\n')) {
+        ++start;
+    }
+    size_t end = s.size();
+    while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r' || s[end - 1] == '\n')) {
+        --end;
+    }
+    return s.substr(start, end - start);
+}
+
+std::string lower_ascii(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+bool is_ident_start(char c) {
+    return std::isalpha(static_cast<unsigned char>(c)) || c == '_';
+}
+
+bool is_ident_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+}
+
+bool is_valid_py_ident(const std::string& s) {
+    if (s.empty() || !is_ident_start(s[0])) return false;
+    for (size_t i = 1; i < s.size(); ++i) {
+        if (!is_ident_char(s[i])) return false;
+    }
+    return true;
+}
+
+bool read_bounded_file(const fs::path& p, size_t max_bytes, std::string* out) {
+    out->clear();
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    char buf[8192];
+    while (in) {
+        in.read(buf, sizeof(buf));
+        const std::streamsize got = in.gcount();
+        if (got > 0) {
+            if (out->size() + static_cast<size_t>(got) > max_bytes) {
+                out->clear();
+                return false;
+            }
+            out->append(buf, static_cast<size_t>(got));
+        }
+    }
+    if (in.bad()) {
+        out->clear();
+        return false;
+    }
+    return true;
+}
+
+bool parse_isolated_pyvenv_cfg(const fs::path& cfg_path) {
+    std::string text;
+    if (!read_bounded_file(cfg_path, 64u * 1024u, &text)) return false;
+
+    bool has_marker = false;
+    bool has_include_system = false;
+    bool include_system_is_false = true;
+
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string line = trim_ascii(text.substr(pos, nl - pos));
+        if (!line.empty() && line[0] != '#') {
+            const size_t eq = line.find('=');
+            if (eq != std::string::npos) {
+                const std::string key = lower_ascii(trim_ascii(line.substr(0, eq)));
+                const std::string val = trim_ascii(line.substr(eq + 1));
+                if ((key == "home" || key == "uv") && !val.empty()) {
+                    has_marker = true;
+                } else if (key == "include-system-site-packages") {
+                    has_include_system = true;
+                    include_system_is_false = (lower_ascii(val) == "false");
+                }
+            }
+        }
+        pos = (nl == text.size()) ? text.size() : (nl + 1);
+    }
+    return has_marker && (!has_include_system || include_system_is_false);
+}
+
+bool find_single_venv_site_packages(const fs::path& venv_dir, fs::path* out) {
+    out->clear();
+    const fs::path lib_dir = venv_dir / "lib";
+    std::error_code ec;
+    if (!fs::is_directory(lib_dir, ec) || ec) return false;
+
+    // On multi-lib Linux hosts, fall back if lib64 is a distinct directory rather than a symlink to lib.
+    const fs::path lib64_dir = venv_dir / "lib64";
+    std::error_code ec64;
+    if (fs::exists(lib64_dir, ec64) && !ec64) {
+        std::error_code eq_ec;
+        if (!fs::equivalent(lib64_dir, lib_dir, eq_ec) || eq_ec) return false;
+    }
+
+    fs::path found;
+    int match_count = 0;
+    fs::directory_iterator it(lib_dir, ec);
+    if (ec) return false;
+    for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
+        const fs::path entry_path = it->path();
+        const std::string name = entry_path.filename().string();
+        if (name.size() <= 6 || name.rfind("python", 0) != 0) continue;
+        const fs::path sp = entry_path / "site-packages";
+        std::error_code spec;
+        if (fs::is_directory(sp, spec) && !spec) {
+            found = sp;
+            ++match_count;
+            if (match_count > 1) return false;
+        }
+    }
+    if (ec || match_count != 1) return false;
+    *out = std::move(found);
+    return true;
+}
+
+std::string extract_so_module_stem(const std::string& fname) {
+    if (fname.size() <= 3 || fname.compare(fname.size() - 3, 3, ".so") != 0) return {};
+    const size_t dot = fname.find('.');
+    if (dot == std::string::npos || dot == 0) return {};
+    const std::string suffix = fname.substr(dot);
+    if (suffix != ".so") {
+        if (suffix.size() <= 4 || suffix.find('.', 1) != suffix.size() - 3) return {};
+    }
+    const std::string stem = fname.substr(0, dot);
+    return is_valid_py_ident(stem) ? stem : std::string();
+}
+
+bool dir_has_so_module(const fs::path& dir, const std::string& mod_name, bool* io_error) {
+    *io_error = false;
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    if (ec) {
+        *io_error = true;
+        return false;
+    }
+    for (const fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
+        const fs::path p = it->path();
+        const std::string stem = extract_so_module_stem(p.filename().string());
+        if (stem != mod_name) continue;
+        std::error_code fec;
+        if (fs::is_regular_file(p, fec) && !fec) return true;
+    }
+    if (ec) *io_error = true;
+    return false;
+}
+
+bool is_benign_pth_file(const fs::path& p, const std::string& fname, bool* saw_distutils_shim) {
+    std::string text;
+    if (!read_bounded_file(p, 8u * 1024u, &text)) return false;
+
+    std::vector<std::string> active_lines;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string line = trim_ascii(text.substr(pos, nl - pos));
+        if (!line.empty() && line[0] != '#') {
+            active_lines.push_back(line);
+        }
+        pos = (nl == text.size()) ? text.size() : (nl + 1);
+    }
+    if (active_lines.empty()) return true;
+    if (active_lines.size() == 1) {
+        const std::string& line = active_lines[0];
+        if (fname == "distutils-precedence.pth" &&
+            line.rfind("import os;", 0) == 0 &&
+            line.find("_distutils_hack") != std::string::npos &&
+            line.find("add_shim()") != std::string::npos &&
+            line.find("sys.") == std::string::npos &&
+            line.find("meta_path") == std::string::npos) {
+            *saw_distutils_shim = true;
+            return true;
+        }
+        if (fname == "_virtualenv.pth" && line == "import _virtualenv") {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool matches_top_level_def_or_assign(const std::string& line, const std::string& attr) {
+    if (line.empty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#') return false;
+
+    auto skip_ws = [&](size_t i) -> size_t {
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        return i;
+    };
+
+    size_t i = 0;
+    if (line.compare(0, 5, "async") == 0 && line.size() > 5 && (line[5] == ' ' || line[5] == '\t')) {
+        i = skip_ws(5);
+        if (line.compare(i, 3, "def") != 0 || i + 3 >= line.size() || (line[i + 3] != ' ' && line[i + 3] != '\t')) {
+            return false;
+        }
+        i = skip_ws(i + 3);
+        if (line.compare(i, attr.size(), attr) != 0) return false;
+        i = skip_ws(i + attr.size());
+        return i < line.size() && line[i] == '(';
+    }
+    if (line.compare(0, 3, "def") == 0 && line.size() > 3 && (line[3] == ' ' || line[3] == '\t')) {
+        i = skip_ws(3);
+        if (line.compare(i, attr.size(), attr) != 0) return false;
+        i = skip_ws(i + attr.size());
+        return i < line.size() && line[i] == '(';
+    }
+    if (line.compare(0, 5, "class") == 0 && line.size() > 5 && (line[5] == ' ' || line[5] == '\t')) {
+        i = skip_ws(5);
+        if (line.compare(i, attr.size(), attr) != 0) return false;
+        i = skip_ws(i + attr.size());
+        return i < line.size() && (line[i] == '(' || line[i] == ':');
+    }
+    if (line.compare(0, attr.size(), attr) == 0 &&
+        (line.size() == attr.size() || !is_ident_char(line[attr.size()]))) {
+        i = skip_ws(attr.size());
+        if (i < line.size() && line[i] == '=' && (i + 1 >= line.size() || line[i + 1] != '=')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ProbePresence probe_py_file_top_level_attr(const fs::path& init_py,
+                                           const std::string& attr,
+                                           std::map<fs::path, std::string>* file_cache) {
+    auto it = file_cache->find(init_py);
+    if (it == file_cache->end()) {
+        std::string content;
+        if (!read_bounded_file(init_py, 1024u * 1024u, &content)) {
+            return ProbePresence::Uncertain;
+        }
+        it = file_cache->emplace(init_py, std::move(content)).first;
+    }
+    const std::string& text = it->second;
+
+    char triple_quote = 0;
+    bool defined_top_level = false;
+    bool saw_del_attr = false;
+    bool saw_attr_token = false;
+    bool saw_dynamic = false;
+    bool uncertain_syntax = false;
+
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+        size_t line_end = nl;
+        if (line_end > pos && text[line_end - 1] == '\r') --line_end;
+        const std::string line = text.substr(pos, line_end - pos);
+        pos = (nl == text.size()) ? text.size() : (nl + 1);
+
+        if (triple_quote == 0 && matches_top_level_def_or_assign(line, attr)) {
+            defined_top_level = true;
+        }
+
+        std::string prev_ident;
+        bool in_del_stmt = false;
+        size_t i = 0;
+        while (i < line.size()) {
+            if (triple_quote != 0) {
+                if (line[i] == '\\') {
+                    if (i + 1 >= line.size()) break;
+                    i += 2;
+                    continue;
+                }
+                if (line[i] == triple_quote && i + 2 < line.size() &&
+                    line[i + 1] == triple_quote && line[i + 2] == triple_quote) {
+                    triple_quote = 0;
+                    i += 3;
+                    prev_ident.clear();
+                    continue;
+                }
+                ++i;
+                continue;
+            }
+
+            const char c = line[i];
+            if (c == '#') break;
+            if (c == '"' || c == '\'') {
+                prev_ident.clear();
+                if (i + 2 < line.size() && line[i + 1] == c && line[i + 2] == c) {
+                    triple_quote = c;
+                    i += 3;
+                    continue;
+                }
+                ++i;
+                bool closed = false;
+                while (i < line.size()) {
+                    if (line[i] == '\\') {
+                        if (i + 1 >= line.size()) {
+                            uncertain_syntax = true;
+                            break;
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    if (line[i] == c) {
+                        closed = true;
+                        ++i;
+                        break;
+                    }
+                    ++i;
+                }
+                if (!closed) {
+                    uncertain_syntax = true;
+                    break;
+                }
+                continue;
+            }
+            if (is_ident_start(c)) {
+                const size_t start = i;
+                while (i < line.size() && is_ident_char(line[i])) ++i;
+                const std::string tok = line.substr(start, i - start);
+                if (tok == "del") {
+                    in_del_stmt = true;
+                } else if (tok == attr) {
+                    saw_attr_token = true;
+                    if (in_del_stmt) saw_del_attr = true;
+                }
+                if (tok == "__getattr__" || tok == "setattr" || tok == "globals" ||
+                    tok == "locals" || tok == "vars" || tok == "exec" || tok == "eval" ||
+                    tok == "__dict__") {
+                    saw_dynamic = true;
+                }
+                prev_ident = tok;
+                continue;
+            }
+            if (c == '*') {
+                if (prev_ident == "import") saw_dynamic = true;
+                prev_ident.clear();
+                ++i;
+                continue;
+            }
+            if (c == ';') {
+                in_del_stmt = false;
+                prev_ident.clear();
+                ++i;
+                continue;
+            }
+            if (c == ' ' || c == '\t') {
+                ++i;
+                continue;
+            }
+            prev_ident.clear();
+            ++i;
+        }
+    }
+
+    if (triple_quote != 0 || uncertain_syntax) return ProbePresence::Uncertain;
+    if (defined_top_level && !saw_del_attr) return ProbePresence::Present;
+    if (!saw_attr_token && !saw_dynamic) return ProbePresence::Absent;
+    return ProbePresence::Uncertain;
+}
+
+bool probe_isolated_venv_modules(const std::string& python_exe,
+                                 const std::vector<std::string>& modules,
+                                 std::map<std::string, bool>* out) {
+    out->clear();
+    if (python_exe.empty()) return false;
+
+    const fs::path py_path = fs::path(python_exe).lexically_normal();
+    if (!is_program(py_path)) return false;
+
+    const std::string py_name = py_path.filename().string();
+    if (py_name.rfind("python", 0) != 0) return false;
+
+    const fs::path bin_dir = py_path.parent_path();
+    if (bin_dir.filename() != "bin") return false;
+
+    const fs::path venv_dir = bin_dir.parent_path();
+    if (venv_dir.empty()) return false;
+
+    const fs::path cfg_path = venv_dir / "pyvenv.cfg";
+    std::error_code ec;
+    if (!fs::is_regular_file(cfg_path, ec) || ec) return false;
+    if (!parse_isolated_pyvenv_cfg(cfg_path)) return false;
+
+    fs::path site_packages;
+    if (!find_single_venv_site_packages(venv_dir, &site_packages)) return false;
+
+    bool has_active_pth = false;
+    bool saw_distutils_shim = false;
+    std::set<std::string> top_level_so_modules;
+
+    fs::directory_iterator sp_it(site_packages, ec);
+    if (ec) return false;
+    for (const fs::directory_iterator end; !ec && sp_it != end; sp_it.increment(ec)) {
+        const fs::path p = sp_it->path();
+        const std::string fname = p.filename().string();
+        if (fname == "sitecustomize.py" || fname == "usercustomize.py") {
+            has_active_pth = true;
+            continue;
+        }
+        if (fname.size() > 9 && fname.compare(fname.size() - 9, 9, ".egg-link") == 0) {
+            has_active_pth = true;
+            continue;
+        }
+        if (fname.size() > 4 && fname.compare(fname.size() - 4, 4, ".pth") == 0) {
+            std::error_code fec;
+            if (fs::is_regular_file(p, fec) && !fec) {
+                if (!is_benign_pth_file(p, fname, &saw_distutils_shim)) {
+                    has_active_pth = true;
+                }
+            } else {
+                has_active_pth = true;
+            }
+            continue;
+        }
+        const std::string stem = extract_so_module_stem(fname);
+        if (!stem.empty()) {
+            std::error_code fec;
+            if (fs::is_regular_file(p, fec) && !fec) {
+                top_level_so_modules.insert(stem);
+            }
+        }
+    }
+    if (ec) return false;
+
+    std::map<fs::path, std::string> init_file_cache;
+    std::map<std::string, bool> results;
+
+    auto check_module = [&](const std::string& mod) -> ProbePresence {
+        if (saw_distutils_shim &&
+            (mod == "distutils" || mod.rfind("distutils.", 0) == 0 ||
+             mod == "pip" || mod.rfind("pip.", 0) == 0)) {
+            return ProbePresence::Uncertain;
+        }
+
+        std::vector<std::string> parts;
+        size_t pos = 0;
+        while (pos <= mod.size()) {
+            size_t dot = mod.find('.', pos);
+            if (dot == std::string::npos) dot = mod.size();
+            std::string seg = mod.substr(pos, dot - pos);
+            if (!is_valid_py_ident(seg)) return ProbePresence::Uncertain;
+            parts.push_back(std::move(seg));
+            if (dot == mod.size()) break;
+            pos = dot + 1;
+        }
+        if (parts.empty()) return ProbePresence::Uncertain;
+
+        if (parts.size() == 1) {
+            const std::string& name = parts[0];
+            std::error_code fec;
+            if (fs::is_regular_file(site_packages / name / "__init__.py", fec) && !fec) {
+                return ProbePresence::Present;
+            }
+            fec.clear();
+            if (fs::is_regular_file(site_packages / (name + ".py"), fec) && !fec) {
+                return ProbePresence::Present;
+            }
+            if (top_level_so_modules.count(name) > 0) {
+                return ProbePresence::Present;
+            }
+            fec.clear();
+            if (fs::is_directory(site_packages / name, fec) && !fec) {
+                return ProbePresence::Uncertain;
+            }
+            return ProbePresence::Absent;
+        }
+
+        fs::path dir = site_packages;
+        for (size_t i = 0; i + 1 < parts.size(); ++i) {
+            const std::string& seg = parts[i];
+            const fs::path sub_dir = dir / seg;
+            std::error_code fec;
+            if (fs::is_regular_file(sub_dir / "__init__.py", fec) && !fec) {
+                dir = sub_dir;
+                continue;
+            }
+            fec.clear();
+            if (fs::is_directory(sub_dir, fec) && !fec) return ProbePresence::Uncertain;
+            fec.clear();
+            if (fs::is_regular_file(dir / (seg + ".py"), fec) && !fec) return ProbePresence::Uncertain;
+            if (i == 0) {
+                if (top_level_so_modules.count(seg) > 0) return ProbePresence::Uncertain;
+            } else {
+                bool io_err = false;
+                if (dir_has_so_module(dir, seg, &io_err) || io_err) return ProbePresence::Uncertain;
+            }
+            return ProbePresence::Absent;
+        }
+
+        const std::string& leaf = parts.back();
+        std::error_code fec;
+        if (fs::is_regular_file(dir / leaf / "__init__.py", fec) && !fec) {
+            return ProbePresence::Present;
+        }
+        fec.clear();
+        if (fs::is_regular_file(dir / (leaf + ".py"), fec) && !fec) {
+            return ProbePresence::Present;
+        }
+        bool io_err = false;
+        if (dir_has_so_module(dir, leaf, &io_err)) return ProbePresence::Present;
+        if (io_err) return ProbePresence::Uncertain;
+        fec.clear();
+        if (fs::is_directory(dir / leaf, fec) && !fec) return ProbePresence::Uncertain;
+
+        return probe_py_file_top_level_attr(dir / "__init__.py", leaf, &init_file_cache);
+    };
+
+    for (const std::string& mod : modules) {
+        const ProbePresence presence = check_module(mod);
+        if (presence == ProbePresence::Uncertain) return false;
+        if (presence == ProbePresence::Absent) {
+            if (has_active_pth) return false;
+            results[mod] = false;
+        } else {
+            results[mod] = true;
+        }
+    }
+
+    *out = std::move(results);
+    return true;
+}
+
 bool run_probe_python(const std::string& python_exe,
                       const std::vector<std::string>& modules,
                       std::string* output) {
     output->clear();
 
     static const char kProbeCode[] =
-        "import importlib.util, json, sys\n"
+        "import importlib.machinery, importlib.util, json, os, sys\n"
+        "_ast_cache = {}\n"
+        "def _has_attr_static(origin, attr):\n"
+        "    if not origin or not origin.endswith('.py') or not os.path.isfile(origin):\n"
+        "        return False\n"
+        "    if os.path.getsize(origin) > 1048576:\n"
+        "        return False\n"
+        "    import ast\n"
+        "    tree = _ast_cache.get(origin)\n"
+        "    if tree is None:\n"
+        "        with open(origin, 'r', encoding='utf-8', errors='ignore') as f:\n"
+        "            tree = ast.parse(f.read(), filename=origin)\n"
+        "        _ast_cache[origin] = tree\n"
+        "    found = False\n"
+        "    for node in tree.body:\n"
+        "        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == attr:\n"
+        "            found = True\n"
+        "        elif isinstance(node, ast.Assign):\n"
+        "            for t in node.targets:\n"
+        "                if isinstance(t, ast.Name) and t.id == attr:\n"
+        "                    found = True\n"
+        "        elif isinstance(node, ast.AnnAssign) and node.value is not None and isinstance(node.target, ast.Name) and node.target.id == attr:\n"
+        "            found = True\n"
+        "    if not found:\n"
+        "        return False\n"
+        "    for node in ast.walk(tree):\n"
+        "        if isinstance(node, ast.Delete):\n"
+        "            for t in node.targets:\n"
+        "                if isinstance(t, ast.Name) and t.id == attr:\n"
+        "                    return False\n"
+        "    return True\n"
+        "def _has_dotted_static(m):\n"
+        "    parts = m.split('.')\n"
+        "    if not all(parts):\n"
+        "        return None\n"
+        "    spec = importlib.util.find_spec(parts[0])\n"
+        "    if spec is None:\n"
+        "        return False\n"
+        "    locs = spec.submodule_search_locations\n"
+        "    origin = spec.origin\n"
+        "    for sub in parts[1:-1]:\n"
+        "        if not locs:\n"
+        "            return None\n"
+        "        nxt = None\n"
+        "        for d in locs:\n"
+        "            p = os.path.join(d, sub, '__init__.py')\n"
+        "            if os.path.isfile(p):\n"
+        "                nxt = (os.path.join(d, sub), p)\n"
+        "                break\n"
+        "        if nxt is None:\n"
+        "            return None\n"
+        "        locs, origin = [nxt[0]], nxt[1]\n"
+        "    leaf = parts[-1]\n"
+        "    if locs:\n"
+        "        for d in locs:\n"
+        "            if os.path.isfile(os.path.join(d, leaf, '__init__.py')) or os.path.isfile(os.path.join(d, leaf + '.py')):\n"
+        "                return True\n"
+        "            for suf in importlib.machinery.EXTENSION_SUFFIXES:\n"
+        "                if os.path.isfile(os.path.join(d, leaf + suf)):\n"
+        "                    return True\n"
+        "    if _has_attr_static(origin, leaf):\n"
+        "        return True\n"
+        "    return None\n"
         "def _has(m):\n"
+        "    if '.' in m:\n"
+        "        try:\n"
+        "            r = _has_dotted_static(m)\n"
+        "            if r is not None:\n"
+        "                return r\n"
+        "        except Exception:\n"
+        "            pass\n"
         "    try:\n"
         "        if importlib.util.find_spec(m) is not None: return True\n"
         "    except Exception:\n"
@@ -707,15 +1309,23 @@ SetupEnvironmentState probe_setup_environment(const std::string& override_runtim
         for (const std::string& m : f.probe_modules) add_mod(m);
     }
 
-    std::string raw;
-    if (!run_probe_python(state.python_exe, modules, &raw)) return state;
+    std::map<std::string, bool> probed;
+    if (!probe_isolated_venv_modules(state.python_exe, modules, &probed)) {
+        std::string raw;
+        if (!run_probe_python(state.python_exe, modules, &raw)) return state;
 
-    caliper_net::Json parsed;
-    if (!parse_probe_json(raw, &parsed)) return state;
+        caliper_net::Json parsed;
+        if (!parse_probe_json(raw, &parsed)) return state;
+
+        for (const std::string& m : modules) {
+            const caliper_net::Json* v = parsed.find(m);
+            probed[m] = (v && v->is_bool() && v->as_bool());
+        }
+    }
 
     auto has_mod = [&](const std::string& m) -> bool {
-        const caliper_net::Json* v = parsed.find(m);
-        return v && v->is_bool() && v->as_bool();
+        const auto it = probed.find(m);
+        return it != probed.end() && it->second;
     };
     state.has_caliper = has_mod("caliper");
     state.has_agent = has_mod("caliper.agent");
