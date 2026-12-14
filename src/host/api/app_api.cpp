@@ -90,6 +90,7 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
     while (o.mcp_token == o.token || o.mcp_token == o.viewer_token);
     o.blueprint_page_html = caliper_api::blueprint_page_html();
     o.blueprint_assets_dir = find_blueprint_assets_dir();
+    o.blueprint_module = blueprint_module_;
     o.info_json = info_json(ctx);
     o.software_version = ctx.caps.version;
     o.allow_control = cl.allow_control;

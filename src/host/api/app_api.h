@@ -36,6 +36,8 @@
 // the end of a frame, and the app the frame its window presents
 // (window_captures.h).
 // ============================================================================
+#include <functional>
+#include <string_view>
 #include "api/api_server.h"
 #include "host_cli.h"
 
@@ -80,6 +82,12 @@ public:
     }
     void reply_capture(uint64_t ticket, uint32_t w, uint32_t h, std::vector<uint8_t> rgba) {
         if (server_) server_->reply_capture(ticket, w, h, std::move(rgba));
+    }
+
+    // The lookup behind GET /v0/blueprint-module/<sha256>.wasm (api_server.h, Options::blueprint_module). Set it
+    // before start(); it is kept across stop() and start().
+    void set_blueprint_module(std::function<bool(std::string_view, std::string*)> lookup) {
+        blueprint_module_ = std::move(lookup);
     }
 
     // The command layer behind POST /v0/commands/{name} (api/command_gateway.h;
@@ -128,6 +136,7 @@ private:
     std::string file_json(const std::string& token) const;
     std::unique_ptr<caliper_api::Server> server_;
     std::shared_ptr<caliper_api::CommandGateway> gateway_;
+    std::function<bool(std::string_view, std::string*)> blueprint_module_;
     std::string file_, file_text_;
     std::string data_folder_;
     struct AgentFile {

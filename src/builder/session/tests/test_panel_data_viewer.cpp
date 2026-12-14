@@ -5,6 +5,7 @@
 // a pin with another hash, the state of each control from the run and the
 // session's values, and panel.data of a control from the viewer origin.
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/session/piece_commands.h>
@@ -376,6 +377,7 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     CHECK(ui["params"]["scale"] == 3.5);
     CHECK(ui["piece"]["hash"] == hash);
     CHECK(ui["source"] == piece.files["ui.luau"]);
+    CHECK_FALSE(ui.contains("modules"));
     CHECK(d0.size() == 16);
     CHECK(viewer_ui_piece(s, "other_panel", in, nullptr).is_null());
 
@@ -455,6 +457,54 @@ TEST_CASE("viewer_ui_piece and panel.data deliver ui_piece, series, states, and 
     const json open_doc = ok(*ses, "panel.data", {{"panel", "ui_panel"}}, CommandOrigin::viewer);
     CHECK(open_doc["data"]["run_state"] == "running");
     ses->set_run_control(nullptr);
+}
+
+TEST_CASE("viewer_ui_piece lists the piece's modules by name and hash") {
+    auto make = [](const std::string& bytes, std::string* hash) {
+        sp::Piece piece;
+        piece.name = "viewer_mod_test";
+        piece.version = 1;
+        piece.ui = sp::Ui{4.0};
+        piece.files["ui.luau"] = "--!strict\nlocal function draw(ctx: UiContext): ()\nend\nreturn { draw = draw }\n";
+        if (!bytes.empty()) {
+            piece.modules.push_back(sp::PieceModule{"layout", "modules/layout.wasm", 1});
+            piece.files["modules/layout.wasm"] = bytes;
+        }
+        *hash = programs::piece_hash(piece);
+        sp::Blueprint s;
+        s.version = 4;
+        sp::Panel panel;
+        panel.id = "ui_panel";
+        panel.primitive = sp::Primitive::ui;
+        s.panels.push_back(panel);
+        s.pieces.push_back(piece);
+        sp::Program prog;
+        prog.id = "ui_prog";
+        prog.piece = sp::PieceRef{"viewer_mod_test", 1, *hash, sp::PieceFrom::inline_piece};
+        prog.panel = "ui_panel";
+        s.programs.push_back(prog);
+        return s;
+    };
+    ViewerInputs in;
+    in.library = &PieceLibrary::builtin();
+    const std::string wasm("\0asm\1\0\0\0 one", 12);
+    const std::string wasm2("\0asm\1\0\0\0 two", 12);
+    std::string h1, h2, h0, hash;
+    const json with = viewer_ui_piece(make(wasm, &hash), "ui_panel", in, &h1);
+    REQUIRE(with["state"] == "ready");
+    REQUIRE(with["modules"].is_array());
+    REQUIRE(with["modules"].size() == 1);
+    CHECK(with["modules"][0]["name"] == "layout");
+    CHECK(with["modules"][0]["hash"] == programs::sha256_hex(wasm));
+    CHECK(with["modules"][0]["hash"].get<std::string>().size() == 64);
+    // A changed module changes the panel version.
+    const json other = viewer_ui_piece(make(wasm2, &hash), "ui_panel", in, &h2);
+    CHECK(other["modules"][0]["hash"] == programs::sha256_hex(wasm2));
+    CHECK(h1 != h2);
+    // A piece without modules has no key.
+    const json none = viewer_ui_piece(make("", &hash), "ui_panel", in, &h0);
+    REQUIRE(none["state"] == "ready");
+    CHECK_FALSE(none.contains("modules"));
 }
 
 TEST_CASE("encode_ui and viewer_ui_piece deliver tensors, tables, cursor-scrubbed resources, and selections") {

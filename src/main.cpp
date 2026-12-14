@@ -1048,6 +1048,12 @@ public:
         // command opens the default workspace on first use. Set before the
         // server listens, so that no request finds it without one.
         api_.set_command_gateway(session_->command_gateway());
+#if CALIPER_WITH_BUILDER
+        // The modules of the UI pieces of the library and of this workspace, by hash, for Caliper Web.
+        api_.set_blueprint_module([workspace = session_->workspace()](std::string_view hash, std::string* bytes) {
+            return caliper_builder::find_piece_module(caliper_builder::PieceLibrary::builtin(), workspace, hash, bytes);
+        });
+#endif
         // A capture reads the window's frame back where the renderer can
         // (Metal); elsewhere it is answered 501 with the reason.
         const std::string capture_unavailable =

@@ -528,12 +528,23 @@ json viewer_ui_piece(const blueprint::Blueprint& blueprint, const std::string& p
         }
     }
 
+    // A module goes to the page as its name and the SHA-256 of its bytes; the page fetches the bytes by that hash.
+    json modules = json::array();
+    std::string module_mix;
+    for (const blueprint::PieceModule& m : f.piece.modules) {
+        const auto bytes = f.piece.files.find("modules/" + m.name + ".wasm");
+        const std::string module_hash = pg::sha256_hex(bytes == f.piece.files.end() ? std::string_view() : std::string_view(bytes->second));
+        modules.push_back({{"name", m.name}, {"hash", module_hash}});
+        module_mix += " module " + m.name + " " + module_hash;
+    }
+    if (!modules.empty()) item["modules"] = std::move(modules);
+
     item["frame_ms"] = frame_ms;
     item["params"] = params;
     item["source"] = ui_it->second;
     item["resources"] = std::move(resources);
     item["selections"] = std::move(selections);
-    mix(&h, prog->id + " " + hash + " " + std::to_string(frame_ms) + " " + params.dump() + " " + ui_it->second);
+    mix(&h, prog->id + " " + hash + " " + std::to_string(frame_ms) + " " + params.dump() + " " + ui_it->second + module_mix);
     finish_digest();
     return item;
 }

@@ -17,6 +17,7 @@ Frame capture works in the app window on Metal and in windowless mode, `caliper 
 | `GET /v0/approvals/{id}` | Outcome of a command that required approval |
 | `GET /v0/blueprint` | Caliper Web page for blueprint-based instruments |
 | `GET /v0/blueprint/{file}` | One of the three WebAssembly view files loaded by the browser page |
+| `GET /v0/blueprint-module/{sha256}.wasm` | One compiled WebAssembly module of a UI piece, by the SHA-256 of its bytes |
 | `POST /v0/session` | The browser page exchanges the launch code of its link for the browser session token |
 | `DELETE /v0/session` | The browser page ends its browser session when it closes |
 
@@ -347,6 +348,8 @@ The page renders scene panel programs with the WebAssembly views of Caliper JS, 
 - `GET /v0/blueprint/caliper-views.wasm`
 
 The HTTP interface serves only these three names from one folder, never an arbitrary request path. Each file is at most 64 MiB. The folder comes from `CALIPER_WEB_DIR` if set, otherwise `web/` in app Resources or beside the executable, or `python/caliper/_web` in the source tree where `scripts/build_wasm.py` writes outputs. Without these files, the routes answer 404, and scene panels with programs display "No program views" with the reason.
+
+A UI piece that declares `[[modules]]` reaches the page as a list of module names and SHA-256 hashes in the `ui_piece` of `panel.data`. The page fetches each module once with `GET /v0/blueprint-module/<sha256>.wasm`, where the name is exactly 64 lowercase hex digits and `.wasm`. The route takes the same tokens as the three files above and answers `application/wasm` with the raw bytes. It answers 404 when no piece of the open project or of the built-in library has a module with that hash.
 
 The WebAssembly module draws each scene panel with the same code as the app. It frames program bounds with the panel starting camera from `view_camera` and `views`. A blueprint change to the starting camera moves a camera that the user has not moved manually. Text labels from program text tables, such as digit columns and confusion grid rows, follow the overlap rules and leader lines of the app.
 

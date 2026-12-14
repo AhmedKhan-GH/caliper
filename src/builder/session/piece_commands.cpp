@@ -900,6 +900,34 @@ FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string&
 
 namespace {
 
+bool piece_has_module(const blueprint::Piece& piece, std::string_view hash, std::string* bytes) {
+    for (const blueprint::PieceModule& m : piece.modules) {
+        const auto it = piece.files.find("modules/" + m.name + ".wasm");
+        if (it == piece.files.end() || cp::sha256_hex(it->second) != hash) continue;
+        *bytes = it->second;
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool find_piece_module(const PieceLibrary& library, const std::string& workspace, std::string_view sha256_hex,
+                       std::string* bytes) {
+    for (const blueprint::Piece& p : library.pieces())
+        if (piece_has_module(p, sha256_hex, bytes)) return true;
+    fs::path root;
+    if (pieces_root(workspace, false, &root)) return false;
+    for (const std::string& name : workspace_names(root))
+        for (std::uint32_t v : workspace_versions(root, name)) {
+            const FoundPiece f = read_workspace_piece(root, name, v);
+            if (!f.error && piece_has_module(f.piece, sha256_hex, bytes)) return true;
+        }
+    return false;
+}
+
+namespace {
+
 FoundPiece resolve_for_edit(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                             const blueprint::PieceRef& pin, const blueprint::Piece* candidate) {
     if (candidate && pin.from == blueprint::PieceFrom::workspace && pin.name == candidate->name &&

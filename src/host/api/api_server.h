@@ -135,6 +135,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string_view>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -152,7 +153,7 @@ constexpr size_t kMaxCommandBody = size_t(1) << 20;
 
 // ---- routing --------------------------------------------------------------------------
 
-enum class Route { None, Info, Instruments, Launch, Capture, Stream, McpConnection, Commands, Command, Approval, BlueprintPage, BlueprintAsset, Session };
+enum class Route { None, Info, Instruments, Launch, Capture, Stream, McpConnection, Commands, Command, Approval, BlueprintPage, BlueprintAsset, BlueprintModule, Session };
 
 // The blueprint page's path, and the commands a request with the viewer token may run.
 inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint";
@@ -160,6 +161,11 @@ inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX
 // programs of its scene panels, GET /v0/blueprint/<name> (Options::blueprint_assets_dir):
 // these three names only, never a path that the request names.
 inline constexpr char kBlueprintAssetHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint/";
+// GET /v0/blueprint-module/<64 lowercase hex>.wasm: the compiled module of a UI piece with that SHA-256
+// (Options::blueprint_module), opened with either token like the files of kBlueprintAssets.
+inline constexpr char kBlueprintModuleHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint-module/";
+// The hash of a module route's name ("<64 lowercase hex>.wasm"), or "" when the name has another form.
+std::string blueprint_module_hash(const std::string& name);
 inline constexpr const char* kBlueprintAssets[] = {"caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm"};
 bool blueprint_asset(const std::string& name);
 inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data"};
@@ -341,6 +347,10 @@ struct Options {
     // missing file is a 404, and the page then shows its programs' panels
     // without them.
     std::string blueprint_assets_dir;
+    // Finds the module whose SHA-256 (64 lowercase hex) a UI piece of the open project declares, for
+    // GET /v0/blueprint-module/<hash>.wasm (kBlueprintModuleHead). It runs on the server's thread and must be
+    // safe there. Empty, or false, is a 404.
+    std::function<bool(std::string_view sha256_hex, std::string* bytes)> blueprint_module;
     // Encodes tightly packed top-down RGBA8 as a PNG (export_encode_png).
     std::function<bool(const uint8_t*, uint32_t, uint32_t, std::string*)> encode_png;
     // One line per session that starts or ends on the stream; never the token.
