@@ -36,7 +36,7 @@ Catalog nodes and the built-in `cursor` node are read-only virtual nodes. The ed
 
 ## Graph Edits and Connections
 
-Drag from an output pin to a compatible input pin to create a wire. Drag from a catalog output pin directly to a panel slot to create a blueprint source and bind that slot in one atomic step. Every wire edit passes through the blueprint validator before the session commits it. If a connection fails validation, the blueprint stays unchanged and the page bar shows the refusal code with the validator reason in its tooltip.
+Drag from an output pin to a compatible input pin to create a wire. Drag a catalog output pin to a panel slot. The editor adds a blueprint source and binds that slot in one atomic step. Every wire edit passes through the blueprint validator before the session commits it. If a connection fails validation, the blueprint stays unchanged and the page bar shows the refusal code with the validator reason in its tooltip.
 
 Edit nodes, wires, and camera pan with direct controls:
 
@@ -67,7 +67,7 @@ When an instrument connects to a live run, the Node Editor reads live metadata f
 
 - **Live catalog metadata:** Catalog and source nodes show live element type, tensor shape, and publish rate in Hz, such as `f32 [512, 10] · 24 Hz`. Streams with catalog warnings display an amber warning badge with full warning text in the hover tooltip. Active live data wires draw with a brighter teal accent stroke.
 - **Active step status:** When step history holds steps, the Graph bar and the `cursor` node show `LIVE · step N` while the cursor follows new steps. While the cursor stays on a past step, they show `HELD · step K / N` ([Time Cursor](time-cursor.md)). Sources with `history` also display kept step counts.
-- **Live state values and controls:** State nodes show current runtime values for `number`, `integer`, `boolean`, `text`, `range`, and `list` variables ([State and References](state-and-references.md)). Compact inline controls toggle boolean states, step integer and number states within `min` and `max`, cycle text choices, and adjust slider controls ([Controls](controls.md)). These inline controls call `state.set` and `control.set` directly. They update live panels at once with no dirty flag and no Undo entry.
+- **Live state values and controls:** State nodes show current runtime values for `number`, `integer`, `boolean`, `text`, `range`, and `list` variables ([State and References](state-and-references.md)). Compact inline controls toggle boolean states, step integer and number states within `min` and `max`, cycle text choices, and adjust slider controls ([Controls](controls.md)). These inline controls call `state.set` and `control.set` directly. Inline `button` controls (`run:pause` and `action:<name>`) trigger `run.pause` and `run.action` directly. They update live panels at once with no dirty flag and no Undo entry.
 - **GPU program and operator status:** Standalone [GPU Programs](../agents/gpu-programs.md), [Pieces](../agents/pieces.md), and live `surface` or `path` operators show live status badges. Badges indicate `running`, `review`, `waiting`, budget warnings (`WARN`), and errors (`ERR`), with timing and diagnostic lines in the tooltip.
 
 When you connect or rewire pins while a model runs, the session reconciles its program host, step history, and value store on the next frame. Panels hot-reload the new live stream while the training script stays attached.

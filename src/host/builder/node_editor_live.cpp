@@ -191,7 +191,8 @@ bool NodeEditorLiveSnapshot::has_live_activity() const {
     return false;
 }
 
-NodeEditorLiveSnapshot capture_node_editor_live_snapshot(cb::Session& session) {
+NodeEditorLiveSnapshot capture_node_editor_live_snapshot(cb::Session& session,
+                                                         NodeEditorLiveCatalogCache* catalog_cache) {
     NodeEditorLiveSnapshot snap;
     snap.attached = true;
 
@@ -235,10 +236,41 @@ NodeEditorLiveSnapshot capture_node_editor_live_snapshot(cb::Session& session) {
     }
 
     if (open) {
+        if (catalog_cache) {
+            const std::uint64_t cat_rev = catalog.revision();
+            if (!catalog_cache->valid || catalog_cache->catalog_revision != cat_rev ||
+                catalog_cache->document_id != open->document_id || catalog_cache->blueprint_text != open->text) {
+                catalog_cache->valid = true;
+                catalog_cache->catalog_revision = cat_rev;
+                catalog_cache->document_id = open->document_id;
+                catalog_cache->blueprint_text = open->text;
+                catalog_cache->described.clear();
+            }
+        }
+
         std::set<std::string> referenced;
         collect_blueprint_catalog_ids(open->blueprint, referenced);
         for (const auto& cid : referenced) {
             if (snap.catalog.count(cid) != 0) continue;
+            const bool is_live_id = cid.rfind("live:", 0) == 0;
+            // Unannounced live: views are absent from the complete live_list; skip
+            // catalog.describe() so LoaderCatalogProvider never queries DuckDB for them.
+            if (is_live_id && !live_list.truncated) continue;
+            if (!is_live_id && catalog_cache) {
+                const auto cached_it = catalog_cache->described.find(cid);
+                if (cached_it != catalog_cache->described.end()) {
+                    if (cached_it->second) snap.catalog[cid] = *cached_it->second;
+                    continue;
+                }
+                const cb::CatalogDescribeResult desc = catalog.describe(cid);
+                std::optional<LiveCatalogInfo> cached_entry;
+                if (!desc.error && desc.entry) {
+                    cached_entry = make_catalog_info(*desc.entry);
+                    snap.catalog[cid] = *cached_entry;
+                }
+                catalog_cache->described.emplace(cid, std::move(cached_entry));
+                continue;
+            }
             const cb::CatalogDescribeResult desc = catalog.describe(cid);
             if (!desc.error && desc.entry) {
                 snap.catalog[cid] = make_catalog_info(*desc.entry);
@@ -257,6 +289,8 @@ NodeEditorLiveSnapshot capture_node_editor_live_snapshot(cb::Session& session) {
             const json cv = values.control_value(ctl.id);
             if (!cv.is_null()) snap.control_values[ctl.id] = cv;
         }
+    } else if (catalog_cache) {
+        catalog_cache->clear();
     }
 
     // 4. Live GPU Program, Piece, and Operator Status (Session::program_host(), Session::draw_host())
@@ -443,16 +477,112 @@ double compute_live_number_step(std::optional<double> min_val, std::optional<dou
     }
     if (min_val && max_val && std::isfinite(*min_val) && std::isfinite(*max_val) && *max_val > *min_val) {
         const double span = *max_val - *min_val;
-        const double raw = span / 10.0;
-        const double p10 = std::pow(10.0, std::floor(std::log10(raw)));
-        const double norm = raw / p10;
-        double nice = 1.0;
-        if (norm >= 5.0) nice = 5.0;
-        else if (norm >= 2.0) nice = 2.0;
-        const double step = nice * p10;
-        if (std::isfinite(step) && step > 0.0) return step;
+        const double raw = std::isfinite(span) ? (span / 10.0) : ((*max_val / 10.0) - (*min_val / 10.0));
+        if (std::isfinite(raw) && raw > 0.0) {
+            const double p10 = std::pow(10.0, std::floor(std::log10(raw)));
+            const double norm = raw / p10;
+            double nice = 1.0;
+            if (norm >= 5.0) nice = 5.0;
+            else if (norm >= 2.0) nice = 2.0;
+            const double step = nice * p10;
+            if (std::isfinite(step) && step > 0.0) return step;
+        }
     }
     return 1.0;
+}
+
+LiveNumericStepInfo inspect_live_numeric_step(bool is_int, const json& cur_val, std::optional<double> min_val,
+                                              std::optional<double> max_val, std::optional<double> explicit_step) {
+    LiveNumericStepInfo info;
+    if (!cur_val.is_number()) return info;
+    const double cur_d = cur_val.get<double>();
+    if (!std::isfinite(cur_d)) return info;
+    if (min_val && !std::isfinite(*min_val)) return info;
+    if (max_val && !std::isfinite(*max_val)) return info;
+    if (min_val && max_val && *min_val > *max_val) return info;
+    if (explicit_step && (!std::isfinite(*explicit_step) || *explicit_step <= 0.0)) return info;
+
+    if (is_int) {
+        constexpr double kSafeMinD = static_cast<double>(kLiveSafeIntMin);
+        constexpr double kSafeMaxD = static_cast<double>(kLiveSafeIntMax);
+
+        std::int64_t lo_i = kLiveSafeIntMin;
+        if (min_val) {
+            if (*min_val > kSafeMaxD) return info;
+            const double lo_d = std::max(kSafeMinD, std::ceil(*min_val));
+            if (!std::isfinite(lo_d) || lo_d > kSafeMaxD) return info;
+            lo_i = static_cast<std::int64_t>(lo_d);
+        }
+
+        std::int64_t hi_i = kLiveSafeIntMax;
+        if (max_val) {
+            if (*max_val < kSafeMinD) return info;
+            const double hi_d = std::min(kSafeMaxD, std::floor(*max_val));
+            if (!std::isfinite(hi_d) || hi_d < kSafeMinD) return info;
+            hi_i = static_cast<std::int64_t>(hi_d);
+        }
+
+        if (lo_i > hi_i) return info;
+
+        double step_d = 1.0;
+        if (explicit_step) {
+            step_d = std::max(1.0, std::round(*explicit_step));
+            if (!std::isfinite(step_d) || step_d <= 0.0) return info;
+        }
+
+        const double dec_candidate = cur_d - step_d;
+        const double inc_candidate = cur_d + step_d;
+        info.valid = true;
+        info.step = step_d;
+        info.int_min = lo_i;
+        info.int_max = hi_i;
+        info.can_dec = std::isfinite(dec_candidate) && cur_d > static_cast<double>(lo_i);
+        info.can_inc = std::isfinite(inc_candidate) && cur_d < static_cast<double>(hi_i);
+        return info;
+    }
+
+    const double step_d = compute_live_number_step(min_val, max_val, explicit_step);
+    if (!std::isfinite(step_d) || step_d <= 0.0) return info;
+
+    const double dec_candidate = cur_d - step_d;
+    const double inc_candidate = cur_d + step_d;
+    const double tol = std::min(1e-12, step_d * 1e-6);
+    info.valid = true;
+    info.step = step_d;
+    info.can_dec = std::isfinite(dec_candidate) && (!min_val || cur_d > *min_val + tol);
+    info.can_inc = std::isfinite(inc_candidate) && (!max_val || cur_d < *max_val - tol);
+    return info;
+}
+
+std::optional<json> step_live_numeric_value(bool is_int, const json& cur_val, std::optional<double> min_val,
+                                            std::optional<double> max_val, std::optional<double> explicit_step,
+                                            int delta_sign) {
+    if (delta_sign == 0) return std::nullopt;
+    const LiveNumericStepInfo info = inspect_live_numeric_step(is_int, cur_val, min_val, max_val, explicit_step);
+    if (!info.valid) return std::nullopt;
+
+    const double cur_d = cur_val.get<double>();
+    double next_d = cur_d + (delta_sign > 0 ? info.step : -info.step);
+    if (!std::isfinite(next_d)) return std::nullopt;
+
+    if (is_int) {
+        if (!info.int_min || !info.int_max || *info.int_min > *info.int_max) return std::nullopt;
+        const double lo_d = static_cast<double>(*info.int_min);
+        const double hi_d = static_cast<double>(*info.int_max);
+        next_d = std::clamp(next_d, lo_d, hi_d);
+        next_d = std::round(next_d);
+        next_d = std::clamp(next_d, lo_d, hi_d);
+        if (!std::isfinite(next_d)) return std::nullopt;
+        return json(static_cast<std::int64_t>(next_d));
+    }
+
+    if (min_val) next_d = std::max(next_d, *min_val);
+    if (max_val) next_d = std::min(next_d, *max_val);
+    if (!std::isfinite(next_d)) return std::nullopt;
+    if (std::fabs(next_d) < 1e-12 && (!min_val || *min_val <= 0.0) && (!max_val || *max_val >= 0.0)) {
+        next_d = 0.0;
+    }
+    return json(next_d);
 }
 
 }  // namespace caliper_host

@@ -95,10 +95,42 @@ struct NodeEditorLiveSnapshot {
     bool has_live_activity() const;
 };
 
-// Collects a live telemetry snapshot solely through public caliper_builder::Session APIs.
-NodeEditorLiveSnapshot capture_node_editor_live_snapshot(caliper_builder::Session& session);
+struct NodeEditorLiveCatalogCache {
+    bool valid = false;
+    std::uint64_t catalog_revision = 0;
+    std::uint64_t document_id = 0;
+    std::string blueprint_text;
+    std::map<std::string, std::optional<LiveCatalogInfo>> described;
 
-// Pure formatting helpers shared by node_editor_draw and unit tests.
+    void clear() {
+        valid = false;
+        catalog_revision = 0;
+        document_id = 0;
+        blueprint_text.clear();
+        described.clear();
+    }
+};
+
+// Collects a live telemetry snapshot solely through public caliper_builder::Session APIs.
+// When `catalog_cache` is non-null, non-live catalog.describe() lookups are cached until
+// catalog.revision() or the open blueprint changes.
+NodeEditorLiveSnapshot capture_node_editor_live_snapshot(
+    caliper_builder::Session& session, NodeEditorLiveCatalogCache* catalog_cache = nullptr);
+
+// Safe exact integer bounds matching ValueStore ([-2^53 + 1, 2^53 - 1]).
+constexpr std::int64_t kLiveSafeIntMin = -9007199254740991LL;
+constexpr std::int64_t kLiveSafeIntMax = 9007199254740991LL;
+
+struct LiveNumericStepInfo {
+    bool valid = false;
+    bool can_dec = false;
+    bool can_inc = false;
+    double step = 1.0;
+    std::optional<std::int64_t> int_min;
+    std::optional<std::int64_t> int_max;
+};
+
+// Pure formatting and numeric step helpers shared by node_editor_draw and unit tests.
 std::string format_live_bytes(std::uint64_t bytes);
 std::string format_live_catalog_badge(const LiveCatalogInfo& info);
 std::string format_live_catalog_tooltip(const LiveCatalogInfo& info);
@@ -108,5 +140,11 @@ std::string format_live_program_badge(const LiveProgramInfo& info);
 std::string format_live_program_tooltip(const LiveProgramInfo& info);
 double compute_live_number_step(std::optional<double> min_val, std::optional<double> max_val,
                                 std::optional<double> explicit_step = std::nullopt);
+LiveNumericStepInfo inspect_live_numeric_step(bool is_int, const nlohmann::json& cur_val,
+                                              std::optional<double> min_val, std::optional<double> max_val,
+                                              std::optional<double> explicit_step = std::nullopt);
+std::optional<nlohmann::json> step_live_numeric_value(bool is_int, const nlohmann::json& cur_val,
+                                                      std::optional<double> min_val, std::optional<double> max_val,
+                                                      std::optional<double> explicit_step, int delta_sign);
 
 }  // namespace caliper_host

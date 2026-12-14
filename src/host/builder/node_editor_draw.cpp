@@ -1234,18 +1234,15 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                         } else if (bp_state->type == caliper_builder::blueprint::StateType::integer ||
                                    bp_state->type == caliper_builder::blueprint::StateType::number) {
                             const bool is_int = bp_state->type == caliper_builder::blueprint::StateType::integer;
-                            const double cur_d = cur_val.is_number() ? cur_val.get<double>() : 0.0;
-                            const double step =
-                                is_int ? 1.0 : compute_live_number_step(bp_state->min, bp_state->max);
-                            const bool can_dec = !bp_state->min || cur_d > *bp_state->min + 1e-12;
-                            const bool can_inc = !bp_state->max || cur_d < *bp_state->max - 1e-12;
+                            const LiveNumericStepInfo step_info =
+                                inspect_live_numeric_step(is_int, cur_val, bp_state->min, bp_state->max);
                             const float gap_btn = std::round(4.0f * s);
                             const float step_w = std::round(22.0f * s);
                             const float val_w = std::max(24.0f * s, inner_w - 2.0f * step_w - 2.0f * gap_btn);
 
                             const auto dec_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
                                                                      "##live.dec", step_w, live_ctrl_h, "-", false,
-                                                                     can_dec);
+                                                                     step_info.can_dec);
                             items["graph:live:" + node.key + ":dec"] = sr(dec_b.rect);
                             ImGui::SameLine(0.0f, gap_btn);
                             ImRect vr;
@@ -1254,32 +1251,18 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                             ImGui::SameLine(0.0f, gap_btn);
                             const auto inc_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
                                                                      "##live.inc", step_w, live_ctrl_h, "+", false,
-                                                                     can_inc);
+                                                                     step_info.can_inc);
                             items["graph:live:" + node.key + ":inc"] = sr(inc_b.rect);
                             if (dec_b.hovered || dec_b.active || dec_b.clicked || inc_b.hovered || inc_b.active ||
                                 inc_b.clicked) {
                                 live_control_interacted = true;
                             }
                             if (dec_b.clicked || inc_b.clicked) {
-                                double next_d = cur_d + (inc_b.clicked ? step : -step);
-                                if (bp_state->min) next_d = std::max(next_d, *bp_state->min);
-                                if (bp_state->max) next_d = std::min(next_d, *bp_state->max);
-                                if (std::fabs(next_d) < 1e-12) next_d = 0.0;
-                                nlohmann::json next_j;
-                                if (is_int) {
-                                    std::int64_t next_i = static_cast<std::int64_t>(std::llround(next_d));
-                                    if (bp_state->min) {
-                                        next_i = std::max(next_i, static_cast<std::int64_t>(std::ceil(*bp_state->min)));
-                                    }
-                                    if (bp_state->max) {
-                                        next_i = std::min(next_i, static_cast<std::int64_t>(std::floor(*bp_state->max)));
-                                    }
-                                    next_j = next_i;
-                                } else {
-                                    next_j = next_d;
+                                if (auto next_j = step_live_numeric_value(is_int, cur_val, bp_state->min, bp_state->max,
+                                                                          std::nullopt, inc_b.clicked ? +1 : -1)) {
+                                    pending_live_action = {PendingLiveAction::Kind::set_state, bp_state->id,
+                                                           std::move(*next_j)};
                                 }
-                                pending_live_action = {PendingLiveAction::Kind::set_state, bp_state->id,
-                                                       std::move(next_j)};
                             }
                         } else {
                             ImRect vr;
@@ -1309,20 +1292,30 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                             } else if (cur_val.is_null()) {
                                 cur_val = bp_control->options.min.value_or(0.0);
                             }
+                            auto tighten_min = [](std::optional<double> a,
+                                                  std::optional<double> b) -> std::optional<double> {
+                                if (!a) return b;
+                                if (!b) return a;
+                                if (!std::isfinite(*a)) return a;
+                                if (!std::isfinite(*b)) return b;
+                                return std::max(*a, *b);
+                            };
+                            auto tighten_max = [](std::optional<double> a,
+                                                  std::optional<double> b) -> std::optional<double> {
+                                if (!a) return b;
+                                if (!b) return a;
+                                if (!std::isfinite(*a)) return a;
+                                if (!std::isfinite(*b)) return b;
+                                return std::min(*a, *b);
+                            };
                             const std::optional<double> min_v =
-                                bp_control->options.min ? bp_control->options.min
-                                                        : (bound_st ? bound_st->min : std::nullopt);
+                                tighten_min(bp_control->options.min, bound_st ? bound_st->min : std::nullopt);
                             const std::optional<double> max_v =
-                                bp_control->options.max ? bp_control->options.max
-                                                        : (bound_st ? bound_st->max : std::nullopt);
+                                tighten_max(bp_control->options.max, bound_st ? bound_st->max : std::nullopt);
                             const bool is_int =
                                 bound_st && bound_st->type == caliper_builder::blueprint::StateType::integer;
-                            const double cur_d = cur_val.is_number() ? cur_val.get<double>() : 0.0;
-                            const double step =
-                                is_int ? std::max(1.0, std::round(bp_control->options.step.value_or(1.0)))
-                                       : compute_live_number_step(min_v, max_v, bp_control->options.step);
-                            const bool can_dec = !min_v || cur_d > *min_v + 1e-12;
-                            const bool can_inc = !max_v || cur_d < *max_v - 1e-12;
+                            const LiveNumericStepInfo step_info =
+                                inspect_live_numeric_step(is_int, cur_val, min_v, max_v, bp_control->options.step);
                             const std::string val_str = format_live_state_value(cur_val);
                             live_node_tooltips[node.key] = "Live control value: " + val_str;
 
@@ -1331,7 +1324,7 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                             const float val_w = std::max(24.0f * s, inner_w - 2.0f * step_w - 2.0f * gap_btn);
                             const auto dec_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
                                                                      "##live.cdec", step_w, live_ctrl_h, "-", false,
-                                                                     can_dec);
+                                                                     step_info.can_dec);
                             items["graph:live:" + node.key + ":dec"] = sr(dec_b.rect);
                             ImGui::SameLine(0.0f, gap_btn);
                             ImRect vr;
@@ -1340,22 +1333,19 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                             ImGui::SameLine(0.0f, gap_btn);
                             const auto inc_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
                                                                      "##live.cinc", step_w, live_ctrl_h, "+", false,
-                                                                     can_inc);
+                                                                     step_info.can_inc);
                             items["graph:live:" + node.key + ":inc"] = sr(inc_b.rect);
                             if (dec_b.hovered || dec_b.active || dec_b.clicked || inc_b.hovered || inc_b.active ||
                                 inc_b.clicked) {
                                 live_control_interacted = true;
                             }
                             if (dec_b.clicked || inc_b.clicked) {
-                                double next_d = cur_d + (inc_b.clicked ? step : -step);
-                                if (min_v) next_d = std::max(next_d, *min_v);
-                                if (max_v) next_d = std::min(next_d, *max_v);
-                                if (std::fabs(next_d) < 1e-12) next_d = 0.0;
-                                nlohmann::json next_j =
-                                    is_int ? nlohmann::json(static_cast<std::int64_t>(std::llround(next_d)))
-                                           : nlohmann::json(next_d);
-                                pending_live_action = {PendingLiveAction::Kind::set_control, bp_control->id,
-                                                       std::move(next_j)};
+                                if (auto next_j = step_live_numeric_value(is_int, cur_val, min_v, max_v,
+                                                                          bp_control->options.step,
+                                                                          inc_b.clicked ? +1 : -1)) {
+                                    pending_live_action = {PendingLiveAction::Kind::set_control, bp_control->id,
+                                                           std::move(*next_j)};
+                                }
                             }
                         } else if (bp_control->kind == caliper_builder::blueprint::ControlKind::button) {
                             std::string btn_label = bp_control->bind;

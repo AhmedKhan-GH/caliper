@@ -29,6 +29,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -87,6 +88,8 @@ public:
 
     cb::CatalogDescribeResult describe(const std::string& id) override {
         std::lock_guard<std::mutex> lock(mu_);
+        ++describe_calls_[id];
+        ++total_describe_calls_;
         cb::CatalogDescribeResult out;
         const auto it = entries_.find(id);
         if (it != entries_.end()) out.entry = it->second;
@@ -104,9 +107,33 @@ public:
         return rev_;
     }
 
+    void bump_revision() {
+        std::lock_guard<std::mutex> lock(mu_);
+        ++rev_;
+    }
+
+    int describe_count(const std::string& id) const {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto it = describe_calls_.find(id);
+        return it == describe_calls_.end() ? 0 : it->second;
+    }
+
+    int total_describe_calls() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return total_describe_calls_;
+    }
+
+    void reset_describe_counts() {
+        std::lock_guard<std::mutex> lock(mu_);
+        describe_calls_.clear();
+        total_describe_calls_ = 0;
+    }
+
 private:
     mutable std::mutex mu_;
     std::map<std::string, cb::CatalogEntry> entries_;
+    std::map<std::string, int> describe_calls_;
+    int total_describe_calls_ = 0;
     std::uint64_t rev_ = 1;
 };
 
@@ -207,6 +234,32 @@ public:
     cb::RunState current;
     std::string last_action;
     int pause_calls = 0;
+};
+
+struct SessionHostsGuard {
+    cb::Session& session;
+    bool clear_program = false;
+    bool clear_draw = false;
+    bool clear_run = false;
+
+    void attach_program(cb::ProgramHost* host) {
+        session.set_program_host(host);
+        clear_program = host != nullptr;
+    }
+    void attach_draw(cb::DrawStatusHost* host) {
+        session.set_draw_host(host);
+        clear_draw = host != nullptr;
+    }
+    void attach_run(cb::RunControl* ctl) {
+        session.set_run_control(ctl);
+        clear_run = ctl != nullptr;
+    }
+
+    ~SessionHostsGuard() {
+        if (clear_run) session.set_run_control(nullptr);
+        if (clear_draw) session.set_draw_host(nullptr);
+        if (clear_program) session.set_program_host(nullptr);
+    }
 };
 
 struct LiveHeadlessImGui {
@@ -324,11 +377,21 @@ cb::CommandResult invoke_ok(cb::Session& session, const std::string& name, json 
 
 TEST_CASE("node_editor_live: SessionBuilderPort live_snapshot covers catalog, cursor, values, and program hosts") {
     const fs::path ws = fresh_ws("snapshot");
+    FakeProgramHost prog_host;
+    FakeDrawStatusHost draw_host;
+    FakeRunControl run_ctl;
+    run_ctl.current.attached = true;
+    run_ctl.current.state = "running";
+
     cb::SessionOptions opts;
     opts.review = cb::ReviewSettings{false, false, false, false, false};
     auto opened = cb::Session::open(ws.string(), opts);
     REQUIRE(!opened.error);
     auto& session = *opened.session;
+    SessionHostsGuard host_guard{session};
+    host_guard.attach_program(&prog_host);
+    host_guard.attach_draw(&draw_host);
+    host_guard.attach_run(&run_ctl);
 
     auto cat = std::make_shared<FakeLiveCatalogProvider>();
     cat->set_entry(make_live_entry("probe.logits", cb::CatalogDtype::f32, {512, 10}, 24.0, 512 * 10 * 4));
@@ -336,15 +399,6 @@ TEST_CASE("node_editor_live: SessionBuilderPort live_snapshot covers catalog, cu
                                    {"Stream dropped 2 frames due to slow consumer"}));
     cat->set_entry(make_live_entry("loss", cb::CatalogDtype::f32, {}, 40.0, 4));
     REQUIRE(!session.catalog().add_provider("fake_live", cat, 10));
-
-    FakeProgramHost prog_host;
-    FakeDrawStatusHost draw_host;
-    FakeRunControl run_ctl;
-    run_ctl.current.attached = true;
-    run_ctl.current.state = "running";
-    session.set_program_host(&prog_host);
-    session.set_draw_host(&draw_host);
-    session.set_run_control(&run_ctl);
 
     const std::string toml = R"toml(
 caliper_blueprint = 4
@@ -603,19 +657,25 @@ panel = "loss_chart"
 
     REQUIRE(snap.programs.count("operator.grad_surf.0") == 1);
     CHECK(snap.programs.at("operator.grad_surf.0").is_running());
-
-    session.set_program_host(nullptr);
-    session.set_draw_host(nullptr);
-    session.set_run_control(nullptr);
 }
 
 TEST_CASE("node_editor_live: headless ImGui overlay renders with 0 ImGui errors and inline live controls skip dirty/undo") {
     const fs::path ws = fresh_ws("headless_overlay");
+    FakeProgramHost prog_host;
+    FakeRunControl run_ctl;
+    run_ctl.current.attached = true;
+    run_ctl.current.control = true;
+    run_ctl.current.state = "running";
+    run_ctl.current.step = 3;
+
     cb::SessionOptions opts;
     opts.review = cb::ReviewSettings{false, false, false, false, false};
     auto opened = cb::Session::open(ws.string(), opts);
     REQUIRE(!opened.error);
     auto& session = *opened.session;
+    SessionHostsGuard host_guard{session};
+    host_guard.attach_program(&prog_host);
+    host_guard.attach_run(&run_ctl);
 
     auto cat = std::make_shared<FakeLiveCatalogProvider>();
     cat->set_entry(make_live_entry("probe.logits", cb::CatalogDtype::f32, {512, 10}, 24.0, 20480));
@@ -623,15 +683,6 @@ TEST_CASE("node_editor_live: headless ImGui overlay renders with 0 ImGui errors 
                                    {"Non-finite values detected"}));
     cat->set_entry(make_live_entry("loss", cb::CatalogDtype::f32, {}, 30.0, 4));
     REQUIRE(!session.catalog().add_provider("fake_live", cat, 10));
-
-    FakeProgramHost prog_host;
-    FakeRunControl run_ctl;
-    run_ctl.current.attached = true;
-    run_ctl.current.control = true;
-    run_ctl.current.state = "running";
-    run_ctl.current.step = 3;
-    session.set_program_host(&prog_host);
-    session.set_run_control(&run_ctl);
 
     const std::string toml = R"toml(
 caliper_blueprint = 4
@@ -855,9 +906,6 @@ panel = "loss_panel"
     INFO("ImGui errors count: " << ui.imgui_errors.size());
     for (const auto& e : ui.imgui_errors) INFO("imgui-error: " << e);
     CHECK(ui.imgui_errors.empty());
-
-    session.set_program_host(nullptr);
-    session.set_run_control(nullptr);
 }
 
 TEST_CASE("node_editor_live: live rewiring on class_separation copy updates panel.data, saves losslessly, and undoes") {
@@ -868,11 +916,15 @@ TEST_CASE("node_editor_live: live rewiring on class_separation copy updates pane
              fs::copy_options::recursive);
     fs::copy(mnist_dir / "pieces", ws / "pieces", fs::copy_options::recursive);
 
+    FakeProgramHost prog_host;
+
     cb::SessionOptions opts;
     opts.review = cb::ReviewSettings{false, false, false, false, false};
     auto opened = cb::Session::open(ws.string(), opts);
     REQUIRE(!opened.error);
     auto& session = *opened.session;
+    SessionHostsGuard host_guard{session};
+    host_guard.attach_program(&prog_host);
 
     auto cat = std::make_shared<FakeLiveCatalogProvider>();
     cat->set_entry(make_live_entry("loss", cb::CatalogDtype::f32, {}, 25.0, 4));
@@ -885,9 +937,6 @@ TEST_CASE("node_editor_live: live rewiring on class_separation copy updates pane
 
     auto data_src = std::make_shared<FakeLiveDataSource>();
     REQUIRE(session.data_sources().set(cb::CatalogKind::live, data_src));
-
-    FakeProgramHost prog_host;
-    session.set_program_host(&prog_host);
 
     // Open a writable user copy of class_separation.
     invoke_ok(session, "instrument.copy", {{"from", "class_separation"}, {"id", "class_sep_live_copy"}});
@@ -996,6 +1045,374 @@ TEST_CASE("node_editor_live: live rewiring on class_separation copy updates pane
           std::vector<std::string>{"loss_history"});
     // Live panel.data immediately reverts to serving live `loss` at step 5 (0.75)!
     check_panel_last_y(0.75);
+}
 
-    session.set_program_host(nullptr);
+TEST_CASE("node_editor_live: live_snapshot skips unannounced live describe and caches non-live describe until revision advances") {
+    const fs::path ws = fresh_ws("catalog_cache");
+    cb::SessionOptions opts;
+    opts.review = cb::ReviewSettings{false, false, false, false, false};
+    auto opened = cb::Session::open(ws.string(), opts);
+    REQUIRE(!opened.error);
+    auto& session = *opened.session;
+
+    auto cat = std::make_shared<FakeLiveCatalogProvider>();
+    cat->set_entry(make_live_entry("loss", cb::CatalogDtype::f32, {}, 30.0, 4));
+
+    cb::CatalogEntry tbl;
+    tbl.id = "table:metrics";
+    tbl.kind = cb::CatalogKind::table;
+    tbl.name = "metrics";
+    tbl.title = "metrics";
+    tbl.rows = 100;
+    tbl.columns = std::vector<cb::CatalogColumn>{{"step", "int64"}, {"loss", "float64"}};
+    cat->set_entry(tbl);
+
+    // Priority 20 sits above LoaderCatalogProvider (priority 10) so every catalog.describe()
+    // hits our counting provider first.
+    REQUIRE(!session.catalog().add_provider("counting_cat", cat, 20));
+
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Catalog Cache Test"
+
+[[source]]
+id = "loss_live"
+catalog = "live:loss"
+
+[[source]]
+id = "pending_live"
+catalog = "live:unannounced_stream"
+
+[[source]]
+id = "metrics_tbl"
+catalog = "table:metrics"
+
+[[source]]
+id = "missing_tbl"
+catalog = "table:missing"
+
+[[panel]]
+id = "tbl_panel"
+primitive = "table"
+bind = { rows = "metrics_tbl" }
+
+[layout]
+panel = "tbl_panel"
+)toml";
+
+    invoke_ok(session, "blueprint.new", {{"title", "Catalog Cache Test"}});
+    invoke_ok(session, "blueprint.set_text", {{"text", toml}});
+
+    BuilderPane::Options po;
+    po.node_editor = true;
+    BuilderPane pane(std::make_unique<SessionBuilderPort>(session), po);
+    pane.set_build_mode(true);
+
+    LiveHeadlessImGui ui(1280.0f, 800.0f);
+    // Warm up Build-mode palette caches (Primitives plans) in Canvas mode first so
+    // describe() counts below isolate Graph-mode live_snapshot() behavior cleanly.
+    ui.draw_frame(pane);
+    cat->reset_describe_counts();
+
+    // First Graph frame: non-live IDs are described once; unannounced live: IDs are never described.
+    pane.set_graph_mode(true);
+    ui.draw_frame(pane);
+    CHECK(cat->describe_count("live:unannounced_stream") == 0);
+    CHECK(cat->describe_count("live:loss") == 0);
+    CHECK(cat->describe_count("table:metrics") == 1);
+    CHECK(cat->describe_count("table:missing") == 1);
+    const int calls_after_first = cat->total_describe_calls();
+    CHECK(calls_after_first == 2);
+
+    // Steady-state Graph frames make zero additional catalog.describe() calls while catalog.revision() is unchanged.
+    for (int i = 0; i < 5; ++i) {
+        ui.draw_frame(pane);
+    }
+    CHECK(cat->describe_count("live:unannounced_stream") == 0);
+    CHECK(cat->describe_count("live:loss") == 0);
+    CHECK(cat->describe_count("table:metrics") == 1);
+    CHECK(cat->describe_count("table:missing") == 1);
+    CHECK(cat->total_describe_calls() == calls_after_first);
+
+    // Verify SessionBuilderPort::live_snapshot() default internal cache and revision invalidation.
+    SessionBuilderPort port(session);
+    cat->reset_describe_counts();
+    const NodeEditorLiveSnapshot s1 = port.live_snapshot();
+    REQUIRE(s1.catalog.count("table:metrics") == 1);
+    REQUIRE(s1.catalog.at("table:metrics").rows.has_value());
+    CHECK(*s1.catalog.at("table:metrics").rows == 100u);
+    CHECK(cat->describe_count("live:unannounced_stream") == 0);
+    CHECK(cat->describe_count("live:loss") == 0);
+    CHECK(cat->describe_count("table:metrics") == 1);
+    CHECK(cat->describe_count("table:missing") == 1);
+
+    const NodeEditorLiveSnapshot s2 = port.live_snapshot();
+    REQUIRE(s2.catalog.count("table:metrics") == 1);
+    CHECK(*s2.catalog.at("table:metrics").rows == 100u);
+    CHECK(cat->describe_count("table:metrics") == 1);
+    CHECK(cat->describe_count("table:missing") == 1);
+
+    // Advancing catalog.revision() invalidates the cache and refreshes non-live metadata once.
+    tbl.rows = 250;
+    cat->set_entry(tbl);
+    const NodeEditorLiveSnapshot s3 = port.live_snapshot();
+    REQUIRE(s3.catalog.count("table:metrics") == 1);
+    REQUIRE(s3.catalog.at("table:metrics").rows.has_value());
+    CHECK(*s3.catalog.at("table:metrics").rows == 250u);
+    CHECK(cat->describe_count("live:unannounced_stream") == 0);
+    CHECK(cat->describe_count("live:loss") == 0);
+    CHECK(cat->describe_count("table:metrics") == 2);
+    CHECK(cat->describe_count("table:missing") == 2);
+
+    // Subsequent steady-state calls at the new revision stay cached.
+    const NodeEditorLiveSnapshot s4 = port.live_snapshot();
+    CHECK(*s4.catalog.at("table:metrics").rows == 250u);
+    CHECK(cat->describe_count("table:metrics") == 2);
+    CHECK(cat->describe_count("table:missing") == 2);
+    CHECK(ui.imgui_errors.empty());
+}
+
+TEST_CASE("node_editor_live: inline numeric safety handles 1e20 integer bounds, NaN, huge steps, and fractional slider min") {
+    const double kNan = std::numeric_limits<double>::quiet_NaN();
+    const double kInf = std::numeric_limits<double>::infinity();
+    const double kHuge = 1.0e308;
+
+    // 1. Huge integer bounds [-1e20, 1e20] clamp safely into ValueStore's exact integer range.
+    {
+        const LiveNumericStepInfo info = inspect_live_numeric_step(true, json(0), -1e20, 1e20);
+        CHECK(info.valid);
+        CHECK(info.can_dec);
+        CHECK(info.can_inc);
+        REQUIRE(info.int_min.has_value());
+        REQUIRE(info.int_max.has_value());
+        CHECK(*info.int_min == kLiveSafeIntMin);
+        CHECK(*info.int_max == kLiveSafeIntMax);
+
+        const auto up = step_live_numeric_value(true, json(0), -1e20, 1e20, std::nullopt, +1);
+        const auto dn = step_live_numeric_value(true, json(0), -1e20, 1e20, std::nullopt, -1);
+        REQUIRE(up.has_value());
+        REQUIRE(dn.has_value());
+        CHECK(up->get<std::int64_t>() == 1);
+        CHECK(dn->get<std::int64_t>() == -1);
+
+        const LiveNumericStepInfo at_max = inspect_live_numeric_step(true, json(kLiveSafeIntMax), -1e20, 1e20);
+        CHECK(at_max.valid);
+        CHECK(at_max.can_dec);
+        CHECK_FALSE(at_max.can_inc);
+        const auto clamped_max = step_live_numeric_value(true, json(kLiveSafeIntMax), -1e20, 1e20, std::nullopt, +1);
+        REQUIRE(clamped_max.has_value());
+        CHECK(clamped_max->get<std::int64_t>() == kLiveSafeIntMax);
+    }
+
+    // 2. NaN / infinity / huge overflow step protection.
+    {
+        CHECK_FALSE(inspect_live_numeric_step(false, json(kNan), 0.0, 10.0).valid);
+        CHECK_FALSE(step_live_numeric_value(false, json(kNan), 0.0, 10.0, 1.0, +1).has_value());
+        CHECK_FALSE(inspect_live_numeric_step(true, json(kNan), 0.0, 10.0).valid);
+        CHECK_FALSE(step_live_numeric_value(true, json(kNan), 0.0, 10.0, 1.0, +1).has_value());
+        CHECK_FALSE(inspect_live_numeric_step(false, json(1.0), kNan, 10.0).valid);
+        CHECK_FALSE(inspect_live_numeric_step(false, json(1.0), 0.0, kInf).valid);
+        CHECK_FALSE(inspect_live_numeric_step(false, json(1.0), 0.0, 10.0, kNan).valid);
+        CHECK_FALSE(inspect_live_numeric_step(false, json(1.0), 0.0, 10.0, kInf).valid);
+        CHECK_FALSE(step_live_numeric_value(false, json(1.0), 0.0, 10.0, kInf, +1).has_value());
+
+        const LiveNumericStepInfo overflow_info =
+            inspect_live_numeric_step(false, json(kHuge), std::nullopt, std::nullopt, kHuge);
+        CHECK(overflow_info.valid);
+        CHECK_FALSE(overflow_info.can_inc);
+        CHECK(overflow_info.can_dec);
+        CHECK_FALSE(step_live_numeric_value(false, json(kHuge), std::nullopt, std::nullopt, kHuge, +1).has_value());
+        const auto ok_dec = step_live_numeric_value(false, json(kHuge), std::nullopt, std::nullopt, kHuge, -1);
+        REQUIRE(ok_dec.has_value());
+        CHECK(std::isfinite(ok_dec->get<double>()));
+    }
+
+    // 3. Fractional bounds on integer states and integer state-bound sliders (ceil(min) / floor(max)).
+    {
+        // Empty integer range: ceil(0.4) == 1 > floor(0.6) == 0
+        const LiveNumericStepInfo empty_range = inspect_live_numeric_step(true, json(1), 0.4, 0.6, 1.0);
+        CHECK_FALSE(empty_range.valid);
+        CHECK_FALSE(empty_range.can_dec);
+        CHECK_FALSE(empty_range.can_inc);
+        CHECK_FALSE(step_live_numeric_value(true, json(1), 0.4, 0.6, 1.0, -1).has_value());
+
+        // min = 0.4 -> int_min = 1, max = 5.6 -> int_max = 5
+        const LiveNumericStepInfo at_min = inspect_live_numeric_step(true, json(1), 0.4, 5.6, 1.0);
+        CHECK(at_min.valid);
+        CHECK_FALSE(at_min.can_dec);
+        CHECK(at_min.can_inc);
+        const auto stayed = step_live_numeric_value(true, json(1), 0.4, 5.6, 1.0, -1);
+        REQUIRE(stayed.has_value());
+        CHECK(stayed->get<std::int64_t>() == 1);
+
+        const LiveNumericStepInfo at_max = inspect_live_numeric_step(true, json(5), 0.4, 5.6, 1.0);
+        CHECK(at_max.valid);
+        CHECK(at_max.can_dec);
+        CHECK_FALSE(at_max.can_inc);
+        const auto stayed_hi = step_live_numeric_value(true, json(5), 0.4, 5.6, 1.0, +1);
+        REQUIRE(stayed_hi.has_value());
+        CHECK(stayed_hi->get<std::int64_t>() == 5);
+    }
+
+    // 4. End-to-end headless ImGui clicks on [-1e20, 1e20] integer state and fractional min = 0.4 integer slider.
+    const fs::path ws = fresh_ws("numeric_safety");
+    cb::SessionOptions opts;
+    opts.review = cb::ReviewSettings{false, false, false, false, false};
+    auto opened = cb::Session::open(ws.string(), opts);
+    REQUIRE(!opened.error);
+    auto& session = *opened.session;
+
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Numeric Safety"
+
+[[state]]
+id = "wide_int"
+type = "integer"
+default = 0
+min = -1e20
+max = 1e20
+
+[[state]]
+id = "frac_int"
+type = "integer"
+default = 2
+min = 0.4
+max = 5.6
+
+[[control]]
+id = "frac_slider"
+kind = "slider"
+bind = "state:frac_int"
+options = { min = 0.4, max = 5.6, step = 1.0 }
+
+[[panel]]
+id = "info"
+primitive = "text"
+options = { text = "numeric safety" }
+
+[layout]
+panel = "info"
+)toml";
+
+    invoke_ok(session, "blueprint.new", {{"title", "Numeric Safety"}});
+    invoke_ok(session, "blueprint.set_text", {{"text", toml}});
+
+    BuilderPane::Options po;
+    po.node_editor = true;
+    BuilderPane pane(std::make_unique<SessionBuilderPort>(session), po);
+    pane.set_build_mode(true);
+    pane.set_graph_mode(true);
+
+    LiveHeadlessImGui ui(1600.0f, 1200.0f);
+    ui.draw_frame(pane);
+    ui.draw_frame(pane);
+
+    auto read_state = [&](const std::string& id) {
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = id;
+        return session.values().value(ref);
+    };
+
+    BlueprintRect r;
+    REQUIRE(pane.item_rect("graph:live:state:wide_int:inc", &r));
+    ui.click_rect(pane, r);
+    CHECK(read_state("wide_int") == 1);
+    CHECK_FALSE(pane.error());
+
+    REQUIRE(pane.item_rect("graph:live:state:wide_int:dec", &r));
+    ui.click_rect(pane, r);
+    CHECK(read_state("wide_int") == 0);
+    CHECK_FALSE(pane.error());
+
+    REQUIRE(pane.item_rect("graph:live:control:frac_slider:dec", &r));
+    ui.click_rect(pane, r);
+    CHECK(read_state("frac_int") == 1);
+    CHECK_FALSE(pane.error());
+
+    // At 1 with min = 0.4, clicking '-' stays cleanly at 1 and never sends 0 or raises an error.
+    REQUIRE(pane.item_rect("graph:live:control:frac_slider:dec", &r));
+    ui.click_rect(pane, r);
+    CHECK(read_state("frac_int") == 1);
+    CHECK_FALSE(pane.error());
+    CHECK(ui.imgui_errors.empty());
+}
+
+TEST_CASE("node_editor_live: graph_trigger_live_control reads fresh run_state when paused without an intervening draw_body frame") {
+    const fs::path ws = fresh_ws("pause_fresh_state");
+    FakeRunControl run_ctl;
+    run_ctl.current.attached = true;
+    run_ctl.current.control = true;
+    run_ctl.current.state = "paused";
+    cb::RunAction reset_action;
+    reset_action.name = "reset";
+    run_ctl.current.actions = {reset_action};
+
+    cb::SessionOptions opts;
+    opts.review = cb::ReviewSettings{false, false, false, false, false};
+    auto opened = cb::Session::open(ws.string(), opts);
+    REQUIRE(!opened.error);
+    auto& session = *opened.session;
+    SessionHostsGuard host_guard{session};
+    host_guard.attach_run(&run_ctl);
+
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Pause Trigger Fresh State"
+
+[[control]]
+id = "pause_btn"
+kind = "button"
+bind = "run:pause"
+
+[[control]]
+id = "reset_btn"
+kind = "button"
+bind = "action:reset"
+
+[[panel]]
+id = "info"
+primitive = "text"
+options = { text = "pause trigger" }
+
+[layout]
+panel = "info"
+)toml";
+
+    invoke_ok(session, "blueprint.new", {{"title", "Pause Trigger Fresh State"}});
+    invoke_ok(session, "blueprint.set_text", {{"text", toml}});
+
+    BuilderPane::Options po;
+    po.node_editor = true;
+    BuilderPane pane(std::make_unique<SessionBuilderPort>(session), po);
+    pane.set_build_mode(true);
+
+    // 1. Draw a Canvas frame (non-Graph mode) so BuilderPane::draw_ is allocated with an
+    //    empty live_snapshot, then trigger run:pause directly while paused -> must send "resume".
+    LiveHeadlessImGui ui(1280.0f, 800.0f);
+    ui.draw_frame(pane);
+    REQUIRE(pane.graph_trigger_live_control("pause_btn"));
+    CHECK(run_ctl.pause_calls == 1);
+    CHECK(run_ctl.current.state == "running");
+
+    // 2. Draw a Graph frame while running (draw_->live_snapshot.run_state == "running"), then
+    //    transition the script to "paused" externally WITHOUT another draw_body frame.
+    pane.set_graph_mode(true);
+    ui.draw_frame(pane);
+    run_ctl.current.state = "paused";
+    REQUIRE(pane.graph_trigger_live_control("pause_btn"));
+    CHECK(run_ctl.pause_calls == 2);
+    CHECK(run_ctl.current.state == "running");
+
+    // 3. Action button triggers run.action cleanly as well.
+    REQUIRE(pane.graph_trigger_live_control("reset_btn"));
+    CHECK(run_ctl.last_action == "reset");
+    CHECK(ui.imgui_errors.empty());
 }

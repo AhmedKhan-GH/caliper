@@ -123,6 +123,7 @@ struct BuilderPane::Draw {
     float strip_px = 0.0f;
     bool canvas_hovered = false;
     NodeEditorState graph;
+    NodeEditorLiveCatalogCache live_catalog_cache;
     NodeEditorLiveSnapshot live_snapshot;
 
     void item(const std::string& name, const ImRect& r) { items[name] = sr(r); }
@@ -570,7 +571,12 @@ void BuilderPane::draw_body(const ImRect& area, BlueprintRuntime& runtime, const
         size_t node_count = 0;
         size_t edge_count = 0;
         const bool has_saved_layout = open_ && blueprint_has_node_editor_layout(open_->blueprint);
-        d.live_snapshot = (graph_mode() && port_->ready()) ? port_->live_snapshot() : NodeEditorLiveSnapshot{};
+        if (graph_mode() && port_->ready()) {
+            d.live_snapshot = port_->live_snapshot(&d.live_catalog_cache);
+        } else {
+            d.live_snapshot = NodeEditorLiveSnapshot{};
+            d.live_catalog_cache.clear();
+        }
         if (graph_mode() && open_) {
             d.graph.ensure_projected(open_->blueprint, open_->text, &pieces_, pieces_revision_, look.text_scale,
                                      open_->document_id, open_->id.value_or(""));
@@ -1059,7 +1065,8 @@ bool BuilderPane::graph_trigger_live_control(const std::string& control_id) {
     cb::CommandInvocation inv;
     inv.origin = cb::CommandOrigin::ui;
     if (ctl->bind == "run:pause") {
-        const std::string state = draw_ ? draw_->live_snapshot.run_state : port_->live_snapshot().run_state;
+        std::string state = port_->live_snapshot(draw_ ? &draw_->live_catalog_cache : nullptr).run_state;
+        if (state.empty() && draw_) state = draw_->live_snapshot.run_state;
         inv.name = "run.pause";
         inv.args = {{"op", state == "paused" ? "resume" : "pause"}};
     } else if (ctl->bind.rfind("action:", 0) == 0) {

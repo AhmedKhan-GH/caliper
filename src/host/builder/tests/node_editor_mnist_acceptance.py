@@ -2,13 +2,13 @@
 """End-to-end real-model MNIST acceptance test for the M19 Node Editor.
 
 Drives the hidden Caliper App with CALIPER_NODE_EDITOR=1 over caliper-mcp and
-CALIPER_TEST_BLUEPRINT_UI while a real PyTorch MPS MNIST training run streams
-live tensors:
+CALIPER_TEST_BLUEPRINT_UI while a real PyTorch GPU (MPS on macOS, CUDA on
+Linux) MNIST training run streams live tensors:
 
 1. Copies examples/mnist/ into an isolated workspace, creates a writable user
    copy of class_separation, adds a live loss_history window source and a
    live_curve series panel, and saves the copy.
-2. Starts python/caliper/examples/mnist.py on MPS (--probe-every 1
+2. Starts python/caliper/examples/mnist.py on the platform GPU (--probe-every 1
    --probe-size 512 --seed 1 --pace 0.02) and waits for live MNIST catalog
    views (loss, accuracy, probe.class_separation.{logits,labels,images},
    conv1.filters, fc1.weight.hist) and advancing steps (>= 3).
@@ -16,7 +16,7 @@ live tensors:
    badges and pins are drawn, performs a real mouse pin-to-pin drag from
    source:accuracy_history.out to panel:live_curve.y, clicks the inline live
    state increment button on state:selected_digit, and captures an offscreen
-   Metal PNG screenshot (live_mnist_wired.png).
+   PNG screenshot (live_mnist_wired.png).
 4. Verifies via MCP while MNIST keeps advancing steps that live_curve hot-reloaded
    and streams live advancing points for both loss_history and accuracy_history,
    state:selected_digit incremented to 260, and both MNIST UI pieces stay ready.
@@ -24,8 +24,10 @@ live tensors:
    (Shift+Cmd+Z) and verifies accuracy_history returns live, triggers Save, and
    verifies the saved .blueprint.toml round-trips losslessly on disk.
 
-Exits 77 when Metal/MPS, torch/torchvision, native modules (_netio/_producer),
-or the cached MNIST dataset are unavailable, unless CALIPER_REQUIRE_GPU=1.
+Exits 77 under --ctest (or 2 standalone) when the platform GPU device
+(Metal/MPS on macOS, CUDA on Linux), torch/torchvision, native modules
+(_netio/_producer), or the cached MNIST dataset are unavailable, unless
+CALIPER_REQUIRE_GPU=1.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -352,6 +355,15 @@ def drive(args) -> dict:
         )
         if gpu.returncode != 0:
             raise Skip("this machine has no Metal/MPS device")
+        device = "mps"
+    else:
+        gpu = subprocess.run(
+            [args.python, "-c", "import torch; raise SystemExit(0 if torch.cuda.is_available() else 3)"],
+            env=env, capture_output=True, text=True,
+        )
+        if gpu.returncode != 0:
+            raise Skip("this machine has no CUDA device")
+        device = "cuda"
 
     data_dir = Path(args.data_dir).expanduser().resolve()
     if not (data_dir / "MNIST" / "raw").exists():
@@ -360,87 +372,91 @@ def drive(args) -> dict:
     work = Path(args.work).resolve()
     if work.exists():
         shutil.rmtree(work)
-    (work / "data").mkdir(parents=True)
-    (work / "user").mkdir()
-    shots_dir = work / "shots"
-    shots_dir.mkdir()
+    work_created = False
     ws = work / "workspace"
-    ws.mkdir()
-    capture_dir = Path(args.capture_dir).resolve()
-    capture_dir.mkdir(parents=True, exist_ok=True)
-
-    shutil.copy2(EXAMPLE_DIR / "demo.toml", ws / "demo.toml")
-    shutil.copy2(EXAMPLE_DIR / "mnist.py", ws / "mnist.py")
-    shutil.copytree(EXAMPLE_DIR / "instruments", ws / "instruments")
-    shutil.copytree(EXAMPLE_DIR / "pieces", ws / "pieces")
-
-    approvals = work / "approvals.txt"
-    approvals.write_text("", encoding="utf-8")
-    app_log = work / "app.log"
-
-    gate_enter_graph = work / "gate-enter-graph"
-    gate_wired_done = work / "gate-wired-done"
-    gate_undo = work / "gate-undo"
-    gate_undone = work / "gate-undone"
-    gate_redo = work / "gate-redo"
-    gate_saved = work / "gate-saved"
-    gate_quit = work / "gate-quit"
-
-    ui_script = "; ".join([
-        "setup dismiss",
-        f"patience {args.limit_s:g}",
-        f"wait-file {gate_enter_graph}",
-        "page blueprint",
-        "click bar:build",
-        "click bar:graph",
-        "item graph:live:status present",
-        "item graph:node:catalog:live:loss present",
-        "item graph:pin:source:accuracy_history:out present",
-        "item graph:pin:panel:live_curve:y present",
-        "item graph:live:state:selected_digit:inc present",
-        "drag graph:pin:source:accuracy_history:out to graph:pin:panel:live_curve:y steps 10",
-        "click graph:live:state:selected_digit:inc",
-        "leave",
-        "wait 3",
-        "shot live_mnist_wired",
-        f"touch {gate_wired_done}",
-        f"wait-file {gate_undo}",
-        "key cmd+z",
-        "wait 2",
-        f"touch {gate_undone}",
-        f"wait-file {gate_redo}",
-        "key cmd+shift+z",
-        "wait 2",
-        "click bar:save",
-        "wait 3",
-        f"touch {gate_saved}",
-        f"wait-file {gate_quit}",
-        "quit",
-    ])
-
-    app_env = dict(env)
-    app_env.update({
-        CALIPER_NODE_EDITOR: "1",
-        CALIPER_AGENT_OFFLINE: "1",
-        CALIPER_HIDDEN: "1",
-        CALIPER_DATA_DIR: str(work / "data"),
-        CALIPER_USER_INSTRUMENTS_DIR: str(work / "user"),
-        CALIPER_WINDOW_SIZE: "1600x1100",
-        CALIPER_WORKSPACE: str(ws),
-        CALIPER_RUN_PYTHON: args.python,
-        CALIPER_MNIST_DATA_DIR: str(data_dir),
-        CALIPER_TEST_APPROVALS: str(approvals),
-        CALIPER_TEST_BLUEPRINT_UI: ui_script,
-        CALIPER_TEST_BLUEPRINT_UI_SHOTS: str(shots_dir),
-    })
-
     procs: list[subprocess.Popen] = []
     mcp: McpClient | None = None
     pids: set[int] = set()
     run_id: str | None = None
-    transcript = open(work / "transcript.jsonl", "w", encoding="utf-8")
-    alog_fh = open(app_log, "w", encoding="utf-8")
+    transcript = None
+    alog_fh = None
     try:
+        (work / "data").mkdir(parents=True)
+        work_created = True
+        (work / "user").mkdir()
+        shots_dir = work / "shots"
+        shots_dir.mkdir()
+        ws.mkdir()
+        capture_dir = Path(args.capture_dir).resolve()
+        capture_dir.mkdir(parents=True, exist_ok=True)
+
+        shutil.copy2(EXAMPLE_DIR / "demo.toml", ws / "demo.toml")
+        shutil.copy2(EXAMPLE_DIR / "mnist.py", ws / "mnist.py")
+        shutil.copytree(EXAMPLE_DIR / "instruments", ws / "instruments")
+        shutil.copytree(EXAMPLE_DIR / "pieces", ws / "pieces")
+
+        approvals = work / "approvals.txt"
+        approvals.write_text("", encoding="utf-8")
+        app_log = work / "app.log"
+
+        gate_enter_graph = work / "gate-enter-graph"
+        gate_wired_done = work / "gate-wired-done"
+        gate_undo = work / "gate-undo"
+        gate_undone = work / "gate-undone"
+        gate_redo = work / "gate-redo"
+        gate_saved = work / "gate-saved"
+        gate_quit = work / "gate-quit"
+
+        ui_script = "; ".join([
+            "setup dismiss",
+            f"patience {args.limit_s:g}",
+            f"wait-file {gate_enter_graph}",
+            "page blueprint",
+            "click bar:build",
+            "click bar:graph",
+            "item graph:live:status present",
+            "item graph:node:catalog:live:loss present",
+            "item graph:pin:source:accuracy_history:out present",
+            "item graph:pin:panel:live_curve:y present",
+            "item graph:live:state:selected_digit:inc present",
+            "drag graph:pin:source:accuracy_history:out to graph:pin:panel:live_curve:y steps 10",
+            "click graph:live:state:selected_digit:inc",
+            "leave",
+            "wait 3",
+            "shot live_mnist_wired",
+            f"touch {gate_wired_done}",
+            f"wait-file {gate_undo}",
+            "key cmd+z",
+            "wait 2",
+            f"touch {gate_undone}",
+            f"wait-file {gate_redo}",
+            "key cmd+shift+z",
+            "wait 2",
+            "click bar:save",
+            "wait 3",
+            f"touch {gate_saved}",
+            f"wait-file {gate_quit}",
+            "quit",
+        ])
+
+        app_env = dict(env)
+        app_env.update({
+            CALIPER_NODE_EDITOR: "1",
+            CALIPER_AGENT_OFFLINE: "1",
+            CALIPER_HIDDEN: "1",
+            CALIPER_DATA_DIR: str(work / "data"),
+            CALIPER_USER_INSTRUMENTS_DIR: str(work / "user"),
+            CALIPER_WINDOW_SIZE: "1600x1100",
+            CALIPER_WORKSPACE: str(ws),
+            CALIPER_RUN_PYTHON: args.python,
+            CALIPER_MNIST_DATA_DIR: str(data_dir),
+            CALIPER_TEST_APPROVALS: str(approvals),
+            CALIPER_TEST_BLUEPRINT_UI: ui_script,
+            CALIPER_TEST_BLUEPRINT_UI_SHOTS: str(shots_dir),
+        })
+
+        transcript = open(work / "transcript.jsonl", "w", encoding="utf-8")
+        alog_fh = open(app_log, "w", encoding="utf-8")
         app = subprocess.Popen(
             [app_exe, "--hidden", "--api", "--api-port", "0"],
             env=app_env, stdout=alog_fh, stderr=subprocess.STDOUT, text=True,
@@ -454,7 +470,7 @@ def drive(args) -> dict:
                 alog_fh.flush()
                 log_txt = app_log.read_text(errors="replace")
                 if "no Metal device" in log_txt or "renderer could not start" in log_txt:
-                    raise Skip("this machine has no Metal device")
+                    raise Skip("this machine has no usable GPU renderer")
                 raise Fail(f"caliper exited early ({app.returncode}):\n{log_txt[-1500:]}")
             if time.monotonic() > deadline:
                 raise Fail("caliper wrote no api.json within 90 s")
@@ -484,12 +500,12 @@ def drive(args) -> dict:
         })
         s.call("instrument_save", {"overwrite": True})
 
-        # 2. Start real live PyTorch MPS run of mnist.py and wait for all live views and steps >= 3.
+        # 2. Start real live PyTorch GPU run of mnist.py and wait for all live views and steps >= 3.
         started = s.call("run_start", {
             "script": "mnist.py",
             "args": [
                 "--mode", "app",
-                "--device", "mps",
+                "--device", device,
                 "--probe-every", "1",
                 "--probe-size", "512",
                 "--seed", "1",
@@ -500,7 +516,7 @@ def drive(args) -> dict:
         run_id = started["run"]["id"]
         pids.update(pids_of(ws / "mnist.py"))
         s.until(
-            "MNIST MPS run attached",
+            f"MNIST {device.upper()} run attached",
             lambda: (lambda r: r and r["state"] == "running" and r.get("attached"))(s.runs().get(run_id)),
             90.0,
         )
@@ -669,31 +685,78 @@ def drive(args) -> dict:
             "distinct_colors": distinct,
         }
     finally:
-        if mcp is not None:
-            mcp.close()
+        primary_exc = sys.exc_info()[0]
+        try:
+            pids.update(pids_of(ws / "mnist.py"))
+        except Exception:
+            pass
+        if mcp is not None and mcp.p.stdin is not None:
+            try:
+                mcp.p.stdin.close()
+            except Exception:
+                pass
         for p in reversed(procs):
-            stop_proc(p)
-        transcript.close()
-        alog_fh.close()
+            try:
+                stop_proc(p)
+            except Exception:
+                pass
+        if mcp is not None:
+            try:
+                mcp.close()
+            except Exception:
+                pass
+        if transcript is not None:
+            try:
+                transcript.close()
+            except Exception:
+                pass
+        if alog_fh is not None:
+            try:
+                alog_fh.close()
+            except Exception:
+                pass
+        try:
+            pids.update(pids_of(ws / "mnist.py"))
+        except Exception:
+            pass
+        for pid in list(pids):
+            if alive(pid):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
         deadline = time.monotonic() + 10.0
         while any(alive(pid) for pid in pids) and time.monotonic() < deadline:
             time.sleep(0.05)
-        for pid in pids:
-            if alive(pid):
-                try:
-                    os.kill(pid, 9)
-                except OSError:
-                    pass
+        left = [pid for pid in pids if alive(pid)]
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if left:
+            kill_deadline = time.monotonic() + 3.0
+            while any(alive(pid) for pid in left) and time.monotonic() < kill_deadline:
+                time.sleep(0.05)
+        survivors = [pid for pid in pids if alive(pid)]
+        if work_created and not args.keep_work and work.exists():
+            try:
+                shutil.rmtree(work)
+            except Exception:
+                pass
+        if (left or survivors) and primary_exc is None:
+            raise Fail(f"MNIST child process survived shutdown: {survivors or left}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("capture_dir", nargs="?", default=str(ROOT / "node-editor-mnist-captures"))
+    parser.add_argument("capture_dir", nargs="?", default=str(ROOT / "build" / "node-editor-mnist-captures"))
     parser.add_argument("--app", default=None)
     parser.add_argument("--mcp", default=None)
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
-    parser.add_argument("--work", default=str(ROOT / "node-editor-mnist-work"))
+    parser.add_argument("--work", default=str(ROOT / "build" / "node-editor-mnist-work"))
+    parser.add_argument("--keep-work", action="store_true", help="keep temporary work directory after the run")
     parser.add_argument("--limit-s", type=float, default=240.0)
     parser.add_argument("--ctest", action="store_true")
     args = parser.parse_args()
@@ -706,7 +769,7 @@ def main() -> int:
             print(f"caliper_node_editor_mnist_acceptance FAILED (CALIPER_REQUIRE_GPU=1): {exc}", file=sys.stderr)
             return 1
         print(f"caliper_node_editor_mnist_acceptance skipped: {exc}")
-        return 77
+        return 77 if args.ctest else 2
     except Fail as exc:
         print(f"caliper_node_editor_mnist_acceptance FAILED: {exc}", file=sys.stderr)
         return 1
