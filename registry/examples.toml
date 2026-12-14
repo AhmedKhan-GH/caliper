@@ -32,8 +32,8 @@ playback = ""
 [entries.stable_diffusion]
 id = "ai.caliperapp.stable-diffusion"
 title = "Stable Diffusion"
-question = "Which parts of the U-Net carry the most activity, where does each prompt word land, and what does a LoRA fork change?"
-summary = "Stable Diffusion provides three single-question views in Caliper App: Model 3D (U-Net), Word Attribution, and Fine-Tune. A live per-step stream publishes 18 activation slabs, clean-image x0 previews, and DAAM word maps across all 51 PNDM evaluations. In Model 3D and Word Attribution, users inspect active U-Net slabs and continuous word focus while inference runs. In Fine-Tune, Caliper App runs a hosted LoRA fine-tune and forks a second run from an adapter-only checkpoint to compare outputs."
+question = "Where does the U-Net respond to each prompt word, and how does the learning rate affect LoRA samples?"
+summary = "On a Mac, Model 3D shows 18 U-Net activation slabs and clean-image previews across 51 PNDM evaluations. Word Attribution shows DAAM maps for each prompt word. Fine-Tune compares samples, adapter norms and loss from two LoRA runs. An NVIDIA GB10 can also run capture and LoRA training on CUDA and stream the results to Caliper Web."
 repository = "https://github.com/AhmedKhan-GH/caliper-stable-diffusion"
 commit = "9ed1b974f305408330ace30eeb30dd503495d9da"
 caliper_min = "b8f42403b"
@@ -41,15 +41,16 @@ requirements = [
     "For all three views, run Caliper App and the producer on an Apple Silicon Mac with Metal (MPS).",
     "For remote capture and LoRA training, use an NVIDIA GB10 with Linux aarch64 and CUDA. Connect Caliper Web on a Mac through an SSH tunnel.",
     "Python 3.12 and Caliper Py (caliper[torch]) on the producer, with ffmpeg for video export",
-    "Caliper commit b8f42403b or later",
-    "About 4.5 GB of free disk space for the environment, outputs, and the 2.7 GB fp16 stable-diffusion-v1-5/stable-diffusion-v1-5 snapshot (CreativeML OpenRAIL-M)",
+    "Caliper App and Caliper Py from commit b8f42403b or later for the Mac demo",
+    "About 4.5 GB of free disk space on the Mac for the environment, outputs, and the 2.7 GB fp16 stable-diffusion-v1-5/stable-diffusion-v1-5 snapshot (CreativeML OpenRAIL-M)",
     "Example code under Apache-2.0 license",
 ]
 run_steps = [
     { summary = "On the Mac, install Stable Diffusion through Demo Manager and accept the model license.", command = "caliper demo install stable-diffusion --accept-license" },
-    { summary = "Load env.sh and stream a 50-step capture live into Caliper App.", command = "source \"$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh\"\ncaliper-diffusion --live --with-daam --wait-viewer 30 --hold-seconds 60 \\\n  --output \"$HOME/caliper-sd-capture\"" },
-    { summary = "Open the live U-Net or Word Attribution view in Caliper App (or pass --view finetune against workspace fine-tune runs).", command = "python -m caliper_diffusion.app \\\n  --caliper-bin /Applications/Caliper.app/Contents/MacOS/caliper \\\n  --workspace \"$HOME/caliper-sd-ws\" \\\n  --data-dir \"$HOME/caliper-sd-data\" \\\n  --url \"http://127.0.0.1:<port>/?token=<token>\" \\\n  --view unet --check --out \"$HOME/unet.png\"" },
-    { summary = "Run the unattended three-view demo. It downloads the 24 NOAA photos from finetune/noaa-photos.json (about 133 MB) before it starts. Pass --noaa-dir to use photos already on disk, or --synthetic for an offline check.", command = "caliper-diffusion-demo \\\n  --output-dir \"$HOME/caliper-sd-demo\"" },
+    { summary = "Load the demo environment and start Caliper App with its local API. On Home, choose Demos > Stable Diffusion > Launch.", command = "data=\"${CALIPER_DATA_DIR:-$HOME/Library/Application Support/Caliper}\"\nsource \"$data/demos/stable-diffusion/env.sh\"\nCALIPER_RUN_PYTHON=\"$VIRTUAL_ENV/bin/python\" caliper --api &" },
+    { summary = "In the same terminal, start the capture. Attach to the stream from Sessions and open the demo again.", command = "caliper-diffusion --live --with-daam --no-export --wait-viewer 30 --hold-seconds 60" },
+    { summary = "For an optional PNG during capture, use the live URL in a second terminal with the demo environment active.", command = "python -m caliper_diffusion.app \\\n  --caliper-bin /Applications/Caliper.app/Contents/MacOS/caliper \\\n  --workspace \"$HOME/caliper-sd-ws\" \\\n  --data-dir \"$HOME/caliper-sd-data\" \\\n  --url \"http://127.0.0.1:<port>/?token=<token>\" \\\n  --view unet --check --out \"$HOME/unet.png\"" },
+    { summary = "After capture, open Fine-Tune. Run this command in the same terminal and approve each run in the app.", command = "python - \"$data/api.json\" <<'PY'\nimport sys\nfrom caliper_diffusion.hosted_finetune import ApiClient, HostedFinetuneController\n\ncontroller = HostedFinetuneController(ApiClient(sys.argv[1]))\nfor run_id, lr in [(\"finetune-1\", 1e-4), (\"finetune-2\", 1e-3)]:\n    controller.start_finetune(run_id=run_id, steps=200, sample_every=50, params={\"lr\": lr})\n    controller.wait_for_completion([run_id])\nPY" },
 ]
 media = { poster = "docs/assets/examples/stable-diffusion.jpg", video = "" }
 playback = ""
