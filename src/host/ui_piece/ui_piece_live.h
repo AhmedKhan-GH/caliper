@@ -34,7 +34,17 @@ private:
         UiPanelDrawOutput output;
         std::shared_ptr<UiFrameInput> sources;
         std::shared_ptr<const UiSceneProvider::SourceSnapshot> scene;
+        std::set<std::string> state_reads;
+        std::set<std::string> key_space_reads;
         std::uint64_t dismissal = 0;
+    };
+    struct PendingScan {
+        caliper::LoadStage stage{caliper::LoadStageId::scan, {}};
+        UiFrameInput source;
+        std::vector<UiStateWrite> state_writes;
+        std::vector<UiCommandCall> commands;
+        std::set<std::string> state_reads;
+        std::set<std::string> key_space_reads;
     };
 
     void cancel(std::exception_ptr failure = {});
@@ -65,6 +75,7 @@ private:
     bool mask_open_ = false;
     bool retry_ = false;
     nlohmann::json scan_ = nlohmann::json::object();
+    std::optional<PendingScan> pending_scan_;
 };
 
 } // namespace caliper_ui

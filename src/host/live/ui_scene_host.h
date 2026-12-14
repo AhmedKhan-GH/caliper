@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -100,6 +101,7 @@ public:
     void flush_key_masks();
     bool begin_key_mask_frame() override;
     void finish_key_mask_frame(bool commit) override;
+    void skip_key_mask_merge(const std::set<std::string>& spaces) override;
     std::uint64_t key_mask_readback_bytes() const override;
     std::uint64_t key_mask_memory() const override;
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;

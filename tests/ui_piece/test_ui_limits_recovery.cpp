@@ -2350,9 +2350,8 @@ end }
     const auto out = draw();
     REQUIRE_FALSE(out.loading);
     REQUIRE(host.frames_drawn() == 1);
-    REQUIRE(out.state_writes.size() == 1);
-    CHECK(out.state_writes.front().id == "probe_y");
-    CHECK(out.state_writes.front().value == 21);
+    // probe_x and probe_y were written together in the stale frame; drop both so related keys cannot mix.
+    CHECK(out.state_writes.empty());
 }
 
 TEST_CASE("ui_piece: upload completion precedes whole-frame publication") {
@@ -2824,5 +2823,293 @@ return {
         CHECK(draw_data_visible_color_order(ImGui::GetDrawData(), 0xFF2266CCu).found);
         CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), 0xFF228844u));
         CHECK_FALSE(draw_data_has_color(ImGui::GetDrawData(), sternbild::col::status_wait));
+    }
+}
+
+TEST_CASE("ui_piece: UiVm records state_reads and key_space_reads per frame") {
+    caliper_ui::UiVm vm;
+    REQUIRE_MESSAGE(vm.load(R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local step_mode = state.get("mode")
+    if step_mode == "specific" then
+        local _a = state.get("present_key")
+        local _b = state.get("missing_key")
+        local _s = picks.selection("items")
+        local _c = picks.count("cloud")
+        local _v = picks.version("ver_space")
+    else
+        local _any = picks.selection()
+    end
+    ui.text("Reads")
+end }
+)luau"), vm.diagnostic().message);
+
+    struct NullBackend final : caliper_ui::UiBackend {
+        void text(std::string_view, bool, bool) override {}
+        bool button(std::string_view, float, float) override { return false; }
+        std::pair<double, bool> slider(std::string_view, double v, double, double) override { return {v, false}; }
+        std::pair<bool, bool> checkbox(std::string_view, bool v) override { return {v, false}; }
+        bool plot_begin(std::string_view, const caliper_ui::UiPlotOptions&) override { return true; }
+        void plot_line(std::string_view, const double*, const double*, std::size_t) override {}
+        void plot_finish() override {}
+    } backend;
+
+    caliper_ui::UiFrameInput input;
+    input.states = {{"mode", "specific"}, {"present_key", 42}, {"unread_key", 99}};
+    const auto res1 = vm.frame(input, backend);
+    REQUIRE_MESSAGE(res1.ok(), res1.error.message);
+    CHECK(res1.state_reads.count("mode") == 1);
+    CHECK(res1.state_reads.count("present_key") == 1);
+    CHECK(res1.state_reads.count("missing_key") == 1);
+    CHECK(res1.state_reads.count("unread_key") == 0);
+    CHECK(res1.key_space_reads.count("items") == 1);
+    CHECK(res1.key_space_reads.count("cloud") == 1);
+    CHECK(res1.key_space_reads.count("ver_space") == 1);
+    CHECK(res1.key_space_reads.count("") == 0);
+
+    // Next frame resets read sets and records wildcard selection read.
+    input.states["mode"] = "wildcard";
+    const auto res2 = vm.frame(input, backend);
+    REQUIRE_MESSAGE(res2.ok(), res2.error.message);
+    CHECK(res2.state_reads == std::set<std::string>{"mode"});
+    CHECK(res2.key_space_reads == std::set<std::string>{""});
+}
+
+TEST_CASE("ui_piece: a held upload filters stale pick writes, commands, and paired state writes") {
+    struct UploadProvider final : caliper_ui::UiSceneProvider {
+        bool complete = false;
+        std::function<bool()> end_panel_frame() override { return [this] { return complete; }; }
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+            const caliper_ui::UiSceneOpts&, const caliper_ui::UiCanvasInput&,
+            const caliper_ui::UiLookColors&) override { return {}; }
+        void stage_points(std::string_view, const caliper_ui::UiScenePoints&) override {}
+        void stage_lines(std::string_view, const caliper_ui::UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        caliper_ui::UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    };
+
+    auto make_pick = [](std::string space, std::int64_t key) {
+        caliper_ui::UiPickData pk;
+        pk.space = std::move(space);
+        pk.key = caliper_ui::UiPickKey::from_int(key);
+        pk.keys = {*pk.key};
+        pk.index = key;
+        return pk;
+    };
+
+    SUBCASE("pick writes drop on external edit to target space and survive when uncontested") {
+        UploadProvider provider;
+        HeadlessImGui ui;
+        caliper_ui::UiPanelHost host;
+        host.set_scene_provider(&provider);
+        host.set_piece("upload_pick", "upload_pick", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    picks.select({ space = "items", key = 2 })
+end }
+)luau");
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "upload_panel";
+        input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+        input.key_spaces["items"].selection = make_pick("items", 0);
+        input.key_spaces["items"].selection_seq = 1;
+        input.key_spaces["other"].selection = make_pick("other", 10);
+        input.key_spaces["other"].selection_seq = 1;
+        auto draw = [&] {
+            ui.new_frame();
+            ImGui::Begin("Upload Pick");
+            auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            return out;
+        };
+
+        const auto waiting = draw();
+        REQUIRE(waiting.loading);
+        REQUIRE(waiting.pick_writes.empty());
+        input.key_spaces["items"].selection = make_pick("items", 1);
+        input.key_spaces["items"].selection_seq = 2;
+        provider.complete = true;
+        const auto dropped = draw();
+        REQUIRE_FALSE(dropped.loading);
+        CHECK(dropped.pick_writes.empty());
+        CHECK_FALSE(dropped.pick_write.has_value());
+
+        // Trigger a new held upload on a new revision; edit only an unrelated space while waiting.
+        provider.complete = false;
+        input.source_revision = 2;
+        const auto waiting2 = draw();
+        REQUIRE(waiting2.loading);
+        input.key_spaces["other"].selection = make_pick("other", 11);
+        input.key_spaces["other"].selection_seq = 2;
+        provider.complete = true;
+        const auto kept = draw();
+        REQUIRE_FALSE(kept.loading);
+        REQUIRE(kept.pick_writes.size() == 1);
+        REQUIRE(kept.pick_write.has_value());
+        CHECK(kept.pick_writes.front().space == "items");
+        CHECK(kept.pick_writes.front().fields["key"] == 2);
+        CHECK(kept.pick_write->fields["key"] == 2);
+    }
+
+    SUBCASE("clear-all pick write drops when any space or legacy selection changes") {
+        UploadProvider provider;
+        HeadlessImGui ui;
+        caliper_ui::UiPanelHost host;
+        host.set_scene_provider(&provider);
+        host.set_piece("upload_clear_all", "upload_clear_all", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    picks.select(nil)
+end }
+)luau");
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "upload_panel";
+        input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+        input.selections = {{"other_panel", {{"space", "items"}, {"key", 1}}}};
+        auto draw = [&] {
+            ui.new_frame();
+            ImGui::Begin("Upload Clear");
+            auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            return out;
+        };
+
+        REQUIRE(draw().loading);
+        input.selections["other_panel"]["key"] = 2;
+        provider.complete = true;
+        const auto out = draw();
+        REQUIRE_FALSE(out.loading);
+        CHECK(out.pick_writes.empty());
+        CHECK_FALSE(out.pick_write.has_value());
+    }
+
+    SUBCASE("cmd.run commands drop when read state, selection, or run changes before promotion") {
+        for (const int mode : {0, 1, 2, 3}) {
+            CAPTURE(mode);
+            UploadProvider provider;
+            HeadlessImGui ui;
+            caliper_ui::UiPanelHost host;
+            host.set_scene_provider(&provider);
+            host.set_piece("upload_cmd", "upload_cmd", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local x = state.get("probe_x") :: number
+    local sel = picks.selection("items")
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    cmd.run("run.set_param", { x = x, sel = if sel and sel.key then sel.key else -1 })
+end }
+)luau");
+            REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+            caliper_ui::UiFrameInput input;
+            input.panel_id = "upload_cmd_panel";
+            input.run = "run_a";
+            input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+            input.states = {{"probe_x", 9}, {"other_k", 1}};
+            input.key_spaces["items"].selection = make_pick("items", 5);
+            input.key_spaces["items"].selection_seq = 1;
+            auto draw = [&] {
+                ui.new_frame();
+                ImGui::Begin("Upload Cmd");
+                auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+                ImGui::End();
+                ui.end_frame();
+                return out;
+            };
+
+            const auto waiting = draw();
+            REQUIRE(waiting.loading);
+            REQUIRE(waiting.commands.empty());
+            if (mode == 0) input.states["probe_x"] = 10;
+            else if (mode == 1) {
+                input.key_spaces["items"].selection = make_pick("items", 6);
+                input.key_spaces["items"].selection_seq = 2;
+            } else if (mode == 2) input.run = "run_b";
+            else input.states["other_k"] = 99;  // unrelated unread key
+
+            provider.complete = true;
+            const auto out = draw();
+            REQUIRE_FALSE(out.loading);
+            if (mode == 3) {
+                REQUIRE(out.commands.size() == 1);
+                CHECK(out.commands_queued == 1);
+                CHECK(out.commands.front().args["x"] == 9);
+                CHECK(out.commands.front().args["sel"] == 5);
+            } else {
+                CHECK(out.commands.empty());
+                CHECK(out.commands_queued == 0);
+            }
+        }
+    }
+
+    SUBCASE("paired state writes drop atomically while private scan keys survive") {
+        UploadProvider provider;
+        HeadlessImGui ui;
+        caliper_ui::UiPanelHost host;
+        host.set_scene_provider(&provider);
+        host.set_piece("upload_scan_atomic", "upload_scan_atomic", R"luau(
+--!strict
+return { draw = function(_ctx: UiContext): ()
+    local acc = state.get("scan_acc") :: number?
+    if not acc then
+        state.set("scan_acc", 7)
+        ui.scan_progress(1, 2)
+        return
+    end
+    local k1 = state.get("k1") :: number
+    canvas.begin("candidate", 200, 120)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+    state.set("k1", k1 + 1)
+    state.set("k2", k1 * 10 + acc)
+end }
+)luau");
+        REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "upload_atomic_panel";
+        input.bound_sources = {{"texture", "texture", caliper::SourceState::ready, 4}};
+        input.states = {{"k1", 1}, {"k2", 10}};
+        auto draw = [&] {
+            ui.new_frame();
+            ImGui::Begin("Upload Atomic");
+            auto out = host.draw(ImVec2(20, 30), ImVec2(620, 450), input, caliper_ui::sternbild_ui_look());
+            ImGui::End();
+            ui.end_frame();
+            return out;
+        };
+
+        // Frame 1: scan stage privately stages scan_acc = 7.
+        const auto scan = draw();
+        REQUIRE(scan.loading);
+        REQUIRE(scan.state_writes.empty());
+
+        // Frame 2: final frame completes scan and waits for GPU upload with k1=1, writing k1=2, k2=17.
+        const auto waiting = draw();
+        REQUIRE(waiting.loading);
+        REQUIRE(waiting.state_writes.empty());
+
+        // External edit changes k1 -> 3 while upload waits.
+        input.states["k1"] = 3;
+        provider.complete = true;
+        const auto out = draw();
+        REQUIRE_FALSE(out.loading);
+        // Non-scan k1 and k2 drop together; private scan_acc is preserved.
+        REQUIRE(out.state_writes.size() == 1);
+        CHECK(out.state_writes.front().id == "scan_acc");
+        CHECK(out.state_writes.front().value == 7);
     }
 }

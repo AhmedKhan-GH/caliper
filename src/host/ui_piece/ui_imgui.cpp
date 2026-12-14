@@ -10,6 +10,7 @@
 #include "ui_piece/ui_piece_input.h"
 #include "ui_piece/ui_piece_render_owner.h"
 #include "ui_piece/ui_piece_replay.h"
+#include "ui_piece/ui_snapshot_filter.h"
 
 #include "caliper_codes.gen.h"
 #include "ui/frame_textures.h"
@@ -2303,9 +2304,15 @@ struct UiPanelHost::Impl {
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> shown_scene_sources;
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> pending_scene_sources;
     UiPanelDrawOutput pending_output;
-    // Display states at the script frame of a pending upload, and the keys
-    // that a scan staged for it.
+    // Display snapshot at the script frame of a pending upload, its read
+    // dependencies, and the keys that a scan staged for it.
     nlohmann::json pending_states;
+    std::map<std::string, UiKeySpaceSnapshot> pending_key_spaces;
+    nlohmann::json pending_selections;
+    std::string pending_run;
+    std::optional<std::int64_t> pending_cursor_step;
+    std::set<std::string> pending_state_reads;
+    std::set<std::string> pending_key_space_reads;
     std::set<std::string> pending_scan_keys;
     std::int64_t upload_start = 0;
     std::function<bool()> uploads_done;
@@ -2687,15 +2694,31 @@ UiPanelDrawOutput UiPanelHost::draw(
             out = std::move(impl_->pending_output);
             // Keep display edits made while the frame waited. A scan staged
             // its keys privately, so those inputs are not display values.
-            auto& writes = out.state_writes;
-            writes.erase(std::remove_if(writes.begin(), writes.end(), [&](const UiStateWrite& write) {
-                if (impl_->pending_scan_keys.count(write.id)) return false;
-                const auto before = impl_->pending_states.find(write.id);
-                const auto now = input.states.find(write.id);
-                if (before == impl_->pending_states.end()) return now != input.states.end();
-                return now == input.states.end() || *before != *now;
-            }), writes.end());
+            const UiDispatchSnapshot pending_snapshot{
+                impl_->pending_states,
+                impl_->pending_key_spaces,
+                impl_->pending_selections,
+                impl_->pending_run,
+                impl_->pending_cursor_step,
+            };
+            filter_published_outputs(
+                pending_snapshot,
+                make_dispatch_snapshot(input),
+                [&](const std::string& id) { return impl_->pending_scan_keys.count(id) > 0; },
+                impl_->pending_state_reads,
+                impl_->pending_key_space_reads,
+                out.state_writes,
+                out.pick_writes,
+                out.pick_write,
+                out.commands,
+                out.commands_queued);
             impl_->pending_states = nullptr;
+            impl_->pending_key_spaces.clear();
+            impl_->pending_selections = nullptr;
+            impl_->pending_run.clear();
+            impl_->pending_cursor_step.reset();
+            impl_->pending_state_reads.clear();
+            impl_->pending_key_space_reads.clear();
             impl_->pending_scan_keys.clear();
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
@@ -3173,6 +3196,12 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->uploads_done = std::move(done);
         out.state_writes = std::move(res.state_writes);
         impl_->pending_states = input.states;
+        impl_->pending_key_spaces = input.key_spaces;
+        impl_->pending_selections = input.selections;
+        impl_->pending_run = input.run;
+        impl_->pending_cursor_step = held_step;
+        impl_->pending_state_reads = std::move(res.state_reads);
+        impl_->pending_key_space_reads = std::move(res.key_space_reads);
         impl_->pending_scan_keys.clear();
         for (const auto& [id, value] : impl_->scan_writes.items()) impl_->pending_scan_keys.insert(id);
         flush_scan_writes();

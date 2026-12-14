@@ -173,6 +173,8 @@ struct UiVm::Impl {
     std::uint64_t working_picks_global_version = 0;
     std::uint64_t working_picks_next_seq = 0;
     std::vector<UiStateWrite> state_writes;
+    std::set<std::string> state_reads;
+    std::set<std::string> key_space_reads;
     std::optional<UiPickWrite> pending_pick_write;
     std::vector<UiPickWrite> pending_pick_writes;
     std::optional<UiPickData> pending_hover_pick;
@@ -189,6 +191,14 @@ struct UiVm::Impl {
     void record_missing_source(std::string slot, std::string label = {});
     void record_empty_source(std::string label);
     void record_nan_source(std::string label);
+    void record_state_read(const std::string& key) {
+        if (state_reads.insert(key).second)
+            state_bytes_used += key.size() + sizeof(std::string);
+    }
+    void record_key_space_read(const std::string& space) {
+        if (key_space_reads.insert(space).second)
+            state_bytes_used += space.size() + sizeof(std::string);
+    }
 
     std::string resolve_key_space(std::string_view raw, std::string_view fallback = "default") const;
     void apply_local_pick_write(UiPickWrite w);

@@ -728,6 +728,7 @@ struct UiSceneHost::Impl {
     std::shared_ptr<const void> viewport_texture_lease;
     bool mask_frame_active = false;
     std::size_t saved_highlight_count = 0;
+    std::set<std::string> skipped_merge_spaces;
 #if defined(CALIPER_HAVE_DRAW)
     std::unique_ptr<caliper_draw::KeyMasks> masks;
 
@@ -2032,6 +2033,7 @@ void UiSceneHost::retire_piece() {
     impl_->cpu_highlights.clear();
     impl_->key_spaces = nullptr;
     impl_->mask_frame_active = false;
+    impl_->skipped_merge_spaces.clear();
     impl_->restore_borrowed_view();
     impl_->active = Impl::ActiveViewport{};
     impl_->next_suppress_left_drag = false;
@@ -2065,6 +2067,7 @@ caliper_draw::KeyMasks* UiSceneHost::ensure_key_masks() {
 }
 
 bool UiSceneHost::begin_key_mask_frame() {
+    impl_->skipped_merge_spaces.clear();
     impl_->saved_highlight_count = impl_->highlight_frame == caliper_ui::UiPieceRenderOwner::frame()
         ? impl_->cpu_highlights.size() : 0;
 #if defined(CALIPER_HAVE_DRAW)
@@ -2085,6 +2088,10 @@ void UiSceneHost::finish_key_mask_frame(bool commit) {
         impl_->refresh_cpu_highlights();
     }
 #endif
+}
+
+void UiSceneHost::skip_key_mask_merge(const std::set<std::string>& spaces) {
+    impl_->skipped_merge_spaces.insert(spaces.begin(), spaces.end());
 }
 
 std::uint64_t UiSceneHost::key_mask_readback_bytes() const {
@@ -2137,10 +2144,15 @@ void UiSceneHost::merge_key_masks(std::map<std::string, caliper_ui::UiKeySpaceSn
     if (impl_->masks && spaces) {
         impl_->masks->readback(caliper_ui::UiPieceRenderOwner::frame());
         impl_->refresh_cpu_highlights();
-        for (const auto& [name, space] : impl_->masks->spaces()) (*spaces)[name].mask = space.snapshot;
+        for (const auto& [name, space] : impl_->masks->spaces()) {
+            if (impl_->skipped_merge_spaces.count(name) > 0) continue;
+            (*spaces)[name].mask = space.snapshot;
+        }
     }
+    impl_->skipped_merge_spaces.clear();
 #else
     (void)spaces;
+    impl_->skipped_merge_spaces.clear();
 #endif
 }
 
