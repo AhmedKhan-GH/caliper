@@ -958,9 +958,9 @@ The global `wasm` exists in builds with module support. Its type definitions loa
 
 ```lua
 --!strict
-local umap = wasm.open("umap")                      -- the module's handle, the same on every call
-umap:call("umap_fit", features, 512, 10, 15, 1)     -- features: a buffer of 512 * 10 f32 values
-local moved = umap:call("umap_step", positions, 10) -- positions: a buffer, updated in place
+local umap = wasm.open("umap")                 -- the module's handle, the same on every call
+umap:call("umap_fit", features, 512, 10, 1)    -- features: a buffer of 512 * 10 f32 values; seed 1
+local epoch = umap:call("umap_step", positions, 5, -1, 0, 0) -- positions: 512 * 2 f32, filled in place
 ```
 
 `wasm.open(name)` instantiates the module on its first call and returns its handle. `handle:call(export, ...)` calls a function export and returns its results as numbers. A number passes as one parameter. An `i32` parameter takes a whole number in the 32-bit signed or unsigned range, and an `i32` result comes back signed. A `buffer` passes as two `i32` parameters, its pointer and its length in bytes. Before the call, Caliper places every buffer in a block from `caliper_alloc` and copies it in. After the call, it copies each block back into its buffer and calls `caliper_free`. Thus every buffer is an in-out argument, and the module never holds a pointer into Caliper's memory. Caliper checks each block against the guest memory before it copies, and again after the call, because the module can grow its memory.
