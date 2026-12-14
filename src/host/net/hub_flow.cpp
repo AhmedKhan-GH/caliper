@@ -55,7 +55,7 @@ void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame) {
 
 void Hub::Impl::offer_views(Peer& p, const Session* s) {
     std::vector<uint8_t> b;
-    if (!wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines), &b)) return;
+    if (!wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) return;
     offer_views(p, std::make_shared<const Bytes>(std::move(b)));
 }
 
@@ -130,7 +130,7 @@ void Hub::Impl::flush_meta(Peer& p) {
     if (p.pending_views) {
         if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
         std::vector<uint8_t> b;
-        if (wire::encode(views_msg(session_of(p), p.cap_selection, p.cap_scenes, p.cap_timelines), &b)) {
+        if (wire::encode(views_msg(session_of(p), p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
                 ++c.backpressured;
                 return;

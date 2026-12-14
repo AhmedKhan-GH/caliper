@@ -173,6 +173,7 @@ struct ViewInfo {   // an entry of VIEWS
     std::vector<SourceInfo> sources;
     Json default_view;            // the view's default data view, null when absent
     std::string items;            // 3.1, series: the item space of its index, "" none
+    uint32_t sample_rate = 0;     // 3.2 draft, audio: sample rate in Hz [8000, 192000], 0 for other kinds
 };
 
 struct Hello {
@@ -282,6 +283,8 @@ struct Snapshot {
     // 3.2 draft, capability "programs": the shared cadence of the views' snapshots (an object:
     // every, passes_per_s, step_ms, pass_ms, share, budget, limit); null when absent.
     Json cadence;
+    // 3.2 draft, capability "audio": sample rate in Hz [8000, 192000] for CALIPER_NET_KIND_AUDIO.
+    uint32_t sample_rate = 0;
 };
 struct Series {
     static constexpr uint16_t kType = CALIPER_NET_MSG_SERIES;
