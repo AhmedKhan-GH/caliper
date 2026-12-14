@@ -5,6 +5,10 @@
 #define NOMINMAX
 #endif
 
+#if defined(__APPLE__) && !defined(MA_NO_RUNTIME_LINKING)
+#define MA_NO_RUNTIME_LINKING
+#endif
+
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_DECODING
 #define MA_NO_ENCODING

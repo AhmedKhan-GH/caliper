@@ -36,7 +36,8 @@ if(NOT MSVC)
 endif()
 
 if(APPLE)
-    target_compile_definitions(caliper_audio_engine PRIVATE MA_NO_RUNTIME_LINKING)
+    # audio_engine.cpp defines MA_NO_RUNTIME_LINKING under __APPLE__ so
+    # macOS compile_commands.json does not leak it into Windows include scans.
     target_link_libraries(caliper_audio_engine PRIVATE
         "-framework CoreAudio"
         "-framework AudioToolbox"
