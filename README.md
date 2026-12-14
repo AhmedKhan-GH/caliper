@@ -219,7 +219,7 @@ Return to Home and press `F4`. Paste the printed stream URL into **Sessions** an
 
 The 50-step Stable Diffusion 1.5 capture includes 51 U-Net evaluations. Model 3D shows 18 slabs for the input and U-Net activations, with a clean-image `x0` preview. Each slab shows its channel count and resolution. Use the scrub bar to select an evaluation. Word Attribution shows DAAM maps for the prompt words from the same capture.
 
-For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/424f29915e6b0a110e955c1e0fafe5385097c63b/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
+For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/9ed1b974f305408330ace30eeb30dd503495d9da/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
 
 <p align="center">
   <img src="docs/assets/examples/stable-diffusion.jpg" width="100%" alt="Model 3D in Caliper App with the Stable Diffusion 1.5 U-Net. The view shows channel L2 norms on 18 slabs and shows 12 skip links. The scrub bar is at evaluation 51 of 51. The coral reef preview is at the lower left.">
