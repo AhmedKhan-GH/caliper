@@ -256,17 +256,21 @@ def _stage_pcm(is_torch: bool, src: Any, frames: int, channels: int) -> tuple[np
 
 
 def audio(name: str, samples, sample_rate: int, *, rate: float | None = None) -> bool:
-    """Publish a floating-point PCM audio clip to live view ``name``.
+    """Publish a floating-point PCM audio clip to live view `name`.
+
+    Audio stays off by default. Set `CALIPER_AUDIO=1` in the environment to
+    enable audio publication. When audio is off, this call validates host
+    metadata and returns `False` with no GPU synchronization or host copy.
 
     Args:
-        name: View name (1 to 63 UTF-8 bytes, no ``##``).
-        samples: 1-D ``[frames]`` mono or 2-D ``[frames, channels]`` (1 or 2 channels)
-            floating-point NumPy array or ``torch.Tensor``.
-        sample_rate: Sample rate in Hz, an integer in ``8000..192000``.
-        rate: Optional publication rate limit in Hz (``0`` means every call).
+        name: View name (1 to 63 UTF-8 bytes, no `##`).
+        samples: 1-D `[frames]` mono or 2-D `[frames, channels]` (1 or 2 channels)
+            floating-point NumPy array or `torch.Tensor`.
+        sample_rate: Sample rate in Hz, an integer in `8000..192000`.
+        rate: Optional publication rate limit in Hz (`0` means every call).
 
     Returns:
-        ``True`` if an active network route accepted the clip, else ``False``.
+        `True` if an active network route accepted the clip, else `False`.
     """
     _validate_name(name)
     sr = _validate_sample_rate(sample_rate)

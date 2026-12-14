@@ -46,11 +46,16 @@ bool series(const torch::Tensor& values, const std::string& name, const SeriesOp
 bool histogram(Session& s, const torch::Tensor& values, const std::string& name, const HistogramOptions& opts = {});
 bool histogram(const torch::Tensor& values, const std::string& name, const HistogramOptions& opts = {});
 
+bool audio(Session& s, const std::string& name, const torch::Tensor& samples, int sample_rate,
+           const AudioOptions& opts = {});
+bool audio(const std::string& name, const torch::Tensor& samples, int sample_rate,
+           const AudioOptions& opts = {});
+
 void publish(Session& s, const std::string& name, const torch::Tensor& tensor);
 void publish(const std::string& name, const torch::Tensor& tensor);
 ```
 
-Each overload converts tensor arguments through `from_torch()` and forwards to the same-name `Session` method.
+Each view overload converts tensor arguments through `from_torch()` and forwards to the same-name `Session` method. The `audio()` overloads check tensor metadata and return `false` before device synchronization or host copy when audio is off on the session.
 
 ## `watch` and `WatchOptions`
 
