@@ -171,11 +171,11 @@ jobs:
           test "$(gh release view "$TAG" --json isDraft -q .isDraft)" = "true"
       - if: always()
         run: sccache --show-stats
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save

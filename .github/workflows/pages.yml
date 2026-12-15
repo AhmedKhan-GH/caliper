@@ -34,7 +34,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: ./.github/actions/pip-cache
+      - id: pip-cache
+        uses: ./.github/actions/pip-cache
       - name: Fetch WebAssembly views for static replay
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -74,3 +75,11 @@ jobs:
           path: _pages
       - id: deployment
         uses: actions/deploy-pages@v5
+      - name: Save the pip cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.pip-cache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.pip-cache.outputs.path }}
+          key: ${{ steps.pip-cache.outputs.save-key }}

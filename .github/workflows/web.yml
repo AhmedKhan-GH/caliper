@@ -207,7 +207,7 @@ jobs:
             web/playwright-report
             web/test-results
           if-no-files-found: ignore
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
@@ -234,7 +234,8 @@ jobs:
         with:
           mode: restore
       - run: ./init-submodules.sh
-      - uses: ./.github/actions/compiler-cache
+      - id: sccache
+        uses: ./.github/actions/compiler-cache
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -266,11 +267,19 @@ jobs:
           if-no-files-found: error
       - if: always()
         run: sccache --show-stats
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+      - name: Save the compiler cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.sccache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.sccache.outputs.save-key }}
