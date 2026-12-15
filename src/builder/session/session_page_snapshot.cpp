@@ -182,6 +182,8 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     const std::string known_blueprint = str_arg(args, "known_blueprint");
     const bool pinned = has_workspace_pins(saved);
     if (pinned || known_blueprint != snap.blueprint_version) snap.blueprint_text = std::move(text);
+    // Resolve each panel against the same publication as its generation.
+    const DataSources::Frame frame(sources);
     const std::uint64_t revision = catalog->revision();
     Mix m;
     m.str(snap.blueprint_version);
@@ -253,6 +255,8 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     const ChainContext chain{&values, &history, page_step ? *page_step : cursor.step, page_step ? false : cursor.live};
     const std::int64_t at_step =
         page_step ? *page_step : (cursor.live ? std::numeric_limits<std::int64_t>::max() : cursor.step);
+    // Resolve each panel against the same publication as its generation.
+    const DataSources::Frame frame(sources);
     const std::uint64_t revision = catalog->revision();
     Mix m;
     m.str(c.version);

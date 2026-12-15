@@ -7,6 +7,7 @@
 #include <caliper_builder/catalog/memory_provider.h>
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/session/evaluation_scope.h>
+#include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/session.h>
 
@@ -334,6 +335,47 @@ TEST_CASE("a frame keeps each read of a source without a set of copies, on its o
     REQUIRE_MESSAGE(third.error.ok(), third.error.message);
     CHECK(third.tensor.element(0) == next[0]);
     CHECK(f.live->reads == 3);
+}
+
+TEST_CASE("page.snapshot keeps one publication for all panels of an open or saved instrument") {
+    struct ChangingFeed : FakeSource {
+        void publish(double value) {
+            put_table("feed:sys.cpu.util", {{"seq", "BIGINT"}, {"t_ns", "BIGINT"}, {"value", "FLOAT"}},
+                      json{{1, 100, value}});
+        }
+        ServedData read(const std::string& id, const ServedRequest& request) override {
+            ServedData result = FakeSource::read(id, request);
+            publish(result.generation + 1);
+            return result;
+        }
+    };
+    Fixture f("page-publication");
+    ok(*f.s, "panel.create", {{"id", "second"}, {"primitive", "series"},
+                              {"bind", {{"x", "cpu.t_ns"}, {"y", {"cpu.value"}}}}});
+    ok(*f.s, "instrument.save", {{"id", "cpu"}});
+    REQUIRE(f.s->data_sources().set(CatalogKind::live, f.live));
+    auto feed = std::make_shared<ChangingFeed>();
+    feed->publish(1);
+    REQUIRE(f.s->data_sources().set(CatalogKind::feed, feed));
+
+    const auto check = [&](bool open) {
+        const auto before = feed->generation("feed:sys.cpu.util");
+        const auto result = page_snapshot_from_json(ok(*f.s, "page.snapshot", {{"instrument", "cpu"}}));
+        REQUIRE_MESSAGE(result.ok(), result.why);
+        CHECK(result.snapshot.open_in_app == open);
+        REQUIRE(result.snapshot.frame);
+        const auto& panels = result.snapshot.frame->panels;
+        REQUIRE(panels.size() == 3);
+        for (const auto& panel : {panels[1], panels[2]}) {
+            REQUIRE(panel->slots.size() == 2);
+            CHECK(panel->slots[1].values == json{before});
+        }
+        CHECK(feed->generation("feed:sys.cpu.util") == before + 1);
+        CHECK_FALSE(f.s->data_sources().frame_open());
+    };
+    check(true);
+    ok(*f.s, "blueprint.new", {{"title", "Other"}});
+    check(false);
 }
 
 TEST_CASE("a served table gives columns like a catalog table") {
