@@ -5,6 +5,7 @@
 #include "gfx/vulkan_device.h"
 #include "producer/caliper_producer.h"
 #include "producer/caliper_producer_derive.h"
+#include "producer/cuda_pool.h"
 #include "producer/cuda_storage.h"
 #include "producer/producer_linux.h"
 
@@ -279,7 +280,9 @@ struct FailureInjection {
     PFN_vkGetFenceStatus status;
     bool fail_submit = false;
     bool fail_wait = false;
+    bool fail_poll = false;
     unsigned injected = 0;
+    unsigned submits_after_failure = 0;
 
     explicit FailureInjection(caliper_gfx::VulkanDevice& value)
         : device(value), submit(value.vk.vkQueueSubmit), wait(value.vk.vkWaitForFences), status(value.vk.vkGetFenceStatus) {
@@ -298,6 +301,7 @@ struct FailureInjection {
     static VKAPI_ATTR VkResult VKAPI_CALL queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo* infos,
                                                        VkFence fence) {
         auto& injection = *active;
+        if (injection.injected) ++injection.submits_after_failure;
         if (injection.fail_submit) {
             injection.fail_submit = false;
             ++injection.injected;
@@ -318,12 +322,56 @@ struct FailureInjection {
     }
     static VKAPI_ATTR VkResult VKAPI_CALL fence_status(VkDevice device, VkFence fence) {
         if (active->fail_wait) return VK_NOT_READY;
+        if (active->fail_poll) {
+            const auto result = active->wait(device, 1, &fence, VK_TRUE, UINT64_MAX);
+            if (result != VK_SUCCESS) return result;
+            active->fail_poll = false;
+            ++active->injected;
+            return VK_ERROR_DEVICE_LOST;
+        }
         return active->status(device, fence);
     }
 };
 FailureInjection* FailureInjection::active = nullptr;
 
 }  // namespace
+
+TEST_CASE("a Vulkan pool segment returns to CUDA between weight updates") {
+    Fixture fixture;
+    auto& storage = *fixture.storage;
+    OrdinaryCudaAllocation context(storage.device_ordinal());
+    REQUIRE(context.address != 0);
+    REQUIRE(context.push(context.context) == 0);
+    std::string error;
+    const uint64_t bytes = 2u << 20;
+    auto segment = linux_producer::CudaPoolSegment::create(fixture.device, context.ordinal, bytes, &error);
+    void* previous = nullptr;
+    REQUIRE(context.pop(&previous) == 0);
+    REQUIRE_MESSAGE(segment, error);
+    const auto address = segment->cuda_base();
+    auto owner = storage.register_segment(address, bytes, segment, &error);
+    REQUIRE_MESSAGE(owner, error);
+    CHECK_FALSE(storage.register_segment(address + 256, bytes - 256, segment, &error));
+    const auto tensor = fixture.import(owner, {4}, 256);
+    const auto program = compile_tensor(fixture, tensor);
+    for (int i = 1; i <= 2; ++i) {
+        const float v = float(i);
+        const std::array<float, 4> weight{v, v, v, v};
+        REQUIRE_MESSAGE(storage.copy_from_host(owner, 256, weight.data(), sizeof(weight), &error), error);
+        fixture.run(program, i);
+        CHECK(fixture.read<float>(output(fixture, program)) == std::vector<float>(4, 2 * v + 1));
+    }
+    FailureInjection injection(*fixture.device);
+    injection.fail_poll = true;
+    const caliper_producer_frame frame{3, 0.0, 1};
+    caliper_producer_pass pass{};
+    Error failure;
+    CHECK(caliper_producer_run(fixture.runtime, &program, 1, &frame, &pass, &failure.value) ==
+          CALIPER_PRODUCER_DEVICE_LOST);
+    CHECK(failure.code() == "program.device_lost");
+    CHECK(injection.injected == 1);
+    CHECK(injection.submits_after_failure == 0);
+}
 
 TEST_CASE("the Linux producer retains each CUDA tensor output across another pass and removal") {
     Fixture fixture;

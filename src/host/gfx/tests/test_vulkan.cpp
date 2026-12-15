@@ -206,6 +206,37 @@ gfx::BindGroupDesc group(gfx::Program program, uint32_t index, uint32_t binding,
     return description;
 }
 
+void retained_buffer(gfx::Backend& backend, gfx::VulkanDevice& device) {
+    std::string error;
+    auto owner = std::make_shared<gfx::VulkanBuffer>();
+    require(device.allocate(*owner, 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &error), error);
+    gfx::VulkanBufferView view{VK_NULL_HANDLE, owner->buffer, owner->size};
+    gfx::ExternalBuffer ext;
+    ext.kind = gfx::ExternalKind::VulkanBuffer;
+    ext.handle = &view;
+    ext.owner = owner;
+    ext.size = view.bytes;
+    ext.usage = gfx::kStorage;
+    ext.allow_copy = false;
+    ext.read_only = true;
+    require(!backend.import_buffer(ext).buffer, "a buffer from another device was accepted");
+    view.device = device.device;
+    ext.size -= 4;
+    require(!backend.import_buffer(ext).buffer, "inconsistent Vulkan buffer sizes were accepted");
+    ext.size = view.bytes;
+    auto imported = backend.import_buffer(ext);
+    require(imported.buffer && imported.route == gfx::Route::InPlace && !imported.bytes_copied, imported.reason);
+    std::weak_ptr<gfx::VulkanBuffer> weak = owner;
+    ext.owner.reset();
+    owner.reset();
+    require(!weak.expired(), "the backend lost its Vulkan buffer owner");
+    backend.release(imported.buffer);
+    backend.poll();
+    require(weak.expired(), "the backend retained an unused Vulkan buffer");
+    const auto stats = backend.take_stats();
+    require(stats.imports_in_place == 1 && stats.imports_copied == 0, "expected one retained Vulkan buffer");
+}
+
 void refused_imports(gfx::Backend& backend, const Allocation& input, uint64_t host_alignment) {
     auto invalid = external(input, true);
     invalid.owner.reset();
@@ -407,6 +438,7 @@ void run(int ordinal) {
             std::cout << "Vulkan CUDA UUID selection passed on " << device->properties.deviceName << '\n';
             auto backend = gfx::make_vulkan_backend(device, &error);
             require(bool(backend), "Vulkan backend unavailable " + error);
+            retained_buffer(*backend, *device);
             compute(*storage, *device, *backend);
         }
         cuda_check(storage->collect(&error), "CUDA final collection failed", error);
