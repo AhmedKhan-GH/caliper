@@ -1606,8 +1606,9 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_state(const char* state_json) {
     return 1;
 }
 
-// feed "ui": browser WebAudio state snapshot JSON {enabled, playing, position_s, active_source, clips}.
+// The standalone piece and the session page share the browser audio state format.
 EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_audio(const char* audio_json) {
+    if (g.cfg.session_feed) return caliper_web::page_runtime_feed_audio(audio_json) ? 1 : 0;
     if (!g.cfg.ui_feed || !g.ui_piece || !audio_json) return 0;
     if (!g.ui_piece->feed_audio(audio_json)) return 0;
     return 1;
