@@ -1,0 +1,15 @@
+name: Pip Cache
+description: Share the pip downloads for pyproject.toml with runs on main.
+runs:
+  using: composite
+  steps:
+    - id: pip
+      shell: bash
+      run: |
+        echo "path=$(python -m pip cache dir)" >> "$GITHUB_OUTPUT"
+        echo "version=$(python -c 'import platform; print(platform.python_version())')" >> "$GITHUB_OUTPUT"
+    - uses: ./.github/actions/main-cache
+      with:
+        path: ${{ steps.pip.outputs.path }}
+        key: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.pip.outputs.version }}-${{ hashFiles('pyproject.toml') }}
+        restore-keys: pip-${{ runner.os }}-${{ runner.arch }}-${{ steps.pip.outputs.version }}-
