@@ -44,6 +44,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct CaliperCore;
@@ -145,6 +146,18 @@ public:
         uint64_t refused = 0;     // replies with the status error
     };
     const Counts& counts() const { return counts_; }
+
+    // Active or pending run.eval wire/alias request ID on `eval_key`
+    // ("owned:<52-hex>", "<key>", or ""), or 0 when the evaluation lane is idle.
+    uint32_t eval_in_flight_request(std::string_view eval_key) const {
+        const auto it = eval_lanes_.find(std::string(eval_key));
+        if (it == eval_lanes_.end()) return 0;
+        if (it->second.in_flight != 0) return it->second.in_flight;
+        if (it->second.pending.has_value()) {
+            return it->second.pending->alias_id != 0 ? it->second.pending->alias_id : 1u;
+        }
+        return 0;
+    }
 
 private:
     struct Local {                     // a parameter value set here

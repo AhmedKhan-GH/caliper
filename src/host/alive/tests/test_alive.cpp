@@ -10,6 +10,8 @@
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 
+#include <caliper_builder/session/evaluation_scope.h>
+#include <caliper_builder/session/session.h>
 #include <doctest/doctest.h>
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -500,15 +502,27 @@ TEST_CASE("alive freshness: behavioral behind rule, pause freeze, header sanitiz
     CHECK(f.age_text.empty());
     CHECK(f.header_text == "step 148");
 
-    // As soon as run step advances past 148 while running (even 0 s later!), view IS behind.
+    // Under VictoriaMetrics 2 * interval staleness (default cadence 1 -> max gap 2),
+    // trailing by 1 or 2 steps is within normal inter-sample gap and NOT behind.
     const FreshnessRunContext run_149{true, false, 149};
+    const FreshnessRunContext run_150{true, false, 150};
     f = tracker.evaluate("live_view", viewer_ns, run_149);
+    CHECK_FALSE(f.is_behind);
+    CHECK(f.expected_cadence == 1);
+    CHECK(f.step_text == "step 148");
+    CHECK(f.age_text.empty());
+    CHECK(f.header_text == "step 148");
+    CHECK_FALSE(tracker.evaluate("live_view", viewer_ns, run_150).is_behind);
+
+    // Once run step advances past 148 + 2 * 1 (gap = 3 > 2, even 0 s later!), view IS behind.
+    const FreshnessRunContext run_151{true, false, 151};
+    f = tracker.evaluate("live_view", viewer_ns, run_151);
     CHECK(f.is_behind);
     CHECK(f.step_text == "step 148");
     CHECK(f.age_text == "updated 0 s ago");
     CHECK(f.header_text == "step 148 \xC2\xB7 updated 0 s ago");
 
-    f = tracker.evaluate("live_view", viewer_ns + 24 * kNsPerSec + 900 * kNsPerMs, run_149);
+    f = tracker.evaluate("live_view", viewer_ns + 24 * kNsPerSec + 900 * kNsPerMs, run_151);
     CHECK(f.is_behind);
     CHECK(f.age_seconds == 24);
     CHECK(f.age_text == "updated 24 s ago");
@@ -601,6 +615,583 @@ TEST_CASE("alive freshness: behavioral behind rule, pause freeze, header sanitiz
     CHECK(sanitize_view_header_info("A \xC2\xB7 metric:loss \xC2\xB7 run:r1 \xC2\xB7 eval:e1 \xC2\xB7 data:d1 \xC2\xB7 B") ==
           "A \xC2\xB7 B");
     CHECK(sanitize_view_header_info("MNIST embeddings") == "MNIST embeddings");
+}
+
+TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STATUS.md cases") {
+    // Part A: VictoriaMetrics getScrapeInterval (0.6 quantile of last 20 positive step intervals).
+    CHECK(estimate_step_interval({}, 1) == 1);
+    CHECK(estimate_step_interval({85}, 5) == 5);
+    CHECK(estimate_step_interval({2, 4, 6, 8, 10}, 1) == 2);
+    CHECK(estimate_step_interval({0, 1, 2, 4, 6, 8}, 1) == 2);
+
+    // One outlier stall does not poison the 0.6 quantile of 20 intervals.
+    std::vector<std::int64_t> with_outlier = {0};
+    for (int i = 0; i < 19; ++i) {
+        with_outlier.push_back(with_outlier.back() + 2);
+    }
+    with_outlier.push_back(with_outlier.back() + 40);
+    CHECK(estimate_step_interval(with_outlier, 1) == 2);
+
+    // Sliding window uses only the last 20 positive intervals.
+    std::vector<std::int64_t> shifted_rhythm = {0};
+    for (int i = 0; i < 10; ++i) {
+        shifted_rhythm.push_back(shifted_rhythm.back() + 10);
+    }
+    for (int i = 0; i < 20; ++i) {
+        shifted_rhythm.push_back(shifted_rhythm.back() + 3);
+    }
+    CHECK(estimate_step_interval(shifted_rhythm, 1) == 3);
+
+    // Coalesced wire updates subdivide step span across updates_delta.
+    {
+        FreshnessTracker coalesced;
+        const std::int64_t t0 = 1'765'000'200LL * kNsPerSec;
+        coalesced.observe_stamp("live:robust.natural", ViewStamp{4, t0}, t0, 1);
+        coalesced.observe_stamp("live:robust.natural", ViewStamp{10, t0 + kNsPerSec}, t0 + kNsPerSec, 3);
+        const ViewFreshness cf =
+            coalesced.evaluate("live:robust.natural", t0 + kNsPerSec, FreshnessRunContext{true, false, 13});
+        CHECK(cf.expected_cadence == 2);
+        CHECK_FALSE(cf.is_behind);  // 13 - 10 = 3 <= 2 * 2 = 4
+        CHECK(coalesced.evaluate("live:robust.natural", t0 + 2 * kNsPerSec, FreshnessRunContext{true, false, 15})
+                  .is_behind);  // 15 - 10 = 5 > 4
+    }
+
+    // Part B: End-to-end Session + AliveHost verification of all four STATUS.md cases.
+    AliveHost& host = alive_host();
+    host.reset();
+
+    const fs::path ws = fresh_test_dir("alive_freshness_four_cases");
+    write_bytes(ws / "caliper.toml",
+                "[workspace]\n"
+                "title = \"MNIST Freshness Cases\"\n");
+
+    // Case 1 blueprint: Decision Boundary (WGSL program probe_digit_meta with limits.every = 5).
+    write_bytes(
+        ws / "instruments/decision_boundary/decision_boundary.blueprint.toml",
+        "caliper_blueprint = 4\n"
+        "[instrument]\n"
+        "title = \"Decision Boundary\"\n"
+        "[[source]]\n"
+        "id = \"digit_bank\"\n"
+        "catalog = \"live:program.probe_digit_bank\"\n"
+        "history = 0\n"
+        "[[source]]\n"
+        "id = \"digit_meta\"\n"
+        "catalog = \"live:program.probe_digit_meta\"\n"
+        "[[source]]\n"
+        "id = \"retained_digit_meta\"\n"
+        "from = \"digit_meta\"\n"
+        "transform = [{ op = \"window\", steps = 1 }, { op = \"slice\", axis = 0, index = 0 }]\n"
+        "[[source]]\n"
+        "id = \"eval_result\"\n"
+        "catalog = \"live:eval.classification\"\n"
+        "[[source]]\n"
+        "id = \"train_accuracy\"\n"
+        "catalog = \"live:accuracy\"\n"
+        "history = 4096\n"
+        "[[source]]\n"
+        "id = \"train_loss\"\n"
+        "catalog = \"live:loss\"\n"
+        "history = 4096\n"
+        "[[panel]]\n"
+        "id = \"morph_stage\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Decision Boundary\"\n"
+        "bind = { y = [\"digit_bank\", \"eval_result\", \"retained_digit_meta\"] }\n"
+        "[[panel]]\n"
+        "id = \"digit_selector\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Test Digits A -> B\"\n"
+        "bind = { y = [\"train_accuracy\", \"digit_bank\", \"train_loss\", \"retained_digit_meta\"] }\n"
+        "[[program]]\n"
+        "id = \"probe_digit_bank\"\n"
+        "inputs = [{ source = \"live:probe.images\", var = \"images\" }]\n"
+        "output = { kind = \"tensor\", shape = [8] }\n"
+        "limits = { every = 20, memory_mb = 16, time_ms = 5.0 }\n"
+        "workgroups = [1, 1, 1]\n"
+        "wgsl = \"@group(0) @binding(0) var<storage, read> images: array<f32>; @group(0) @binding(1) var<storage, read_write> out: array<f32>; @compute @workgroup_size(8) fn m(@builtin(global_invocation_id) g: vec3<u32>) { out[g.x] = images[g.x]; }\"\n"
+        "[[program]]\n"
+        "id = \"probe_digit_meta\"\n"
+        "inputs = [{ source = \"live:probe.logits\", var = \"logits\" }]\n"
+        "output = { kind = \"tensor\", shape = [8] }\n"
+        "limits = { every = 5, memory_mb = 16, time_ms = 5.0 }\n"
+        "workgroups = [1, 1, 1]\n"
+        "wgsl = \"@group(0) @binding(0) var<storage, read> logits: array<f32>; @group(0) @binding(1) var<storage, read_write> out: array<f32>; @compute @workgroup_size(8) fn m(@builtin(global_invocation_id) g: vec3<u32>) { out[g.x] = logits[g.x]; }\"\n");
+
+    // Case 2 blueprint: Digit Occlusion (active sweep on probe_stage + state-only probe_scores with no bind).
+    write_bytes(
+        ws / "instruments/digit_occlusion/digit_occlusion.blueprint.toml",
+        "caliper_blueprint = 4\n"
+        "[instrument]\n"
+        "title = \"Digit Occlusion\"\n"
+        "[[source]]\n"
+        "id = \"labels\"\n"
+        "catalog = \"live:program.probe_labels\"\n"
+        "history = 0\n"
+        "[[source]]\n"
+        "id = \"images_0\"\n"
+        "catalog = \"live:program.probe_images_0\"\n"
+        "history = 0\n"
+        "[[source]]\n"
+        "id = \"eval_result\"\n"
+        "catalog = \"live:eval.classification\"\n"
+        "[[source]]\n"
+        "id = \"loss\"\n"
+        "catalog = \"live:loss\"\n"
+        "history = 4096\n"
+        "[[panel]]\n"
+        "id = \"probe_stage\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Digit Probe\"\n"
+        "bind = { y = [\"loss\", \"images_0\", \"labels\", \"eval_result\"] }\n"
+        "[[panel]]\n"
+        "id = \"probe_scores\"\n"
+        "primitive = \"table\"\n"
+        "title = \"Scores And Measures\"\n");
+
+    // Case 3 blueprint: Spatial Robustness (eval.reply.landscape/scan/grid + 2-step robust.* series).
+    write_bytes(
+        ws / "instruments/spatial_robustness/spatial_robustness.blueprint.toml",
+        "caliper_blueprint = 4\n"
+        "[instrument]\n"
+        "title = \"Spatial Robustness\"\n"
+        "[[source]]\n"
+        "id = \"eval_reply_scan\"\n"
+        "catalog = \"live:eval.reply.scan\"\n"
+        "[[source]]\n"
+        "id = \"eval_reply_landscape\"\n"
+        "catalog = \"live:eval.reply.landscape\"\n"
+        "[[source]]\n"
+        "id = \"eval_reply_grid\"\n"
+        "catalog = \"live:eval.reply.grid\"\n"
+        "[[source]]\n"
+        "id = \"robust_draws\"\n"
+        "catalog = \"live:program.robust_draws\"\n"
+        "history = 1024\n"
+        "[[source]]\n"
+        "id = \"robust_natural\"\n"
+        "catalog = \"live:robust.natural\"\n"
+        "history = 4096\n"
+        "[[source]]\n"
+        "id = \"robust_random\"\n"
+        "catalog = \"live:robust.random\"\n"
+        "history = 4096\n"
+        "[[source]]\n"
+        "id = \"robust_worst\"\n"
+        "catalog = \"live:robust.worst10\"\n"
+        "history = 4096\n"
+        "[[source]]\n"
+        "id = \"images_0\"\n"
+        "catalog = \"live:program.probe_images_0\"\n"
+        "history = 0\n"
+        "[[panel]]\n"
+        "id = \"landscape\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Spatial Robustness\"\n"
+        "bind = { y = [\"images_0\", \"eval_reply_landscape\", \"robust_draws\"] }\n"
+        "[[panel]]\n"
+        "id = \"probe_scores\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Scores And Measures\"\n"
+        "bind = { y = [\"images_0\", \"eval_reply_scan\", \"eval_reply_grid\"] }\n"
+        "[[panel]]\n"
+        "id = \"robustness_chart\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Accuracy Over Training\"\n"
+        "bind = { y = [\"robust_natural\", \"robust_random\", \"robust_worst\"] }\n");
+
+    // Case 4 blueprint: Stroke Evidence (on-demand eval.single.* across 5 panels + conv1.filters on pool_inspector).
+    write_bytes(
+        ws / "instruments/stroke_evidence/stroke_evidence.blueprint.toml",
+        "caliper_blueprint = 4\n"
+        "[instrument]\n"
+        "title = \"Stroke Evidence\"\n"
+        "[[source]]\n"
+        "id = \"eval_input\"\n"
+        "catalog = \"live:eval.single.input\"\n"
+        "history = 64\n"
+        "[[source]]\n"
+        "id = \"eval_result\"\n"
+        "catalog = \"live:eval.single.classification\"\n"
+        "history = 64\n"
+        "[[source]]\n"
+        "id = \"eval_conv1\"\n"
+        "catalog = \"live:eval.single.conv1.act\"\n"
+        "history = 64\n"
+        "[[source]]\n"
+        "id = \"eval_fc1\"\n"
+        "catalog = \"live:eval.single.dropout2.act\"\n"
+        "history = 64\n"
+        "[[source]]\n"
+        "id = \"eval_probs\"\n"
+        "catalog = \"live:eval.single.probs\"\n"
+        "history = 64\n"
+        "[[source]]\n"
+        "id = \"eval_reply\"\n"
+        "catalog = \"live:eval.reply.evidence\"\n"
+        "history = 64\n"
+        "[[source]]\n"
+        "id = \"conv1_filters\"\n"
+        "catalog = \"live:conv1.filters\"\n"
+        "[[panel]]\n"
+        "id = \"draw_pad\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Digit Canvas\"\n"
+        "bind = { y = [\"eval_input\", \"eval_probs\", \"eval_result\"] }\n"
+        "[[panel]]\n"
+        "id = \"conv_layers\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Convolutional Layers\"\n"
+        "bind = { y = [\"eval_conv1\", \"eval_probs\", \"eval_result\"] }\n"
+        "[[panel]]\n"
+        "id = \"pool_inspector\"\n"
+        "primitive = \"series\"\n"
+        "title = \"MaxPool & Channel Detail\"\n"
+        "bind = { y = [\"conv1_filters\", \"eval_conv1\", \"eval_probs\", \"eval_result\"] }\n"
+        "[[panel]]\n"
+        "id = \"dense_layers\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Dense Layers & Profile\"\n"
+        "bind = { y = [\"eval_conv1\", \"eval_fc1\", \"eval_probs\", \"eval_result\"] }\n"
+        "[[panel]]\n"
+        "id = \"evidence\"\n"
+        "primitive = \"series\"\n"
+        "title = \"Stroke Evidence\"\n"
+        "bind = { y = [\"eval_result\", \"eval_reply\"] }\n");
+
+    auto opened_ws = caliper_builder::Session::open(ws.string());
+    REQUIRE_MESSAGE(opened_ws.error.ok(), opened_ws.error.code << ": " << opened_ws.error.message);
+    std::unique_ptr<caliper_builder::Session> session = std::move(opened_ws.session);
+
+    auto open_instrument = [&](const std::string& id) {
+        caliper_builder::CommandInvocation inv;
+        inv.name = "instrument.open";
+        inv.args = {{"id", id}};
+        inv.origin = caliper_builder::CommandOrigin::ui;
+        const auto res = session->invoke(std::move(inv));
+        REQUIRE_MESSAGE(res.ok, res.error.code << ": " << res.error.message);
+        REQUIRE(session->displayed_open_blueprint().has_value());
+    };
+
+    auto strip_live = [](std::string_view wire_cat) -> std::string {
+        constexpr std::string_view kPrefix = "live:";
+        if (wire_cat.rfind(kPrefix, 0) == 0) return std::string(wire_cat.substr(kPrefix.size()));
+        return std::string(wire_cat);
+    };
+
+    auto eval_lane_key = [](std::string_view wire_cat) -> std::string {
+        if (wire_cat.rfind(caliper_builder::kOwnedEvalPrefix, 0) == 0) {
+            return "owned:" + std::string(wire_cat.substr(caliper_builder::kOwnedEvalPrefix.size()));
+        }
+        if (wire_cat.rfind(caliper_builder::kOwnedSingleEvalPrefix, 0) == 0) {
+            return "owned:" + std::string(wire_cat.substr(caliper_builder::kOwnedSingleEvalPrefix.size()));
+        }
+        return std::string();
+    };
+
+    AliveHostFrameInput in;
+    in.steady_now_ns = 50 * kNsPerSec;
+    in.wall_now_ns = 1'765'500'000LL * kNsPerSec;
+    in.renderer_name = "metal";
+    in.managed_run_id = "mnist-freshness-1";
+    in.managed_run_state = "running";
+    in.attached = true;
+    in.producer_alive = true;
+    in.live_session = "sess-freshness-1";
+    in.live_run_state = "running";
+    in.session = session.get();
+
+    // ---- Case 1: Decision Boundary (limits.every = 5) ----
+    open_instrument("decision_boundary");
+    {
+        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto* eval_src = bp.find_source("eval_result");
+        REQUIRE(eval_src != nullptr);
+        REQUIRE(!eval_src->evaluation_catalog.empty());
+        const std::string eval_wire = strip_live(eval_src->evaluation_catalog);
+
+        // First pass of probe_digit_meta at step 85; steps 86..95 are within 2 * 5 = 10 steps -> NOT behind.
+        for (std::int64_t s = 85; s <= 95; ++s) {
+            in.steady_now_ns += 100 * kNsPerMs;
+            if (s > 85) in.wall_now_ns += 400 * kNsPerMs;
+            in.live_step = s;
+            in.live_views = {
+                ObservedLiveView{"loss", static_cast<std::uint64_t>(s), s, 0, std::nullopt},
+                ObservedLiveView{"accuracy", static_cast<std::uint64_t>(s), s, 0, std::nullopt},
+                ObservedLiveView{"program.probe_digit_bank", 1, 80, 0, std::nullopt},
+                ObservedLiveView{"program.probe_digit_meta", 1, 85, 0, std::nullopt},
+                ObservedLiveView{eval_wire, 1, 85, 0, std::nullopt},
+            };
+            host.sync(in);
+
+            const auto sel = query_panel_header_freshness("digit_selector");
+            const auto stg = query_panel_header_freshness("morph_stage");
+            REQUIRE(sel.has_value());
+            REQUIRE(stg.has_value());
+            CHECK_FALSE(sel->is_behind);
+            CHECK(sel->age_text.empty());
+            CHECK_FALSE(stg->is_behind);
+            CHECK(stg->age_text.empty());
+        }
+
+        // At step 96 while probe_digit_meta is still stuck at 85 (gap 11 > 10), both panels turn gold.
+        in.steady_now_ns += 100 * kNsPerMs;
+        in.wall_now_ns += 400 * kNsPerMs;
+        in.live_step = 96;
+        in.live_views[0].step = 96;
+        in.live_views[0].updates = 96;
+        in.live_views[1].step = 96;
+        in.live_views[1].updates = 96;
+        host.sync(in);
+        {
+            const auto sel = query_panel_header_freshness("digit_selector");
+            const auto stg = query_panel_header_freshness("morph_stage");
+            REQUIRE(sel.has_value());
+            REQUIRE(stg.has_value());
+            CHECK(sel->is_behind);
+            CHECK(sel->step_text == "step 85");
+            CHECK(!sel->age_text.empty());
+            CHECK(stg->is_behind);
+            CHECK(stg->step_text == "step 85");
+            CHECK(!stg->age_text.empty());
+        }
+
+        // Next pass of probe_digit_meta at step 96 clears behind immediately.
+        in.steady_now_ns += 50 * kNsPerMs;
+        in.wall_now_ns += 50 * kNsPerMs;
+        in.live_views[3].step = 96;
+        in.live_views[3].updates = 2;
+        host.sync(in);
+        CHECK_FALSE(query_panel_header_freshness("digit_selector")->is_behind);
+        CHECK_FALSE(query_panel_header_freshness("morph_stage")->is_behind);
+    }
+
+    // ---- Case 3 first, then Case 2: also proves switching from Spatial Robustness (bound probe_scores)
+    //      to Digit Occlusion (state-only probe_scores with empty bind) leaves zero stale gold/stamps! ----
+    open_instrument("spatial_robustness");
+    {
+        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto* land_src = bp.find_source("eval_reply_landscape");
+        const auto* scan_src = bp.find_source("eval_reply_scan");
+        const auto* grid_src = bp.find_source("eval_reply_grid");
+        REQUIRE(land_src != nullptr);
+        REQUIRE(scan_src != nullptr);
+        REQUIRE(grid_src != nullptr);
+        const std::string land_wire = strip_live(land_src->evaluation_catalog);
+        const std::string scan_wire = strip_live(scan_src->evaluation_catalog);
+        const std::string grid_wire = strip_live(grid_src->evaluation_catalog);
+
+        // Feed --probe-every 2 steps 190..200 on robust.*, then step 201 where eval.reply.landscape
+        // advances run_step to 201 while robust.* sits at 200 (the exact STATUS.md Case 3 scenario).
+        std::uint64_t rob_updates = 0;
+        for (std::int64_t s = 190; s <= 200; s += 2) {
+            ++rob_updates;
+            in.steady_now_ns += 100 * kNsPerMs;
+            in.wall_now_ns += 200 * kNsPerMs;
+            in.live_step = s;
+            in.live_views = {
+                ObservedLiveView{"program.probe_images_0", 1, 180, 0, std::nullopt},
+                ObservedLiveView{"program.robust_draws", static_cast<std::uint64_t>(s), s, 0, std::nullopt},
+                ObservedLiveView{"robust.natural", rob_updates, s, 0, std::nullopt},
+                ObservedLiveView{"robust.random", rob_updates, s, 0, std::nullopt},
+                ObservedLiveView{"robust.worst10", rob_updates, s, 0, std::nullopt},
+                ObservedLiveView{land_wire, static_cast<std::uint64_t>(s), s, 0, std::nullopt},
+                ObservedLiveView{scan_wire, static_cast<std::uint64_t>(s), s, 0, std::nullopt},
+                ObservedLiveView{grid_wire, 1, 198, 0, std::nullopt},
+            };
+            host.sync(in);
+        }
+
+        const std::int64_t t_at_200 = in.wall_now_ns;
+        in.steady_now_ns += 100 * kNsPerMs;
+        in.wall_now_ns = t_at_200 + 200 * kNsPerMs;
+        in.live_step = 201;
+        in.live_views[1].step = 201;
+        in.live_views[1].updates = 201;
+        in.live_views[5].step = 201;
+        in.live_views[5].updates = 201;
+        in.live_views[6].step = 201;
+        in.live_views[6].updates = 201;
+        host.sync(in);
+
+        const auto land_f = query_panel_header_freshness("landscape");
+        const auto scores_f = query_panel_header_freshness("probe_scores");
+        const auto chart_f = query_panel_header_freshness("robustness_chart");
+        REQUIRE(land_f.has_value());
+        REQUIRE(scores_f.has_value());
+        REQUIRE(chart_f.has_value());
+        CHECK_FALSE(land_f->is_behind);
+        CHECK_FALSE(scores_f->is_behind);
+        CHECK(scores_f->step_text == "step 201");
+        CHECK_FALSE(chart_f->is_behind);  // 201 - 200 = 1 <= 2 * 2 = 4 -> NOT behind!
+        CHECK(chart_f->step_text == "step 200");
+        CHECK(chart_f->age_text.empty());
+
+        // Real stall on robust.*: training advances to step 205 (gap 5 > 4) 3 s after step 200.
+        in.steady_now_ns += 3 * kNsPerSec;
+        in.wall_now_ns = t_at_200 + 3 * kNsPerSec;
+        in.live_step = 205;
+        in.live_views[1].step = 205;
+        in.live_views[1].updates = 205;
+        in.live_views[5].step = 205;
+        in.live_views[5].updates = 205;
+        in.live_views[6].step = 205;
+        in.live_views[6].updates = 205;
+        host.sync(in);
+        {
+            const auto stalled_chart = query_panel_header_freshness("robustness_chart");
+            REQUIRE(stalled_chart.has_value());
+            CHECK(stalled_chart->is_behind);
+            CHECK(stalled_chart->step_text == "step 200");
+            CHECK(stalled_chart->age_text == "updated 3 s ago");
+            CHECK_FALSE(query_panel_header_freshness("landscape")->is_behind);
+        }
+
+        // Recovery at step 206 clears gold and age text immediately.
+        ++rob_updates;
+        in.steady_now_ns += 200 * kNsPerMs;
+        in.wall_now_ns += 200 * kNsPerMs;
+        in.live_step = 206;
+        in.live_views[1].step = 206;
+        in.live_views[1].updates = 206;
+        in.live_views[2].step = 206;
+        in.live_views[2].updates = rob_updates;
+        in.live_views[3].step = 206;
+        in.live_views[3].updates = rob_updates;
+        in.live_views[4].step = 206;
+        in.live_views[4].updates = rob_updates;
+        host.sync(in);
+        {
+            const auto recovered_chart = query_panel_header_freshness("robustness_chart");
+            REQUIRE(recovered_chart.has_value());
+            CHECK_FALSE(recovered_chart->is_behind);
+            CHECK(recovered_chart->step_text == "step 206");
+            CHECK(recovered_chart->age_text.empty());
+        }
+    }
+
+    // ---- Case 2: Digit Occlusion (active sweep on probe_stage + empty-bind probe_scores) ----
+    open_instrument("digit_occlusion");
+    {
+        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto* eval_src = bp.find_source("eval_result");
+        REQUIRE(eval_src != nullptr);
+        const std::string eval_wire = strip_live(eval_src->evaluation_catalog);
+        const std::string lane_key = eval_lane_key(eval_src->evaluation_catalog);
+
+        for (std::uint32_t sweep_req = 1; sweep_req <= 4; ++sweep_req) {
+            const std::int64_t s = 210 + static_cast<std::int64_t>(sweep_req);
+            in.steady_now_ns += 100 * kNsPerMs;
+            in.wall_now_ns += 100 * kNsPerMs;
+            in.live_step = s;
+            in.in_flight_eval_requests = {{lane_key, sweep_req}};
+            in.live_views = {
+                ObservedLiveView{"loss", static_cast<std::uint64_t>(s), s, 0, std::nullopt},
+                ObservedLiveView{"program.probe_images_0", 1, 200, 0, std::nullopt},
+                ObservedLiveView{"program.probe_labels", 1, 200, 0, std::nullopt},
+                ObservedLiveView{eval_wire, sweep_req, s, 0, std::nullopt},
+            };
+            host.sync(in);
+
+            const auto stage_f = query_panel_header_freshness("probe_stage");
+            REQUIRE(stage_f.has_value());
+            CHECK_FALSE(stage_f->is_behind);
+            CHECK(stage_f->age_text.empty());
+            // State-only probe_scores has empty bind and must NOT inherit Spatial Robustness stamps.
+            CHECK_FALSE(query_panel_header_freshness("probe_scores").has_value());
+        }
+        in.in_flight_eval_requests.clear();
+    }
+
+    // ---- Case 4: Stroke Evidence (on-demand eval.single.* idle across 77 training steps + stalled eval) ----
+    open_instrument("stroke_evidence");
+    {
+        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto* single_src = bp.find_source("eval_input");
+        const auto* reply_src = bp.find_source("eval_reply");
+        REQUIRE(single_src != nullptr);
+        REQUIRE(reply_src != nullptr);
+        const std::string single_wire = strip_live(single_src->evaluation_catalog);
+        const std::string reply_wire = strip_live(reply_src->evaluation_catalog);
+        const std::string single_lane = eval_lane_key(single_src->evaluation_catalog);
+
+        // User drew a digit at step 213; training then advances to step 290 while nothing asks for a new eval.
+        const std::int64_t t_stroke = in.wall_now_ns + kNsPerSec;
+        in.steady_now_ns += kNsPerSec;
+        in.wall_now_ns = t_stroke;
+        in.live_step = 213;
+        in.in_flight_eval_requests.clear();
+        in.live_views = {
+            ObservedLiveView{single_wire, 1, 213, 0, std::nullopt},
+            ObservedLiveView{reply_wire, 1, 213, 0, std::nullopt},
+            ObservedLiveView{"conv1.filters", 213, 213, 0, std::nullopt},
+        };
+        host.sync(in);
+
+        in.steady_now_ns += 5 * kNsPerSec;
+        in.wall_now_ns = t_stroke + 5 * kNsPerSec;
+        in.live_step = 290;
+        in.live_views[2].step = 290;
+        in.live_views[2].updates = 290;
+        host.sync(in);
+
+        for (const char* panel_id : {"draw_pad", "conv_layers", "dense_layers", "evidence"}) {
+            const auto pf = query_panel_header_freshness(panel_id);
+            REQUIRE(pf.has_value());
+            CHECK_FALSE(pf->is_behind);
+            CHECK(pf->step_text == "step 213");
+            CHECK(pf->age_text.empty());
+        }
+        {
+            const auto pool_f = query_panel_header_freshness("pool_inspector");
+            REQUIRE(pool_f.has_value());
+            CHECK_FALSE(pool_f->is_behind);
+            CHECK(pool_f->step_text == "step 290");
+            CHECK(pool_f->age_text.empty());
+        }
+
+        // Now user submits a new stroke run.eval (request 77) at step 290 that stalls unanswered past step 293.
+        in.in_flight_eval_requests = {{single_lane, 77u}};
+        host.sync(in);
+        CHECK_FALSE(query_panel_header_freshness("draw_pad")->is_behind);
+
+        in.live_step = 292;
+        in.live_views[2].step = 292;
+        in.live_views[2].updates = 292;
+        host.sync(in);
+        CHECK_FALSE(query_panel_header_freshness("draw_pad")->is_behind);  // 292 - 290 = 2 <= 2
+
+        in.steady_now_ns += 2 * kNsPerSec;
+        in.wall_now_ns = t_stroke + 7 * kNsPerSec;
+        in.live_step = 293;
+        in.live_views[2].step = 293;
+        in.live_views[2].updates = 293;
+        host.sync(in);
+        {
+            const auto stalled_draw = query_panel_header_freshness("draw_pad");
+            REQUIRE(stalled_draw.has_value());
+            CHECK(stalled_draw->is_behind);
+            CHECK(stalled_draw->step_text == "step 213");
+            CHECK(stalled_draw->age_text == "updated 7 s ago");
+        }
+
+        // Reply arrives at step 293: behind clears immediately.
+        in.in_flight_eval_requests.clear();
+        in.live_views[0].step = 293;
+        in.live_views[0].updates = 2;
+        host.sync(in);
+        {
+            const auto recovered_draw = query_panel_header_freshness("draw_pad");
+            REQUIRE(recovered_draw.has_value());
+            CHECK_FALSE(recovered_draw->is_behind);
+            CHECK(recovered_draw->step_text == "step 293");
+            CHECK(recovered_draw->age_text.empty());
+        }
+    }
+
+    host.reset();
+    std::error_code ec;
+    fs::remove_all(ws, ec);
 }
 
 // ---- 3. Tab Activity and Lost Snapshots -------------------------------------

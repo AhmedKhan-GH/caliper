@@ -83,6 +83,9 @@ struct AliveHostFrameInput {
     std::string live_run_state;
     std::optional<std::int64_t> live_step;
     std::vector<ObservedLiveView> live_views;
+    // Optional fallback in-flight run.eval request IDs keyed by RunControls eval lane key
+    // ("owned:<52-hex>", "<key>", or "") when live == nullptr (headless unit tests).
+    std::map<std::string, std::uint32_t> in_flight_eval_requests;
 
     // Session, open tabs, GPU programs, and side chat.
     caliper_builder::Session* session = nullptr;
@@ -131,6 +134,11 @@ private:
         std::int64_t wall_ns = kStampAbsent;
     };
 
+    struct EvalRequestWatch {
+        std::uint32_t request_id = 0;
+        std::int64_t requested_at_step = kStampAbsent;
+    };
+
     struct CachedTabSources {
         std::uint64_t mtime_ticks = 0;
         bool has_mtime = false;
@@ -169,6 +177,9 @@ private:
     LaunchLog launch_log_;
 
     std::map<std::string, ObservedViewStamp, std::less<>> view_stamps_;
+    std::map<std::string, std::uint64_t, std::less<>> series_history_updates_;
+    std::map<std::string, EvalRequestWatch> eval_watches_;
+    std::vector<std::string> last_bound_panel_ids_;
     std::map<std::string, CachedTabSources> tab_source_cache_;
     std::map<std::string, std::vector<std::string>> bound_tab_sources_;
 };

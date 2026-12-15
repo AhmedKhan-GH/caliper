@@ -13,7 +13,9 @@
 #include <caliper_builder/blueprint/blueprint.h>
 #include <caliper_builder/blueprint/format.h>
 #include <caliper_builder/catalog/catalog.h>
+#include <caliper_builder/session/evaluation_scope.h>
 #include <caliper_builder/session/session.h>
+#include <caliper_builder/source_gate.h>
 
 #include <algorithm>
 #include <cctype>
@@ -78,10 +80,29 @@ bool is_active_run_state(std::string_view state) {
 }
 
 struct RootLiveSource {
-    std::string source_id;
+    std::vector<std::string> source_ids;
     std::string catalog_id;
+    std::string wire_catalog_id;
     bool static_history_zero = false;
+    bool is_on_demand = false;
 };
+
+std::string eval_lane_key_for_catalog(std::string_view wire_catalog_id, std::string_view catalog_id) {
+    if (starts_with_sv(wire_catalog_id, caliper_builder::kOwnedEvalPrefix)) {
+        return "owned:" + std::string(wire_catalog_id.substr(caliper_builder::kOwnedEvalPrefix.size()));
+    }
+    if (starts_with_sv(wire_catalog_id, caliper_builder::kOwnedSingleEvalPrefix)) {
+        return "owned:" + std::string(wire_catalog_id.substr(caliper_builder::kOwnedSingleEvalPrefix.size()));
+    }
+    constexpr std::string_view kReplyDotPrefix = "live:eval.reply.";
+    if (starts_with_sv(catalog_id, kReplyDotPrefix)) {
+        return std::string(catalog_id.substr(kReplyDotPrefix.size()));
+    }
+    if (starts_with_sv(wire_catalog_id, kReplyDotPrefix)) {
+        return std::string(wire_catalog_id.substr(kReplyDotPrefix.size()));
+    }
+    return std::string();
+}
 
 // Follows `from` chains from a binding string ("src_id" or "src_id.col") or direct
 // catalog string ("live:...") to its root live catalog source.
@@ -89,7 +110,10 @@ std::optional<RootLiveSource> resolve_root_live_source(const caliper_builder::bl
                                                        std::string_view binding) {
     if (binding.empty()) return std::nullopt;
     if (starts_with_sv(binding, "live:")) {
-        return RootLiveSource{"", std::string(binding), false};
+        const std::string cat(binding);
+        const bool on_demand =
+            caliper::is_on_demand_catalog(cat) || caliper_builder::is_owned_evaluation_catalog(cat);
+        return RootLiveSource{{}, cat, cat, false, on_demand};
     }
     const std::size_t dot = binding.find('.');
     const std::string_view src_id = (dot == std::string_view::npos) ? binding : binding.substr(0, dot);
@@ -97,7 +121,16 @@ std::optional<RootLiveSource> resolve_root_live_source(const caliper_builder::bl
     for (int hop = 0; src && hop < 64; ++hop) {
         if (src->catalog && starts_with_sv(*src->catalog, "live:")) {
             const bool is_static = src->history.has_value() && *src->history == 0;
-            return RootLiveSource{src->id, *src->catalog, is_static};
+            const std::string& cat = *src->catalog;
+            const std::string& wire_cat =
+                (!src->evaluation_catalog.empty() && starts_with_sv(src->evaluation_catalog, "live:"))
+                    ? src->evaluation_catalog
+                    : cat;
+            const bool on_demand =
+                caliper::is_on_demand_catalog(cat) || caliper_builder::is_owned_evaluation_catalog(wire_cat);
+            std::vector<std::string> ids;
+            if (!src->id.empty()) ids.push_back(src->id);
+            return RootLiveSource{std::move(ids), cat, wire_cat, is_static, on_demand};
         }
         if (!src->from) break;
         src = bp.find_source(*src->from);
@@ -111,18 +144,25 @@ std::vector<RootLiveSource> collect_panel_live_sources(const caliper_builder::bl
     std::map<std::string, std::size_t> seen;
 
     auto add_binding = [&](std::string_view binding) {
-        const auto resolved = resolve_root_live_source(bp, binding);
+        auto resolved = resolve_root_live_source(bp, binding);
         if (!resolved) return;
-        const auto it = seen.find(resolved->catalog_id);
+        const auto it = seen.find(resolved->wire_catalog_id);
         if (it == seen.end()) {
-            seen.emplace(resolved->catalog_id, out.size());
-            out.push_back(*resolved);
+            seen.emplace(resolved->wire_catalog_id, out.size());
+            out.push_back(std::move(*resolved));
         } else {
+            RootLiveSource& existing = out[it->second];
             if (!resolved->static_history_zero) {
-                out[it->second].static_history_zero = false;
+                existing.static_history_zero = false;
             }
-            if (out[it->second].source_id.empty() && !resolved->source_id.empty()) {
-                out[it->second].source_id = resolved->source_id;
+            if (resolved->is_on_demand) {
+                existing.is_on_demand = true;
+            }
+            for (const std::string& sid : resolved->source_ids) {
+                if (std::find(existing.source_ids.begin(), existing.source_ids.end(), sid) ==
+                    existing.source_ids.end()) {
+                    existing.source_ids.push_back(sid);
+                }
             }
         }
     };
@@ -250,6 +290,9 @@ void AliveHost::reset() {
     presence_ = {};
     launch_log_.reset("MPS");
     view_stamps_.clear();
+    series_history_updates_.clear();
+    eval_watches_.clear();
+    last_bound_panel_ids_.clear();
     tab_source_cache_.clear();
     bound_tab_sources_.clear();
 }
@@ -415,6 +458,9 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         freshness_.clear();
         tabs_.reset_run_epoch();
         view_stamps_.clear();
+        series_history_updates_.clear();
+        eval_watches_.clear();
+        last_bound_panel_ids_.clear();
         sparkline_ = {};
         last_sparkline_tag_.clear();
         last_sparkline_updates_ = 0;
@@ -467,6 +513,9 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             freshness_.clear();
             tabs_.reset_run_epoch();
             view_stamps_.clear();
+            series_history_updates_.clear();
+            eval_watches_.clear();
+            last_bound_panel_ids_.clear();
             sparkline_ = {};
             last_sparkline_tag_.clear();
             last_sparkline_updates_ = 0;
@@ -488,6 +537,9 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             snapshot_history_epoch_gate();
             freshness_.clear();
             view_stamps_.clear();
+            series_history_updates_.clear();
+            eval_watches_.clear();
+            last_bound_panel_ids_.clear();
         }
         saw_producer_alive_in_session_ = true;
     }
@@ -629,10 +681,17 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         const std::string key = "live:" + obs.name;
 
         ObservedViewStamp& rec = view_stamps_[key];
+        const std::uint64_t prev_updates = rec.updates;
         const bool step_changed = obs.step != kStampAbsent && obs.step != rec.step;
         const bool updates_changed = obs.updates > 0 && obs.updates != rec.updates;
+        std::uint64_t updates_delta = 1;
         if (updates_changed || step_changed) {
-            if (obs.updates > 0) rec.updates = obs.updates;
+            if (obs.updates > 0) {
+                if (prev_updates > 0 && obs.updates > prev_updates) {
+                    updates_delta = obs.updates - prev_updates;
+                }
+                rec.updates = obs.updates;
+            }
             if (obs.step != kStampAbsent) {
                 rec.step = obs.step;
             } else if (has_step) {
@@ -641,7 +700,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             rec.wall_ns = wall_now;
         }
         if (rec.step != kStampAbsent || rec.wall_ns != kStampAbsent) {
-            freshness_.observe_stamp(key, ViewStamp{rec.step, rec.wall_ns}, wall_now);
+            freshness_.observe_stamp(key, ViewStamp{rec.step, rec.wall_ns}, wall_now, updates_delta);
         }
 
         if (obs.updates > 0) {
@@ -663,7 +722,56 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         }
     }
 
-    // Map open blueprint panels to their bound live source stamps.
+    // Feed exact per-sample step stamps for live series views so update rhythm estimation
+    // stays exact even when multiple training steps coalesce between UI render frames.
+    if (core && core->live_views) {
+        if (caliper_live::Source* src = caliper_live_stream(core)) {
+            for (const auto& v : core->live_views->views) {
+                if (!v || v->kind != CALIPER_LIVE_KIND_SERIES || v->name.empty() || v->values.empty()) {
+                    continue;
+                }
+                std::uint64_t& last_seen_updates = series_history_updates_[v->name];
+                if (v->updates == 0 || v->updates == last_seen_updates) continue;
+                last_seen_updates = v->updates;
+
+                const std::size_t total = v->values.size();
+                const std::size_t want = std::min<std::size_t>(total, kVictoriaMetricsIntervalWindow + 1);
+                const std::uint64_t tail_first = v->first + static_cast<std::uint64_t>(total - want);
+                std::vector<std::int64_t> tail_steps;
+                if (src->series_steps(v->name, tail_first, want, &tail_steps)) {
+                    freshness_.observe_step_history("live:" + v->name, tail_steps);
+                }
+            }
+        }
+    }
+
+    // Map open blueprint panels to their bound live source rhythms and stamps.
+    const caliper_live::RunControls* live_rc = (in.live && attached) ? in.live->controls() : nullptr;
+    auto query_eval_in_flight = [&](const std::string& eval_key) -> std::uint32_t {
+        if (live_rc) {
+            return live_rc->eval_in_flight_request(eval_key);
+        }
+        if (!in.live) {
+            const auto fit = in.in_flight_eval_requests.find(eval_key);
+            if (fit != in.in_flight_eval_requests.end()) return fit->second;
+        }
+        return 0;
+    };
+
+    std::map<std::string, std::int64_t> program_every_map;
+    for (const auto& ps : in.program_statuses) {
+        if (ps.id.empty()) continue;
+        std::int64_t ev = 1;
+        if (ps.every_min.has_value() && *ps.every_min > 0) {
+            ev = std::max<std::int64_t>(ev, static_cast<std::int64_t>(*ps.every_min));
+        }
+        if (ps.every.has_value() && *ps.every > 0) {
+            ev = std::max<std::int64_t>(ev, static_cast<std::int64_t>(*ps.every));
+        }
+        const std::string pkey = "live:program." + ps.id;
+        program_every_map[pkey] = std::max<std::int64_t>(program_every_map[pkey], ev);
+    }
+
     const bool freshness_active = attached || (has_step && !eff_managed_id.empty());
     if (freshness_active && in.session) {
         const auto open = in.session->displayed_open_blueprint();
@@ -671,9 +779,32 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         const auto& history = in.session->history();
         if (open.has_value()) {
             const auto& bp = open->blueprint;
+            for (const auto& prog : bp.programs) {
+                if (prog.id.empty() || caliper_builder::blueprint::is_piece_instance(prog)) continue;
+                const std::string pkey = "live:program." + prog.id;
+                const std::int64_t bp_ev = static_cast<std::int64_t>(prog.limits.every_or_default());
+                program_every_map[pkey] = std::max<std::int64_t>(1, std::max(program_every_map[pkey], bp_ev));
+            }
+
+            std::vector<std::string> current_panel_ids;
+            current_panel_ids.reserve(bp.panels.size());
+            for (const auto& panel : bp.panels) {
+                if (!panel.id.empty()) current_panel_ids.push_back(panel.id);
+            }
+            for (const std::string& old_panel_id : last_bound_panel_ids_) {
+                if (std::find(current_panel_ids.begin(), current_panel_ids.end(), old_panel_id) ==
+                    current_panel_ids.end()) {
+                    freshness_.bind_panel_sources(old_panel_id, {});
+                }
+            }
+            last_bound_panel_ids_ = std::move(current_panel_ids);
+
             for (const auto& panel : bp.panels) {
                 const auto root_sources = collect_panel_live_sources(bp, panel);
-                if (root_sources.empty()) continue;
+                if (root_sources.empty()) {
+                    freshness_.bind_panel_sources(panel.id, {});
+                    continue;
+                }
 
                 bool has_dynamic_source = false;
                 for (const auto& rs : root_sources) {
@@ -683,34 +814,105 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     }
                 }
 
-                std::vector<ViewStamp> stamped_with_step;
-                std::vector<ViewStamp> all_stamps;
+                std::vector<std::string> panel_source_keys;
+                panel_source_keys.reserve(root_sources.size());
                 for (const auto& rs : root_sources) {
                     if (has_dynamic_source && rs.static_history_zero) continue;
+
+                    const std::string& source_key = rs.wire_catalog_id;
+                    SourceRhythm rhythm;
+                    if (rs.is_on_demand) {
+                        rhythm.kind = SourceUpdateKind::on_demand;
+                        rhythm.declared_every = 1;
+                        const std::string eval_key = eval_lane_key_for_catalog(rs.wire_catalog_id, rs.catalog_id);
+                        const std::uint32_t req_id = query_eval_in_flight(eval_key);
+                        EvalRequestWatch& watch = eval_watches_[eval_key];
+                        if (req_id == 0) {
+                            watch.request_id = 0;
+                            watch.requested_at_step = kStampAbsent;
+                            rhythm.request_pending = false;
+                            rhythm.request_step = kStampAbsent;
+                        } else {
+                            if (watch.request_id != req_id) {
+                                watch.request_id = req_id;
+                                watch.requested_at_step = has_step ? step : kStampAbsent;
+                            } else if (watch.requested_at_step == kStampAbsent && has_step) {
+                                watch.requested_at_step = step;
+                            }
+                            rhythm.request_pending = true;
+                            rhythm.request_step = watch.requested_at_step;
+                        }
+                    } else {
+                        rhythm.kind = SourceUpdateKind::periodic;
+                        const auto pit = program_every_map.find(rs.wire_catalog_id);
+                        rhythm.declared_every = (pit != program_every_map.end()) ? pit->second : 1;
+                    }
+                    freshness_.set_source_rhythm(source_key, rhythm);
 
                     ViewStamp vs;
                     bool stamped_from_history = false;
                     if (history_matches_current_run) {
-                        const std::string& hist_key = !rs.source_id.empty() ? rs.source_id : rs.catalog_id;
-                        if (const auto hist = history.at(hist_key, std::numeric_limits<std::int64_t>::max())) {
-                            ObservedViewStamp& srec = view_stamps_["hist:" + hist_key];
-                            if (srec.step != hist->first || srec.wall_ns == kStampAbsent) {
-                                srec.step = hist->first;
-                                srec.wall_ns = wall_now;
+                        std::optional<std::int64_t> hist_step;
+                        for (const std::string& sid : rs.source_ids) {
+                            if (const auto h = history.at(sid, std::numeric_limits<std::int64_t>::max())) {
+                                if (!hist_step || h->first > *hist_step) hist_step = h->first;
+                            }
+                        }
+                        if (!hist_step) {
+                            if (const auto h = history.at(rs.wire_catalog_id, std::numeric_limits<std::int64_t>::max())) {
+                                hist_step = h->first;
+                            } else if (rs.catalog_id != rs.wire_catalog_id) {
+                                if (const auto hc = history.at(rs.catalog_id, std::numeric_limits<std::int64_t>::max())) {
+                                    hist_step = hc->first;
+                                }
+                            }
+                        }
+                        if (!hist_step && rs.is_on_demand) {
+                            if (const auto ev = history.evaluation_at(
+                                    rs.wire_catalog_id, std::numeric_limits<std::int64_t>::max())) {
+                                hist_step = ev->step;
+                            }
+                        }
+                        if (hist_step.has_value()) {
+                            ObservedViewStamp& srec = view_stamps_["hist:" + source_key];
+                            if (srec.step != *hist_step || srec.wall_ns == kStampAbsent) {
+                                srec.step = *hist_step;
+                                const auto wvit = view_stamps_.find(source_key);
+                                if (wvit != view_stamps_.end() && wvit->second.step == *hist_step &&
+                                    wvit->second.wall_ns != kStampAbsent) {
+                                    srec.wall_ns = wvit->second.wall_ns;
+                                } else {
+                                    srec.wall_ns = wall_now;
+                                }
                             }
                             vs.step = srec.step;
                             vs.wall_ns = srec.wall_ns;
                             stamped_from_history = true;
                         }
                     }
-                    if (!stamped_from_history) {
-                        const auto vit = view_stamps_.find(rs.catalog_id);
-                        if (vit != view_stamps_.end()) {
+                    const auto vit = view_stamps_.find(source_key);
+                    if (vit != view_stamps_.end()) {
+                        if (!vs.has_step() ||
+                            (vit->second.step != kStampAbsent && vit->second.step > vs.step)) {
                             vs.step = vit->second.step;
+                            vs.wall_ns = vit->second.wall_ns;
+                            stamped_from_history = false;
+                        } else if (!vs.has_wall() && vit->second.wall_ns != kStampAbsent) {
                             vs.wall_ns = vit->second.wall_ns;
                         }
                     }
-                    const auto desc = catalog.describe(rs.catalog_id);
+                    if (!vs.has_step() && rs.catalog_id != source_key) {
+                        const auto cvit = view_stamps_.find(rs.catalog_id);
+                        if (cvit != view_stamps_.end()) {
+                            vs.step = cvit->second.step;
+                            vs.wall_ns = cvit->second.wall_ns;
+                        }
+                    }
+
+                    auto desc = catalog.describe(source_key);
+                    if (!desc.entry && rs.catalog_id != source_key) {
+                        desc = catalog.describe(rs.catalog_id);
+                    }
                     if (desc.entry && desc.entry->updated_at && !desc.entry->updated_at->empty()) {
                         if (const auto parsed_ns = parse_utc_iso8601_ns(*desc.entry->updated_at)) {
                             if (!vs.has_wall() || (!stamped_from_history && *parsed_ns > vs.wall_ns)) {
@@ -721,18 +923,13 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     if (vs.has_step() && !vs.has_wall()) {
                         vs.wall_ns = wall_now;
                     }
-                    if (vs.has_step()) {
-                        stamped_with_step.push_back(vs);
-                    }
                     if (vs.has_step() || vs.has_wall()) {
-                        all_stamps.push_back(vs);
+                        freshness_.observe_stamp(source_key, vs, wall_now);
                     }
+                    panel_source_keys.push_back(source_key);
                 }
 
-                const auto& chosen = !stamped_with_step.empty() ? stamped_with_step : all_stamps;
-                if (!chosen.empty()) {
-                    freshness_.observe_panel_sources(panel.id, chosen, wall_now);
-                }
+                freshness_.bind_panel_sources(panel.id, panel_source_keys);
             }
         }
         set_panel_header_freshness_fn(&AliveHost::query_singleton_panel_freshness);

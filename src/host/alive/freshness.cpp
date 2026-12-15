@@ -16,6 +16,7 @@ namespace {
 constexpr const char* kDotSep = " \xC2\xB7 ";
 constexpr std::int64_t kNsPerSec = 1'000'000'000LL;
 constexpr std::int64_t kSecondsPerDay = 86'400LL;
+constexpr std::size_t kMaxRecentSteps = kVictoriaMetricsIntervalWindow + 1;
 
 bool parse_uint_digits(std::string_view text, std::size_t pos, std::size_t count, int* out) {
     if (pos + count > text.size()) return false;
@@ -75,19 +76,80 @@ std::int64_t safe_sub_nonneg(std::int64_t base, std::int64_t delta) {
 }
 
 bool is_older_stamp(const ViewStamp& candidate, const ViewStamp& current) {
-    if (candidate.has_wall() && current.has_wall()) {
-        if (candidate.wall_ns != current.wall_ns) {
-            return candidate.wall_ns < current.wall_ns;
-        }
-        return candidate.has_step() && (!current.has_step() || candidate.step < current.step);
-    }
     if (candidate.has_step() && current.has_step()) {
         if (candidate.step != current.step) {
             return candidate.step < current.step;
         }
+        if (candidate.has_wall() && current.has_wall()) {
+            return candidate.wall_ns < current.wall_ns;
+        }
         return candidate.has_wall() && !current.has_wall();
     }
+    if (candidate.has_wall() && current.has_wall()) {
+        if (candidate.wall_ns != current.wall_ns) {
+            return candidate.wall_ns < current.wall_ns;
+        }
+        return candidate.has_step() && !current.has_step();
+    }
+    return candidate.has_step() && !current.has_step();
+}
+
+bool is_newer_stamp(const ViewStamp& candidate, const ViewStamp& current) {
+    if (candidate.has_step() && current.has_step()) {
+        if (candidate.step != current.step) {
+            return candidate.step > current.step;
+        }
+        if (candidate.has_wall() && current.has_wall()) {
+            return candidate.wall_ns > current.wall_ns;
+        }
+        return candidate.has_wall() && !current.has_wall();
+    }
+    if (candidate.has_step() && !current.has_step()) {
+        return true;
+    }
+    if (!candidate.has_step() && current.has_step()) {
+        return false;
+    }
+    if (candidate.has_wall() && current.has_wall()) {
+        return candidate.wall_ns > current.wall_ns;
+    }
     return candidate.has_wall() && !current.has_wall();
+}
+
+void append_step_sample(std::deque<std::int64_t>& recent, std::int64_t step) {
+    if (step == kStampAbsent) return;
+    if (!recent.empty() && step < recent.back()) {
+        recent.clear();
+    }
+    if (recent.empty() || step > recent.back()) {
+        recent.push_back(step);
+        while (recent.size() > kMaxRecentSteps) {
+            recent.pop_front();
+        }
+    }
+}
+
+void record_step_observation(std::deque<std::int64_t>& recent,
+                             std::int64_t prev_step,
+                             std::int64_t new_step,
+                             std::uint64_t updates_delta) {
+    if (new_step == kStampAbsent) return;
+    if (prev_step != kStampAbsent && new_step > prev_step && updates_delta > 1) {
+        const std::int64_t step_span = safe_nonneg_diff(new_step, prev_step);
+        const std::uint64_t capped_updates =
+            std::min<std::uint64_t>(updates_delta, kVictoriaMetricsIntervalWindow);
+        const std::int64_t sub_count =
+            std::min<std::int64_t>(static_cast<std::int64_t>(capped_updates), step_span);
+        if (sub_count > 1 && prev_step <= std::numeric_limits<std::int64_t>::max() - step_span) {
+            for (std::int64_t k = 1; k <= sub_count; ++k) {
+                const std::int64_t interp_step = prev_step + (step_span / sub_count) * k +
+                                                 ((step_span % sub_count) * k) / sub_count;
+                append_step_sample(recent, interp_step);
+            }
+            return;
+        }
+    }
+    append_step_sample(recent, new_step);
 }
 
 }  // namespace
@@ -187,9 +249,39 @@ std::optional<std::int64_t> parse_utc_iso8601_ns(std::string_view utc_text) {
     return total_ns;
 }
 
+std::int64_t estimate_step_interval(const std::vector<std::int64_t>& sorted_steps,
+                                    std::int64_t default_interval) {
+    const std::int64_t fallback = std::max<std::int64_t>(1, default_interval);
+    std::vector<std::int64_t> deltas;
+    deltas.reserve(sorted_steps.size());
+    std::int64_t prev = kStampAbsent;
+    for (std::int64_t s : sorted_steps) {
+        if (s == kStampAbsent) continue;
+        if (prev != kStampAbsent && s > prev) {
+            deltas.push_back(safe_nonneg_diff(s, prev));
+        }
+        if (prev == kStampAbsent || s > prev) {
+            prev = s;
+        }
+    }
+    if (deltas.empty()) {
+        return fallback;
+    }
+    if (deltas.size() > kVictoriaMetricsIntervalWindow) {
+        deltas.erase(deltas.begin(),
+                     deltas.begin() + static_cast<std::ptrdiff_t>(deltas.size() - kVictoriaMetricsIntervalWindow));
+    }
+    std::sort(deltas.begin(), deltas.end());
+    const std::size_t idx = std::min(
+        deltas.size() - 1,
+        static_cast<std::size_t>(static_cast<double>(deltas.size()) * kVictoriaMetricsIntervalQuantile));
+    return std::max<std::int64_t>(1, deltas[idx]);
+}
+
 void FreshnessTracker::observe_stamp(std::string_view view_id,
                                      ViewStamp stamp,
-                                     std::int64_t viewer_wall_ns) {
+                                     std::int64_t viewer_wall_ns,
+                                     std::uint64_t updates_delta) {
     if (view_id.empty() || (!stamp.has_wall() && !stamp.has_step())) return;
 
     auto it = records_.find(view_id);
@@ -201,11 +293,13 @@ void FreshnessTracker::observe_stamp(std::string_view view_id,
             rec.positive_skew_ns = safe_nonneg_diff(stamp.wall_ns, viewer_wall_ns);
         }
         rec.paused_shift_ns = 0;
-        records_.emplace(std::string(view_id), rec);
+        append_step_sample(rec.recent_steps, stamp.step);
+        records_.emplace(std::string(view_id), std::move(rec));
         return;
     }
 
     Record& rec = it->second;
+    const std::int64_t prev_step = rec.has_data ? rec.stamp.step : kStampAbsent;
     const bool is_new_stamp =
         !rec.has_data || rec.stamp.step != stamp.step || rec.stamp.wall_ns != stamp.wall_ns;
     if (is_new_stamp) {
@@ -217,6 +311,40 @@ void FreshnessTracker::observe_stamp(std::string_view view_id,
             rec.positive_skew_ns = 0;
         }
         rec.paused_shift_ns = 0;
+        record_step_observation(rec.recent_steps, prev_step, stamp.step, updates_delta);
+    }
+}
+
+void FreshnessTracker::observe_step_history(std::string_view view_id,
+                                            const std::vector<std::int64_t>& steps) {
+    if (view_id.empty() || steps.empty()) return;
+
+    std::vector<std::int64_t> increasing;
+    increasing.reserve(steps.size());
+    for (std::int64_t s : steps) {
+        if (s == kStampAbsent) continue;
+        if (!increasing.empty() && s < increasing.back()) {
+            increasing.clear();
+        }
+        if (increasing.empty() || s > increasing.back()) {
+            increasing.push_back(s);
+        }
+    }
+    if (increasing.empty()) return;
+
+    Record& rec = records_[std::string(view_id)];
+    if (increasing.size() >= 2) {
+        rec.recent_steps.clear();
+        const std::size_t first_idx =
+            increasing.size() > kMaxRecentSteps ? (increasing.size() - kMaxRecentSteps) : 0;
+        for (std::size_t i = first_idx; i < increasing.size(); ++i) {
+            rec.recent_steps.push_back(increasing[i]);
+        }
+        if (rec.has_data && rec.stamp.has_step()) {
+            append_step_sample(rec.recent_steps, rec.stamp.step);
+        }
+    } else {
+        append_step_sample(rec.recent_steps, increasing.front());
     }
 }
 
@@ -229,22 +357,40 @@ void FreshnessTracker::observe_utc(std::string_view view_id,
     observe_stamp(view_id, ViewStamp{step, *wall_ns}, viewer_wall_ns);
 }
 
+void FreshnessTracker::set_source_rhythm(std::string_view view_id, const SourceRhythm& rhythm) {
+    if (view_id.empty()) return;
+    Record& rec = records_[std::string(view_id)];
+    rec.rhythm = rhythm;
+    rec.rhythm.declared_every = std::max<std::int64_t>(1, rhythm.declared_every);
+}
+
+void FreshnessTracker::bind_panel_sources(std::string_view panel_id,
+                                          const std::vector<std::string>& source_ids) {
+    if (panel_id.empty()) return;
+    const std::string key(panel_id);
+    panel_bindings_[key] = source_ids;
+    const auto rit = records_.find(key);
+    if (rit != records_.end()) {
+        records_.erase(rit);
+    }
+}
+
 void FreshnessTracker::observe_panel_sources(std::string_view panel_id,
                                              const std::vector<ViewStamp>& bound_stamps,
                                              std::int64_t viewer_wall_ns) {
     if (panel_id.empty()) return;
 
-    bool found = false;
-    ViewStamp oldest;
+    std::vector<std::string> synthetic_ids;
+    std::size_t idx = 0;
     for (const ViewStamp& s : bound_stamps) {
         if (!s.has_wall() && !s.has_step()) continue;
-        if (!found || is_older_stamp(s, oldest)) {
-            oldest = s;
-            found = true;
-        }
+        const std::string syn_id =
+            "__panel_src:" + std::string(panel_id) + ":" + std::to_string(idx++);
+        observe_stamp(syn_id, s, viewer_wall_ns);
+        synthetic_ids.push_back(syn_id);
     }
-    if (!found) return;
-    observe_stamp(panel_id, oldest, viewer_wall_ns);
+    if (synthetic_ids.empty()) return;
+    bind_panel_sources(panel_id, synthetic_ids);
 }
 
 void FreshnessTracker::set_run_paused(bool paused, std::int64_t viewer_wall_ns) {
@@ -288,17 +434,14 @@ void FreshnessTracker::set_run_paused(bool paused, std::int64_t viewer_wall_ns) 
     paused_at_ns_ = kStampAbsent;
 }
 
-ViewFreshness FreshnessTracker::evaluate(std::string_view view_id,
-                                         std::int64_t viewer_wall_ns,
-                                         const FreshnessRunContext& run) const {
+ViewFreshness FreshnessTracker::evaluate_record(const Record& rec,
+                                                std::int64_t viewer_wall_ns,
+                                                const FreshnessRunContext& run) const {
     ViewFreshness out;
-    const auto it = records_.find(view_id);
-    if (it == records_.end() || !it->second.has_data ||
-        (!it->second.stamp.has_wall() && !it->second.stamp.has_step())) {
+    if (!rec.has_data || (!rec.stamp.has_wall() && !rec.stamp.has_step())) {
         return out;
     }
 
-    const Record& rec = it->second;
     out.has_data = true;
     out.step = rec.stamp.step;
     out.wall_ns = rec.stamp.wall_ns;
@@ -328,10 +471,39 @@ ViewFreshness FreshnessTracker::evaluate(std::string_view view_id,
         out.step_text = "step " + std::to_string(out.step);
     }
 
-    // Behavioral behind rule with zero time threshold: a view is behind iff the
-    // run is actively running (not paused) and the view's step trails the run step.
-    out.is_behind = run.run_running && !is_paused && run.run_step.has_value() &&
-                    out.step != kStampAbsent && out.step < *run.run_step;
+    const std::int64_t declared = std::max<std::int64_t>(1, rec.rhythm.declared_every);
+    if (rec.rhythm.kind == SourceUpdateKind::on_demand) {
+        out.expected_cadence = declared;
+        if (!rec.rhythm.request_pending) {
+            out.is_behind = false;
+        } else if (run.run_running && !is_paused && run.run_step.has_value()) {
+            const std::int64_t anchor_step =
+                (rec.rhythm.request_step != kStampAbsent) ? rec.rhythm.request_step : out.step;
+            if (anchor_step != kStampAbsent && *run.run_step > anchor_step) {
+                const std::int64_t gap = safe_nonneg_diff(*run.run_step, anchor_step);
+                const std::int64_t max_gap =
+                    (out.expected_cadence >
+                     std::numeric_limits<std::int64_t>::max() / kVictoriaMetricsStalenessMultiplier)
+                        ? std::numeric_limits<std::int64_t>::max()
+                        : (kVictoriaMetricsStalenessMultiplier * out.expected_cadence);
+                out.is_behind = gap > max_gap;
+            }
+        }
+    } else {
+        const std::vector<std::int64_t> steps_vec(rec.recent_steps.begin(), rec.recent_steps.end());
+        const std::int64_t empirical = estimate_step_interval(steps_vec, declared);
+        out.expected_cadence = std::max(declared, empirical);
+        if (run.run_running && !is_paused && run.run_step.has_value() &&
+            out.step != kStampAbsent && *run.run_step > out.step) {
+            const std::int64_t gap = safe_nonneg_diff(*run.run_step, out.step);
+            const std::int64_t max_gap =
+                (out.expected_cadence >
+                 std::numeric_limits<std::int64_t>::max() / kVictoriaMetricsStalenessMultiplier)
+                    ? std::numeric_limits<std::int64_t>::max()
+                    : (kVictoriaMetricsStalenessMultiplier * out.expected_cadence);
+            out.is_behind = gap > max_gap;
+        }
+    }
 
     if (out.is_behind) {
         if (rec.stamp.has_wall()) {
@@ -351,6 +523,49 @@ ViewFreshness FreshnessTracker::evaluate(std::string_view view_id,
     return out;
 }
 
+ViewFreshness FreshnessTracker::evaluate(std::string_view view_id,
+                                         std::int64_t viewer_wall_ns,
+                                         const FreshnessRunContext& run) const {
+    const auto pit = panel_bindings_.find(view_id);
+    if (pit != panel_bindings_.end()) {
+        ViewFreshness chosen_behind;
+        bool has_behind = false;
+        ViewFreshness chosen_healthy;
+        bool has_healthy = false;
+
+        for (const std::string& src_id : pit->second) {
+            const auto rit = records_.find(src_id);
+            if (rit == records_.end()) continue;
+            ViewFreshness sf = evaluate_record(rit->second, viewer_wall_ns, run);
+            if (!sf.has_data) continue;
+            if (sf.is_behind) {
+                if (!has_behind ||
+                    is_older_stamp(ViewStamp{sf.step, sf.wall_ns},
+                                   ViewStamp{chosen_behind.step, chosen_behind.wall_ns})) {
+                    chosen_behind = std::move(sf);
+                    has_behind = true;
+                }
+            } else {
+                if (!has_healthy ||
+                    is_newer_stamp(ViewStamp{sf.step, sf.wall_ns},
+                                   ViewStamp{chosen_healthy.step, chosen_healthy.wall_ns})) {
+                    chosen_healthy = std::move(sf);
+                    has_healthy = true;
+                }
+            }
+        }
+        if (has_behind) return chosen_behind;
+        if (has_healthy) return chosen_healthy;
+        return ViewFreshness{};
+    }
+
+    const auto it = records_.find(view_id);
+    if (it == records_.end()) {
+        return ViewFreshness{};
+    }
+    return evaluate_record(it->second, viewer_wall_ns, run);
+}
+
 std::string FreshnessTracker::format_age(std::string_view view_id,
                                          std::int64_t viewer_wall_ns,
                                          const FreshnessRunContext& run) const {
@@ -358,6 +573,10 @@ std::string FreshnessTracker::format_age(std::string_view view_id,
 }
 
 void FreshnessTracker::erase(std::string_view view_id) {
+    const auto pit = panel_bindings_.find(view_id);
+    if (pit != panel_bindings_.end()) {
+        panel_bindings_.erase(pit);
+    }
     const auto it = records_.find(view_id);
     if (it != records_.end()) {
         records_.erase(it);
@@ -366,6 +585,7 @@ void FreshnessTracker::erase(std::string_view view_id) {
 
 void FreshnessTracker::clear() {
     records_.clear();
+    panel_bindings_.clear();
     paused_ = false;
     has_paused_at_ = false;
     paused_at_ns_ = kStampAbsent;
