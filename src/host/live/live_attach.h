@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -154,6 +155,7 @@ public:
         uint64_t    updates = 0;          // view updates applied since attach
         double      fps = 0.0;            // frames drawn per second, last second
         double      latency_ms = 0.0;     // step-to-screen median, last second
+        std::optional<double> rtt_ms;     // latest network round trip
     };
 
     Attachment() = default;

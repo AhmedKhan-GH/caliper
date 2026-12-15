@@ -138,5 +138,5 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32 AND TARGET caliper)
     set_tests_properties(caliper_chat_pane PROPERTIES LABELS "builder;chat" TIMEOUT 240
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
     set_tests_properties(caliper_side_chat_app PROPERTIES LABELS "builder;chat;cli" TIMEOUT 500 COST 59
-        ENVIRONMENT "${_chat_app_env}" SKIP_REGULAR_EXPRESSION "caliper_side_chat_app skipped")
+        RESOURCE_LOCK gpu ENVIRONMENT "${_chat_app_env}" SKIP_REGULAR_EXPRESSION "caliper_side_chat_app skipped")
 endif()

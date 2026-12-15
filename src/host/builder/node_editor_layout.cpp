@@ -52,8 +52,25 @@ int category_sort_rank(NodeCategory cat) {
 float estimate_node_height(const GraphNode& node, const NodeLayoutMetrics& m) {
     const size_t pin_rows = std::max(node.inputs.size(), node.outputs.size());
     const size_t note_rows = std::min<size_t>(node.notes.size(), 4);
+    size_t live_rows = 0;
+    switch (node.category) {
+        case NodeCategory::catalog:
+        case NodeCategory::state:
+        case NodeCategory::control:
+        case NodeCategory::program:
+        case NodeCategory::piece:
+            live_rows = 1;
+            break;
+        case NodeCategory::source:
+            live_rows = node.subtitle.find("hist ") != std::string::npos ? 2 : 1;
+            break;
+        case NodeCategory::panel:
+        case NodeCategory::entity:
+            live_rows = 0;
+            break;
+    }
     const float h = m.header_height + static_cast<float>(pin_rows) * m.pin_row_height +
-                    static_cast<float>(note_rows) * m.note_row_height + m.footer_pad;
+                    static_cast<float>(note_rows + live_rows) * m.note_row_height + m.footer_pad;
     return std::max(h, m.header_height + m.pin_row_height + m.footer_pad);
 }
 

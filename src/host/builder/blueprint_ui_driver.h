@@ -15,8 +15,9 @@
 //   leave                the pointer leaves the window (no hover is left behind)
 //   key <chord>          a press and release of a chord: cmd, shift and one
 //                        key (a letter, a digit, enter, escape, backspace,
-//                        tab, f2, f3, f4, f5, f6, up, down, comma), such as "cmd+k"
-//                        (Ctrl+K off macOS) or "cmd+shift+z"
+//                        tab, f2, f3, f4, f5, f6, up, down, comma, equals,
+//                        minus), such as "cmd+k" (Ctrl+K off macOS) or
+//                        "cmd+shift+equals" for Command plus
 //   type <text>          the text as the keyboard's characters; "\n" is a
 //                        line break
 //   until <state> [<seconds>]
@@ -1245,6 +1246,10 @@ private:
                 keys.push_back(ImGuiKey_DownArrow);
             } else if (p == "comma") {
                 keys.push_back(ImGuiKey_Comma);
+            } else if (p == "equals") {
+                keys.push_back(ImGuiKey_Equal);
+            } else if (p == "minus") {
+                keys.push_back(ImGuiKey_Minus);
             } else if (p.size() == 1 && p[0] >= 'a' && p[0] <= 'z') {
                 keys.push_back((ImGuiKey)(ImGuiKey_A + (p[0] - 'a')));
             } else if (p.size() == 1 && p[0] >= '0' && p[0] <= '9') {

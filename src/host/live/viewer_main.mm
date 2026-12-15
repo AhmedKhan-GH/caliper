@@ -43,9 +43,10 @@
 // SIGUSR2 posts a move to the window centre.
 //
 // --stats prints one line to stderr every 2 s: fps, per-view updates,
-// step-to-screen latency median/p95/max over that window, skipped / client-
-// dropped counters, each view's renderer path, and this process's RSS and
-// physical footprint (for the no-host-copy evidence). It also turns on the
+// step-to-screen latency median/p95/max for a local session or the latest
+// round-trip time for a stream, skipped / client-dropped counters, each view's
+// renderer path, and this process's RSS and physical footprint (for the
+// no-host-copy evidence). It also turns on the
 // renderer's frame statistics (CALIPER_METAL_STATS) and adds the copy counters
 // (docs/instruments/rendering.md, "Copy Counters and Frame Statistics"): the
 // copies and bytes copied in the window, the frames they spread over, the
@@ -59,6 +60,7 @@
 #include <caliper/live.h>
 #include <caliper/live_views.h>
 
+#include "embed/embed_core.h"      // the attached stream and its round-trip time
 #include "embed/render_stats.h"   // copy counters and frame statistics (host-internal)
 #include "env_gen.h"
 #include "live/live_activity.h"
@@ -211,7 +213,8 @@ static void print_stats(double t) {
         render += buf;
         for (const auto& kv : fs.updates) render += " upd_" + kv.first + "=" + std::to_string(kv.second);
     }
-    if (!g_opt.latency_log.empty()) {
+    const bool stream = caliper_live_stream(g_core) != nullptr;
+    if (!stream && !g_opt.latency_log.empty()) {
         const size_t n = caliper_core_live_window_latencies(g_core, nullptr, nullptr, 0);
         std::vector<uint64_t> ts(n);
         std::vector<double> ms(n);
@@ -222,15 +225,22 @@ static void print_stats(double t) {
         }
     }
     st = live_status(1);
+    char timing[160] = {};
+    if (stream) {
+        if (const auto rtt = caliper_live_rtt_ms(g_core))
+            std::snprintf(timing, sizeof timing, " rtt_ms=%.3f", *rtt);
+    } else {
+        std::snprintf(timing, sizeof timing, " lat_ms_median=%.3f lat_ms_p95=%.3f lat_ms_max=%.3f lat_n=%llu",
+                      st.latency_ms_median, st.latency_ms_p95, st.latency_ms_max,
+                      (unsigned long long)st.latency_samples);
+    }
     double rss = 0, fp = 0;
     rss_mb(&rss, &fp);
     std::fprintf(stderr,
-                 "[caliper-viewer] stats t=%.1f fps=%.1f frames=%llu updates=%llu lat_ms_median=%.3f "
-                 "lat_ms_p95=%.3f lat_ms_max=%.3f lat_n=%llu skipped=%llu client_dropped=%llu "
+                 "[caliper-viewer] stats t=%.1f fps=%.1f frames=%llu updates=%llu%s skipped=%llu client_dropped=%llu "
                  "errors=%llu client=%s rss_mb=%.1f footprint_mb=%.1f input_events=%llu views=%d pending=%d%s%s\n",
                  t, st.fps, (unsigned long long)st.window_frames, (unsigned long long)st.window_updates,
-                 st.latency_ms_median, st.latency_ms_p95, st.latency_ms_max,
-                 (unsigned long long)st.latency_samples, (unsigned long long)st.skipped,
+                 timing, (unsigned long long)st.skipped,
                  (unsigned long long)st.client_dropped, (unsigned long long)st.errors,
                  st.client_alive ? "alive" : "exited", rss, fp, g_input_events, st.views, st.pending,
                  render.c_str(), per.c_str());
