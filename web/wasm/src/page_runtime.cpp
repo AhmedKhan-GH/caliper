@@ -454,6 +454,7 @@ std::string page_runtime_request() {
     if (!p.mirror.blueprint_version().empty()) args["known_blueprint"] = p.mirror.blueprint_version();
     if (!p.mirror.frame_version().empty()) args["known_frame"] = p.mirror.frame_version();
     if (const std::optional<std::int64_t> step = p.mirror.page_step()) args["cursor_step"] = *step;
+    else if (p.mirror.page_live()) args["cursor_step"] = nullptr;
     return args.dump();
 }
 
@@ -808,8 +809,8 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_page_apply(const char* envelope_json) {
     return 0;
 }
 
-// The arguments of the page's next page.snapshot, as JSON text: the versions it holds and its own held
-// cursor. The caller frees the text with free().
+// The arguments of the page's next page.snapshot, as JSON text: the versions it holds and its cursor
+// override. The caller frees the text with free().
 EMSCRIPTEN_KEEPALIVE char* caliper_views_page_request() {
     return copy_to_js(caliper_web::page_runtime_request());
 }

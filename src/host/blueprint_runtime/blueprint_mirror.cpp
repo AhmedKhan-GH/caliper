@@ -100,9 +100,9 @@ public:
     cb::CursorState cursor() const override { return local_ ? bounded(*local_) : app_; }
     cb::CursorState frame_cursor() const override {
         cb::CursorState c = app_;
-        if (frame_step_) {
-            c.step = *frame_step_;
-            c.live = false;
+        if (frame_step_ || frame_live_) {
+            c.step = frame_step_.value_or(c.latest);
+            c.live = frame_live_;
             c.playing = false;
         }
         return c;
@@ -110,14 +110,14 @@ public:
     cb::CursorState set_cursor(const cb::CursorState& wanted) override {
         cb::CursorState c = cursor();
         cb::cursor_set(kept_, wanted, &c, &play_);
-        hold(c);
+        local_ = c;
         return cursor();
     }
     cb::CursorState step_cursor(std::int64_t count) override {
         cb::CursorState c = cursor();
         if (kept_.empty() || count == 0) return c;
         cb::cursor_step(kept_, count, &c, &play_);
-        hold(c);
+        local_ = c;
         return cursor();
     }
     // The app's playing cursor plays in the app, and the browser follows its snapshots; the browser's
@@ -126,24 +126,29 @@ public:
         if (!local_) return;
         cb::CursorState c = bounded(*local_);
         cb::cursor_tick(seconds, &c, &play_);
-        hold(c);
+        local_ = c;
     }
     std::unique_ptr<cb::StepHistorySource> copy() const override { return std::make_unique<MirrorHistory>(*this); }
 
     void set(const cb::PageFrame& f) {
+        // When the run loses or rewinds its history, an explicitly live page follows the app again.
+        if (page_live() && !kept_.empty() && (f.kept_steps.empty() || f.cursor.latest < app_.latest))
+            local_.reset();
         run_ = f.run;
         app_ = f.cursor;
         frame_step_ = f.page_step;
+        frame_live_ = f.page_live;
         kept_ = f.kept_steps;
         resources_ = f.resources;
         kept_values_ = f.kept_values;
     }
     void clear() { *this = MirrorHistory(); }
     std::optional<std::int64_t> page_step() const {
-        if (!local_) return std::nullopt;
+        if (!local_ || local_->live) return std::nullopt;
         return bounded(*local_).step;
     }
-    bool frame_held() const { return page_step() != frame_step_; }
+    bool page_live() const { return local_ && local_->live; }
+    bool frame_held() const { return page_step() != frame_step_ || page_live() != frame_live_; }
 
 private:
     // Within the app's first and latest steps, as the app's history keeps its cursor.
@@ -154,16 +159,11 @@ private:
         else if (c.step < c.first) c.step = c.first;
         return c;
     }
-    // A live cursor follows the app's again; a held one is the browser's own.
-    void hold(const cb::CursorState& c) {
-        if (c.live) local_.reset();
-        else local_ = c;
-    }
-
     std::string run_;
     cb::CursorState app_;
     std::optional<cb::CursorState> local_;
     std::optional<std::int64_t> frame_step_;
+    bool frame_live_ = false;
     double play_ = 0;
     std::vector<std::int64_t> kept_;
     std::vector<cb::SnapshotResource> resources_;
@@ -234,6 +234,7 @@ cb::StepHistorySource& BlueprintMirror::history() { return parts_->history; }
 cb::RunControl& BlueprintMirror::run() { return parts_->run; }
 cb::EventSink& BlueprintMirror::events() { return parts_->events; }
 std::optional<std::int64_t> BlueprintMirror::page_step() const { return parts_->history.page_step(); }
+bool BlueprintMirror::page_live() const { return parts_->history.page_live(); }
 
 void BlueprintMirror::note_local_changes() {
     for (const auto& [key, version] : values_.version_snapshot()) {

@@ -487,9 +487,9 @@ function probeReply(instrument: string, blueprint: Json, states: Json, history: 
   const steps = history.resources.map((resource) => resource.step);
   const first = steps[0];
   const latest = steps[steps.length - 1];
-  const at = args.cursor_step ?? (history.live ? latest : history.step);
+  const at = args.cursor_step ?? (args.cursor_step === null || history.live ? latest : history.step);
   return unchangedParts(snapshot(instrument, blueprint, {
-    frame_version: `${history.version}:${args.cursor_step ?? 'follow'}`,
+    frame_version: `${history.version}:${args.cursor_step === undefined ? 'follow' : args.cursor_step}`,
     frame: {
       panels: blueprint.panel.map((panel: Json) => panelData(panel.id, panel.primitive)),
       states, run: history.run, page_step: args.cursor_step,
