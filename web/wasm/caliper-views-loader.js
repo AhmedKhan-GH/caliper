@@ -26,7 +26,7 @@
 //     onUiState,    // feed 'ui': (id, value, panel) => {}, local state writes emitted by a UI piece
 //     onUiPick,     // feed 'ui': (pick, panel) => {}, local pick updates (object or null to clear) emitted by a UI piece
 //     onUiCursor,   // feed 'ui': (cursor, panel) => {}, local cursor updates emitted by a UI piece
-//     onUiAudio,    // feed 'ui': (panel, actionsJson) => {}, audio playback actions emitted by a UI piece
+//     onUiAudio,    // feed 'ui' or 'session': (panel, actionsJson) => {}, audio playback actions emitted by a UI piece
 //     audio,        // true: enable browser WebAudio and Luau audio.* global (off by default)
 //     scene,        // feed 'page': the scene view's {space, up, units, labels, scale_bar, view_camera, views}
 //     assetQuery,   // a query such as '?token=<token>' for the module's two files, when their server needs one
@@ -419,9 +419,9 @@ export async function mountCaliperViews(container, options = {}) {
         module._free(ptr);
       }
     },
-    // feed 'ui': browser WebAudio playback state snapshot JSON ({enabled, playing, position_s, active_source, clips}).
+    // feed 'ui' or 'session': browser WebAudio playback state snapshot JSON ({enabled, playing, position_s, active_source, clips}).
     feedUiAudio(infoOrJson) {
-      if (destroyed || (feed !== 'ui' && kind !== 'ui') ||
+      if (destroyed || (feed !== 'session' && feed !== 'ui' && kind !== 'ui') ||
           typeof module._caliper_views_feed_ui_audio !== 'function') return false;
       const text = typeof infoOrJson === 'string' ? infoOrJson : JSON.stringify(infoOrJson ?? {});
       const ptr = module.stringToNewUTF8(text);

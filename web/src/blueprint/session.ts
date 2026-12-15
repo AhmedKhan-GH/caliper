@@ -4,7 +4,7 @@
 // this page's memory and never goes into an address or into storage, and an
 // asset token for the addresses of the views' files. The read-only preview's
 // link carries the viewer token instead, for which /v0/session answers the
-// origin viewer and nothing else, and the page then reads with it as before.
+// viewer origin and the audio capability when available.
 
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import type { PageCredentials } from './page.js';
@@ -19,14 +19,15 @@ const sessionUrl = (base: URL) => new URL(`/${HTTP_API_PREFIX}/session`, base);
  * reads the app then refuses too, so that the page shows Access refused.
  */
 export async function exchangeLinkToken(base: URL, link: string): Promise<PageCredentials> {
-  const viewer: PageCredentials = { token: link, assetToken: link, origin: 'viewer' };
+  const viewer: PageCredentials = { token: link, assetToken: link, origin: 'viewer', audio: false };
   if (!link) return viewer;
   try {
     const res = await fetch(sessionUrl(base), { method: 'POST', headers: { 'Authorization': `Bearer ${link}` }, cache: 'no-store' });
     if (res.status !== 200) return viewer;
-    const body = (await res.json()) as { token?: string; asset_token?: string };
-    if (!body.token || !body.asset_token) return viewer;
-    return { token: body.token, assetToken: body.asset_token, origin: 'ui' };
+    const body = (await res.json()) as { token?: string; asset_token?: string; audio?: boolean };
+    const audio = body.audio === true;
+    if (!body.token || !body.asset_token) return { ...viewer, audio };
+    return { token: body.token, assetToken: body.asset_token, origin: 'ui', audio };
   } catch {
     return viewer;
   }

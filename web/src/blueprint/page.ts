@@ -1,10 +1,12 @@
 // The instrument page hosts one module instance and reads the app's snapshots.
+import { MAX_ACTIONS_PER_FRAME, WebAudioPlayer, isBrowserAudioEnabled,
+  type AudioAction, type AudioSourceMeta, type UiAudioInfo } from '../audio/player.js';
 import { CONTROL_NOT_FOUND, INSTRUMENT_NOT_FOUND, PANEL_NOT_FOUND } from '../codes.gen.js';
 import { PRODUCTS } from '../names.gen.js';
 import { HTTP_API_PREFIX } from '../versions.gen.js';
 import { LOADER_FILE } from '../wasm.js';
 
-export interface PageCredentials { token: string; assetToken: string; origin: 'viewer' | 'ui' }
+export interface PageCredentials { token: string; assetToken: string; origin: 'viewer' | 'ui'; audio: boolean }
 
 interface PageParts {
   drawing: HTMLElement;
@@ -34,6 +36,9 @@ interface PageInfo {
   panelCount: number;
   sourceCount: number;
   progress: unknown;
+  audioSources?: Record<string, AudioSourceMeta>;
+  audioStep?: number | null;
+  audioRun?: string;
 }
 
 interface SessionHandle {
@@ -46,6 +51,7 @@ interface SessionHandle {
   pageStats(): Record<string, unknown> | null;
   pageAction(action: PageAction): CloseResult;
   setPageConnection(state: Connection): void;
+  feedUiAudio(info: UiAudioInfo): boolean;
   destroy(): void;
 }
 
@@ -55,6 +61,8 @@ interface Loader {
     instrument: string;
     assetBase: string;
     assetQuery: string;
+    audio?: boolean;
+    onUiAudio?(panel: string, actionsJson: string): void;
     onStopped(message: string): void;
   }): Promise<SessionHandle>;
 }
@@ -73,6 +81,8 @@ export class BlueprintPage {
   private requests = 0;
   private frame = 0;
   private inFlight: Promise<void> | null = null;
+  private audioPlayer: WebAudioPlayer | null = null;
+  private audioFrame = 0;
 
   constructor(private readonly parts: PageParts, private readonly base: URL, private readonly credentials: PageCredentials,
               private readonly instrument: string) {
@@ -99,6 +109,7 @@ export class BlueprintPage {
     this.reads.abort();
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.disposeAudio();
   }
 
   dispose(): void {
@@ -125,6 +136,7 @@ export class BlueprintPage {
       notOpen,
       requests: this.requests,
       page,
+      audio: this.audioPlayer?.uiAudioInfo() ?? null,
     };
   }
 
@@ -242,12 +254,14 @@ export class BlueprintPage {
       return;
     }
     const took = handle.applySnapshot(text);
+    const previous = this.info;
     const info = this.info = handle.pageInfo();
     this.setStatus('connected');
     if (!took || !info?.hasBlueprint) {
       this.showCommandError(info && !took && info.answer !== 'ok' ? info.answer : '');
       return;
     }
+    this.syncAudio(info, previous);
     const title = `${info.title || this.instrument} · ${PRODUCTS.web.title}`;
     if (document.title !== title) document.title = title;
     this.state = null;
@@ -264,6 +278,10 @@ export class BlueprintPage {
       if (this.reads.signal.aborted) return null;
       const handle = await loader.mountCaliperViews(this.parts.drawing, {
         feed: 'session', instrument: this.instrument, assetBase, assetQuery,
+        ...(this.audioEnabled ? {
+          audio: true,
+          onUiAudio: (_panel: string, actionsJson: string) => this.applyAudioActions(actionsJson),
+        } : {}),
         onStopped: (message) => this.showStopped(message),
       });
       if (this.reads.signal.aborted) {
@@ -289,6 +307,81 @@ export class BlueprintPage {
     }
   }
 
+  private get audioEnabled(): boolean {
+    return isBrowserAudioEnabled(this.base.searchParams, this.credentials.audio);
+  }
+
+  private syncAudio(info: PageInfo, previous: PageInfo | null): void {
+    if (!this.audioEnabled) return;
+    if (previous && (info.instrument !== previous.instrument || info.audioRun !== previous.audioRun)) {
+      this.disposeAudio();
+    }
+    if (!this.audioPlayer) {
+      this.audioPlayer = new WebAudioPlayer({
+        base: this.base,
+        token: () => this.credentials.token,
+        apiPrefix: HTTP_API_PREFIX,
+        sessionAudio: this.credentials.audio,
+        search: this.base.searchParams,
+        onChange: () => this.feedAudio(),
+      });
+      this.feedAudio();
+    }
+    if (info.audioStep !== undefined) this.audioPlayer.setStep(info.audioStep);
+    void this.audioPlayer.syncSources(info.audioSources);
+  }
+
+  private applyAudioActions(actionsJson: string): void {
+    const player = this.audioPlayer;
+    if (!player) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(actionsJson);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(parsed)) return;
+    const actions: AudioAction[] = [];
+    for (const item of parsed.slice(0, MAX_ACTIONS_PER_FRAME)) {
+      if (!item || typeof item !== 'object') continue;
+      const { kind, source, seconds } = item as { kind?: unknown; source?: unknown; seconds?: unknown };
+      if (kind !== 'play' && kind !== 'pause' && kind !== 'seek') continue;
+      actions.push({
+        kind,
+        ...(typeof source === 'string' && source.length > 0 ? { source } : {}),
+        ...(typeof seconds === 'number' && Number.isFinite(seconds) ? { seconds } : {}),
+      });
+    }
+    player.applyActions(actions);
+    this.feedAudio();
+  }
+
+  private feedAudio(): void {
+    const player = this.audioPlayer;
+    if (!player || !this.handle) return;
+    this.handle.feedUiAudio(player.uiAudioInfo());
+    if (player.playing()) {
+      this.audioFrame ||= requestAnimationFrame(() => {
+        this.audioFrame = 0;
+        // The local cursor can move before the next snapshot arrives.
+        const step = this.handle?.pageInfo()?.audioStep;
+        if (step !== undefined) player.setStep(step);
+        this.feedAudio();
+      });
+    } else if (this.audioFrame) {
+      cancelAnimationFrame(this.audioFrame);
+      this.audioFrame = 0;
+    }
+  }
+
+  private disposeAudio(): void {
+    if (this.audioFrame) cancelAnimationFrame(this.audioFrame);
+    this.audioFrame = 0;
+    const player = this.audioPlayer;
+    this.audioPlayer = null;
+    void player?.dispose();
+  }
+
   private releaseMount(keepStats = false): void {
     const handle = this.handle;
     this.handle = null;
@@ -298,6 +391,7 @@ export class BlueprintPage {
   }
 
   private showCommandError(code: string): void {
+    this.disposeAudio();
     if (code === 'http.401' || code === 'http.403') {
       this.stop();
       this.releaseMount();

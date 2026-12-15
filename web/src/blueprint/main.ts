@@ -12,7 +12,7 @@ const byId = (id: string) => document.getElementById(id) as HTMLElement;
 const base = new URL(location.href);
 const link = params.get('token') ?? '';
 // Filled by the exchange before start(); the page exists at once, as a test expects.
-const credentials: PageCredentials = { token: '', assetToken: '', origin: 'viewer' };
+const credentials: PageCredentials = { token: '', assetToken: '', origin: 'viewer', audio: false };
 const parts = { drawing: byId('drawing'), notice: byId('notice'), heading: byId('heading'), detail: byId('detail'),
   reload: byId('reload') as HTMLButtonElement, status: byId('status'), list: byId('list') };
 const page = new BlueprintPage(parts, base, credentials, params.get('instrument') ?? '');
