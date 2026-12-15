@@ -293,6 +293,15 @@ jobs:
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+      - timeout-minutes: 45
+        name: Save the compiler cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.sccache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.sccache.outputs.save-key }}
 
   tsan-main:
     needs: scope

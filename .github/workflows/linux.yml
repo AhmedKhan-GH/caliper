@@ -98,7 +98,8 @@ jobs:
           gcc --version
       - name: Fetch the crates of the WGSL compiler
         run: cargo fetch --locked --manifest-path tools/shaders/caliper-wgsl/Cargo.toml
-      - uses: ./.github/actions/compiler-cache
+      - id: sccache
+        uses: ./.github/actions/compiler-cache
       - id: configure
         name: Configure
         env:
@@ -134,6 +135,14 @@ jobs:
         uses: ./.github/actions/source-cache
         with:
           mode: save
+      - name: Save the compiler cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.sccache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.sccache.outputs.save-key }}
 
   # The check linux. It reports the result of the build job, and it passes when the pull request path check
   # finds no native scope.

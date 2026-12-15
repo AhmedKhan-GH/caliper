@@ -1108,6 +1108,16 @@ jobs:
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+      - &save-compiler
+        timeout-minutes: 45
+        name: Save the compiler cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.sccache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.sccache.outputs.save-key }}
 
   macos-package:
     if: ${{ inputs.nightly && github.event.pull_request.draft != true }}
@@ -1172,7 +1182,8 @@ jobs:
             uv-package-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
             uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
             uv-acceptance-macos-arm64-interp-
-      - uses: ./.github/actions/compiler-cache
+      - id: sccache
+        uses: ./.github/actions/compiler-cache
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -1210,6 +1221,7 @@ jobs:
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+      - *save-compiler
 
   windows:
     needs: scope
@@ -1268,7 +1280,8 @@ jobs:
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-win-x64-cpu-release-${{ env.LIBTORCH_VERSION }}
-      - uses: ./.github/actions/compiler-cache
+      - id: sccache
+        uses: ./.github/actions/compiler-cache
         if: ${{ runner.os == 'Windows' }}
       # sccache cannot cache MSVC compiles that write a PDB (/Zi). Release builds have no /Zi
       # (CMP0141 is NEW, so debug info is only requested for Debug and RelWithDebInfo).
@@ -1343,6 +1356,7 @@ jobs:
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+      - *save-compiler
 
   macos:
     # Report the native result or the reason the build is unnecessary.

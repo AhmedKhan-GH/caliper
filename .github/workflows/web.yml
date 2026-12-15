@@ -234,7 +234,8 @@ jobs:
         with:
           mode: restore
       - run: ./init-submodules.sh
-      - uses: ./.github/actions/compiler-cache
+      - id: sccache
+        uses: ./.github/actions/compiler-cache
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -274,3 +275,11 @@ jobs:
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
+      - name: Save the compiler cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.sccache.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.sccache.outputs.save-key }}
