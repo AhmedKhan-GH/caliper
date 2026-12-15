@@ -132,13 +132,14 @@ jobs:
           checksums = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
           (stage / "sha256.json").write_text(json.dumps(checksums), encoding="utf-8")
           PY
-      - name: Save the PR views
+      - name: Upload the PR views
         if: ${{ github.event_name == 'pull_request' && !inputs.nightly && steps.stage-pr-views.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/caliper-pr-views
-          key: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
+          retention-days: 1
+          name: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
       # The colormap's boundary cases from the C++ (tests/shaders/colormap_cases_tool.cpp),
       # which the browser rows of the colormap by keys and the Canvas 2D colormap compare with.
       - name: Write the colormap's cases

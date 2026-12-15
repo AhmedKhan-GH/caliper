@@ -80,6 +80,9 @@ jobs:
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
   #   - windows:            ready code pull requests, merge groups, pushes to main, manual dispatches, and nightly runs.
   macos-build:
+    permissions:
+      contents: read
+      actions: read  # Download the PR views from the Browser views run.
     # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
     # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
     # step ends as a failure and the later groups still run.
@@ -796,14 +799,22 @@ jobs:
         id: restore-pr-views
         if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'pull_request' && !inputs.nightly }}
         continue-on-error: true
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/caliper-pr-views
-          key: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}-${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          ARTIFACT: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}-${{ github.sha }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/web.yml/runs?event=pull_request&head_sha=$HEAD_SHA" \
+            --jq "[.workflow_runs[] | select(any(.pull_requests[]; .number == $PR))][0].id // empty")
+          if [ -n "$run" ]; then
+            gh run download "$run" -n "$ARTIFACT" -D "$RUNNER_TEMP/caliper-pr-views"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
       - timeout-minutes: 45
         name: Validate the PR views
         id: validate-pr-views
-        if: ${{ !cancelled() && steps.restore-pr-views.outcome == 'success' && steps.restore-pr-views.outputs.cache-hit == 'true' }}
+        if: ${{ !cancelled() && steps.restore-pr-views.outcome == 'success' && steps.restore-pr-views.outputs.found == 'true' }}
         continue-on-error: true
         run: |
           PYTHONPATH=scripts python3 -B - <<'PY'
