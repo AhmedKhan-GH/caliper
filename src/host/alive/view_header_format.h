@@ -92,7 +92,7 @@ using PanelHeaderFreshnessFn = std::optional<PanelHeaderFreshness> (*)(std::stri
 namespace detail {
 
 inline PanelHeaderFreshnessFn& panel_header_freshness_slot() {
-    static PanelHeaderFreshnessFn fn = nullptr;
+    thread_local PanelHeaderFreshnessFn fn = nullptr;
     return fn;
 }
 
