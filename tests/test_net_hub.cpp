@@ -1978,44 +1978,46 @@ TEST_CASE("net/hub 3.1: parameter echoes are not held back while data streams") 
     // pending for it, and is never drained.
     v->subscribe(1, "heat", 1, Json(), 20);
     v->subscribe(2, "loss", 2, Json(), 20);
-    REQUIRE(w.until([&] { return v->reply(1) && v->reply(2) && p->subs_of("heat").size() == 1; }));
+    REQUIRE(w.until([&] {
+        return v->reply(1) && v->reply(2) && p->subs_of("heat").size() == 1 && !p->subs_of("loss").empty();
+    }));
+    // The producer sends an echo once the viewer has the one before it. The
+    // hub thus never holds two echoes at once, which would replace the older
+    // one. The data keeps its pace through every wait.
+    constexpr int kEchoes = 15;
     std::map<int, uint64_t> sent;   // echo number -> when the producer sent it
-    const auto start = std::chrono::steady_clock::now();
-    auto next_data = start, next_echo = start + std::chrono::milliseconds(50);
     int echoes = 0;
-    while (std::chrono::steady_clock::now() < start + std::chrono::milliseconds(1600)) {
+    auto next_data = std::chrono::steady_clock::now();
+    const bool all = w.until([&] {
         const auto now = std::chrono::steady_clock::now();
         if (now >= next_data) {
             p->snapshot((float)p->seq, 128, 128);
             p->append(filled(16, 1.0f));
-            next_data += std::chrono::milliseconds(5);
+            next_data = now + std::chrono::milliseconds(5);
         }
-        if (now >= next_echo && echoes < 15) {
-            ++echoes;
-            sent[echoes] = mono_ns();
-            p->send_controls("running", 0.001 * echoes, 1000 + echoes);   // as a set's answer
-            next_echo += std::chrono::milliseconds(100);
-        }
-        p->poll(0);
-        v->poll(0);
-        std::this_thread::sleep_for(std::chrono::microseconds(300));
-    }
-    REQUIRE(w.until([&] { return controls_index(*v, "running", 1000 + 15) >= 0; }));
+        if (echoes > 0 && controls_index(*v, "running", 1000 + echoes) < 0) return false;
+        if (echoes == kEchoes) return true;
+        ++echoes;
+        sent[echoes] = mono_ns();
+        p->send_controls("running", 0.001 * echoes, 1000 + echoes);   // as a set's answer
+        return false;
+    });
+    REQUIRE_MESSAGE(all, "the viewer has " << echoes - 1 << " of " << kEchoes << " echoes");
     double worst = 0;
-    int got = 0;
-    for (int k = 1; k <= 15; ++k) {
+    for (int k = 1; k <= kEchoes; ++k) {
         const int i = controls_index(*v, "running", 1000 + k);
-        if (i < 0) continue;
+        REQUIRE(i >= 0);
         worst = std::max(worst, secs_between(sent[k], v->inbox[(size_t)i].at_ns));
-        ++got;
     }
-    MESSAGE(got << " echoes, the slowest after " << worst * 1000 << " ms; " << h.stats().controls_held
-                << " waited for data");
-    CHECK(got == 15);
-    CHECK(h.stats().controls_held > 0);   // they did wait for the data before them, briefly
+    // The hub publishes its stats after it sends, so wait until they count every echo.
+    REQUIRE(w.until([&] { return h.stats().controls_out >= v->count<wire::Controls>(); }));
+    const auto stats = h.stats();
+    MESSAGE(kEchoes << " echoes, the slowest after " << worst * 1000 << " ms; " << stats.controls_held
+                    << " waited for data");
+    CHECK(stats.controls_held > 0);   // they did wait for the data before them, briefly
     // No echo waited out the CALIPER_NET_ORDER_WAIT_MS hold, which proves
     // that the data stream did not hold them back.
-    CHECK(h.stats().controls_hold_expired == 0);
+    CHECK(stats.controls_hold_expired == 0);
 }
 
 TEST_CASE("net/hub 3.1: a single step shows the step's data before the run state that says paused") {
