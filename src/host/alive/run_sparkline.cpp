@@ -237,9 +237,12 @@ SparklineModel build_run_sparkline(std::string_view tag,
         bool pending_break = false;
         bool has_emitted = false;
         std::size_t last_emitted_idx = 0;
+        const double denom = static_cast<double>(max_columns);
         for (std::size_t b = 0; b < max_columns; ++b) {
-            const std::size_t start = (b * count) / max_columns;
-            const std::size_t end = ((b + 1) * count) / max_columns;
+            const std::size_t start = std::min(
+                count, static_cast<std::size_t>((static_cast<double>(b) * static_cast<double>(count)) / denom));
+            const std::size_t end = std::min(
+                count, static_cast<std::size_t>((static_cast<double>(b + 1) * static_cast<double>(count)) / denom));
             if (start >= end) continue;
 
             bool found_finite = false;

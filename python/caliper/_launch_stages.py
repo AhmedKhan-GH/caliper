@@ -90,7 +90,8 @@ def record_stage(
         parent = target.parent
         if parent and not parent.exists():
             parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(os.fspath(target), os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+        open_flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+        fd = os.open(os.fspath(target), open_flags, 0o600)
         try:
             view = memoryview(payload)
             written = 0
@@ -360,6 +361,67 @@ def install_torch_import_hook(
         _ACTIVE_HOOK = state
         builtins.__import__ = _hooked_import
         return True
+
+
+class _DeviceWarmupHandle:
+    """Linear warmup span with ``sys.excepthook`` fallback when ``with`` indentation is undesirable."""
+
+    def __init__(self, device: str, log_path: str | os.PathLike[str] | None = None) -> None:
+        self.device = device
+        self.log_path = log_path
+        self.t0 = time.monotonic_ns()
+        self._closed = False
+        self._orig_excepthook = sys.excepthook
+        record_stage("launch.device_warmup.begin", device, self.t0, self.t0, -1, log_path=log_path)
+
+        def _hook(exc_type, exc_value, exc_tb):
+            self.fail(exc_value if exc_value is not None else exc_type)
+            self._orig_excepthook(exc_type, exc_value, exc_tb)
+
+        self._hook = _hook
+        sys.excepthook = _hook
+
+    def _restore_hook(self) -> None:
+        if sys.excepthook is self._hook:
+            sys.excepthook = self._orig_excepthook
+
+    def finish(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._restore_hook()
+        t1 = time.monotonic_ns()
+        record_stage("launch.device_warmup", self.device, self.t0, t1, -1, log_path=self.log_path)
+
+    def fail(self, exc: object) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._restore_hook()
+        exc_name = exc.__name__ if isinstance(exc, type) else exc.__class__.__name__
+        t1 = time.monotonic_ns()
+        record_stage(
+            "launch.device_warmup.failed",
+            f"{self.device}:{exc_name}",
+            self.t0,
+            t1,
+            -1,
+            log_path=self.log_path,
+        )
+
+
+def begin_device_warmup(
+    device: str = "mps",
+    log_path: str | os.PathLike[str] | None = None,
+) -> _DeviceWarmupHandle:
+    """Start a linear device warmup span closed by :func:`end_device_warmup`."""
+    return _DeviceWarmupHandle(device=device, log_path=log_path)
+
+
+def end_device_warmup(handle: _DeviceWarmupHandle | None) -> None:
+    """Finish a linear device warmup span started by :func:`begin_device_warmup`."""
+    if handle is not None:
+        handle.finish()
 
 
 @contextlib.contextmanager

@@ -37,7 +37,7 @@ if(NOT WIN32)
     caliper_blueprint_runtime_fonts(caliper-alive-shot)
 endif()
 
-if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
+if(BUILD_TESTS AND TARGET doctest::doctest)
     set(_alive_python "${CALIPER_ACCEPTANCE_PYTHON}")
     if(NOT _alive_python)
         set(_alive_python "${CALIPER_BUILDER_TEST_PYTHON}")
@@ -52,10 +52,12 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
     add_test(NAME caliper_alive COMMAND caliper_alive_tests)
     set_tests_properties(caliper_alive PROPERTIES LABELS "builder" TIMEOUT 180
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_alive")
-    add_test(NAME caliper_alive_shot COMMAND caliper-alive-shot --scenario overview
-        --out ${CMAKE_CURRENT_BINARY_DIR}/alive-overview-shot.png)
-    set_tests_properties(caliper_alive_shot PROPERTIES LABELS "builder" TIMEOUT 120 RESOURCE_LOCK gpu
-        ENVIRONMENT "CALIPER_AGENT_OFFLINE=1" SKIP_REGULAR_EXPRESSION "caliper_alive_shot skipped")
+    if(TARGET caliper-alive-shot)
+        add_test(NAME caliper_alive_shot COMMAND caliper-alive-shot --scenario overview
+            --out ${CMAKE_CURRENT_BINARY_DIR}/alive-overview-shot.png)
+        set_tests_properties(caliper_alive_shot PROPERTIES LABELS "builder" TIMEOUT 120 RESOURCE_LOCK gpu
+            ENVIRONMENT "CALIPER_AGENT_OFFLINE=1" SKIP_REGULAR_EXPRESSION "caliper_alive_shot skipped")
+    endif()
     if(_alive_python AND EXISTS "${_alive_python}")
         add_test(NAME caliper_launch_stages_py
             COMMAND "${_alive_python}" -m pytest "${CMAKE_SOURCE_DIR}/python/tests/test_launch_stages.py" -q

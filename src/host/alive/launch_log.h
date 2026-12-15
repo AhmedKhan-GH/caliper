@@ -34,8 +34,8 @@ struct LaunchStageEntry {
     std::int64_t start_ns = 0;
     std::int64_t end_ns = 0;
 
-    double elapsed_seconds(std::int64_t now_ns) const;
-    std::string elapsed_text(std::int64_t now_ns) const;
+    double elapsed_seconds(std::int64_t now_ns = 0) const;
+    std::string elapsed_text(std::int64_t now_ns = 0) const;
 };
 
 class LaunchLog {

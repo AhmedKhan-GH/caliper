@@ -122,6 +122,7 @@ public:
     void draw_status_items(std::map<std::string, ImRect>* items = nullptr);
     void draw_launch_log_overlay(const ImRect& work_area, std::map<std::string, ImRect>* items = nullptr);
     void draw_tab_marks(const ImRect& tab_rect, float label_end_x, std::string_view tab_id, bool is_selected) const;
+    void draw_tab_loss_tooltip(std::string_view tab_id, bool is_selected) const;
 
 private:
     struct ObservedViewStamp {
@@ -144,6 +145,7 @@ private:
     bool prev_app_launch_inflight_ = false;
     bool pending_launch_started_ = false;
     bool saw_producer_alive_in_session_ = false;
+    bool disconnected_in_session_ = false;
     bool awaiting_history_epoch_ = false;
     std::uint64_t baseline_history_epoch_ = 0;
     std::int64_t last_steady_now_ns_ = 0;
@@ -178,6 +180,7 @@ void draw_host_alive_status_items(std::map<std::string, ImRect>* items = nullptr
 void draw_host_launch_log_overlay(const ImRect& work_area, std::map<std::string, ImRect>* items = nullptr);
 TabMark host_tab_activity(std::string_view tab_id, bool is_selected);
 void draw_host_tab_marks(const ImRect& tab_rect, float label_end_x, std::string_view tab_id, bool is_selected);
+void draw_host_tab_loss_tooltip(std::string_view tab_id, bool is_selected);
 
 }  // namespace caliper_alive
 
@@ -204,6 +207,7 @@ inline TabMark host_tab_activity(std::string_view tab_id, bool is_selected) {
     return mark;
 }
 inline void draw_host_tab_marks(const ImRect&, float, std::string_view, bool) {}
+inline void draw_host_tab_loss_tooltip(std::string_view, bool) {}
 
 }  // namespace caliper_alive
 

@@ -1701,14 +1701,12 @@ void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
         dl->AddRectFilled(start, end, look.rule ? look.rule : sternbild::col::rule);
         const float clamped_fill = std::clamp(static_cast<float>(surface.fill), 0.0f, 1.0f);
         const float filled = x + width * clamped_fill;
-        if (surface.activity && surface.fill <= 0.0) {
-            draw_activity_mark(dl, start, end, accent, look.text_scale);
-        } else if (surface.fill > 0.0 && !surface.activity) {
-            dl->AddRectFilled(start, ImVec2(filled, end.y), accent);
-        } else if (surface.activity) {
-            draw_activity_mark(dl, start, end, accent, look.text_scale);
-        }
+        if (filled > x) dl->AddRectFilled(start, ImVec2(filled, end.y), accent);
         if (surface.activity) {
+            // Keep the measured fill visible while the activity mark travels on its own track.
+            const float offset = filled > x ? end.y - start.y : 0.0f;
+            draw_activity_mark(dl, ImVec2(x, start.y + offset), ImVec2(end.x, end.y + offset),
+                               accent, look.text_scale);
             char elapsed[48];
             std::snprintf(elapsed, sizeof elapsed, "  (%.1f s)", surface.elapsed);
             detail += elapsed;

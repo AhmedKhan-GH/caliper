@@ -77,9 +77,11 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
             marks_[tab.id] = marks;
             const auto tab_alive = caliper_alive::host_tab_activity(tab.id, selected);
-            const bool has_alive_mark = !selected && (tab_alive.has_unread_data || tab_alive.has_snapshot_loss);
+            const bool show_unread = !selected && tab_alive.has_unread_data;
+            const bool show_loss = tab_alive.has_snapshot_loss;
+            const bool has_alive_mark = show_unread || show_loss;
             const std::string tab_label = has_alive_mark
-                ? tab.name + (tab_alive.has_unread_data && tab_alive.has_snapshot_loss ? "     " : "   ") +
+                ? tab.name + (show_unread && show_loss ? "     " : "   ") +
                       "###project-tab-" + tab.id
                 : label;
             if (selected) ImGui::PushStyleColor(ImGuiCol_TabHovered, sternbild::col::selection_surface);
@@ -114,6 +116,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             // screen's Inspector offered them, with their own dialogs and
             // confirmations (instrument_actions.h); a tab not yet in the last
             // list has them too, and the dialog refuses what its files do not allow.
+            if (tab.available) caliper_alive::draw_host_tab_loss_tooltip(tab.id, selected);
             ImGui::PushID(tab.id.c_str());
             if (enabled && ImGui::BeginPopupContextItem("##tab_menu")) {
                 auto item = [&](const char* text, const char* name, LandingScreen::FileAction action) {

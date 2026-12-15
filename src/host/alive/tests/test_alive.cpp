@@ -1779,12 +1779,41 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     CHECK(hidden_mark.loss_tooltip.find("step 4") != std::string::npos);
     CHECK(hidden_mark.loss_tooltip.find("99") == std::string::npos);
 
-    // Selecting tab_b clears unread immediately.
+    // Selecting tab_b clears unread immediately while preserving snapshot loss on the selected tab.
     in.active_tab_id = "tab_b";
     host.sync(in);
-    CHECK_FALSE(host_tab_activity("tab_b", true).has_unread_data);
+    const TabMark selected_loss_mark = host_tab_activity("tab_b", true);
+    CHECK_FALSE(selected_loss_mark.has_unread_data);
+    CHECK(selected_loss_mark.has_snapshot_loss);
+    CHECK(selected_loss_mark.loss_tooltip.find("2 snapshots lost") != std::string::npos);
 
-    // 3. Remote GB10 reconnect keeps device and puts host:port in tooltip without token.
+    // Run Again after mnist-1 finished ignores stale ended-run launch.tsv and dead stream step while launch is in flight.
+    in.steady_now_ns = 15 * kNsPerSec;
+    in.wall_now_ns += 1 * kNsPerSec;
+    in.attached = true;
+    in.producer_alive = false;
+    in.live_step = 4;
+    in.live_run_state = "finished";
+    in.managed_run_id = "mnist-1";
+    in.managed_run_state = "finished";
+    host.sync(in);
+    CHECK(host.heartbeat().run_state == "finished");
+    CHECK(host.heartbeat().step == 4);
+
+    in.steady_now_ns = 16 * kNsPerSec;
+    in.wall_now_ns += 1 * kNsPerSec;
+    in.app_launch_inflight = true;
+    // Even if demo_runs_cache_ still carries finished mnist-1 and its old launch.tsv, AliveHost
+    // must keep the new launch active and unpoisoned until mnist-2 arrives.
+    host.sync(in);
+    CHECK(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().first_step_arrived());
+    CHECK(host.launch_log().should_show_content_bar());
+    CHECK(host.heartbeat().run_state == "starting");
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+
+    // 3. Remote GB10 reconnect keeps device, puts host:port in tooltip without token, and clears
+    // prior-disconnect view stamps upon reconnect.
     caliper_host::DeviceInfo gb10_dev;
     gb10_dev.kind = CALIPER_DEV_CUDA;
     gb10_dev.name = "NVIDIA GB10";
@@ -1800,9 +1829,11 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     remote.producer_alive = true;
     remote.live_run_state = "running";
     remote.live_step = 20;
+    remote.live_views = {ObservedLiveView{"loss", 10, 20, 0, std::nullopt}};
     host.sync(remote);
     CHECK(host.connection().state == ConnectionRouteState::live);
     CHECK(host.connection().text == "GB10 \xC2\xB7 CUDA \xC2\xB7 live");
+    CHECK(host.freshness().evaluate("live:loss", remote.wall_now_ns).has_data);
 
     remote.steady_now_ns = 21 * kNsPerSec;
     remote.wall_now_ns += 1 * kNsPerSec;
@@ -1814,6 +1845,29 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     CHECK(host.connection().text == "GB10 \xC2\xB7 CUDA \xC2\xB7 reconnecting\xE2\x80\xA6");
     CHECK(host.connection().tooltip == "Reconnecting to gb10-spark:8765");
     CHECK(host.connection().tooltip.find("token") == std::string::npos);
+
+    remote.steady_now_ns = 22 * kNsPerSec;
+    remote.wall_now_ns += 1 * kNsPerSec;
+    remote.producer_alive = true;
+    remote.net_pending = false;
+    remote.net_problem.clear();
+    remote.live_step = std::nullopt;
+    remote.live_views.clear();
+    host.sync(remote);
+    CHECK_FALSE(host.freshness().evaluate("live:loss", remote.wall_now_ns).has_data);
+
+    // 4. Static non-run workspace open never enters phantom starting state.
+    host.reset();
+    AliveHostFrameInput static_open;
+    static_open.steady_now_ns = 30 * kNsPerSec;
+    static_open.wall_now_ns = remote.wall_now_ns + 8 * kNsPerSec;
+    static_open.renderer_name = "metal";
+    static_open.device = &mac_dev;
+    static_open.app_launch_inflight = false;
+    host.sync(static_open);
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK(host.heartbeat().run_state == "idle");
+    CHECK(host.connection().state == ConnectionRouteState::disconnected);
 
     // 4. Reset detaches panel freshness hook cleanly.
     host.reset();

@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
-import math
 import os
 from pathlib import Path
 import struct
@@ -32,9 +31,20 @@ import time
 
 if os.environ.get("CALIPER_LOAD_LOG"):
     try:
-        from caliper import _launch_stages
-        _launch_stages.record_python_ready()
-        _launch_stages.install_torch_import_hook()
+        import importlib.util as _ilu
+        _cls = sys.modules.get("caliper._launch_stages")
+        if _cls is None:
+            _sp = _ilu.find_spec("caliper")
+            if _sp and _sp.submodule_search_locations:
+                _lp = os.path.join(_sp.submodule_search_locations[0], "_launch_stages.py")
+                _ms = _ilu.spec_from_file_location("caliper._launch_stages", _lp)
+                if _ms and _ms.loader:
+                    _cls = _ilu.module_from_spec(_ms)
+                    sys.modules["caliper._launch_stages"] = _cls
+                    _ms.loader.exec_module(_cls)
+        if _cls is not None:
+            _cls.record_python_ready()
+            _cls.install_torch_import_hook()
     except Exception:
         pass
 
@@ -583,21 +593,16 @@ def main(argv: list[str] | None = None) -> int:
     train_loader, test_loader, test_set = load_mnist(
         args.data_dir, args.batch_size, args.test_batch_size
     )
-    _warmup_ctx = _launch_stages.device_warmup(device.type)
-    _warmup_ctx.__enter__()
-    try:
-        probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
-        from caliper._publish import publish as publish_tensor
-        # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
-        # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
-        # the instrument draws none for it.
-        publish_tensor(
-            "robust.draws",
-            torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
-        )
-    except BaseException:
-        _warmup_ctx.__exit__(*sys.exc_info())
-        raise
+    _warmup = _launch_stages.begin_device_warmup(device.type)
+    probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
+    from caliper._publish import publish as publish_tensor
+    # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
+    # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
+    # the instrument draws none for it.
+    publish_tensor(
+        "robust.draws",
+        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
+    )
 
     # --8<-- [start:setup]
     model = Net().to(device)
@@ -634,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
                           pace=args.pace)
     # --8<-- [end:watch]
     # --8<-- [end:setup]
-    _warmup_ctx.__exit__(None, None, None)
+    _launch_stages.end_device_warmup(_warmup)
 
     run_kwargs = dict(
         epochs=args.epochs,

@@ -3043,10 +3043,10 @@ private:
         in.renderer_name = renderer_ ? renderer_->name() : "";
         in.device = &caliper_host::device_info();
         in.workspace_dir = workspace_dir_;
-        in.app_launch_inflight =
+        const bool run_launch_inflight =
             !pending_demo_launch_id_.empty() || !pending_demo_run_.empty() ||
-            demo_open_inflight_ || !pending_blueprint_open_.empty() ||
-            (session_ && session_->opening());
+            (demo_open_inflight_ && !demo_without_run_);
+        in.app_launch_inflight = run_launch_inflight;
 
         // Newest managed runs sit at the back of demo_runs_cache_; prefer an active or attached managed run.
         const caliper_builder::RunEntry* chosen_run = nullptr;
@@ -3058,7 +3058,7 @@ private:
                 break;
             }
         }
-        if (!chosen_run) {
+        if (!chosen_run && !run_launch_inflight) {
             for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
                 if (it->managed) {
                     chosen_run = &*it;

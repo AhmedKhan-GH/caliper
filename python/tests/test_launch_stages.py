@@ -713,3 +713,35 @@ def test_unset_load_log_hook_skips_stamp_and_restores_import(tmp_path: Path):
     assert proc.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert not (data_dir / "torch-verified.json").exists()
 
+
+def test_linear_device_warmup_records_finish_and_uncaught_failure(tmp_path: Path):
+    """begin_device_warmup / end_device_warmup log success and log failure on uncaught exceptions."""
+    ls = _load_launch_stages_standalone()
+    ok_log = tmp_path / "warmup_ok.tsv"
+    h = ls.begin_device_warmup("mps", log_path=ok_log)
+    ls.end_device_warmup(h)
+    ok_rows = _parse_m27_tsv(ok_log)
+    assert [r["stage"] for r in ok_rows] == ["launch.device_warmup.begin", "launch.device_warmup"]
+    assert ok_rows[1]["item"] == "mps"
+
+    fail_log = tmp_path / "warmup_fail.tsv"
+    script = (
+        "import importlib.util, os\n"
+        f"spec = importlib.util.spec_from_file_location('_ls', {str(MODULE_PATH)!r})\n"
+        "ls = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(ls)\n"
+        "ls.begin_device_warmup('cuda', log_path=os.environ['CALIPER_LOAD_LOG'])\n"
+        "raise MemoryError('cuda oom')\n"
+    )
+    env = os.environ.copy()
+    env["CALIPER_LOAD_LOG"] = str(fail_log)
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode != 0
+    fail_rows = _parse_m27_tsv(fail_log)
+    assert [r["stage"] for r in fail_rows] == [
+        "launch.device_warmup.begin",
+        "launch.device_warmup.failed",
+    ]
+    assert fail_rows[1]["item"] == "cuda:MemoryError"
+
+
