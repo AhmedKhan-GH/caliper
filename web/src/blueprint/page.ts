@@ -72,7 +72,8 @@ const NOT_OPEN_BANNER = 'The app does not have this instrument open. It shows da
 const STOPPED_DETAIL = 'The browser stopped this page\'s drawing after a graphics error. Reload the page to draw it again.';
 
 export class BlueprintPage {
-  private readonly reads = new AbortController();
+  private reads = new AbortController();
+  private disposed = false;
   private handle: SessionHandle | null = null;
   private lastStats: Record<string, unknown> = {};
   private info: PageInfo | null = null;
@@ -86,11 +87,12 @@ export class BlueprintPage {
 
   constructor(private readonly parts: PageParts, private readonly base: URL, private readonly credentials: PageCredentials,
               private readonly instrument: string) {
-    parts.reload.addEventListener('click', () => location.reload());
+    parts.reload.addEventListener('click', () => { void this.reloadView(); });
   }
 
   start(): void {
-    if (this.reads.signal.aborted) return;
+    const signal = this.reads.signal;
+    if (signal.aborted) return;
     if (!this.instrument) {
       void this.listInstruments();
       return;
@@ -99,7 +101,7 @@ export class BlueprintPage {
     const read = () => {
       this.frame = 0;
       void this.refresh().then(() => {
-        if (!this.reads.signal.aborted) this.frame = requestAnimationFrame(read);
+        if (!signal.aborted) this.frame = requestAnimationFrame(read);
       });
     };
     read();
@@ -113,6 +115,7 @@ export class BlueprintPage {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.stop();
     this.releaseMount();
   }
@@ -417,6 +420,24 @@ export class BlueprintPage {
     this.showNotice('View Stopped', STOPPED_DETAIL, true);
     this.releaseMount(true);
     this.lastStats = { ...this.lastStats, error: message };
+  }
+
+  private async reloadView(): Promise<void> {
+    const button = this.parts.reload;
+    if (this.state !== 'View Stopped' || button.disabled || this.disposed) return;
+    if (this.credentials.origin === 'viewer') {
+      location.reload();
+      return;
+    }
+    // The launch code was already exchanged. Remount with this document's credentials.
+    button.disabled = true;
+    await this.inFlight?.catch(() => undefined);
+    if (this.disposed) return;
+    this.reads = new AbortController();
+    this.lastStats = {};
+    this.setStatus('connecting');
+    this.start();
+    button.disabled = false;
   }
 
   private showOffline(): void {

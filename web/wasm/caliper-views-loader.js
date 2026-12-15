@@ -116,21 +116,42 @@ export async function mountCaliperViews(container, options = {}) {
   void readyPromise.catch(() => {});
   let handle = null;
   let destroyed = false;
-  let stopped = false;
+  let readiness = 'pending';
+  let stoppedMessage;
   let module;
   const scriptUrl = base(assetBase) + 'caliper-views.js' + assetQuery;
+  const recordStoppedMessage = () => {
+    if (module && stoppedMessage !== undefined) (module.caliperStats ??= {}).error = stoppedMessage;
+  };
+  const stopDrawing = (message) => {
+    if (destroyed || readiness === 'failed') return false;
+    const pending = readiness === 'pending';
+    readiness = 'failed';
+    stoppedMessage = message;
+    recordStoppedMessage();
+    console.error('[caliper-views]', message);
+    // Let the module return from its graphics callback before the page tears it down.
+    queueMicrotask(() => {
+      if (destroyed) return;
+      recordStoppedMessage();
+      onStopped?.(message);
+    });
+    if (pending) failReady(new Error(message));
+    return true;
+  };
   const onModuleError = (event) => {
     const stack = event.error?.stack;
-    if (stopped || destroyed || !module || typeof stack !== 'string' || !stack.includes(scriptUrl + ':')) return;
-    stopped = true;
-    const message = event.error.message || event.message;
-    (module.caliperStats ??= {}).error = message;
-    event.preventDefault();
-    console.error('[caliper-views]', message);
-    queueMicrotask(() => {
-      if (!destroyed) onStopped?.(message);
-    });
-    failReady(new Error(message));
+    if (!module || typeof stack !== 'string' || !stack.includes(scriptUrl + ':')) return;
+    if (stopDrawing(event.error.message || event.message)) event.preventDefault();
+  };
+  const onPageFailure = (message, unavailable) => {
+    if (destroyed || readiness === 'failed') return;
+    if (readiness === 'ready') {
+      stopDrawing(message);
+    } else {
+      readiness = 'failed';
+      failReady(unavailable ? webGpuUnavailable(message) : new Error(message));
+    }
   };
   if (feed === 'session') window.addEventListener('error', onModuleError);
   const queuedFrames = [];
@@ -193,8 +214,12 @@ export async function mountCaliperViews(container, options = {}) {
         WebAssembly.instantiate(wasm, imports).then((instance) => receive(instance, wasm)).catch(failInstantiation);
         return {};
       },
-      onReady: () => ready(),
-      onPageFailure: (message, unavailable) => failReady(unavailable ? webGpuUnavailable(message) : new Error(message)),
+      onReady: () => {
+        if (destroyed || readiness !== 'pending') return;
+        readiness = 'ready';
+        ready();
+      },
+      onPageFailure,
       onDataView: (v, dataView) => { if (onDataView && (!view || v === view)) onDataView(dataView, v); },
       onEvent: (v, type, detail) => {
         if (onEvent) onEvent({ view: v, type, detail });
@@ -215,6 +240,7 @@ export async function mountCaliperViews(container, options = {}) {
     module['onUiPick'] = emitUiPick;
     module['onUiCursor'] = emitUiCursor;
     module['onUiAudio'] = emitUiAudio;
+    recordStoppedMessage();
   } catch (e) {
     if (feed === 'session') window.removeEventListener('error', onModuleError);
     canvas.remove();
@@ -443,7 +469,7 @@ export async function mountCaliperViews(container, options = {}) {
         module._caliper_views_destroy();
       } catch (error) {
         // An aborted WebAssembly instance can refuse even its own teardown.
-        if (!stopped) throw error;
+        if (readiness !== 'failed') throw error;
       } finally {
         canvas.remove();
       }
