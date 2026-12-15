@@ -257,9 +257,11 @@ def managed_cuda_mnist(tmp_path, request):
     from test_mnist_idx_loader import _has_real_mnist
 
     assert _has_real_mnist(mnist.DEFAULT_DATA_DIR), "Set CALIPER_MNIST_DATA_DIR to the local MNIST IDX cache"
+    # Run sets PYTHONPATH to the producer package. The test runner can supply pytest separately.
     script = f"""
 import sys
 sys.path.insert(0, {str(Path(__file__).parent)!r})
+sys.path.append({str(Path(pytest.__file__).parent.parent)!r})
 from test_examples_mnist import _run_cuda_mnist
 _run_cuda_mnist({request.param!r})
 """
