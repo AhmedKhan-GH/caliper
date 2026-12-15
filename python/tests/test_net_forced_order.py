@@ -1,4 +1,4 @@
-"""The orderings behind four flaky network tests, forced. Each test holds one thread of
+"""The order of events in network tests. Each test holds one thread of
 caliper.serve() or of the test with a test-only seam (monkeypatch and threading.Event, no sleep)
 until the other side has done what the race lets it do first, and then runs the real test body
 under that ordering. A test that trusts an ordering the protocol does not promise thus fails
@@ -15,6 +15,7 @@ every time here, and a test that waits for the condition it needs passes every t
   (docs/reference/wire-protocol.md, Session Choice).
 * T4: an action runs on the thread that calls caliper.step() and warns there, possibly before
   the viewer reads the "queued" reply of its request.
+* T5: a broadcast still waits in the controls port when a new viewer receives a newer snapshot.
 
 Every wait on an Event has the timeout of the viewer helpers as its hang guard."""
 from __future__ import annotations
@@ -208,3 +209,34 @@ def test_action_warns_before_the_queued_reply_is_read(server, ctl, monkeypatch):
     monkeypatch.setattr(test_net_controls.Viewer, "control", control)
     test_net_controls.test_actions_reply_twice_and_report_errors(server, ctl)
     assert forced == [True]
+
+
+def test_attach_snapshot_supersedes_pending_controls(server, ctl, monkeypatch):
+    """The second viewer attaches after the first publication but before its flush."""
+    port = server.producer.controls
+    on_attach = port.on_attach
+    monkeypatch.setattr(ctl, "_arm_report", lambda: None)
+
+    def attach(link):
+        ctl.step(1)  # The first step publishes the new run.
+        ctl.step(2)  # An ordinary step only advances the count.
+        on_attach(link)
+
+    async def check():
+        async with test_net_controls.Viewer(server) as first:
+            await first.expect(w.Controls)
+            monkeypatch.setattr(port, "on_attach", attach)
+            async with test_net_controls.Viewer(server) as late:
+                assert (await first.expect(w.Controls)).run["step"] == 1
+                await late.expect(w.Controls)
+                # The server answers this request after the flush, without a state change.
+                reply = await late.control("set", name="missing", value=1)
+                assert reply.error["code"] == w.ERR_UNKNOWN_CONTROL
+                assert [m.run["step"] for m in late.seen if isinstance(m, w.Controls)] == [2]
+
+                ctl.param("lr", 0.01)
+                for viewer in (first, late):
+                    update = await viewer.expect(w.Controls)
+                    assert update.run["step"] == 2
+                    assert update.params[0]["name"] == "lr"
+    test_net_controls.run(check())
