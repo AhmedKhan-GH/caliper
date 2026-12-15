@@ -23,11 +23,20 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
+import math
 import os
 from pathlib import Path
 import struct
 import sys
 import time
+
+if os.environ.get("CALIPER_LOAD_LOG"):
+    try:
+        from caliper import _launch_stages
+        _launch_stages.record_python_ready()
+        _launch_stages.install_torch_import_hook()
+    except Exception:
+        pass
 
 # --8<-- [start:imports]
 import torch
@@ -39,7 +48,7 @@ from torch.utils.data import DataLoader, Dataset
 import caliper
 # --8<-- [end:imports]
 
-from caliper import _env_gen, _managed
+from caliper import _env_gen, _launch_stages, _managed
 from caliper._dataview import LIMIT_MAX_EXTENT
 from caliper._intervention_protocol import internal_forward
 
@@ -574,29 +583,30 @@ def main(argv: list[str] | None = None) -> int:
     train_loader, test_loader, test_set = load_mnist(
         args.data_dir, args.batch_size, args.test_batch_size
     )
-    probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
-    from caliper._publish import publish as publish_tensor
-    # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
-    # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
-    # the instrument draws none for it.
-    publish_tensor(
-        "robust.draws",
-        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
-    )
+    with _launch_stages.device_warmup(device.type):
+        probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
+        from caliper._publish import publish as publish_tensor
+        # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
+        # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
+        # the instrument draws none for it.
+        publish_tensor(
+            "robust.draws",
+            torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
+        )
 
-    # --8<-- [start:setup]
-    model = Net().to(device)
-    optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
-    scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
-    managed = _managed.current()
-    if managed is not None:
-        managed.restore_checkpoint(caliper, model, optimizer)
+        # --8<-- [start:setup]
+        model = Net().to(device)
+        optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
+        scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
+        managed = _managed.current()
+        if managed is not None:
+            managed.restore_checkpoint(caliper, model, optimizer)
 
-    # The app can install programs as soon as the stream opens in watch().
-    model.eval()
-    with torch.no_grad(), internal_forward():
-        probe_logits = model(probe_x).contiguous()
-    model.train()
+        # The app can install programs as soon as the stream opens in watch().
+        model.eval()
+        with torch.no_grad(), internal_forward():
+            probe_logits = model(probe_x).contiguous()
+        model.train()
 
     probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
     probe_labels = probe_y.to(torch.int32).contiguous()

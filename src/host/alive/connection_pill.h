@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace caliper_host {
 struct DeviceInfo;
@@ -10,6 +11,7 @@ namespace caliper_alive {
 
 enum class ConnectionRouteState {
     disconnected,
+    starting,
     local,
     live,
     reconnecting,
@@ -25,6 +27,8 @@ struct ConnectionInput {
     bool producer_alive = false;
     bool pending = false;
     bool ended = false;
+    bool starting = false;
+    std::string endpoint;
     std::string problem;
 #ifdef __APPLE__
     bool on_apple_host = true;
@@ -42,6 +46,8 @@ struct ConnectionPillModel {
     std::string tooltip;
 };
 
+std::string extract_endpoint_host_port(std::string_view url);
+
 ConnectionInput connection_from_host_device(const caliper_host::DeviceInfo& info,
                                             bool attached = false,
                                             bool is_network_stream = false,
@@ -49,7 +55,9 @@ ConnectionInput connection_from_host_device(const caliper_host::DeviceInfo& info
                                             bool producer_alive = false,
                                             bool pending = false,
                                             bool ended = false,
-                                            std::string problem = {});
+                                            std::string problem = {},
+                                            bool starting = false,
+                                            std::string endpoint = {});
 
 ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in);
 

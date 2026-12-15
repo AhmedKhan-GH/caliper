@@ -26,6 +26,9 @@ _STAMP_FILENAME_PREFIX = ".caliper-torch-verified.json"
 
 _HOOK_LOCK = threading.RLock()
 _ACTIVE_HOOK: _TorchImportHookState | None = None
+_PYTHON_READY_NS: int | None = None
+_TORCH_IMPORT_RECORDED = False
+_FIRST_STEP_NS: int | None = None
 
 
 class _TorchImportHookState:
@@ -241,11 +244,16 @@ def record_python_ready(
     spawn_ns: int | None = None,
     log_path: str | os.PathLike[str] | None = None,
 ) -> int:
-    """Emit the ``launch.python`` ready stage."""
-    now = time.monotonic_ns()
-    start = int(spawn_ns) if (spawn_ns is not None and spawn_ns > 0 and spawn_ns <= now) else now
-    record_stage("launch.python", "ready", start, now, -1, log_path=log_path)
-    return now
+    """Emit the ``launch.python`` ready stage once per process."""
+    global _PYTHON_READY_NS
+    with _HOOK_LOCK:
+        if _PYTHON_READY_NS is not None:
+            return _PYTHON_READY_NS
+        now = time.monotonic_ns()
+        start = int(spawn_ns) if (spawn_ns is not None and spawn_ns > 0 and spawn_ns <= now) else now
+        if record_stage("launch.python", "ready", start, now, -1, log_path=log_path):
+            _PYTHON_READY_NS = now
+        return now
 
 
 def _restore_import_hook_locked(state: _TorchImportHookState) -> None:
@@ -272,20 +280,17 @@ def install_torch_import_hook(
 ) -> bool:
     """Wrap ``builtins.__import__`` once to time the first top-level ``import torch``.
 
-    The hook is thread-safe, idempotent, and restores the original ``__import__``
-    immediately when ``import torch`` completes or raises.
+    The hook is thread-safe, idempotent per process, and restores the original
+    ``__import__`` immediately when ``import torch`` completes or raises.
     """
     global _ACTIVE_HOOK
     with _HOOK_LOCK:
-        if sys.modules.get("torch") is not None:
+        if _TORCH_IMPORT_RECORDED or sys.modules.get("torch") is not None:
             if _ACTIVE_HOOK is not None:
                 _restore_import_hook_locked(_ACTIVE_HOOK)
             return False
 
         if _ACTIVE_HOOK is not None and not _ACTIVE_HOOK.done:
-            _ACTIVE_HOOK.log_path = log_path
-            _ACTIVE_HOOK.stamp_path = stamp_path
-            _ACTIVE_HOOK.platform_override = platform_override
             return False
 
         orig_import = builtins.__import__
@@ -297,6 +302,7 @@ def install_torch_import_hook(
         )
 
         def _hooked_import(name, globals=None, locals=None, fromlist=(), level=0):
+            global _TORCH_IMPORT_RECORDED
             is_torch_root = level == 0 and (name == "torch" or name.startswith("torch."))
             if not is_torch_root:
                 return state.orig_import(name, globals, locals, fromlist, level)
@@ -304,7 +310,7 @@ def install_torch_import_hook(
             with _HOOK_LOCK:
                 if state.done or state.in_progress:
                     return state.orig_import(name, globals, locals, fromlist, level)
-                if sys.modules.get("torch") is not None:
+                if _TORCH_IMPORT_RECORDED or sys.modules.get("torch") is not None:
                     _restore_import_hook_locked(state)
                     return state.orig_import(name, globals, locals, fromlist, level)
                 state.in_progress = True
@@ -313,6 +319,9 @@ def install_torch_import_hook(
                 active_platform = state.platform_override
 
             try:
+                if _resolve_log_path(active_log) is None:
+                    return state.orig_import(name, globals, locals, fromlist, level)
+
                 plat = active_platform if active_platform is not None else sys.platform
                 first = check_torch_first_launch(
                     platform_override=plat,
@@ -340,6 +349,8 @@ def install_torch_import_hook(
                     if plat == "darwin":
                         mark_torch_verified(stamp_path=active_stamp)
                     record_stage("launch.torch_import", item, t0, t1, -1, log_path=active_log)
+                    with _HOOK_LOCK:
+                        _TORCH_IMPORT_RECORDED = True
                     return module
             finally:
                 with _HOOK_LOCK:
@@ -398,23 +409,28 @@ def record_gpu_programs_installed(
 
 
 def record_first_step(
-    step: int,
+    step: int = 1,
     start_ns: int | None = None,
     log_path: str | os.PathLike[str] | None = None,
 ) -> int:
-    """Emit the ``launch.first_step`` stage."""
-    now = time.monotonic_ns()
-    start = int(start_ns) if (start_ns is not None and start_ns > 0 and start_ns <= now) else now
-    step_int = int(step)
-    record_stage(
-        "launch.first_step",
-        f"step={step_int}",
-        start,
-        now,
-        step_int,
-        log_path=log_path,
-    )
-    return now
+    """Emit the ``launch.first_step`` stage once per process."""
+    global _FIRST_STEP_NS
+    with _HOOK_LOCK:
+        if _FIRST_STEP_NS is not None:
+            return _FIRST_STEP_NS
+        now = time.monotonic_ns()
+        start = int(start_ns) if (start_ns is not None and start_ns > 0 and start_ns <= now) else now
+        step_int = int(step)
+        if record_stage(
+            "launch.first_step",
+            f"step={step_int}",
+            start,
+            now,
+            step_int,
+            log_path=log_path,
+        ):
+            _FIRST_STEP_NS = now
+        return now
 
 
 class LaunchStageRecorder:
@@ -457,7 +473,7 @@ class LaunchStageRecorder:
             log_path=self.log_path,
         )
 
-    def record_first_step(self, step: int, start_ns: int | None = None) -> int:
+    def record_first_step(self, step: int = 1, start_ns: int | None = None) -> int:
         if self._first_step_recorded:
             return self._first_step_ns
         self._first_step_ns = record_first_step(

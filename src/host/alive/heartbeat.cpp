@@ -15,26 +15,31 @@ namespace {
 
 constexpr const char* kDotSep = " \xC2\xB7 ";
 
-std::string normalize_raw_state(std::string_view raw) {
+std::string trim_copy(std::string_view raw) {
     std::size_t start = 0;
     std::size_t end = raw.size();
     while (start < end && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
     while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    return std::string(raw.substr(start, end - start));
+}
 
+std::string normalize_raw_state(std::string_view raw) {
+    const std::string trimmed = trim_copy(raw);
     std::string lower;
-    lower.reserve(end - start);
-    for (std::size_t i = start; i < end; ++i) {
-        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+    lower.reserve(trimmed.size());
+    for (char ch : trimmed) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
     }
     if (lower.empty()) return "none";
     return lower;
 }
 
-bool is_active_stepping_state(std::string_view raw_state) {
-    return raw_state == "running" || raw_state == "stepping";
+bool is_active_running_state(std::string_view state) {
+    return state == "running" || state == "stepping";
 }
 
 std::string normalize_display_state(std::string_view raw_state, bool attached, bool producer_alive) {
+    if (raw_state == "starting") return "starting";
     if (!attached) return "idle";
     if (!producer_alive) {
         if (raw_state == "finished") return "finished";
@@ -60,7 +65,14 @@ std::string format_rate(double steps_per_sec) {
     return buf;
 }
 
-std::string format_summary(const HeartbeatSnapshot& snap) {
+std::string format_summary(const HeartbeatSnapshot& snap, std::string_view launch_stage) {
+    if (snap.run_state == "starting") {
+        if (launch_stage.empty() || normalize_raw_state(launch_stage) == "starting") {
+            return "starting";
+        }
+        return std::string("starting") + kDotSep + std::string(launch_stage);
+    }
+
     std::string out = snap.run_state;
     if (snap.has_step) {
         out += kDotSep;
@@ -75,12 +87,22 @@ std::string format_summary(const HeartbeatSnapshot& snap) {
     return out;
 }
 
+std::int64_t saturating_add_ns(std::int64_t base, std::int64_t delta) {
+    if (delta <= 0) return base;
+    if (base > std::numeric_limits<std::int64_t>::max() - delta) {
+        return std::numeric_limits<std::int64_t>::max();
+    }
+    return base + delta;
+}
+
 }  // namespace
 
 HeartbeatInput heartbeat_from_live(const caliper_live::Controls& ctl,
                                    bool attached,
                                    bool producer_alive,
-                                   std::int64_t now_ns) {
+                                   std::int64_t now_ns,
+                                   bool launch_active,
+                                   std::string launch_stage) {
     HeartbeatInput input;
     input.run_state = ctl.run_state;
     input.attached = attached;
@@ -90,38 +112,65 @@ HeartbeatInput heartbeat_from_live(const caliper_live::Controls& ctl,
     input.step = ctl.step > kMaxSigned ? std::numeric_limits<std::int64_t>::max()
                                        : static_cast<std::int64_t>(ctl.step);
     input.now_ns = now_ns;
+    input.launch_active = launch_active;
+    input.launch_stage = std::move(launch_stage);
     return input;
 }
 
 HeartbeatSnapshot HeartbeatTracker::update(const HeartbeatInput& input) {
     const std::string raw = normalize_raw_state(input.run_state);
-    const bool active_stepping = input.attached && input.producer_alive && is_active_stepping_state(raw);
+    const bool active_running_step =
+        input.attached && input.producer_alive && is_active_running_state(raw) && input.has_step;
+    const bool in_launch =
+        (raw == "starting") || (input.launch_active && !active_running_step);
 
     attached_ = input.attached;
     producer_alive_ = input.producer_alive;
     raw_state_ = raw;
+
+    if (in_launch) {
+        display_state_ = "starting";
+        launch_stage_ = trim_copy(input.launch_stage);
+        has_last_step_ = false;
+        last_step_ = 0;
+        pulse_active_ = false;
+        last_pulse_ns_ = 0;
+        has_break_ = false;
+        break_until_ns_ = 0;
+        arrivals_.clear();
+        return snapshot(input.now_ns);
+    }
+
+    launch_stage_.clear();
+    const bool active_stepping = input.attached && input.producer_alive && is_active_running_state(raw);
     display_state_ = normalize_display_state(raw, input.attached, input.producer_alive);
 
     if (!input.attached) {
         has_last_step_ = false;
         last_step_ = 0;
-        has_last_pulse_ = false;
+        pulse_active_ = false;
         last_pulse_ns_ = 0;
+        has_break_ = false;
+        break_until_ns_ = 0;
         arrivals_.clear();
         return snapshot(input.now_ns);
     }
 
     if (!active_stepping) {
         arrivals_.clear();
-        has_last_pulse_ = false;
+        pulse_active_ = false;
         last_pulse_ns_ = 0;
+        has_break_ = false;
+        break_until_ns_ = 0;
     }
 
     if (!input.has_step) {
         has_last_step_ = false;
         last_step_ = 0;
-        has_last_pulse_ = false;
+        pulse_active_ = false;
         last_pulse_ns_ = 0;
+        has_break_ = false;
+        break_until_ns_ = 0;
         arrivals_.clear();
         return snapshot(input.now_ns);
     }
@@ -148,8 +197,40 @@ HeartbeatSnapshot HeartbeatTracker::update(const HeartbeatInput& input) {
             }
             arrivals_.push_back(Arrival{input.now_ns, input.step});
             ++received_steps_;
-            has_last_pulse_ = true;
-            last_pulse_ns_ = input.now_ns;
+
+            // Pure Data (Pd) [bng] flash/break rule (250 ms hold, 50 ms break):
+            // 1. Inside a 50 ms dark break: keep dark until break ends.
+            // 2. Inside an active flash (< 250 ms):
+            //    - < 50 ms elapsed: keep current flash alive across frames.
+            //    - >= 50 ms elapsed: break the flash and enforce a 50 ms dark gap.
+            // 3. Otherwise: start a new flash at now_ns.
+            if (has_break_ && input.now_ns < break_until_ns_) {
+                pulse_active_ = false;
+            } else {
+                has_break_ = false;
+                if (pulse_active_ && input.now_ns >= last_pulse_ns_) {
+                    const std::uint64_t elapsed_ns =
+                        static_cast<std::uint64_t>(input.now_ns) -
+                        static_cast<std::uint64_t>(last_pulse_ns_);
+                    if (elapsed_ns < static_cast<std::uint64_t>(kStepPulseHoldNs)) {
+                        if (elapsed_ns < static_cast<std::uint64_t>(kStepPulseBreakNs)) {
+                            // Keep current flash visible for at least 50 ms.
+                        } else {
+                            // Break active flash into a 50 ms dark gap so fast step rates
+                            // visibly re-pulse on real step arrivals.
+                            pulse_active_ = false;
+                            has_break_ = true;
+                            break_until_ns_ = saturating_add_ns(input.now_ns, kStepPulseBreakNs);
+                        }
+                    } else {
+                        pulse_active_ = true;
+                        last_pulse_ns_ = input.now_ns;
+                    }
+                } else {
+                    pulse_active_ = true;
+                    last_pulse_ns_ = input.now_ns;
+                }
+            }
         } else if (step_advanced && input.producer_alive) {
             ++received_steps_;
         }
@@ -161,12 +242,12 @@ HeartbeatSnapshot HeartbeatTracker::update(const HeartbeatInput& input) {
 HeartbeatSnapshot HeartbeatTracker::snapshot(std::int64_t now_ns) const {
     HeartbeatSnapshot snap;
     snap.run_state = display_state_;
-    snap.has_step = attached_ && has_last_step_;
+    snap.has_step = (display_state_ != "starting") && attached_ && has_last_step_;
     snap.step = snap.has_step ? last_step_ : 0;
     snap.received_steps = received_steps_;
     snap.pulse = pulse_intensity(now_ns);
 
-    if (attached_ && producer_alive_ && is_active_stepping_state(raw_state_) && arrivals_.size() >= 2) {
+    if (attached_ && producer_alive_ && is_active_running_state(display_state_) && arrivals_.size() >= 2) {
         const Arrival& oldest = arrivals_.front();
         const Arrival& newest = arrivals_.back();
         if (newest.t_ns > oldest.t_ns && newest.step > oldest.step) {
@@ -183,23 +264,29 @@ HeartbeatSnapshot HeartbeatTracker::snapshot(std::int64_t now_ns) const {
         }
     }
 
-    snap.summary_text = format_summary(snap);
+    snap.summary_text = format_summary(snap, launch_stage_);
     return snap;
 }
 
 float HeartbeatTracker::pulse_intensity(std::int64_t now_ns) const {
-    if (!attached_ || !producer_alive_ || !is_active_stepping_state(raw_state_)) {
+    if (!attached_ || !producer_alive_ || !is_active_running_state(display_state_)) {
         return 0.0f;
     }
-    if (!has_last_pulse_ || now_ns < last_pulse_ns_) {
+    if (!pulse_active_) {
         return 0.0f;
+    }
+    if (has_break_ && now_ns < break_until_ns_) {
+        return 0.0f;
+    }
+    if (now_ns <= last_pulse_ns_) {
+        return 1.0f;
     }
     const std::uint64_t elapsed_ns =
         static_cast<std::uint64_t>(now_ns) - static_cast<std::uint64_t>(last_pulse_ns_);
-    if (elapsed_ns >= static_cast<std::uint64_t>(kStepPulseDecayNs)) {
+    if (elapsed_ns >= static_cast<std::uint64_t>(kStepPulseHoldNs)) {
         return 0.0f;
     }
-    const float progress = static_cast<float>(elapsed_ns) / static_cast<float>(kStepPulseDecayNs);
+    const float progress = static_cast<float>(elapsed_ns) / static_cast<float>(kStepPulseHoldNs);
     return std::clamp(1.0f - progress, 0.0f, 1.0f);
 }
 
@@ -208,11 +295,14 @@ void HeartbeatTracker::reset() {
     producer_alive_ = false;
     raw_state_ = "none";
     display_state_ = "idle";
+    launch_stage_.clear();
     has_last_step_ = false;
     last_step_ = 0;
     received_steps_ = 0;
-    has_last_pulse_ = false;
+    pulse_active_ = false;
     last_pulse_ns_ = 0;
+    has_break_ = false;
+    break_until_ns_ = 0;
     arrivals_.clear();
 }
 

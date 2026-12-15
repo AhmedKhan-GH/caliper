@@ -1,26 +1,55 @@
 #include "alive/tab_activity.h"
 
+#include "alive/reason_line.h"
 #include "live/live_source.h"
+
+#include <cctype>
 
 namespace caliper_alive {
 
 namespace {
 
+std::string title_case_ascii(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    bool start_word = true;
+    for (char ch : text) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (std::isspace(uch)) {
+            out.push_back(ch);
+            start_word = true;
+        } else if (start_word && std::islower(uch)) {
+            out.push_back(static_cast<char>(std::toupper(uch)));
+            start_word = false;
+        } else {
+            out.push_back(ch);
+            start_word = false;
+        }
+    }
+    return out;
+}
+
+std::string humanize_loss_source(std::string_view source_key) {
+    if (source_key.empty()) return "live stream";
+    return title_case_ascii(humanize_source_name(source_key));
+}
+
 std::string format_single_loss_line(const std::string& source_key,
-                                    std::uint64_t last_loss_seq,
                                     std::uint64_t last_dropped_count,
+                                    std::optional<std::int64_t> at_step,
                                     const std::string& detail) {
-    const std::string label = source_key.empty() ? "live stream" : source_key;
+    const std::string label = humanize_loss_source(source_key);
     std::string line;
-    if (last_dropped_count > 0) {
+    if (last_dropped_count > 0 && at_step.has_value()) {
+        line = std::to_string(last_dropped_count) +
+               (last_dropped_count == 1 ? " snapshot lost on " : " snapshots lost on ") +
+               label + " (step " + std::to_string(*at_step) + ")";
+    } else if (last_dropped_count > 0) {
         line = std::to_string(last_dropped_count) +
                (last_dropped_count == 1 ? " snapshot lost on " : " snapshots lost on ") +
                label;
-        if (last_loss_seq > 0) {
-            line += " (seq " + std::to_string(last_loss_seq) + ")";
-        }
-    } else if (last_loss_seq > 0) {
-        line = "Snapshots lost on " + label + " (seq " + std::to_string(last_loss_seq) + ")";
+    } else if (at_step.has_value()) {
+        line = "Snapshots lost on " + label + " at step " + std::to_string(*at_step);
     } else {
         line = "Snapshots lost on " + label;
     }
@@ -35,13 +64,22 @@ std::string format_single_loss_line(const std::string& source_key,
 
 SourceLossReport loss_report_from_snapshot_loss(std::string_view source_key,
                                                 const caliper_live::SnapshotLoss& loss,
+                                                std::uint64_t dropped_count,
+                                                std::optional<std::int64_t> at_step,
                                                 std::string_view detail) {
     SourceLossReport report;
     report.source_key = std::string(source_key);
     report.loss_seq = loss.seq;
-    report.dropped_count = 0;
+    report.dropped_count = dropped_count;
+    report.at_step = at_step;
     report.detail = std::string(detail);
     return report;
+}
+
+SourceLossReport loss_report_from_snapshot_loss(std::string_view source_key,
+                                                const caliper_live::SnapshotLoss& loss,
+                                                std::string_view detail) {
+    return loss_report_from_snapshot_loss(source_key, loss, 0, std::nullopt, detail);
 }
 
 bool TabActivityTracker::apply_loss_state(LossState& state,
@@ -49,7 +87,9 @@ bool TabActivityTracker::apply_loss_state(LossState& state,
                                           std::uint64_t* added_events) {
     const bool seq_advanced = report.loss_seq > state.last_loss_seq;
     const bool drops_advanced = report.dropped_count > state.last_dropped_count;
-    if (!seq_advanced && !drops_advanced) {
+    const bool step_advanced =
+        report.at_step.has_value() && (!state.last_step.has_value() || *report.at_step != *state.last_step);
+    if (!seq_advanced && !drops_advanced && !step_advanced) {
         if (added_events) *added_events = 0;
         return false;
     }
@@ -61,6 +101,12 @@ bool TabActivityTracker::apply_loss_state(LossState& state,
     }
     if (seq_advanced) {
         state.last_loss_seq = report.loss_seq;
+        if (delta == 0) {
+            delta = 1;
+        }
+    }
+    if (step_advanced) {
+        state.last_step = report.at_step;
         if (delta == 0) {
             delta = 1;
         }
@@ -84,7 +130,7 @@ void TabActivityTracker::rebuild_loss_summary(TabState& tab) {
             tab.loss_tooltip += '\n';
         }
         tab.loss_tooltip += format_single_loss_line(
-            entry.first, loss.last_loss_seq, loss.last_dropped_count, loss.detail);
+            entry.first, loss.last_dropped_count, loss.last_step, loss.detail);
     }
 }
 
@@ -148,7 +194,8 @@ void TabActivityTracker::bind_tab_sources(std::string_view tab_id, std::vector<s
             const auto loss_it = source_losses_.find(key);
             if (loss_it != source_losses_.end() && loss_it->second.events > 0) {
                 auto& tab_loss = tab.losses[key];
-                if (loss_it->second.last_loss_seq > tab_loss.last_loss_seq ||
+                if (loss_it->second.events > tab_loss.events ||
+                    loss_it->second.last_loss_seq > tab_loss.last_loss_seq ||
                     loss_it->second.last_dropped_count > tab_loss.last_dropped_count) {
                     tab_loss = loss_it->second;
                 }

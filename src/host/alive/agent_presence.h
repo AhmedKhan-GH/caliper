@@ -6,6 +6,7 @@
 #include <caliper_builder/commands/approval.h>
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace caliper_alive {
@@ -35,6 +36,10 @@ struct AgentPresenceSnapshot {
     bool active = false;
     bool attention_needed = false;
 };
+
+std::string describe_agent_action_plain(std::string_view command_or_tool,
+                                        std::string_view acp_kind = {},
+                                        bool for_approval = false);
 
 AgentPresenceSnapshot summarize_agent_presence(
     const caliper_host::ChatHeader& header,

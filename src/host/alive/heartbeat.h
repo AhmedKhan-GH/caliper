@@ -11,7 +11,13 @@ struct Controls;
 
 namespace caliper_alive {
 
-inline constexpr std::int64_t kStepPulseDecayNs = 180'000'000LL;
+// Named production app rule: Pure Data (Pd) [bng] flash/break timing
+// (pure-data/src/g_all_guis.h & src/g_bang.c:
+//  IEM_BNG_DEFAULTHOLDFLASHTIME = 250 ms,
+//  IEM_BNG_DEFAULTBREAKFLASHTIME = 50 ms).
+inline constexpr std::int64_t kStepPulseHoldNs = 250'000'000LL;
+inline constexpr std::int64_t kStepPulseBreakNs = 50'000'000LL;
+inline constexpr std::int64_t kStepPulseDecayNs = kStepPulseHoldNs;
 inline constexpr std::size_t kHeartbeatMaxArrivals = 32;
 
 struct HeartbeatInput {
@@ -21,6 +27,8 @@ struct HeartbeatInput {
     bool has_step = false;
     std::int64_t step = 0;
     std::int64_t now_ns = 0;
+    bool launch_active = false;
+    std::string launch_stage;
 };
 
 struct HeartbeatSnapshot {
@@ -37,11 +45,15 @@ struct HeartbeatSnapshot {
 HeartbeatInput heartbeat_from_live(const caliper_live::Controls& ctl,
                                    bool attached,
                                    bool producer_alive,
-                                   std::int64_t now_ns);
+                                   std::int64_t now_ns,
+                                   bool launch_active = false,
+                                   std::string launch_stage = {});
 
 class HeartbeatTracker {
 public:
-    static constexpr std::int64_t kStepPulseDecayNs = caliper_alive::kStepPulseDecayNs;
+    static constexpr std::int64_t kStepPulseHoldNs = caliper_alive::kStepPulseHoldNs;
+    static constexpr std::int64_t kStepPulseBreakNs = caliper_alive::kStepPulseBreakNs;
+    static constexpr std::int64_t kStepPulseDecayNs = caliper_alive::kStepPulseHoldNs;
     static constexpr std::size_t kMaxArrivals = caliper_alive::kHeartbeatMaxArrivals;
 
     HeartbeatSnapshot update(const HeartbeatInput& input);
@@ -59,11 +71,14 @@ private:
     bool producer_alive_ = false;
     std::string raw_state_ = "none";
     std::string display_state_ = "idle";
+    std::string launch_stage_;
     bool has_last_step_ = false;
     std::int64_t last_step_ = 0;
     std::uint64_t received_steps_ = 0;
-    bool has_last_pulse_ = false;
+    bool pulse_active_ = false;
     std::int64_t last_pulse_ns_ = 0;
+    bool has_break_ = false;
+    std::int64_t break_until_ns_ = 0;
     std::deque<Arrival> arrivals_;
 };
 

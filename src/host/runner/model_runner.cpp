@@ -846,6 +846,12 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
         // import path, and a file of the workspace cannot take the place of an installed module.
         const char* path_line = r.shipped ? "" : "sys.path[0] = os.path.dirname(sys.argv[0])\n";
         spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(try:
+    from caliper import _launch_stages as _cls
+    _cls.record_python_ready()
+    _cls.install_torch_import_hook()
+except Exception:
+    pass
+try:
     runpy.run_path(sys.argv[0], run_name="__main__")
 except SystemExit as exit:
     if exit.code not in (None, 0):
@@ -857,8 +863,14 @@ if finish is not None:
         if (r.shipped) spec.args.insert(spec.args.begin(), "-P");
         spec.args.insert(spec.args.end(), r.entry.args.begin(), r.entry.args.end());
     }
+    const auto has_load_log = [](const std::vector<std::pair<std::string, std::string>>& env) {
+        return std::any_of(env.begin(), env.end(),
+                           [](const auto& item) { return item.first == caliper_env::kLoadLog; });
+    };
+    const bool explicit_load_log = has_load_log(o.environment) || has_load_log(extra);
     for (auto& kv : current_environment())
         if (kv.first.rfind("CALIPER_RUN_", 0) != 0 && kv.first != "PYTHONUNBUFFERED" &&
+            !(kv.first == caliper_env::kLoadLog && (!r.dir.empty() || explicit_load_log)) &&
             std::none_of(o.environment.begin(), o.environment.end(), [&](const auto& item) { return item.first == kv.first; }))
             spec.env.push_back(kv);
     for (const auto& kv : o.environment)
@@ -867,6 +879,8 @@ if finish is not None:
     spec.env.emplace_back(caliper_env::kRunDir, r.dir);
     spec.env.emplace_back(caliper_env::kRunLinkFile, r.link_file);
     spec.env.emplace_back(caliper_env::kRunAppPid, std::to_string(current_process_id()));
+    if (!r.dir.empty() && !explicit_load_log)
+        spec.env.emplace_back(caliper_env::kLoadLog, (fs::u8path(r.dir) / "launch.tsv").u8string());
     // The private run environment already carries parameters and interventions.
     // Keep the initial prompt separate from fork parameter overrides and argv.
     if (r.kind == "inference") spec.env.emplace_back(caliper_env::kRunPrompt, r.prompt);

@@ -175,7 +175,77 @@ const char* backend_from_device_kind(CaliperDeviceKind kind) {
     }
 }
 
+bool has_numeric_port_suffix(std::string_view token) {
+    const std::size_t colon = token.rfind(':');
+    if (colon == std::string_view::npos || colon == 0 || colon + 1 >= token.size()) return false;
+    const std::string_view port = token.substr(colon + 1);
+    if (port.size() > 5) return false;
+    for (char c : port) {
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+std::string extract_host_port_from_text(std::string_view text) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+        const std::size_t start = i;
+        while (i < text.size() && !std::isspace(static_cast<unsigned char>(text[i]))) ++i;
+        if (i <= start) continue;
+        std::string_view tok = text.substr(start, i - start);
+        while (!tok.empty() && (tok.front() == '(' ||
+                                (tok.front() == '[' && tok.find(']') == std::string_view::npos) ||
+                                tok.front() == '\'' || tok.front() == '"')) {
+            tok.remove_prefix(1);
+        }
+        while (!tok.empty() && (tok.back() == ')' || tok.back() == ',' || tok.back() == ';' ||
+                                tok.back() == '.' || tok.back() == '\'' || tok.back() == '"')) {
+            tok.remove_suffix(1);
+        }
+        if (tok.empty()) continue;
+        if (starts_with_icase(tok, "ws://") || starts_with_icase(tok, "wss://") ||
+            starts_with_icase(tok, "http://") || starts_with_icase(tok, "https://") ||
+            has_numeric_port_suffix(tok)) {
+            std::string extracted = extract_endpoint_host_port(tok);
+            if (!extracted.empty()) return extracted;
+        }
+    }
+    return {};
+}
+
 }  // namespace
+
+std::string extract_endpoint_host_port(std::string_view url) {
+    std::string trimmed = trim_copy(url);
+    if (trimmed.empty()) return {};
+
+    std::string_view sv(trimmed);
+    static constexpr std::string_view kSchemes[] = {
+        "ws://",
+        "wss://",
+        "http://",
+        "https://",
+    };
+    for (std::string_view scheme : kSchemes) {
+        if (starts_with_icase(sv, scheme)) {
+            sv.remove_prefix(scheme.size());
+            break;
+        }
+    }
+
+    const std::size_t cut = sv.find_first_of("/?#");
+    if (cut != std::string_view::npos) {
+        sv = sv.substr(0, cut);
+    }
+
+    const std::size_t at = sv.rfind('@');
+    if (at != std::string_view::npos) {
+        sv.remove_prefix(at + 1);
+    }
+
+    return trim_copy(sv);
+}
 
 ConnectionInput connection_from_host_device(const caliper_host::DeviceInfo& info,
                                             bool attached,
@@ -184,7 +254,9 @@ ConnectionInput connection_from_host_device(const caliper_host::DeviceInfo& info
                                             bool producer_alive,
                                             bool pending,
                                             bool ended,
-                                            std::string problem) {
+                                            std::string problem,
+                                            bool starting,
+                                            std::string endpoint) {
     ConnectionInput in;
     in.device_name = info.name;
     in.backend_name = backend_from_device_kind(info.kind);
@@ -194,6 +266,8 @@ ConnectionInput connection_from_host_device(const caliper_host::DeviceInfo& info
     in.producer_alive = producer_alive;
     in.pending = pending;
     in.ended = ended;
+    in.starting = starting;
+    in.endpoint = std::move(endpoint);
     in.problem = std::move(problem);
     return in;
 }
@@ -209,18 +283,32 @@ ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in) {
 
     const std::string tooltip_device = full_device.empty() ? out.device_short : full_device;
 
+    if (in.starting && !in.producer_alive && !in.ended) {
+        out.state = ConnectionRouteState::starting;
+        out.route_short = "starting";
+        out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
+        out.tooltip = tooltip_device + kDotSep + out.backend_short + kDotSep +
+                      (is_remote ? "starting remote stream" : "starting local process");
+        return out;
+    }
+
     const bool is_reconnecting =
-        in.is_network_stream && !in.ended && !in.producer_alive &&
+        in.is_network_stream && !in.ended && !in.producer_alive && !in.starting &&
         (in.attached || in.pending || contains_icase(problem, "reconnect"));
 
     if (is_reconnecting) {
         out.state = ConnectionRouteState::reconnecting;
         out.route_short = kReconnectingLabel;
-        out.text = kReconnectingLabel;
-        if (!problem.empty()) {
-            out.tooltip = "Reconnecting to live stream: " + problem;
+        out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
+
+        std::string host_port = extract_endpoint_host_port(in.endpoint);
+        if (host_port.empty() && !problem.empty()) {
+            host_port = extract_host_port_from_text(problem);
+        }
+        if (!host_port.empty()) {
+            out.tooltip = "Reconnecting to " + host_port;
         } else {
-            out.tooltip = "Reconnecting to live stream (" + tooltip_device + kDotSep + out.backend_short + ")";
+            out.tooltip = "Reconnecting";
         }
         return out;
     }

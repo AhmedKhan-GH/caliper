@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -17,6 +18,7 @@ struct SourceLossReport {
     std::string source_key;
     std::uint64_t loss_seq = 0;
     std::uint64_t dropped_count = 0;
+    std::optional<std::int64_t> at_step;
     std::string detail;
 };
 
@@ -29,9 +31,17 @@ struct TabMark {
     std::string loss_tooltip;
 };
 
+using TabActivityState = TabMark;
+
 SourceLossReport loss_report_from_snapshot_loss(std::string_view source_key,
                                                 const caliper_live::SnapshotLoss& loss,
+                                                std::uint64_t dropped_count = 0,
+                                                std::optional<std::int64_t> at_step = std::nullopt,
                                                 std::string_view detail = {});
+
+SourceLossReport loss_report_from_snapshot_loss(std::string_view source_key,
+                                                const caliper_live::SnapshotLoss& loss,
+                                                std::string_view detail);
 
 class TabActivityTracker {
 public:
@@ -55,6 +65,7 @@ private:
     struct LossState {
         std::uint64_t last_loss_seq = 0;
         std::uint64_t last_dropped_count = 0;
+        std::optional<std::int64_t> last_step;
         std::uint64_t events = 0;
         std::string detail;
     };

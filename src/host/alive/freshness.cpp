@@ -9,7 +9,7 @@
 namespace caliper_alive {
 
 static_assert(kStampAbsent == CALIPER_NET_STAMP_ABSENT,
-              "kStampAbsent must match CALIPER_NET_STAMP_ABSENT");
+              "kStampAbsent must match the wire absent stamp sentinel");
 
 namespace {
 
@@ -56,6 +56,60 @@ std::int64_t safe_nonneg_diff(std::int64_t a, std::int64_t b) {
         return std::numeric_limits<std::int64_t>::max();
     }
     return a - b;
+}
+
+std::int64_t safe_add_nonneg(std::int64_t base, std::int64_t delta) {
+    if (delta <= 0) return base;
+    if (base > std::numeric_limits<std::int64_t>::max() - delta) {
+        return std::numeric_limits<std::int64_t>::max();
+    }
+    return base + delta;
+}
+
+std::int64_t safe_sub_nonneg(std::int64_t base, std::int64_t delta) {
+    if (delta <= 0) return base;
+    if (base < std::numeric_limits<std::int64_t>::min() + delta) {
+        return std::numeric_limits<std::int64_t>::min();
+    }
+    return base - delta;
+}
+
+bool is_ascii_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+bool starts_with_sv(std::string_view s, std::string_view prefix) {
+    return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
+}
+
+bool is_internal_source_token(std::string_view token) {
+    static constexpr std::string_view kInternalPrefixes[] = {
+        "live:",
+        "metric:",
+        "run:",
+        "eval:",
+        "data:",
+    };
+    for (std::string_view prefix : kInternalPrefixes) {
+        if (starts_with_sv(token, prefix)) return true;
+    }
+    return false;
+}
+
+bool is_older_stamp(const ViewStamp& candidate, const ViewStamp& current) {
+    if (candidate.has_wall() && current.has_wall()) {
+        if (candidate.wall_ns != current.wall_ns) {
+            return candidate.wall_ns < current.wall_ns;
+        }
+        return candidate.has_step() && (!current.has_step() || candidate.step < current.step);
+    }
+    if (candidate.has_step() && current.has_step()) {
+        if (candidate.step != current.step) {
+            return candidate.step < current.step;
+        }
+        return candidate.has_wall() && !current.has_wall();
+    }
+    return candidate.has_wall() && !current.has_wall();
 }
 
 }  // namespace
@@ -155,19 +209,61 @@ std::optional<std::int64_t> parse_utc_iso8601_ns(std::string_view utc_text) {
     return total_ns;
 }
 
+std::string sanitize_view_header_info(std::string_view info) {
+    if (info.empty()) return {};
+
+    constexpr std::string_view kMidDotUtf8 = "\xC2\xB7";
+    std::vector<std::string> clean_segments;
+
+    std::size_t seg_start = 0;
+    while (seg_start <= info.size()) {
+        const std::size_t dot_pos = info.find(kMidDotUtf8, seg_start);
+        const std::string_view segment =
+            (dot_pos == std::string_view::npos) ? info.substr(seg_start)
+                                                : info.substr(seg_start, dot_pos - seg_start);
+
+        std::string cleaned_seg;
+        std::size_t i = 0;
+        while (i < segment.size()) {
+            while (i < segment.size() && is_ascii_space(segment[i])) ++i;
+            const std::size_t tok_start = i;
+            while (i < segment.size() && !is_ascii_space(segment[i])) ++i;
+            if (i <= tok_start) continue;
+            const std::string_view tok = segment.substr(tok_start, i - tok_start);
+            if (is_internal_source_token(tok)) continue;
+            if (!cleaned_seg.empty()) cleaned_seg.push_back(' ');
+            cleaned_seg.append(tok.data(), tok.size());
+        }
+        if (!cleaned_seg.empty()) {
+            clean_segments.push_back(std::move(cleaned_seg));
+        }
+
+        if (dot_pos == std::string_view::npos) break;
+        seg_start = dot_pos + kMidDotUtf8.size();
+    }
+
+    std::string out;
+    for (std::size_t i = 0; i < clean_segments.size(); ++i) {
+        if (i > 0) out += kDotSep;
+        out += clean_segments[i];
+    }
+    return out;
+}
+
 void FreshnessTracker::observe_stamp(std::string_view view_id,
                                      ViewStamp stamp,
                                      std::int64_t viewer_wall_ns) {
-    if (view_id.empty() || !stamp.has_wall()) return;
+    if (view_id.empty() || (!stamp.has_wall() && !stamp.has_step())) return;
 
     auto it = records_.find(view_id);
     if (it == records_.end()) {
         Record rec;
         rec.has_data = true;
         rec.stamp = stamp;
-        if (viewer_wall_ns != kStampAbsent && stamp.wall_ns > viewer_wall_ns) {
+        if (stamp.has_wall() && viewer_wall_ns != kStampAbsent && stamp.wall_ns > viewer_wall_ns) {
             rec.positive_skew_ns = safe_nonneg_diff(stamp.wall_ns, viewer_wall_ns);
         }
+        rec.paused_shift_ns = 0;
         records_.emplace(std::string(view_id), rec);
         return;
     }
@@ -178,11 +274,12 @@ void FreshnessTracker::observe_stamp(std::string_view view_id,
     if (is_new_stamp) {
         rec.has_data = true;
         rec.stamp = stamp;
-        if (viewer_wall_ns != kStampAbsent && stamp.wall_ns > viewer_wall_ns) {
+        if (stamp.has_wall() && viewer_wall_ns != kStampAbsent && stamp.wall_ns > viewer_wall_ns) {
             rec.positive_skew_ns = safe_nonneg_diff(stamp.wall_ns, viewer_wall_ns);
         } else {
             rec.positive_skew_ns = 0;
         }
+        rec.paused_shift_ns = 0;
     }
 }
 
@@ -203,24 +300,64 @@ void FreshnessTracker::observe_panel_sources(std::string_view panel_id,
     bool found = false;
     ViewStamp oldest;
     for (const ViewStamp& s : bound_stamps) {
-        if (!s.has_wall()) continue;
-        if (!found || s.wall_ns < oldest.wall_ns) {
+        if (!s.has_wall() && !s.has_step()) continue;
+        if (!found || is_older_stamp(s, oldest)) {
             oldest = s;
             found = true;
-        } else if (s.wall_ns == oldest.wall_ns) {
-            if (s.has_step() && (!oldest.has_step() || s.step < oldest.step)) {
-                oldest = s;
-            }
         }
     }
     if (!found) return;
     observe_stamp(panel_id, oldest, viewer_wall_ns);
 }
 
-ViewFreshness FreshnessTracker::evaluate(std::string_view view_id, std::int64_t viewer_wall_ns) const {
+void FreshnessTracker::set_run_paused(bool paused, std::int64_t viewer_wall_ns) {
+    if (paused == paused_) {
+        if (paused_ && !has_paused_at_ && viewer_wall_ns != kStampAbsent) {
+            has_paused_at_ = true;
+            paused_at_ns_ = viewer_wall_ns;
+        }
+        return;
+    }
+
+    if (paused) {
+        paused_ = true;
+        if (viewer_wall_ns != kStampAbsent) {
+            has_paused_at_ = true;
+            paused_at_ns_ = viewer_wall_ns;
+        } else {
+            has_paused_at_ = false;
+            paused_at_ns_ = kStampAbsent;
+        }
+        return;
+    }
+
+    // Resuming: shift existing records' effective wall timestamps forward by the
+    // paused interval so time spent paused never inflates view age after resume.
+    paused_ = false;
+    if (has_paused_at_ && viewer_wall_ns != kStampAbsent && viewer_wall_ns > paused_at_ns_) {
+        const std::int64_t pause_duration_ns = safe_nonneg_diff(viewer_wall_ns, paused_at_ns_);
+        for (auto& kv : records_) {
+            Record& rec = kv.second;
+            if (!rec.has_data || !rec.stamp.has_wall()) continue;
+            const std::int64_t cur_eff =
+                safe_add_nonneg(safe_sub_nonneg(rec.stamp.wall_ns, rec.positive_skew_ns),
+                                rec.paused_shift_ns);
+            const std::int64_t max_shift = safe_nonneg_diff(viewer_wall_ns, cur_eff);
+            const std::int64_t applied = std::min(pause_duration_ns, max_shift);
+            rec.paused_shift_ns = safe_add_nonneg(rec.paused_shift_ns, applied);
+        }
+    }
+    has_paused_at_ = false;
+    paused_at_ns_ = kStampAbsent;
+}
+
+ViewFreshness FreshnessTracker::evaluate(std::string_view view_id,
+                                         std::int64_t viewer_wall_ns,
+                                         const FreshnessRunContext& run) const {
     ViewFreshness out;
     const auto it = records_.find(view_id);
-    if (it == records_.end() || !it->second.has_data || !it->second.stamp.has_wall()) {
+    if (it == records_.end() || !it->second.has_data ||
+        (!it->second.stamp.has_wall() && !it->second.stamp.has_step())) {
         return out;
     }
 
@@ -229,24 +366,58 @@ ViewFreshness FreshnessTracker::evaluate(std::string_view view_id, std::int64_t 
     out.step = rec.stamp.step;
     out.wall_ns = rec.stamp.wall_ns;
 
-    const std::int64_t effective_wall_ns = rec.stamp.wall_ns - rec.positive_skew_ns;
-    if (viewer_wall_ns != kStampAbsent && viewer_wall_ns > effective_wall_ns) {
-        out.age_seconds = safe_nonneg_diff(viewer_wall_ns, effective_wall_ns) / kNsPerSec;
+    const bool is_paused = paused_ || run.run_paused;
+    std::int64_t effective_viewer_ns = viewer_wall_ns;
+    if (is_paused && has_paused_at_) {
+        if (effective_viewer_ns == kStampAbsent || effective_viewer_ns > paused_at_ns_) {
+            effective_viewer_ns = paused_at_ns_;
+        }
+    }
+
+    if (rec.stamp.has_wall()) {
+        const std::int64_t effective_wall_ns =
+            safe_add_nonneg(safe_sub_nonneg(rec.stamp.wall_ns, rec.positive_skew_ns),
+                            rec.paused_shift_ns);
+        if (effective_viewer_ns != kStampAbsent && effective_viewer_ns > effective_wall_ns) {
+            out.age_seconds = safe_nonneg_diff(effective_viewer_ns, effective_wall_ns) / kNsPerSec;
+        } else {
+            out.age_seconds = 0;
+        }
     } else {
         out.age_seconds = 0;
     }
 
-    out.age_text = "updated " + std::to_string(out.age_seconds) + " s ago";
     if (out.step != kStampAbsent) {
-        out.header_text = "step " + std::to_string(out.step) + kDotSep + out.age_text;
+        out.step_text = "step " + std::to_string(out.step);
+    }
+
+    // Behavioral behind rule with zero time threshold: a view is behind iff the
+    // run is actively running (not paused) and the view's step trails the run step.
+    out.is_behind = run.run_running && !is_paused && run.run_step.has_value() &&
+                    out.step != kStampAbsent && out.step < *run.run_step;
+
+    if (out.is_behind) {
+        if (rec.stamp.has_wall()) {
+            out.age_text = "updated " + std::to_string(out.age_seconds) + " s ago";
+        }
+        if (!out.step_text.empty() && !out.age_text.empty()) {
+            out.header_text = out.step_text + kDotSep + out.age_text;
+        } else if (!out.step_text.empty()) {
+            out.header_text = out.step_text;
+        } else {
+            out.header_text = out.age_text;
+        }
     } else {
-        out.header_text = out.age_text;
+        out.age_text.clear();
+        out.header_text = out.step_text;
     }
     return out;
 }
 
-std::string FreshnessTracker::format_age(std::string_view view_id, std::int64_t viewer_wall_ns) const {
-    return evaluate(view_id, viewer_wall_ns).age_text;
+std::string FreshnessTracker::format_age(std::string_view view_id,
+                                         std::int64_t viewer_wall_ns,
+                                         const FreshnessRunContext& run) const {
+    return evaluate(view_id, viewer_wall_ns, run).age_text;
 }
 
 void FreshnessTracker::erase(std::string_view view_id) {
@@ -258,6 +429,9 @@ void FreshnessTracker::erase(std::string_view view_id) {
 
 void FreshnessTracker::clear() {
     records_.clear();
+    paused_ = false;
+    has_paused_at_ = false;
+    paused_at_ns_ = kStampAbsent;
 }
 
 }  // namespace caliper_alive

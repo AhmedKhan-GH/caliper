@@ -115,8 +115,9 @@ void draw_pane_header_bar(ImDrawList* dl,
     float x = std::floor(hdr.Min.x + 12.0f);
     sternbild::text_tracked(dl, ui, sz, ImVec2(x, y), sternbild::col::parchment, upper.c_str(), tracking);
     x += sternbild::text_tracked_width(ui, sz, upper.c_str(), tracking) + 10.0f;
-    if (subtitle && subtitle[0] != '\0') {
-        dl->AddText(ui, sz, ImVec2(std::floor(x), y), sternbild::col::secondary, subtitle);
+    const std::string clean_subtitle = subtitle ? sanitize_view_header_info(subtitle) : std::string();
+    if (!clean_subtitle.empty()) {
+        dl->AddText(ui, sz, ImVec2(std::floor(x), y), sternbild::col::secondary, clean_subtitle.c_str());
     }
     ImGui::PopFont();
 
@@ -269,7 +270,7 @@ void draw_probe_heatmap(ImDrawList* dl, const ImRect& body, int step_val) {
     }
 
     ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::ui_small);
-    const std::string caption = "bound sources: live:probe_grid (step 90) \xC2\xB7 live:loss (step 148)";
+    const std::string caption = "bound sources: probe grid (step 90) \xC2\xB7 training loss (step 148)";
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
                 ImVec2(well.Min.x + 12.0f, well.Max.y - ImGui::GetFontSize() - 8.0f),
                 sternbild::col::secondary, caption.c_str());
@@ -339,7 +340,7 @@ ConnectionPillModel make_local_metal_pill() {
     return evaluate_connection_pill(in);
 }
 
-ConnectionPillModel make_local_metal_offline_pill() {
+ConnectionPillModel make_local_metal_starting_pill() {
     ConnectionInput in;
     in.device_name = "Apple M4 Max";
     in.backend_name = "Metal";
@@ -347,6 +348,7 @@ ConnectionPillModel make_local_metal_offline_pill() {
     in.is_network_stream = false;
     in.is_local_managed_run = true;
     in.producer_alive = false;
+    in.starting = true;
     in.on_apple_host = true;
     return evaluate_connection_pill(in);
 }
@@ -373,7 +375,7 @@ ConnectionPillModel make_reconnecting_pill() {
     in.producer_alive = false;
     in.pending = true;
     in.ended = false;
-    in.problem = "reconnecting to 10.0.0.12:7432";
+    in.endpoint = "ws://100.64.0.12:8765/live?token=secret";
     in.on_apple_host = false;
     return evaluate_connection_pill(in);
 }
@@ -389,7 +391,7 @@ AgentPresenceSnapshot make_agent_running_patch() {
     items.push_back(user);
     ChatItem tool;
     tool.kind = ChatItem::Kind::tool;
-    tool.command = "blueprint.patch";
+    tool.command = "panel.patch";
     tool.tool.title = "Patch blueprint";
     tool.tool.status = "in_progress";
     items.push_back(tool);
@@ -418,6 +420,7 @@ struct ShellConfig {
     const SparklineModel* header_sparkline = nullptr;
     const AgentPresenceSnapshot* header_presence = nullptr;
     const HeartbeatSnapshot* status_heartbeat = nullptr;
+    bool status_has_launch_log = false;
     const ConnectionPillModel* status_pill = nullptr;
     std::vector<std::pair<std::string, TabMark>> tabs;
     std::vector<ImRect>* out_tab_rects = nullptr;
@@ -504,7 +507,7 @@ ImRect draw_workstation_shell(const ImRect& canvas_area, const ShellConfig& cfg)
     sternbild::status_bar_begin();
     ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
     if (cfg.status_heartbeat) {
-        draw_status_heartbeat(*cfg.status_heartbeat);
+        draw_status_heartbeat(*cfg.status_heartbeat, nullptr, cfg.status_has_launch_log);
         record_label(cfg.visible_labels, cfg.status_heartbeat->summary_text);
     }
     if (cfg.status_pill) {
@@ -556,8 +559,9 @@ void render_heartbeat_live(const ImRect& area, const SparklineModel& spark, std:
     FreshnessTracker fresh;
     fresh.observe_stamp("class_sep", ViewStamp{148, kBaseWallNs}, kBaseWallNs);
     fresh.observe_stamp("loss_view", ViewStamp{148, kBaseWallNs}, kBaseWallNs);
-    const ViewFreshness left_f = fresh.evaluate("class_sep", kBaseWallNs);
-    const ViewFreshness right_f = fresh.evaluate("loss_view", kBaseWallNs);
+    const FreshnessRunContext run_148{true, false, 148};
+    const ViewFreshness left_f = fresh.evaluate("class_sep", kBaseWallNs, run_148);
+    const ViewFreshness right_f = fresh.evaluate("loss_view", kBaseWallNs, run_148);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float strip_h = 112.0f;
@@ -592,7 +596,7 @@ void render_heartbeat_live(const ImRect& area, const SparklineModel& spark, std:
     for (int i = 0; i < 2; ++i) {
         const ImRect& card = (i == 0) ? card_a : card_b;
         const HeartbeatSnapshot& hb = (i == 0) ? live_hb : paused_hb;
-        const char* note = (i == 0) ? "Received step 148 advance: filled teal diamond + 1 px decay halo"
+        const char* note = (i == 0) ? "Received step 148 advance: filled teal diamond + 1 px Pure Data [bng] halo"
                                     : "Paused at step 148: outlined secondary diamond, zero halo";
         dl->AddRectFilled(card.Min, card.Max, sternbild::col::deep);
         draw_box(dl, card, sternbild::col::rule);
@@ -660,7 +664,7 @@ void render_connection_routes(const ImRect& area, const SparklineModel& spark, s
         record_label(labels, cards[i].pill.text);
 
         // Structured tabular metadata beside the plate.
-        const float info_x = card.Min.x + 270.0f;
+        const float info_x = card.Min.x + 296.0f;
         float info_y = chdr.Max.y + 16.0f;
         ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::ui_small);
         const float lh = ImGui::GetFontSize() + 6.0f;
@@ -694,8 +698,9 @@ void render_freshness(const ImRect& area, const SparklineModel& spark, std::vect
                                   {ViewStamp{148, kBaseWallNs}, ViewStamp{90, kBaseWallNs - 24 * kNsPerSec}},
                                   kBaseWallNs);
 
-    const ViewFreshness left_f = tracker.evaluate("class_separation", kBaseWallNs);
-    const ViewFreshness right_f = tracker.evaluate("probe_activations", kBaseWallNs);
+    const FreshnessRunContext run_148{true, false, 148};
+    const ViewFreshness left_f = tracker.evaluate("class_separation", kBaseWallNs, run_148);
+    const ViewFreshness right_f = tracker.evaluate("probe_activations", kBaseWallNs, run_148);
     record_label(labels, left_f.header_text);
     record_label(labels, right_f.header_text);
 
@@ -705,12 +710,12 @@ void render_freshness(const ImRect& area, const SparklineModel& spark, std::vect
 
     const ImRect left_hdr(work.Min, ImVec2(split_x, work.Min.y + hdr_h));
     const ImRect left_body(ImVec2(work.Min.x, left_hdr.Max.y), ImVec2(split_x, work.Max.y));
-    draw_pane_header_bar(dl, left_hdr, "Class Separation", "live:embeddings", true, &left_f);
+    draw_pane_header_bar(dl, left_hdr, "Class Separation", "MNIST embeddings", true, &left_f);
     draw_class_separation_plot(dl, left_body, 148);
 
     const ImRect right_hdr(ImVec2(split_x + 1.0f, work.Min.y), ImVec2(work.Max.x, work.Min.y + hdr_h));
     const ImRect right_body(ImVec2(split_x + 1.0f, right_hdr.Max.y), ImVec2(work.Max.x, work.Max.y));
-    draw_pane_header_bar(dl, right_hdr, "Probe Activations", "live:probe_grid", false, &right_f);
+    draw_pane_header_bar(dl, right_hdr, "Probe Activations", "layer 2 probes", false, &right_f);
     draw_probe_heatmap(dl, right_body, 90);
 
     sternbild::rule_v(dl, split_x, work.Min.y, work.Max.y, sternbild::col::rule);
@@ -732,11 +737,11 @@ void render_tab_activity(const ImRect& area, const SparklineModel& spark, std::v
     tracker.observe_source_revision("live:stroke_grid", 10);
     // Advance hidden Digit Occlusion tab -> unread teal dot.
     tracker.observe_source_revision("live:occlusion_map", 14);
-    // Report real #351 snapshot loss on hidden Stroke Evidence tab.
+    // Report real #351 snapshot loss on hidden Stroke Evidence tab with count and step.
     caliper_live::SnapshotLoss loss{};
     loss.sub = 3;
     loss.seq = 42;
-    tracker.observe_source_loss(loss_report_from_snapshot_loss("live:stroke_grid", loss));
+    tracker.observe_source_loss(loss_report_from_snapshot_loss("live:stroke_grid", loss, 3, 142));
 
     const TabMark m_sep = tracker.mark_for("class_sep");
     const TabMark m_occ = tracker.mark_for("digit_occ");
@@ -759,7 +764,8 @@ void render_tab_activity(const ImRect& area, const SparklineModel& spark, std::v
 
     FreshnessTracker fresh;
     fresh.observe_stamp("class_sep", ViewStamp{148, kBaseWallNs}, kBaseWallNs);
-    const ViewFreshness sep_f = fresh.evaluate("class_sep", kBaseWallNs);
+    const FreshnessRunContext run_148{true, false, 148};
+    const ViewFreshness sep_f = fresh.evaluate("class_sep", kBaseWallNs, run_148);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float hdr_h = sternbild::metric::pane_header;
@@ -774,7 +780,7 @@ void render_tab_activity(const ImRect& area, const SparklineModel& spark, std::v
     // Lower Tab Activity Registry table.
     sternbild::rule_h(dl, work.Min.x, work.Max.x, split_y, sternbild::col::rule);
     const ImRect reg_hdr(ImVec2(work.Min.x, split_y + 1.0f), ImVec2(work.Max.x, split_y + 1.0f + hdr_h));
-    draw_pane_header_bar(dl, reg_hdr, "Tab Activity State", "unread data dot and #351 snapshot loss", false);
+    draw_pane_header_bar(dl, reg_hdr, "Tab Activity State", "unread data dot and lost snapshot warning", false);
 
     const struct Row {
         const char* name;
@@ -782,8 +788,8 @@ void render_tab_activity(const ImRect& area, const SparklineModel& spark, std::v
         const char* status;
     } rows[3] = {
         {"Class Separation", &m_sep, "Active tab (unread cleared on focus)"},
-        {"Digit Occlusion", &m_occ, "Hidden tab updated on live:occlusion_map (rev 14 -> teal unread dot)"},
-        {"Stroke Evidence", &m_str, "Hidden tab with #351 SnapshotLoss seq 42 (warning diamond + tooltip)"},
+        {"Digit Occlusion", &m_occ, "Hidden tab updated on Occlusion Map (teal unread dot)"},
+        {"Stroke Evidence", &m_str, "Hidden tab lost 3 snapshots on Stroke Grid at step 142 (warning diamond + tooltip)"},
     };
     float ry = reg_hdr.Max.y + 12.0f;
     for (int i = 0; i < 3; ++i) {
@@ -792,14 +798,15 @@ void render_tab_activity(const ImRect& area, const SparklineModel& spark, std::v
         draw_box(dl, rbox, sternbild::col::rule_faint);
         ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui_small);
         const float ty = std::floor(rbox.Min.y + (rbox.GetHeight() - ImGui::GetFontSize()) * 0.5f);
-        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(rbox.Min.x + 14.0f, ty),
+        const float name_x = rbox.Min.x + 14.0f;
+        const float name_w = ImGui::CalcTextSize(rows[i].name).x;
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(name_x, ty),
                     sternbild::col::parchment, rows[i].name);
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(rbox.Min.x + 190.0f, ty),
                     rows[i].mark->has_snapshot_loss ? sternbild::col::warning : sternbild::col::secondary,
                     rows[i].status);
         ImGui::PopFont();
-        draw_tab_activity_marks(dl, ImRect(ImVec2(rbox.Min.x, rbox.Min.y), ImVec2(rbox.Min.x + 170.0f, rbox.Max.y)),
-                                *rows[i].mark);
+        draw_tab_activity_marks_after_label(dl, rbox, name_x + name_w, *rows[i].mark, 1.0f);
         ry += 44.0f;
     }
 
@@ -809,7 +816,7 @@ void render_tab_activity(const ImRect& area, const SparklineModel& spark, std::v
         ImDrawList* fg = ImGui::GetForegroundDrawList();
         ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::ui_small);
         const ImVec2 tip_sz = ImGui::CalcTextSize(m_str.loss_tooltip.c_str());
-        const float stem_x = std::floor(str_tab.Max.x - 9.0f);
+        const float stem_x = std::floor(str_tab.Max.x - 14.0f);
         const float tip_x = std::floor(std::max(16.0f, stem_x - 14.0f));
         const float tip_y = std::floor(plot_hdr.Max.y + 6.0f);
         const ImRect tip_bb(ImVec2(tip_x, tip_y), ImVec2(tip_x + tip_sz.x + 36.0f, tip_y + tip_sz.y + 16.0f));
@@ -845,7 +852,8 @@ void render_agent_presence(const ImRect& area, const SparklineModel& spark, std:
 
     FreshnessTracker fresh;
     fresh.observe_stamp("class_sep", ViewStamp{148, kBaseWallNs}, kBaseWallNs);
-    const ViewFreshness sep_f = fresh.evaluate("class_sep", kBaseWallNs);
+    const FreshnessRunContext run_148{true, false, 148};
+    const ViewFreshness sep_f = fresh.evaluate("class_sep", kBaseWallNs, run_148);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float split_x = std::floor(work.Min.x + work.GetWidth() * 0.60f);
@@ -861,15 +869,15 @@ void render_agent_presence(const ImRect& area, const SparklineModel& spark, std:
 
     sternbild::rule_h(dl, work.Min.x, split_x, split_y, sternbild::col::rule);
     const ImRect st_hdr(ImVec2(work.Min.x, split_y + 1.0f), ImVec2(split_x, split_y + 1.0f + hdr_h));
-    draw_pane_header_bar(dl, st_hdr, "Agent Presence States", "event-driven from SideChat and approvals", false);
+    draw_pane_header_bar(dl, st_hdr, "Agent Presence States", "plain-word status from SideChat and approvals", false);
 
     const struct PresenceRow {
         AgentPresenceSnapshot snap;
         const char* source_desc;
     } pres_rows[3] = {
-        {running, "ChatItem::Kind::tool (status = in_progress, command = blueprint.patch)"},
-        {waiting, "PendingApproval (origin = agent, invocation = run.start)"},
-        {idle, "ChatState::ready (settled, zero decorative motion)"},
+        {running, "Active blueprint edit in current turn"},
+        {waiting, "Pending agent approval to launch a run"},
+        {idle, "Settled idle state, zero decorative motion"},
     };
     float py = st_hdr.Max.y + 14.0f;
     for (int i = 0; i < 3; ++i) {
@@ -878,13 +886,16 @@ void render_agent_presence(const ImRect& area, const SparklineModel& spark, std:
         draw_box(dl, rbox, sternbild::col::rule_faint);
         ImGui::SetCursorScreenPos(ImVec2(rbox.Min.x + 12.0f, rbox.Min.y + 13.0f));
         ImGui::PushID(i);
-        draw_agent_presence(pres_rows[i].snap);
+        const ImRect plate_bb = draw_agent_presence(pres_rows[i].snap);
         ImGui::PopID();
         record_label(labels, pres_rows[i].snap.text);
-        ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::ui_small);
+        const float desc_x = std::floor(std::max(rbox.Min.x + 318.0f, plate_bb.Max.x + 14.0f));
+        ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui_small);
+        dl->PushClipRect(ImVec2(desc_x, rbox.Min.y), ImVec2(rbox.Max.x - 10.0f, rbox.Max.y), true);
         dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
-                    ImVec2(rbox.Min.x + 258.0f, std::floor(rbox.Min.y + 16.0f)),
+                    ImVec2(desc_x, std::floor(rbox.Min.y + 16.0f)),
                     sternbild::col::secondary, pres_rows[i].source_desc);
+        dl->PopClipRect();
         ImGui::PopFont();
         py += 58.0f;
     }
@@ -921,11 +932,11 @@ void render_agent_presence(const ImRect& area, const SparklineModel& spark, std:
     const ImRect tool_box(ImVec2(cx0, cy), ImVec2(cx1, cy + 68.0f));
     dl->AddRectFilled(tool_box.Min, tool_box.Max, sternbild::col::deep);
     draw_box(dl, tool_box, sternbild::col::live_mark);
-    ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::ui_small);
+    ImGui::PushFont(sternbild::fonts().ui, sternbild::font_size::ui_small);
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(cx0 + 10.0f, cy + 10.0f),
-                sternbild::col::live_mark, "blueprint.patch");
+                sternbild::col::live_mark, running.text.c_str());
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(cx0 + 10.0f, cy + 32.0f),
-                sternbild::col::parchment, "status: in_progress");
+                sternbild::col::parchment, "Updating MNIST instrument layout");
     ImGui::PopFont();
     cy += 84.0f;
 
@@ -955,18 +966,21 @@ void render_launch_first_macos(const ImRect& area, std::vector<std::string>* lab
     log.ingest_tsv_line("launch.torch_import.begin\tfirst_launch=1\t10180000000\t10180000000\t-1\t4201\t1");
     log.set_details_open(false);
 
-    const std::int64_t now_ns = 14'980'000'000LL;  // 4.80 s into PyTorch import scan.
+    const std::int64_t now_ns = 14'980'000'000LL;  // 4.8 s into PyTorch import scan.
     HeartbeatInput hb_in;
-    hb_in.run_state = "none";
+    hb_in.run_state = "starting";
     hb_in.attached = false;
     hb_in.producer_alive = false;
+    hb_in.launch_active = true;
+    hb_in.launch_stage = log.active_stage_label();
     hb_in.now_ns = now_ns;
     HeartbeatTracker hb_tracker;
     const HeartbeatSnapshot hb = hb_tracker.update(hb_in);
-    const ConnectionPillModel pill = make_local_metal_offline_pill();
+    const ConnectionPillModel pill = make_local_metal_starting_pill();
 
     ShellConfig shell;
     shell.status_heartbeat = &hb;
+    shell.status_has_launch_log = log.has_launch();
     shell.status_pill = &pill;
     shell.tabs = default_clean_tabs();
     shell.visible_labels = labels;
@@ -979,18 +993,19 @@ void render_launch_first_macos(const ImRect& area, std::vector<std::string>* lab
     record_label(labels, log.one_line_summary(now_ns));
     record_label(labels, "Details");
 
-    // View cover below the single-line launch log while first launch is verifying PyTorch.
+    // View cover below the single-line launch log while first launch is verifying PyTorch
+    // (no step count available yet -> indeterminate shuttle bar).
     const ImRect view_rect(ImVec2(work.Min.x + pad, log_bb.Max.y + pad),
                            ImVec2(work.Max.x - pad, work.Max.y - pad));
     ReasonLineInput r_in;
     r_in.pending_sources = {"live:embeddings"};
     r_in.target_step = 1;
     const ViewGateStatus gate = evaluate_view_reason(r_in);
-    draw_view_loading_cover(view_rect, 0.24f, gate, "Class Separation");
+    draw_view_loading_cover(view_rect, gate, "Class Separation", 0.35);
     record_label(labels, gate.reason_line);
 }
 
-// ---- Scenario 7: Launch Log Details Open ------------------------------------
+// ---- Scenario 7: Launch Log Details Open (Floating Over Unmoved Views) ------
 void render_launch_details(const ImRect& area, const SparklineModel& spark, std::vector<std::string>* labels) {
     LaunchLog log;
     log.note_launch_started(kBaseMonoNs, "MPS");
@@ -1002,8 +1017,9 @@ void render_launch_details(const ImRect& area, const SparklineModel& spark, std:
     log.ingest_tsv_line("run.compile\tmnist_probe\t16120000000\t16400000000\t-1\t4201\t1");
     log.ingest_tsv_line("run.install\tmnist_probe\t16400000000\t16580000000\t-1\t4201\t1");
     log.ingest_tsv_line("launch.gpu_programs\tcount=4\t16120000000\t16740000000\t-1\t4201\t1");
-    log.ingest_tsv_line("launch.first_step\tstep=1\t16740000000\t17030000000\t1\t4201\t1");
+    // User opened Details before the first step arrived, so it stays open over views until closed.
     log.set_details_open(true);
+    log.ingest_tsv_line("launch.first_step\tstep=1\t16740000000\t17030000000\t1\t4201\t1");
 
     const std::int64_t now_ns = 17'030'000'000LL;
     const HeartbeatSnapshot live_hb = make_live_heartbeat_148();
@@ -1012,6 +1028,7 @@ void render_launch_details(const ImRect& area, const SparklineModel& spark, std:
     ShellConfig shell;
     shell.header_sparkline = &spark;
     shell.status_heartbeat = &live_hb;
+    shell.status_has_launch_log = log.has_launch();
     shell.status_pill = &pill;
     shell.tabs = default_clean_tabs();
     shell.visible_labels = labels;
@@ -1019,14 +1036,18 @@ void render_launch_details(const ImRect& area, const SparklineModel& spark, std:
 
     const float pad = 16.0f;
     ImGui::SetCursorScreenPos(ImVec2(work.Min.x + pad, work.Min.y + pad));
-    const ImRect log_bb = draw_launch_log(log, now_ns, work.GetWidth() - 2.0f * pad);
+    ImRect details_btn;
+    ImRect close_btn;
+    const ImRect log_bb = draw_launch_log(log, now_ns, work.GetWidth() - 2.0f * pad, &details_btn, &close_btn);
     record_label(labels, log.one_line_summary(now_ns));
     record_label(labels, "Details");
+    record_label(labels, "Close");
     for (const auto& st : log.stages()) {
         record_label(labels, st.label);
     }
 
-    // Active workspace panes visible below the expanded Launch Log table.
+    // Active workspace panes sit directly below the 1-line bar (never pushed down when Details opens);
+    // the floating Details drop-down renders over the top of these panes.
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float panes_y = std::floor(log_bb.Max.y + pad);
     const float split_x = std::floor(work.Min.x + work.GetWidth() * 0.5f);
@@ -1035,7 +1056,8 @@ void render_launch_details(const ImRect& area, const SparklineModel& spark, std:
 
     FreshnessTracker fresh;
     fresh.observe_stamp("class_sep", ViewStamp{148, kBaseWallNs}, kBaseWallNs);
-    const ViewFreshness f148 = fresh.evaluate("class_sep", kBaseWallNs);
+    const FreshnessRunContext run_148{true, false, 148};
+    const ViewFreshness f148 = fresh.evaluate("class_sep", kBaseWallNs, run_148);
 
     const ImRect left_hdr(ImVec2(work.Min.x, panes_y), ImVec2(split_x, panes_y + hdr_h));
     draw_pane_header_bar(dl, left_hdr, "Class Separation", "live run active", true, &f148);
@@ -1060,6 +1082,7 @@ void render_reason_lines(const ImRect& area, const SparklineModel& spark, std::v
     shell.visible_labels = labels;
     const ImRect work = draw_workstation_shell(area, shell);
 
+    // Every loading fill comes from real integer counts in ReasonLineInput (zero literal fractions).
     ReasonLineInput in_pieces;
     in_pieces.total_pieces = 8;
     in_pieces.compiled_pieces = 3;
@@ -1069,6 +1092,8 @@ void render_reason_lines(const ImRect& area, const SparklineModel& spark, std::v
     in_gpu.total_pieces = 4;
     in_gpu.compiled_pieces = 4;
     in_gpu.installing_gpu_programs = 2;
+    in_gpu.gpu_programs_installed = 2;
+    in_gpu.gpu_programs_total = 4;
     const ViewGateStatus g_gpu = evaluate_view_reason(in_gpu);
 
     ReasonLineInput in_probes;
@@ -1076,6 +1101,8 @@ void render_reason_lines(const ImRect& area, const SparklineModel& spark, std::v
     in_probes.compiled_pieces = 3;
     in_probes.pending_sources = {"live:probe_images"};
     in_probes.target_step = 20;
+    in_probes.wait_start_step = 0;
+    in_probes.current_step = 16;
     const ViewGateStatus g_probes = evaluate_view_reason(in_probes);
 
     ReasonLineInput in_ready;
@@ -1097,18 +1124,19 @@ void render_reason_lines(const ImRect& area, const SparklineModel& spark, std::v
     const ImRect q2(ImVec2(work.Min.x, mid_y + 1.0f), ImVec2(mid_x, work.Max.y));
     const ImRect q3(ImVec2(mid_x + 1.0f, mid_y + 1.0f), work.Max);
 
-    draw_view_loading_cover(q0, 3.0f / 8.0f, g_pieces, "Class Separation");
-    draw_view_loading_cover(q1, 0.62f, g_gpu, "Digit Occlusion");
-    draw_view_loading_cover(q2, 0.80f, g_probes, "Probe Images");
+    draw_view_loading_cover(q0, g_pieces, "Class Separation");
+    draw_view_loading_cover(q1, g_gpu, "Digit Occlusion");
+    draw_view_loading_cover(q2, g_probes, "Probe Images");
 
     // Fourth view: gate.covered == false -> draw_view_loading_cover draws nothing; view appears all at once.
     FreshnessTracker fresh;
     fresh.observe_stamp("loss_ready", ViewStamp{148, kBaseWallNs}, kBaseWallNs);
-    const ViewFreshness ready_f = fresh.evaluate("loss_ready", kBaseWallNs);
+    const FreshnessRunContext run_148{true, false, 148};
+    const ViewFreshness ready_f = fresh.evaluate("loss_ready", kBaseWallNs, run_148);
     const ImRect q3_hdr(q3.Min, ImVec2(q3.Max.x, q3.Min.y + hdr_h));
     draw_pane_header_bar(dl, q3_hdr, "Training Loss", "ready", true, &ready_f);
     draw_loss_curve_plot(dl, ImRect(ImVec2(q3.Min.x, q3_hdr.Max.y), q3.Max), spark);
-    draw_view_loading_cover(q3, 1.0f, g_ready, "Training Loss");
+    draw_view_loading_cover(q3, g_ready, "Training Loss");
     record_label(labels, ready_f.header_text);
 
     sternbild::rule_v(dl, mid_x, work.Min.y, work.Max.y, sternbild::col::rule);
