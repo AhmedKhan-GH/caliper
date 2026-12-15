@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { f32, mockApp, openBlueprint, panelData, PAGE_CANVAS, snapshot, tensorSlot, VIEWS_FILES, type MockApp } from './blueprint-mock.js';
-import { attachUiPiece, stateDeclarations } from './ui-snapshot.js';
+import { attachUiPiece, bindUiFixtureSlots, stateDeclarations } from './ui-snapshot.js';
 import { REPO } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
@@ -153,6 +153,7 @@ return {
   const blueprint = { caliper_blueprint: 4, instrument: { title: 'GPU Mark Selection' },
     panel: [{ id, primitive: 'ui', title: 'Million Point Selection' }], layout: id,
     state: stateDeclarations(states) };
+  bindUiFixtureSlots(blueprint, id, ['manifold']);
   attachUiPiece(blueprint, id, source, { program: 'gpu_marks_ui', name: 'gpu_lasso', frameMs: 16 });
   const panel = panelData(id, 'ui', [tensorSlot('manifold', 'manifold', f32(points, [count, 3]))]);
   const full = snapshot(id, blueprint, { frame: { panels: [panel], states } });
