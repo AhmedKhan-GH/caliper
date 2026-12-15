@@ -1430,6 +1430,7 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     }
 
     host.reset();
+    session.reset();
     std::error_code ec;
     fs::remove_all(ws, ec);
 }
