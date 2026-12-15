@@ -348,6 +348,8 @@ The HTTP interface serves only these three names from one folder. Each file is a
 
 The page shows `WebGPU unavailable` when the browser cannot use WebGPU. A renderer startup failure shows `No blueprint`. A graphics error that stops the page shows `View Stopped` and a `Reload` button. An expired link or session shows `Access refused`. A missing instrument shows `Missing instrument`.
 
+On a browser session page, `Reload` starts the renderer again with the session that the page holds in memory. On a viewer page, `Reload` opens the viewer link again. The page waits for this button after a graphics error.
+
 The app supplies live instrument data while the instrument is open. For a saved instrument that is not open, the page shows a banner. The snapshot then excludes the open session data, as described in [Page Snapshot](#page-snapshot).
 
 ### Panel Data
@@ -374,7 +376,9 @@ A panel with unreadable data answers with the resolver `error`, such as `resolve
 
 `page.snapshot` supplies the Caliper Web instrument page. The page draws with the app blueprint runtime compiled to WebAssembly. The browser session token and viewer token can call this read command. The command is hidden from agents, and the `agent` and `mcp` origins receive `command.not_allowed`.
 
-The response has a blueprint part and a frame part. Each part has a version. The blueprint part holds the blueprint and its pinned workspace pieces, with each manifest and its files. The frame part holds resolved panel data, state and control values, picks, cursor, kept steps, and resources at the cursor. It also holds run state, progress, loading data, and panel notices.
+The response has two parts. Each part has a version. The blueprint part holds the blueprint and the workspace pieces that its programs pin. The server checks the pinned hash and the review status before it sends a manifest and files. If a check fails, the piece entry gives the error and omits the files.
+
+The frame part holds panel data, state and control values, picks, the cursor, retained steps, and resources at the cursor. It also holds run state, progress, load data, and panel notices. All panels read the same source publication in a frame. Resource data includes only published resources for eligible UI and scene programs and their bound inputs. Audio sample data stays on the audio route.
 
 The page sends `known_blueprint` and `known_frame` with the versions it has. The response omits each part whose version did not change. Omit `cursor_step` to use the app cursor. Use an integer to read at a held step or `null` to read the latest publication. The frame echoes the override as `page_step`. The request leaves the app cursor unchanged.
 
