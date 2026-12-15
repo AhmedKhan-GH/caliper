@@ -2,6 +2,8 @@
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "../../caliper_codes.gen.h"
 
+#include <caliper_builder/session/values.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -217,6 +219,8 @@ namespace {
 bool square_size(int size) {
     return size == 1 || size == 3 || size == 5 || size == 6;
 }
+
+const cb::blueprint::Reference target_class{cb::blueprint::Reference::Kind::state, "target_class", {}, {}, {}};
 
 bool same_pair(const Selection& a, const Selection& b) {
     return a == b || (a && b && a->full->id == b->full->id && a->scores.id == b->scores.id);
@@ -469,7 +473,7 @@ bool Controller::same_cursor(const cb::CursorState& cursor) const {
     return cursor.live == cursor_.live && (cursor.live || cursor.step == cursor_.step);
 }
 
-void Controller::prepare(UiFrameInput& input, bool previous) const {
+void Controller::prepare(UiFrameInput& input, bool previous, const cb::ValueStore* store) const {
     const auto& pair = previous ? shown_ : next_;
     const bool request = writable_ && input.can_evaluate && !input.viewer_only && cursor_.live && !pad_stopped_;
     input.source_revision = previous ? current : wanted;
@@ -490,6 +494,7 @@ void Controller::prepare(UiFrameInput& input, bool previous) const {
         pen["pixels"] = pixels_;
         pen["request_full"] = request && need_full_ && !full_ && !waiting_;
     } else if (input.panel_id == bindings.evidence) {
+        pen["target_version"] = store ? store->version(target_class) : 0;
         if (local_target_) input.states["target_class"] = *local_target_;
         if (request && !evidence_stopped_ && !scores_ && needs_scores()) {
             const auto& tensor = work_->slots.at("eval_input");
@@ -500,7 +505,7 @@ void Controller::prepare(UiFrameInput& input, bool previous) const {
     }
 }
 
-void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int stamp) {
+void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int stamp, const cb::ValueStore* store) {
     const bool pad = input.panel_id == bindings.pad;
     if (!pad && input.panel_id != bindings.evidence) return;
     auto commands = take_inputs(out.commands, [](const auto& cmd) {
@@ -561,11 +566,15 @@ void Controller::intake(const UiFrameInput& input, UiPanelDrawOutput& out, int s
             const int value = write.value.get<int>();
             if (write.value != value) continue;
             if (write.id == "target_class" && input.source_revision == current) {
+                // Drop the worker's map as well as its write if the visible pin is obsolete.
+                invalidated = true;
                 if (writable && cursor_.live) {
+                    if (store && pen.at("target_version") != store->version(target_class)) continue;
+                    if (store && !local_target_ && input.states.value("target_class", -1) != store->value(target_class))
+                        continue;
                     local_target_.reset();
                     writes.push_back(write);
                 } else local_target_ = value;
-                invalidated = true;
             }
             if (write.id == "square_size" && writable && cursor_.live && square_size(value) &&
                 input.states.contains("square_size") && input.states.at("square_size") == square_ && value != square_) {

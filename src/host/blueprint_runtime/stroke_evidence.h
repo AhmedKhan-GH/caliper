@@ -88,8 +88,10 @@ public:
     const Bindings bindings;
     bool begin(caliper_builder::DataSources* sources,
                int square, bool writable, bool pad_stopped, bool evidence_stopped, float dt);
-    void prepare(caliper_ui::UiFrameInput& input, bool previous) const;
-    void intake(const caliper_ui::UiFrameInput& input, caliper_ui::UiPanelDrawOutput& out, int stamp);
+    void prepare(caliper_ui::UiFrameInput& input, bool previous,
+                 const caliper_builder::ValueStore* store = nullptr) const;
+    void intake(const caliper_ui::UiFrameInput& input, caliper_ui::UiPanelDrawOutput& out, int stamp,
+                const caliper_builder::ValueStore* store = nullptr);
     void accept_input(bool followed);
     void fail(const std::string& panel);
     std::optional<Request> submit(const std::string& panel);

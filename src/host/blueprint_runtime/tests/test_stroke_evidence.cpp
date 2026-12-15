@@ -823,6 +823,45 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     });
     CHECK(waits == 1);
 
+    auto pin = [&](int target) {
+        REQUIRE(values.set_state("target_class", target, "test", cb::CommandOrigin::ui, nullptr).ok());
+    };
+    auto await_pin = [&](int target) {
+        surface.until([&] {
+            REQUIRE(draw().empty());
+            REQUIRE(state("target_class") == target);
+            const auto* host = runtime.ui_panel_host(group.evidence);
+            const auto* frame = UiLivePanel::linked_frame(*host, ImGui::GetFrameCount());
+            return frame && frame->states.at("target_class") == target && idle();
+        });
+    };
+    pin(3);
+    await_pin(3);
+    for (int newer : {3, 7}) {
+        press_segment(group.evidence, "bars", 0.35f);
+        wait.clock.on_await = [](auto) { return false; };
+        surface.until([&] {
+            REQUIRE(draw().empty());
+            CHECK(state("target_class") == 3);
+            CHECK_FALSE(runtime.ui_panel_output(group.evidence)->published);
+            return true;
+        });
+        wait.clock.on_await = nullptr;
+        pin(7);
+        if (newer == 3) pin(3);  // A later edit can restore the same value.
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        await_pin(newer);
+    }
+    // A fresh press on the new pin still returns to the prediction.
+    press_segment(group.evidence, "bars", 0.75f);
+    surface.until([&] {
+        REQUIRE(draw().empty());
+        return state("target_class") == -1;
+    });
+    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    await_pin(-1);
+    visible(first);
+
     history.append_view("live:conv1.filters", 25,
                         blueprint_test::f32("", "", {32, 1, 3, 3}, std::vector<float>(32 * 9)).tensor);
     auto refresh = request(group.evidence);

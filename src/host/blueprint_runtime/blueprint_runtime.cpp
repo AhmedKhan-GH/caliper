@@ -4054,7 +4054,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         input.held_mark_in_chrome = title_strip;
         // Both kick and draw must see the same pinned pair, including on first load.
         if (pen && pen->bindings.programs.count(panel_id) && pen->bindings.programs.at(panel_id) == prog.id)
-            pen->prepare(input, false);
+            pen->prepare(input, false, values_);
         return input;
     };
     auto apply_panel_output = [&](const std::string& panel_id, const std::string& program_id,
@@ -4504,14 +4504,17 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     if (linked && pen->bindings.programs.at(panel_id) == prog->id) {
                         auto& place = placements[panel_id];
                         place.current = pen->current;
-                        place.intake = [pen, stamp = input.states.value("stamp_digit", -1)](
+                        place.intake = [this, pen, stamp = input.states.value("stamp_digit", -1)](
                                            const auto& frame, auto& result) {
-                            pen->intake(frame, result, stamp);
+                            pen->intake(frame, result, stamp, values_);
                         };
-                        place.controls = [pen](auto& frame, const auto* visible) {
-                            pen->prepare(frame, true);
-                            if (visible && visible->states.contains("target_class"))
+                        place.controls = [this, pen](auto& frame, const auto* visible) {
+                            pen->prepare(frame, true, values_);
+                            if (visible && frame.panel_id == pen->bindings.evidence &&
+                                visible->states.contains("target_class")) {
                                 frame.states["target_class"] = visible->states.at("target_class");
+                                frame.props["stroke"]["target_version"] = visible->props.at("stroke").at("target_version");
+                            }
                         };
                         // An early pad has no vote from its siblings yet. Keep ink
                         // independent and use the visible prediction for a fresh draw.
