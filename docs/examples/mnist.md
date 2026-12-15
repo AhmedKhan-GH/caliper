@@ -289,12 +289,25 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Stroke Evidence | `digit_draw_pad@4`, `conv_layer_maps@2`, `pool_and_channel_detail@2`, `dense_layer_response@2`, `stroke_evidence@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, `fc2`, class probabilities, and occlusion evidence live. |
 | Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@5` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 
-## Training Script Source
+## Model and Training Views
 
-The complete script lives at `python/caliper/examples/mnist.py` (`python -m caliper.examples.mnist`) and embeds directly below.
+Run the complete example with `python -m caliper.examples.mnist`. The model below comes from `python/caliper/examples/mnist.py`.
 
 ```python
---8<-- "python/caliper/examples/mnist.py"
+--8<-- "python/caliper/examples/mnist.py:imports"
+--8<-- "python/caliper/examples/mnist.py:model"
+```
+
+The watch publishes the training loss and learning rate. It also lets Caliper App control the run.
+
+```python
+--8<-- "python/caliper/examples/mnist.py:watch"
+```
+
+The training loop uses `caliper.show` for the first convolution's filters and `caliper.histogram` for the first linear layer's weights.
+
+```python
+--8<-- "python/caliper/examples/mnist.py:views"
 ```
 
 ## Class Separation Blueprint Source
