@@ -1080,7 +1080,7 @@ TEST_CASE("live/net: a scene view refused for good unsubscribes instead of queue
 namespace {
 using SceneQ = caliper_live::SceneQueue;
 bool qpush(SceneQ& q, caliper_live::SceneItem it) { return caliper_live::scene_queue_push(q, std::move(it)); }
-std::deque<caliper_live::SceneItem>& qitems(SceneQ& q) { return q.items; }
+const std::deque<caliper_live::SceneItem>& qitems(const SceneQ& q) { return q.items(); }
 bool qwaits(const SceneQ& q) { return q.resync; }
 
 caliper_live::SceneItem sq_update(const std::string& path, const char* part, bool is_static = false) {
@@ -1192,6 +1192,11 @@ TEST_CASE("live/scene queue: a clear drops the queued updates it removes and the
     // A static recursive clear of the root removes everything queued, the earlier clear included.
     qpush(k, sq_clear("", true, true));
     CHECK(sq_log(k) == std::vector<std::string>{"clear <root>"});
+    // A recursive clear reaches a descendant whose parent has no queued update.
+    qpush(k, sq_update("arm/joint", CALIPER_NET_PART_POINTS));
+    qpush(k, sq_update("arms/joint", CALIPER_NET_PART_POINTS));
+    qpush(k, sq_clear("arm", true));
+    CHECK(sq_log(k) == std::vector<std::string>{"clear <root>", "arms/joint:points", "clear arm"});
 }
 
 // A sender that clears ever new paths while the display is paused: past kSceneQueueMax messages

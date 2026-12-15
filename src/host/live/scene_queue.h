@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -56,9 +57,55 @@ inline std::string scene_ignored(const caliper_net::wire::SceneUpdate& u,
 // A scene view's queue, whether it waits for the scene's next state (a reset), and whether the
 // view will never be shown (Source::stop_scene), so that nothing is queued for it.
 struct SceneQueue {
-    std::deque<SceneItem> items;
     bool resync = false;
     bool stopped = false;
+
+    const std::deque<SceneItem>& items() const { return items_; }
+
+    void clear_items() {
+        items_.clear();
+        path_counts_.clear();
+    }
+
+    void take_items(std::deque<SceneItem>& out) {
+        out.clear();
+        out.swap(items_);
+        path_counts_.clear();
+    }
+
+private:
+    std::deque<SceneItem> items_;
+
+    // The number of queued updates and non-reset clears at each path. An empty
+    // index is not built yet: the next non-reset clear builds it from the queue,
+    // and after that every push, removal and emptying keeps it complete. A queue
+    // of updates alone needs no index.
+    std::map<std::string, size_t> path_counts_;
+
+    bool has_clear_target(const caliper_net::wire::SceneClear& clear) {
+        namespace wire = caliper_net::wire;
+        if (path_counts_.empty()) {
+            for (const auto& item : items_) {
+                if (const auto* u = std::get_if<wire::SceneUpdate>(&item.msg))
+                    ++path_counts_[u->path];
+                else if (const auto* c = std::get_if<wire::SceneClear>(&item.msg); c && !c->reset)
+                    ++path_counts_[c->path];
+            }
+        }
+        if (path_counts_.count(clear.path)) return true;
+        if (!clear.recursive) return false;
+        if (clear.path.empty()) return !path_counts_.empty();
+        const std::string prefix = clear.path + '/';
+        const auto first = path_counts_.lower_bound(prefix);
+        return first != path_counts_.end() && first->first.compare(0, prefix.size(), prefix) == 0;
+    }
+
+    void remove_path(const std::string& path) {
+        const auto found = path_counts_.find(path);
+        if (--found->second == 0) path_counts_.erase(found);
+    }
+
+    friend bool scene_queue_push(SceneQueue& sq, SceneItem item);
 };
 
 // Whether a clear of `c.path` reaches the entity at `path`.
@@ -96,30 +143,42 @@ inline bool scene_clear_covers(const caliper_net::wire::SceneClear& a, const cal
 inline bool scene_queue_push(SceneQueue& sq, SceneItem item) {
     namespace wire = caliper_net::wire;
     if (sq.stopped) return false;
-    std::deque<SceneItem>& q = sq.items;
+    std::deque<SceneItem>& q = sq.items_;
     if (const auto* c = std::get_if<wire::SceneClear>(&item.msg)) {
         if (c->reset) {
-            q.clear();
+            sq.clear_items();
             sq.resync = false;
         } else if (!sq.resync) {
-            q.erase(std::remove_if(q.begin(), q.end(),
-                                   [&](const SceneItem& it) {
-                                       if (const auto* qu = std::get_if<wire::SceneUpdate>(&it.msg))
-                                           return scene_clear_removes(*c, *qu);
-                                       const auto* qc = std::get_if<wire::SceneClear>(&it.msg);
-                                       return qc && scene_clear_covers(*c, *qc);
-                                   }),
-                    q.end());
+            if (sq.has_clear_target(*c)) {
+                q.erase(std::remove_if(q.begin(), q.end(),
+                                       [&](const SceneItem& it) {
+                                           if (const auto* qu = std::get_if<wire::SceneUpdate>(&it.msg);
+                                               qu && scene_clear_removes(*c, *qu)) {
+                                               sq.remove_path(qu->path);
+                                               return true;
+                                           }
+                                           if (const auto* qc = std::get_if<wire::SceneClear>(&it.msg);
+                                               qc && scene_clear_covers(*c, *qc)) {
+                                               sq.remove_path(qc->path);
+                                               return true;
+                                           }
+                                           return false;
+                                       }),
+                        q.end());
+            }
+            ++sq.path_counts_[c->path];
         }
     } else if (const auto* u = std::get_if<wire::SceneUpdate>(&item.msg)) {
-        if (!sq.resync)
-            for (auto it = q.begin(); it != q.end(); ++it) {
-                const auto* qu = std::get_if<wire::SceneUpdate>(&it->msg);
-                if (qu && qu->path == u->path && qu->part == u->part && qu->is_static == u->is_static) {
-                    q.erase(it);   // at most one: the queue holds one update per part and layer
-                    break;
-                }
-            }
+        if (!sq.resync) {
+            const auto previous = std::find_if(q.begin(), q.end(), [&](const SceneItem& it) {
+                const auto* qu = std::get_if<wire::SceneUpdate>(&it.msg);
+                return qu && qu->path == u->path && qu->part == u->part && qu->is_static == u->is_static;
+            });
+            if (previous != q.end())
+                q.erase(previous);   // this replacement keeps the count for the path
+            else if (!sq.path_counts_.empty())
+                ++sq.path_counts_[u->path];
+        }
     } else if (const auto* t = std::get_if<wire::SceneTransforms>(&item.msg)) {
         // A queued message of the same layer whose every path the new one sets again.
         if (!sq.resync)
@@ -149,7 +208,7 @@ inline bool scene_queue_push(SceneQueue& sq, SceneItem item) {
     if (sq.resync) return false;   // waiting for the scene's next state
     q.push_back(std::move(item));
     if (q.size() <= kSceneQueueMax) return false;
-    q.clear();
+    sq.clear_items();
     sq.resync = true;
     return true;
 }
