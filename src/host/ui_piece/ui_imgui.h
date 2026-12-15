@@ -282,9 +282,11 @@ public:
     void stop();
     void restart();
     bool busy() const;
+#else
+    bool frame_suspended() const;
+#endif
     bool stopped() const;
     bool control_press();
-#endif
     ~UiPanelHost();
     UiPanelHost(const UiPanelHost&) = delete;
     UiPanelHost& operator=(const UiPanelHost&) = delete;
