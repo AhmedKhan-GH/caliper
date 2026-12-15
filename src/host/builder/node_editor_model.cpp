@@ -1,6 +1,8 @@
 // node_editor_model.cpp: Blueprint v4 to NodeGraphModel projection (node_editor_model.h).
 #include "builder/node_editor_model.h"
 
+#include "builder/builder_pane_edits.h"
+
 #include <caliper_builder/session/piece_library.h>
 
 #include <algorithm>
@@ -77,6 +79,19 @@ const GraphNode* NodeGraphModel::find_node_by_id(int imnodes_id) const {
 const GraphEdge* NodeGraphModel::find_edge_by_id(int imnodes_id) const {
     const auto it = edge_by_id.find(imnodes_id);
     return it == edge_by_id.end() ? nullptr : &edges[it->second];
+}
+
+bool NodeGraphModel::find_pin_by_id(int imnodes_id, const GraphNode** out_node, const NodePin** out_pin) const {
+    const auto it = pin_by_id.find(imnodes_id);
+    if (it == pin_by_id.end()) return false;
+    const NodePinRef& ref = it->second;
+    if (ref.node_index >= nodes.size()) return false;
+    const GraphNode& node = nodes[ref.node_index];
+    const auto& pins = ref.direction == PinDirection::input ? node.inputs : node.outputs;
+    if (ref.pin_index >= pins.size()) return false;
+    if (out_node) *out_node = &node;
+    if (out_pin) *out_pin = &pins[ref.pin_index];
+    return true;
 }
 
 bool NodeGraphModel::has_edge(std::string_view from_node, std::string_view from_port, std::string_view to_node,
@@ -492,13 +507,20 @@ struct GraphBuilder {
             if (ctrl.options.speed) node.notes.push_back("speed " + fmt_double(*ctrl.options.speed) + " step/s");
             node.tooltip = "Control " + ctrl.id + " (" + sub + ")";
 
+            if (ctrl.kind == blueprint::ControlKind::slider) {
+                ensure_pin(node, "ref:min", "min", PinDirection::input, PinKind::reference, "Control::options.min");
+                ensure_pin(node, "ref:max", "max", PinDirection::input, PinKind::reference, "Control::options.max");
+            }
             for (const auto& [ref_key, ref] : ctrl.options.references) {
                 (void)ref;
                 ensure_pin(node, "ref:" + ref_key, ref_key, PinDirection::input, PinKind::reference,
                            "Control::options." + ref_key);
             }
             const auto target = blueprint::parse_control_target(ctrl.bind);
-            if (target) {
+            if (ctrl.kind == blueprint::ControlKind::slider) {
+                ensure_pin(node, "write", "write", PinDirection::output, PinKind::state_write, ctrl.bind);
+                ensure_pin(node, "value", "value", PinDirection::output, PinKind::reference, "Slider value");
+            } else if (target) {
                 if (target->kind == blueprint::ControlTarget::Kind::state ||
                     target->kind == blueprint::ControlTarget::Kind::cursor) {
                     ensure_pin(node, "write", "write", PinDirection::output, PinKind::state_write, ctrl.bind);
@@ -541,9 +563,9 @@ struct GraphBuilder {
             if (src.history) sub += " · hist " + std::to_string(*src.history);
             GraphNode& node = add_or_get_node(key, NodeCategory::source, src.id, src.id, sub);
 
-            if (src.catalog || src.from) {
+            if (!src.sql) {
                 ensure_pin(node, "in", "in", PinDirection::input, PinKind::data,
-                           src.catalog ? *src.catalog : ("from " + *src.from));
+                           src.catalog ? *src.catalog : src.from ? ("from " + *src.from) : "Source input");
             }
             if (src.sql) {
                 std::string snippet = *src.sql;
@@ -560,6 +582,34 @@ struct GraphBuilder {
                     const std::string port = "step[" + std::to_string(i) + "]." + rkey;
                     ensure_pin(node, port, port, PinDirection::input, PinKind::reference,
                                "Transform step " + std::to_string(i) + " " + rkey);
+                }
+                if (t.op == blueprint::TransformOp::slice) {
+                    const bool range_mode = t.start || t.stop || t.step || t.references.count("start") ||
+                                            t.references.count("stop") || t.references.count("step");
+                    if (!range_mode) {
+                        const std::string port = "step[" + std::to_string(i) + "].index";
+                        ensure_pin(node, port, port, PinDirection::input, PinKind::reference,
+                                   "Transform step " + std::to_string(i) + " index");
+                    } else {
+                        if (t.start || t.references.count("start")) {
+                            const std::string port = "step[" + std::to_string(i) + "].start";
+                            ensure_pin(node, port, port, PinDirection::input, PinKind::reference,
+                                       "Transform step " + std::to_string(i) + " start");
+                        }
+                        if (t.stop || t.references.count("stop")) {
+                            const std::string port = "step[" + std::to_string(i) + "].stop";
+                            ensure_pin(node, port, port, PinDirection::input, PinKind::reference,
+                                       "Transform step " + std::to_string(i) + " stop");
+                        }
+                    }
+                } else if (t.op == blueprint::TransformOp::window) {
+                    const bool range_mode =
+                        t.start || t.stop || t.references.count("start") || t.references.count("stop");
+                    if (!range_mode) {
+                        const std::string port = "step[" + std::to_string(i) + "].steps";
+                        ensure_pin(node, port, port, PinDirection::input, PinKind::reference,
+                                   "Transform step " + std::to_string(i) + " steps");
+                    }
                 }
             }
             ensure_pin(node, "out", "out", PinDirection::output, PinKind::data, "Source output");
@@ -618,9 +668,13 @@ struct GraphBuilder {
                     const std::string out_port = is_ui_panel ? "ui" : "draw";
                     ensure_pin(node, out_port, out_port, PinDirection::output, PinKind::program,
                                "Draws into panel " + *prog.panel);
-                } else if (meta && (meta->has_draw || meta->has_ui)) {
-                    const std::string out_port = meta->has_ui ? "ui" : "draw";
-                    ensure_pin(node, out_port, out_port, PinDirection::output, PinKind::program, "Panel output");
+                } else if (meta) {
+                    if (meta->has_ui) {
+                        ensure_pin(node, "ui", "ui", PinDirection::output, PinKind::program, "UI panel output");
+                    }
+                    if (meta->has_draw) {
+                        ensure_pin(node, "draw", "draw", PinDirection::output, PinKind::program, "Scene draw output");
+                    }
                 }
             } else {
                 std::string sub = std::string("wgsl · ") + blueprint::output_kind_name(prog.output.kind);
@@ -677,14 +731,28 @@ struct GraphBuilder {
                                               panel.title.value_or(panel.id), prim);
             node.tooltip = "Panel " + panel.id + " (" + prim + ")";
 
+            // Standard primary binding slots for the primitive (even when unbound).
+            for (const auto& slot : pane_slots(panel.primitive)) {
+                const std::string slot_name = slot.name;
+                std::string port = slot_name;
+                if (port == "program" || port == "pick" || port == "entities") port = "slot:" + slot_name;
+                panel_slot_ports[panel.id][slot_name] = port;
+                const auto bound_it = panel.bind.find(slot_name);
+                const bool is_ref = bound_it != panel.bind.end() && bound_it->second.reference.has_value();
+                ensure_pin(node, port, slot_name, PinDirection::input, is_ref ? PinKind::reference : PinKind::data,
+                           "Panel::bind." + slot_name);
+            }
             for (const auto& [slot_name, slot_val] : panel.bind) {
-                (void)slot_val;
                 std::string port = slot_name;
                 if (port == "program" || port == "pick" || port == "entities") port = "slot:" + slot_name;
                 panel_slot_ports[panel.id][slot_name] = port;
                 ensure_pin(node, port, slot_name, PinDirection::input,
                            slot_val.reference ? PinKind::reference : PinKind::data,
                            "Panel::bind." + slot_name);
+            }
+            if (panel.primitive == blueprint::Primitive::ui) {
+                ensure_pin(node, "+bind", "+ bind", PinDirection::input, PinKind::data,
+                           "Drop source or catalog to bind a new UI slot");
             }
             bool receives_program =
                 panel.primitive == blueprint::Primitive::ui || panel.primitive == blueprint::Primitive::scene;
@@ -699,9 +767,13 @@ struct GraphBuilder {
                 ensure_pin(node, "program", "program", PinDirection::input, PinKind::program,
                            "Program / Piece draw target");
             }
-            if (!panel.entities.empty()) {
+            if (panel.primitive == blueprint::Primitive::scene || !panel.entities.empty()) {
                 ensure_pin(node, "entities", "entities", PinDirection::input, PinKind::data,
                            "Scene blueprint entities");
+            }
+            if (panel.primitive == blueprint::Primitive::heatmap || panel.primitive == blueprint::Primitive::image) {
+                ensure_pin(node, "ref:colormap", "colormap", PinDirection::input, PinKind::reference,
+                           "Panel::options.colormap");
             }
             for (const auto& [opt_key, ref] : panel.options.references) {
                 (void)ref;
@@ -757,6 +829,9 @@ struct GraphBuilder {
                 ensure_pin(node, "pick", "pick." + panel.options.select->field, PinDirection::output,
                            PinKind::state_write, "Panel::options.select -> " + panel.options.select->state);
                 if (panel.options.select->state == blueprint::kCursorState) ensure_cursor_state_node();
+            } else if (panel.primitive == blueprint::Primitive::scene || panel.primitive == blueprint::Primitive::ui) {
+                ensure_pin(node, "pick", "pick", PinDirection::output, PinKind::state_write,
+                           "Selection pick output (wire to state.write or ref)");
             }
 
             // Companion scene entity nodes.
@@ -770,6 +845,26 @@ struct GraphBuilder {
                 if (ent.source) {
                     ensure_pin(enode, "source", "source", PinDirection::input, PinKind::data,
                                "Geometry source " + *ent.source);
+                } else {
+                    const bool uses_xyz =
+                        ent.slots.count("x") != 0 || ent.slots.count("y") != 0 || ent.slots.count("z") != 0;
+                    std::vector<const char*> std_slots;
+                    if (ent.draw == blueprint::DrawKind::surface) {
+                        std_slots = {"height", "values", "x", "y"};
+                    } else if (ent.draw == blueprint::DrawKind::lines) {
+                        std_slots = uses_xyz ? std::vector<const char*>{"x", "y", "z", "values", "colors"}
+                                             : std::vector<const char*>{"positions", "values", "colors"};
+                    } else {
+                        std_slots = uses_xyz ? std::vector<const char*>{"x", "y", "z", "values", "colors", "radii"}
+                                             : std::vector<const char*>{"positions", "values", "colors", "radii"};
+                    }
+                    for (const char* sname : std_slots) {
+                        const auto sit = ent.slots.find(sname);
+                        const bool is_ref = sit != ent.slots.end() && blueprint::is_reference(sit->second);
+                        ensure_pin(enode, sname, sname, PinDirection::input,
+                                   is_ref ? PinKind::reference : PinKind::data,
+                                   std::string("Entity slot ") + sname);
+                    }
                 }
                 for (const auto& [slot_name, slot_val] : ent.slots) {
                     ensure_pin(enode, slot_name, slot_name, PinDirection::input,
@@ -783,10 +878,10 @@ struct GraphBuilder {
                     ensure_pin(enode, "ref:vmin", "vmin", PinDirection::input, PinKind::reference);
                 if (style.vmax && blueprint::is_reference(*style.vmax))
                     ensure_pin(enode, "ref:vmax", "vmax", PinDirection::input, PinKind::reference);
-                if (style.highlight)
-                    ensure_pin(enode, "ref:highlight", "highlight", PinDirection::input, PinKind::reference);
-                if (style.visible && blueprint::is_reference(*style.visible))
-                    ensure_pin(enode, "ref:visible", "visible", PinDirection::input, PinKind::reference);
+                ensure_pin(enode, "ref:highlight", "highlight", PinDirection::input, PinKind::reference,
+                           "Entity::options.highlight");
+                ensure_pin(enode, "ref:visible", "visible", PinDirection::input, PinKind::reference,
+                           "Entity::options.visible");
                 ensure_pin(enode, "scene", "scene", PinDirection::output, PinKind::data,
                            "Draws in scene panel " + panel.id);
             }
@@ -994,6 +1089,17 @@ struct GraphBuilder {
                                    "Entity::options.visible");
                 add_edge(EdgeKind::panel_bind, ekey, "scene", panel_key, "entities",
                          "Panel::entity[" + ent.path + "]");
+            }
+        }
+
+        // ---- Pass 3: Index every pin by its deterministic imnodes ID ------------------------
+        for (size_t ni = 0; ni < model.nodes.size(); ++ni) {
+            const GraphNode& node = model.nodes[ni];
+            for (size_t pi = 0; pi < node.inputs.size(); ++pi) {
+                model.pin_by_id[node.inputs[pi].imnodes_id] = {ni, pi, PinDirection::input};
+            }
+            for (size_t pi = 0; pi < node.outputs.size(); ++pi) {
+                model.pin_by_id[node.outputs[pi].imnodes_id] = {ni, pi, PinDirection::output};
             }
         }
     }

@@ -5,6 +5,7 @@
 #include "ui/sternbild_fonts.h"
 #include "ui/ui_recovery.h"
 #include "ui_piece/ui_piece_context.h"
+#include "ui_piece/ui_snapshot_filter.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -100,7 +101,11 @@ struct UiLivePanel::Generation {
     UiPlotAppearanceHistory plots;
     UiDiagnostic error;
     UiFrameInput input;
+    nlohmann::json display_states = nlohmann::json::object();
     UiPanelDrawOutput output;
+    std::set<std::string> state_reads;
+    std::set<std::string> param_reads;
+    std::set<std::string> key_space_reads;
     std::optional<caliper::LoadStage> scan;
     ImGuiWindow* body = nullptr;
     ImVec2 min, max;
@@ -196,6 +201,9 @@ struct UiLivePanel::Generation {
             input.bound_sources.push_back(std::move(source));
         }
         scan = std::move(result.scan);
+        state_reads = std::move(result.state_reads);
+        param_reads = std::move(result.param_reads);
+        key_space_reads = std::move(result.key_space_reads);
         record_output(output, std::move(result));
         if (body->DC.IsSetPos) {
             ImGui::SetCursorScreenPos(min);
@@ -256,6 +264,7 @@ void UiLivePanel::cancel(std::exception_ptr failure) {
     images_.discard_pending();
     images_.begin_frame();
     scan_.clear();
+    pending_scan_.reset();
     retry_ = false;
     control_frame_ = -1;
     if (failure) {
@@ -329,7 +338,10 @@ void UiLivePanel::dispatch(const UiPieceContextScope& parent, const ImGuiViewpor
     job.output.retried_after_gc = retry_;
     if (input.width <= 0) input.width = max.x - min.x;
     if (input.height <= 0) input.height = max.y - min.y;
-    for (const auto& [key, value] : scan_.items()) input.states[key] = value;
+    if (scan_.active() && staged_scan_stale(scan_, make_dispatch_snapshot(input)))
+        scan_.clear();
+    job.display_states = input.states;
+    for (const auto& [key, value] : scan_.writes.items()) input.states[key] = value;
     auto gate = caliper::source_gate(input.bound_sources, cursor_step(input));
     if (gate.step) input.step = gate.step;
     snapshot(input);
@@ -429,12 +441,16 @@ void UiLivePanel::receive(ImGuiContext& display, UiPanelDrawOutput& out) {
     }
     if (job.scan) {
         reject();
-        for (const auto& write : result.state_writes) scan_[write.id] = write.value;
-        for (auto& command : result.commands)
-            if (command.name == "run.eval") out.commands.push_back(std::move(command));
-        out.commands_queued = out.commands.size();
-        out.held_stage = *job.scan;
-        out.held_mark = true;
+        pending_scan_ = PendingScan{
+            *job.scan,
+            std::move(input),
+            std::move(job.display_states),
+            std::move(result.state_writes),
+            std::move(result.commands),
+            std::move(job.state_reads),
+            std::move(job.param_reads),
+            std::move(job.key_space_reads),
+        };
         return;
     }
     const bool new_source = result.source_gate.total &&
@@ -459,16 +475,16 @@ void UiLivePanel::receive(ImGuiContext& display, UiPanelDrawOutput& out) {
         return;
     }
 
-    for (const auto& [id, value] : scan_.items()) {
-        if (std::none_of(result.state_writes.begin(), result.state_writes.end(),
-                         [&](const auto& w) { return w.id == id; }))
-            result.state_writes.push_back({id, value});
-    }
     result.recovered_after_gc = retry_;
     result.shown_step = result.source_gate.step;
     candidate_.pixels = std::move(pixels);
     candidate_.output = std::move(result);
     candidate_.sources = std::make_shared<UiFrameInput>(std::move(input));
+    candidate_.display_states = std::move(job.display_states);
+    candidate_.state_reads = std::move(job.state_reads);
+    candidate_.param_reads = std::move(job.param_reads);
+    candidate_.key_space_reads = std::move(job.key_space_reads);
+    candidate_.mutated_mask_spaces = provider_ ? provider_->mutated_key_mask_spaces() : std::set<std::string>{};
     candidate_.dismissal = dismissal_;
     if (provider_) {
         candidate_.scene = provider_->snapshot_sources(candidate_.sources->panel_id);
@@ -633,21 +649,34 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             candidate_ = {};
             uploads_ = {};
             images_.discard_pending();
+            scan_.clear();
         } else if (!hidden && (!uploads_ || uploads_()) && images_.uploads_ready() &&
                    (!renderer || candidate_.pixels.uploads_ready())) {
             uploads_ = {};
             images_.promote_pending();
-            finish_masks(true);
-            // Keep display edits made after dispatch. A private scan overlays
-            // its staged keys, so those inputs do not represent display values.
-            auto& writes = candidate_.output.state_writes;
-            writes.erase(std::remove_if(writes.begin(), writes.end(), [&](const UiStateWrite& write) {
-                if (scan_.contains(write.id)) return false;
-                const auto before = source.states.find(write.id);
-                const auto now = input.states.find(write.id);
-                if (before == source.states.end()) return now != input.states.end();
-                return now == input.states.end() || *before != *now;
-            }), writes.end());
+            // Keep display edits made after dispatch. Compare against pre-overlay
+            // display states and keep staged scan writes separate from final-frame writes.
+            const auto filter = filter_published_outputs(
+                make_dispatch_snapshot(source, candidate_.display_states),
+                make_dispatch_snapshot(input),
+                candidate_.state_reads,
+                candidate_.param_reads,
+                candidate_.key_space_reads,
+                scan_.active() ? &scan_ : nullptr,
+                candidate_.output.state_writes,
+                candidate_.output.pick_writes,
+                candidate_.output.pick_write,
+                candidate_.output.cursor_writes,
+                candidate_.output.commands,
+                candidate_.output.commands_queued,
+                candidate_.mutated_mask_spaces);
+            const bool commit_masks = !(filter.dropped_effects || filter.dropped_picks || filter.key_space_conflict);
+            finish_masks(commit_masks);
+            if (provider_) {
+                if (!commit_masks) provider_->skip_key_mask_merge({""});
+                if (!filter.skipped_mask_spaces.empty())
+                    provider_->skip_key_mask_merge(filter.skipped_mask_spaces);
+            }
             shown_ = std::move(candidate_);
             candidate_ = {};
             std::vector<UiPieceOverlay> overlays;
@@ -662,6 +691,29 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             retry_ = false;
             scan_.clear();
             for (const auto& text : generation->service.copies) ImGui::SetClipboardText(text.c_str());
+        }
+    }
+    if (pending_scan_) {
+        auto scan = std::move(*pending_scan_);
+        pending_scan_.reset();
+        out.held_stage = scan.stage;
+        out.held_mark = true;
+        const auto stage_snapshot = make_dispatch_snapshot(scan.source, scan.display_states);
+        if (scan_stage_stale(
+                stage_snapshot,
+                make_dispatch_snapshot(input),
+                scan_.active() ? &scan_ : nullptr,
+                scan.state_reads,
+                scan.param_reads,
+                scan.key_space_reads,
+                scan.state_writes)) {
+            scan_.clear();
+        } else {
+            scan_.record_stage(stage_snapshot, scan.state_reads, scan.param_reads,
+                               scan.key_space_reads, scan.state_writes);
+            for (auto& command : scan.commands)
+                if (command.name == "run.eval") out.commands.push_back(std::move(command));
+            out.commands_queued = out.commands.size();
         }
     }
     if (!diagnostic.ok()) {

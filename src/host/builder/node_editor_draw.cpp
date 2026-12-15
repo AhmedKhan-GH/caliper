@@ -1,4 +1,6 @@
-// node_editor_draw.cpp: Sternbild-styled read-only imnodes rendering (node_editor_draw.h).
+// node_editor_draw.cpp: Sternbild-styled interactive imnodes rendering,
+// editing mode bar, Add Node / context menus, wire editing, and drag
+// persistence (node_editor_draw.h).
 #include "builder/node_editor_draw.h"
 
 #include "blueprint_runtime/blueprint_runtime.h"
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <vector>
 
 namespace caliper_host {
@@ -176,6 +179,7 @@ void apply_sternbild_imnodes_style(const BlueprintLook& look) {
 
     ImNodesIO& nio = ImNodes::GetIO();
     nio.EmulateThreeButtonMouse.Modifier = &ImGui::GetIO().KeyAlt;
+    nio.LinkDetachWithModifierClick.Modifier = &ImGui::GetIO().KeyCtrl;
     nio.AltMouseButton = ImGuiMouseButton_Middle;
 }
 
@@ -185,20 +189,20 @@ float mode_button_width(const BlueprintLook& look, const std::string& label) {
 }
 
 bool mode_button(const BlueprintLook& look, const char* id, const ImRect& r, const std::string& label, bool active,
-                 const char* tooltip = nullptr) {
+                 const char* tooltip = nullptr, bool enabled = true) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(r.Min);
     const bool clicked = ImGui::InvisibleButton(id, v2(std::max(1.0f, r.GetWidth()), std::max(1.0f, r.GetHeight())));
-    const bool hovered = ImGui::IsItemHovered();
+    const bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
     const bool held = ImGui::IsItemActive();
 
     ImU32 fill = active ? look.plate : 0;
-    ImU32 outline = active ? look.accent : look.rule;
-    ImU32 ink = active ? look.text : look.secondary;
-    if (held && hovered) {
+    ImU32 outline = !enabled ? look.rule_faint : active ? look.accent : look.rule;
+    ImU32 ink = !enabled ? look.faint : active ? look.text : look.secondary;
+    if (enabled && held && hovered) {
         fill = look.text;
         ink = look.deep;
-    } else if (hovered) {
+    } else if (enabled && hovered) {
         fill = look.plate_hover;
         ink = look.text;
     }
@@ -208,7 +212,7 @@ bool mode_button(const BlueprintLook& look, const char* id, const ImRect& r, con
     draw_text(dl, look.ui, look.ui_size, v2(r.Min.x + (r.GetWidth() - ts.x) * 0.5f, r.Min.y + (r.GetHeight() - ts.y) * 0.5f),
               ink, label);
     if (hovered && tooltip && *tooltip) ImGui::SetTooltip("%s", tooltip);
-    return clicked;
+    return enabled && clicked;
 }
 
 std::string pane_focus_to_node_key(const std::string& focus_panel, const std::string& focus_source) {
@@ -218,6 +222,155 @@ std::string pane_focus_to_node_key(const std::string& focus_panel, const std::st
         return "catalog:" + focus_source;
     }
     return {};
+}
+
+bool is_deletable_node(const GraphNode& node) {
+    if (node.category == NodeCategory::catalog) return false;
+    if (node.category == NodeCategory::state &&
+        node.blueprint_id == caliper_builder::blueprint::kCursorState)
+        return false;
+    return true;
+}
+
+void push_popup_style(const BlueprintLook& look) {
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(6.0f, 6.0f));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, look.plate);
+    ImGui::PushStyleColor(ImGuiCol_Border, look.rule);
+    ImGui::PushStyleColor(ImGuiCol_Text, look.text);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, look.plate_hover);
+    ImGui::PushStyleColor(ImGuiCol_Header, look.plate_hover);
+}
+
+void pop_popup_style() {
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar(3);
+}
+
+void draw_add_node_popup(const caliper_builder::blueprint::Blueprint& bp, const nlohmann::json* piece_list_result,
+                         const NodeEditorCallbacks& callbacks, const BlueprintLook& look) {
+    push_popup_style(look);
+    if (ImGui::BeginPopup("##graph.add_popup")) {
+        auto emit = [&](NodeAddRequest req) {
+            if (callbacks.add_node) callbacks.add_node(req);
+            ImGui::CloseCurrentPopup();
+        };
+
+        // 1. Source
+        if (ImGui::BeginMenu("Source")) {
+            std::vector<std::string> catalogs;
+            std::set<std::string> seen_cat;
+            for (const auto& cid : callbacks.catalog_ids)
+                if (!cid.empty() && seen_cat.insert(cid).second) catalogs.push_back(cid);
+            for (const auto& src : bp.sources)
+                if (src.catalog && seen_cat.insert(*src.catalog).second) catalogs.push_back(*src.catalog);
+
+            if (!catalogs.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, look.secondary);
+                ImGui::TextUnformatted("From Catalog");
+                ImGui::PopStyleColor();
+                const size_t limit = std::min<size_t>(catalogs.size(), 24);
+                for (size_t i = 0; i < limit; ++i) {
+                    if (ImGui::MenuItem(catalogs[i].c_str())) {
+                        emit({NodeAddRequest::Kind::source_catalog, catalogs[i], {}});
+                    }
+                }
+                ImGui::Separator();
+            }
+            if (!bp.sources.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, look.secondary);
+                ImGui::TextUnformatted("Derived From Source");
+                ImGui::PopStyleColor();
+                for (const auto& src : bp.sources) {
+                    if (ImGui::MenuItem(src.id.c_str())) {
+                        emit({NodeAddRequest::Kind::source_from, src.id, {}});
+                    }
+                }
+                ImGui::Separator();
+            }
+            if (ImGui::MenuItem("SQL Query")) {
+                emit({NodeAddRequest::Kind::source_sql, "", {}});
+            }
+            ImGui::EndMenu();
+        }
+
+        // 2. State
+        if (ImGui::BeginMenu("State")) {
+            if (ImGui::MenuItem("Number")) emit({NodeAddRequest::Kind::state, "number", {}});
+            if (ImGui::MenuItem("Integer")) emit({NodeAddRequest::Kind::state, "integer", {}});
+            if (ImGui::MenuItem("Boolean")) emit({NodeAddRequest::Kind::state, "boolean", {}});
+            if (ImGui::MenuItem("Text")) emit({NodeAddRequest::Kind::state, "text", {}});
+            if (ImGui::MenuItem("Range")) emit({NodeAddRequest::Kind::state, "range", {}});
+            ImGui::EndMenu();
+        }
+
+        // 3. Control
+        if (ImGui::BeginMenu("Control")) {
+            if (ImGui::MenuItem("Slider (value)")) emit({NodeAddRequest::Kind::control_slider, "", {}});
+            for (const auto& st : bp.states) {
+                if (st.type == caliper_builder::blueprint::StateType::number ||
+                    st.type == caliper_builder::blueprint::StateType::integer) {
+                    const std::string lbl = "Slider -> " + st.id;
+                    if (ImGui::MenuItem(lbl.c_str())) emit({NodeAddRequest::Kind::control_slider, st.id, {}});
+                }
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Button (run:pause)")) emit({NodeAddRequest::Kind::control_button, "run:pause", {}});
+            if (ImGui::MenuItem("Transport (cursor)")) emit({NodeAddRequest::Kind::control_transport, "cursor", {}});
+            ImGui::EndMenu();
+        }
+
+        // 4. Panel
+        if (ImGui::BeginMenu("Panel")) {
+            const struct {
+                const char* label;
+                const char* prim;
+            } prims[] = {
+                {"Text", "text"},       {"UI", "ui"},       {"Scene", "scene"},
+                {"Series", "series"},   {"Heatmap", "heatmap"}, {"Points", "points"},
+                {"Histogram", "histogram"}, {"Table", "table"}, {"Image", "image"},
+            };
+            for (const auto& item : prims) {
+                if (ImGui::MenuItem(item.label)) emit({NodeAddRequest::Kind::panel, item.prim, {}});
+            }
+            ImGui::EndMenu();
+        }
+
+        // 5. Piece
+        if (ImGui::BeginMenu("Piece")) {
+            const std::vector<NodePieceOption> opts = collect_addable_pieces(bp, piece_list_result);
+            if (opts.empty()) {
+                ImGui::MenuItem("(No pieces available)", nullptr, false, false);
+            } else {
+                const size_t limit = std::min<size_t>(opts.size(), 32);
+                for (size_t i = 0; i < limit; ++i) {
+                    if (ImGui::MenuItem(opts[i].label.c_str())) {
+                        emit({NodeAddRequest::Kind::piece, opts[i].key, {}});
+                    }
+                }
+            }
+            ImGui::EndMenu();
+        }
+
+        // 6. Scene Entity (enabled when a scene panel exists)
+        bool has_scene_panel = false;
+        for (const auto& p : bp.panels) {
+            if (p.primitive == caliper_builder::blueprint::Primitive::scene) {
+                has_scene_panel = true;
+                break;
+            }
+        }
+        if (ImGui::BeginMenu("Scene Entity", has_scene_panel)) {
+            if (ImGui::MenuItem("Points")) emit({NodeAddRequest::Kind::entity, "points", {}});
+            if (ImGui::MenuItem("Lines")) emit({NodeAddRequest::Kind::entity, "lines", {}});
+            if (ImGui::MenuItem("Surface")) emit({NodeAddRequest::Kind::entity, "surface", {}});
+            ImGui::EndMenu();
+        }
+
+        ImGui::EndPopup();
+    }
+    pop_popup_style();
 }
 
 }  // namespace
@@ -243,42 +396,68 @@ void NodeEditorState::reset_view() {
     layout_applied = false;
     needs_fit = true;
     user_modified_view = false;
+    dragging_nodes = false;
 }
 
 void NodeEditorState::ensure_projected(const caliper_builder::blueprint::Blueprint& blueprint,
                                        const std::string& canonical_text, const nlohmann::json* piece_list_result,
-                                       std::uint64_t pieces_revision, float text_scale) {
+                                       std::uint64_t pieces_revision, float text_scale, std::uint64_t document_id,
+                                       const std::string& open_id) {
     const float safe_scale = safe_text_scale(text_scale);
+    const bool switched_doc =
+        !cached_text.empty() && (document_id != cached_document_id || open_id != cached_open_id);
+    const bool first_or_switched = cached_text.empty() || switched_doc;
     const bool doc_changed = canonical_text != cached_text;
     const bool pieces_changed = pieces_revision != cached_pieces_revision;
     const bool scale_changed = std::fabs(safe_scale - cached_text_scale) > 1e-3f;
-    if (!doc_changed && !pieces_changed && !scale_changed) return;
+    if (!first_or_switched && !doc_changed && !pieces_changed && !scale_changed) return;
 
     cached_text = canonical_text;
+    cached_document_id = document_id;
+    cached_open_id = open_id;
     cached_pieces_revision = pieces_revision;
     cached_text_scale = safe_scale;
 
     model = build_node_graph(blueprint, make_default_piece_lookup(blueprint, piece_list_result));
     layout = compute_node_graph_layout(model, blueprint.x, NodeLayoutMetrics::for_text_scale(safe_scale));
-    if (doc_changed || scale_changed) {
+
+    if (first_or_switched || scale_changed) {
         layout_applied = false;
         needs_fit = true;
         user_modified_view = false;
+        dragging_nodes = false;
+        last_selected_node_id = 0;
+        selected_node_key.clear();
+        selected_node_keys.clear();
+        selected_link_keys.clear();
+        synced_pane_focus.clear();
+        if (switched_doc) pending_select_node.clear();
+        pending_selection_clear = true;
+    } else if (doc_changed) {
+        // Same document updated (edit, drag commit, Undo, Redo, Auto Layout, or Agent):
+        // re-apply node positions from layout immediately while keeping camera pan.
+        layout_applied = false;
+        dragging_nodes = false;
+        if (!selected_node_key.empty() && !model.find_node(selected_node_key)) {
+            last_selected_node_id = 0;
+            selected_node_key.clear();
+            synced_pane_focus.clear();
+            pending_selection_clear = true;
+        }
+        selected_node_keys.erase(
+            std::remove_if(selected_node_keys.begin(), selected_node_keys.end(),
+                           [&](const std::string& k) { return !model.find_node(k); }),
+            selected_node_keys.end());
+        selected_link_keys.clear();
     } else if (pieces_changed && !user_modified_view) {
         layout_applied = false;
         needs_fit = true;
-    }
-    if (doc_changed) {
-        last_selected_node_id = 0;
-        selected_node_key.clear();
-        synced_pane_focus.clear();
-        pending_selection_clear = true;
     }
 }
 
 NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, const BlueprintLook& look,
                                               bool graph_mode, size_t node_count, size_t edge_count,
-                                              std::map<std::string, BlueprintRect>& items) {
+                                              std::map<std::string, BlueprintRect>& items, bool has_saved_layout) {
     NodeEditorBarResult res;
     const float s = safe_text_scale(look.text_scale);
     const float bar_h = std::round(28.0f * s);
@@ -324,17 +503,36 @@ NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, 
     x += gw + gap;
 
     if (graph_mode) {
+        const float aw = mode_button_width(look, "+ Add");
+        const ImRect ar(v2(x, btn_top), v2(x + aw, btn_bot));
+        if (mode_button(look, "##node_editor.add", ar, "+ Add", false, "Add a node to the blueprint")) {
+            res.open_add_menu = true;
+        }
+        items["graph:add"] = sr(ar);
+        x += aw + gap;
+
+        const float alw = mode_button_width(look, "Auto Layout");
+        const ImRect alr(v2(x, btn_top), v2(x + alw, btn_bot));
+        if (mode_button(look, "##node_editor.auto_layout", alr, "Auto Layout", false,
+                        has_saved_layout ? "Clear saved node positions and restore column layout"
+                                         : "Graph already uses automatic column layout",
+                        has_saved_layout)) {
+            res.auto_layout = true;
+        }
+        items["graph:auto_layout"] = sr(alr);
+        x += alw + gap;
+
         const float rw = mode_button_width(look, "Reset View");
         const float right_edge = bar.Max.x - pad_x;
         const ImRect rr_btn(v2(std::max(x, right_edge - rw), btn_top), v2(right_edge, btn_bot));
         if (rr_btn.Min.x >= x && mode_button(look, "##node_editor.reset_view", rr_btn, "Reset View", false,
-                                             "Reset graph layout and camera pan")) {
+                                             "Fit graph camera pan")) {
             res.reset_view = true;
         }
         items["graph:reset_view"] = sr(rr_btn);
 
         char summary[128];
-        std::snprintf(summary, sizeof summary, "%zu %s \xC2\xB7 %zu %s \xC2\xB7 Read-only", node_count,
+        std::snprintf(summary, sizeof summary, "%zu %s \xC2\xB7 %zu %s", node_count,
                       node_count == 1 ? "node" : "nodes", edge_count, edge_count == 1 ? "wire" : "wires");
         const float avail = rr_btn.Min.x - x - gap * 2.0f;
         if (avail > 20.0f) {
@@ -353,20 +551,28 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                             const std::string& canonical_text, const nlohmann::json* piece_list_result,
                             std::uint64_t pieces_revision, const BlueprintRect& body_rect, const BlueprintLook& look,
                             const std::string& current_focus_panel, const std::string& current_focus_source,
-                            const NodeEditorCallbacks& callbacks, std::map<std::string, BlueprintRect>& items) {
+                            const NodeEditorCallbacks& callbacks, std::map<std::string, BlueprintRect>& items,
+                            std::uint64_t document_id, const std::string& open_id) {
     if (body_rect.w <= 2.0f || body_rect.h <= 2.0f) return;
 
     items["graph:canvas"] = body_rect;
     if (!blueprint) {
         if (!state.cached_text.empty()) {
             state.cached_text.clear();
+            state.cached_document_id = ~std::uint64_t(0);
+            state.cached_open_id.clear();
             state.last_selected_node_id = 0;
             state.selected_node_key.clear();
+            state.selected_node_keys.clear();
+            state.selected_link_keys.clear();
             state.synced_pane_focus.clear();
+            state.pending_select_node.clear();
+            state.baseline_grid_pos.clear();
             state.layout_applied = false;
             state.needs_fit = true;
             state.user_modified_view = false;
             state.has_fitted_pan = false;
+            state.dragging_nodes = false;
             state.pending_selection_clear = true;
             if (state.ctx && state.editor) {
                 ImNodesFrameScope scope(state.ctx, state.editor);
@@ -386,7 +592,8 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
         return;
     }
 
-    state.ensure_projected(*blueprint, canonical_text, piece_list_result, pieces_revision, look.text_scale);
+    state.ensure_projected(*blueprint, canonical_text, piece_list_result, pieces_revision, look.text_scale,
+                           document_id, open_id);
 
     if (!state.ctx) {
         ImNodes::SetImGuiContext(ImGui::GetCurrentContext());
@@ -409,13 +616,15 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
     const ImNodesStyle& nst = ImNodes::GetStyle();
     const float inner_w = std::max(120.0f * s, lm.node_width - 2.0f * nst.NodePadding.x);
 
-    // Apply initial column positions before BeginNodeEditor() when the model or
-    // Reset View requests it.
+    // Apply layout positions before BeginNodeEditor() when the model, Undo/Redo,
+    // Auto Layout, or Reset View requests it.
     if (!state.layout_applied) {
+        state.baseline_grid_pos.clear();
         for (size_t i = 0; i < state.model.nodes.size(); ++i) {
             const GraphNode& node = state.model.nodes[i];
             const NodePlacement& pl = state.layout.placements[i];
             ImNodes::SetNodeGridSpacePos(node.imnodes_id, v2(pl.x, pl.y));
+            state.baseline_grid_pos[node.key] = {pl.x, pl.y};
         }
         state.layout_applied = true;
     }
@@ -452,13 +661,14 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
 
     // Store pin attribute screen rects collected during node submission.
     struct RecordedPin {
+        int pin_id;
         std::string item_key;
         PinDirection dir;
         ImRect attr_rect;
         int node_id;
     };
     std::vector<RecordedPin> recorded_pins;
-    recorded_pins.reserve(state.model.nodes.size() * 4);
+    recorded_pins.reserve(state.model.nodes.size() * 6);
 
     ImFont* ui_font = look.ui ? look.ui : ImGui::GetFont();
     ImFont* mono_font = look.mono ? look.mono : ImGui::GetFont();
@@ -569,7 +779,8 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                     ImGui::PopStyleColor();
                     ImGui::PopFont();
                     ImNodes::EndInputAttribute();
-                    recorded_pins.push_back({"graph:pin:" + node.key + ":" + pin.port, PinDirection::input,
+                    recorded_pins.push_back({pin.imnodes_id, "graph:pin:" + node.key + ":" + pin.port,
+                                             PinDirection::input,
                                              ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), node.imnodes_id});
                     ImNodes::PopColorStyle();
                     ImNodes::PopColorStyle();
@@ -597,11 +808,16 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                     ImGui::PopStyleColor();
                     ImGui::PopFont();
                     ImNodes::EndOutputAttribute();
-                    recorded_pins.push_back({"graph:pin:" + node.key + ":" + pin.port, PinDirection::output,
+                    recorded_pins.push_back({pin.imnodes_id, "graph:pin:" + node.key + ":" + pin.port,
+                                             PinDirection::output,
                                              ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()), node.imnodes_id});
                     ImNodes::PopColorStyle();
                     ImNodes::PopColorStyle();
                 }
+            }
+
+            if (node.notes.empty() && rows == 0) {
+                ImGui::Dummy(v2(0.0f, 0.0f));
             }
 
             ImNodes::EndNode();
@@ -630,28 +846,79 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
 
         ImNodes::EndNodeEditor();
 
-        // Track whether the user has manually panned or moved any node since auto-layout/fit.
-        if (!state.user_modified_view) {
-            if (state.has_fitted_pan) {
-                const ImVec2 cur_pan = ImNodes::EditorContextGetPanning();
-                if (std::fabs(cur_pan.x - state.fitted_pan_x) > 0.5f ||
-                    std::fabs(cur_pan.y - state.fitted_pan_y) > 0.5f) {
-                    state.user_modified_view = true;
+        // ---- Interactive wire creation (output pin -> input pin)
+        int start_pin_id = 0;
+        int end_pin_id = 0;
+        if (ImNodes::IsLinkCreated(&start_pin_id, &end_pin_id)) {
+            const GraphNode* fn = nullptr;
+            const NodePin* fp = nullptr;
+            const GraphNode* tn = nullptr;
+            const NodePin* tp = nullptr;
+            if (state.model.find_pin_by_id(start_pin_id, &fn, &fp) &&
+                state.model.find_pin_by_id(end_pin_id, &tn, &tp) && callbacks.connect_pins) {
+                if (fp->direction == PinDirection::input && tp->direction == PinDirection::output) {
+                    std::swap(fn, tn);
+                    std::swap(fp, tp);
                 }
-            }
-            if (!state.user_modified_view && state.layout.placements.size() == state.model.nodes.size()) {
-                for (size_t i = 0; i < state.model.nodes.size(); ++i) {
-                    const ImVec2 gpos = ImNodes::GetNodeGridSpacePos(state.model.nodes[i].imnodes_id);
-                    const NodePlacement& pl = state.layout.placements[i];
-                    if (std::fabs(gpos.x - pl.x) > 0.5f || std::fabs(gpos.y - pl.y) > 0.5f) {
-                        state.user_modified_view = true;
-                        break;
-                    }
-                }
+                callbacks.connect_pins(fn->key, fp->port, tn->key, tp->port);
             }
         }
 
-        // ---- Record screen rectangles for BuilderPane::item_rect()
+        // ---- Interactive wire destruction (modifier click / detach)
+        int destroyed_link_id = 0;
+        if (ImNodes::IsLinkDestroyed(&destroyed_link_id)) {
+            if (const GraphEdge* edge = state.model.find_edge_by_id(destroyed_link_id);
+                edge && callbacks.disconnect_edge) {
+                callbacks.disconnect_edge(*edge);
+            }
+        }
+
+        // ---- Node drag persistence into Blueprint::x["node_editor"]
+        // Pure click selection (< 0.5 px grid delta) emits zero commands and keeps
+        // Document::dirty() false. Multi-node drags persist all moved nodes in one
+        // undo step when the mouse button releases.
+        if (!state.baseline_grid_pos.empty()) {
+            const bool mouse_down = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            std::map<std::string, std::pair<double, double>> moved;
+            for (const auto& node : state.model.nodes) {
+                const auto bit = state.baseline_grid_pos.find(node.key);
+                if (bit == state.baseline_grid_pos.end()) continue;
+                const ImVec2 gpos = ImNodes::GetNodeGridSpacePos(node.imnodes_id);
+                if (std::fabs(gpos.x - bit->second.first) > 0.5f || std::fabs(gpos.y - bit->second.second) > 0.5f) {
+                    moved[node.key] = {static_cast<double>(gpos.x), static_cast<double>(gpos.y)};
+                }
+            }
+            if (mouse_down) {
+                if (!moved.empty()) {
+                    state.dragging_nodes = true;
+                    state.user_modified_view = true;
+                }
+            } else if (!moved.empty()) {
+                state.dragging_nodes = false;
+                state.user_modified_view = true;
+                if (callbacks.commit_positions && callbacks.commit_positions(moved)) {
+                    for (const auto& [k, xy] : moved) {
+                        state.baseline_grid_pos[k] = {static_cast<float>(xy.first), static_cast<float>(xy.second)};
+                    }
+                } else {
+                    // Commit refused or read-only port: snap nodes back cleanly.
+                    state.layout_applied = false;
+                }
+            } else {
+                state.dragging_nodes = false;
+            }
+        }
+
+        // Track whether the user has manually panned the canvas since auto-fit.
+        if (!state.user_modified_view && state.has_fitted_pan) {
+            const ImVec2 cur_pan = ImNodes::EditorContextGetPanning();
+            if (std::fabs(cur_pan.x - state.fitted_pan_x) > 0.5f ||
+                std::fabs(cur_pan.y - state.fitted_pan_y) > 0.5f) {
+                state.user_modified_view = true;
+            }
+        }
+
+        // ---- Record exact screen rectangles for BuilderPane::item_rect()
         std::map<int, ImRect> node_rects;
         for (const auto& node : state.model.nodes) {
             const ImVec2 pos = ImNodes::GetNodeScreenSpacePos(node.imnodes_id);
@@ -661,50 +928,141 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             items["graph:node:" + node.key] = sr(nr);
         }
         const float pin_r = std::max(4.0f, nst.PinCircleRadius);
+        std::map<int, ImVec2> pin_centers;
         for (const auto& rp : recorded_pins) {
             const auto it = node_rects.find(rp.node_id);
             ImRect pr = rp.attr_rect;
             if (it != node_rects.end()) {
                 const float cy = 0.5f * (rp.attr_rect.Min.y + rp.attr_rect.Max.y);
-                const float px = rp.dir == PinDirection::input ? it->second.Min.x : it->second.Max.x;
-                pr.Add(v2(px - pin_r, cy - pin_r));
-                pr.Add(v2(px + pin_r, cy + pin_r));
+                const float px = rp.dir == PinDirection::input ? (it->second.Min.x - nst.PinOffset)
+                                                               : (it->second.Max.x + nst.PinOffset);
+                pin_centers[rp.pin_id] = v2(px, cy);
+                pr = ImRect(v2(px - pin_r, cy - pin_r), v2(px + pin_r, cy + pin_r));
             }
             if (pr.GetWidth() < 1.0f) pr.Max.x = pr.Min.x + 1.0f;
             if (pr.GetHeight() < 1.0f) pr.Max.y = pr.Min.y + 1.0f;
             items[rp.item_key] = sr(pr);
         }
+        for (const auto& edge : state.model.edges) {
+            const auto fi = pin_centers.find(edge.from_pin_id);
+            const auto ti = pin_centers.find(edge.to_pin_id);
+            if (fi != pin_centers.end() && ti != pin_centers.end()) {
+                const ImVec2 mid = v2(0.5f * (fi->second.x + ti->second.x), 0.5f * (fi->second.y + ti->second.y));
+                const float r = std::max(6.0f, nst.LinkHoverDistance);
+                items["graph:edge:" + edge.from_node + ":" + edge.from_port + "->" + edge.to_node + ":" + edge.to_port] =
+                    sr(ImRect(v2(mid.x - r, mid.y - r), v2(mid.x + r, mid.y + r)));
+            }
+        }
 
-        // ---- Hover tooltips for nodes and links
+        // ---- Hover tooltips for nodes, pins, and links
         int hovered_node_id = 0;
         int hovered_link_id = 0;
         int hovered_pin_id = 0;
         const bool node_hovered = ImNodes::IsNodeHovered(&hovered_node_id);
         const bool link_hovered = !node_hovered && ImNodes::IsLinkHovered(&hovered_link_id);
         const bool pin_hovered = ImNodes::IsPinHovered(&hovered_pin_id);
+        const bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 
-        if (pin_hovered) {
-            for (const auto& node : state.model.nodes) {
-                for (const auto& pin : node.inputs) {
-                    if (pin.imnodes_id == hovered_pin_id && !pin.detail.empty()) {
-                        ImGui::SetTooltip("%s.%s\n%s", node.key.c_str(), pin.port.c_str(), pin.detail.c_str());
-                    }
+        if (!any_popup) {
+            if (pin_hovered) {
+                const GraphNode* hn = nullptr;
+                const NodePin* hp = nullptr;
+                if (state.model.find_pin_by_id(hovered_pin_id, &hn, &hp) && !hp->detail.empty()) {
+                    ImGui::SetTooltip("%s.%s\n%s", hn->key.c_str(), hp->port.c_str(), hp->detail.c_str());
                 }
-                for (const auto& pin : node.outputs) {
-                    if (pin.imnodes_id == hovered_pin_id && !pin.detail.empty()) {
-                        ImGui::SetTooltip("%s.%s\n%s", node.key.c_str(), pin.port.c_str(), pin.detail.c_str());
-                    }
+            } else if (link_hovered) {
+                if (const GraphEdge* edge = state.model.find_edge_by_id(hovered_link_id)) {
+                    ImGui::SetTooltip("%s\n%s.%s -> %s.%s\n%s", edge_kind_label(edge->kind), edge->from_node.c_str(),
+                                      edge->from_port.c_str(), edge->to_node.c_str(), edge->to_port.c_str(),
+                                      edge->field_summary.c_str());
+                }
+            } else if (node_hovered) {
+                if (const GraphNode* node = state.model.find_node_by_id(hovered_node_id)) {
+                    if (!node->tooltip.empty()) ImGui::SetTooltip("%s", node->tooltip.c_str());
                 }
             }
-        } else if (link_hovered) {
-            if (const GraphEdge* edge = state.model.find_edge_by_id(hovered_link_id)) {
-                ImGui::SetTooltip("%s\n%s.%s -> %s.%s\n%s", edge_kind_label(edge->kind), edge->from_node.c_str(),
-                                  edge->from_port.c_str(), edge->to_node.c_str(), edge->to_port.c_str(),
-                                  edge->field_summary.c_str());
+        }
+
+        // ---- Context menus & Add Node popup triggers
+        if (state.open_add_popup_next) {
+            state.open_add_popup_next = false;
+            ImGui::SetNextWindowPos(v2(state.add_popup_x, state.add_popup_y), ImGuiCond_Appearing);
+            ImGui::OpenPopup("##graph.add_popup");
+        }
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && ImNodes::IsEditorHovered()) {
+            if (node_hovered) {
+                if (const GraphNode* node = state.model.find_node_by_id(hovered_node_id)) {
+                    state.context_node_key = node->key;
+                    if (!ImNodes::IsNodeSelected(node->imnodes_id)) {
+                        ImNodes::ClearNodeSelection();
+                        ImNodes::SelectNode(node->imnodes_id);
+                    }
+                    ImGui::OpenPopup("##graph.node_ctx");
+                }
+            } else if (link_hovered) {
+                if (const GraphEdge* edge = state.model.find_edge_by_id(hovered_link_id)) {
+                    state.context_link_id = edge->imnodes_id;
+                    if (!ImNodes::IsLinkSelected(edge->imnodes_id)) {
+                        ImNodes::ClearLinkSelection();
+                        ImNodes::SelectLink(edge->imnodes_id);
+                    }
+                    ImGui::OpenPopup("##graph.link_ctx");
+                }
+            } else if (!pin_hovered) {
+                ImGui::OpenPopup("##graph.add_popup");
             }
-        } else if (node_hovered) {
-            if (const GraphNode* node = state.model.find_node_by_id(hovered_node_id)) {
-                if (!node->tooltip.empty()) ImGui::SetTooltip("%s", node->tooltip.c_str());
+        }
+
+        // Render Add Node popup.
+        draw_add_node_popup(*blueprint, piece_list_result, callbacks, look);
+
+        // Render Node context menu.
+        push_popup_style(look);
+        if (ImGui::BeginPopup("##graph.node_ctx")) {
+            if (const GraphNode* node = state.model.find_node(state.context_node_key)) {
+                ImGui::PushStyleColor(ImGuiCol_Text, look.secondary);
+                ImGui::TextUnformatted(node->key.c_str());
+                ImGui::PopStyleColor();
+                ImGui::Separator();
+                if (is_deletable_node(*node)) {
+                    if (ImGui::MenuItem("Remove")) {
+                        if (callbacks.delete_nodes) callbacks.delete_nodes({node->key});
+                    }
+                } else {
+                    ImGui::MenuItem("Read-only virtual node", nullptr, false, false);
+                }
+            }
+            ImGui::EndPopup();
+        }
+        pop_popup_style();
+
+        // Render Link context menu.
+        push_popup_style(look);
+        if (ImGui::BeginPopup("##graph.link_ctx")) {
+            if (const GraphEdge* edge = state.model.find_edge_by_id(state.context_link_id)) {
+                ImGui::PushStyleColor(ImGuiCol_Text, look.secondary);
+                ImGui::TextUnformatted(edge_kind_label(edge->kind));
+                ImGui::PopStyleColor();
+                ImGui::Separator();
+                if (ImGui::MenuItem("Disconnect")) {
+                    if (callbacks.disconnect_edge) callbacks.disconnect_edge(*edge);
+                }
+            }
+            ImGui::EndPopup();
+        }
+        pop_popup_style();
+
+        // ---- Pending post-add selection
+        // Keep pending_select_node across frames until the newly added node projects
+        // into state.model (or the open document switches).
+        if (!state.pending_select_node.empty()) {
+            if (const GraphNode* added = state.model.find_node(state.pending_select_node)) {
+                ImNodes::ClearNodeSelection();
+                ImNodes::ClearLinkSelection();
+                ImNodes::SelectNode(added->imnodes_id);
+                state.last_selected_node_id = 0;  // let selection sync below focus the new node
+                state.selected_node_key = added->key;
+                state.pending_select_node.clear();
             }
         }
 
@@ -716,7 +1074,7 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             ImNodes::GetSelectedNodes(&sel_id);
         }
 
-        const bool clicked_node = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && node_hovered;
+        const bool clicked_node = !any_popup && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && node_hovered;
         if (clicked_node) sel_id = hovered_node_id;
 
         if (sel_id != 0 && (sel_id != state.last_selected_node_id || clicked_node)) {
@@ -741,8 +1099,8 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                     state.synced_pane_focus.clear();
                 }
             }
-        } else if (sel_count == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImNodes::IsEditorHovered() &&
-                   !node_hovered && !link_hovered && !pin_hovered) {
+        } else if (!any_popup && sel_count == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                   ImNodes::IsEditorHovered() && !node_hovered && !link_hovered && !pin_hovered) {
             state.last_selected_node_id = 0;
             state.selected_node_key.clear();
             state.synced_pane_focus.clear();
@@ -759,6 +1117,30 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             } else {
                 state.last_selected_node_id = 0;
                 state.selected_node_key.clear();
+            }
+        }
+
+        // Snapshot selected nodes and links for BuilderPane::keys() (Delete / Backspace).
+        state.selected_node_keys.clear();
+        const int cur_sel_nodes = ImNodes::NumSelectedNodes();
+        if (cur_sel_nodes > 0) {
+            std::vector<int> ids(static_cast<size_t>(cur_sel_nodes), 0);
+            ImNodes::GetSelectedNodes(ids.data());
+            for (int id : ids) {
+                if (const GraphNode* n = state.model.find_node_by_id(id)) {
+                    state.selected_node_keys.push_back(n->key);
+                }
+            }
+        }
+        state.selected_link_keys.clear();
+        const int cur_sel_links = ImNodes::NumSelectedLinks();
+        if (cur_sel_links > 0) {
+            std::vector<int> ids(static_cast<size_t>(cur_sel_links), 0);
+            ImNodes::GetSelectedLinks(ids.data());
+            for (int id : ids) {
+                if (const GraphEdge* e = state.model.find_edge_by_id(id)) {
+                    state.selected_link_keys.push_back(e->key);
+                }
             }
         }
     }
