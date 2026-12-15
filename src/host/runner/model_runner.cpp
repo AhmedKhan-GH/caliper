@@ -845,12 +845,21 @@ ChildSpec run_spec(const ModelRunner::Options& o, const std::string& python, con
         // A shipped script runs with -P, so that neither the script folder nor the working folder is on the
         // import path, and a file of the workspace cannot take the place of an installed module.
         const char* path_line = r.shipped ? "" : "sys.path[0] = os.path.dirname(sys.argv[0])\n";
-        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(try:
-    from caliper import _launch_stages as _cls
-    _cls.record_python_ready()
-    _cls.install_torch_import_hook()
-except Exception:
-    pass
+        spec.args = {"-c", std::string("import os, runpy, sys\nsys.argv = sys.argv[1:]\n") + path_line + R"py(if os.environ.get("CALIPER_LOAD_LOG"):
+    try:
+        import importlib.util as _ilu
+        _sp = _ilu.find_spec("caliper")
+        if _sp and _sp.submodule_search_locations:
+            _lp = os.path.join(_sp.submodule_search_locations[0], "_launch_stages.py")
+            _ms = _ilu.spec_from_file_location("caliper._launch_stages", _lp)
+            if _ms and _ms.loader:
+                _cls = _ilu.module_from_spec(_ms)
+                sys.modules["caliper._launch_stages"] = _cls
+                _ms.loader.exec_module(_cls)
+                _cls.record_python_ready()
+                _cls.install_torch_import_hook()
+    except Exception:
+        pass
 try:
     runpy.run_path(sys.argv[0], run_name="__main__")
 except SystemExit as exit:
