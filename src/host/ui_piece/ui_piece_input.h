@@ -2,6 +2,7 @@
 
 #include <imgui.h>
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -29,6 +30,11 @@ public:
 
     // Mark a frame without a script and process popup dismissal before replay.
     void collect_hold(ImGuiContext& host, ImGuiContext& piece);
+
+    // The display may inspect only accepted hit data while the producer draws.
+    void collect_live(ImGuiContext& host, bool clipped);
+    std::uint64_t dismissal() const;
+    static void claim_control(ImGuiContext& host);
 
     // Route input before private NewFrame.
     void begin(ImGuiContext& host, ImGuiContext& piece);

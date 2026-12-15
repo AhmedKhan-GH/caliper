@@ -28,9 +28,8 @@ import zlib from 'node:zlib';
 import {
   PIECE_UI_TYPE_ERROR,
   PROGRAM_UI_ERROR,
+  PROGRAM_UI_OVER_LIMITS,
   PROGRAM_UI_OVER_MEMORY,
-  PROGRAM_UI_OVER_STEPS,
-  PROGRAM_UI_OVER_TIME,
 } from '../src/codes.gen.js';
 import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
 import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
@@ -93,12 +92,15 @@ interface UiStats {
   message: string;
   line: number;
   frames: number;
-  stepsUsed: number;
   memoryBytes: number;
   widgetsDrawn: number;
+  sourcesBound: number;
+  sourcesReady: number;
   plotPointsDrawn: number;
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
+  frameMs?: number;
+  slowFrame?: boolean;
   errorCard: boolean;
   partialFrame?: boolean;
   heldMark?: boolean;
@@ -1049,19 +1051,26 @@ end }
     page.on('pageerror', (e) => pageErrors.push(e.message));
     page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
 
-    const cases: { id: string; codes: string[]; source: string }[] = [
+    const cases: { id: string; codes: string[]; source: string; message?: string }[] = [
       {
         id: 'err_type',
         codes: [PIECE_UI_TYPE_ERROR],
         source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local bad: number = "oops"\n    ui.text(tostring(bad))\nend\nreturn { draw = draw }\n',
       },
       {
-        id: 'err_steps',
-        // On a contended hosted runner, OS thread preemption during the busy loop can trip
-        // the 100 ms runaway frame watchdog before reaching 16,000,000 steps; both codes prove
-        // the execution-budget sandbox interrupted the infinite loop and recovered cleanly.
-        codes: [PROGRAM_UI_OVER_STEPS, PROGRAM_UI_OVER_TIME],
-        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    while true do end\nend\nreturn { draw = draw }\n',
+        id: 'err_image_size',
+        // 32,768 x 32,768 pixels reserve 4 GiB of texture before they allocate, which also wraps the 32-bit
+        // size_t of wasm32; the reservation refuses the call before any allocation.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        message: 'native memory limit',
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    local _i = ui.image("huge", { shape = { 32768, 32768, 4 }, dtype = "f32", values = { 0.5 } })\nend\nreturn { draw = draw }\n',
+      },
+      {
+        id: 'err_draw_memory',
+        // Up to 1,500,000 rectangles grow the draw list past the 128 MiB frame host budget, which stops the
+        // frame long before the wasm32 heap could see an unchecked allocation failure.
+        codes: [PROGRAM_UI_OVER_MEMORY],
+        source: '--!strict\nlocal function draw(_ctx: UiContext): ()\n    canvas.begin("flood", 400, 300)\n    for i = 1, 1500000 do\n        canvas.rect_filled(i % 380, (i // 380) % 280, 6, 6, theme.accent)\n    end\n    canvas.finish()\nend\nreturn { draw = draw }\n',
       },
       {
         id: 'err_memory',
@@ -1086,6 +1095,7 @@ end }
       const stats = await waitUiStats(page, 'panel', { minFrames: 1, expectErrorCard: true, expectCodes: c.codes }, consoleLines);
       expect(stats.errorCard, `${c.id}: errorCard`).toBe(true);
       expect(c.codes, `${c.id}: error code`).toContain(stats.code);
+      if (c.message) expect(stats.message, `${c.id}: error message`).toContain(c.message);
 
       const shot = await captureComposite(page, { minFrames: stats.frames + 1, expectErrorCard: true, expectClicks: null }, consoleLines);
       const px = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
@@ -1098,6 +1108,36 @@ end }
       }
       expect(errorPixels, `${c.id}: expected Sternbild statusError (#ff664d) pixels on error card`).toBeGreaterThan(200);
     }
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('the synchronous browser draw retains its step guard', async ({ page }, info) => {
+    // Use a finite loop above the guard so a regression still returns control to the page.
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(180_000);
+
+    const pageErrors: string[] = [];
+    const consoleLines: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
+
+    const source = '--!strict\nlocal function draw(_ctx: UiContext): ()\n' +
+      '    local acc = 0\n    for _i = 1, 200000000 do\n        acc += 1\n    end\n' +
+      '    ui.text("Result " .. tostring(acc))\nend\n' +
+      'return { draw = draw }\n';
+    const mock = standaloneUiMock('slow_luau', 'panel', 'Bounded Luau', source, {}, false);
+    await mockApp(page, mock, WASM);
+    await page.setViewportSize({ width: 800, height: 600 });
+    await openBlueprint(page, 'slow_luau');
+    const stats = await waitUiStats(page, 'panel', {
+      minFrames: 1,
+      expectErrorCard: true,
+      expectCodes: [PROGRAM_UI_OVER_LIMITS],
+    }, consoleLines);
+    expect(stats.message).toContain('step limit');
     expect(pageErrors).toEqual([]);
   });
 
@@ -1121,6 +1161,10 @@ local function draw(ctx: UiContext): ()
     local w = sources.tensor("weights")
     if w == nil or #w.shape ~= 2 or w.shape[1] ~= 2 or w.shape[2] ~= 2 or w.values[4] ~= 4.0 then
         error("unexpected tensor data")
+    end
+    local steps = w.steps
+    if steps == nil or #steps ~= 2 or steps[1] ~= 0 or steps[2] ~= 12 then
+        error("unexpected tensor row steps")
     end
     local tb = sources.table("metrics")
     if tb == nil or #tb.columns ~= 2 or #tb.rows ~= 2 or tb.rows[2][1] ~= "val" or tb.rows[2][2] ~= 0.5 then
@@ -1173,7 +1217,8 @@ return { draw = draw }
     const inspectorData = ready('inspector', 'ui', {
       series: {},
       tensors: {
-        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]), truncated: false },
+        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]),
+          steps: f64([0, 12]), truncated: false },
       },
       tables: {
         metrics: { columns: ['split', 'loss'], rows: [['train', 1.25], ['val', 0.5]], total_rows: 2, truncated: false },
@@ -1265,6 +1310,71 @@ return { draw = draw }
     expect(finalState.uiPieces.inspector.stats.pickValue.index).toBe(5);
     expect(finalState.uiPieces.follower.stats.errorCard).toBe(false);
     expect(finalState.uiPieces.follower.stats.selections.inspector.index).toBe(5);
+
+    const traceRows = 8_192;
+    const traceClasses = 10;
+    const traceWireLimit = 65_536;
+    const traceShape = [traceRows, traceClasses];
+    const traceValues = Float32Array.from({ length: traceRows * traceClasses }, (_, i) => i / 8 - 32);
+    const traceSteps = Array.from({ length: traceRows }, (_, i) => 23 + 3 * i + Math.floor(i / 2));
+    const traceScript = `--!strict
+local checked = false
+local function draw(_ctx: UiContext): ()
+    ui.text("Retained Digit Trace")
+    if checked then
+        state.set("trace_checked", true)
+        return
+    end
+    if sources.tensor_step("trajectory") ~= ${traceSteps[traceRows - 1]} or
+       sources.tensor_generation == nil or sources.tensor_generation("trajectory") ~= 7 then
+        error("unexpected retained trace binding")
+    end
+    local trace = sources.tensor("trajectory")
+    if trace == nil or trace.dtype ~= "f32" or trace.truncated ~= false or trace.generation ~= 7 or
+       #trace.shape ~= 2 or trace.shape[1] ~= ${traceRows} or trace.shape[2] ~= ${traceClasses} or
+       #trace.values ~= ${traceValues.length} then
+        error("unexpected retained trace tensor")
+    end
+    for i, value in ipairs(trace.values) do
+        if value ~= (i - 1) / 8 - 32 then error("unexpected trace value at " .. tostring(i)) end
+    end
+    local steps = trace.steps
+    if steps == nil or #steps ~= ${traceRows} then error("missing retained trace steps") end
+    for i, step in ipairs(steps) do
+        local row = i - 1
+        if step ~= 23 + 3 * row + math.floor(row / 2) then
+            error("unexpected trace step at " .. tostring(i))
+        end
+    end
+    checked = true
+    state.set("trace_checked", true)
+end
+return { draw = draw }
+`;
+    const traceMock = standaloneUiMock('ui_full_trace', 'trace', 'Retained Digit Trace', traceScript, {}, false);
+    const tracePanel = traceMock.data.ui_full_trace.trace;
+    tracePanel.data.step = traceSteps[traceRows - 1];
+    tracePanel.data.bound_sources = [
+      { source: 'digit_trajectory', slot: 'trajectory', state: 'ready', step: tracePanel.data.step },
+    ];
+    tracePanel.data.tensors = {
+      trajectory: { shape: traceShape, dtype: 'f32', generation: 7,
+        values: f64(traceValues.subarray(0, traceWireLimit)), steps: f64(traceSteps), truncated: true },
+    };
+    tracePanel.data.raw_sources = {
+      trajectory: { source: 'digit_trajectory', shape: traceShape, dtype: 'f32',
+        base64: Buffer.from(traceValues.buffer).toString('base64') },
+    };
+    mock.blueprints.ui_full_trace = traceMock.blueprints.ui_full_trace;
+    mock.data.ui_full_trace = traceMock.data.ui_full_trace;
+    await openBlueprint(page, 'ui_full_trace');
+    const traceStats = await waitUiStats(page, 'trace', {
+      minFrames: 1, expectErrorCard: false, expectStates: { trace_checked: true },
+    }, consoleLines);
+    expect(traceStats.state).toBe('ready');
+    expect(traceStats.sourcesBound).toBe(1);
+    expect(traceStats.sourcesReady).toBe(1);
+    expect(traceStats.widgetsDrawn).toBeGreaterThan(0);
 
     const allowed = mock.requests.every((r) =>
       r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),

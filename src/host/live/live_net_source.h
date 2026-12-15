@@ -114,6 +114,8 @@ public:
     virtual bool pending() const = 0;
     // What the connection is doing, for a status line ("" when all is well).
     virtual std::string problem() const = 0;
+    // For display only. Use the first nonempty, public text or the endpoint without its query.
+    virtual std::string display_text(const std::string& text, const std::string& fallback = {}) const = 0;
 
     // 3.2 draft, GPU programs. Whether a PROGRAM may go out now: attached to
     // a session whose server and producer announced `programs`; *why says

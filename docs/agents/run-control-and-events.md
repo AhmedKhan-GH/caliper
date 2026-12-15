@@ -14,7 +14,7 @@ The run commands act on the script attached to the app. The app sends each reque
 | `run.set_param` | `name`, `value` | `name`, `value`, `pending` |
 | `run.action` | `name` | `name`, `queued` |
 | `run.pause` | `op` (`pause`, `resume` or `step`), `count` (1 to 1,000,000, for `step`) | `op`, `state` |
-| `run.eval` | `values` (1 to 16,384 finite numbers), optional `shape` (1 to 8 positive integers), or `request_id` | `request_id`, `pending`, `result` |
+| `run.eval` | `values`, `buffer`, or `source` (1 to 4,194,304 finite `float32` elements), optional `shape`, `expand`, `key`, `reply`, `tag`, or `request_id` | `request_id`, `pending`, `result` |
 
 `run.state` changes nothing. Its `state` is `none` before the first step of the script, then `running`, `pausing`, `paused`, `stepping` or `finished`. The key `step` is the count of `caliper.step()` calls, or null before the first one. The key `steps_left` counts the steps that remain while the run steps, and it is null otherwise. Each entry of `params` has `name`, `type` (`number`, `integer`, `boolean` or `choice`), `value`, `pending`, and when the script gave them, `min`, `max`, `log`, `choices` and `help`. Each entry of `actions` has `name`, `help`, `running` and `queued`. The keys `script` and `why_not` are absent when they do not apply.
 
@@ -33,7 +33,9 @@ The mutating run commands (`run.set_param`, `run.action`, and `run.pause`) have 
 | Read only | Refused with `command.denied` |
 | Allow all | Runs |
 
-The card states the change and the script, such as "Set parameter lr to 0.005 in train.py. The change applies at the next step." Its buttons are Allow, Allow for this session, Always allow, and Deny. For `run.set_param` and `run.action`, the two rule buttons name the target, such as "Always allow changes of lr". The rule uses the key `run.set_param:lr` in `agent-permissions.json`. Thus a rule allows one parameter or one action rather than the whole command. The key for `run.pause` is the command name. Sliders and buttons in your own blueprint send values directly, thus they show no card.
+The card states the change and the script, such as "Set parameter lr to 0.005 in train.py. The change applies at the next step." Its buttons are `Allow once`, `Allow <words> for this session` (or `Allow always for this session` without a target), `Always allow`, and `Deny`. For `run.set_param` and `run.action`, both rule buttons name the target, such as "Allow changes of lr for this session" and "Always allow changes of lr".
+
+The saved rule uses a target key such as `run.set_param:lr` in `agent-permissions.json`. Thus one rule covers one parameter or action rather than the whole command. The key for `run.pause` is the command name. Sliders and buttons in your own blueprint send values directly, thus they show no card.
 
 ## Run Command Errors
 
@@ -54,7 +56,7 @@ A script allows control when it starts its server with `caliper.serve(control=Tr
 
 ## Read-Only Model Evaluation
 
-The command `run.eval` (`run_eval` in Caliper MCP and `cmd.run("run.eval", ...)` in `ui.luau`) evaluates a custom input tensor on the watched model. It accepts `values`, a Luau `buffer`, or a `source` slot reference, up to `4,194,304` finite `float32` elements (`16 MiB`, `eval_input_elements_max` in `registry/limits.toml`). An optional `shape` holds 1 to `8` positive integers whose product matches the element count. When `shape` is absent, the shape defaults to `[count]` for arrays and buffers, or to the resolved source shape for `source`. Passing `request_id` alone polls a retained reply without another forward pass.
+The command `run.eval` (`run_eval` in Caliper MCP and `cmd.run("run.eval", ...)` in `ui.luau`) evaluates a custom input tensor on the watched model. It accepts `values`, a Luau `buffer`, or a `source` slot reference, up to `4,194,304` finite `float32` elements (`16 MiB`, `eval_input_elements_max` in `registry/limits.toml`). An optional `shape` holds 1 to `8` positive integers whose product matches the element count. When `shape` is absent, the shape defaults to `[count]` for arrays and buffers, or to the resolved source shape for `source`. Optional `reply`, `expand`, `key`, and `tag` arguments select `scores` output, on-device `occlude` or `affine` batches, a per-key reply view, and a reply tag. When you send `request_id` alone, the command polls a retained reply without another forward pass.
 
 For payloads up to `16,384` elements, the builder encodes little-endian IEEE-754 `float32` bytes into base64 chunks of `4,096` bytes (`data_b64`). For larger payloads such as a `3x512x512` tensor (`3 MiB`), the builder sends raw little-endian `float32` bytes as a Caliper Net v3.2 binary `Section` named `"input"` on the `Control` frame. `CommandJournal` stores compact tensor metadata (`buffer_bytes` and `shape`, or `source` and `shape`) on both success and error paths rather than full float arrays. A `3x512x512` `run.eval` buffer call records a `213 B` journal entry in `0.285 ms`.
 

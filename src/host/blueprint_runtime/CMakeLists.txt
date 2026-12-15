@@ -32,7 +32,9 @@ add_library(caliper_blueprint_runtime STATIC
     component_kit.cpp
     ${CMAKE_SOURCE_DIR}/src/host/live/ui_scene_host.cpp)
 target_include_directories(caliper_blueprint_runtime PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
-target_link_libraries(caliper_blueprint_runtime PUBLIC libcaliper caliper_builder_session caliper_sternbild_ui caliper_ui_imgui)
+target_link_libraries(caliper_blueprint_runtime
+    PUBLIC libcaliper caliper_builder_session caliper_sternbild_ui caliper_ui_imgui
+    PRIVATE caliper_audio_engine)
 set_target_properties(caliper_blueprint_runtime PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
     target_compile_options(caliper_blueprint_runtime PRIVATE -Wall -Wextra)
@@ -83,6 +85,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_pixels.cpp
         tests/test_blueprint_entities.cpp
         tests/test_blueprint_transport.cpp
+        tests/test_blueprint_audio.cpp
         tests/test_blueprint_annotations.cpp
         tests/test_component_kit.cpp
         tests/test_label_layout.cpp
@@ -150,9 +153,4 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     set_tests_properties(caliper_blueprint_runtime_gpu_nightly PROPERTIES
         LABELS "builder;blueprint_runtime;nightly" TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu_nightly")
-
-    add_executable(caliper_ui_gpu_bench EXCLUDE_FROM_ALL
-        ${CMAKE_SOURCE_DIR}/tests/ui_piece/bench_ui_gpu.cpp)
-    target_link_libraries(caliper_ui_gpu_bench PRIVATE caliper_blueprint_runtime)
-    set_target_properties(caliper_ui_gpu_bench PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 endif()

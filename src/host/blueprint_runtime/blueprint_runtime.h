@@ -34,6 +34,7 @@
 // Threads: everything here runs on the frame thread, where the ImGui context
 // is. resolve() of the source runs there too, when the blueprint or the data
 // changed; nothing else is resolved per frame.
+#include "audio/audio_engine.h"
 #include "blueprint_runtime/blueprint_layout.h"
 #include "blueprint_runtime/blueprint_prepare.h"
 #include "ui_piece/ui_imgui.h"
@@ -328,7 +329,7 @@ std::map<std::string, double> slow_program_panels(const caliper_builder::bluepri
 
 class BlueprintRuntime {
 public:
-    explicit BlueprintRuntime(BlueprintTextures& textures);
+    explicit BlueprintRuntime(BlueprintTextures& textures, bool live_pieces = false);
     ~BlueprintRuntime();
     BlueprintRuntime(const BlueprintRuntime&) = delete;
     BlueprintRuntime& operator=(const BlueprintRuntime&) = delete;
@@ -543,6 +544,11 @@ public:
     // and StepHistory (idempotent when already applied during draw()).
     void flush_ui_state_writes();
 
+    // Stops and closes the desktop AudioEngine (no-op when disabled or Emscripten).
+    void shutdown_audio();
+    bool audio_playing() const;
+    double audio_position() const;
+
 private:
     struct Entry {
         caliper_builder::blueprint::Panel panel;   // the fragment the data was resolved for
@@ -621,6 +627,7 @@ private:
     SceneLayer scene_layer_;
     std::unique_ptr<SceneStates> scenes_;
     std::unique_ptr<UiPanelStates> ui_states_;
+    caliper_audio::AudioEngine audio_engine_;
     std::optional<Scope> scope_;          // the scope of phases_; unset before the first draw
     std::uint64_t instrument_ = 0;        // raised by clear_blueprint
     std::map<std::string, BlueprintPanelPhase> phases_;   // by panel id; a panel not here is Loading

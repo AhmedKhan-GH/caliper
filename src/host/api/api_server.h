@@ -137,6 +137,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -152,7 +153,32 @@ constexpr size_t kMaxCommandBody = size_t(1) << 20;
 
 // ---- routing --------------------------------------------------------------------------
 
-enum class Route { None, Info, Instruments, Launch, Capture, Stream, McpConnection, Commands, Command, Approval, BlueprintPage, BlueprintAsset, Session };
+enum class Route { None, Info, Instruments, Launch, Capture, Stream, McpConnection, Commands, Command, Approval, BlueprintPage, BlueprintAsset, Session, Audio };
+
+// The binary audio clip endpoint (gated by CALIPER_AUDIO=1).
+inline constexpr char kAudioPath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/audio";
+
+struct AudioQuery {
+    std::string source;
+    int64_t step = 0;
+};
+// Validates raw query string for GET /v0/audio?source=<id>&step=<step>.
+bool parse_audio_query(const std::string& raw_query, AudioQuery* out, std::string* err = nullptr);
+
+struct AudioClip {
+    uint32_t sample_rate = 0;   // Hz in [8000, 192000]
+    int32_t channels = 0;       // 1 or 2
+    int64_t frames = 0;         // >= 1
+    int64_t step = 0;           // >= 0
+    std::string pcm_bytes;      // raw little-endian float32 PCM (frames * channels * 4 bytes)
+};
+
+struct AudioLookupResult {
+    int status = 404;           // 200 on hit, else 404 / 413 / ...
+    std::string error;          // JSON error message when status != 200
+    AudioClip clip;
+};
+using AudioLookup = std::function<AudioLookupResult(const std::string& source, int64_t step)>;
 
 // The blueprint page's path, and the commands a request with the viewer token may run.
 inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint";
@@ -277,12 +303,16 @@ struct Verdict {
     bool viewer = false;   // the request carries the viewer token
     // Session: the launch code or the session token that the request carries.
     std::string session_credential;
+    // Audio: validated query parameters for GET /v0/audio.
+    std::string audio_source;
+    int64_t audio_step = 0;
     // Command: the request came with the token and a Content-Length within
     // kMaxCommandBody, so its body is read even when a later check (415, the
     // origin's 400) refuses it, and the refusal reaches the client before the
     // connection closes.
     bool body_ok = false;
 };
+Verdict check(const caliper_net::HttpRequest& r, const TokenTable& tokens, bool command_layer, bool audio_enabled);
 Verdict check(const caliper_net::HttpRequest& r, const TokenTable& tokens, bool command_layer = false);
 // The same with the person's token (api) and a viewer token alone.
 Verdict check(const caliper_net::HttpRequest& r, const std::string& token, bool command_layer = false,
@@ -311,6 +341,11 @@ struct Options {
     // The stream's hub forwards viewers' controls (wire protocol 3.1) only with
     // this (--allow-control with --api); off by default, as in caliper serve.
     bool allow_control = false;
+    // Enable audio capability on the embedded hub, POST /v0/session, and GET /v0/audio.
+    // When nullopt (default), reads caliper_audio::enabled() dynamically.
+    std::optional<bool> audio;
+    // Optional direct clip lookup for GET /v0/audio; when unset, routes through Call::Kind::Audio.
+    AudioLookup lookup_audio;
     // Not empty: the app cannot read its frame back, and GET /v0/capture.png
     // answers 501 with this reason without asking the frame thread.
     std::string capture_unavailable;
@@ -349,10 +384,12 @@ struct Options {
 
 // What the frame thread is asked to do.
 struct Call : CommandSource {
-    enum class Kind { Instruments, Launch, Capture };
+    enum class Kind { Instruments, Launch, Capture, Audio };
     uint64_t ticket = 0;
     Kind kind = Kind::Instruments;
     std::string instrument_id;   // Launch
+    std::string audio_source;    // Audio
+    int64_t audio_step = 0;      // Audio
 };
 
 struct Stats {
@@ -419,6 +456,10 @@ public:
     // Answers a Capture call with the frame: w x h tightly packed RGBA8, which
     // the encoder thread turns into the PNG.
     void reply_capture(uint64_t ticket, uint32_t w, uint32_t h, std::vector<uint8_t> rgba);
+    // Answers an Audio call with raw little-endian float32 PCM and metadata headers.
+    void reply_audio(uint64_t ticket, AudioClip clip);
+    // Installs or replaces a direct audio clip lookup handler (thread-safe).
+    void set_audio_lookup(AudioLookup lookup);
     // take() also hands the command requests and approval lookups that wait
     // to the command gateway, and answers the commands it has answered; it
     // returns only the calls above.
@@ -448,6 +489,7 @@ private:
     void end_session_at_reuse(const std::string& code);
     uint64_t session_generation() const;
     uint64_t now_ms() const;
+    bool audio_active() const;
     // Under issued_mu_: a new random token that no other token equals.
     std::string fresh_token_locked() const;
     // Under issued_mu_: clears the browser session; true when anything was live.
@@ -466,6 +508,7 @@ private:
         uint64_t generation = 0;
     } browser_;
     std::shared_ptr<CommandGateway> gateway_;
+    AudioLookup audio_lookup_;
     std::unique_ptr<Impl> impl_;
 };
 

@@ -32,11 +32,12 @@ void open_local(const LocalOptions& opts = {});
 void close_local();
 
 bool Session::local_open() const;
+bool Session::local_attached() const;
 std::string Session::local_session() const;
 std::string Session::local_session_file() const;
 ```
 
-`open_local()` opens a POSIX shared-memory live session on macOS and throws `std::runtime_error` on other platforms. `close_local()` closes the local segments and leaves any active WebSocket transport open. Status queries (`local_open()`, `local_session()`, and `local_session_file()`) are methods on `Session`.
+`open_local()` opens a POSIX shared-memory live session on macOS and Linux. It throws `std::runtime_error` on other platforms. `close_local()` closes the local segments and leaves any active WebSocket transport open. Use `local_attached()` to check the local heartbeat independently of network viewers. The Linux trainer uses this check in `--mode attach`.
 
 | Field in `LocalOptions` | Type | Default | Purpose |
 |---|---|---|---|
@@ -69,6 +70,7 @@ int Session::attached() const;
 | `session_id` | `std::string` | empty | Session identifier (auto-generated `clp-<pid>-<hex>` when empty) |
 | `control` | `bool` | `true` | Allow connected loopback clients to issue run-control mutations |
 | `programs` | `bool` | `true` | Advertise GPU derive program support in `WELCOME` |
+| `audio` | `std::optional<bool>` | unset | Enable or force off Wire 3.2 `audio` negotiation (reads `CALIPER_AUDIO` when unset) |
 | `max_connections` | `int` | `64` | Maximum concurrent TCP connections (`kDefaultMaxConnections`) |
 | `series_retain` | `size_t` | `1048576` | Retained float history per series (`kSeriesNetworkRetain`, floor `4096`) |
 | `assets_dir` | `std::string` | empty | Optional folder of static Caliper Web files served over HTTP |
@@ -94,4 +96,5 @@ bool Session::wait_connected(int timeout_ms = kDefaultWaitConnectedMs) const;
 | `session_id` | `std::string` | empty | Proposed session ID (hub appends `-2`, `-3` on live collision) |
 | `control` | `bool` | `true` | Accept run controls forwarded by a hub started with `--allow-control` |
 | `programs` | `bool` | `true` | Advertise GPU derive program support to the hub |
+| `audio` | `std::optional<bool>` | unset | Enable or force off Wire 3.2 `audio` negotiation (reads `CALIPER_AUDIO` when unset) |
 | `series_retain` | `size_t` | `1048576` | Retained float history per series (`kSeriesNetworkRetain`, floor `4096`) |

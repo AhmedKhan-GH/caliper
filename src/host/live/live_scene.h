@@ -320,6 +320,7 @@ public:
                    highlight == other.highlight && selectable == other.selectable;
         }
     };
+    caliper_draw::KeyMasks* key_masks() const { return key_masks_; }
     void set_key_masks(caliper_draw::KeyMasks* masks) {
         if (key_masks_ == masks) return;
         key_mask_consumers_.clear();

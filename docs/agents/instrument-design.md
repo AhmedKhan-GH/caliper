@@ -110,7 +110,7 @@ Measure labels with `canvas.text_size` and keep them inside their region. Prefer
 
 Draw a defined state for absent, empty, non-finite, constant, and truncated data. Name a missing source and the action that supplies it. Keep valid evaluation results visible during a later request.
 
-Use the [resource limits](../development/ui-pieces.md#resource-limits) as runaway guards. A guard preserves the last good frame, retries after collection, then shows an error card if the retry fails. The 16 ms rule is a check of frame quality. It does not replace the 100 ms runtime watchdog.
+Use the [resource limits](../development/ui-pieces.md#resource-limits) as runaway guards. A guard preserves the last good frame, retries after collection, then shows an error card if the retry fails. The 16 ms rule is a check of frame quality. No time limit stops a slow frame: it draws and shows the slow-frame mark.
 
 ## Offscreen Self-Check
 

@@ -22,6 +22,13 @@
 // reads (controls.ts).
 
 import {
+  WebAudioPlayer,
+  isBrowserAudioEnabled,
+  type AudioAction,
+  type AudioSourceMeta,
+  type UiAudioInfo,
+} from '../audio/player.js';
+import {
   CONTROL_NOT_CLOSABLE,
   CONTROL_NOT_FOUND,
   INSTRUMENT_NOT_FOUND,
@@ -68,7 +75,7 @@ function pruneClosed(node: LayoutNode | null, closed: Set<string>): LayoutNode |
  * this page's memory, with its asset token for the files' addresses
  * (session.ts). main.ts fills them before start().
  */
-export interface PageCredentials { token: string; assetToken: string; origin: 'viewer' | 'ui' }
+export interface PageCredentials { token: string; assetToken: string; origin: 'viewer' | 'ui'; audio?: boolean }
 
 /** POST /v0/commands/<name> with the page's token; the server takes the origin from the token. */
 export async function command(base: URL, token: string, name: string, args: Record<string, unknown>,
@@ -137,6 +144,7 @@ export interface BlueprintPageState {
   /** The page's own state, cursor, and picks, which never reach the app. */
   localState: Record<string, unknown>;
   localCursor: CursorInfo | null;
+  audio: UiAudioInfo | null;
   picks: { panel: string; detail: ProgramPick }[];
   tabs: { path: string; labels: string[]; active: number }[];
   requests: number;
@@ -160,10 +168,14 @@ export class BlueprintPage {
   private requests = 0;
   private timer = 0;
   private animId = 0;
+  private audioRafId = 0;
   private notOpen = false;
   private runProgress: RunProgress | null = null;
   private localCursor: CursorInfo | null = null;
+  private lastIncomingCursor: CursorInfo | null = null;
   private lastSeenLatest: number | null = null;
+  private audioPlayer: WebAudioPlayer | null = null;
+  private readonly panelAudioSources = new Map<string, Record<string, AudioSourceMeta>>();
   private readonly lastPanelProgress = new Map<string, PanelProgress>();
   private readonly startedAtMs = performance.now();
   readonly programs: ProgramViews;
@@ -188,7 +200,9 @@ export class BlueprintPage {
       this.programs.localPicks,
       (cursor) => {
         this.localCursor = { ...cursor, steps: Array.isArray(cursor.steps) ? [...cursor.steps] : [] };
-        this.programs.setCursor(cursor.step, cursor.live);
+        const effectiveStep = cursor.live && cursor.has_history ? cursor.latest : cursor.step;
+        this.programs.setCursor(effectiveStep, cursor.live);
+        this.audioPlayer?.setStep(effectiveStep);
         for (const { id } of this.layout.panels) {
           const entry = this.entry(id);
           if (!cursor.live && entry.prepared?.shownStep != null && entry.prepared.shownStep > cursor.step) {
@@ -199,7 +213,9 @@ export class BlueprintPage {
         }
         this.redraw();
       },
+      (panelId, actionsJson) => this.handleUiAudio(panelId, actionsJson),
     );
+    this.setAudioEnabled(credentials.audio === true);
     new ResizeObserver(() => this.redraw()).observe(parts.area);
     parts.canvas.addEventListener('click', (e) => this.onClick(e));
     parts.canvas.addEventListener('mousemove', (e) => this.onMove(e));
@@ -280,7 +296,157 @@ export class BlueprintPage {
     return !!st && st !== 'ready' && st !== 'idle' && st !== 'error';
   }
 
+  /** Active WebAudio player when both ?audio=1 and host session audio === true hold, else null. */
+  get audio(): WebAudioPlayer | null {
+    return this.audioPlayer;
+  }
+
+  /** Enables or disables browser audio playback based on the dual off-by-default gate. */
+  setAudioEnabled(sessionAudio: boolean): void {
+    const search = typeof window !== 'undefined' && window.location.search ? window.location.search : this.base.search;
+    const active = isBrowserAudioEnabled(search, sessionAudio);
+    this.uiPieces.setAudioEnabled(active);
+    if (!active) {
+      this.stopAudioPump();
+      if (this.audioPlayer) {
+        void this.audioPlayer.dispose();
+        this.audioPlayer = null;
+      }
+      this.panelAudioSources.clear();
+      return;
+    }
+    if (!this.audioPlayer) {
+      this.audioPlayer = new WebAudioPlayer({
+        base: this.base,
+        token: () => this.credentials.token,
+        apiPrefix: HTTP_API_PREFIX,
+        sessionAudio: true,
+        search,
+        onChange: () => {
+          this.pushAudioInfoToUi();
+          this.syncAudioPump();
+        },
+        onError: (err, source) => {
+          console.warn('[caliper-audio]', source ? `${source}:` : '', err.message);
+        },
+      });
+    } else {
+      this.audioPlayer.setSessionAudio(true);
+    }
+    this.pushAudioInfoToUi();
+    this.syncAudioPump();
+  }
+
+  private pushAudioInfoToUi(): void {
+    if (!this.audioPlayer?.enabled) return;
+    this.uiPieces.feedUiAudio(JSON.stringify(this.audioPlayer.uiAudioInfo()));
+  }
+
+  private syncAudioPump(): void {
+    if (this.audioPlayer?.playing()) {
+      if (!this.audioRafId) {
+        const tick = () => {
+          this.audioRafId = 0;
+          if (!this.audioPlayer?.playing()) {
+            this.pushAudioInfoToUi();
+            return;
+          }
+          this.pushAudioInfoToUi();
+          this.audioRafId = requestAnimationFrame(tick);
+        };
+        this.audioRafId = requestAnimationFrame(tick);
+      }
+    } else {
+      this.stopAudioPump();
+    }
+  }
+
+  private stopAudioPump(): void {
+    if (this.audioRafId) {
+      cancelAnimationFrame(this.audioRafId);
+      this.audioRafId = 0;
+    }
+  }
+
+  private handleUiAudio(_panelId: string, actionsJson: string): void {
+    if (!this.audioPlayer?.enabled) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(actionsJson);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) return;
+    const actions: AudioAction[] = [];
+    let hasPlay = false;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as { kind?: unknown; source?: unknown; seconds?: unknown };
+      if (obj.kind !== 'play' && obj.kind !== 'pause' && obj.kind !== 'seek') continue;
+      if (obj.kind === 'play') hasPlay = true;
+      actions.push({
+        kind: obj.kind,
+        ...(typeof obj.source === 'string' && obj.source.length > 0 ? { source: obj.source } : {}),
+        ...(typeof obj.seconds === 'number' && Number.isFinite(obj.seconds) ? { seconds: obj.seconds } : {}),
+      });
+    }
+    if (actions.length === 0) return;
+
+    if (hasPlay) {
+      const cur = this.localCursor ?? this.lastIncomingCursor;
+      if (cur && (cur.live || cur.playing)) {
+        const pinnedStep = cur.live && cur.has_history ? cur.latest : cur.step;
+        this.localCursor = {
+          ...cur,
+          step: pinnedStep,
+          live: false,
+          playing: false,
+          steps: Array.isArray(cur.steps) ? [...cur.steps] : [],
+        };
+        this.programs.setCursor(pinnedStep, false);
+        this.uiPieces.pinCursor(pinnedStep);
+      }
+    }
+
+    this.audioPlayer.applyActions(actions);
+    this.pushAudioInfoToUi();
+    this.syncAudioPump();
+    this.redraw();
+  }
+
+  private syncPanelAudioSources(panelId: string, rawUi: UiPiecePayload | null): void {
+    if (!this.audioPlayer?.enabled) return;
+    const rawSources = rawUi?.audio_sources;
+    if (rawSources && typeof rawSources === 'object' && Object.keys(rawSources).length > 0) {
+      const normalized: Record<string, AudioSourceMeta> = {};
+      const fallbackStep = typeof rawUi?.step === 'number' && Number.isFinite(rawUi.step)
+        ? Math.trunc(rawUi.step)
+        : (this.localCursor ? (this.localCursor.live ? this.localCursor.latest : this.localCursor.step) : null);
+      for (const [slot, meta] of Object.entries(rawSources)) {
+        if (!meta || typeof meta !== 'object') continue;
+        const step = typeof meta.step === 'number' && Number.isFinite(meta.step) ? meta.step : (fallbackStep ?? 0);
+        normalized[slot] = { ...meta, slot: meta.slot || slot, step };
+      }
+      this.panelAudioSources.set(panelId, normalized);
+    } else {
+      this.panelAudioSources.delete(panelId);
+    }
+    this.syncMergedAudioSources();
+  }
+
+  private syncMergedAudioSources(): void {
+    if (!this.audioPlayer?.enabled) return;
+    const merged: Record<string, AudioSourceMeta> = {};
+    for (const sources of this.panelAudioSources.values()) {
+      for (const [slot, meta] of Object.entries(sources)) {
+        merged[slot] = meta;
+      }
+    }
+    void this.audioPlayer.syncSources(merged);
+  }
+
   start(): void {
+    this.setAudioEnabled(this.credentials.audio === true);
     if (!this.instrument) {
       void this.listInstruments();
       return;
@@ -300,6 +466,12 @@ export class BlueprintPage {
       cancelAnimationFrame(this.animId);
       this.animId = 0;
     }
+    this.stopAudioPump();
+    if (this.audioPlayer) {
+      void this.audioPlayer.dispose();
+      this.audioPlayer = null;
+    }
+    this.panelAudioSources.clear();
   }
 
   /** Without an instrument in the address, the page lists the workspace's saved instruments as links. */
@@ -389,12 +561,17 @@ export class BlueprintPage {
       this.syncLockButton();
       this.key = new ColorKey(this.blueprint);
       this.localCursor = null;
+      this.lastIncomingCursor = null;
       this.lastSeenLatest = null;
       this.programs.clearCursor();
       this.uiPieces.clearCursor();
       this.programs.setBlueprint(this.blueprint);
       this.uiPieces.setBlueprint(this.blueprint);
       for (const id of [...this.panels.keys()]) if (!findPanel(this.blueprint, id) && !findControl(this.blueprint, id)) this.panels.delete(id);
+      for (const id of [...this.panelAudioSources.keys()]) {
+        if (!findPanel(this.blueprint, id)) this.panelAudioSources.delete(id);
+      }
+      this.syncMergedAudioSources();
       const t = this.blueprint.instrument?.title || this.instrument;
       this.parts.title.textContent = t;
       document.title = `${t} · ${PRODUCTS.web.title}`;
@@ -422,10 +599,12 @@ export class BlueprintPage {
     const incomingSteps = Array.isArray(incoming.steps) ? [...incoming.steps] : [];
     const hasHistory = Boolean(incoming.has_history || incomingSteps.length > 0);
     const latest = typeof incoming.latest === 'number' && Number.isFinite(incoming.latest) ? incoming.latest : null;
+    this.lastIncomingCursor = { ...incoming, has_history: hasHistory, steps: incomingSteps };
     if (this.lastSeenLatest !== null && (!hasHistory || (latest !== null && latest < this.lastSeenLatest))) {
       // Run restarted or forked to an earlier latest step: clear page-local cursor and cached resource rings.
       this.localCursor = null;
       this.lastSeenLatest = null;
+      this.audioPlayer?.setStep(null);
       this.uiPieces.clearCursor();
       this.uiPieces.clearResources();
       this.programs.clearCursor();
@@ -436,13 +615,16 @@ export class BlueprintPage {
     }
     const liveStep = hasHistory && latest !== null ? latest : incoming.step;
     if (!this.localCursor) {
-      this.programs.setCursor(incoming.live ? liveStep : incoming.step, incoming.live);
-      this.uiPieces.setCursor(incoming.live ? liveStep : incoming.step, incoming.live);
+      const targetStep = incoming.live ? liveStep : incoming.step;
+      this.programs.setCursor(targetStep, incoming.live);
+      this.uiPieces.setCursor(targetStep, incoming.live);
+      this.audioPlayer?.setStep(targetStep);
       return;
     }
     if (this.localCursor.live && !this.localCursor.playing) {
       this.programs.setCursor(liveStep, true);
       this.uiPieces.setCursor(liveStep, true);
+      this.audioPlayer?.setStep(liveStep);
       this.localCursor = {
         ...incoming,
         step: liveStep,
@@ -469,6 +651,7 @@ export class BlueprintPage {
       this.programs.setCursor(step, false);
       this.uiPieces.clampHeldCursor(first);
       this.uiPieces.setCursor(step, false);
+      this.audioPlayer?.setStep(step);
     }
   }
 
@@ -538,6 +721,9 @@ export class BlueprintPage {
             else delete uiPayload.run_state;
             e.prepared.uiPiece = uiPayload;
             this.uiPieces.update(panel!, uiPayload);
+            if (this.audioPlayer?.enabled) {
+              this.syncPanelAudioSources(panel!.id, rawUi);
+            }
           }
         }
       }
@@ -892,6 +1078,7 @@ export class BlueprintPage {
       uiPieces: this.uiPieces.debug(),
       localState: { ...this.programs.localState },
       localCursor: this.localCursor ? { ...this.localCursor, steps: [...this.localCursor.steps] } : null,
+      audio: this.audioPlayer?.enabled ? this.audioPlayer.uiAudioInfo() : null,
       picks: [...this.programs.picks],
       requests: this.requests,
     };

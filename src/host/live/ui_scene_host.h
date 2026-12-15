@@ -5,10 +5,12 @@
 // identical camera math, GPU batching, [draw] program hosting, and picking.
 
 #include "ui_piece/ui_imgui.h"
+#include "ui_piece/ui_piece_render_owner.h"
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -28,7 +30,7 @@ namespace caliper_live_views {
 
 class SceneView;
 
-class UiSceneHost final : public caliper_ui::UiSceneProvider {
+class UiSceneHost final : public caliper_ui::UiSceneProvider, public caliper_ui::UiPieceProjectionSource {
 public:
     struct BorrowedScene {
         SceneView* view = nullptr;
@@ -81,6 +83,10 @@ public:
     // Releases all owned SceneView GPU resources. Must be called BEFORE the
     // underlying caliper_gfx::Backend is destroyed.
     void reset();
+    // Each live piece can suspend a viewport between renderer requests.
+    std::unique_ptr<UiSceneHost> make_piece_host() const;
+    void retire_piece() override;
+
 
     // Returns the SceneView for an active (panel_id, viewport_id) pair, or nullptr.
     SceneView* viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
@@ -95,6 +101,11 @@ public:
     void flush_key_masks();
     bool begin_key_mask_frame() override;
     void finish_key_mask_frame(bool commit) override;
+    void skip_key_mask_merge(const std::set<std::string>& spaces) override;
+    std::set<std::string> mutated_key_mask_spaces() const override;
+    std::shared_ptr<const void> capture_key_mask_selection(const std::string& space) override;
+    void apply_captured_key_mask(const std::string& space,
+                                 const std::shared_ptr<const void>& capture) override;
     std::uint64_t key_mask_readback_bytes() const override;
     std::uint64_t key_mask_memory() const override;
     std::shared_ptr<const caliper_pick::MaskSnapshot> key_mask_snapshot(std::string_view space) override;
@@ -155,6 +166,7 @@ public:
     void abort_viewport() override;
 
 private:
+    std::unique_ptr<const caliper_ui::UiPieceProjection> piece_projection() const override;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

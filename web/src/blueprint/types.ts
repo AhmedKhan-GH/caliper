@@ -2,7 +2,10 @@
 // as far as the blueprint page reads it, and the result of the panel.data command
 // (src/builder/include/caliper_builder/session/panel_data.h).
 
+import type { AudioSourceMeta } from '../audio/player.js';
 import type { BlueprintColormapName } from '../render/colormaps.gen.js';
+
+export type { AudioSourceMeta };
 
 export type Primitive = 'series' | 'heatmap' | 'points' | 'histogram' | 'table' | 'image' | 'text' | 'scene' | 'ui';
 
@@ -232,6 +235,7 @@ export interface UiPiecePayload {
   series?: Record<string, UiPieceSeriesSlot>;
   tensors?: Record<string, UiPieceTensorSlot>;
   tables?: Record<string, UiPieceTableSlot>;
+  audio_sources?: Record<string, AudioSourceMeta>;
   step?: number | null;
   cursor_info?: CursorInfo;
 }

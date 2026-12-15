@@ -1,6 +1,7 @@
 nav:
   - Overview: index.md
   - Introduction:
+      - Getting Started: introduction/getting-started.md
       - Installation: introduction/installation.md
       - First Look: introduction/first-look.md
       - Architecture: introduction/architecture.md

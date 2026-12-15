@@ -5,6 +5,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 
 namespace caliper_draw {
@@ -34,14 +35,20 @@ public:
         std::uint64_t used_frame = 0;
     };
 
-    KeyMasks(caliper_gfx::Backend& gfx, const caliper_gfx::ProgramDesc* programs);
+    using Capture = std::shared_ptr<const void>;
+
+    KeyMasks(caliper_gfx::Backend& gfx, const caliper_gfx::ProgramDesc* programs, bool allow_blocking = true);
     ~KeyMasks();
     Space* ensure(const std::string& name, std::uint32_t capacity);
     const std::map<std::string, Space>& spaces() const { return spaces_; }
     std::shared_ptr<const caliper_pick::MaskSnapshot> snapshot(const std::string& name);
     void mirror(const std::string& name, const caliper_pick::MaskSnapshot& copy, std::uint64_t hover_seq, std::uint64_t selection_seq,
                 bool mirror_hover = true, bool mirror_selection = true);
-    std::uint64_t change(Space& space, bool selection = false);
+    Capture capture_selection(const std::string& name);
+    bool has_capture(const Capture& capture) const;
+    bool apply_captured_selection(const std::string& name, const Capture& capture);
+    std::uint64_t change(Space& space, bool selection = false, bool from_mirror = false);
+    const std::set<std::string>& mutated_selection_spaces() const { return frame_mutated_selection_spaces_; }
     bool operation(Space& space, std::uint32_t operation, caliper_gfx::Texture ids = {},
                    std::uint32_t pick_id = 0, int x = -1, int y = -1, caliper_gfx::Buffer keys = {});
     // Native waits only for the script copy, after all GPU highlight passes submit.
@@ -55,13 +62,24 @@ public:
     void finish_frame(bool commit);
 
 private:
+    struct CapturedMask {
+        caliper_gfx::Buffer buffer;
+        std::uint32_t capacity = 0;
+    };
+    struct CaptureToken;
+    void discard_captured(std::uint64_t id);
+
     caliper_gfx::Backend& gfx_;
     caliper_gfx::Program program_;
     caliper_gfx::Pipeline pipeline_;
     caliper_gfx::Texture empty_ids_;
     caliper_gfx::Buffer empty_keys_;
+    std::shared_ptr<int> lifetime_ = std::make_shared<int>(0);
     std::map<std::string, Space> spaces_;
     std::map<std::string, Space> saved_spaces_;
+    std::map<std::uint64_t, CapturedMask> captured_;
+    std::uint64_t next_capture_id_ = 0;
+    std::set<std::string> frame_mutated_selection_spaces_;
     bool frame_active_ = false;
     std::uint64_t version_ = 0, frame_ = 0;
     std::uint64_t readback_bytes_ = 0;

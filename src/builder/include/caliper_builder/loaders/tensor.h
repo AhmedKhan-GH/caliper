@@ -63,6 +63,9 @@ public:
     int rank() const { return static_cast<int>(shape_.size()); }
     uint64_t numel() const { return numel_; }
     uint64_t nbytes() const { return nbytes_; }
+    // Sample rate in Hz for audio PCM tensors, or 0 for non-audio tensors.
+    std::uint32_t sample_rate_hz() const noexcept { return sample_rate_hz_; }
+    void set_sample_rate_hz(std::uint32_t hz) noexcept { sample_rate_hz_ = hz; }
     // False for a default-constructed TensorData, which has no storage.
     bool valid() const { return valid_; }
 
@@ -103,6 +106,7 @@ private:
     bool mapped_ = false;
     std::string file_;
     uint64_t file_offset_ = 0;
+    std::uint32_t sample_rate_hz_ = 0;
 };
 
 struct TensorResult {

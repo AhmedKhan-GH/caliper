@@ -85,9 +85,9 @@ if (!session.wait_connected(5000)) {
 
 `connect()` accepts either `http://` or `ws://` URLs and appends `/v3/stream` and `?token=` when absent. The call returns immediately and reconnects in the background if the hub restarts. Call `session.disconnect()` to detach from the hub while local views stay active, or call `session.close()` at program exit.
 
-## Local Shared Memory on macOS
+## Local Shared Memory
 
-On macOS, a program can open a local POSIX shared-memory session alongside or instead of a WebSocket server:
+On macOS and Linux, a program can open a local POSIX shared-memory session alongside or instead of a WebSocket server:
 
 ```cpp
 caliper::LocalOptions lopts;
@@ -95,7 +95,7 @@ lopts.script = "trainer";
 session.open_local(lopts);
 ```
 
-Caliper App (`F4`) lists that local session automatically from its session file. Call `session.close_local()` or `session.close()` to unlink all segments cleanly.
+On macOS, Caliper App (`F4`) lists that local session from its session file. On Linux, use a [headless reader](live-streaming.md#local-shared-memory) on the same machine. Call `session.close_local()` or `session.close()` to unlink all segments cleanly.
 
 ## Error Reference
 
@@ -104,4 +104,4 @@ Caliper App (`F4`) lists that local session automatically from its session file.
 | Connection refused | Port closed or program exited | Check `session.port()` and keep `Session` alive |
 | HTTP 403 on WebSocket upgrade | Token mismatch | Copy the current `session.stream_url()` token |
 | Control requests return `forbidden` | Control disabled on server or hub | Keep `opts.control = true` and start hub with `--allow-control` |
-| `open_local()` throws `std::runtime_error` | Platform is not macOS | Use `serve()` or `connect()` on Windows and Linux |
+| `open_local()` throws `std::runtime_error` | Unsupported platform, session name in use or no space for the control segment | Check the error and the shared memory space. Use `serve()` or `connect()` on Windows |

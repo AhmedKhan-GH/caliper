@@ -396,9 +396,10 @@ def _active_entry(v) -> bool:
 
 
 def _interventions(v) -> bool:
-    """CONTROLS' ``interventions``: ``points`` (at most ``MAX_POINTS_LISTED``)
-    and ``active`` (at most ``MAX_INTERVENTIONS``)."""
-    return (_obj(v) and _list_of(_point_entry, MAX_POINTS_LISTED)(v.get("points"))
+    """CONTROLS' ``interventions``: optional ``points`` (at most ``MAX_POINTS_LISTED``)
+    and required ``active`` (at most ``MAX_INTERVENTIONS``)."""
+    return (_obj(v)
+            and ("points" not in v or _list_of(_point_entry, MAX_POINTS_LISTED)(v["points"]))
             and _list_of(_active_entry, MAX_INTERVENTIONS)(v.get("active")))
 
 

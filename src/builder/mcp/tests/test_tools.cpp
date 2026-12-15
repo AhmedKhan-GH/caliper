@@ -330,7 +330,7 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
     const std::string b64 = detail::base64_encode(tiny_png());
     const json sample_guards = {
         {"memory_bytes", {{"used", 312000}, {"limit", 67108864}, {"ratio", 312000.0 / 67108864.0}}},
-        {"steps", {{"used", 420}, {"limit", 16000000}, {"ratio", 420.0 / 16000000.0}}},
+        {"commands", {{"used", 3}, {"limit", 256}, {"ratio", 3.0 / 256.0}}},
     };
     const json panel_a = {
         {"id", "stage"},        {"primitive", "ui"},         {"width", 960},
@@ -381,7 +381,7 @@ TEST_CASE("blueprint.check emits one image block per panel and strips png_base64
     CHECK(sc["panels"][1]["id"] == "inspector");
     CHECK(sc["peak_heap_bytes"] == 592000);
     CHECK(sc["heap_growth_bytes"] == 0);
-    CHECK(sc["guard_usage"]["steps"]["used"] == 420);
+    CHECK(sc["guard_usage"]["commands"]["used"] == 3);
     CHECK(sc["replay"].empty());
     CHECK(json::parse(r["content"][2]["text"].get<std::string>()) == sc);
 

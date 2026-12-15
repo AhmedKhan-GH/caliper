@@ -56,9 +56,9 @@ Over `caliper.serve()`, each value of a live series carries the step at which th
 
 ## Series History
 
-A chart over a stamped series shows the recorded values from the first step of the run. This is true when its instrument opens at the start of the run, during training or after the run ends. The live view of a series holds its newest 65,536 values with their steps, and `history` is at most 65,536 steps. In each frame, Caliper gives each source over the series every value of the run that the view holds, at its step. A source that opens late thus receives the full series of the run, and the new values follow. The same applies to a source whose `history` grows and to a source after memory pressure ends.
+A chart over a stamped series shows the recorded scalar values from step 0 (the first step of the run). This holds when its instrument opens at the start of the run, during training, or after the run ends. The live view of a series holds its newest 65,536 values with their steps, and `history` is at most 65,536 steps. In each frame, Caliper gives each source over the series every value of the run that the view holds, at its step. A source that opens late thus receives the full series from step 0, and new values follow. The same applies when a source grows its `history` or when memory pressure ends.
 
-When the script corrects an earlier value, the kept step changes with it. Steps that left the view stay in the source up to its depth. A run can restart on the same link at an earlier step. The steps of the run before that are after that step do not come back. The steps up to it stay.
+When the script corrects an earlier value, the kept step changes with it. Steps that left the view stay in the source up to its depth. `StepHistory::series_events()` keeps each appended value in order under one lock when it decides whether a run restarted on the same link. When an appended value arrives at an earlier step, it starts a new epoch, drops prior steps after that step, and keeps the new value. Steps up to the restart step stay, and Caliper trims each ring to its depth after the last appended value.
 
 The chart shows fewer steps in three cases. In each case the catalog entry of the series (`catalog.describe`) has a warning that gives the cause:
 
@@ -100,7 +100,9 @@ Only fixed window bounds set the start. When all windows use cursor-dependent bo
 
 ## Latest at the Cursor
 
-Each panel shows, for each timed source, the newest kept value at or before the cursor. An evaluation source with no `history` or `history = 0` shows its newest reply at any cursor step. It contributes no step to the source gate. At a held cursor, its data sets `live_only`. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If a timed source has its first publication after the cursor, the panel reports that source as unavailable. A UI piece can request an evaluation when its result is absent at that step.
+Each panel shows, for each timed source, the newest kept value at or before the cursor. A source with `from` evaluates its own steps on that value. If the source has no kept value at the cursor, Caliper checks the raw snapshots of the run. A live value without a step stamp can serve any step. If a timed source has its first publication after the cursor, the panel reports that source as unavailable.
+
+An evaluation source (`live:eval.*`) with no `history` or `history = 0` keeps no steps and shows its newest reply at any cursor step. It contributes no step to the source gate and sets `live_only` in its data at a held cursor. While a new live evaluation runs, a panel holds its previous complete frame without blanking, as in Stroke Evidence. In `python/caliper/_watch_eval.py`, cached `run.eval` replies preserve the step at which the model evaluated the input. Thus a later subscriber or a held cursor receives the true evaluated step rather than a later live step. A UI piece can request a new evaluation when its result is absent at that step.
 
 Caliper Web sends its local cursor step with `panel.data`. Caliper App resolves sources and resources at that step. The app cursor stays in place.
 

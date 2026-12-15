@@ -211,7 +211,6 @@ return {
     auto expect_runtime_error = [&](const std::string& src, std::string_view expected_substr) {
         caliper_ui::UiPanelHost host;
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 200.0;
         host.set_piece("area_err", "h", src, lim);
         caliper_ui::UiFrameInput inp;
         const auto res = run_panel_frame(host, inp, 640.0f, 400.0f);
@@ -318,7 +317,6 @@ return {
 )luau";
         caliper_ui::UiPanelHost host;
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 200.0;
         host.set_piece("area_depth", "h", depth_src, lim);
 
         caliper_ui::UiFrameInput inp8;
@@ -378,7 +376,6 @@ return {
 
     caliper_ui::UiPanelHost host;
     caliper_ui::UiFrameLimits lim;
-    lim.max_frame_ms = 200.0;
     host.set_piece("area_geom", "h", src, lim);
 
     caliper_ui::UiFrameInput inp;
@@ -455,7 +452,6 @@ return {
 
     caliper_ui::UiPanelHost host;
     caliper_ui::UiFrameLimits lim;
-    lim.max_frame_ms = 200.0;
     host.set_piece("area_zorder", "h", src, lim);
 
     const ImVec2 center(640.0f * 0.45f, 400.0f * 0.45f);
@@ -554,7 +550,6 @@ return {
 
     caliper_ui::UiPanelHost host;
     caliper_ui::UiFrameLimits lim;
-    lim.max_frame_ms = 200.0;
     host.set_piece("area_inset", "h", src, lim);
 
     caliper_ui::UiFrameInput inp;
@@ -662,7 +657,6 @@ return {
         CAPTURE(mode);
         caliper_ui::UiPanelHost host;
         caliper_ui::UiFrameLimits lim;
-        lim.max_frame_ms = 200.0;
         host.set_piece(std::string("area_fault_") + mode, "h1", fault_src, lim);
 
         caliper_ui::UiFrameInput inp;
@@ -798,7 +792,6 @@ return {
     caliper_ui::UiPanelHost host;
     host.set_scene_provider(&slow_gpu);
     caliper_ui::UiFrameLimits lim;
-    lim.max_frame_ms = 16.0;
     host.set_piece("cold_gpu_inset", "h", src, lim);
 
     caliper_ui::UiFrameInput inp;

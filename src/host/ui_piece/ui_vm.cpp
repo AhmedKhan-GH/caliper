@@ -1,9 +1,12 @@
 #include "../../builder/load_log.h"
 #include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_vm_internal.h"
+#include "ui_piece/ui_audio_defs.h"
+#include "ui_piece/ui_audio_vm.h"
 #include "ui_piece/ui_defs.h"
 #include "ui_piece/ui_host_modules.h"
 
+#include "audio/audio_gate.h"
 #include "caliper_codes.gen.h"
 #include "gfx/colormap_coeffs.h"
 #include "gfx/colormap_tables.h"
@@ -488,6 +491,7 @@ int l_state_get(lua_State* state) {
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
     const std::string key(id, len);
+    self->record_state_read(key);
     self->active_backend->area_link_read(UiLinkReadKind::state, key);
     if (self->working_states.is_object()) {
         auto it = self->working_states.find(key);
@@ -498,6 +502,18 @@ int l_state_get(lua_State* state) {
     }
     lua_pushnil(state);
     return 1;
+}
+
+std::size_t json_native_bytes(const nlohmann::json& j) {
+    std::size_t bytes = sizeof(nlohmann::json);
+    if (j.is_string()) {
+        bytes += j.get_ref<const std::string&>().size();
+    } else if (j.is_array()) {
+        for (const auto& e : j) bytes += json_native_bytes(e);
+    } else if (j.is_object()) {
+        for (auto it = j.begin(); it != j.end(); ++it) bytes += it.key().size() + json_native_bytes(it.value());
+    }
+    return bytes;
 }
 
 int l_state_set(lua_State* state) {
@@ -525,7 +541,7 @@ int l_state_set(lua_State* state) {
         value = std::string(s, slen);
     } else if (t == LUA_TTABLE) {
         const int n = lua_objlen(state, 2);
-        if (n < 0 || static_cast<std::size_t>(n) > self->limits.max_plot_points)
+        if (static_cast<std::size_t>(std::max(n, 0)) > limits::kPlotPointsMax)
             luaL_error(state, "state array exceeds maximum length");
         nlohmann::json arr = nlohmann::json::array();
         for (int i = 1; i <= n; ++i) {
@@ -577,6 +593,8 @@ int l_state_set(lua_State* state) {
     if (!self->working_states.contains(key) || self->working_states[key] != value)
         self->active_backend->area_link_write();
     self->working_states[key] = value;
+    // The value lives twice in native memory: in the working states and in the write for the host.
+    self->state_bytes_used += 2 * json_native_bytes(value) + key.size();
     self->state_writes.push_back(UiStateWrite{key, std::move(value)});
     return 0;
 }
@@ -586,8 +604,10 @@ int l_params_get(lua_State* state) {
     self->require_frame(state);
     std::size_t len = 0;
     const char* name = luaL_checklstring(state, 1, &len);
-    self->active_backend->area_link_read(UiLinkReadKind::param, std::string_view(name, len));
-    const auto it = self->active_input->params.find(std::string(name, len));
+    const std::string key(name, len);
+    self->record_param_read(key);
+    self->active_backend->area_link_read(UiLinkReadKind::param, key);
+    const auto it = self->active_input->params.find(key);
     if (it == self->active_input->params.end()) {
         lua_pushnil(state);
         return 1;
@@ -726,6 +746,15 @@ int l_sources_tensor_step(lua_State* state) {
     return 1;
 }
 
+int l_sources_tensor_generation(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const auto it = self->active_input->tensors.find(luaL_checkstring(state, 1));
+    if (it == self->active_input->tensors.end()) lua_pushnil(state);
+    else lua_pushnumber(state, static_cast<double>(it->second.generation));
+    return 1;
+}
+
 int l_sources_evaluation_id(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -816,7 +845,7 @@ int l_sources_tensor(lua_State* state) {
     if (nvals == 0)
         self->record_empty_source("sources.tensor(" + slot_name + ")");
 
-    self->reclaim_if_pressured(state, (nvals + nshape) * 32 + 256);
+    self->reclaim_if_pressured(state, (nvals + nshape + entry.steps.size()) * 32 + 256);
 
     bool found_nan = false;
     lua_createtable(state, 0, 4);
@@ -844,6 +873,16 @@ int l_sources_tensor(lua_State* state) {
     }
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "values");
+
+    if (!entry.steps.empty()) {
+        lua_createtable(state, static_cast<int>(entry.steps.size()), 0);
+        for (std::size_t i = 0; i < entry.steps.size(); ++i) {
+            lua_pushnumber(state, entry.steps[i]);
+            lua_rawseti(state, -2, static_cast<int>(i) + 1);
+        }
+        lua_setreadonly(state, -1, 1);
+        lua_setfield(state, -2, "steps");
+    }
 
     if (found_nan)
         self->record_nan_source("sources.tensor(" + slot_name + ")");
@@ -1254,7 +1293,10 @@ bool parse_pick_target_arg(
 int l_picks_selection(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
-    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
+    if (lua_isnoneornil(state, 1)) {
+        self->record_key_space_read({});
+        self->active_backend->area_link_read(UiLinkReadKind::selection);
+    }
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1263,6 +1305,8 @@ int l_picks_selection(lua_State* state) {
         const char* p = lua_tolstring(state, 1, &len);
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->record_key_space_read(resolved);
+        if (resolved != raw) self->record_key_space_read(raw);
         self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
 
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
@@ -1525,6 +1569,7 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> read_mask(lua_State* state, in
         const char* raw = lua_tolstring(state, argument, &size);
         space = self->resolve_key_space(std::string_view(raw, size), std::string_view(raw, size));
     }
+    self->record_key_space_read(space);
     if (self->active_backend) {
         self->active_backend->area_link_read(UiLinkReadKind::selection, space);
         if (auto snapshot = self->active_backend->key_mask_snapshot(space)) return snapshot;
@@ -1614,8 +1659,11 @@ int l_picks_is_selected(lua_State* state) {
 int l_picks_version(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
-    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
-    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::hover);
+    if (lua_isnoneornil(state, 1)) {
+        self->record_key_space_read({});
+        self->active_backend->area_link_read(UiLinkReadKind::selection);
+        self->active_backend->area_link_read(UiLinkReadKind::hover);
+    }
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1624,6 +1672,8 @@ int l_picks_version(lua_State* state) {
         const char* s = lua_tolstring(state, 1, &len);
         const std::string raw(s, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->record_key_space_read(resolved);
+        if (resolved != raw) self->record_key_space_read(raw);
         self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
         self->active_backend->area_link_read(UiLinkReadKind::hover, resolved);
 
@@ -2038,6 +2088,7 @@ int setup_vm_protected(lua_State* state) {
         {"series_nearest", &l_sources_series_nearest},
         {"tensor", &l_sources_tensor},
         {"tensor_step", &l_sources_tensor_step},
+        {"tensor_generation", &l_sources_tensor_generation},
         {"evaluation_id", &l_sources_evaluation_id},
         {"table", &l_sources_table},
         {"resource", &l_sources_resource},
@@ -2077,6 +2128,9 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "cmd", kCmdFuncs);
 
     install_host_modules(state);
+    if (caliper_audio::enabled()) {
+        register_ui_audio_library(state);
+    }
 
     luaL_sandbox(state);
     lua_gc(state, LUA_GCSETGOAL, 125);
@@ -3425,7 +3479,11 @@ DecodedUiImage parse_and_rasterize_ui_image(
     if (!lut)
         luaL_error(state, "unknown colormap '%s'. Valid names: %s", opts.colormap.c_str(), ui_colormap_names_text());
 
-    const std::size_t total_elems = pixels * static_cast<std::size_t>(channels);
+    // Checked product: on wasm32 size_t has 32 bits, and a wrapped count would pass the length check below.
+    const std::size_t uch = static_cast<std::size_t>(channels);
+    if (uch == 0 || pixels > std::numeric_limits<std::size_t>::max() / uch)
+        luaL_error(state, "%s image size overflows the element count", fn_name);
+    const std::size_t total_elems = pixels * uch;
     const int avail_elems = lua_objlen(state, values_idx);
     if (avail_elems < 0 || static_cast<std::size_t>(avail_elems) < total_elems) {
         luaL_error(
@@ -3564,8 +3622,11 @@ UiCheckResult check_and_compile_ui_piece(
     std::string_view piece) {
     UiCheckResult out;
 
-    static std::once_flag s_init_heap_limit;
-    std::call_once(s_init_heap_limit, []() {
+    // Analysis can create a VM too. Publish both process flags before
+    // any frontend, sandbox or host module can observe them.
+    static std::once_flag luau_flags;
+    std::call_once(luau_flags, []() {
+        DFFlag::LuauGcHeapShrinkFix.value = true;
         FInt::DebugLuauTypeFunctionRuntimeHeapLimit.value = kTypeFunctionHeapLimitBytes;
     });
 
@@ -3589,6 +3650,12 @@ UiCheckResult check_and_compile_ui_piece(
         options.retainFullTypeGraphs = false;
         options.runLintChecks = false;
 
+#ifndef __EMSCRIPTEN__
+        // Luau frontends share Unifiable counters during construction and type checks.
+        // Protect the frontend lifetime, then compile bytecode and run scripts independently.
+        static std::mutex analysis_mutex;
+        std::lock_guard analysis_lock(analysis_mutex);
+#endif
         Luau::Frontend frontend(Luau::SolverMode::New, &file_resolver, &config_resolver, options);
 
         Luau::unfreeze(frontend.globals.globalTypes);
@@ -3616,9 +3683,19 @@ UiCheckResult check_and_compile_ui_piece(
             kUiPieceDefinitions,
             "@caliper",
             /*captureComments=*/false);
+        bool audio_defs_ok = true;
+        if (caliper_audio::enabled()) {
+            const Luau::LoadDefinitionFileResult audio_def_res = frontend.loadDefinitionFile(
+                frontend.globals,
+                frontend.globals.globalScope,
+                kUiAudioDefinitions,
+                "@caliper_audio",
+                /*captureComments=*/false);
+            audio_defs_ok = audio_def_res.success;
+        }
         Luau::freeze(frontend.globals.globalTypes);
 
-        if (!def_res.success) {
+        if (!def_res.success || !audio_defs_ok) {
             out.diagnostic.code = caliper_codes::kPieceUiParseError;
             out.diagnostic.message = "Internal error loading built-in UI piece type definitions.";
             return out;
@@ -3798,6 +3875,9 @@ void UiVm::Impl::close() {
     scene_views_drawn = 0;
     scene_points_drawn = 0;
     state_writes.clear();
+    state_reads.clear();
+    param_reads.clear();
+    key_space_reads.clear();
     pending_pick_write.reset();
     pending_pick_writes.clear();
     pending_hover_pick.reset();
@@ -4157,9 +4237,105 @@ void UiVm::Impl::ingest_backend_mark_pick(bool selectable) {
         ingest_mark_pick(mp, selectable);
 }
 
-void UiVm::Impl::require_frame(lua_State* state) {
+namespace {
+
+// a * b, or the largest size_t when the product does not fit (a 32-bit size_t in wasm32).
+std::size_t saturating_mul(std::size_t a, std::size_t b) {
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a)
+        return std::numeric_limits<std::size_t>::max();
+    return a * b;
+}
+
+std::size_t saturating_add(std::size_t a, std::size_t b) {
+    return b > std::numeric_limits<std::size_t>::max() - a ? std::numeric_limits<std::size_t>::max() : a + b;
+}
+
+}  // namespace
+
+void UiVm::Impl::require_frame(lua_State* state, bool reserve_text) {
     if (!active_backend || !active_input)
         luaL_error(state, "UI piece host API may only be called inside draw(ctx)");
+    if (host_memory_exceeded)
+        luaL_error(state, "UI piece frame exceeded its native memory limit");
+    // Count what the previous host call allocated. C library functions such as table.sort can call
+    // host functions with no Luau interrupt between them, thus the check runs here and not only there.
+    if (host_check_pending) {
+        host_check_pending = false;
+        check_host_memory(state);
+    }
+    // Dear ImGui reserves one quad for each byte of a text before it draws, so a text argument
+    // reserves its bytes before the call allocates them. ui.text reserves what it draws itself.
+    if (const std::size_t quad = active_backend->quad_bytes(); reserve_text && quad > 0) {
+        std::size_t text_bytes = 0;
+        for (int i = 1, top = lua_gettop(state); i <= top; ++i)
+            if (lua_type(state, i) == LUA_TSTRING)
+                text_bytes += lua_objlen(state, i);
+        if (text_bytes > 0)
+            reserve_host_bytes(state, saturating_mul(text_bytes, quad));
+    }
+    // Luau runs the interrupt before the next call or loop step, which then counts what this call allocated.
+    host_check_pending = true;
+}
+
+std::size_t UiVm::Impl::frame_native_bytes(bool exact) const {
+    std::size_t bytes = state_bytes_used + recorded_path.size() * sizeof(RecordedPathCmd);
+    if (active_backend)
+        bytes += active_backend->frame_host_bytes(exact);
+    return bytes;
+}
+
+void UiVm::Impl::check_host_memory(lua_State* state) {
+    if (frame_native_bytes(false) <= limits.max_frame_host_bytes)
+        return;
+    host_memory_exceeded = true;
+    luaL_error(state, "UI piece frame exceeded its native memory limit (%zu bytes)", limits.max_frame_host_bytes);
+}
+
+void UiVm::Impl::reserve_plot_markers(lua_State* state, UiPlotSpec& style, std::size_t count, bool scatter) {
+    if (!active_backend || count == 0)
+        return;
+    // The copied coordinates, the line segments of a line plot, and the markers.
+    std::size_t base = saturating_mul(count, 2 * sizeof(double));
+    if (!scatter)
+        base = saturating_add(base, saturating_mul(count, active_backend->quad_bytes()));
+    const std::size_t full = saturating_add(base, saturating_mul(count, active_backend->marker_bytes(style, scatter)));
+    // Plotting tools switch to a cheaper point for large scatters (Plotly's WebGL scatter, Matplotlib's
+    // pixel marker): when the plot alone would pass the frame budget with its markers, each point draws
+    // as one filled quad. The choice depends only on the plot's own point count and style, never on what
+    // the frame drew before it, thus the same data always draws the same marks. With the default circle
+    // (1,184 bytes for each scatter point) and the 128 MiB budget, the switch comes above 113,359 points.
+    if (full > limits.max_frame_host_bytes) {
+        style.compact_markers = true;
+        reserve_host_bytes(state, saturating_add(base, saturating_mul(count, active_backend->marker_bytes(style, scatter))));
+        return;
+    }
+    reserve_host_bytes(state, full);
+}
+
+void UiVm::Impl::reserve_heatmap_labels(lua_State* state, UiHeatmapOptions& opts, std::size_t cells) {
+    if (!active_backend || opts.label_format.empty() || cells == 0)
+        return;
+    // ImPlot formats each cell label into a 32-byte buffer and draws one quad for each glyph
+    // (RenderHeatmap in third_party/implot/implot_items.cpp), thus at most 31 quads for each cell.
+    const std::size_t labels = saturating_mul(cells, saturating_mul(31, active_backend->quad_bytes()));
+    const std::size_t total = saturating_add(saturating_mul(cells, active_backend->quad_bytes() + 2 * sizeof(double)), labels);
+    // When the heatmap alone would pass the frame budget with its labels, it draws without them; cells
+    // this small could not show a readable label. As for plot markers, the choice depends only on the
+    // heatmap's own cell count, never on what the frame drew before it. consume_plot_points checked
+    // the bytes of the cells before this call.
+    if (total > limits.max_frame_host_bytes) {
+        opts.label_format.clear();
+        return;
+    }
+    reserve_host_bytes(state, total);
+}
+
+void UiVm::Impl::reserve_host_bytes(lua_State* state, std::size_t bytes) {
+    const std::size_t used = frame_native_bytes(false);
+    if (used <= limits.max_frame_host_bytes && bytes <= limits.max_frame_host_bytes - used)
+        return;
+    host_memory_exceeded = true;
+    luaL_error(state, "UI piece frame would exceed its native memory limit (%zu bytes)", limits.max_frame_host_bytes);
 }
 
 void UiVm::Impl::require_outside_explicit_canvas(lua_State* state) {
@@ -4236,69 +4412,36 @@ void UiVm::Impl::source_image_dims(
 void UiVm::Impl::consume_widget(lua_State* state) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (widgets_drawn >= limits.max_widgets) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame widget limit (" +
-            std::to_string(limits.max_widgets) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     ++widgets_drawn;
 }
 
 void UiVm::Impl::consume_plot_points(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_plot_points ||
-        plot_points_drawn > limits.max_plot_points - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame plot point limit (" +
-            std::to_string(limits.max_plot_points) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
+    // One quad for each segment or cell, and the x and y copies of a source plot.
+    if (active_backend && count > 0)
+        reserve_host_bytes(state, saturating_mul(count, active_backend->quad_bytes() + 2 * sizeof(double)));
     plot_points_drawn += count;
 }
 
 void UiVm::Impl::consume_canvas_primitives(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_canvas_primitives ||
-        canvas_primitives_drawn > limits.max_canvas_primitives - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame canvas primitive limit (" +
-            std::to_string(limits.max_canvas_primitives) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     canvas_primitives_drawn += count;
 }
 
 void UiVm::Impl::consume_heatmap_cells(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_heatmap_cells ||
-        heatmap_cells_drawn > limits.max_heatmap_cells - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame heatmap cell limit (" +
-            std::to_string(limits.max_heatmap_cells) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
     heatmap_cells_drawn += count;
 }
 
 void UiVm::Impl::consume_image_pixels(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_image_pixels ||
-        image_pixels_drawn > limits.max_image_pixels - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame image pixel limit (" +
-            std::to_string(limits.max_image_pixels) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
+    // An RGBA8 texture for each pixel.
+    if (count > 0)
+        reserve_host_bytes(state, saturating_mul(count, sizeof(std::uint32_t)));
     image_pixels_drawn += count;
 }
 
@@ -4318,14 +4461,9 @@ void UiVm::Impl::consume_scene_view(lua_State* state) {
 void UiVm::Impl::consume_scene_points(lua_State* state, std::size_t count) {
     if (limits_exceeded)
         luaL_error(state, "%s", limits_error_msg.c_str());
-    if (count > limits.max_scene_points ||
-        scene_points_drawn > limits.max_scene_points - count) {
-        limits_exceeded = true;
-        limits_error_msg =
-            "UI piece exceeded per-frame scene vertex limit (" +
-            std::to_string(limits.max_scene_points) + ").";
-        luaL_error(state, "%s", limits_error_msg.c_str());
-    }
+    // Three float coordinates for each staged point or vertex.
+    if (count > 0)
+        reserve_host_bytes(state, saturating_mul(count, 3 * sizeof(float)));
     scene_points_drawn += count;
 }
 
@@ -4383,7 +4521,7 @@ void UiVm::Impl::reclaim_if_pressured(lua_State* state, std::size_t upcoming_byt
     }
 }
 
-void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
+void UiVm::Impl::guard_interrupt(lua_State* state, int gc) {
     if (gc >= 0)
         return;
 
@@ -4391,39 +4529,26 @@ void UiVm::Impl::step_interrupt(lua_State* state, int gc) {
     if (!self)
         return;
 
+    // A protected Lua call can catch the error, even inside a comparator.
+    // Keep raising it at subsequent safe points and check again at each exit.
+    if (self->interrupted())
+        luaL_error(state, "UI piece stopped.");
     if (self->active_backend && self->pick_mask_bytes_used +
         self->active_backend->key_mask_readback_bytes() - self->pick_mask_readback_start >
             self->limits.max_pick_mask_bytes)
         self->fail_guard(state, "Pick mask bytes exceeded the per-frame limit.");
 
-    if (self->steps_exceeded)
-        luaL_error(state, "UI piece exceeded per-frame step limit");
-    if (self->time_exceeded)
-        luaL_error(state, "UI piece exceeded per-frame time budget");
     if (self->limits_exceeded)
         luaL_error(state, "%s", self->limits_error_msg.c_str());
-
-    ++self->steps;
-    if (self->steps > self->limits.max_steps) {
-        self->steps_exceeded = true;
-        luaL_error(state, "UI piece exceeded per-frame step limit (%llu)",
-                   static_cast<unsigned long long>(self->limits.max_steps));
-    }
-
-    if ((self->steps & 255u) == 0u && self->limits.max_frame_ms > 0.0) {
-        const auto now = caliper_ui::UiClock::now();
-        const auto elapsed = now - self->frame_start;
-        const auto script_elapsed =
-            elapsed > self->host_gpu_duration
-                ? (elapsed - self->host_gpu_duration)
-                : std::chrono::steady_clock::duration::zero();
-        const double elapsed_ms =
-            std::chrono::duration<double, std::milli>(script_elapsed).count();
-        if (elapsed_ms > self->limits.max_frame_ms) {
-            self->time_exceeded = true;
-            luaL_error(state, "UI piece exceeded per-frame time budget (%.2f ms)",
-                       self->limits.max_frame_ms);
-        }
+    if (self->host_memory_exceeded)
+        luaL_error(state, "UI piece frame exceeded its native memory limit");
+    // Keep the pre-Stop instruction bound on tools, controls and unsliced Web.
+    constexpr std::uint64_t synchronous_limit = 16000000;
+    if (!self->stop && ++self->synchronous_steps > synchronous_limit)
+        self->fail_guard(state, "Synchronous UI piece exceeded its step limit.");
+    if (self->host_check_pending) {
+        self->host_check_pending = false;
+        self->check_host_memory(state);
     }
 }
 
@@ -4437,20 +4562,13 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
     }
     d.line = parse_luau_error_line(raw_msg);
 
-    if (rc == LUA_ERRMEM || memory.exceeded) {
+    if (interrupted()) {
+        d.code = caliper_codes::kProgramUiError;
+        d.message = "UI piece stopped.";
+    } else if (rc == LUA_ERRMEM || memory.exceeded || host_memory_exceeded) {
         d.code = caliper_codes::kProgramUiOverMemory;
         d.message = raw_msg.empty()
             ? ("UI piece exceeded memory limit (" + std::to_string(limits.max_memory_bytes) + " bytes).")
-            : raw_msg;
-    } else if (steps_exceeded) {
-        d.code = caliper_codes::kProgramUiOverSteps;
-        d.message = raw_msg.empty()
-            ? ("UI piece exceeded per-frame step limit (" + std::to_string(limits.max_steps) + ").")
-            : raw_msg;
-    } else if (time_exceeded) {
-        d.code = caliper_codes::kProgramUiOverTime;
-        d.message = raw_msg.empty()
-            ? "UI piece exceeded per-frame time budget."
             : raw_msg;
     } else if (limits_exceeded) {
         d.code = caliper_codes::kProgramUiOverLimits;
@@ -4463,6 +4581,7 @@ UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
 }
 
 UiVm::UiVm() : impl_(std::make_unique<Impl>()) {}
+UiVm::UiVm(std::atomic_bool& stop) : UiVm() { impl_->stop = &stop; }
 UiVm::~UiVm() = default;
 
 bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_view piece) {
@@ -4482,21 +4601,10 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         return false;
     }
 
-    // Enable upstream Luau 0.748 heap-shrink GC fix once after static constructors complete:
-    // - Native targets compile src/host/ui_piece/ui_vm.cpp into caliper_ui_vm
-    //   (src/host/ui_piece/CMakeLists.txt).
-    // - WebAssembly compiles this identical src/host/ui_piece/ui_vm.cpp source into
-    //   caliper_view_layer (web/wasm/CMakeLists.txt), where
-    //   caliper_web::WebUiPieceController (web/wasm/src/web_ui_piece.h) hosts
-    //   caliper_ui::UiPanelHost -> UiVm::load.
-    // - lua_newstate immediately below is the sole lua_newstate / luaL_newstate call
-    //   site in the repository, so initializing DFFlag::LuauGcHeapShrinkFix once here
-    //   runs after all translation-unit static constructors (including Luau.VM
-    //   VM/src/lgc.cpp:24) complete on both targets without duplicate initialization.
-    static std::once_flag s_init_luau_gc_flags;
-    std::call_once(s_init_luau_gc_flags, []() {
-        DFFlag::LuauGcHeapShrinkFix.value = true;
-    });
+    if (impl_->interrupted()) {
+        impl_->diagnostic = impl_->classify_runtime_error(LUA_OK, nullptr);
+        return false;
+    }
 
     impl_->L = lua_newstate(&budgeted_alloc, &impl_->memory);
     if (!impl_->L) {
@@ -4539,20 +4647,19 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         return false;
     }
 
-    impl_->steps = 0;
-    impl_->steps_exceeded = false;
-    impl_->time_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
+    impl_->host_check_pending = false;
+    impl_->host_memory_exceeded = false;
+    impl_->state_bytes_used = 0;
     impl_->frame_start = caliper_ui::UiClock::now();
-    impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
-    lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
+    impl_->synchronous_steps = 0;
+    lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
 
     rc = lua_pcall(impl_->T, 0, 1, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
 
-    if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
-        impl_->time_exceeded || impl_->limits_exceeded) {
+    if (impl_->interrupted() || rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
         impl_->diagnostic = impl_->classify_runtime_error(rc, impl_->T);
         impl_->close();
         return false;
@@ -4626,11 +4733,11 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         impl_->limits_error_msg = "Pick mask bytes exceeded the per-frame limit.";
     };
 
-    impl_->steps = 0;
-    impl_->steps_exceeded = false;
-    impl_->time_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
+    impl_->host_check_pending = false;
+    impl_->host_memory_exceeded = false;
+    impl_->state_bytes_used = 0;
     impl_->widgets_drawn = 0;
     impl_->plot_points_drawn = 0;
     impl_->canvas_primitives_drawn = 0;
@@ -4649,10 +4756,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->source_texture_side_max_used = 0;
     impl_->source_texture_texels_max_used = 0;
     impl_->source_scene_points_max_used = 0;
-    impl_->gesture_path_points_max_used = 0;
-    impl_->recorded_path_points_max_used = 0;
-    impl_->decoded_path_points_used = 0;
-    impl_->gesture_lasso_vertices_max_used = 0;
     impl_->plot_open = false;
     impl_->scene_open = false;
     impl_->canvas_reserved = false;
@@ -4675,6 +4778,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->disabled_depth = 0;
     impl_->area_depth = 0;
     impl_->state_writes.clear();
+    impl_->state_reads.clear();
+    impl_->param_reads.clear();
+    impl_->key_space_reads.clear();
     impl_->pending_pick_write.reset();
     impl_->pending_pick_writes.clear();
     impl_->pending_hover_pick.reset();
@@ -4702,7 +4808,6 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->anim.begin_frame(static_cast<double>(input.dt));
     backend.set_key_space_view(&impl_->working_key_spaces);
     impl_->frame_start = caliper_ui::UiClock::now();
-    impl_->host_gpu_duration = std::chrono::steady_clock::duration::zero();
 
     CursorFrameState cursor_frame;
     cursor_frame.owner = impl_.get();
@@ -4736,7 +4841,10 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         }
     } cleanup{impl_.get(), base_top, prev_cursor_frame};
 
-    lua_callbacks(impl_->L)->interrupt = &Impl::step_interrupt;
+    ScopedUiAudioFrame audio_frame(impl_.get(), input.audio);
+
+    impl_->synchronous_steps = 0;
+    lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
     lua_pushcfunction(impl_->T, &call_draw_protected, "caliper_draw_trampoline");
     const int rc = lua_pcall(impl_->T, 0, 0, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
@@ -4747,15 +4855,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             dst.guard_usage[key] = UiGuardEntry{used, limit, ratio};
         };
         rec("memory_bytes", dst.peak_memory_bytes, impl_->limits.max_memory_bytes);
+        rec("frame_host_bytes", dst.frame_host_bytes, impl_->limits.max_frame_host_bytes);
         rec("source_bytes", impl_->loaded_source_bytes, impl_->limits.max_source_bytes);
-        rec("steps", dst.steps_used, impl_->limits.max_steps);
-        rec("widgets", dst.widgets_drawn, impl_->limits.max_widgets);
-        rec("canvas_primitives", dst.canvas_primitives_drawn, impl_->limits.max_canvas_primitives);
-        rec("plot_points", dst.plot_points_drawn, impl_->limits.max_plot_points);
-        rec("heatmap_cells", dst.heatmap_cells_drawn, impl_->limits.max_heatmap_cells);
-        rec("image_pixels", dst.image_pixels_drawn, impl_->limits.max_image_pixels);
         rec("scene_views", dst.scene_views_drawn, impl_->limits.max_scene_views);
-        rec("scene_points", dst.scene_points_drawn, impl_->limits.max_scene_points);
         rec("tensor_values", dst.tensor_values_max_used, impl_->limits.max_tensor_values);
         rec("table_rows", dst.table_rows_max_used, impl_->limits.max_table_rows);
         rec("resource_elements", dst.resource_elements_max_used, impl_->limits.max_resource_elements);
@@ -4768,13 +4870,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         rec("source_texture_side", impl_->source_texture_side_max_used, impl_->limits.max_source_texture_side);
         rec("source_texture_texels", impl_->source_texture_texels_max_used, impl_->limits.max_source_texture_texels);
         rec("source_scene_points", impl_->source_scene_points_max_used, impl_->limits.max_source_scene_points);
-        rec("gesture_path_points", impl_->gesture_path_points_max_used, impl_->limits.max_vector_path_points);
-        rec("vector_path_points", impl_->decoded_path_points_used, impl_->limits.max_vector_path_points);
-        rec("recorded_path_points", impl_->recorded_path_points_max_used, impl_->limits.max_vector_path_points);
-        rec("gesture_lasso_vertices", impl_->gesture_lasso_vertices_max_used, limits::kGestureLassoVerticesMax);
     };
 
-    out.steps_used = impl_->steps;
     out.memory_bytes = impl_->memory.current_bytes;
     out.peak_memory_bytes = impl_->memory.peak_bytes;
     out.widgets_drawn = impl_->widgets_drawn;
@@ -4790,13 +4887,11 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cmd_array_values_max_used = impl_->cmd_array_values_max_used;
     out.cmd_buffer_bytes_used = impl_->cmd_buffer_bytes_used;
 
-    if (backend.vector_guard_exceeded() && !impl_->limits_exceeded) {
-        impl_->limits_exceeded = true;
-        impl_->limits_error_msg = "Vector highlight exceeded per-frame limits.";
-    }
     check_mask_bytes();
-    if (rc != LUA_OK || impl_->memory.exceeded || impl_->steps_exceeded ||
-        impl_->time_exceeded || impl_->limits_exceeded) {
+    out.frame_host_bytes = impl_->frame_native_bytes(/*exact=*/true);
+    if (rc == LUA_OK && out.frame_host_bytes > impl_->limits.max_frame_host_bytes)
+        impl_->host_memory_exceeded = true;
+    if (impl_->interrupted() || rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded || impl_->host_memory_exceeded) {
         if (impl_->scene_open) {
             backend.scene_abort();
             impl_->scene_open = false;
@@ -4952,6 +5047,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         return out;
     }
     out.state_writes = std::move(impl_->state_writes);
+    out.state_reads = std::move(impl_->state_reads);
+    out.param_reads = std::move(impl_->param_reads);
+    out.key_space_reads = std::move(impl_->key_space_reads);
     out.pick_write = std::move(impl_->pending_pick_write);
     out.pick_writes = std::move(impl_->pending_pick_writes);
     out.hover_pick = std::move(impl_->pending_hover_pick);
@@ -4959,6 +5057,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cursor_writes.clear();
     if (cursor_frame.folded_write.has_value())
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
+    out.audio_actions = audio_frame.take_actions();
     out.scan = std::move(impl_->pending_scan);
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();
@@ -5185,8 +5284,6 @@ nlohmann::json ui_pick_data_to_json(const UiPickData& pick) {
 
 bool is_ui_runaway_guard_code(std::string_view code) {
     return code == caliper_codes::kProgramUiOverMemory ||
-           code == caliper_codes::kProgramUiOverSteps ||
-           code == caliper_codes::kProgramUiOverTime ||
            code == caliper_codes::kProgramUiOverLimits;
 }
 
@@ -5212,11 +5309,10 @@ bool UiVm::collect_garbage_and_recover() {
     lua_gc(impl_->T, LUA_GCCOLLECT, 0);
     impl_->memory.exceeded = false;
     impl_->memory.last_collected_live_bytes = impl_->memory.current_bytes;
-    impl_->steps = 0;
-    impl_->steps_exceeded = false;
-    impl_->time_exceeded = false;
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
+    impl_->host_check_pending = false;
+    impl_->host_memory_exceeded = false;
     impl_->diagnostic = UiDiagnostic{};
     return true;
 }
