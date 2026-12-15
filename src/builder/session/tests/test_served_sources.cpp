@@ -361,8 +361,8 @@ TEST_CASE("page.snapshot keeps one publication for all panels of an open or save
     REQUIRE(clock->put(feed_entry("sys.clock")).ok());
     REQUIRE(f.s->catalog().add_provider("clock", clock).ok());
     ok(*f.s, "source.add", {{"id", "clock"}, {"catalog", "feed:sys.clock"}});
-    ok(*f.s, "panel.create", {{"id", "second"}, {"primitive", "series"},
-                              {"bind", {{"x", "clock.t_ns"}, {"y", {"cpu.value"}}}}});
+    ok(*f.s, "panel.create", {{"id", "second"}, {"primitive", "ui"},
+                              {"bind", {{"clock", "clock.t_ns"}, {"value", "cpu.value"}}}});
     ok(*f.s, "instrument.save", {{"id", "cpu"}});
     REQUIRE(f.s->data_sources().set(CatalogKind::live, f.live));
     auto feed = std::make_shared<ChangingFeed>();
@@ -382,6 +382,7 @@ TEST_CASE("page.snapshot keeps one publication for all panels of an open or save
         REQUIRE(panels.size() == 3);
         for (const auto& panel : {panels[1], panels[2]}) {
             REQUIRE(panel->slots.size() == 2);
+            CHECK(panel->slots[1].binding == "cpu.value");
             CHECK(panel->slots[1].values == json{before + (update == Update::before)});
         }
         CHECK(feed->generation("feed:sys.cpu.util") == before + (update != Update::none));
