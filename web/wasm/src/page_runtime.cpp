@@ -496,6 +496,7 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
     }
     p.answer = "ok";
     p.connection = Connection::connected;
+    if (applied.reload_pieces) p.runtime.clear_blueprint();
     if (applied.blueprint) {
         ++p.blueprints;
         p.notices.clear();
@@ -508,10 +509,13 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         p.closed.clear();
         p.layout_locked = blueprint && blueprint->instrument.layout_locked.value_or(false);
         p.runtime.clear_layout_override();
+    }
+    if (applied.blueprint || applied.reload_pieces) {
+        const auto& blueprint = p.mirror.blueprint();
         if (blueprint) p.runtime.set_blueprint(*blueprint);
         else p.runtime.clear_blueprint();
     }
-    if (had_blueprint && was_open != p.mirror.open_in_app()) {
+    if (applied.reload_pieces || (had_blueprint && was_open != p.mirror.open_in_app())) {
         p.load = caliper_host::ProjectLoading{};
         p.runtime.reset_data_scope();
     }
