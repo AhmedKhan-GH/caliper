@@ -2,6 +2,8 @@
 // shared by caliper._netio and Caliper::Caliper.
 #include "net/net_sender.h"
 
+#include "../../caliper_codes.gen.h"
+
 #if defined(__ARM_NEON) && defined(__aarch64__) && !defined(_WIN32)
 #include <arm_neon.h>
 #endif
@@ -318,6 +320,7 @@ bool NetSender::link_has_cap(const Link& l, const std::string& cap) {
     if (cap == CALIPER_NET_CAP_RESOURCES) return l.cap_resources;
     if (cap == CALIPER_NET_CAP_INTERVENTIONS) return l.cap_interventions;
     if (cap == CALIPER_NET_CAP_INTERPRETATION) return l.cap_interpretation;
+    if (cap == CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) return l.cap_eval_full_occlude;
     if (cap == CALIPER_NET_CAP_TEXT_PARAMS) return l.cap_text_params;
     if (cap == CALIPER_NET_CAP_AUDIO) return l.cap_audio;
     return false;
@@ -439,6 +442,11 @@ bool NetSender::peer_may_control(ConnId c) {
 void NetSender::enable_interpretation(bool enabled) {
     std::lock_guard<std::mutex> g(mu_);
     interpretation_ = enabled;
+}
+
+void NetSender::enable_eval_full_occlude(bool enabled) {
+    std::lock_guard<std::mutex> g(mu_);
+    eval_full_occlude_ = enabled;
 }
 
 void NetSender::enable_controls(bool allow) {
@@ -840,8 +848,12 @@ void NetSender::set_attached(Link& l, bool on) {
     push_ctl(on ? "attached" : "detached", l.id);
 }
 
-void NetSender::queue(Link& l, const wire::Message& m) {
-    if (SharedBytes b = encode_message(m)) push_control(l, std::move(b));
+void NetSender::queue(Link& l, const wire::Message& m, bool terminal) {
+    if (SharedBytes b = encode_message(m)) {
+        push_control(l, std::move(b), false, false, terminal);
+    } else if (terminal) {
+        xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "cannot encode CONTROL refusal");
+    }
 }
 
 bool NetSender::scene_frame(const Bytes& b) {
@@ -899,7 +911,7 @@ static SharedBytes merge_controls_points(const SharedBytes& older, const SharedB
     return std::make_shared<const Bytes>(std::move(out));
 }
 
-bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scene_hint) {
+bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scene_hint, bool terminal) {
     if (l.overflow || l.closing) return false;
     const bool scene = scene_hint || scene_frame(*b);
     const std::string key = scene ? std::string() : coalesce_key(*b);
@@ -930,14 +942,14 @@ bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scen
         return false;
     }
     bytes += b->size();
-    (after_views ? l.after_views : l.control).push_back({std::move(b), scene, {}});
+    (after_views ? l.after_views : l.control).push_back({std::move(b), scene, {}, terminal});
     return true;
 }
 
 bool NetSender::programs_enabled() const { return programs_ || g_watch_caps.load(); }
 bool NetSender::interventions_enabled() const { return interventions_ || g_watch_caps.load(); }
 
-std::vector<std::string> NetSender::capabilities() const {
+std::vector<std::string> NetSender::capabilities(bool allow_full_occlusion) const {
     std::vector<std::string> caps = {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_SCENE_PIECES,
                                      CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_TIMELINES};
     if (audio_) caps.push_back(CALIPER_NET_CAP_AUDIO);
@@ -947,6 +959,8 @@ std::vector<std::string> NetSender::capabilities() const {
         caps.push_back(CALIPER_NET_CAP_FINISHED_RUNS);
         caps.push_back(CALIPER_NET_CAP_SELECTION);
         if (interpretation_) caps.push_back(CALIPER_NET_CAP_INTERPRETATION);
+        if (interpretation_ && eval_full_occlude_ && allow_full_occlusion)
+            caps.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
         if (interventions_enabled()) caps.push_back(CALIPER_NET_CAP_INTERVENTIONS);
         if (programs_enabled()) {
             caps.push_back(CALIPER_NET_CAP_PROGRAMS);
@@ -983,6 +997,7 @@ std::vector<uint8_t> NetSender::link_info(const Link& l) {
     o.set("scene_pieces", l.cap_scene_pieces);
     o.set("interventions", l.cap_interventions);
     o.set("interpretation", l.cap_interpretation);
+    o.set(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE, l.cap_eval_full_occlude);
     o.set("text_params", l.cap_text_params);
     o.set("audio", l.cap_audio);
     o.set("control", l.may_control);
@@ -1146,6 +1161,8 @@ void NetSender::on_message(Link& l, Event& e) {
         l.cap_text_params = controls_ && announces(h->capabilities, CALIPER_NET_CAP_TEXT_PARAMS);
         l.cap_interpretation = interpretation_ && announces(h->capabilities, CALIPER_NET_CAP_INTERPRETATION);
         l.cap_controls = controls_ && announces(h->capabilities, CALIPER_NET_CAP_CONTROLS);
+        l.cap_eval_full_occlude = l.cap_controls && l.cap_interpretation && eval_full_occlude_ &&
+                                  announces(h->capabilities, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
         l.cap_finished_runs = controls_ && announces(h->capabilities, CALIPER_NET_CAP_FINISHED_RUNS);
         l.cap_selection = controls_ && announces(h->capabilities, CALIPER_NET_CAP_SELECTION);
         l.cap_scenes = announces(h->capabilities, CALIPER_NET_CAP_SCENES);
@@ -1159,7 +1176,7 @@ void NetSender::on_message(Link& l, Event& e) {
         l.may_control = l.cap_controls && allow_control_;
         wire::Welcome w;
         w.role = CALIPER_NET_ROLE_PRODUCER;
-        w.capabilities = capabilities();
+        w.capabilities = capabilities(l.cap_eval_full_occlude);
         w.software = software_;
         w.session = identity_;
         if (l.cap_controls) w.control = allow_control_;
@@ -1169,7 +1186,7 @@ void NetSender::on_message(Link& l, Event& e) {
         entry.set("state", CALIPER_NET_SESSION_LIVE);
         entry.set("views", (uint64_t)views_.size());
         Json caps = Json::array();
-        for (const auto& c : capabilities()) caps.push(c);
+        for (const auto& c : w.capabilities) caps.push(c);
         entry.set("capabilities", caps);
         s.sessions.push(entry);
         queue(l, s);
@@ -1180,6 +1197,17 @@ void NetSender::on_message(Link& l, Event& e) {
     if (r.status == wire::DecodeResult::Status::BadMessage) {
         wire::Error err;
         err.code = r.error_code;
+        if (l.cap_eval_full_occlude && r.type == CALIPER_NET_MSG_CONTROL) {
+            err.request_id = wire::control_request_id(r.frame);
+            if (!err.request_id) {
+                xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID");
+                return;
+            }
+            err.in_reply_to = r.type;
+            err.message = "Invalid CONTROL request.";
+            queue(l, err, /*terminal=*/true);
+            return;
+        }
         err.message = r.message;
         queue(l, err);
         return;
@@ -1209,6 +1237,23 @@ void NetSender::on_message(Link& l, Event& e) {
                std::holds_alternative<wire::ViewRequest>(m) || std::holds_alternative<wire::Event>(m)) {
         to_consumer(l, m, e.data);
     } else if (auto* c = std::get_if<wire::Control>(&m)) {
+        if (wire::is_full_occlusion_request(c->interpretation)) {
+            if (!c->request_id) {
+                xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID");
+                return;
+            }
+            if (!l.cap_eval_full_occlude || !eval_full_occlude_) {
+                wire::ControlReply rep;
+                rep.request_id = c->request_id;
+                rep.op = c->op;
+                rep.status = CALIPER_NET_STATUS_ERROR;
+                rep.error = Json::object();
+                rep.error.set("code", caliper_codes::kInterpretUnsupported);
+                rep.error.set("message", "Full occlusion is unavailable on this connection.");
+                queue(l, rep, /*terminal=*/true);
+                return;
+            }
+        }
         if (l.cap_controls) {
             to_consumer(l, m, e.data);
         } else {
@@ -1291,7 +1336,7 @@ void NetSender::to_consumer(Link& l, const wire::Message& m, Bytes& data) {
         err.set("code", CALIPER_NET_ERR_LIMIT);
         err.set("message", "too many requests waiting");
         rep.error = err;
-        queue(l, rep);
+        queue(l, rep, wire::is_full_occlusion_request(c->interpretation));
     } else if (auto* pg = std::get_if<wire::Program>(&m)) {
         wire::Error err;
         err.code = CALIPER_NET_ERR_LIMIT;
@@ -1343,6 +1388,7 @@ void NetSender::pump(Link& l, bool final) {
     const uint64_t now = now_ns();
     while (final || xqueued(l) < kRoom) {
         SharedBytes f;
+        bool terminal = false;
         if (l.pong_pending) {
             f = encode_message(wire::Pong{l.pong_nonce});
             l.pong_pending = false;
@@ -1363,6 +1409,7 @@ void NetSender::pump(Link& l, bool final) {
         } else if (!l.control.empty()) {
             Link::QueuedFrame qf = std::move(l.control.front());
             l.control.pop_front();
+            terminal = qf.terminal;
             if (!qf.coalesce_key.empty()) {
                 auto it = l.coalesced.find(qf.coalesce_key);
                 if (it == l.coalesced.end()) continue;
@@ -1378,7 +1425,10 @@ void NetSender::pump(Link& l, bool final) {
             f = next_data(l, now, final);
         }
         if (!f) break;
-        if (!xsend(l, f)) break;
+        if (!xsend(l, f)) {
+            if (terminal) xclose(l, kCloseOverflow, "cannot send CONTROL refusal");
+            break;
+        }
         ++l.frames_out;
         l.bytes_out += f->size();
     }
@@ -1473,6 +1523,7 @@ void NetSender::up_loop() {
         const ConnId cid = next_up_id_++;
         const uint64_t t0 = monotonic_ms();
         bool helloed = false, closed = !ok;
+        bool announced_full_occlusion = false;
         while (ok && !closed && !up_stop_.load()) {
             int timeout = kMaxPollMs;
             std::vector<Event> evs = client_->poll(timeout);
@@ -1482,7 +1533,8 @@ void NetSender::up_loop() {
                 if (e.type == T::Open) {
                     wire::Hello h;
                     h.role = CALIPER_NET_ROLE_PRODUCER;
-                    h.capabilities = capabilities();
+                    h.capabilities = capabilities(true);
+                    announced_full_occlusion = announces(h.capabilities, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
                     h.software = software_;
                     h.session = hello_id;
                     if (SharedBytes b = encode_message(h)) client_->send(b);
@@ -1512,6 +1564,8 @@ void NetSender::up_loop() {
                     l.cap_interpretation =
                         interpretation_ && announces(w->capabilities, CALIPER_NET_CAP_INTERPRETATION);
                     l.cap_controls = controls_ && announces(w->capabilities, CALIPER_NET_CAP_CONTROLS);
+                    l.cap_eval_full_occlude = l.cap_controls && l.cap_interpretation && announced_full_occlusion &&
+                                              announces(w->capabilities, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
                     l.cap_finished_runs = controls_ && announces(w->capabilities, CALIPER_NET_CAP_FINISHED_RUNS);
                     l.cap_selection = controls_ && announces(w->capabilities, CALIPER_NET_CAP_SELECTION);
                     l.cap_scenes = announces(w->capabilities, CALIPER_NET_CAP_SCENES);

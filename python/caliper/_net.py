@@ -52,7 +52,7 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs
 
-from . import _wire
+from . import _interpret_protocol, _wire
 from ._env_gen import (
     CALIPER_DATA_DIR,
     CALIPER_HIDDEN,
@@ -448,9 +448,9 @@ class Link:
             self.p.attached_changed(+1)
         self.queue_views()
 
-    def start(self) -> None:
+    def start(self, capabilities: list) -> None:
         """After WELCOME: the session list and the server's default attachment."""
-        self.queue(self.p.sessions_msg())
+        self.queue(self.p.sessions_msg(capabilities))
         if self.follows_default:
             self.attach(self.p.identity["id"])
 
@@ -473,11 +473,21 @@ class Link:
     def handle(self, frame) -> None:
         self.stats["frames_in"] += 1
         try:
-            msg = _wire.decode(frame)
+            decoded = _wire.decode_frame(frame)
         except _wire.WireError as e:
             raise _Fatal(e.close_code, e.reason, str(e)) from None
+        try:
+            msg = _wire._decode_message(decoded)
         except _wire.MessageError as e:
-            self.queue(_wire.Error(e.code, e.message))
+            if (decoded.type == _wire.MsgType.CONTROL
+                    and _wire.CAP_EVAL_FULL_OCCLUDE in self.caps):
+                request_id = decoded.meta.get("request_id")
+                if not _wire._u32(request_id) or request_id == 0:
+                    raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID") from None
+                self.queue(_wire.Error(e.code, "Invalid CONTROL request.",
+                                       in_reply_to=int(decoded.type), request_id=request_id))
+            else:
+                self.queue(_wire.Error(e.code, e.message))
             return
         t = type(msg)
         if t is _wire.Ping:
@@ -497,6 +507,8 @@ class Link:
             self.follows_default = False
             self.attach(msg.session)
         elif t is _wire.Control and self.p.controls is not None:
+            if msg.request_id == 0 and _interpret_protocol.is_full_occlusion_request(msg.interpretation):
+                raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID")
             self.p.controls.on_control(self, msg)
         elif t is _wire.Program and self.p.controls is not None:
             self.p.controls.programs.on_program(self, msg)
@@ -705,16 +717,18 @@ class _Producer:
         self.counters = collections.Counter()
 
     # -- identity and lists -----------------------------------------------------
-    def sessions_msg(self) -> _wire.Sessions:
+    def sessions_msg(self, capabilities: list) -> _wire.Sessions:
         with self.ring.lock:
             n = len(self.ring.views)
         return _wire.Sessions([dict(self.identity, state=_wire.SESSION_LIVE, views=n,
-                                    capabilities=self.capabilities())])
+                                    capabilities=capabilities)])
 
-    def capabilities(self) -> list:
-        from ._net_controls import capabilities
+    def capabilities(self, allow_full_occlusion: bool) -> list:
+        from ._net_controls import capabilities, eval_full_occlude_enabled
         caps = capabilities(self.controls is not None) + [_wire.CAP_SCENES, _wire.CAP_SCENE_PIECES,
                                                            _wire.CAP_TIMELINES]
+        if _wire.CAP_INTERPRETATION in caps and allow_full_occlusion and eval_full_occlude_enabled():
+            caps.append(_wire.CAP_EVAL_FULL_OCCLUDE)
         if _wire.CAP_PROGRAMS in caps:               # pieces: RESOURCE and the relayed draw halves
             caps.append(_wire.CAP_RESOURCES)
         if _audio_enabled():
@@ -1243,12 +1257,17 @@ class _Listener:
                 link.caps = link.caps | {_wire.CAP_TIMELINES}
             if _audio_enabled() and _wire.CAP_AUDIO in hello.capabilities:
                 link.caps = link.caps | {_wire.CAP_AUDIO}
+            caps = s.producer.capabilities(
+                _wire.CAP_CONTROLS in link.caps and _wire.CAP_INTERPRETATION in link.caps
+                and _wire.CAP_EVAL_FULL_OCCLUDE in hello.capabilities)
+            if _wire.CAP_EVAL_FULL_OCCLUDE in caps:
+                link.caps = link.caps | {_wire.CAP_EVAL_FULL_OCCLUDE}
             await ws.send(_wire.encode(_wire.Welcome(
-                _wire.ROLE_PRODUCER, s.producer.capabilities(), s.software, s.identity,
+                _wire.ROLE_PRODUCER, caps, s.software, s.identity,
                 control=control)))
             s.producer.links.add(link)
             s.counters["connections"] += 1
-            link.start()
+            link.start(caps)
             await self.run(ws, link)
         except Exception as e:                    # a closed socket mid-handshake, a bug
             from websockets.exceptions import ConnectionClosed

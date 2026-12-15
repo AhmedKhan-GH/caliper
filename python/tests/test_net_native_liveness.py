@@ -39,6 +39,78 @@ async def receive(ws, cls, predicate=lambda message: True):
             await ws.send(w.encode(w.Pong(message.nonce)))
 
 
+@pytest.mark.parametrize("hub_support", [False, True], ids=["legacy-hub", "current-hub"])
+def test_native_upstream_negotiates_full_occlusion(monkeypatch, hub_support):
+    import torch
+
+    import caliper
+    from caliper._net_native import NativeServer
+    from caliper._watch_eval import WatchEvalService
+
+    monkeypatch.setenv("CALIPER_SESSION", "0")
+    owner = _controls.Controls()
+    monkeypatch.setattr(_controls, "CONTROLS", owner)
+    producer = NativeServer(port=None)
+    model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(1, 2))
+    evaluation = WatchEvalService(caliper, model, []).attach()
+    feature = w.CAP_EVAL_FULL_OCCLUDE
+    request = {"version": 1, "method": "run.eval", "params": {
+        "shape": [1, 1, 1, 1], "data_b64": ["AACAPw=="], "reply": "full", "key": "stroke",
+        "eval_id": "a" * 32, "expand": {"occlude": {"size": 1, "stride": 1, "fill": 0}},
+    }}
+
+    async def check():
+        done = asyncio.get_running_loop().create_future()
+
+        async def hub(ws):
+            try:
+                hello = w.decode(await ws.recv())
+                assert isinstance(hello, w.Hello) and hello.role == "producer"
+                assert set(CAPS + [feature]) <= set(hello.capabilities)
+                caps = CAPS + [feature] if hub_support else CAPS
+                await ws.send(w.encode(w.Welcome("hub", caps, session=IDENTITY, control=True)))
+                await receive(ws, w.Controls)
+                await ws.send(w.encode(w.Control(11, "interpret", interpretation=request)))
+                reply = await receive(ws, w.ControlReply)
+                assert reply.request_id == 11
+                if hub_support:
+                    assert reply.status == "queued"
+                    assert evaluation.step(0) == 1
+                    final = await receive(ws, w.ControlReply)
+                    assert (final.request_id, final.status) == (11, "ok")
+                    assert final.result["eval_id"] == request["params"]["eval_id"]
+                    await ws.send(w.encode_frame(w.MsgType.CONTROL, {
+                        "request_id": 12, "op": "interpret",
+                        "interpretation": {**request, "version": 0},
+                    }))
+                    error = await receive(ws, w.Error)
+                    assert (error.in_reply_to, error.request_id) == (w.MsgType.CONTROL, 12)
+                else:
+                    assert reply.status == "error"
+                    assert reply.error["code"] == "interpret.unsupported"
+                    assert not evaluation.pending
+                done.set_result(None)
+                await receive(ws, w.Bye)
+            except Exception as exc:
+                if not done.done():
+                    done.set_exception(exc)
+                else:
+                    raise
+
+        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+            producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
+            try:
+                await asyncio.wait_for(done, 10)
+            finally:
+                await asyncio.to_thread(producer.close)
+
+    try:
+        asyncio.run(check())
+    finally:
+        evaluation.detach()
+        producer.close()
+
+
 def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypatch):
     from caliper._net_native import NativeServer
 

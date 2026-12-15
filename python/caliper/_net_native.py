@@ -52,11 +52,9 @@ _SERVERS = weakref.WeakSet()
 
 def refresh_interpretation() -> None:
     """Apply the current service capability to future native handshakes."""
-    from ._controls import CONTROLS
-    enabled = CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None
     for server in list(_SERVERS):
         if not server.closed:
-            server.nio.enable_interpretation(enabled)
+            server._refresh_interpretation()
 
 
 PUMP_END_S = 2.0        # the longest close() waits for the pump thread to hand over and end
@@ -355,9 +353,7 @@ class NativeServer(NetServer):
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
             _SERVERS.add(self)
-            self.nio.enable_interpretation(
-                CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None
-            )
+            self._refresh_interpretation()
         self.producer.controls = ControlsPort(self, control, native=True)
         self._events_thread = None
         self.port = 0
@@ -367,6 +363,15 @@ class NativeServer(NetServer):
             self._set_urls()
         self._thread = threading.Thread(target=self._run, name="caliper.net", daemon=True)
         self._thread.start()
+
+    def _refresh_interpretation(self) -> None:
+        from ._controls import CONTROLS
+        from ._net_controls import eval_full_occlude_enabled
+
+        self.nio.enable_interpretation(
+            CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None)
+        if hasattr(self.nio, "enable_eval_full_occlude"):
+            self.nio.enable_eval_full_occlude(eval_full_occlude_enabled())
 
     def _set_urls(self) -> None:
         self.port = self.nio.port
@@ -385,9 +390,7 @@ class NativeServer(NetServer):
             self.nio.enable_audio(_audio_enabled())
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
-            self.nio.enable_interpretation(
-                CONTROLS.interpretation_service is not None or CONTROLS.eval_service is not None
-            )
+            self._refresh_interpretation()
         if not self.nio.listening:
             self.nio.listen(int(port))
         self._set_urls()
@@ -443,7 +446,8 @@ class NativeServer(NetServer):
                 link.caps = frozenset(c for c in (_wire.CAP_CONTROLS, _wire.CAP_SELECTION,
                                                   _wire.CAP_SCENES, _wire.CAP_PROGRAMS,
                                                   _wire.CAP_INTERVENTIONS, _wire.CAP_INTERPRETATION, _wire.CAP_TEXT_PARAMS, _wire.CAP_RESOURCES,
-                                                  _wire.CAP_SCENE_PIECES, _wire.CAP_FINISHED_RUNS, _wire.CAP_AUDIO)
+                                                  _wire.CAP_SCENE_PIECES, _wire.CAP_FINISHED_RUNS, _wire.CAP_AUDIO,
+                                                  _wire.CAP_EVAL_FULL_OCCLUDE)
                                       if info.get(c))
                 link.may_control = bool(info.get("control"))
             p.by_conn[conn] = link

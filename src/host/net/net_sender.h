@@ -154,6 +154,7 @@ public:
     bool peer_may_control(ConnId c);
 
     void enable_interpretation(bool enabled);
+    void enable_eval_full_occlude(bool enabled);
     void enable_controls(bool allow);
     void enable_programs(bool enabled);
     void enable_interventions(bool enabled);
@@ -237,6 +238,7 @@ private:
             SharedBytes bytes;
             bool scene = false;
             std::string coalesce_key;
+            bool terminal = false;
         };
         std::deque<QueuedFrame> control;
         bool views_pending = false;
@@ -250,6 +252,7 @@ private:
         bool cap_scene_pieces = false;
         bool cap_text_params = false;
         bool cap_interpretation = false;
+        bool cap_eval_full_occlude = false;
         bool cap_interventions = false;
         bool cap_audio = false;
         bool may_control = false;
@@ -278,7 +281,7 @@ private:
 
     bool programs_enabled() const;
     bool interventions_enabled() const;
-    std::vector<std::string> capabilities() const;
+    std::vector<std::string> capabilities(bool allow_full_occlusion) const;
 
     void loop();
     void up_loop();
@@ -291,8 +294,9 @@ private:
     void wake_all();
     void push_ctl(const char* kind, ConnId c, std::vector<uint8_t> frame = {});
     void set_attached(Link& l, bool on);
-    void queue(Link& l, const wire::Message& m);
-    bool push_control(Link& l, SharedBytes b, bool after_views = false, bool scene_hint = false);
+    void queue(Link& l, const wire::Message& m, bool terminal = false);
+    bool push_control(Link& l, SharedBytes b, bool after_views = false, bool scene_hint = false,
+                      bool terminal = false);
     void fatal(Link& l, const std::string& code, const std::string& msg, uint16_t close_code);
     void drop_sub(Link& l, uint32_t sub);
     void respond_static(ConnId c, const HttpRequest& r);
@@ -343,6 +347,7 @@ private:
     Json views_plain_ = Json::array();
     Json views_sel_plain_;
     bool interpretation_ = false;
+    bool eval_full_occlude_ = false;
     bool controls_ = false;
     bool allow_control_ = false;
     bool programs_ = false;

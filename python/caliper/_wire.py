@@ -124,7 +124,10 @@ def decode(buf):
     """A message object (or :class:`Unknown`) from one frame's bytes. Raises
     :class:`WireError` for a frame that is not well formed and
     :class:`MessageError` for an invalid message."""
-    f = decode_frame(buf)
+    return _decode_message(decode_frame(buf))
+
+
+def _decode_message(f):
     cls = MESSAGES.get(f.type)
     if cls is None:
         return Unknown(f.type, f.meta, f.sections)

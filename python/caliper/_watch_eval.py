@@ -322,6 +322,10 @@ class WatchEvalService:
     def pending(self) -> bool:
         return self._has_pending
 
+    @property
+    def supports_full_occlusion(self) -> bool:
+        return not self._closed
+
     def attach(self, controls=None) -> "WatchEvalService":
         if controls is None:
             from . import _controls
@@ -330,7 +334,7 @@ class WatchEvalService:
             with controls.lock:
                 old = controls.eval_service
             if old is not None and old is not self:
-                old.close()
+                old._close()
             with self._lock:
                 if self._closed:
                     raise Refused(INTERPRET_CLOSED, "The model evaluation service is closed.")
@@ -349,7 +353,7 @@ class WatchEvalService:
             self.close()
             return
         with controls.interpretation_registration_lock:
-            self.close()
+            self._close()
             with controls.lock:
                 if controls.eval_service is self:
                     controls.eval_service = None
@@ -357,6 +361,15 @@ class WatchEvalService:
             _refresh_native_capability(controls)
 
     def close(self) -> None:
+        controls = self.controls
+        if controls is None:
+            self._close()
+            return
+        with controls.interpretation_registration_lock:
+            self._close()
+            _refresh_native_capability(controls)
+
+    def _close(self) -> None:
         with self._lock:
             if self._closed:
                 return

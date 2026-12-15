@@ -557,7 +557,18 @@ The capabilities below extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY`. They u
 - **`text_params` (`CALIPER_NET_CAP_TEXT_PARAMS`):** Adds parameter type `text` (`CALIPER_NET_PARAM_TEXT`). Free-text parameter values hold valid UTF-8 without NUL characters and at most `CALIPER_NET_PARAM_TEXT_MAX` (4,096) bytes. Codecs enforce the same rules on both outbound and inbound `set` frames (`src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`, and `web/src/protocol/param-text.ts`).
 - **`interpretation` (`CALIPER_NET_CAP_INTERPRETATION`):** Adds `CONTROL` op `interpret` (`CALIPER_NET_OP_INTERPRET`). Both peers must announce `interpretation`. Requests carry `interpretation = {"version": 1, "method": ..., "params": ...}`. The producer queues work for a step boundary, replies `queued` at once, and later sends one deferred `CONTROL_REPLY` with the original `request_id` and status `ok` (with a structured `result` object) or `error`.
 - **`finished_runs` (`CALIPER_NET_CAP_FINISHED_RUNS`):** Adds run state `finished` to CONTROLS. A producer or hub sends `paused` to a peer without this capability. The wire minor version does not change.
-- **`eval_full_occlude` (`CALIPER_NET_CAP_EVAL_FULL_OCCLUDE`):** Adds occlusion to an instrument-owned full `run.eval` reply. The viewer and producer both announce this capability with `controls` and `interpretation`. A producer announces it when the sender and model service support the request. Through a hub, the viewer checks both the hub's WELCOME and the selected live producer's SESSIONS entry. The hub includes the capability in WELCOME when the peer announces it. The hub checks both peers when it receives the request.
+- **`eval_full_occlude` (`CALIPER_NET_CAP_EVAL_FULL_OCCLUDE`):** Adds occlusion to an instrument-owned full `run.eval` reply. The viewer and producer both announce this capability with `controls` and `interpretation`. The producer must have a sender and active model service that support the request.
+
+A direct producer includes the capability in WELCOME and SESSIONS when the viewer announces it in HELLO with both prerequisites.
+An upstream producer includes it in HELLO and checks the hub's WELCOME.
+Through a hub, the viewer checks the hub's WELCOME and the selected live producer's SESSIONS entry.
+The hub checks both peers before it forwards the request.
+Each negotiation applies to one connection. A new connection can negotiate support after the model service starts.
+A producer refuses a full occlusion request if support is absent from the negotiation or the active model service.
+
+On a connection that negotiated full occlusion, a producer that cannot decode a CONTROL message sends ERROR with `in_reply_to` set to CONTROL and the validated nonzero `request_id`.
+If the producer cannot identify the request, it closes that connection.
+A hub uses the producer's request ID to complete the corresponding full occlusion request with the viewer's original ID.
 
 A full occlusion request has `key`, `eval_id`, `reply = "full"`, and one input of shape `[1, C, H, W]`.
 Its `expand` object has one `occlude` member with `size`, `stride`, and `fill`.

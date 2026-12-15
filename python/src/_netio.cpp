@@ -128,6 +128,7 @@ NB_MODULE(_netio, m) {
                  return self.send_after_views(c, std::move(f));
              })
         .def("enable_interpretation", &NetSender::enable_interpretation, nb::arg("enabled"), R())
+        .def("enable_eval_full_occlude", &NetSender::enable_eval_full_occlude, nb::arg("enabled"), R())
         .def("enable_controls", &NetSender::enable_controls, nb::arg("allow"), R())
         .def("enable_audio", &NetSender::enable_audio, nb::arg("enabled"), R())
         .def("data_pending", &NetSender::data_pending, R())

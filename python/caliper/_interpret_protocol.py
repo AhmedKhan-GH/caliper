@@ -190,6 +190,17 @@ def requested_reply_views(params):
     return (primary,)
 
 
+def is_full_occlusion_request(value):
+    """Recognize the negotiated form of a run.eval request before option validation."""
+    if not isinstance(value, dict) or value.get("method") != EVAL_METHOD:
+        return False
+    params = value.get("params")
+    if not isinstance(params, dict) or params.get("reply") != EVAL_REPLY_FULL:
+        return False
+    expand = params.get("expand")
+    return isinstance(expand, dict) and "occlude" in expand
+
+
 def eval_options(params):
     """Validate the optional ``reply``, ``tag``, ``expand`` and ``key`` keys of a run.eval params object.
 

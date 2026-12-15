@@ -1898,6 +1898,115 @@ def test_owned_full_occlusion_packs_one_frame_at_the_checkpoint(eval_env, state,
         handle.remove()
 
 
+@pytest.mark.parametrize("sender", [
+    "python",
+    pytest.param("native", marks=pytest.mark.skipif(not NATIVE, reason="caliper._netio is not built")),
+])
+def test_full_occlusion_sender_negotiation_and_refusal(eval_env, monkeypatch, sender):
+    from websockets.exceptions import ConnectionClosed
+
+    from caliper.interp._service import register_service, unregister_service
+
+    monkeypatch.setenv(CALIPER_NETIO, "1" if sender == "native" else "0")
+    other_service = register_service(controls=eval_env)
+    server = caliper.serve(port=0)
+    feature = w.CAP_EVAL_FULL_OCCLUDE
+    caps = EVAL_CAPS + [feature, w.CAP_TIMELINES]
+    ink = torch.zeros((1, 1, 28, 28))
+    request = _scores_request(ink, reply="full", key="stroke", eval_id="a" * 32,
+                              expand={"occlude": {"size": 6, "stride": 1, "fill": 0}})
+    view = "eval.own1.stroke"
+
+    async def check_caps(viewer, enabled):
+        sessions = await viewer.expect(w.Sessions)
+        assert w.CAP_INTERPRETATION in viewer.welcome.capabilities
+        assert (feature in viewer.welcome.capabilities) == enabled
+        assert (feature in sessions.sessions[0]["capabilities"]) == enabled
+
+    async def pair(viewer, rid, metadata, section=None):
+        await viewer.send(w.Control(rid, "interpret", interpretation=metadata, eval_section=section))
+        return await viewer.expect(w.ControlReply, lambda msg: msg.request_id == rid)
+
+    def assert_refused(reply):
+        assert reply.status == "error"
+        assert reply.error["code"] == "interpret.unsupported"
+
+    async def go():
+        async with Viewer(server, caps) as before:
+            await check_caps(before, False)
+            handle = caliper.watch(MnistNet(), activations=False, groups=False)
+            try:
+                service = eval_env.eval_service
+                with eval_env.lock:
+                    eval_env.state = C.RUN_RUNNING
+                assert_refused(await pair(before, 1, request))
+                async with Viewer(server, caps) as current, Viewer(server, EVAL_CAPS) as legacy:
+                    await check_caps(current, True)
+                    await check_caps(legacy, False)
+                    assert_refused(await pair(legacy, 2, request))
+                    ordinary = _eval_request(ink)
+                    assert (await pair(legacy, 3, ordinary)).status == "queued"
+                    assert service.step(18) == 1
+                    assert (await legacy.expect(w.ControlReply, lambda msg: msg.request_id == 3)).status == "ok"
+
+                    malformed = {**request, "params": {**request["params"], "tag": -1}}
+                    await current.ws.send(w.encode_frame(w.MsgType.CONTROL, {
+                        "request_id": 4, "op": "interpret", "interpretation": malformed,
+                    }))
+                    error = await current.expect(w.Error)
+                    assert (error.in_reply_to, error.request_id, error.fatal) == (w.MsgType.CONTROL, 4, False)
+                    assert not service.pending
+
+                    assert (await pair(current, 5, request)).status == "queued"
+                    assert service.step(19) == 1
+                    first = await current.expect(w.ControlReply, lambda msg: msg.request_id == 5)
+                    assert first.status == "ok" and first.result["eval_id"] == "a" * 32
+                    await current.expect(w.Views, lambda msg: any(e["name"] == view for e in msg.views))
+                    await current.send(w.Subscribe(1, view, 20))
+                    assert (await current.expect(w.ViewReply, lambda msg: msg.sub == 1)).error is None
+
+                    section_id = "b" * 32
+                    params = {**request["params"], "eval_id": section_id, "section": "input"}
+                    del params["data_b64"]
+                    section = w.Section.from_array("input", ink.numpy())
+                    assert (await pair(current, 6, {**request, "params": params}, section)).status == "queued"
+                    assert service.step(20) == 1
+                    result = await current.expect(w.ControlReply, lambda msg: msg.request_id == 6)
+                    assert result.status == "ok" and result.result["eval_id"] == section_id
+
+                    def header(snapshot):
+                        data = snapshot.data.array().flatten()
+                        return json.loads(bytes(data[1:1 + int(data[0])].astype(np.uint8)))
+
+                    snapshot = await current.expect(w.Snapshot, lambda msg: msg.sub == 1
+                                                    and header(msg)["id"] == section_id)
+                    frame = header(snapshot)
+                    assert frame["step"] == result.result["step"] == 20
+                    assert dict(frame["views"])["occlusion"] == [530, 12]
+
+                    async with Viewer(server, caps) as rejected:
+                        await rejected.ws.send(w.encode_frame(w.MsgType.CONTROL, {
+                            "request_id": True, "op": "interpret", "interpretation": malformed,
+                        }))
+                        with pytest.raises(ConnectionClosed) as closed:
+                            await rejected.expect(w.Error)
+                        assert closed.value.rcvd.code == w.CLOSE_PROTOCOL_ERROR
+                    await current.send(w.Ping(42))
+                    await current.expect(w.Pong, lambda msg: msg.nonce == 42)
+
+                    service.close()
+                    assert_refused(await pair(current, 7, request))
+                    async with Viewer(server, caps) as after:
+                        await check_caps(after, False)
+            finally:
+                handle.remove()
+
+    try:
+        run(go())
+    finally:
+        unregister_service(other_service, controls=eval_env)
+
+
 def test_owned_reply_cache_uses_publication_budget(eval_env, monkeypatch):
     from caliper import _programs
 

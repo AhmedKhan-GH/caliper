@@ -44,7 +44,7 @@ from __future__ import annotations
 import threading
 import time
 
-from . import _controls, _net_programs, _wire
+from . import _controls, _interpret_protocol, _net_programs, _wire
 from ._codes_gen import INTERPRET_UNSUPPORTED
 
 __all__ = ["ControlsPort", "capabilities"]
@@ -73,6 +73,11 @@ def capabilities(controls: bool) -> list:
 def peer_caps(announced) -> frozenset:
     """The 3.1 capabilities, ``programs`` and ``interventions`` among those a peer announced."""
     return _CAPS & frozenset(announced or ())
+
+
+def eval_full_occlude_enabled() -> bool:
+    service = _controls.CONTROLS.eval_service
+    return bool(getattr(service, "supports_full_occlusion", False))
 
 
 def _for_peer(meta: dict, link, include_points: bool = True) -> dict:
@@ -183,6 +188,13 @@ class ControlsPort:
             link.queue(_wire.ControlReply(msg.request_id, msg.op, _wire.STATUS_ERROR,
                                           error={"code": INTERPRET_UNSUPPORTED,
                                                  "message": "The peer did not announce interpretation."}))
+            return
+        if (_interpret_protocol.is_full_occlusion_request(msg.interpretation)
+                and (_wire.CAP_EVAL_FULL_OCCLUDE not in link.caps
+                     or not eval_full_occlude_enabled())):
+            link.queue(_wire.ControlReply(msg.request_id, msg.op, _wire.STATUS_ERROR,
+                                          error={"code": INTERPRET_UNSUPPORTED,
+                                                 "message": "Full occlusion is unavailable on this connection."}))
             return
         if msg.op == _wire.OP_SET and _wire.CAP_TEXT_PARAMS not in link.caps:
             with self.route.ctl.lock:
