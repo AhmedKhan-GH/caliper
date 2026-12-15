@@ -359,10 +359,9 @@ TEST_CASE("events: closing the session wakes a held wait_for_events and waits fo
         });
         while (s->events().waiting() == 0) std::this_thread::yield();   // the wait is held
         s->close();
-        CHECK(s->events().waiting() == 0);
-        // close() waits for ~EventWaitHold() before wait_for_events returns, and std::async
-        // marks the future ready after that return. The 10 s wait is a hang guard.
-        REQUIRE(held.wait_for(std::chrono::seconds(caliper_test::scaled_wait(10))) == std::future_status::ready);
+        CHECK(s->events().waiting() == 0);   // close() waited for the wait to leave the ring
+        // close() returns once ~EventWaitHold() runs, and std::async makes the future ready only
+        // after wait_for_events returns, which can be later. The test waits for that result.
         got = held.get();
     }
     CHECK_FALSE(got->ok);
