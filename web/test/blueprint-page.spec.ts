@@ -263,7 +263,7 @@ test.describe('WebGPU Instrument Page', () => {
     };
     const tracing = { state: 'tracing', stage: 'attribution', label: 'Attribution batches (10/20)',
       done: 10, total: 20, elapsed_s: 3.5, error: null };
-    let progress: Json | null = { ...tracing, panels: { graph: tracing } };
+    let progress: Json | null = null;
     let version = 'f1';
     const panels = [panelData('graph', 'text')];
     await mockApp(page, { snapshots: { prog: (args) => snapshot('prog', blueprint, {
@@ -273,19 +273,23 @@ test.describe('WebGPU Instrument Page', () => {
     await page.setViewportSize({ width: 960, height: 600 });
     await openBlueprint(page, 'prog');
     const s = await settled(page, 1);
-    expect(s.page.progress.panels.graph).toMatchObject({ label: tracing.label, done: 10, total: 20 });
     const region = s.page.panels.graph.contentRect;
+    progress = { ...tracing, panels: { graph: tracing } };
+    version = 'f2';
+    await expect.poll(async () => (await pageState(page)).page.progress?.panels.graph).toMatchObject({
+      label: tracing.label, done: 10, total: 20,
+    });
     await expect.poll(async () => countColor(await canvasPixels(page), TOKENS.bronze, region, 4)).toBeGreaterThan(150);
 
     const failed = { state: 'error', stage: 'error', label: 'Error', elapsed_s: 4.1, error: 'Trace ran out of memory' };
     progress = { ...failed, panels: { graph: failed } };
-    version = 'f2';
+    version = 'f3';
     await expect.poll(async () => (await pageState(page)).page.progress?.panels.graph).toMatchObject(failed);
     const errorBar = [255, 102, 77];
     await expect.poll(async () => countColor(await canvasPixels(page), errorBar, region, 4)).toBeGreaterThan(150);
 
     progress = null;
-    version = 'f3';
+    version = 'f4';
     await expect.poll(async () => (await pageState(page)).page.progress).toBeNull();
     await expect.poll(async () => countColor(await canvasPixels(page), errorBar, region, 4)).toBe(0);
     expect(errors).toEqual([]);
