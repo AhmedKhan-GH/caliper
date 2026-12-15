@@ -139,7 +139,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/caliper-pr-views
           retention-days: 1
-          name: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
+          name: caliper-pr-views-release-${{ github.event.pull_request.number }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
       # The colormap's boundary cases from the C++ (tests/shaders/colormap_cases_tool.cpp),
       # which the browser rows of the colormap by keys and the Canvas 2D colormap compare with.
       - name: Write the colormap's cases

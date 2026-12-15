@@ -802,11 +802,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR: ${{ github.event.pull_request.number }}
-          ARTIFACT: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}-${{ github.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.id }}
+          ARTIFACT: caliper-pr-views-release-${{ github.event.pull_request.number }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}-${{ github.sha }}
         run: |
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/web.yml/runs?event=pull_request&head_sha=$HEAD_SHA" \
-            --jq "[.workflow_runs[] | select(any(.pull_requests[]; .number == $PR))][0].id // empty")
+          # A fork can have an empty pull_requests list. Match the producer by repository and head.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/web.yml/runs?event=pull_request&head_sha=$HEAD_SHA" \
+            --jq "[.workflow_runs[] | select(.head_repository.id == $HEAD_REPO) | .id]")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts" --method GET -f name="$ARTIFACT" |
+            jq -r --argjson runs "$runs" '[.artifacts[] | select(.expired == false and (.workflow_run.id | IN($runs[])))][0].workflow_run.id // empty')
           if [ -n "$run" ]; then
             gh run download "$run" -n "$ARTIFACT" -D "$RUNNER_TEMP/caliper-pr-views"
             echo "found=true" >> "$GITHUB_OUTPUT"

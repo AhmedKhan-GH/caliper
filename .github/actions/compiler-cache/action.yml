@@ -17,9 +17,9 @@ runs:
         echo "SCCACHE_DIR=$RUNNER_TEMP/sccache" >> "$GITHUB_ENV"
         echo "SCCACHE_DIRECT=false" >> "$GITHUB_ENV"
         echo "SCCACHE_CACHE_SIZE=${{ env.SANITIZER && '1G' || '512M' }}" >> "$GITHUB_ENV"
-    # A run gets a new immutable key. The common prefix selects the latest archive from main.
+    # Repeat builds of a commit reuse its immutable key. The common prefix selects the latest archive from main.
     - uses: ./.github/actions/main-cache
       with:
         path: ${{ runner.temp }}/sccache
-        key: sccache-v0.19.0-${{ runner.os }}-${{ runner.arch }}-${{ inputs.configuration || github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        key: sccache-v0.19.0-${{ runner.os }}-${{ runner.arch }}-${{ inputs.configuration || github.job }}-${{ github.sha }}
         restore-keys: sccache-v0.19.0-${{ runner.os }}-${{ runner.arch }}-${{ inputs.configuration || github.job }}-
