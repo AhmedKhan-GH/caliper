@@ -157,6 +157,9 @@ void draw_close_button(Page& p, const caliper_host::BlueprintPanelFrame& frame) 
     const auto* panel = p.mirror.blueprint()->find_panel(frame.id);
     if (!panel || p.layout_locked || !panel->closable.value_or(true) ||
         (p.mirror.open_in_app() && p.runtime.page_covered())) return;
+    // A narrow or headerless panel gives its only available button to Stop or Restart.
+    if (const auto ui = p.runtime.ui_panel_output(frame.id);
+        ui && (ui->running || ui->stopped) && !ui->browser_close_reserved) return;
     const auto look = caliper_host::house_blueprint_look();
     const bool strip = frame.header.GetHeight() >= 1.0f;
     const ImRect& bounds = strip ? frame.header : frame.rect;
