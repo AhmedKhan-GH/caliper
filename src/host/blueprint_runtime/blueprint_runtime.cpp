@@ -152,19 +152,30 @@ void draw_held_title_mark(const ImRect& header, const std::string& title, std::o
     dl->PopClipRect();
 }
 
+bool is_panel_error_state(PanelStateKind state) {
+    return state == PanelStateKind::error || state == PanelStateKind::query_error ||
+           state == PanelStateKind::mismatch || state == PanelStateKind::too_large;
+}
+
+ViewLoading::PanelRunStage to_panel_run_stage(const PanelProgress& prog) {
+    const auto id = prog.stage == "starting" ? caliper::LoadStageId::python :
+                    prog.stage == "weights" ? caliper::LoadStageId::model :
+                    prog.stage == "rendering" || prog.stage == "waiting" ? caliper::LoadStageId::frame :
+                    prog.stage == "scan" ? caliper::LoadStageId::scan : caliper::LoadStageId::data;
+    caliper::LoadStage stage{id, prog.label.empty() ? "Working" : prog.label};
+    if (prog.total > 0) stage.units = caliper::LoadUnits{std::max(0, prog.done), prog.total};
+    if (!prog.detail.empty()) stage.detail = prog.detail;
+    const bool active_run = !prog.stage.empty() && prog.stage != "rendering" && prog.stage != "waiting";
+    return {std::move(stage), prog.elapsed_s, active_run};
+}
+
 // Sternbild progress or error overlay inside a panel's content rectangle:
 // replaces empty/placeholder content when opaque, or floats in a framed plate
 // card over a translucent scrim while existing content updates.
 void draw_progress_overlay(const PanelProgress& prog, const ImRect& c, const BlueprintLook& L) {
     if (!prog.active || c.GetWidth() < 16.0f || c.GetHeight() < 16.0f) return;
     if (!prog.error && (ViewLoading::project() || !prog.translucent)) {
-        const auto id = prog.stage == "starting" ? caliper::LoadStageId::python :
-                        prog.stage == "weights" ? caliper::LoadStageId::model :
-                        prog.stage == "rendering" || prog.stage == "waiting" ? caliper::LoadStageId::frame :
-                        prog.stage == "scan" ? caliper::LoadStageId::scan : caliper::LoadStageId::data;
-        caliper::LoadStage stage{id, prog.stage == "starting" ? "Starting Python" : prog.label};
-        if (prog.total > 0) stage.units = caliper::LoadUnits{prog.done, prog.total};
-        ViewLoading::observe(stage, prog.translucent);
+        ViewLoading::observe(to_panel_run_stage(prog).stage, prog.translucent);
         if (ViewLoading::project()) return;
     }
     ImGui::SetCursorScreenPos(c.Min);
@@ -1675,6 +1686,14 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     f.content = bands.content;
     if (f.content.GetWidth() < 8.0f || f.content.GetHeight() < 8.0f) return f;
 
+    const auto state = view.data.state.kind;
+    bool has_progress =
+        view.progress && view.progress->active && state != PanelStateKind::offline && state != PanelStateKind::missing;
+    std::optional<ViewLoading::PanelRunStage> panel_run_stage;
+    if (view.progress && view.progress->active && !view.progress->error && state != PanelStateKind::missing)
+        panel_run_stage = to_panel_run_stage(*view.progress);
+    ViewLoading::PanelScope panel_scope(panel_run_stage ? &*panel_run_stage : nullptr);
+
     if (view.data.state.kind == PanelStateKind::waiting) {
         const caliper::LoadStage stage{caliper::LoadStageId::frame, view.data.state.label};
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, {}, to_ui_look(L), &stage);
@@ -1683,13 +1702,16 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     if (view.held_sources) ViewLoading::observe(view.source_gate, true);
     if (view.data.primitive != blueprint::Primitive::ui && !view.source_gate.complete() && !view.held_sources) {
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
-        if (ViewLoading::project() && !view.source_gate.unavailable && view.progress && !view.progress->error)
-            draw_progress_overlay(*view.progress, f.content, L);
         return f;
     }
-    const auto state = view.data.state.kind;
-    bool has_progress = view.progress && view.progress->active && state != PanelStateKind::offline && state != PanelStateKind::missing;
-    if (has_progress && !view.progress->translucent && view.data.primitive != blueprint::Primitive::scene) {
+    if (has_progress && !view.progress->error && is_panel_error_state(state)) {
+        has_progress = false;
+    }
+    const bool keep_widget_surface =
+        view.data.primitive == blueprint::Primitive::scene ||
+        (view.data.primitive == blueprint::Primitive::ui && view.data.state.ready() &&
+         (!view.progress || !view.progress->error));
+    if (has_progress && !view.progress->translucent && !keep_widget_surface) {
         draw_progress_overlay(*view.progress, f.content, L);
         ImGui::SetCursorScreenPos(f.content.Min);
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
@@ -1699,6 +1721,7 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
         ImGui::SetCursorScreenPos(f.content.Min);
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
     } else {
+        bool ui_piece_hosted = false;
         ImGui::PushClipRect(f.content.Min, f.content.Max, true);
         ImGui::SetCursorScreenPos(f.content.Min);
         switch (view.data.primitive) {
@@ -1720,7 +1743,9 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
             }
             case blueprint::Primitive::ui:
                 if (view.ui) {
-                    if (!view.ui(f.content, L))
+                    if (view.ui(f.content, L))
+                        ui_piece_hosted = true;
+                    else
                         draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
                 } else if (view.instruments && view.instruments->blueprint) {
                     // Offscreen single-panel render (panel.render): run one viewer-only frame.
@@ -1746,6 +1771,7 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                             shown, view.data.id, *prog, resolved, f.content, 1, /*viewer_only=*/true,
                             view.instruments->values, view.instruments->history, view.data.ui);
                         host.draw(f.content.Min, f.content.Max, input, to_ui_look(L));
+                        ui_piece_hosted = true;
                     } else {
                         draw_state({PanelStateKind::empty, "No UI piece", ""}, f.content, L);
                     }
@@ -1755,6 +1781,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
                 break;
         }
         ImGui::PopClipRect();
+        if (has_progress && !view.progress->error && (panel_scope.drew_loading_surface() || ui_piece_hosted))
+            has_progress = false;
         if (has_progress) draw_progress_overlay(*view.progress, f.content, L);
     }
     // An item at the content's corner, so the child window's bounds come from
