@@ -693,13 +693,20 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     {
         struct FakeEvalSource final : caliper_live::Source {
             uint32_t next_id = 41;
-            const char* label() const override { return "fake"; }
-            bool producer_alive() const override { return true; }
-            bool supports_interpretation() const override { return true; }
-            std::vector<caliper_live::ViewInfo> views() override { return {}; }
-            bool take_snapshot(uint64_t, caliper_live::TakenSnapshot*) override { return false; }
-            bool take_series(uint64_t, caliper_live::TakenSeries*) override { return false; }
-            uint32_t send_control(const char*, const std::string&, const caliper_net::Json&, uint32_t,
+            std::string label() const override { return "fake"; }
+            std::string script() const override { return "mnist.py"; }
+            uint64_t start_unix_ms() const override { return 1000; }
+            int32_t producer_pid() const override { return 1234; }
+            bool producer_alive() override { return true; }
+            bool sync(std::vector<caliper_live::SourceView>*) override { return false; }
+            bool take(uint64_t, uint64_t, caliper_live::Snapshot*) override { return false; }
+            void release_prev(uint64_t) override {}
+            void unclaim(uint64_t) override {}
+            void drew(uint64_t, uint64_t, uint64_t) override {}
+            uint64_t producer_dropped(uint64_t) override { return 0; }
+            void heartbeat() override {}
+            bool supports_interpretation() override { return true; }
+            uint32_t send_control(const std::string&, const std::string&, const caliper_net::Json&, uint32_t,
                                   std::string*) override {
                 return next_id++;
             }
