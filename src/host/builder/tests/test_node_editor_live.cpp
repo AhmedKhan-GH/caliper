@@ -963,11 +963,17 @@ TEST_CASE("node_editor_live: live rewiring on class_separation copy updates pane
     pane.set_graph_mode(true);
     pane.update();
 
-    // Add a live series panel bound to `loss` (derived `loss_history` via window or `accuracy_history` vs `loss`).
-    // First add a derived window source over `loss` and a series panel showing it, then rewire the panel to
-    // `accuracy_history` directly through the Node Editor!
-    invoke_ok(session, "source.add",
-              {{"id", "loss_history"}, {"from", "loss"}, {"transform", json::array({{{"op", "window"}}})}});
+    // Ensure `loss_history` is present (`class_separation` declares it directly after #341)
+    // and exercise `source.add` on the writable copy before wiring `live_curve` to `loss_history`
+    // and rewiring it to `accuracy_history` through the Node Editor.
+    REQUIRE(session.open_blueprint().has_value());
+    if (session.open_blueprint()->blueprint.find_source("loss_history") == nullptr) {
+        invoke_ok(session, "source.add",
+                  {{"id", "loss_history"}, {"from", "loss"}, {"transform", json::array({{{"op", "window"}}})}});
+    } else {
+        invoke_ok(session, "source.add",
+                  {{"id", "loss_window"}, {"from", "loss"}, {"transform", json::array({{{"op", "window"}}})}});
+    }
     invoke_ok(session, "panel.create",
               {{"id", "live_curve"},
                {"primitive", "series"},

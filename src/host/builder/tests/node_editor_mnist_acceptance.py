@@ -6,8 +6,8 @@ CALIPER_TEST_BLUEPRINT_UI while a real PyTorch GPU (MPS on macOS, CUDA on
 Linux) MNIST training run streams live tensors:
 
 1. Copies examples/mnist/ into an isolated workspace, creates a writable user
-   copy of class_separation, adds a live loss_history window source and a
-   live_curve series panel, and saves the copy.
+   copy of class_separation, ensures the live loss_history window source is
+   present, adds a live_curve series panel, and saves the copy.
 2. Starts python/caliper/examples/mnist.py on the platform GPU (--probe-every 1
    --probe-size 512 --seed 1 --pace 0.02) and waits for live MNIST catalog
    views (loss, accuracy, probe.class_separation.{logits,labels,images},
@@ -487,11 +487,16 @@ def drive(args) -> dict:
         opened = s.call("instrument_open", {"id": copy_id})
         if opened.get("id") != copy_id:
             raise Fail(f"unexpected opened copy id: {opened}")
-        s.call("source_add", {
-            "id": "loss_history",
-            "from": "loss",
-            "transform": [{"op": "window"}],
-        })
+        existing_sources = {
+            src.get("id")
+            for src in tomllib.loads(s.call("blueprint_get", {}).get("text", "")).get("source", [])
+        }
+        if "loss_history" not in existing_sources:
+            s.call("source_add", {
+                "id": "loss_history",
+                "from": "loss",
+                "transform": [{"op": "window"}],
+            })
         s.call("panel_create", {
             "id": "live_curve",
             "primitive": "series",
