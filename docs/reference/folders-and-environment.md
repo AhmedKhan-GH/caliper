@@ -33,6 +33,7 @@ The folder holds these items:
 | `live/` | The viewer lists the live session records in this folder. On Linux, producers and viewers use `.lock` to coordinate record updates and cleanup. See [Caliper Viewer Attachment](../python/script-attachment.md). |
 | `streams/` | Each server writes a private JSON file (mode `0600`) with its stream link and token. The server removes the file on close. The app lists these streams in **Attach Session** (F4). See [Stream Links](../python/stream-links.md). |
 | `imgui.ini` | The saved window layout. Delete it to return to the default layouts. |
+| `settings.json` | Caliper App preferences. Edit `interface_size` to change the desktop interface size. See [Settings Access](../agents/widget-agent-setup.md#settings-access). |
 | `recent-projects.json` | The recent projects of the landing screen: the path and the last-opened time of each project folder. Removal from the list leaves the folders. See [Landing Screen](../instruments/hello-world.md#projects). |
 | `metrics.duckdb`, `data.duckdb`, `artifacts.duckdb` | The stores behind [`metrics.v1`](../instruments/services/caliper-metrics-v1.md), [`data.v1`](../instruments/services/caliper-data-v1.md) and [`artifacts.v1`](../instruments/services/caliper-artifacts-v1.md). |
 | `artifacts/` | The content-addressed files of `artifacts.v1`. |

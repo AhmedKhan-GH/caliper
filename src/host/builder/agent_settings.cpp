@@ -2,6 +2,7 @@
 #include "builder/agent_settings.h"
 
 #include "../../caliper_codes.gen.h"
+#include "app/desktop_settings.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "env_gen.h"
 #include "names_gen.h"
@@ -576,6 +577,12 @@ AgentSettingsLayout layout_in_window(const AgentSettingsLayoutInput& in, const A
             L.zoom_reset = {L.zoom_in.right() + m.gap, top, reset_w, m.row};
         }
         y = L.zoom_combo.bottom() + m.gap * 2;
+        if (!in.zoom_note.empty() && inner > 0.0f) {
+            const float text_w = measure(in.zoom_note, WidgetFont::label);
+            const float lines = text_w <= inner ? 1.0f : std::ceil(text_w / inner) + 1.0f;
+            L.zoom_note = {x0, L.zoom_combo.bottom() + m.gap, inner, lines * m.line};
+            y = L.zoom_note.bottom() + m.gap * 2;
+        }
     }
 
     // Buttons laid out in rows that wrap inside [fx, fx + fw).
@@ -2683,8 +2690,11 @@ std::vector<std::string> AgentSettings::visible_text() const {
     const AgentChoice c = choice();
     std::vector<std::string> out = {std::string(caliper_names::kProductAgentTitle), "Close", "Provider", "Base URL",
                                     "Model", "List"};
-    if (options_.zoom)
-        out.insert(out.end(), {kZoomLabel, zoom_percent(*options_.zoom), kZoomOut, "+", "Reset"});
+    if (options_.desktop_settings) {
+        const auto& settings = *options_.desktop_settings;
+        out.insert(out.end(), {kZoomLabel, zoom_percent(settings.zoom()), kZoomOut, "+", "Reset"});
+        if (!settings.note().empty()) out.push_back(settings.note());
+    }
     for (const auto& p : agent::provider_presets()) out.push_back(p.name);
     const std::string note = gpu_note();
     if (!note.empty()) out.push_back(note);
@@ -2850,8 +2860,9 @@ AgentSettingsLayoutInput AgentSettings::layout_input(const WidgetRect& area) con
     const AgentChoice c = choice();
     AgentSettingsLayoutInput in;
     in.area = area;
-    if (options_.zoom) {
-        auto choice = *options_.zoom;
+    if (options_.desktop_settings) {
+        auto choice = options_.desktop_settings->zoom();
+        in.zoom_note = options_.desktop_settings->note();
         for (int step = choice.minimum; step <= choice.maximum; ++step) {
             choice.half_steps = step;
             in.zoom_choices.push_back(zoom_percent(choice));
@@ -3157,24 +3168,27 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
             std::string(caliper_names::kProductAgentTitle));
     if (house_button(L, outer_dl, lay.close, "##settings.close", "Close")) set_open(false);
     sternbild::item_help("Esc");
-    if (auto* zoom = options_.zoom) {
+    if (auto* settings = options_.desktop_settings) {
+        auto zoom = settings->zoom();
         text_at(outer_dl, L.ui, L.ui_size, ImVec2(lay.zoom_label.x, lay.zoom_label.y + ty), L.secondary, kZoomLabel);
+        ImGui::BeginDisabled(!settings->zoom_editable());
         if (!lay.zoom_out.empty()) {
             const char* modifier = ImGui::GetIO().ConfigMacOSXBehaviors ? "\xe2\x8c\x98" : "Ctrl+";
             const auto zoom_button = [&](const WidgetRect& r, const char* id, const char* label, bool enabled) {
+                enabled = enabled && settings->zoom_editable();
                 ImGui::BeginDisabled(!enabled);
                 const bool clicked = house_button(L, outer_dl, r, id, label, enabled);
                 ImGui::EndDisabled();
                 return clicked;
             };
-            if (zoom_button(lay.zoom_out, "##zoom.out", kZoomOut, zoom->half_steps > zoom->minimum))
-                --zoom->half_steps;
+            if (zoom_button(lay.zoom_out, "##zoom.out", kZoomOut, zoom.half_steps > zoom.minimum))
+                --zoom.half_steps;
             ImGui::SetItemTooltip("Zoom out (%s-)", modifier);
-            if (zoom_button(lay.zoom_in, "##zoom.in", "+", zoom->half_steps < zoom->maximum))
-                ++zoom->half_steps;
+            if (zoom_button(lay.zoom_in, "##zoom.in", "+", zoom.half_steps < zoom.maximum))
+                ++zoom.half_steps;
             ImGui::SetItemTooltip("Zoom in (%s+)", modifier);
-            if (zoom_button(lay.zoom_reset, "##zoom.reset", "Reset", zoom->half_steps != zoom->default_steps))
-                zoom->half_steps = zoom->default_steps;
+            if (zoom_button(lay.zoom_reset, "##zoom.reset", "Reset", zoom.half_steps != zoom.default_steps))
+                zoom.half_steps = zoom.default_steps;
             ImGui::SetItemTooltip("Reset zoom (%s0)", modifier);
         }
 
@@ -3184,20 +3198,32 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
         ImGui::PushFont(L.ui, L.ui_size);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                             ImVec2(m.button_pad, std::max(0.0f, (r.h - ImGui::GetFontSize()) * 0.5f)));
-        const std::string& current = input.zoom_choices[zoom->half_steps - zoom->minimum];
+        const std::string& current = input.zoom_choices[zoom.half_steps - zoom.minimum];
         if (ImGui::BeginCombo("##zoom.size", current.c_str())) {
-            for (int step = zoom->minimum; step <= zoom->maximum; ++step) {
-                const bool selected = step == zoom->half_steps;
-                const std::string label = input.zoom_choices[step - zoom->minimum] + "###zoom.choice." + std::to_string(step);
-                if (ImGui::Selectable(label.c_str(), selected)) zoom->half_steps = step;
+            for (int step = zoom.minimum; step <= zoom.maximum; ++step) {
+                const bool selected = step == zoom.half_steps;
+                const std::string label = input.zoom_choices[step - zoom.minimum] + "###zoom.choice." + std::to_string(step);
+                if (ImGui::Selectable(label.c_str(), selected)) zoom.half_steps = step;
                 if (selected) ImGui::SetItemDefaultFocus();
             }
             ImGui::EndCombo();
         }
         ImGui::PopStyleVar();
         ImGui::PopFont();
+        ImGui::EndDisabled();
+        settings->set_zoom(zoom);
+        if (!lay.zoom_note.empty()) {
+            ImGui::SetCursorScreenPos(ImVec2(lay.zoom_note.x, lay.zoom_note.y));
+            ImGui::PushFont(L.ui, L.ui_size);
+            ImGui::PushStyleColor(ImGuiCol_Text, L.accent);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + lay.zoom_note.w);
+            ImGui::TextUnformatted(input.zoom_note.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+            ImGui::PopFont();
+        }
     }
-    const float divider_y = std::max(lay.title.bottom(), lay.zoom_combo.bottom()) + m.gap;
+    const float divider_y = std::max({lay.title.bottom(), lay.zoom_combo.bottom(), lay.zoom_note.bottom()}) + m.gap;
     outer_dl->AddLine(ImVec2(W.x + m.pad, divider_y), ImVec2(W.right() - m.pad, divider_y), L.rule_faint);
 
     const bool scrollable = lay.content_h > W.h + 0.5f;
