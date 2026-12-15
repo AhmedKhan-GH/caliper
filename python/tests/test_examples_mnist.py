@@ -1,9 +1,10 @@
-import pytest
+import hashlib
 import subprocess
 import sys
-import hashlib
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 
 _BLOCK_TRANSFORMER_LENS = """
@@ -187,7 +188,7 @@ def _run_cuda_mnist(case):
     from caliper import _publish
     from caliper.examples import mnist
 
-    names = {"probe.images", "probe.labels", "probe.logits", "robust.draws"}
+    names = set(_PROBE_INPUTS)
     addresses = {}
     publish = _publish._publish_many
 
@@ -207,7 +208,8 @@ def _run_cuda_mnist(case):
                 publish({"probe.logits": replacement})
 
     _publish._publish_many = observe
-    args = ["--mode", "app", "--device", "cuda", "--steps", "2", "--probe-every", "1"]
+    # Step 1 refreshes the probe. Step 3 forces the last refresh before the default interval.
+    args = ["--mode", "app", "--device", "cuda", "--steps", "3", "--seed", "1"]
     if case == "pace":
         unrelated, replacement = torch.zeros(1), torch.ones(1)
         _publish.publish("unrelated", unrelated)
@@ -237,46 +239,46 @@ def _run_cuda_mnist(case):
     assert caliper._server is None
     assert not caliper._CTL.actions
     assert all(_publish._resolve(name) is None for name in names)
-    assert addresses.keys() == {"probe.images", "probe.labels", "probe.logits", "robust.draws"}
+    assert addresses.keys() == set(_PROBE_INPUTS)
     # The CUDA driver still recognizes retired pages until the owner unregisters them.
     for name, ptr in addresses.items():
         assert memory_type(ptr)[0] == driver.CUresult.CUDA_ERROR_INVALID_VALUE, name
 
 
 @pytest.fixture
-def managed_cuda_mnist(tmp_path):
+def managed_cuda_mnist(tmp_path, request):
     import torch
 
     if sys.platform != "linux" or not torch.cuda.is_available():
         pytest.skip("requires Linux CUDA")
 
+    from caliper.examples import mnist
     from test_managed_run import Run
+    from test_mnist_idx_loader import _has_real_mnist
 
-    def launch(case):
-        script = f"""
+    assert _has_real_mnist(mnist.DEFAULT_DATA_DIR), "Set CALIPER_MNIST_DATA_DIR to the local MNIST IDX cache"
+    script = f"""
 import sys
 sys.path.insert(0, {str(Path(__file__).parent)!r})
 from test_examples_mnist import _run_cuda_mnist
-_run_cuda_mnist({case!r})
+_run_cuda_mnist({request.param!r})
 """
-        child = Run(tmp_path, script, case, "native")
-        children.append(child)
-        return child
-
-    children = []
-    yield launch
-    for child in children:
+    child = Run(tmp_path, script, request.param, "native")
+    try:
+        yield child
+    finally:
         child.close()
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("case", ["pace", "link", "no-viewer"])
-def test_managed_cuda_mnist_releases_probes_on_startup_exit(managed_cuda_mnist, case):
-    child = managed_cuda_mnist(case)
+@pytest.mark.parametrize("managed_cuda_mnist", ["pace", "link", "no-viewer"], indirect=True)
+def test_managed_cuda_mnist_releases_probes_on_startup_exit(managed_cuda_mnist):
+    child = managed_cuda_mnist
     assert child.proc.wait(timeout=60) == 0, child.output()  # Hang guard.
 
 
-# The first MNIST digit supplies its center pixel, label, draw step and ten class scores.
+# One pixel, label, draw step, horizontal shift and ten class scores for the first digit.
+_PROBE_INPUTS = ("probe.images", "probe.labels", "probe.logits", "robust.draws")
 _READ_PROBE = """
 @group(0) @binding(0) var<storage, read> images: array<f32>;
 @group(0) @binding(1) var<storage, read> labels: array<i32>;
@@ -285,15 +287,17 @@ _READ_PROBE = """
 @group(0) @binding(4) var<storage, read_write> out: array<f32>;
 @compute @workgroup_size(1)
 fn read_probe() {
-    out[0] = images[14u * 28u + 14u];
+    out[0] = images[8u * 28u + 14u];
     out[1] = f32(labels[0]);
     out[2] = draws[50];  // Ten draws of five fields, then the step.
-    for (var i = 0u; i < 10u; i++) { out[3u + i] = logits[i]; }
+    out[3] = draws[0];
+    for (var i = 0u; i < 10u; i++) { out[4u + i] = logits[i]; }
 }
 """
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("managed_cuda_mnist", ["train"], indirect=True)
 def test_managed_cuda_mnist_refreshes_importable_probes(managed_cuda_mnist):
     import torch
     from caliper import _wire as w
@@ -302,11 +306,13 @@ def test_managed_cuda_mnist_refreshes_importable_probes(managed_cuda_mnist):
     from test_managed_run import _stream
     from test_net_controls import Viewer, run
 
-    child = managed_cuda_mnist("train")
+    child = managed_cuda_mnist
+    raw = mnist.DEFAULT_DATA_DIR / "MNIST" / "raw"
+    pixel = mnist._read_idx_images(raw / "t10k-images-idx3-ubyte")[0, 8, 14].item() / 255
+    label = mnist._read_idx_labels(raw / "t10k-labels-idx1-ubyte")[0].item()
     caps = [w.CAP_CONTROLS, w.CAP_PROGRAMS, w.CAP_TIMELINES, w.CAP_FINISHED_RUNS]
-    inputs = ["probe.images", "probe.labels", "probe.logits", "robust.draws"]
-    decl = {"inputs": [{"var": name.split(".")[1], "source": "live:" + name} for name in inputs],
-            "output": {"kind": "tensor", "shape": [1, 13]}, "workgroups": [1, 1, 1]}
+    decl = {"inputs": [{"var": name.split(".")[1], "source": "live:" + name} for name in _PROBE_INPUTS],
+            "output": {"kind": "tensor", "shape": [1, 14]}, "workgroups": [1, 1, 1]}
 
     async def exercise():
         async with Viewer(_stream(child.link()), caps) as viewer:
@@ -336,19 +342,24 @@ def test_managed_cuda_mnist_refreshes_importable_probes(managed_cuda_mnist):
             await viewer.state(lambda m: m.run["state"] == "paused" and m.run["step"] == 2)
             updated = await read(1, 2)
             await subscribe(2, mnist._CLASS_PROBE_LOGITS_VIEW)
+            # Keep the last update on hold until the late subscriber has the original offer.
+            assert (await viewer.control("step", count=1)).status == "ok"
+            await viewer.state(lambda m: m.run["state"] == "paused" and m.run["step"] == 3)
+            torch.testing.assert_close(initial[4:], await read(2, 0))
             assert (await viewer.control("resume")).status == "ok"
-            await viewer.state(lambda m: m.run["state"] == "finished" and m.run["step"] == 2)
+            await viewer.state(lambda m: m.run["state"] == "finished" and m.run["step"] == 3)
 
             # A new program must import the final update even at the same checkpoint number.
             await install(3, "late")
-            final = await read(3, 2)
-            assert [row[2].item() for row in (initial, updated, final)] == [0, 1, 2]
-            assert not torch.equal(initial[3:], updated[3:])
-            assert not torch.equal(updated[3:], final[3:])
-            torch.testing.assert_close(initial[3:], await read(2, 0))
-            torch.testing.assert_close(final[3:], await read(2, 2))
-            torch.testing.assert_close(initial[:2], updated[:2])
-            torch.testing.assert_close(initial[:2], final[:2])
+            final = await read(3, 3)
+            torch.testing.assert_close(final[4:], await read(2, 3))
+            assert not torch.equal(initial[4:], updated[4:])
+            assert not torch.equal(updated[4:], final[4:])
+            for step, row in ((0, initial), (1, updated), (3, final)):
+                # mnist.robustness seeds its draws with seed * 1_000_003 + model step.
+                generator = torch.Generator().manual_seed(1_000_003 + step)
+                dx = (2 * torch.rand((), generator=generator) - 1) * mnist.ROBUST_SHIFT_MAX
+                torch.testing.assert_close(row[:4], torch.tensor([pixel, label, step, dx]))
             assert (await viewer.control("run", name="caliper.stop")).status == "queued"
             assert (await viewer.expect(w.Bye)).reason == w.BYE_SHUTDOWN
 
