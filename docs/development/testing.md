@@ -34,7 +34,7 @@ ctest --test-dir cmake-build-release -L '^nightly$' --output-on-failure --no-tes
 
 Playwright uses the `@nightly` tag for the same separation. Add `--grep-invert @nightly` for the merge lane or `--grep @nightly` for the nightly lane. Both lanes use headless Chromium on macOS with the `swiftshader` and `canvas2d` projects.
 
-Both lanes supply native interpretation fixtures. Layout, hover, and selection checks run in the merge lane. The Browser views workflow runs `session_page_startup.spec.ts` in that lane. The spec starts the page 40 times at device scale 2. The nightly job compares the app's native captures with the browser's output and requires each comparison to run. It also runs the memory soak on the machine's GPU.
+Both lanes supply native interpretation fixtures. Layout, hover, and selection checks run in the merge lane. The web workflow runs `session_page_startup.spec.ts` in that lane. This test starts the page 40 times at device scale 2. The nightly job compares the app's native captures with the browser's output and requires each comparison to run. It also runs the memory soak on the machine's GPU.
 
 The scripts `check_host_names_no_instrument.py`, `check_theme_colors.py`, and `check_api_reference.py` remain available for local use. CI does not run them. The host-name and theme checks have CTest entries with the `manual` label. An unfiltered local CTest run still includes all entries.
 
