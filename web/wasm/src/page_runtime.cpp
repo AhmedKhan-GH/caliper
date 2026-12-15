@@ -266,6 +266,11 @@ json drawn_params(const caliper_draw::DrawRuntime& draw) {
     return values;
 }
 
+void add_drawn_programs(const caliper_live_views::SceneView& scene, std::map<std::string, json>& drawn_programs) {
+    for (const auto* draw : scene.draw_runtimes())
+        drawn_programs[draw->instance().program] = {{"frames", draw->status().frames}, {"params", drawn_params(*draw)}};
+}
+
 void add_scene_stats(Page& p, const std::string& id, json& item, std::map<std::string, json>& drawn_programs) {
     float rect[4];
     if (!p.runtime.scene_rect(id, rect)) return;
@@ -284,8 +289,7 @@ void add_scene_stats(Page& p, const std::string& id, json& item, std::map<std::s
                                   orbit->distance, orbit->azimuth, orbit->elevation};
         item["sceneGeneration"] = scene->generation();
         item["sceneFrames"] = scene->program_frames();
-        for (const auto* draw : scene->draw_runtimes())
-            drawn_programs[draw->instance().program] = {{"frames", draw->status().frames}, {"params", drawn_params(*draw)}};
+        add_drawn_programs(*scene, drawn_programs);
     }
 }
 
@@ -543,8 +547,18 @@ std::string page_runtime_stats() {
                 if (!p.mirror.open_in_app() && (offline || (scene && !item.contains("sceneRect"))))
                     item["state"] = kInstrumentNotOpen;
             }
-            if (panel.primitive == bp::Primitive::ui)
-                if (const auto out = p.runtime.ui_panel_output(panel.id)) ui_pieces[panel.id] = ui_stats(*out);
+            if (panel.primitive == bp::Primitive::ui) {
+                if (const auto out = p.runtime.ui_panel_output(panel.id)) {
+                    ui_pieces[panel.id] = ui_stats(*out);
+                    if (item.contains("contentRect")) {
+                        for (const auto& widget : out->widgets) {
+                            if (widget.kind != "scene") continue;
+                            if (const auto* scene = p.runtime.ui_viewport_scene(panel.id, widget.label))
+                                add_drawn_programs(*scene, drawn_programs);
+                        }
+                    }
+                }
+            }
             panels[panel.id] = std::move(item);
         }
         for (const bp::Control& control : blueprint->controls) {
