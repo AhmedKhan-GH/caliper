@@ -2048,3 +2048,35 @@ def scene(name: str = "scene", *, space: str = "3d", up=None, units: str = "m", 
     from . import _scene
     return _scene.scene(name, space=space, up=up, units=units, rate=rate, data_view=data_view,
                         view_camera=view_camera)
+
+
+# ---------------------------------------------------------------------------
+# audio (wire protocol 3.2, draft; caliper._audio)
+# ---------------------------------------------------------------------------
+__all__ += ["audio"]
+
+
+def audio(name: str, samples, sample_rate: int, *, rate: float | None = None) -> bool:
+    """Publish floating-point PCM audio clip `samples` to live audio view `name`.
+
+    Audio publication stays off by default until ``CALIPER_AUDIO=1`` is set in the environment.
+    When disabled, this call validates argument metadata without GPU synchronization or host copies
+    and returns ``False``.
+
+    Args:
+        name (str): View id, 1 to 63 UTF-8 bytes with no ``##``.
+        samples (numpy.ndarray | torch.Tensor): 1-D ``[frames]`` mono or 2-D ``[frames, channels]``
+            floating-point audio with 1 or 2 channels.
+        sample_rate (int): Sample rate in Hz, from 8,000 to 192,000.
+        rate (float | None): Optional publication rate limit in Hz.
+
+    Returns:
+        bool: ``True`` when an active network route accepted the clip, else ``False``.
+
+    Raises:
+        TypeError: When ``sample_rate`` is not an ``int`` or ``samples`` is not floating-point.
+        ValueError: When ``name``, ``sample_rate``, ``rate``, shape, payload size, or finiteness
+            breaks the audio contract.
+    """
+    from . import _audio
+    return _audio.audio(name, samples, sample_rate, rate=rate)

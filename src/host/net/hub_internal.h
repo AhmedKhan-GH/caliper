@@ -215,6 +215,7 @@ struct Session {
     std::vector<std::string> capabilities;
     bool controls_cap = false, selection_cap = false, events_cap = false;   // the producer's
     bool programs_cap = false;       // 3.2 draft: the producer announced "programs"
+    bool audio_cap = false;          // 3.2 draft: the producer announced "audio"
     bool interpretation_cap = false;
     bool text_params_cap = false;
     bool interventions_cap = false;  // 3.2 draft: the producer announced "interventions"
@@ -351,6 +352,7 @@ struct Peer {
     bool cap_resources = false;      // 3.2 draft: the viewer announced "resources"
     bool cap_scene_pieces = false;   // 3.2 draft: the viewer announced "scene_pieces"
     bool cap_timelines = false;      // 3.2 draft: the viewer announced "timelines"
+    bool cap_audio = false;          // 3.2 draft: the viewer announced "audio" (and allow_audio)
     // RESOURCEs waiting for the send queue: the newest of each "<program>/<resource>", with the order
     // in which it began to wait, so that a resource with frequent versions holds no other back.
     std::map<std::string, std::pair<uint64_t, ResourceVersion>> pending_resources;
@@ -467,7 +469,8 @@ struct Hub::Impl {
     std::vector<hub_detail::Session*> ordered_sessions();
     wire::Sessions sessions_msg();
     void broadcast_sessions();
-    wire::Views views_msg(const hub_detail::Session* s, bool with_items, bool with_scenes, bool with_timelines);
+    wire::Views views_msg(const hub_detail::Session* s, bool with_items, bool with_scenes, bool with_timelines,
+                          bool with_audio);
 
     size_t live_count() const;
     void attach(hub_detail::Peer& p, const std::string& sid);

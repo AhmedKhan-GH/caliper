@@ -319,6 +319,7 @@ bool NetSender::link_has_cap(const Link& l, const std::string& cap) {
     if (cap == CALIPER_NET_CAP_INTERVENTIONS) return l.cap_interventions;
     if (cap == CALIPER_NET_CAP_INTERPRETATION) return l.cap_interpretation;
     if (cap == CALIPER_NET_CAP_TEXT_PARAMS) return l.cap_text_params;
+    if (cap == CALIPER_NET_CAP_AUDIO) return l.cap_audio;
     return false;
 }
 
@@ -375,6 +376,16 @@ Json NetSender::without_scenes(const Json& views) {
         const Json* k = e.find("kind");
         int64_t kind = 0;
         if (!(k && k->get_i64(&kind) && kind == CALIPER_NET_KIND_SCENE)) out.push(e);
+    }
+    return out;
+}
+
+Json NetSender::without_audio(const Json& views) {
+    Json out = Json::array();
+    for (const Json& e : views.items()) {
+        const Json* k = e.find("kind");
+        int64_t kind = 0;
+        if (!(k && k->get_i64(&kind) && kind == CALIPER_NET_KIND_AUDIO)) out.push(e);
     }
     return out;
 }
@@ -446,6 +457,11 @@ void NetSender::enable_interventions(bool enabled) {
     interventions_ = enabled;
 }
 
+void NetSender::enable_audio(bool enabled) {
+    std::lock_guard<std::mutex> g(mu_);
+    audio_ = enabled;
+}
+
 bool NetSender::sub_open(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
                          std::string data_view_json, double max_rate, int64_t backfill) {
     Json dv;
@@ -461,6 +477,10 @@ bool NetSender::sub_open_json(ConnId c, uint32_t sub, std::string view, int64_t 
     auto it = links_.find(c);
     if (it == links_.end()) return false;
     Link& l = it->second;
+    if (kind == CALIPER_NET_KIND_AUDIO) {
+        if (!(audio_ && l.cap_audio)) return false;
+        if (!data_view.is_null() && (!data_view.is_object() || data_view.size() > 0)) return false;
+    }
     drop_sub(l, sub);
     Sub s;
     s.sub = sub;
@@ -501,10 +521,22 @@ void NetSender::publish(int64_t group, std::string view, uint64_t seq, uint64_t 
                         int64_t label_count, int64_t dtype, std::vector<int64_t> shape, uint64_t data_ptr,
                         size_t data_nbytes, uint64_t aux_ptr, size_t aux_n, std::string cadence_json,
                         bool has_stamp, int64_t stamp_step, int64_t stamp_wall_ns) {
+    publish(group, std::move(view), seq, stamp_ns, kind, std::move(axes_json), std::move(tile_json), colormap,
+            flags, vmin, vmax, stats_ptr, stats_n, points_dims, label_count, dtype, std::move(shape), data_ptr,
+            data_nbytes, aux_ptr, aux_n, std::move(cadence_json), has_stamp, stamp_step, stamp_wall_ns, 0);
+}
+
+void NetSender::publish(int64_t group, std::string view, uint64_t seq, uint64_t stamp_ns, int64_t kind,
+                        std::string axes_json, std::string tile_json, int64_t colormap, uint64_t flags,
+                        double vmin, double vmax, uint64_t stats_ptr, size_t stats_n, int64_t points_dims,
+                        int64_t label_count, int64_t dtype, std::vector<int64_t> shape, uint64_t data_ptr,
+                        size_t data_nbytes, uint64_t aux_ptr, size_t aux_n, std::string cadence_json,
+                        bool has_stamp, int64_t stamp_step, int64_t stamp_wall_ns, uint32_t sample_rate) {
     auto s = std::make_shared<Snap>();
     s->has_stamp = has_stamp;
     s->stamp[0] = stamp_step;
     s->stamp[1] = stamp_wall_ns;
+    s->sample_rate = sample_rate;
     s->view = std::move(view);
     s->seq = seq;
     s->stamp_ns = stamp_ns;
@@ -634,6 +666,18 @@ void NetSender::host_stats(Snap& s) {
         for (size_t k = 0; k < d; ++k) {
             s.stats[2 + 2 * k] = a[k] <= b[k] ? (double)a[k] : nan;
             s.stats[3 + 2 * k] = a[k] <= b[k] ? (double)b[k] : nan;
+        }
+    } else if (s.kind == CALIPER_NET_KIND_AUDIO && s.dtype == CALIPER_NET_DTYPE_F32) {
+        const size_t n = s.data.size() / 4;
+        if (n > 0) {
+            double lo = nan, hi = nan, sum_sq = 0.0;
+            range(f, n, &lo, &hi);
+            for (size_t i = 0; i < n; ++i) {
+                const double v = (double)f[i];
+                sum_sq += v * v;
+            }
+            const double rms = std::sqrt(sum_sq / (double)n);
+            if (std::isfinite(lo) && std::isfinite(hi) && std::isfinite(rms)) s.stats = {lo, hi, rms};
         }
     }
 }
@@ -879,6 +923,7 @@ bool NetSender::interventions_enabled() const { return interventions_ || g_watch
 std::vector<std::string> NetSender::capabilities() const {
     std::vector<std::string> caps = {CALIPER_NET_CAP_EVENTS, CALIPER_NET_CAP_SCENE_PIECES,
                                      CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_TIMELINES};
+    if (audio_) caps.push_back(CALIPER_NET_CAP_AUDIO);
     if (controls_) {
         caps.push_back(CALIPER_NET_CAP_TEXT_PARAMS);
         caps.push_back(CALIPER_NET_CAP_CONTROLS);
@@ -922,6 +967,7 @@ std::vector<uint8_t> NetSender::link_info(const Link& l) {
     o.set("interventions", l.cap_interventions);
     o.set("interpretation", l.cap_interpretation);
     o.set("text_params", l.cap_text_params);
+    o.set("audio", l.cap_audio);
     o.set("control", l.may_control);
     o.set("upstream", l.upstream);
     const std::string t = o.dump();
@@ -1092,6 +1138,7 @@ void NetSender::on_message(Link& l, Event& e) {
         l.cap_resources = l.cap_programs && announces(h->capabilities, CALIPER_NET_CAP_RESOURCES);
         l.cap_interventions =
             controls_ && interventions_enabled() && announces(h->capabilities, CALIPER_NET_CAP_INTERVENTIONS);
+        l.cap_audio = audio_ && announces(h->capabilities, CALIPER_NET_CAP_AUDIO);
         l.may_control = l.cap_controls && allow_control_;
         wire::Welcome w;
         w.role = CALIPER_NET_ROLE_PRODUCER;
@@ -1286,8 +1333,11 @@ void NetSender::pump(Link& l, bool final) {
             wire::Views v;
             if (l.attached) {
                 v.session = l.upstream && !up_session_.empty() ? up_session_ : ident_.id;
-                if (l.cap_scenes) v.views = l.cap_selection && views_sel_.is_array() ? views_sel_ : views_;
-                else v.views = l.cap_selection && views_sel_.is_array() ? views_sel_plain_ : views_plain_;
+                Json list = l.cap_scenes
+                                ? (l.cap_selection && views_sel_.is_array() ? views_sel_ : views_)
+                                : (l.cap_selection && views_sel_.is_array() ? views_sel_plain_ : views_plain_);
+                if (!(audio_ && l.cap_audio)) list = without_audio(list);
+                v.views = std::move(list);
                 if (l.cap_timelines) v.timelines = timelines();
             }
             f = encode_message(v);
@@ -1354,6 +1404,7 @@ SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final) {
         if (!best) return nullptr;
         std::shared_ptr<const Snap> sn = std::move(best->snap);
         best->snap.reset();
+        if (sn->kind == CALIPER_NET_KIND_AUDIO && !(audio_ && l.cap_audio)) continue;
         best->last_sent_ns = now;
         ++l.snapshots_sent;
         wire::Snapshot m;
@@ -1362,6 +1413,7 @@ SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final) {
         m.seq = sn->seq;
         m.stamp_ns = sn->stamp_ns;
         m.kind = sn->kind;
+        m.sample_rate = sn->sample_rate;
         auto g = groups_.find(best->group);
         m.data_view = g != groups_.end() ? g->second.data_view : Json::object();
         m.data = wire::Section::make("data", sn->dtype, sn->shape, sn->data.data(), sn->data.size());
@@ -1453,6 +1505,7 @@ void NetSender::up_loop() {
                     l.cap_resources = l.cap_programs && announces(w->capabilities, CALIPER_NET_CAP_RESOURCES);
                     l.cap_interventions = controls_ && interventions_enabled() &&
                                           announces(w->capabilities, CALIPER_NET_CAP_INTERVENTIONS);
+                    l.cap_audio = audio_ && announces(w->capabilities, CALIPER_NET_CAP_AUDIO);
                     l.may_control = l.cap_controls && w->control.value_or(false);
                     std::vector<uint8_t> info = link_info(l);
                     links_[cid] = std::move(l);

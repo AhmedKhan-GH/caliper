@@ -3,6 +3,7 @@
 #include "stderr_line.h"
 
 #include "api/blueprint_page.h"
+#include "audio/audio_gate.h"
 #include "../app_paths.h"   // executable_dir, for the blueprint page's views
 #include "open_url.h"
 
@@ -100,6 +101,7 @@ bool AppApi::start(const CommandLine& cl, const std::string& capture_unavailable
     o.log = [](const std::string& line) { caliper_host::StderrLine() << "[api] " << line; };
     auto server = std::make_unique<caliper_api::Server>(std::move(o));
     server->set_command_gateway(gateway_);
+    if (audio_lookup_) server->set_audio_lookup(audio_lookup_);
     if (!server->start(err)) {
         if (cl.api_port < 0)
             *err += "; is another Caliper running with --api? Choose a port with --api-port";
@@ -221,8 +223,10 @@ std::string AppApi::browser_link(const std::string& instrument, std::string* why
     const std::string code = server_->issue_launch_code();
     if (code.empty() || code == server_->token() || code == server_->mcp_token())
         return refuse("the link would carry a token that opens more than the browser session");
-    return "http://127.0.0.1:" + std::to_string(server_->port()) + caliper_api::kBlueprintPagePath + "?" +
-           CALIPER_NET_TOKEN_PARAM + "=" + code + "&instrument=" + instrument;
+    std::string link = "http://127.0.0.1:" + std::to_string(server_->port()) + caliper_api::kBlueprintPagePath + "?" +
+                       CALIPER_NET_TOKEN_PARAM + "=" + code + "&instrument=" + instrument;
+    if (caliper_audio::enabled()) link += "&audio=1";
+    return link;
 }
 
 void AppApi::stop() {

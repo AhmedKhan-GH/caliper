@@ -78,6 +78,7 @@ const char* view_type_of(std::uint32_t kind) {
         case CALIPER_LIVE_KIND_POINTS: return "points";
         case CALIPER_LIVE_KIND_SERIES: return "series";
         case CALIPER_LIVE_KIND_HISTOGRAM: return "histogram";
+        case CALIPER_LIVE_KIND_AUDIO: return "audio";
         default: return nullptr;
     }
 }
@@ -102,6 +103,7 @@ std::optional<std::string> view_name(const std::string& id) {
 TensorResult copy_payload(const LiveCatalog::ViewFrame& f) {
     TensorResult out = TensorData::allocate(f.dtype, f.shape);
     if (out.error) return out;
+    if (f.sample_rate_hz > 0) out.tensor.set_sample_rate_hz(f.sample_rate_hz);
     std::uint8_t* dst = out.tensor.mutable_data();
     const std::uint64_t n = out.tensor.nbytes();
     if (!dst || n == 0) return out;
@@ -214,6 +216,21 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
             f.data = reinterpret_cast<const std::uint8_t*>(v.values.data());
             f.payload_bytes = v.values.size() * 4u;
             if (v.kind == CALIPER_LIVE_KIND_SERIES) f.series_total = v.first + v.values.size();
+            return f;
+        }
+        case CALIPER_LIVE_KIND_AUDIO: {
+            if (v.audio_sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ ||
+                v.audio_sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ || v.audio_frames < 1 ||
+                (v.audio_channels != 1 && v.audio_channels != 2) ||
+                v.audio_samples.size() !=
+                    static_cast<std::size_t>(v.audio_frames) * static_cast<std::size_t>(v.audio_channels))
+                return f;
+            f.has_payload = true;
+            f.dtype = DType::f32;
+            f.shape = {v.audio_frames, v.audio_channels};
+            f.data = reinterpret_cast<const std::uint8_t*>(v.audio_samples.data());
+            f.payload_bytes = v.audio_samples.size() * sizeof(float);
+            f.sample_rate_hz = v.audio_sample_rate;
             return f;
         }
         default: return f;
@@ -354,13 +371,23 @@ void LiveCatalog::refresh_probe() {
 
 void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
     if (!options_.history || snapshot.step == INT64_MIN || !snapshot.host_base) return;
+    if (snapshot.kind == CALIPER_LIVE_KIND_AUDIO) {
+        if (snapshot.dtype != CALIPER_DT_F32 || snapshot.ndim != 2 || snapshot.shape[0] < 1 ||
+            snapshot.shape[0] > static_cast<std::int64_t>(CALIPER_NET_AUDIO_MAX_FRAMES) ||
+            snapshot.shape[1] < 1 ||
+            snapshot.shape[1] > static_cast<std::int64_t>(CALIPER_NET_AUDIO_MAX_CHANNELS) ||
+            snapshot.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ ||
+            snapshot.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)
+            return;
+    }
     ViewFrame f;
     f.name = name;
     f.kind = snapshot.kind;
     f.dtype = snapshot.dtype == CALIPER_DT_U8 ? DType::u8 : DType::f32;
     f.shape.assign(snapshot.shape, snapshot.shape + snapshot.ndim);
     f.data = static_cast<const std::uint8_t*>(snapshot.host_base) + snapshot.byte_offset;
-    f.payload_bytes = snapshot.copied_bytes;
+    f.payload_bytes = snapshot.copied_bytes > 0 ? snapshot.copied_bytes : shape_bytes(f.dtype, f.shape);
+    f.sample_rate_hz = snapshot.kind == CALIPER_LIVE_KIND_AUDIO ? snapshot.sample_rate : 0u;
     if (snapshot.kind == CALIPER_LIVE_KIND_HEATMAP && snapshot.map && snapshot.map->axes.size() == 3 &&
         snapshot.map->tile_rows > 0 && snapshot.map->tile_cols > 0) {
         const auto& map = *snapshot.map;
@@ -397,6 +424,7 @@ void LiveCatalog::restore() {
         f.shape = value.value.shape();
         f.data = value.value.data();
         f.payload_bytes = value.value.nbytes();
+        f.sample_rate_hz = value.value.sample_rate_hz();
         f.updates = 1;
         f.step = value.step;
         frames.push_back(std::move(f));

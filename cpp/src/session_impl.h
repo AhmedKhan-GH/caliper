@@ -58,6 +58,8 @@ struct ViewRecord {
     std::shared_ptr<SceneRecord> scene;
     std::map<std::pair<std::string, std::string>, std::string> scene_prog_ids;
     std::map<std::pair<std::string, std::string>, uint64_t> scene_last_emit_ns;
+    std::optional<PreparedSnapshot> latest_audio_snap;
+    uint32_t audio_sample_rate = 0;
 };
 
 struct GroupRecord {
@@ -86,6 +88,7 @@ struct PeerInfo {
     bool scene_pieces = false;
     bool control = false;
     bool upstream = false;
+    bool audio = false;
 };
 
 struct SessionImpl : public std::enable_shared_from_this<SessionImpl> {
@@ -125,6 +128,10 @@ struct SessionImpl : public std::enable_shared_from_this<SessionImpl> {
     bool series(const float* values, size_t count, const std::string& name, const SeriesOptions& opts);
     bool series(const TensorView& values, const std::string& name, const SeriesOptions& opts);
     bool histogram(const TensorView& values, const std::string& name, const HistogramOptions& opts);
+    bool audio(const std::string& name, const float* samples, size_t frames, int channels,
+               int sample_rate, const AudioOptions& opts);
+    bool audio(const std::string& name, const TensorView& samples, int sample_rate,
+               const AudioOptions& opts);
 
     void offer(const std::string& view_name, const std::vector<OfferSource>& sources,
                const OfferOptions& opts);
@@ -140,6 +147,8 @@ struct SessionImpl : public std::enable_shared_from_this<SessionImpl> {
     void unpublish(const std::string& name);
     void enable_programs(bool enabled);
     void enable_interventions(bool enabled);
+    void enable_audio(bool enabled);
+    bool audio_enabled() const;
     void set_pre_program_sync(std::function<void()> fn);
     bool producer_loaded() const;
 
@@ -228,6 +237,10 @@ private:
     void drop_conn_locked(caliper_net::ConnId conn);
     void reconcile_groups_locked(const std::string& name, const OfferDesc& offer);
 
+    bool effective_audio_locked() const;
+    bool audio_publish_f32(const std::string& name, const float* samples, int64_t frames,
+                           int64_t channels, int sample_rate, const AudioOptions& opts, uint64_t now);
+    bool publish_audio_group_snapshot(int64_t group_id, const std::string& view_name);
     void sync_views();
     std::shared_ptr<caliper_net::NetSender::Snap> make_net_snap(const std::string& view_name, uint64_t seq,
                                                                 uint64_t stamp_ns,
@@ -263,6 +276,7 @@ private:
     bool allow_control_ = true;
     bool programs_enabled_ = true;
     bool interventions_enabled_ = false;
+    std::optional<bool> audio_override_;
     size_t series_retain_ = kSeriesNetworkRetain;
 
     uint64_t next_view_id_ = 1;

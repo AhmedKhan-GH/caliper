@@ -92,6 +92,7 @@ __all__ = [
     "Text", "Recordings", "RecordingOpen", "Cursor", "TimeState", "stamp_text_ok",
     "SplitUpdates", "split_update",
     "Program", "ProgramState", "Resource", "SplitResources", "resource_parts",
+    "CAP_AUDIO", "AUDIO_MIN_RATE_HZ", "AUDIO_MAX_RATE_HZ", "AUDIO_MAX_CHANNELS", "AUDIO_MAX_FRAMES",
 ]
 
 MESSAGES = {
