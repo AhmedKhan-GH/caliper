@@ -103,12 +103,6 @@ min = 0.0
 max = 511.0
 
 [[state]]
-id = "grand_tour_rotation"
-title = "Grand Tour Rotation"
-type = "boolean"
-default = false
-
-[[state]]
 id = "projection_space"
 title = "Projection Space"
 type = "text"
@@ -143,7 +137,7 @@ bind = "run:pause"
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:5718c9b397ad0f4af04849a2c076e059a073ddd523a78c423308663e99284981", name = "mnist_class_axes", version = 5 }
+piece = { from = "workspace", hash = "sha256:982ffbe443191af0c4a196413bc0c5a34e706cc9999fe188d33f80ae026f1f84", name = "mnist_class_axes", version = 7 }
 panel = "class_projection"
 
 [[program]]

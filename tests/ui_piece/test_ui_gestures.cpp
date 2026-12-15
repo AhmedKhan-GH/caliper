@@ -1504,7 +1504,7 @@ public:
     void abort_viewport() override {}
 };
 
-constexpr char kClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/5/ui.luau";
+constexpr char kClassAxesPiece[] = "examples/mnist/pieces/mnist_class_axes/7/ui.luau";
 constexpr char kDigitInspectorPiece[] = "examples/mnist/pieces/mnist_digit_inspector/4/ui.luau";
 
 // One piece of the Class Separation instrument with its inputs, drawn frame by frame.
@@ -1522,7 +1522,7 @@ struct ClassSeparationPiece {
     int shift = 0;
     bool with_trajectory = true;
     bool with_image = true;
-    bool tour = false;
+    bool legacy_rotation = false;
     float dt = 1.0f / 60.0f;
     bool live = false;
     int latest = 12;
@@ -1575,7 +1575,7 @@ struct ClassSeparationPiece {
         }
         const double mark = static_cast<double>(override_digit >= 0 ? override_digit : tensor_digit);
         input.states["selected_digit"] = selected;
-        input.states["grand_tour_rotation"] = tour;
+        if (legacy_rotation) input.states["grand_tour_rotation"] = true;
         input.dt = dt;
         input.states["projection_space"] = "probs";
         if (with_data) {
@@ -1747,17 +1747,16 @@ TEST_CASE("ui_gestures: the Class-Axis Projection draws no trail by default") {
     CHECK(piece.scene.lines == 0);
 }
 
-TEST_CASE("ui_gestures: Grand Tour Rotation moves the class axes only while it is on") {
+TEST_CASE("ui_gestures: the Class-Axis Projection ignores legacy rotation state") {
     ClassSeparationPiece piece(kClassAxesPiece);
     piece.frame();
-    piece.frame();
-    const double still = piece.scene.points_sum;
-    piece.frame();
-    CHECK(piece.scene.points_sum == still);
-    piece.tour = true;
+    REQUIRE(piece.scene.points > 0);
+    const auto initial = piece.scene.point_positions;
+    piece.legacy_rotation = true;
     piece.frame();
     piece.frame();
-    CHECK(piece.scene.points_sum != still);
+    CHECK(piece.scene.point_positions == initial);
+    CHECK_FALSE(piece.has_widget("checkbox", "Grand Tour Rotation"));
 }
 
 TEST_CASE("ui_gestures: a new frame of a live run moves the points to their new place in half a second") {
@@ -1911,59 +1910,26 @@ TEST_CASE("ui_gestures: the Test Digit Inspector shows no image until the tensor
     CHECK(piece.has_widget("image", ""));
 }
 
-TEST_CASE("ui_gestures: Reset Axes turns Grand Tour Rotation off") {
+TEST_CASE("ui_gestures: Reset Axes restores the starting projection after a drag") {
     ClassSeparationPiece piece(kClassAxesPiece);
-    piece.tour = true;
-    piece.click("small_button", "Reset Axes");
-    CHECK(piece.wrote("grand_tour_rotation", false));
-}
-
-TEST_CASE("ui_gestures: Grand Tour Rotation slows on a hovered handle, pauses while it is held and goes on after the release") {
-    ClassSeparationPiece piece(kClassAxesPiece);
-    piece.tour = true;
     piece.frame();
+    REQUIRE(piece.scene.points > 0);
+    const auto initial = piece.scene.point_positions;
+    const auto rect = std::find_if(piece.widgets.begin(), piece.widgets.end(),
+        [](const auto& widget) { return widget.label == "class_axes_scene"; });
+    REQUIRE(rect != piece.widgets.end());
+    piece.mouse_x = rect->rect[0] + 300.0f;
+    piece.mouse_y = rect->rect[1] + 200.0f - 200.0f * std::sqrt(0.2f);
     piece.frame();
-    // The handle of class 0 sits at world (0, sqrt(0.2)), which this scene maps to (300, 200 - 200 sqrt(0.2)).
-    float ox = 0.0f, oy = 0.0f;
-    for (const auto& w : piece.widgets)
-        if (w.kind == "scene") {
-            ox = w.rect[0];
-            oy = w.rect[1];
-        }
-    REQUIRE(oy > 0.0f);
-    auto step_delta = [&]() {
-        const double before = piece.scene.points_sum;
-        piece.frame();
-        return std::abs(piece.scene.points_sum - before);
-    };
-    // Free rotation: the pointer is away.
-    step_delta();
-    const double free_delta = step_delta();
-    REQUIRE(free_delta > 0.0);
-    // The pointer is on the handle: the reference slows the step to 0.2 times. This proves that the pointer lands on it.
-    piece.mouse_x = ox + 300.0f;
-    piece.mouse_y = oy + 200.0f - 200.0f * 0.4472136f;
-    piece.frame();
-    step_delta();
-    const double hover_delta = step_delta();
-    // The reference scales the step size by 0.2. The 90 rotations of one frame compose, so the ratio of the measured
-    // steps deviates from 0.2 in the second order of the angles. The angle of each rotation is at most
-    // dt * 0.02 * 1.5 pi = 1.6e-3 rad. The measured ratio is 0.2008, a deviation of 0.0008. The test allows 0.005, six
-    // times that, which still tells 0.2 from 0.19 and 0.21 (a deviation of 0.01).
-    CHECK(std::abs(hover_delta / free_delta - 0.2) < 0.005);
-    // The handle is held: the rotation pauses.
     piece.mouse_down = true;
     piece.frame();
-    step_delta();
-    const double held_delta = step_delta();
-    CHECK(held_delta == 0.0);
-    // The release with the pointer away: the rotation goes on.
-    piece.mouse_down = false;
-    piece.mouse_x = -50.0f;
-    piece.mouse_y = -50.0f;
+    piece.mouse_y += 70.0f;
     piece.frame();
-    step_delta();
-    CHECK(step_delta() > 0.0);
+    piece.mouse_down = false;
+    piece.frame();
+    REQUIRE(piece.scene.point_positions != initial);
+    piece.click("small_button", "Reset Axes");
+    CHECK(piece.scene.point_positions == initial);
 }
 
 TEST_CASE("ui_gestures: going back to the first digit before the second digit's tensor arrives shows the first digit's trail") {
@@ -2144,7 +2110,6 @@ TEST_CASE("ui_gestures: the Class-Axis Projection ring radius comes from the vie
         input.step = step;
         input.dt = 1.0f / 60.0f;
         input.states["selected_digit"] = 3;
-        input.states["grand_tour_rotation"] = false;
         input.states["projection_space"] = projection_space;
         input.tensors["labels"] = make_tensor({512}, std::move(labels));
         input.tensors["logits"] = make_tensor({512, 10}, std::move(logits));

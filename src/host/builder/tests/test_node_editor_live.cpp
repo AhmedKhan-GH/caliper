@@ -728,7 +728,7 @@ min = 0.0
 max = 1.0
 
 [[state]]
-id = "grand_tour_rotation"
+id = "show_trail"
 type = "boolean"
 default = false
 
@@ -849,10 +849,10 @@ panel = "loss_panel"
     };
 
     // 1. Boolean toggle click -> updates ValueStore immediately, dirty==false, can_undo==false!
-    REQUIRE(pane.item_rect("graph:live:state:grand_tour_rotation:toggle", &r));
-    CHECK(read_state("grand_tour_rotation") == false);
+    REQUIRE(pane.item_rect("graph:live:state:show_trail:toggle", &r));
+    CHECK(read_state("show_trail") == false);
     ui.click_rect(pane, r);
-    CHECK(read_state("grand_tour_rotation") == true);
+    CHECK(read_state("show_trail") == true);
     CHECK_FALSE(session.open_blueprint()->dirty);
     CHECK_FALSE(pane.can_undo());
 

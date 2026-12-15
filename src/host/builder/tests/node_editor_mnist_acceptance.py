@@ -641,7 +641,7 @@ def drive(args) -> dict:
         ctrl_ids = {c.get("id") for c in parsed.get("control", [])}
         if not {"class_axes_ui", "digit_inspector_ui"}.issubset(prog_ids):
             raise Fail(f"saved blueprint lost original [[program]] entries: {prog_ids}")
-        if not {"selected_digit", "grand_tour_rotation", "projection_space"}.issubset(state_ids):
+        if not {"selected_digit", "projection_space"}.issubset(state_ids):
             raise Fail(f"saved blueprint lost original [[state]] entries: {state_ids}")
         if not {"step_transport", "run_pause_btn"}.issubset(ctrl_ids):
             raise Fail(f"saved blueprint lost original [[control]] entries: {ctrl_ids}")
