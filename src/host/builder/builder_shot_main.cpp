@@ -72,7 +72,9 @@ int usage(const char* why) {
     std::fprintf(stderr,
                  "usage: caliper-builder-shot --workspace <dir> --instrument-from <blueprint.toml> --files <file>...\n"
                  "                            --out-dir <dir> [--size WxH] [--prefix NAME] [--suffix TEXT]\n"
-                 "                            [--text-scale S]\n");
+                 "                            [--text-scale S]\n"
+                 "       caliper-builder-shot --graph-shot <blueprint.toml> --out-file <file.png>\n"
+                 "                            [--size WxH] [--text-scale S] [--focus-panel <id>]\n");
     return 2;
 }
 
@@ -217,10 +219,144 @@ private:
     std::string error_;
 };
 
+int run_graph_shot(const std::string& blueprint_path, const std::string& out_file, int width, int height,
+                   float text_scale, const std::string& focus_panel_id) {
+    const auto parsed = cb::blueprint::parse_toml(read_file(blueprint_path));
+    if (!parsed.ok()) return fail("cannot read the blueprint " + blueprint_path);
+
+    class StaticGraphPort : public BuilderPort {
+    public:
+        explicit StaticGraphPort(cb::blueprint::Blueprint bp, std::string id) {
+            cb::OpenBlueprint ob;
+            ob.id = std::move(id);
+            ob.blueprint = std::move(bp);
+            ob.text = cb::blueprint::to_toml(ob.blueprint);
+            open_ = std::move(ob);
+        }
+        cb::CommandResult run(cb::CommandInvocation inv) override {
+            cb::CommandResult r;
+            if (inv.name == "catalog.list") {
+                r.ok = true;
+                r.result = {{"entries", json::array()}, {"truncated", false}};
+            }
+            return r;
+        }
+        std::future<cb::CommandResult> submit(cb::CommandInvocation inv) override {
+            std::promise<cb::CommandResult> p;
+            cb::CommandResult r;
+            if (inv.name == "piece.list") {
+                r.ok = true;
+                r.result = {{"pieces", json::array()}};
+            }
+            p.set_value(std::move(r));
+            return p.get_future();
+        }
+        std::optional<cb::OpenBlueprint> open_blueprint() const override { return open_; }
+        cb::blueprint::SourceResolver resolver() const override { return {}; }
+        uint64_t catalog_revision() const override { return 1; }
+        uint64_t version() const override { return 1; }
+        bool can_undo() const override { return false; }
+        bool can_redo() const override { return false; }
+
+    private:
+        std::optional<cb::OpenBlueprint> open_;
+    };
+
+    const std::string stem = fs::path(blueprint_path).stem().string();
+    BuilderPane::Options po;
+    po.group_prefix = "graph-shot";
+    po.node_editor = true;
+    BuilderPane pane(std::make_unique<StaticGraphPort>(parsed.blueprint, stem), po);
+    pane.set_build_mode(true);
+    pane.set_graph_mode(true);
+    if (!focus_panel_id.empty()) pane.focus_panel(focus_panel_id);
+
+    std::string why;
+    std::unique_ptr<BlueprintOffscreen> canvas = BlueprintOffscreen::create(width, height, text_scale, &why);
+    if (!canvas) return fail("cannot draw offscreen: " + why);
+    std::unique_ptr<BlueprintRuntime> runtime;
+    canvas->with_context([&] { runtime = std::make_unique<BlueprintRuntime>(canvas->textures()); });
+    std::string page_focus = focus_panel_id;
+
+    auto frame = [&](const ImRect&) {
+        ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
+        const BlueprintLook& look = canvas->look();
+        {
+            const float pad_y = (sternbild::metric::command_bar - ImGui::GetFontSize()) * 0.5f;
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, pad_y));
+            const bool bar = ImGui::BeginMainMenuBar();
+            ImGui::PopStyleVar();
+            if (bar) {
+                sternbild::key_button("esc", "Home");
+                ImGui::Separator();
+                ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
+                const auto open = pane.open_blueprint();
+                const std::string title = open ? open->blueprint.instrument.title.value_or(open->id.value_or("")) : "";
+                ImGui::TextUnformatted(title.c_str());
+                ImGui::PopStyleColor();
+                ImGui::Separator();
+                const char* key = "\xe2\x8c\x98K";
+                const float command_w = ImGui::CalcTextSize(key).x + ImGui::CalcTextSize("Command").x + 32.0f;
+                const float right = ImGui::GetWindowContentRegionMax().x - command_w - sternbild::metric::pad;
+                pane.page_bar(right - ImGui::GetCursorPosX() - 16.0f);
+                ImGui::SameLine();
+                if (right > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(right);
+                sternbild::key_button(key, "Command");
+                ImGui::EndMainMenuBar();
+            }
+        }
+        sternbild::status_bar_begin();
+        {
+            sternbild::status_item(canvas->renderer_name());
+            sternbild::status_item("node editor");
+            if (const auto& open = pane.open_blueprint()) {
+                char text[128];
+                std::snprintf(text, sizeof text, "%zu panels", open->blueprint.panels.size());
+                sternbild::status_item(text);
+                std::snprintf(text, sizeof text, "%zu sources", open->blueprint.sources.size());
+                sternbild::status_item(text);
+                std::snprintf(text, sizeof text, "%zu programs", open->blueprint.programs.size());
+                sternbild::status_item(text);
+            }
+        }
+        sternbild::status_bar_end();
+        const ImRect area = static_cast<ImGuiViewportP*>(ImGui::GetMainViewport())->GetBuildWorkRect();
+        ImGui::SetNextWindowPos(area.Min);
+        ImGui::SetNextWindowSize(area.GetSize());
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        const bool shown = ImGui::Begin("##caliper_blueprint_page", nullptr,
+                                        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                            ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus |
+                                            ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleVar(3);
+        if (shown) pane.draw(area, *runtime, look, &page_focus);
+        ImGui::End();
+    };
+
+    canvas->with_context([&] { ImGui::GetIO().AddMousePosEvent((float)width - 3.0f, (float)height - 3.0f); });
+    std::vector<uint8_t> rgba;
+    if (!canvas->render(4, frame, &rgba, &why)) return fail("render: " + why);
+    std::string err;
+    fs::path out_p(out_file);
+    if (out_p.has_parent_path()) {
+        std::error_code ec;
+        fs::create_directories(out_p.parent_path(), ec);
+    }
+    if (!export_write_png_atomic(out_file, rgba.data(), (uint32_t)width, (uint32_t)height, &err))
+        return fail("cannot write " + out_file + ": " + err);
+    canvas->with_context([&] { runtime.reset(); });
+    canvas.reset();
+    std::printf("%s\n", json{{"file", out_file}, {"size", {width, height}}, {"items", pane.item_names().size()}}.dump().c_str());
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     std::string workspace, instrument_from, out_dir, prefix = "builder", suffix;
+    std::string graph_shot, out_file, focus_panel_id;
     std::vector<std::string> files;
     int width = 1440, height = 900;
     float text_scale = 1.0f;
@@ -238,6 +374,9 @@ int main(int argc, char** argv) {
         else if (a == "--out-dir") out_dir = v;
         else if (a == "--prefix") prefix = v;
         else if (a == "--suffix") suffix = v;
+        else if (a == "--graph-shot") graph_shot = v;
+        else if (a == "--out-file") out_file = v;
+        else if (a == "--focus-panel") focus_panel_id = v;
         else if (a == "--text-scale") text_scale = (float)std::atof(v);
         else if (a == "--size") {
             if (std::sscanf(v, "%dx%d", &width, &height) != 2) return usage("--size takes WxH, such as 1440x900");
@@ -245,9 +384,13 @@ int main(int argc, char** argv) {
             return usage(("unknown option " + a).c_str());
         }
     }
-    if (workspace.empty() || instrument_from.empty() || out_dir.empty() || files.empty()) return usage("missing an option");
     if (width < 640 || height < 400 || width > 8192 || height > 8192) return usage("--size must be from 640x400 to 8192x8192");
     if (!(text_scale >= 0.5f && text_scale <= 3.0f)) return usage("--text-scale must be from 0.5 to 3");
+    if (!graph_shot.empty()) {
+        if (out_file.empty()) return usage("--graph-shot requires --out-file");
+        return run_graph_shot(graph_shot, out_file, width, height, text_scale, focus_panel_id);
+    }
+    if (workspace.empty() || instrument_from.empty() || out_dir.empty() || files.empty()) return usage("missing an option");
     std::error_code ec;
     if (!fs::is_directory(out_dir, ec)) return fail("the folder " + out_dir + " does not exist");
     const auto parsed = cb::blueprint::parse_toml(read_file(instrument_from));

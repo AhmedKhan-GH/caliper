@@ -635,6 +635,7 @@ public:
     bool begin_key_mask_frame() override;
     bool defer_key_mask_commit = false;
     void commit_key_mask_frame();
+    bool release_key_mask_frame();
     void finish_key_mask_frame(bool commit) override;
     std::uint64_t key_mask_readback_bytes() const override;
     UiSourceMarkPick consume_last_mark_pick() override;

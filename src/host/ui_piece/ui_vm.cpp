@@ -488,6 +488,7 @@ int l_state_get(lua_State* state) {
     std::size_t len = 0;
     const char* id = luaL_checklstring(state, 1, &len);
     const std::string key(id, len);
+    self->record_state_read(key);
     self->active_backend->area_link_read(UiLinkReadKind::state, key);
     if (self->working_states.is_object()) {
         auto it = self->working_states.find(key);
@@ -600,8 +601,10 @@ int l_params_get(lua_State* state) {
     self->require_frame(state);
     std::size_t len = 0;
     const char* name = luaL_checklstring(state, 1, &len);
-    self->active_backend->area_link_read(UiLinkReadKind::param, std::string_view(name, len));
-    const auto it = self->active_input->params.find(std::string(name, len));
+    const std::string key(name, len);
+    self->record_param_read(key);
+    self->active_backend->area_link_read(UiLinkReadKind::param, key);
+    const auto it = self->active_input->params.find(key);
     if (it == self->active_input->params.end()) {
         lua_pushnil(state);
         return 1;
@@ -1268,7 +1271,10 @@ bool parse_pick_target_arg(
 int l_picks_selection(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
-    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
+    if (lua_isnoneornil(state, 1)) {
+        self->record_key_space_read({});
+        self->active_backend->area_link_read(UiLinkReadKind::selection);
+    }
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1277,6 +1283,8 @@ int l_picks_selection(lua_State* state) {
         const char* p = lua_tolstring(state, 1, &len);
         const std::string raw(p, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->record_key_space_read(resolved);
+        if (resolved != raw) self->record_key_space_read(raw);
         self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
 
         if (const auto it = self->working_key_spaces.find(resolved); it != self->working_key_spaces.end()) {
@@ -1539,6 +1547,7 @@ std::shared_ptr<const caliper_pick::MaskSnapshot> read_mask(lua_State* state, in
         const char* raw = lua_tolstring(state, argument, &size);
         space = self->resolve_key_space(std::string_view(raw, size), std::string_view(raw, size));
     }
+    self->record_key_space_read(space);
     if (self->active_backend) {
         self->active_backend->area_link_read(UiLinkReadKind::selection, space);
         if (auto snapshot = self->active_backend->key_mask_snapshot(space)) return snapshot;
@@ -1628,8 +1637,11 @@ int l_picks_is_selected(lua_State* state) {
 int l_picks_version(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
-    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::selection);
-    if (lua_isnoneornil(state, 1)) self->active_backend->area_link_read(UiLinkReadKind::hover);
+    if (lua_isnoneornil(state, 1)) {
+        self->record_key_space_read({});
+        self->active_backend->area_link_read(UiLinkReadKind::selection);
+        self->active_backend->area_link_read(UiLinkReadKind::hover);
+    }
 
     if (!lua_isnoneornil(state, 1)) {
         if (lua_type(state, 1) != LUA_TSTRING)
@@ -1638,6 +1650,8 @@ int l_picks_version(lua_State* state) {
         const char* s = lua_tolstring(state, 1, &len);
         const std::string raw(s, len);
         const std::string resolved = self->resolve_key_space(raw, raw);
+        self->record_key_space_read(resolved);
+        if (resolved != raw) self->record_key_space_read(raw);
         self->active_backend->area_link_read(UiLinkReadKind::selection, resolved);
         self->active_backend->area_link_read(UiLinkReadKind::hover, resolved);
 
@@ -3825,6 +3839,9 @@ void UiVm::Impl::close() {
     scene_views_drawn = 0;
     scene_points_drawn = 0;
     state_writes.clear();
+    state_reads.clear();
+    param_reads.clear();
+    key_space_reads.clear();
     pending_pick_write.reset();
     pending_pick_writes.clear();
     pending_hover_pick.reset();
@@ -4725,6 +4742,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->disabled_depth = 0;
     impl_->area_depth = 0;
     impl_->state_writes.clear();
+    impl_->state_reads.clear();
+    impl_->param_reads.clear();
+    impl_->key_space_reads.clear();
     impl_->pending_pick_write.reset();
     impl_->pending_pick_writes.clear();
     impl_->pending_hover_pick.reset();
@@ -4989,6 +5009,9 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         return out;
     }
     out.state_writes = std::move(impl_->state_writes);
+    out.state_reads = std::move(impl_->state_reads);
+    out.param_reads = std::move(impl_->param_reads);
+    out.key_space_reads = std::move(impl_->key_space_reads);
     out.pick_write = std::move(impl_->pending_pick_write);
     out.pick_writes = std::move(impl_->pending_pick_writes);
     out.hover_pick = std::move(impl_->pending_hover_pick);
