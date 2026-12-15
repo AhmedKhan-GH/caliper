@@ -1060,6 +1060,9 @@ TEST_CASE("live/posix: a held producer lock protects the session without a visib
             MappedControl control(test.token);
             CHECK(producer_lock_held(control.fd));
         }
+        struct stat st{};
+        REQUIRE(lstat(path.c_str(), &st) == 0);
+        CHECK(session_record_lock(path, st) == LockState::Held);
         // The lock has a holder, so no PID result permits the cleanup.
         REQUIRE(caliper_live_list_sessions_in(test.root.c_str(), &found, 1) == 1);
         CHECK_FALSE(open_client(test.root.c_str(), test.token.c_str()));
@@ -1085,7 +1088,13 @@ TEST_CASE("live/posix: the reader lock admits one reader without a heartbeat") {
     auto* view = caliper_live_client_add_view(client.get(), &d);
     REQUIRE(view);
     REQUIRE(publish(view, 5));
+    MappedControl control(test.token);
+    // Simulate the heartbeat a previous reader left when it died.
+    store_release(&control.ctl->viewer_pid, absent_pid());
+    store_release(&control.ctl->viewer_heartbeat_ns, now_ns());
     auto first = open_reader(test, nullptr);
+    CHECK(load_acquire(&control.ctl->viewer_pid) == 0);
+    CHECK(load_acquire(&control.ctl->viewer_heartbeat_ns) == 0);
     std::string error;
     CHECK_FALSE(open_shm_source(test.token, nullptr, &error, nullptr));
     CHECK(error.find("one viewer per session") != std::string::npos);
@@ -1201,6 +1210,11 @@ TEST_CASE("live/posix: CUDA admission requires the producer record and preserves
     CHECK_FALSE(open_cuda_source(test.token, wrong, &error));
     CHECK(error.find("does not identify") != std::string::npos);
     --record.start_unix_ms;
+    ++record.shm_dir_ino;
+    REQUIRE(write_session_file(wrong, record, &error));
+    CHECK_FALSE(open_cuda_source(test.token, wrong, &error));
+    CHECK(error.find("does not identify") != std::string::npos);
+    --record.shm_dir_ino;
     {
         // The test compares stored values. A producer PID that has no process
         // here, as in another PID namespace, does not refuse the source.

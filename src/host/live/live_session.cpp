@@ -215,6 +215,9 @@ public:
     void adopt(LockFd& reader) {
         admission_ = std::make_shared<Admission>(control_);
         admission_->lock.take(reader);
+        // A reader that died can leave a heartbeat and PID in the control.
+        store_release(&ctl_->viewer_heartbeat_ns, (uint64_t)0);
+        store_release(&ctl_->viewer_pid, (int32_t)0);
     }
 #endif
 
@@ -275,6 +278,13 @@ public:
                 file.protocol == (int32_t)CALIPER_LIVE_PROTOCOL_VERSION && file.start_unix_ms &&
                 file.start_unix_ms == start_ms_ && !file.boot.empty() && file.boot == boot_id() &&
                 producer_alive();
+        if (cuda_ && file.control_ino) {
+            struct stat dir{}, ctl{};
+            cuda_ = stat("/dev/shm", &dir) == 0 && file.shm_dev == (uint64_t)dir.st_dev &&
+                    file.shm_dir_ino == (uint64_t)dir.st_ino &&
+                    fstat(admission_->lock.get(), &ctl) == 0 && file.control_ino == (uint64_t)ctl.st_ino &&
+                    ctl.st_dev == dir.st_dev;
+        }
         return cuda_;
     }
 
@@ -819,13 +829,14 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
     // views carry that version, and the caller gives the PID of their writer.
     const bool version_ok = ctl && ctl->any_version_pid > 0 ? h->version == ctl->version :
                             h->version == CALIPER_LIVE_PROTOCOL_VERSION || pid != 0;
+    const bool writer_ok = pid ? h->writer_pid == pid : !pid_alive(h->writer_pid);
 #else
     const bool version_ok = h->version == CALIPER_LIVE_PROTOCOL_VERSION;
+    const bool writer_ok = h->writer_pid == pid;
 #endif
-    const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && version_ok &&
+    const bool owned = h->magic == CALIPER_LIVE_SEG_MAGIC && version_ok && writer_ok &&
                        h->struct_size >= sizeof(*h) && h->segment_bytes == (uint64_t)st.st_size &&
-                       h->view_id == id && h->writer_pid > 0 &&
-                       (pid ? h->writer_pid == pid : !pid_alive(h->writer_pid))
+                       h->view_id == id && h->writer_pid > 0
 #ifdef __linux__
                        // A complete view passes the same layout checks as for a reader.
                        && header_ok(h, (uint64_t)st.st_size, nullptr)

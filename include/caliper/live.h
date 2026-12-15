@@ -575,7 +575,11 @@ typedef struct CaliperLiveSessionInfo {
     int32_t  protocol;
     /** The wall clock time of the opening of the session, in milliseconds since the Unix epoch. */
     uint64_t start_unix_ms;
-    /** The process id of a viewer with a fresh heartbeat, or 0. */
+    /**
+     * The viewer's process ID in its own PID namespace, or 0.
+     * On Linux the reader lock determines admission. The viewer supplies its ID on its first heartbeat.
+     * On macOS the viewer must have a fresh heartbeat.
+     */
     int32_t  viewer_pid;
     /** 1 when `protocol` equals `CALIPER_LIVE_PROTOCOL_VERSION`. */
     int32_t  compatible;
