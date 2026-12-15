@@ -1722,11 +1722,13 @@ def serve(port: int = 0, control: bool = True) -> NetServer:
         if p is not None and not p.closed and not getattr(p, "listening", True):
             p.listen(port, control=control)   # connect() came first: one producer, now listening too
             s = p
+            scope = p._stream_scope
         else:
+            scope = _stream_scope()
             s = _make_server(port, control)
             _add_route(s)
         caliper._server = s
-        sf = StreamFile(s)
+        sf = StreamFile(s, scope)
         s._stream_file = sf
         s.producer.stream_file = sf
         sf.write()
@@ -1817,6 +1819,19 @@ if _LINUX_STREAMS:
             os.close(fd)
 
 
+def _stream_scope() -> tuple[str, int] | None:
+    """Capture the boot and network namespace before the listener thread starts."""
+    if not _LINUX_STREAMS:
+        return None
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as boot_file:
+            boot = boot_file.read().strip()
+        net_ns = os.stat("/proc/thread-self/ns/net").st_ino
+    except (OSError, UnicodeError):
+        return None
+    return (boot, net_ns) if boot and net_ns else None
+
+
 class StreamFile:
     """Owner-only discovery record for a listening server on this host.
 
@@ -1826,8 +1841,9 @@ class StreamFile:
     failure to publish leaves the server and its link working.
     """
 
-    def __init__(self, server):
+    def __init__(self, server, scope: tuple[str, int] | None):
         self.server = server
+        self._scope = scope
         self._pid = os.getpid()
         self._process = _stream_process
         file_id = server.identity["id"] if _LINUX_STREAMS else str(self._pid)
@@ -1848,6 +1864,8 @@ class StreamFile:
                 "session": s.identity["id"], "script": s.identity["script"],
                 "start_unix_ms": s.identity["start_unix_ms"], "port": s.port,
                 "stream_url": s.stream_url, "control": bool(s.control), "views": list(views)}
+        if self._scope is not None:
+            info["boot_id"], info["net_ns"] = self._scope
         return json.dumps(info, indent=2, sort_keys=True) + "\n"
 
     def _in_owner(self) -> bool:
@@ -1860,6 +1878,9 @@ class StreamFile:
             return False
         with self._lock:
             if self._closed or not self.server.stream_url:
+                return False
+            if _LINUX_STREAMS and self._scope is None:
+                _log.debug("cannot identify the Linux stream network namespace")
                 return False
             if views is None:
                 views = self._names()
@@ -2080,7 +2101,10 @@ def connect(url: str | None = None):
         p = _producer if _producer is not None and not _producer.closed else None
         if p is None:
             from ._net_native import NativeServer
+            scope = _stream_scope()
             p = NativeServer(None)
+            # A later serve() opens the listener on this sender's thread.
+            p._stream_scope = scope
             _add_route(p)
         elif not hasattr(p, "connect_hub"):
             raise RuntimeError("caliper.connect() needs the native sender, and caliper.serve() runs "

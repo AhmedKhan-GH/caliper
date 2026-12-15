@@ -1222,10 +1222,17 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
 
 namespace {
 
+struct StreamHost {
+    std::string name;
+#ifdef __linux__
+    uint64_t net_ns = 0;
+#endif
+};
+
 // Read an owner-only regular file. The open descriptor stays tied to the
 // record across replacement and until any cleanup finishes.
 bool read_stream_file(int directory, const std::string& name, const std::string& path,
-                      const std::string& host, bool temporary, SessionEntry* e) {
+                      const StreamHost& host, bool temporary, SessionEntry* e) {
     auto private_record = [](const struct stat& st) {
         constexpr off_t kMaxBytes = 64 * 1024;
         return S_ISREG(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 077) == 0 &&
@@ -1288,7 +1295,13 @@ bool read_stream_file(int directory, const std::string& name, const std::string&
     if (pid == 0 || pid > INT32_MAX || port == 0 || port > 65535 || session.empty() || session.size() > 128) return false;
     // Written on this machine: a data folder shared with another machine
     // holds its files too, whose pids and ports mean nothing here.
-    if (str("host") != host) return false;
+    if (str("host") != host.name) return false;
+#ifdef __linux__
+    // The hostname alone cannot identify the kernel or its loopback network.
+    // Skip records from a different boot or network before any cleanup.
+    if (boot_id().empty() || str("boot_id") != boot_id() || !host.net_ns || u64("net_ns") != host.net_ns)
+        return false;
+#endif
     // A stream on loopback at its own port, nothing else: the token is only
     // ever sent to 127.0.0.1.
     const std::string want = "ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=";
@@ -1351,7 +1364,11 @@ bool list_streams(const std::string& root, std::vector<SessionEntry>* out, std::
     const int directory = dirfd(d);
     char host_buf[256] = {0};
     gethostname(host_buf, sizeof host_buf - 1);
-    const std::string host = host_buf;
+    StreamHost host{host_buf};
+#ifdef __linux__
+    struct stat net{};
+    if (stat("/proc/thread-self/ns/net", &net) == 0) host.net_ns = net.st_ino;
+#endif
     for (const auto& n : names) {
 #ifdef __linux__
         constexpr std::string_view kTempMarker = ".tmp.v2.";

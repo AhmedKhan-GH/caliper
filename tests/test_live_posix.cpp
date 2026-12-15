@@ -1643,8 +1643,13 @@ TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
     REQUIRE(mkdir(dir.c_str(), 0700) == 0);
     char host[256] = {};
     REQUIRE(gethostname(host, sizeof host - 1) == 0);
+    REQUIRE_FALSE(boot_id().empty());
+    struct stat net{};
+    REQUIRE(stat("/proc/thread-self/ns/net", &net) == 0);
+    REQUIRE(net.st_ino != 0);
     const auto write_record = [&](const char* file, const char* session, const char* machine,
-                                  int version, int pid, LockFd* owner = nullptr, mode_t mode = 0600) {
+                                  int version, int pid, LockFd* owner = nullptr, mode_t mode = 0600,
+                                  uint64_t net_ns = 0, const char* boot = nullptr) {
         const std::string path = dir + "/" + file;
         LockFd unused;
         LockFd& fd = owner ? *owner : unused;
@@ -1654,7 +1659,9 @@ TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
         if (owner) REQUIRE(flock(fd.get(), LOCK_EX | LOCK_NB) == 0);
         const std::string text = "{\"version\":" + std::to_string(version) +
             ",\"pid\":" + std::to_string(pid) + ",\"host\":\"" + machine +
-            "\",\"session\":\"" + session + "\",\"start_unix_ms\":1,\"port\":54321,"
+            "\",\"boot_id\":\"" + (boot ? boot : boot_id().c_str()) + "\",\"net_ns\":" +
+            std::to_string(net_ns ? net_ns : net.st_ino) + ",\"session\":\"" + session +
+            "\",\"start_unix_ms\":1,\"port\":54321,"
             "\"stream_url\":\"ws://127.0.0.1:54321/v3/stream?token=fixture\",\"views\":[\"loss\"]}";
         REQUIRE(write(fd.get(), text.data(), text.size()) == (ssize_t)text.size());
         return path;
@@ -1675,6 +1682,13 @@ TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
     const std::string foreign = write_record("foreign.json", "foreign", other_host.c_str(), 2, getpid());
     const std::string foreign_temp = write_record("foreign.tmp.v2.0000000000000003", "foreign",
                                                   other_host.c_str(), 2, getpid());
+    LockFd split_owner;
+    const uint64_t other_net = (uint64_t)net.st_ino + 1;
+    const std::string split = write_record("split.json", "split", host, 2, getpid(), &split_owner, 0600, other_net);
+    const std::string split_temp = write_record("split.tmp.v2.0000000000000004", "split", host,
+                                                2, getpid(), nullptr, 0600, other_net);
+    const std::string prior_boot = write_record("prior-boot.json", "prior-boot", host, 2, getpid(),
+                                                nullptr, 0600, 0, "different-boot");
     const std::string public_file = write_record("public.json", "public", host, 2, getpid(), nullptr, 0644);
     const std::string fifo = dir + "/fifo.json";
     REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
@@ -1692,7 +1706,8 @@ TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
     CHECK(entries[0].alive);
     CHECK_FALSE(std::filesystem::exists(dead));
     CHECK_FALSE(std::filesystem::exists(interrupted));
-    for (const auto& path : {legacy, legacy_temp, foreign, foreign_temp, public_file, fifo, replacement})
+    for (const auto& path : {legacy, legacy_temp, foreign, foreign_temp, split, split_temp,
+                             prior_boot, public_file, fifo, replacement})
         CHECK(std::filesystem::exists(path));
 
     REQUIRE(rename(replacement.c_str(), second.c_str()) == 0);

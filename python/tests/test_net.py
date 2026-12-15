@@ -238,8 +238,13 @@ def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
         assert info["stream_url"] == s.stream_url
         assert info["stream_url"].startswith(f"ws://127.0.0.1:{s.port}/v3/stream?token=")
         assert info["control"] is True
-        assert set(info) == {"version", "pid", "host", "session", "script", "start_unix_ms", "port",
-                             "stream_url", "control", "views"}
+        fields = {"version", "pid", "host", "session", "script", "start_unix_ms", "port",
+                  "stream_url", "control", "views"}
+        if sys.platform == "linux":
+            fields.update(("boot_id", "net_ns"))
+            assert info["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            assert info["net_ns"] == Path("/proc/thread-self/ns/net").stat().st_ino
+        assert set(info) == fields
         # A new view reaches the file from the pump thread (a series registers
         # its view at once; a heatmap only once a viewer is attached).
         caliper.series(1.0, name="loss_s")
@@ -311,7 +316,7 @@ def linux_stream_record(tmp_path, monkeypatch):
     server = types.SimpleNamespace(identity={"id": "clp-fixture", "script": "train.py", "start_unix_ms": 1},
                                    port=54321, stream_url="ws://127.0.0.1:54321/v3/stream?token=fixture",
                                    control=False)
-    record = _net.StreamFile(server)
+    record = _net.StreamFile(server, _net._stream_scope())
     assert record.write(())
     try:
         yield record
@@ -350,7 +355,7 @@ def test_stream_file_locks_both_inodes_before_replacement(linux_stream_record, m
 def test_stream_file_collision_and_unowned_replacement(linux_stream_record, tmp_path):
     record = linux_stream_record
     original = Path(record.path)
-    other = _net.StreamFile(record.server)
+    other = _net.StreamFile(record.server, _net._stream_scope())
     try:
         assert other.path == record.path
         assert other.write(("other",))
@@ -402,6 +407,15 @@ def test_stream_file_fork_child_releases_the_descriptor(linux_stream_record):
     assert json.loads(path.read_text())["views"] == []
     record.remove()
     assert not path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux network namespace identity")
+def test_stream_file_without_network_identity_leaves_serve_working(mode, tmp_path, monkeypatch):
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(_net, "_stream_scope", lambda: None)
+    with caliper.serve() as server:
+        assert not server.closed and server.url.startswith("http://127.0.0.1:")
+        assert not list((tmp_path / "streams").glob("*.json"))
 
 
 def test_stream_file_failure_leaves_serve_working(mode, tmp_path, monkeypatch):
@@ -1529,10 +1543,17 @@ def test_connect_finds_the_hub(hub, monkeypatch, tmp_path):
 
 
 @needs_native
-def test_serve_and_connect_share_one_producer(hub):
+def test_serve_and_connect_share_one_producer(hub, monkeypatch):
     conn = caliper.connect(hub.url)
+    if sys.platform == "linux":
+        scope = _net._stream_scope()
+        assert scope is not None
+        monkeypatch.setattr(_net, "_stream_scope", lambda: None)
     server = caliper.serve()                                        # starts listening on the same producer
     assert conn.wait_connected() and server is _net._producer
+    if sys.platform == "linux":
+        info = json.loads(Path(server._stream_file.path).read_text())
+        assert (info["boot_id"], info["net_ns"]) == scope
     W = torch.randn(64, 64, device=DEV)
     show = lambda: caliper.show(W, name="w", rate=0)  # noqa: E731
     hub.wait_for(lambda m: isinstance(m, w.Views) and any(v["name"] == "w" for v in m.views), pump=show)
