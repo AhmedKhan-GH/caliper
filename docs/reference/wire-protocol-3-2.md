@@ -9,7 +9,7 @@ This page specifies the built parts of Caliper Net wire protocol version 3.2. Pr
 
 | Piece | Built |
 |---|---|
-| Capability | `scenes`, `scene_pieces`, `timelines`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, `finished_runs`, and `audio` |
+| Capability | `scenes`, `scene_pieces`, `timelines`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, `finished_runs`, `eval_full_occlude`, and `audio` |
 | Kind | `scene` (6), with the VIEWS key `scene` and its `view_camera`, and `audio` (9), with `sample_rate` and frames-first float32 PCM |
 | Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (color, depth, segmentation and encoded) and `camera`. Also SCENE_TRANSFORMS, SCENE_CLEAR, SCENE_CLASSES, the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
 | Dtype | `u16` (6) |
@@ -552,11 +552,22 @@ A producer keeps at most one unsent RESOURCE for each resource of each program a
 
 ## Control Extensions
 
-Three capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without adding new message type IDs (`include/caliper/live_net.h`):
+The capabilities below extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY`. They use the existing message type IDs in `include/caliper/live_net.h`.
 
 - **`text_params` (`CALIPER_NET_CAP_TEXT_PARAMS`):** Adds parameter type `text` (`CALIPER_NET_PARAM_TEXT`). Free-text parameter values hold valid UTF-8 without NUL characters and at most `CALIPER_NET_PARAM_TEXT_MAX` (4,096) bytes. Codecs enforce the same rules on both outbound and inbound `set` frames (`src/host/net/wire_controls.cpp`, `python/caliper/_wire_controls.py`, and `web/src/protocol/param-text.ts`).
 - **`interpretation` (`CALIPER_NET_CAP_INTERPRETATION`):** Adds `CONTROL` op `interpret` (`CALIPER_NET_OP_INTERPRET`). Both peers must announce `interpretation`. Requests carry `interpretation = {"version": 1, "method": ..., "params": ...}`. The producer queues work for a step boundary, replies `queued` at once, and later sends one deferred `CONTROL_REPLY` with the original `request_id` and status `ok` (with a structured `result` object) or `error`.
 - **`finished_runs` (`CALIPER_NET_CAP_FINISHED_RUNS`):** Adds run state `finished` to CONTROLS. A producer or hub sends `paused` to a peer without this capability. The wire minor version does not change.
+- **`eval_full_occlude` (`CALIPER_NET_CAP_EVAL_FULL_OCCLUDE`):** Adds occlusion to an instrument-owned full `run.eval` reply. The viewer and producer both announce this capability with `controls` and `interpretation`. A producer announces it when the sender and model service support the request. Through a hub, the viewer checks both the hub's WELCOME and the selected live producer's SESSIONS entry. The hub checks both peers again when it receives the request.
+
+A full occlusion request has `key`, `eval_id`, `reply = "full"`, and one input of shape `[1, C, H, W]`.
+Its `expand` object has one `occlude` member with `size`, `stride`, and `fill`.
+The optional `tag` uses the existing range of 0 through 16,777,215. `parent_eval_id` and affine expansion require a scores reply.
+The existing row and element limits apply. The request uses the existing CONTROL, input payload and wire minor version.
+
+The model service evaluates the original image and the occlusion batch at one checkpoint. Both passes use the same model weights.
+It puts the `occlusion` table in the same instrument evaluation frame as the full result.
+The first row gives the scores for the original image. The other rows follow the square origins in row order.
+Each row has the tag, the evaluated step and the class log probabilities. The step is `-1` when it is absent.
 
 | Constant | Value | Meaning |
 |---|---|---|

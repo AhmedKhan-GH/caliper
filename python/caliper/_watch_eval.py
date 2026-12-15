@@ -132,6 +132,18 @@ def _log_probabilities(out_f32):
     return torch.log_softmax(out_f32, dim=-1)
 
 
+def _score_table(scores, tag, step):
+    """Put the tag and model step before the log probabilities in each row."""
+    import torch
+
+    rows = scores.shape[0]
+    return torch.cat((
+        scores.new_full((rows, 1), float(tag)),
+        scores.new_full((rows, 1), float(-1 if step is None else step)),
+        scores,
+    ), dim=1).contiguous()
+
+
 def _display_budget(tensor) -> dict:
     """A display budget that keeps every value of a snapshot whose longest axis is its row count."""
     return {"data_view": {"budget": {"max_extent": max(tensor.shape)}}}
@@ -716,31 +728,27 @@ class WatchEvalService:
             return self._evaluate_scores(x, options, step_num)
         return self._evaluate_full(x, options, step_num)
 
-    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
-        """The scores reply: one ``[rows, 2 + classes]`` view of the tag, the model step and the
-        log-probabilities, with no hooks and no other publication. The view is ``eval.reply``, or
-        ``eval.reply.<key>`` for a request with a key."""
-        import torch
+    def _score_forward(self, x, expansion):
         from . import _eval_expand
 
+        batch = _eval_expand.expand(x, expansion)
+        out = _first_float_tensor(self._model(batch))
+        if out is None or out.ndim != 2 or out.shape[0] != batch.shape[0] or out.shape[1] < 1:
+            raise Refused(
+                INTERPRET_BAD_REQUEST,
+                "A scores reply needs a model output of shape [rows, classes].",
+            )
+        return batch, out, _log_probabilities(out.detach().float())
+
+    def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
+        """The scores reply publishes one table in ``eval.reply`` or ``eval.reply.<key>``."""
+        import torch
+
         with _isolated(self._model, x.device):
-            batch = _eval_expand.expand(x, options["expand"])
-            raw_out = self._model(batch)
-            out = _first_float_tensor(raw_out)
-            rows = int(batch.shape[0])
-            if out is None or out.ndim != 2 or out.shape[0] != rows or out.shape[1] < 1:
-                raise Refused(
-                    INTERPRET_BAD_REQUEST,
-                    "A scores reply needs a model output of shape [rows, classes].",
-                )
-            scores = _log_probabilities(out.detach().float())
+            batch, out, scores = self._score_forward(x, options["expand"])
 
         step_val = self._step_value(step_num)
-        reply = torch.cat((
-            scores.new_full((rows, 1), float(options["tag"])),
-            scores.new_full((rows, 1), float(-1 if step_val is None else step_val)),
-            scores,
-        ), dim=1).contiguous()
+        reply = _score_table(scores, options["tag"], step_val)
         prediction = int(scores[0].argmax().item()) if bool(torch.isfinite(scores[0]).all()) else None
         view = protocol.reply_view(options["key"])
         result = {
@@ -771,10 +779,27 @@ class WatchEvalService:
         result.update(eval_id=eval_id, sources=views)
         return result, ([(name, frame, _reply_budget()) for name in views], dict.fromkeys(views, frame), True)
 
+    def _full_occlusion_table(self, x, out, options, step):
+        import torch
+
+        if out.ndim != 2 or out.shape[0] != 1:
+            raise Refused(INTERPRET_BAD_REQUEST, "Full occlusion needs one row of class scores.")
+        original = _log_probabilities(out)
+        with _isolated(self._model, x.device):
+            _, _, expanded = self._score_forward(x, options["expand"])
+        if expanded.shape[1] != original.shape[1]:
+            raise Refused(INTERPRET_BAD_REQUEST, "The occlusion batch changed the class count.")
+        # Use the original forward for row zero, as for the full classification.
+        scores = torch.cat((original, expanded[1:]), dim=0)
+        if not bool(torch.isfinite(scores).all()):
+            raise Refused(INTERPRET_BAD_REQUEST, "Full occlusion needs finite class scores.")
+        return _score_table(scores, options["tag"], step)
+
     def _evaluate_full(self, x, options, step_num) -> tuple[dict, tuple]:
-        """The full reply: the input, output, scores and every picked module's activation."""
+        """Publish the input, output, probabilities, activations and the requested occlusion table."""
         from . import _publish
 
+        occlusion_input = x.clone() if options["expand"] is not None else None
         captured: dict[str, Any] = {}
         temp_handles = []
 
@@ -850,6 +875,11 @@ class WatchEvalService:
         }
         if "eval_id" in options:
             roles = [(name[5:], tensor) for name, tensor, _ in show_items]
+            if occlusion_input is not None:
+                # A module can reuse output storage during the next forward.
+                roles = [(role, tensor.clone()) for role, tensor in roles]
+                table = self._full_occlusion_table(occlusion_input, out_f32, options, step_val)
+                roles.append(("occlusion", table))
             return self._owned_result(result, options, roles, single=x_f32.ndim >= 2 and x_f32.shape[0] == 1)
 
         if x_f32.ndim >= 2 and x_f32.shape[0] == 1:
