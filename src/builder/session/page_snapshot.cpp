@@ -106,6 +106,7 @@ json frame_json(const PageFrame& f) {
                         {"shaders", f.load_shaders ? json::array({f.load_shaders->done, f.load_shaders->total}) : json()}}},
               {"notices", std::move(notices)}};
     if (f.page_step) o["page_step"] = *f.page_step;
+    else if (f.page_live) o["page_step"] = nullptr;
     return o;
 }
 
@@ -157,6 +158,8 @@ bool frame_from(Reader& r, const json& o, const std::string& path, PageFrame* f)
     const json* cursor = r.field(o, "cursor", path);
     if (!cursor || !cursor_from(r, *cursor, path + ".cursor", &f->cursor)) return false;
     if (!r.optional_integer(o, "page_step", path, &f->page_step)) return false;
+    const auto page_step = o.find("page_step");
+    f->page_live = page_step != o.end() && page_step->is_null();
     const json* steps = r.array(o, "kept_steps", path);
     if (!steps) return false;
     // At most every step that the history can keep: each source's history and each resource's versions.

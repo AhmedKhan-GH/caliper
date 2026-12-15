@@ -15,7 +15,7 @@
 //   {"instrument", "open_in_app", "blueprint_version", "frame_version",
 //    "blueprint"?: {"text", "pieces": [{"name", "version", "manifest", "files": {"<file>": text}, "error"?}]},
 //    "frame"?: {"catalog_revision", "panels": [panel], "states": {id: value}, "controls": {id: value},
-//               "picks": {panel: pick}, "run": "<run>", "cursor": cursor, "page_step"?: step,
+//               "picks": {panel: pick}, "run": "<run>", "cursor": cursor, "page_step"?: step | null,
 //               "kept_steps": [[first, stride, count]],
 //               "resources": [{"key", "first", "last", "versions", "keep", "stride", "bytes",
 //                              "fields": [{"name", "type", "offset"}], "at"?: version}],
@@ -86,9 +86,10 @@ struct PageFrame {
     std::map<std::string, PickFields> picks;          // each panel's last pick
     std::string run;
     CursorState cursor;                    // the app's cursor
-    // The page's own held cursor that the data, the resources and the kept values were read at, as
-    // the request named it; absent when they were read at the app's cursor.
+    // The requested page cursor. A step holds the page. Explicit live uses page_live and
+    // travels as a null page_step. Without an override, the frame uses the app cursor.
     std::optional<std::int64_t> page_step;
+    bool page_live = false;
     std::vector<std::int64_t> kept_steps;
     std::vector<SnapshotResource> resources;
     std::vector<SnapshotKeptValue> kept_values;

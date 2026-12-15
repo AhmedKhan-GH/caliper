@@ -297,7 +297,7 @@ async function mockAudioApp(
     [opts.instrumentId]: (args) => {
       const first = availableSteps[0];
       const latest = availableSteps[availableSteps.length - 1];
-      const pageStep = typeof args.cursor_step === 'number' ? args.cursor_step : undefined;
+      const pageStep = args.cursor_step;
       const clip = clipsByStep.get(pageStep ?? latest) ?? clipsByStep.get(latest)!;
       const audioSources = {
         speech_audio: {
@@ -321,7 +321,7 @@ async function mockAudioApp(
         audio_sources: audioSources,
       });
       const reply = snapshot(opts.instrumentId, blueprint, {
-        frame_version: `speech:${availableSteps.join(',')}:${pageStep ?? 'live'}`,
+        frame_version: `speech:${availableSteps.join(',')}:${pageStep === undefined ? 'follow' : pageStep}`,
         frame: {
           panels: [panel], states: opts.states, run: opts.instrumentId, page_step: pageStep,
           cursor: { step: latest, first, latest, live: true, playing: false, speed: 10 },

@@ -2848,8 +2848,9 @@ CommandDescriptor page_snapshot_descriptor() {
         "blueprint with the workspace pieces it pins, and a frame of every panel's resolved data, the values of its "
         "states and controls, each panel's last pick, the cursor and the kept steps, the published resources at the "
         "cursor, the run's state and progress, what the loading surfaces read, and the panels' notices. Each part has a version; pass the versions "
-        "you have as known_blueprint and known_frame, and a part that did not change is left out. With cursor_step "
-        "the data is read at that step of the page's own held cursor, without moving the app's cursor. For a "
+        "you have as known_blueprint and known_frame, and a part that did not change is left out. Omit cursor_step "
+        "to use the app cursor. An integer reads at the page's held step. Null follows the latest publication. "
+        "The request leaves the app cursor unchanged. For a "
         "saved instrument that is not open, open_in_app is false, and the answer holds its saved blueprint and its "
         "panels' data as panel.data reads them, without values, picks, cursor, resources or run. It changes nothing.";
     d.args = json::parse(R"json({"type": "object", "additionalProperties": false, "required": [],
@@ -2857,7 +2858,7 @@ CommandDescriptor page_snapshot_descriptor() {
         "instrument": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$", "description": "The saved instrument the page shows; the open blueprint when absent. A saved instrument that is not open is read as panel.data reads it."},
         "known_blueprint": {"type": "string", "maxLength": 64, "description": "The version of the blueprint part you have, from an earlier answer."},
         "known_frame": {"type": "string", "maxLength": 64, "description": "The version of the frame part you have, from an earlier answer."},
-        "cursor_step": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Read the frame at this step of the page's own held cursor; the app's cursor when absent."}}})json");
+        "cursor_step": {"type": ["integer", "null"], "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Read at this page's held step. Null follows the latest publication. Omit to use the app cursor."}}})json");
     d.result = json::parse(R"json({"type": "object", "additionalProperties": false,
       "required": ["instrument", "open_in_app", "blueprint_version", "frame_version"],
       "properties": {
@@ -2879,7 +2880,7 @@ CommandDescriptor page_snapshot_descriptor() {
                   "error": {"type": "object", "description": "Why the folder's version cannot be read, as the app finds it; the piece is then left out."}}}}}},
         "frame": {"type": "object", "additionalProperties": true,
           "required": ["catalog_revision", "panels", "states", "controls", "picks", "run", "cursor", "kept_steps", "resources", "kept_values", "run_state", "progress", "load", "notices"],
-          "description": "The frame part, present when known_frame differs. panels: every panel's resolved data, field by field, with arrays of numbers as objects of dtype, shape and base64 (the little-endian bytes). states and controls: values by id. picks: each panel's last pick. cursor: the app's cursor; page_step: the step it was read at when cursor_step was given. kept_steps: runs of [first, stride, count]. resources: what each published resource keeps, with its version at the cursor. kept_values: the kept value at the cursor of each source that a bound text reads. run_state and progress: the attached run's, null without one. load: what the app page's loading surfaces read, the state of the run that the page waits for (the attached run's, or else the session's run in the runner's list) and, while the attached script compiles the blueprint's programs, shaders as [compiled, total]. notices: the refusal of the last command that a piece of each panel sent."}}})json");
+          "description": "The frame part, present when known_frame differs. panels: every panel's resolved data, field by field, with arrays of numbers as objects of dtype, shape and base64 (the little-endian bytes). states and controls: values by id. picks: each panel's last pick. cursor: the app cursor. page_step: the request's cursor_step, when present. kept_steps: runs of [first, stride, count]. resources: what each published resource keeps, with its version at the cursor. kept_values: the kept value at the cursor of each source that a bound text reads. run_state and progress: the attached run's, null without one. load: what the app page's loading surfaces read, the state of the run that the page waits for (the attached run's, or else the session's run in the runner's list) and, while the attached script compiles the blueprint's programs, shaders as [compiled, total]. notices: the refusal of the last command that a piece of each panel sent."}}})json");
     d.examples = {json{{"instrument", "grand_tour"}, {"known_blueprint", "0f3a9c2e41b7d855"}}};
     d.mutates = false;
     d.destructive = false;

@@ -324,6 +324,62 @@ TEST_CASE("page.snapshot gives the open instrument and leaves out the parts that
     CHECK(edited.frame);
 }
 
+TEST_CASE("page.snapshot reads the live edge while the app cursor stays held") {
+    Fixture f("page_snapshot_cursor_modes");
+    StepHistory& history = f.s->history();
+    blueprint::Program program;
+    program.id = "draw";
+    program.piece.emplace();
+    program.piece->hash = "fixture";
+    history.retain_programs({program});
+    for (const std::int64_t step : {2, 5, 9}) {
+        ResourceVersion v;
+        v.step = step;
+        v.count = 1;
+        v.stride = 4;
+        v.bytes = std::make_shared<const std::vector<std::uint8_t>>(4, 0);
+        history.append_resource(program.id, "published", 3, {{"value", "u32", 0}}, std::move(v));
+    }
+    ok(*f.s, "cursor.set", {{"step", 2}});
+
+    const auto check_frame = [](const PageSnapshot& snap, std::int64_t resource_step, std::size_t samples) {
+        REQUIRE(snap.frame);
+        CHECK_FALSE(snap.frame->cursor.live);
+        CHECK(snap.frame->cursor.step == 2);
+        CHECK(snap.frame->cursor.latest == 9);
+        REQUIRE(snap.frame->resources.size() == 1);
+        REQUIRE(snap.frame->resources[0].at);
+        CHECK(snap.frame->resources[0].at->step == resource_step);
+        REQUIRE_FALSE(snap.frame->panels.empty());
+        REQUIRE(snap.frame->panels[0]);
+        REQUIRE(snap.frame->panels[0]->slots.size() == 3);
+        CHECK(snap.frame->panels[0]->slots[2].values.size() == samples);
+    };
+
+    const PageSnapshot following = f.snapshot({{"instrument", "run42"}});
+    check_frame(following, 2, 3);
+    CHECK_FALSE(page_snapshot_json(following).at("frame").contains("page_step"));
+
+    const PageSnapshot held = f.snapshot({{"instrument", "run42"}, {"cursor_step", 5},
+                                          {"known_frame", following.frame_version}});
+    check_frame(held, 5, 6);
+    CHECK(held.frame->page_step == std::optional<std::int64_t>(5));
+    CHECK_FALSE(held.frame->page_live);
+
+    const PageSnapshot live = f.snapshot({{"instrument", "run42"}, {"cursor_step", nullptr},
+                                          {"known_frame", held.frame_version}});
+    check_frame(live, 9, 10);
+    CHECK_FALSE(live.frame->page_step);
+    CHECK(live.frame->page_live);
+    CHECK(page_snapshot_json(live).at("frame").at("page_step").is_null());
+    CHECK_FALSE(history.cursor().live);
+    CHECK(history.cursor().step == 2);
+
+    const PageSnapshot same = f.snapshot({{"instrument", "run42"}, {"cursor_step", nullptr},
+                                          {"known_frame", live.frame_version}});
+    CHECK_FALSE(same.frame);
+}
+
 TEST_CASE("page.snapshot reads a saved instrument that is not open as panel.data does, and nothing beyond it") {
     Fixture f("page_snapshot_saved");
     ok(*f.s, "state.set", {{"id", "level"}, {"value", 0.75}});

@@ -170,9 +170,11 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     blueprint::Blueprint saved;
     if (Error e = view_blueprint(snap.instrument, std::string(), &saved)) return CommandOutput::fail(e);
     CursorState cursor;
-    if (const auto s = args.find("cursor_step"); s != args.end() && s->is_number_integer()) {
+    const auto requested_step = args.find("cursor_step");
+    const bool page_live = requested_step != args.end() && requested_step->is_null();
+    if (requested_step != args.end() && requested_step->is_number_integer()) {
         cursor.live = false;
-        cursor.step = s->get<std::int64_t>();
+        cursor.step = requested_step->get<std::int64_t>();
     }
     const ChainContext chain{nullptr, nullptr, cursor.step, cursor.live};
     std::string text = blueprint::to_snapshot_text(saved);
@@ -190,6 +192,7 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     m.u64(revision);
     m.u64(cursor.live);
     m.i64(cursor.step);
+    m.u64(page_live);
     for (const blueprint::Panel& p : saved.panels) m.u64(panel_generation(saved, p.id, sources, &chain));
     snap.frame_version = m.hex();
     if (str_arg(args, "known_frame") != snap.frame_version) {
@@ -198,6 +201,7 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
         for (const blueprint::Panel& p : saved.panels)
             f.panels.push_back(std::make_shared<const PanelData>(resolve_panel(saved, p.id, *store, options.resolve, &sources, &chain)));
         if (!cursor.live) f.page_step = cursor.step;
+        f.page_live = page_live;
         snap.frame = std::move(f);
     } else if (!snap.blueprint_text) {
         return CommandOutput::ok(page_snapshot_json(snap));
@@ -250,11 +254,14 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
 
     // The frame's version: everything that the frame holds, read without resolving anything.
     const CursorState cursor = history.cursor();
+    const auto requested_step = args.find("cursor_step");
+    const bool page_live = requested_step != args.end() && requested_step->is_null();
     std::optional<std::int64_t> page_step;
-    if (const auto s = args.find("cursor_step"); s != args.end() && s->is_number_integer()) page_step = s->get<std::int64_t>();
-    const ChainContext chain{&values, &history, page_step ? *page_step : cursor.step, page_step ? false : cursor.live};
-    const std::int64_t at_step =
-        page_step ? *page_step : (cursor.live ? std::numeric_limits<std::int64_t>::max() : cursor.step);
+    if (requested_step != args.end() && requested_step->is_number_integer())
+        page_step = requested_step->get<std::int64_t>();
+    const ChainContext chain{&values, &history, page_step.value_or(page_live ? cursor.latest : cursor.step),
+                             page_live || (!page_step && cursor.live)};
+    const std::int64_t at_step = chain.cursor_live ? std::numeric_limits<std::int64_t>::max() : chain.cursor_step;
     // Resolve each panel against the same publication as its generation.
     const DataSources::Frame frame(sources);
     const std::uint64_t revision = catalog->revision();
@@ -278,6 +285,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     m.u64(cursor.playing);
     m.dbl(cursor.speed);
     m.i64(page_step.value_or(std::numeric_limits<std::int64_t>::min()));
+    m.u64(page_live);
     std::vector<std::int64_t> kept = history.kept_steps();
     m.u64(kept.size());
     if (!kept.empty()) {
@@ -381,6 +389,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         f.run = run;
         f.cursor = cursor;
         f.page_step = page_step;
+        f.page_live = page_live;
         f.kept_steps = std::move(kept);
         f.resources = std::move(resources);
         for (const std::string& source : c.text_sources)

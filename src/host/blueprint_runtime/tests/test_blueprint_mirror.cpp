@@ -136,11 +136,17 @@ TEST_CASE("mirror: the panels, history and run control answer from the snapshot"
     CHECK(m.load_shaders()->total == 5);
 }
 
-TEST_CASE("mirror: the browser's own cursor moves over the app's kept steps and follows the app when live") {
+TEST_CASE("mirror: playback ends at the live edge while the app cursor stays held") {
     BlueprintMirror m;
-    REQUIRE(m.apply(snapshot(kInstrument, 50)).why.empty());
+    cb::PageSnapshot initial = snapshot(kInstrument, 50);
+    initial.frame->cursor.live = false;
+    initial.frame->cursor.step = 20;
+    REQUIRE(m.apply(std::move(initial)).why.empty());
     cb::StepHistorySource& h = m.history();
     CHECK_FALSE(m.page_step());
+    CHECK_FALSE(m.page_live());
+    CHECK_FALSE(h.cursor().live);
+    CHECK(h.cursor().step == 20);
     cb::CursorState want = h.cursor();
     want.live = false;
     want.step = 26;
@@ -148,7 +154,7 @@ TEST_CASE("mirror: the browser's own cursor moves over the app's kept steps and 
     CHECK(m.page_step() == std::optional<std::int64_t>(30));
     CHECK(h.step_cursor(-2).step == 10);
     CHECK(h.step_cursor(-1).step == 10);
-    // Playing advances by the speed's steps; at the newest step it goes live and follows the app.
+    // Playback advances at the requested speed and goes live at the newest step.
     want = h.cursor();
     want.playing = true;
     want.speed = 100.0;
@@ -157,9 +163,16 @@ TEST_CASE("mirror: the browser's own cursor moves over the app's kept steps and 
     CHECK(h.cursor().step == 30);
     h.tick(1.0);
     CHECK(h.cursor().live);
+    CHECK(h.cursor().step == 50);
     CHECK_FALSE(m.page_step());
-    // A new frame moves the app's cursor, which a live cursor follows, and a held one keeps its step.
-    REQUIRE(m.apply(snapshot(kInstrument, 60)).why.empty());
+    CHECK(m.page_live());
+    // The app can stay held as the page cursor follows the newer publication.
+    cb::PageSnapshot newest = snapshot(kInstrument, 60);
+    newest.frame->cursor.live = false;
+    newest.frame->cursor.step = 20;
+    newest.frame->page_live = true;
+    REQUIRE(m.apply(std::move(newest)).why.empty());
+    CHECK_FALSE(m.panels().frame_held());
     CHECK(h.cursor().step == 60);
     want = h.cursor();
     want.live = false;
@@ -175,28 +188,33 @@ TEST_CASE("mirror: the browser's own cursor moves over the app's kept steps and 
 TEST_CASE("mirror: the displayed cursor and its resources wait for the requested snapshot") {
     BlueprintMirror m;
     cb::PageSnapshot initial = snapshot(kInstrument, 50);
-    initial.frame->resources.front().at->step = 50;
+    initial.frame->cursor.live = false;
+    initial.frame->cursor.step = 20;
+    initial.frame->resources.front().at->step = 20;
     REQUIRE(m.apply(std::move(initial)).frame);
     cb::StepHistorySource& h = m.history();
     CHECK_FALSE(m.panels().frame_held());
 
     cb::CursorState wanted = h.cursor();
     wanted.live = false;
+    wanted.step = 50;
     CHECK(h.set_cursor(wanted).step == 50);
     CHECK(m.panels().frame_held());
     wanted.step = 40;
     CHECK(h.set_cursor(wanted).step == 40);
     CHECK(m.page_step() == std::optional<std::int64_t>(40));
     CHECK(m.panels().frame_held());
-    CHECK(h.frame_cursor().live);
-    CHECK(h.frame_cursor().step == 50);
+    CHECK_FALSE(h.frame_cursor().live);
+    CHECK(h.frame_cursor().step == 20);
     const auto previous = h.resource_at("bars/values", h.frame_cursor().step);
     REQUIRE(previous);
-    CHECK(previous->step == 50);
+    CHECK(previous->step == 20);
 
     cb::PageSnapshot held = snapshot(kInstrument, 50);
     held.blueprint_text.reset();
     held.frame_version = "held40";
+    held.frame->cursor.live = false;
+    held.frame->cursor.step = 20;
     held.frame->page_step = 40;
     REQUIRE(m.apply(std::move(held)).frame);
     CHECK_FALSE(m.panels().frame_held());
@@ -210,15 +228,50 @@ TEST_CASE("mirror: the displayed cursor and its resources wait for the requested
     wanted.live = true;
     CHECK(h.set_cursor(wanted).live);
     CHECK_FALSE(m.page_step());
+    CHECK(m.page_live());
     CHECK(m.panels().frame_held());
     CHECK(h.frame_cursor().step == 40);
 
     cb::PageSnapshot follow = snapshot(kInstrument, 60);
     follow.blueprint_text.reset();
+    follow.frame->cursor.live = false;
+    follow.frame->cursor.step = 20;
+    REQUIRE(m.apply(follow).frame);
+    CHECK(m.panels().frame_held());
+    CHECK_FALSE(h.frame_cursor().live);
+    CHECK(h.frame_cursor().step == 20);
+    CHECK(h.cursor().live);
+    CHECK(h.cursor().step == 60);
+
+    follow.frame_version = "live60";
+    follow.frame->page_live = true;
+    follow.frame->resources.front().at->step = 60;
     REQUIRE(m.apply(std::move(follow)).frame);
     CHECK_FALSE(m.panels().frame_held());
     CHECK(h.frame_cursor().live);
+    CHECK_FALSE(h.frame_cursor().playing);
     CHECK(h.frame_cursor().step == 60);
+    const auto latest = h.resource_at("bars/values", h.frame_cursor().step);
+    REQUIRE(latest);
+    CHECK(latest->step == 60);
+
+    cb::PageSnapshot restarted = snapshot(kInstrument, 50);
+    restarted.blueprint_text.reset();
+    restarted.frame->cursor.live = false;
+    restarted.frame->cursor.step = 10;
+    restarted.frame->page_live = true;
+    REQUIRE(m.apply(restarted).frame);
+    CHECK_FALSE(m.page_live());
+    CHECK_FALSE(h.cursor().live);
+    CHECK(h.cursor().step == 10);
+    CHECK(m.panels().frame_held());
+
+    restarted.frame_version = "restart50-follow";
+    restarted.frame->page_live = false;
+    restarted.frame->resources.front().at.reset();
+    REQUIRE(m.apply(std::move(restarted)).frame);
+    CHECK_FALSE(m.panels().frame_held());
+    CHECK(h.frame_cursor().step == 10);
 }
 
 TEST_CASE("mirror: a value that the person changes in the browser keeps over later snapshots") {

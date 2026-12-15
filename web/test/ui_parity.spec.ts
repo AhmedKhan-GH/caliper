@@ -198,7 +198,8 @@ function uiApp(...fixtures: InstrumentFixture[]): MockApp {
     app.snapshots[fixture.id] = (args: Json) => {
       const blueprintVersion = `b${fixture.blueprintVersion ?? 1}`;
       const panelRevisions = Object.values(fixture.panels).map((panel) => panel.generation ?? 1);
-      const frameVersion = [blueprintVersion, fixture.frameVersion ?? 1, args.cursor_step ?? 'live', ...panelRevisions].join(':');
+      const mode = args.cursor_step === undefined ? 'follow' : String(args.cursor_step);
+      const frameVersion = [blueprintVersion, fixture.frameVersion ?? 1, mode, ...panelRevisions].join(':');
       const answer = snapshot(fixture.id, fixture.blueprint, { blueprint_version: blueprintVersion, frame_version: frameVersion,
         blueprint: undefined, frame: undefined });
       if (args.known_blueprint !== blueprintVersion) {

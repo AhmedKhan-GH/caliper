@@ -376,7 +376,7 @@ A panel with unreadable data answers with the resolver `error`, such as `resolve
 
 The response has a blueprint part and a frame part. Each part has a version. The blueprint part holds the blueprint and its pinned workspace pieces, with each manifest and its files. The frame part holds resolved panel data, state and control values, picks, cursor, kept steps, and resources at the cursor. It also holds run state, progress, loading data, and panel notices.
 
-The page sends `known_blueprint` and `known_frame` with the versions it has. The response omits each part whose version did not change. The optional `cursor_step` reads a frame at the page cursor without a change to the app cursor.
+The page sends `known_blueprint` and `known_frame` with the versions it has. The response omits each part whose version did not change. Omit `cursor_step` to use the app cursor. Use an integer to read at a held step or `null` to read the latest publication. The frame echoes the override as `page_step`. The request leaves the app cursor unchanged.
 
 For a saved instrument that is not open in the app, `open_in_app` is false. The response includes the saved blueprint, its pinned workspace pieces, and panel data as `panel.data` reads it. It excludes session values, picks, cursor, kept steps, resources, run data, and notices.
 
