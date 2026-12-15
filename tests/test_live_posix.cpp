@@ -1481,6 +1481,75 @@ TEST_CASE("live/posix: proc stat identity and allocation refusal") {
     REQUIRE(reader->sync(&views));
     CHECK(views.size() == 1);
 }
+
+TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
+    Session test;
+    const std::string dir = streams_dir(test.root);
+    REQUIRE(mkdir(dir.c_str(), 0700) == 0);
+    char host[256] = {};
+    REQUIRE(gethostname(host, sizeof host - 1) == 0);
+    const auto write_record = [&](const char* file, const char* session, const char* machine,
+                                  int version, int pid, LockFd* owner = nullptr, mode_t mode = 0600) {
+        const std::string path = dir + "/" + file;
+        LockFd unused;
+        LockFd& fd = owner ? *owner : unused;
+        fd.open([&] { return open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode); });
+        REQUIRE(fd.get() >= 0);
+        REQUIRE(fchmod(fd.get(), mode) == 0);
+        if (owner) REQUIRE(flock(fd.get(), LOCK_EX | LOCK_NB) == 0);
+        const std::string text = "{\"version\":" + std::to_string(version) +
+            ",\"pid\":" + std::to_string(pid) + ",\"host\":\"" + machine +
+            "\",\"session\":\"" + session + "\",\"start_unix_ms\":1,\"port\":54321,"
+            "\"stream_url\":\"ws://127.0.0.1:54321/v3/stream?token=fixture\",\"views\":[\"loss\"]}";
+        REQUIRE(write(fd.get(), text.data(), text.size()) == (ssize_t)text.size());
+        return path;
+    };
+
+    LockFd first_owner, second_owner, replacement_owner;
+    // Both producers have the same PID, which is absent in this namespace.
+    constexpr int invisible_pid = INT32_MAX;
+    const std::string first = write_record("first.json", "first", host, 2, invisible_pid, &first_owner);
+    const std::string second = write_record("second.json", "second", host, 2, invisible_pid, &second_owner);
+    const std::string replacement = write_record("second.json.tmp.update", "second", host, 2,
+                                                 invisible_pid, &replacement_owner);
+    const std::string dead = write_record("dead.json", "dead", host, 2, getpid());
+    const std::string interrupted = write_record("dead.json.tmp.stopped", "dead", host, 2, getpid());
+    const std::string legacy = write_record("legacy.json", "legacy", host, 1, invisible_pid);
+    const std::string legacy_temp = write_record("legacy.json.tmp.stopped", "legacy", host, 1, invisible_pid);
+    const std::string other_host = std::string(host) + "-other";
+    const std::string foreign = write_record("foreign.json", "foreign", other_host.c_str(), 2, getpid());
+    const std::string public_file = write_record("public.json", "public", host, 2, getpid(), nullptr, 0644);
+    const std::string fifo = dir + "/fifo.json";
+    REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
+
+    std::vector<SessionEntry> entries;
+    std::string error;
+    REQUIRE(list_streams(test.root, &entries, &error));
+    REQUIRE(entries.size() == 2);
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.session < b.session; });
+    CHECK(entries[0].session == "first");
+    CHECK(entries[1].session == "second");
+    CHECK(entries[0].pid == invisible_pid);
+    CHECK(entries[0].start_unix_ms == 1);
+    CHECK(entries[0].view_count == 1);
+    CHECK(entries[0].alive);
+    CHECK_FALSE(std::filesystem::exists(dead));
+    CHECK_FALSE(std::filesystem::exists(interrupted));
+    for (const auto& path : {legacy, legacy_temp, foreign, public_file, fifo, replacement})
+        CHECK(std::filesystem::exists(path));
+
+    REQUIRE(rename(replacement.c_str(), second.c_str()) == 0);
+    second_owner.close();
+    first_owner.close();
+    REQUIRE(list_streams(test.root, &entries, &error));
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].path == second);
+    CHECK_FALSE(std::filesystem::exists(first));
+    replacement_owner.close();
+    REQUIRE(list_streams(test.root, &entries, &error));
+    CHECK(entries.empty());
+    CHECK_FALSE(std::filesystem::exists(second));
+}
 #endif
 
 REGISTER_LISTENER("caliper_case_counter", 0, caliper_test::CaseCounter);
@@ -1496,6 +1565,17 @@ int main(int argc, char** argv) {
         return 0;
     }
 #ifdef __linux__
+    if (argc == 3 && std::strcmp(argv[1], "--list-streams") == 0) {
+        std::vector<SessionEntry> entries;
+        std::string error;
+        if (!list_streams(argv[2], &entries, &error)) {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return 1;
+        }
+        std::printf("listed=%zu\n", entries.size());
+        for (const auto& e : entries) std::printf("session=%s pid=%d\n", e.session.c_str(), e.pid);
+        return 0;
+    }
     if (argc == 3 && std::strcmp(argv[1], "--read-session") == 0) return read_session(argv[2]);
     if (argc == 5 && std::strcmp(argv[1], "--read-cuda") == 0) {
 #ifdef CALIPER_TEST_LIVE_CUDA

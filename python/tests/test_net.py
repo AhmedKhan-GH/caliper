@@ -305,6 +305,102 @@ def test_stream_file_replaces_a_leftover_without_following_it(mode, tmp_path, mo
         s.close()
 
 
+@pytest.fixture
+def linux_stream_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(tmp_path))
+    server = types.SimpleNamespace(identity={"id": "clp-fixture", "script": "train.py", "start_unix_ms": 1},
+                                   port=54321, stream_url="ws://127.0.0.1:54321/v3/stream?token=fixture",
+                                   control=False)
+    record = _net.StreamFile(server)
+    assert record.write(())
+    try:
+        yield record
+    finally:
+        record.remove()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux owner locks")
+def test_stream_file_locks_both_inodes_before_replacement(linux_stream_record, monkeypatch):
+    import fcntl
+
+    record = linux_stream_record
+    path = Path(record.path)
+    replace = os.replace
+    checked = []
+
+    def check_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        if dst == path.name:
+            for name, directory in ((src, src_dir_fd), (dst, dst_dir_fd)):
+                with os.fdopen(os.open(name, os.O_RDWR, dir_fd=directory), "rb") as current:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            checked.append(dst)
+        return replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(os, "replace", check_replace)
+    assert record.write(("second",))
+    assert checked == [path.name]
+    assert json.loads(path.read_text())["views"] == ["second"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux record names and ownership")
+def test_stream_file_collision_and_unowned_replacement(linux_stream_record, tmp_path):
+    record = linux_stream_record
+    original = Path(record.path)
+    other = _net.StreamFile(record.server)
+    try:
+        assert other.path == record.path
+        assert other.write(("other",))
+        assert other.path != record.path
+        assert json.loads(original.read_text())["views"] == []
+        assert json.loads(Path(other.path).read_text())["views"] == ["other"]
+    finally:
+        other.remove()
+    assert not Path(other.path).exists()
+    assert original.exists()
+
+    replacement = tmp_path / "replacement"
+    replacement.write_text("other owner's file")
+    replacement.replace(original)
+    assert not record.write(("update",))
+    record.remove()
+    assert original.read_text() == "other owner's file"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux owner locks and fork")
+def test_stream_file_fork_child_releases_the_descriptor(linux_stream_record):
+    import errno
+    import fcntl
+    import signal
+
+    record = linux_stream_record
+    path = Path(record.path)
+    with record._lock:
+        fd = record._fd
+        assert fd is not None
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(5)
+            code = 1
+            try:
+                record.remove()
+                if not record.write(("fork child",)):
+                    try:
+                        os.fstat(fd)
+                    except OSError as e:
+                        code = int(e.errno != errno.EBADF)
+            finally:
+                os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    with path.open("r+b") as current:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert json.loads(path.read_text())["views"] == []
+    record.remove()
+    assert not path.exists()
+
+
 def test_stream_file_failure_leaves_serve_working(mode, tmp_path, monkeypatch):
     blocked = tmp_path / "file"
     blocked.write_text("not a folder")
