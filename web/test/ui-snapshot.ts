@@ -24,6 +24,20 @@ export function stateDeclarations(states: Record<string, string | number | boole
   }));
 }
 
+/** Declares the slots supplied by a UI fixture's panel snapshot. */
+export function bindUiFixtureSlots(blueprint: Json, panelId: string, slots: readonly string[]): void {
+  if (!slots.length) return;
+  const panel = blueprint.panel.find((entry: Json) => entry.id === panelId);
+  if (!panel) throw new Error(`Missing fixture panel ${panelId}`);
+  const bindings = panel.bind ??= {};
+  const sources = blueprint.source ??= [];
+  for (const slot of slots) {
+    if (bindings[slot] !== undefined) continue;
+    bindings[slot] = slot;
+    if (!sources.some((source: Json) => source.id === slot)) sources.push({ id: slot, catalog: `table:${slot}` });
+  }
+}
+
 /** Adds the source and its content pin to the snapshot blueprint. */
 export function attachUiPiece(blueprint: Json, panel: string, source: string, options: UiPieceOptions = {}): Json {
   const name = options.name ?? `${panel}_piece`;

@@ -8,7 +8,7 @@ import {
   f32, f64, mockApp, openBlueprint, pageState, panelData, PAGE_CANVAS, snapshot, tensorSlot,
   VIEWS_FILES, WASM, type Json, type MockApp, type Rect,
 } from './blueprint-mock.js';
-import { attachUiPiece, stateDeclarations } from './ui-snapshot.js';
+import { attachUiPiece, bindUiFixtureSlots, stateDeclarations } from './ui-snapshot.js';
 import { appSideMissing, decodePng, REPO } from './util.js';
 
 const WAIT_MS = 90_000;
@@ -163,10 +163,18 @@ function fixtureTensor(value: Json): Json {
   throw new Error(`No encoded tensor for ${value.dtype}`);
 }
 
+function fixtureSources(piece: PieceFixture): Map<string, Json> {
+  const slots = [...Object.keys(piece.tensors ?? {}), ...Object.keys(piece.series ?? {}), ...Object.keys(piece.tables ?? {})];
+  const sources = new Map<string, Json>(slots.map((slot) => [slot, { slot, source: slot, state: 'ready', on_demand: false }]));
+  for (const bound of piece.boundSources ?? []) sources.set(bound.slot, { on_demand: false, ...bound });
+  return sources;
+}
+
 function fixturePanel(id: string, piece: PieceFixture): Json {
   const slots: Json[] = [];
+  const sources = fixtureSources(piece);
   for (const [name, tensor] of Object.entries(piece.tensors ?? {})) {
-    const bound = piece.boundSources?.find((source) => source.slot === name);
+    const bound = sources.get(name);
     slots.push(tensorSlot(name, bound?.source ?? name, fixtureTensor(tensor), {
       steps: tensor.steps,
       step: bound?.step,
@@ -181,8 +189,7 @@ function fixturePanel(id: string, piece: PieceFixture): Json {
     slots.push({ slot: name, binding: name, source: name, column: '', index: 0, kind: 'table',
       generation: 1, truncated: false, live_only: false, columns: table.columns, values: table.rows });
   }
-  const sources = piece.boundSources?.map((bound) => ({ on_demand: false, ...bound }));
-  return panelData(id, 'ui', slots, { generation: piece.generation ?? 1, ...(sources ? { sources } : {}) });
+  return panelData(id, 'ui', slots, { generation: piece.generation ?? 1, sources: [...sources.values()] });
 }
 
 function uiApp(...fixtures: InstrumentFixture[]): MockApp {
@@ -197,7 +204,10 @@ function uiApp(...fixtures: InstrumentFixture[]): MockApp {
       if (args.known_blueprint !== blueprintVersion) {
         const blueprint = structuredClone(fixture.blueprint);
         blueprint.state = stateDeclarations(fixture.states);
-        for (const [panel, piece] of Object.entries(fixture.panels)) attachUiPiece(blueprint, panel, piece.source, { frameMs: 16 });
+        for (const [panel, piece] of Object.entries(fixture.panels)) {
+          bindUiFixtureSlots(blueprint, panel, [...fixtureSources(piece).keys()]);
+          attachUiPiece(blueprint, panel, piece.source, { frameMs: 16 });
+        }
         answer.result.blueprint = { text: JSON.stringify(blueprint), pieces: [] };
       }
       if (args.known_frame !== frameVersion) {
@@ -400,6 +410,10 @@ test.describe('Session UI Pieces', () => {
             natural: line(0.9), random: line(0.8), worst: line(0.5),
           };
         }
+      }
+      const optionalReply = c.panel === 'probe_stage' ? 'eval_result' : c.panel === 'probe_scores' ? 'grid_reply' : null;
+      if (optionalReply && !piece.boundSources?.some((bound) => bound.slot === optionalReply)) {
+        (piece.boundSources ??= []).push({ source: optionalReply, slot: optionalReply, state: 'unavailable', on_demand: true });
       }
       const mock = uiApp(fixture);
       const errors: string[] = [];
