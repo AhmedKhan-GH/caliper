@@ -267,12 +267,20 @@ void LaunchLog::set_gpu_program_counts(int installed, int total, std::int64_t no
     gpu_program_count_ = clamped_installed;
     gpu_program_total_ = clamped_total;
 
+    const bool any_pre_stage_started =
+        stage(LaunchStageKey::python).state != LaunchStageState::pending ||
+        stage(LaunchStageKey::pytorch_import).state != LaunchStageState::pending ||
+        stage(LaunchStageKey::device_warmup).state != LaunchStageState::pending;
+    const bool pre_attach_unfinished =
+        any_pre_stage_started && stage(LaunchStageKey::device_warmup).state != LaunchStageState::done;
+
     LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
     gpu.label = "GPU programs installed";
     if (clamped_total > 0) {
         has_launch_ = true;
         if (clamped_installed < clamped_total) {
-            if (gpu.state == LaunchStageState::pending) {
+            if (gpu.state == LaunchStageState::pending &&
+                (clamped_installed > 0 || !pre_attach_unfinished)) {
                 gpu.state = LaunchStageState::active;
                 if (now_ns > 0 && gpu.start_ns == 0) gpu.start_ns = now_ns;
             }
@@ -310,6 +318,10 @@ void LaunchLog::merge_span(LaunchStageEntry& entry, std::int64_t start_ns, std::
 void LaunchLog::update_gpu_programs_detail() {
     const int installed = std::max(gpu_program_count_, static_cast<int>(gpu_program_ids_.size()));
     LaunchStageEntry& gpu = stage_mut(LaunchStageKey::gpu_programs);
+    if (gpu.state == LaunchStageState::pending && installed == 0) {
+        gpu.detail.clear();
+        return;
+    }
     if (gpu_program_total_ > 0 && installed < gpu_program_total_ && gpu.state != LaunchStageState::done) {
         gpu.detail = std::to_string(installed) + " / " + std::to_string(gpu_program_total_);
         return;

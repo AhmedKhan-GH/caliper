@@ -1108,6 +1108,23 @@ TEST_CASE("alive launch log: M27 TSV parsing, incremental file polling, Details 
     CHECK(poll_log.stage(LaunchStageKey::first_step).detail == "step 1");
     CHECK(poll_log.one_line_summary(16'250'000'000LL) == "First step ready \xC2\xB7 6.3 s");
 
+    // Pre-attach 0 / N program status does not start GPU stage clock during PyTorch import.
+    LaunchLog pre_gpu_log;
+    pre_gpu_log.note_launch_started(10'000'000'000LL, "MPS");
+    pre_gpu_log.set_gpu_program_counts(0, 12, 10'400'000'000LL);
+    CHECK(pre_gpu_log.stage(LaunchStageKey::gpu_programs).state == LaunchStageState::pending);
+    CHECK(pre_gpu_log.stage(LaunchStageKey::gpu_programs).start_ns == 0);
+    CHECK(pre_gpu_log.stage(LaunchStageKey::gpu_programs).detail.empty());
+    pre_gpu_log.ingest_tsv_line("launch.python\tready\t10000000000\t10500000000\t-1\t500\t1");
+    pre_gpu_log.ingest_tsv_line("launch.torch_import\tfirst_launch=1\t10500000000\t22500000000\t-1\t500\t1");
+    pre_gpu_log.ingest_tsv_line("launch.device_warmup\tmps\t22500000000\t27000000000\t-1\t500\t1");
+    pre_gpu_log.ingest_tsv_line("run.compile\tprobe_0\t27000000000\t27050000000\t-1\t500\t1");
+    pre_gpu_log.ingest_tsv_line("run.install\tprobe_0\t27000000000\t27100000000\t-1\t500\t1");
+    pre_gpu_log.set_gpu_program_counts(12, 12, 27'100'000'000LL);
+    CHECK(pre_gpu_log.stage(LaunchStageKey::gpu_programs).state == LaunchStageState::done);
+    CHECK(pre_gpu_log.stage(LaunchStageKey::gpu_programs).elapsed_text() == "0.1 s");
+    CHECK(pre_gpu_log.stage(LaunchStageKey::gpu_programs).detail == "12 programs");
+
     // Event dismissal when Details IS open at first step: stays open until user closes Details.
     LaunchLog open_log;
     open_log.note_launch_started(10'000'000'000LL, "MPS");

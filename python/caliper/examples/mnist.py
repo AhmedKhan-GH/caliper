@@ -583,7 +583,9 @@ def main(argv: list[str] | None = None) -> int:
     train_loader, test_loader, test_set = load_mnist(
         args.data_dir, args.batch_size, args.test_batch_size
     )
-    with _launch_stages.device_warmup(device.type):
+    _warmup_ctx = _launch_stages.device_warmup(device.type)
+    _warmup_ctx.__enter__()
+    try:
         probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
         from caliper._publish import publish as publish_tensor
         # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
@@ -593,20 +595,23 @@ def main(argv: list[str] | None = None) -> int:
             "robust.draws",
             torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
         )
+    except BaseException:
+        _warmup_ctx.__exit__(*sys.exc_info())
+        raise
 
-        # --8<-- [start:setup]
-        model = Net().to(device)
-        optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
-        scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
-        managed = _managed.current()
-        if managed is not None:
-            managed.restore_checkpoint(caliper, model, optimizer)
+    # --8<-- [start:setup]
+    model = Net().to(device)
+    optimizer = torch.optim.Adadelta(model.parameters(), lr=args.lr)
+    scheduler = StepLR(optimizer, step_size=1, gamma=args.gamma)
+    managed = _managed.current()
+    if managed is not None:
+        managed.restore_checkpoint(caliper, model, optimizer)
 
-        # The app can install programs as soon as the stream opens in watch().
-        model.eval()
-        with torch.no_grad(), internal_forward():
-            probe_logits = model(probe_x).contiguous()
-        model.train()
+    # The app can install programs as soon as the stream opens in watch().
+    model.eval()
+    with torch.no_grad(), internal_forward():
+        probe_logits = model(probe_x).contiguous()
+    model.train()
 
     probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
     probe_labels = probe_y.to(torch.int32).contiguous()
@@ -629,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
                           pace=args.pace)
     # --8<-- [end:watch]
     # --8<-- [end:setup]
+    _warmup_ctx.__exit__(None, None, None)
 
     run_kwargs = dict(
         epochs=args.epochs,

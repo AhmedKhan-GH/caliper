@@ -78,6 +78,7 @@ bool is_active_run_state(std::string_view state) {
 }
 
 struct RootLiveSource {
+    std::string source_id;
     std::string catalog_id;
     bool static_history_zero = false;
 };
@@ -88,7 +89,7 @@ std::optional<RootLiveSource> resolve_root_live_source(const caliper_builder::bl
                                                        std::string_view binding) {
     if (binding.empty()) return std::nullopt;
     if (starts_with_sv(binding, "live:")) {
-        return RootLiveSource{std::string(binding), false};
+        return RootLiveSource{"", std::string(binding), false};
     }
     const std::size_t dot = binding.find('.');
     const std::string_view src_id = (dot == std::string_view::npos) ? binding : binding.substr(0, dot);
@@ -96,7 +97,7 @@ std::optional<RootLiveSource> resolve_root_live_source(const caliper_builder::bl
     for (int hop = 0; src && hop < 64; ++hop) {
         if (src->catalog && starts_with_sv(*src->catalog, "live:")) {
             const bool is_static = src->history.has_value() && *src->history == 0;
-            return RootLiveSource{*src->catalog, is_static};
+            return RootLiveSource{src->id, *src->catalog, is_static};
         }
         if (!src->from) break;
         src = bp.find_source(*src->from);
@@ -116,8 +117,13 @@ std::vector<RootLiveSource> collect_panel_live_sources(const caliper_builder::bl
         if (it == seen.end()) {
             seen.emplace(resolved->catalog_id, out.size());
             out.push_back(*resolved);
-        } else if (!resolved->static_history_zero) {
-            out[it->second].static_history_zero = false;
+        } else {
+            if (!resolved->static_history_zero) {
+                out[it->second].static_history_zero = false;
+            }
+            if (out[it->second].source_id.empty() && !resolved->source_id.empty()) {
+                out[it->second].source_id = resolved->source_id;
+            }
         }
     };
 
@@ -221,6 +227,8 @@ void AliveHost::reset() {
     prev_app_launch_inflight_ = false;
     pending_launch_started_ = false;
     saw_producer_alive_in_session_ = false;
+    awaiting_history_epoch_ = false;
+    baseline_history_epoch_ = 0;
     last_steady_now_ns_ = 0;
     last_wall_now_ns_ = 0;
     last_managed_run_id_.clear();
@@ -386,11 +394,22 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     }
 
     // 2. Launch epoch detection, M27 launch.tsv polling, and GPU program counts.
+    auto snapshot_history_epoch_gate = [&]() {
+        if (in.session) {
+            baseline_history_epoch_ = in.session->history().epoch();
+            awaiting_history_epoch_ = !in.session->history().kept_steps().empty();
+        } else {
+            baseline_history_epoch_ = 0;
+            awaiting_history_epoch_ = false;
+        }
+    };
+
     auto begin_new_run_epoch = [&](bool start_launch_log) {
         if (start_launch_log) {
             launch_log_.note_launch_started(steady_now, backend_label);
         }
         saw_producer_alive_in_session_ = false;
+        snapshot_history_epoch_gate();
         freshness_.clear();
         tabs_.reset_run_epoch();
         view_stamps_.clear();
@@ -424,6 +443,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         last_live_session_ = live_session;
         if (had_prev) {
             saw_producer_alive_in_session_ = false;
+            snapshot_history_epoch_gate();
             freshness_.clear();
             tabs_.reset_run_epoch();
             view_stamps_.clear();
@@ -441,6 +461,32 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     }
     if (attached && producer_alive) {
         saw_producer_alive_in_session_ = true;
+    }
+
+    // Reconcile run step against StepHistory's live retained steps when in the current epoch,
+    // keeping status-bar step, transport bar ("Live N"), and panel freshness synchronized.
+    bool history_matches_current_run = false;
+    if (in.session) {
+        const auto& history = in.session->history();
+        const auto kept = history.kept_steps();
+        if (awaiting_history_epoch_) {
+            if (history.epoch() != baseline_history_epoch_ || kept.empty() ||
+                (has_step && kept.front() <= 1 && kept.back() <= step + 64)) {
+                awaiting_history_epoch_ = false;
+            }
+        }
+        history_matches_current_run = !awaiting_history_epoch_;
+        if (attached && producer_alive && history_matches_current_run && !kept.empty()) {
+            if (!has_step || kept.back() > step) {
+                has_step = true;
+                step = kept.back();
+            } else if (has_step && step == kept.back() + 1) {
+                // caliper.watch advances _CTL.n inside optimizer.step() before the
+                // iteration's post-step views publish (and holds pace/pause there);
+                // align with StepHistory's completed step ("Live N" in transport).
+                step = kept.back();
+            }
+        }
     }
 
     if (!in.load_log_path.empty() &&
@@ -613,20 +659,33 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     if (has_dynamic_source && rs.static_history_zero) continue;
 
                     ViewStamp vs;
-                    const auto vit = view_stamps_.find(rs.catalog_id);
-                    if (vit != view_stamps_.end()) {
-                        vs.step = vit->second.step;
-                        vs.wall_ns = vit->second.wall_ns;
+                    bool stamped_from_history = false;
+                    if (history_matches_current_run) {
+                        const std::string& hist_key = !rs.source_id.empty() ? rs.source_id : rs.catalog_id;
+                        if (const auto hist = history.at(hist_key, std::numeric_limits<std::int64_t>::max())) {
+                            ObservedViewStamp& srec = view_stamps_["hist:" + hist_key];
+                            if (srec.step != hist->first || srec.wall_ns == kStampAbsent) {
+                                srec.step = hist->first;
+                                srec.wall_ns = wall_now;
+                            }
+                            vs.step = srec.step;
+                            vs.wall_ns = srec.wall_ns;
+                            stamped_from_history = true;
+                        }
                     }
-                    if (!vs.has_step()) {
-                        if (const auto hist = history.at(rs.catalog_id, std::numeric_limits<std::int64_t>::max())) {
-                            vs.step = hist->first;
+                    if (!stamped_from_history) {
+                        const auto vit = view_stamps_.find(rs.catalog_id);
+                        if (vit != view_stamps_.end()) {
+                            vs.step = vit->second.step;
+                            vs.wall_ns = vit->second.wall_ns;
                         }
                     }
                     const auto desc = catalog.describe(rs.catalog_id);
                     if (desc.entry && desc.entry->updated_at && !desc.entry->updated_at->empty()) {
                         if (const auto parsed_ns = parse_utc_iso8601_ns(*desc.entry->updated_at)) {
-                            vs.wall_ns = *parsed_ns;
+                            if (!vs.has_wall() || (!stamped_from_history && *parsed_ns > vs.wall_ns)) {
+                                vs.wall_ns = *parsed_ns;
+                            }
                         }
                     }
                     if (vs.has_step() && !vs.has_wall()) {
