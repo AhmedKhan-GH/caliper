@@ -354,11 +354,12 @@ TEST_CASE("node_editor: graph projection and layout on all five MNIST blueprints
         check_unique_imnodes_ids(g);
         CHECK(g.count_category(NodeCategory::catalog) == 5);
         CHECK(g.count_category(NodeCategory::source) == 11);
-        CHECK(g.count_category(NodeCategory::state) == 4);  // 3 declared + state:cursor
+        CHECK(g.count_category(NodeCategory::state) == 3);  // 2 declared + state:cursor
         CHECK(g.count_category(NodeCategory::control) == 2);
         CHECK(g.count_category(NodeCategory::piece) == 2);
         CHECK(g.count_category(NodeCategory::panel) == 2);
         CHECK(g.find_node("state:cursor") != nullptr);
+        CHECK(g.find_node("state:projection_space") != nullptr);
         CHECK(g.has_edge("catalog:live:probe.class_separation.logits", "out", "source:probe_logits", "in"));
         CHECK(g.has_edge("source:probe_logits", "out", "source:digit_trajectory", "in"));
         CHECK(g.has_edge("state:selected_digit", "value", "source:digit_trajectory", "step[1].index"));
