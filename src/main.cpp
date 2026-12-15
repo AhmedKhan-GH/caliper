@@ -790,6 +790,19 @@ public:
             providers_.refresh_retention(program_host_);
             program_host_.pump(program_link_, session_->session());
 #endif
+#if CALIPER_WITH_BUILDER && defined(__APPLE__)
+            if (!pending_mnist_session_.empty()) {
+                // A save prompt can outlive the selection on the Live page.
+                if (page_ == AppPage::Live && pending_mnist_session_ == live_.status().session &&
+                    can_open_live_mnist()) {
+                    caliper_live::StreamUrl url;
+                    std::string why;
+                    if (caliper_live::parse_stream_url(live_url_, &url, &why))
+                        launch_builtin_demo_now("mnist", "class_separation", url.ws_url + "&session=" + pending_mnist_session_);
+                }
+                pending_mnist_session_.clear();
+            }
+#endif
             if (!pending_demo_launch_id_.empty()) {
                 const std::string demo_id = std::move(pending_demo_launch_id_);
                 pending_demo_launch_id_.clear();
@@ -822,7 +835,7 @@ public:
             // header Re-run action): offered only when the built-in demo has an ended run and no
             // live run, following the Launch restart path (#302).
             const bool show_run_again =
-                active_demo_ && runner_ && session_->session() &&
+                active_demo_ && !stream_demo_ && runner_ && session_->session() &&
                 pending_demo_launch_id_.empty() && pending_demo_run_.empty() &&
                 !demo_open_inflight_ && pending_blueprint_open_.empty() &&
                 caliper_host::can_run_demo_again(*active_demo_, workspace_dir_, demo_runs_cache_, demo_script_check_);
@@ -1048,9 +1061,8 @@ public:
             }
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
-                // A demo reopened at launch shows its instrument and starts no
-                // run: a run starts only with the person's Launch.
-                if (demo_without_run_ && !pending_demo_run_.empty()) {
+                // Reopening a project or using an external stream never starts a local trainer.
+                if ((demo_without_run_ || stream_demo_) && !pending_demo_run_.empty()) {
                     pending_demo_run_.clear();
                     demo_without_run_ = false;
                 }
@@ -1066,8 +1078,10 @@ public:
                     else demo_runs_cache_.clear();
                     pending_demo_run_.clear();
                 }
-                const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
-                if (!error.empty()) landing_.log("demo fork failed", active_demo_->title, error);
+                if (!stream_demo_) {
+                    const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
+                    if (!error.empty()) landing_.log("demo fork failed", active_demo_->title, error);
+                }
             }
 #endif
 
@@ -2191,7 +2205,25 @@ private:
                                              pending_demo_launch_id_, pending_demo_instrument_);
     }
 
-    void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {}) {
+#ifdef __APPLE__
+    bool can_open_live_mnist() {
+        const auto& st = live_.status();
+        if (live_url_.empty() || !st.alive || st.pending || st.session.empty() ||
+            !live_.attached() || !runner_) return false;
+        const auto* demo = find_builtin_demo("mnist");
+        if (!demo || !demo->demo_dir.empty()) return false;
+        auto* core = live_.core();
+        auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        return net && net->programs_ready(nullptr) && net->supports_interpretation() &&
+               caliper_live_views::find(core, "probe.class_separation.images") &&
+               caliper_live_views::find(core, "probe.class_separation.labels") &&
+               caliper_live_views::find(core, "probe.class_separation.logits") &&
+               runner_->run_for_stream(live_url_).empty();
+    }
+#endif
+
+    void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {},
+                                 const std::string& stream = {}) {
         const auto* found = find_builtin_demo(demo_id);
         if (!found) return;
         caliper_host::BuiltInDemo demo = *found;
@@ -2222,8 +2254,17 @@ private:
             demo_runs_cache_.clear();
             switch_workspace(workspace, "demo");
             program_host_.set_capture_blueprint(demo_capture_);
+            if (!stream.empty()) {
+                // switch_workspace detached the old core. The new workspace must own
+                // retention before the first subscription, including for late joins.
+                pending_stream_ = caliper_host::StreamAttachRequest{stream, caliper_host::StreamAttachIntent::Demo};
+            }
         } else {
             session_->ensure_open();
+        }
+        if (!stream.empty()) {
+            stream_demo_ = true;
+            demo_launch_by_person_ = false;
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
         // An instrument that this update deleted is gone from the workspace: the demo opens its default instrument.
@@ -2295,6 +2336,7 @@ private:
     void detach_live() {
 #if CALIPER_WITH_BUILDER
         pending_stream_.reset();
+        stream_demo_ = false;
 #endif
         live_.detach();
         providers_.detach(live_);
@@ -3055,6 +3097,9 @@ private:
         providers_.connect(*session_, live_, program_host_, managed.empty() ? shown : managed);
 #endif
         if (!live_.attach_url(renderer_.get(), link, &err)) {
+#if CALIPER_WITH_BUILDER
+            if (request.intent == caliper_host::StreamAttachIntent::Demo) stream_demo_ = false;
+#endif
             landing_.log("attach failed", shown, err);
             caliper_host::StderrLine() << "[live] attach failed: " << shown << ": " << err;
             restore_previous(previous);
@@ -3065,6 +3110,9 @@ private:
         live_script_ = live_display_text(st.script, st.session.empty() ? shown : st.session);
         live_pid_ = st.pid;
         live_url_ = link;
+#if CALIPER_WITH_BUILDER
+        stream_demo_ = request.intent == caliper_host::StreamAttachIntent::Demo;
+#endif
         live_frame_t_ = 0.0;
         if (!keep_page) page_ = AppPage::Live;
         if (page_ == AppPage::Live) set_live_title();
@@ -3117,6 +3165,7 @@ private:
         blueprint_ui_->set_agent_settings(&agent_settings_);
 #endif
         blueprint_ui_->feed(*blueprint_page_, *session_, chat_.get());
+        blueprint_ui_->clear_live_items();
         if (blueprint_ui_->take_shot_request()) captures_.add(caliper_host::BlueprintUiDriver::kShotTicket);
         for (const std::string& line : blueprint_ui_->take_log()) caliper_host::StderrLine() << "[ui] " << line;
         if (blueprint_ui_->quit()) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -3335,6 +3384,17 @@ private:
                 ImGui::TextUnformatted("live");
                 ImGui::PopStyleColor();
             }
+#if CALIPER_WITH_BUILDER && defined(__APPLE__)
+            if (can_open_live_mnist()) {
+                ImGui::Separator();
+                if (sternbild::word_button("Open MNIST Demo")) {
+                    save_prompt_.ask("open MNIST", [this, session = st.session] {
+                        pending_mnist_session_ = session;
+                    });
+                }
+                if (blueprint_ui_) blueprint_ui_->remember_live_item("live:mnist");
+            }
+#endif
             // ⌘L Chat at the right end: the side chat, which can build a blueprint
             // over this stream's live sources.
             if (caliper_host::ChatPane::built()) {
@@ -3596,6 +3656,8 @@ private:
     std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
 #if CALIPER_WITH_BUILDER
     std::optional<caliper_host::StreamAttachRequest> pending_stream_;
+    std::string pending_mnist_session_;
+    bool stream_demo_ = false;  // the external trainer owns the run until detach
 #endif
     std::string pending_project_;
     std::string pending_project_from_;

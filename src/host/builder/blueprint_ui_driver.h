@@ -308,6 +308,10 @@ public:
     // The page the app shows ("landing", "blueprint", "live"), and the function
     // a dropped file reaches; the app sets both before each feed().
     void set_page(std::string page) { page_ = std::move(page); }
+    void clear_live_items() { live_items_.clear(); }
+    void remember_live_item(const std::string& name) {
+        live_items_[name] = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+    }
     // The landing's command line, for the `command-line` step; the app sets it.
     void set_command_line(std::string text) { command_line_ = std::move(text); }
     // The landing's selected row (its manifest id, "" for none), for the
@@ -1271,7 +1275,11 @@ private:
         BuilderPane* b = page.builder();
         BlueprintRect r;
         float pr[4];
-        if ((page_ == "landing" && landing_ && landing_->item_rect(name, pr)) || page.item_rect(name, pr)) r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
+        if (auto it = live_items_.find(name); page_ == "live" && it != live_items_.end()) {
+            const ImRect& item = it->second;
+            r = BlueprintRect{item.Min.x, item.Min.y, item.GetWidth(), item.GetHeight()};
+        } else if ((page_ == "landing" && landing_ && landing_->item_rect(name, pr)) || page.item_rect(name, pr))
+            r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
         else if (!b || !b->item_rect(name, &r)) return false;
         *x = std::round(fx < 0.0f ? r.right() + fx : fx > 1.0f ? r.x + fx : r.x + r.w * fx);
         *y = std::round(fy < 0.0f ? r.bottom() + fy : fy > 1.0f ? r.y + fy : r.y + r.h * fy);
@@ -1305,6 +1313,7 @@ private:
 #if CALIPER_WITH_BUILDER
     AgentSettings* settings_ = nullptr;
 #endif
+    std::map<std::string, ImRect> live_items_;
     std::string page_, command_line_, landing_selected_, chat_permission_policy_;
     bool click_hovered_ = false;
     const LandingScreen* landing_ = nullptr;
