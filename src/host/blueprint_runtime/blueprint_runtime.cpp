@@ -4278,7 +4278,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         const bool live = ui_states_->live;
         const bool accepted = out.error.ok() && (!live || out.published);
         if (live && out.published) {
+#ifndef __EMSCRIPTEN__
             ui_states_->provider(panel_id).merge_key_masks(&ui_states_->key_spaces.snapshots);
+#endif
             const auto& host = ui_states_->hosts.at(panel_id);
             if (caliper_ui::UiPieceInput::pointer_owner(*ImGui::GetCurrentContext()) != &host->piece_input()) {
                 // A held answer cannot put back a hover that the display already retired.
@@ -4668,6 +4670,12 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         lim.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
                         host->set_piece(ce.resolved.program_id, ce.resolved.piece_hash, ce.resolved.source, lim);
                     }
+#ifdef __EMSCRIPTEN__
+                    // A GPU copy can finish between slices. Collect it for the next draw
+                    // before the script reads its input, never after it publishes.
+                    if (live && !host->stopped() && !host->frame_suspended())
+                        provider.merge_key_masks(&ui_states_->key_spaces.snapshots);
+#endif
                     auto input = make_panel_ui_frame_input(
                         panel_id, *prog, ce.resolved, content, viewer_only, ui_data, title_strip);
 
