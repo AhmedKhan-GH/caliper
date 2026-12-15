@@ -69,6 +69,10 @@ private:
 // pending control polls. Only the display thread reads and writes it.
 using Receipt = std::shared_ptr<std::optional<bool>>;
 
+// Return true when the page must submit the poll on this pass.
+bool advance_evaluation(caliper_builder::CommandInvocation& poll, const Receipt& receipt,
+                        const caliper_builder::CommandResult& result);
+
 // A revoked flight still owns its control, but cannot change a panel notice.
 enum class CommandState { retired, drain, current };
 

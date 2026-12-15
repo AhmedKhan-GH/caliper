@@ -1,5 +1,6 @@
 #include "blueprint_runtime/stroke_evidence.h"
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "../../caliper_codes.gen.h"
 
 #include <algorithm>
 #include <cmath>
@@ -281,6 +282,19 @@ void bind_pair(UiFrameInput& input, const Selection& pair) {
 }
 
 }  // namespace
+
+bool advance_evaluation(cb::CommandInvocation& poll, const Receipt& receipt, const cb::CommandResult& result) {
+    if (result.ok && result.result.value("pending", false)) {
+        poll.args = {{"request_id", result.result.at("request_id")}};
+        return true;
+    }
+    if (receipt) {
+        // Only a poll has a transport ID. A full queue never ran that poll.
+        if (result.error.code == caliper_codes::kCommandQueueFull && poll.args.contains("request_id")) return true;
+        *receipt = result.ok;
+    }
+    return false;
+}
 
 CommandState Controller::command_state(const BlueprintRuntime& runtime, const cb::CommandInvocation& poll,
                                        const Receipt& receipt, std::uint64_t generation) {

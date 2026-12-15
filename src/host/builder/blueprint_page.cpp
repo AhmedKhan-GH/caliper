@@ -264,15 +264,11 @@ struct BlueprintPage::Impl {
                 continue;
             }
             const auto result = it->result.get();
-            if (!it->evaluation_lane.empty() && result.ok && result.result.value("pending", false)) {
-                // The queue's first result acknowledges the request. Poll its
-                // transport ID to show any later refusal in the panel notice.
-                it->poll.args = {{"request_id", result.result.at("request_id")}};
+            if (!it->evaluation_lane.empty() && stroke::advance_evaluation(it->poll, it->receipt, result)) {
                 it->result = session.queue().submit(it->poll, cb::SubmitOptions{false});
                 ++it;
                 continue;
             }
-            if (it->receipt) *it->receipt = result.ok;
             if (state == stroke::CommandState::current)
                 runtime->note_command_result(it->panel, it->name, result, it->generation);
             it = piece_commands.erase(it);

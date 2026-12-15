@@ -4,6 +4,8 @@
 #include "exemplar_test_support.h"
 #include "../../../../tests/ui_piece/test_clock.h"
 
+#include <caliper_builder/commands/command_table.h>
+#include <caliper_builder/commands/queue.h>
 #include <caliper_builder/session/values.h>
 
 #include <algorithm>
@@ -341,6 +343,69 @@ struct Pen {
         CHECK(out.cursor_writes.empty());
     }
 };
+
+TEST_CASE("Stroke Evidence keeps the original poll and receipt through a full queue") {
+    Pen p;
+    p.begin();
+    p.edit('a', 0.25f);
+    p.control->accept_input(false);
+    const auto flight = p.control->submit(p.group.pad);
+    REQUIRE(flight);
+    const auto& receipt = flight->receipt;
+    cb::CommandRegistry registry;
+    int starts = 0;
+    const auto* eval = cb::find_command_descriptor("run.eval");
+    REQUIRE(eval);
+    REQUIRE(registry.add(*eval, [&](const cb::CommandContext& ctx) {
+        const bool start = !ctx.invocation.args.contains("request_id");
+        if (start) ++starts;
+        return cb::CommandOutput::ok({{"pending", start}, {"request_id", 17}, {"result", nullptr}});
+    }).ok());
+    cb::CommandQueue::Options options;
+    options.max_waiting = 1;
+    cb::CommandQueue queue(registry, options);
+    cb::CommandInvocation poll;
+    poll.name = "run.eval";
+    auto initial = poll;
+    initial.args = flight->command.args;
+    initial.buffers = flight->command.buffers;
+    auto result = queue.submit(initial);
+    REQUIRE(queue.drain() == 1);
+    REQUIRE(advance_evaluation(poll, receipt, result.get()));
+    cb::CommandInvocation other;
+    other.name = "history.list";
+    queue.submit(other);
+    auto refused = queue.submit(poll);
+    REQUIRE(queue.drain() == 1);
+    const auto full_queue = refused.get();
+    REQUIRE(full_queue.error.code == "command.queue_full");
+    REQUIRE(advance_evaluation(poll, receipt, full_queue));
+    CHECK_FALSE(receipt->has_value());
+    CHECK(poll.args == json({{"request_id", 17}}));
+    auto unissued = std::make_shared<std::optional<bool>>();
+    CHECK_FALSE(advance_evaluation(initial, unissued, full_queue));
+    CHECK(*unissued == false);
+    CHECK_FALSE(advance_evaluation(poll, {}, full_queue));
+
+    p.history.append_view(p.group.full.catalog, 10, full('a', 10));
+    p.control->begin(nullptr, 6, true, false, false, 2);
+    CHECK(p.control->work_id().empty());
+    result = queue.submit(poll);
+    SUBCASE("The original evaluation succeeds") {
+        REQUIRE(queue.drain() == 1);
+        CHECK_FALSE(advance_evaluation(poll, receipt, result.get()));
+        CHECK(*receipt == true);
+        p.begin();
+        CHECK(p.control->work_id() == id('a'));
+    }
+    SUBCASE("A terminal result ends the watch") {
+        SUBCASE("Shutdown") { queue.shutdown(); }
+        SUBCASE("Refusal") { queue.reject_next(cb::Error("interpret.refused", "Refused.", "")); }
+        CHECK_FALSE(advance_evaluation(poll, receipt, result.get()));
+        CHECK(*receipt == false);
+    }
+    CHECK(starts == 1);
+}
 
 TEST_CASE("Stroke Evidence drains A while held and retains B as separate work") {
     Pen p;
