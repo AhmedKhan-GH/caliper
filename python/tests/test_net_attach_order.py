@@ -434,3 +434,110 @@ def test_default_probe_column_replays_the_wire_window_after_rollover(sender, mon
         asyncio.run(go())
     finally:
         s.close()
+
+
+async def wait_for_subs(server, name, subs):
+    """The native sender can flush VIEW_REPLY before the pump joins the group."""
+    async def matched():
+        while {s.sub for _, _, _, s in server.ring.snapshot_subscriptions([name])} != subs:
+            await asyncio.sleep(_net.POLL_S)
+    await asyncio.wait_for(matched(), HANG_S)
+
+
+@pytest.mark.parametrize("sender", SENDERS)
+def test_retained_snapshot_per_data_view_after_disconnect(sender, monkeypatch):
+    """A new viewer gets the last publication of each slice, even while the model is idle."""
+    from dataclasses import replace
+
+    server = serve(monkeypatch, sender)
+    name = "probe"
+    rows = torch.arange(12, dtype=torch.float32).reshape(4, 3)
+    caliper.offer(name, rows, dims=("row", "col"))
+    first = {"index": {"row": [0, 2]}}
+    second = {"index": {"row": [2, 4]}}
+
+    async def subscribe(viewer, sub, request):
+        await viewer.send(w.Subscribe(sub, name, request_id=sub, data_view=request))
+        reply = await viewer.next((w.ViewReply, w.Snapshot))
+        assert isinstance(reply, w.ViewReply) and reply.sub == sub and reply.error is None
+
+    async def go():
+        async with Viewer(server, capabilities=[w.CAP_TIMELINES]) as v:
+            await v.next(w.Views, lists(name))
+            await subscribe(v, 1, first)
+            await subscribe(v, 2, second)
+            await wait_for_subs(server, name, {1, 2})
+            for step in (0, 7):
+                rows.add_(1)
+                with server.ring.immediate_publish(step=step):
+                    assert caliper.update(name)
+                pair = [await v.next(w.Snapshot) for _ in range(2)]
+                latest = {m.sub: m for m in pair}
+                assert set(latest) == {1, 2}
+                for m in pair:
+                    assert m.stamp.array()[0] == step
+                    assert (m.data.array() == rows.chunk(2)[m.sub - 1].numpy()).all()
+
+        await wait_for_subs(server, name, set())
+        # The publisher can reuse its storage. No new update or model step follows.
+        rows.fill_(-1)
+        async with Viewer(server, capabilities=[w.CAP_TIMELINES]) as late:
+            await late.next(w.Views, lists(name))
+            for sub, old in ((3, 2), (4, 1), (4, 1)):
+                await subscribe(late, sub, latest[old].data_view)
+                received = await late.next(w.Snapshot)
+                assert w.encode(received) == w.encode(replace(latest[old], sub=sub))
+            # A simultaneous subscriber uses its own capabilities and subscription number.
+            async with Viewer(server) as plain:
+                await plain.next(w.Views, lists(name))
+                await subscribe(plain, 5, first)
+                received = await plain.next(w.Snapshot)
+                assert w.encode(received) == w.encode(replace(latest[1], sub=5, stamp=None))
+            with server.ring.immediate_publish(step=8):
+                assert caliper.update(name)
+            live = [await late.next(w.Snapshot) for _ in range(2)]
+            assert {m.sub for m in live} == {3, 4}
+            assert all(m.stamp.array()[0] == 8 and (m.data.array() == -1).all() for m in live)
+
+    try:
+        asyncio.run(go())
+    finally:
+        caliper.remove(name)
+        server.close()
+
+
+@pytest.mark.parametrize("sender", SENDERS)
+def test_retained_snapshot_completes_after_subscription_replacement(sender, monkeypatch):
+    """The last subscriber leaves while a copy is in flight. A new group needs its result."""
+    from caliper._net_ring import Pending
+
+    server = serve(monkeypatch, sender)
+    name = "one-shot"
+    caliper.offer(name, torch.ones(1, 2))
+    release = threading.Event()
+    ready = Pending.ready
+    monkeypatch.setattr(Pending, "ready", lambda p: release.is_set() and ready(p))
+
+    async def go():
+        async with Viewer(server) as v:
+            await v.next(w.Views, lists(name))
+            await v.send(w.Subscribe(1, name, request_id=1))
+            await v.next(w.ViewReply)
+            await wait_for_subs(server, name, {1})
+            with server.ring.immediate_publish(step=0):
+                assert caliper.update(name)
+            await v.send(w.Unsubscribe(1))
+            await wait_for_subs(server, name, set())
+            await v.send(w.Subscribe(2, name, request_id=2))
+            await v.next(w.ViewReply)
+            await wait_for_subs(server, name, {2})
+            release.set()
+            snap = await v.next(w.Snapshot)
+            assert snap.sub == 2 and (snap.data.array() == 1).all()
+
+    try:
+        asyncio.run(go())
+    finally:
+        release.set()
+        caliper.remove(name)
+        server.close()
