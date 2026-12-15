@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -90,22 +91,54 @@ json slot_json(const SlotData& s) {
               {"live_only", s.live_only}};
     if (s.step) o["step"] = *s.step;
     if (s.snapshot_step) o["snapshot_step"] = *s.snapshot_step;
-    if (s.tensor.valid()) o["tensor"] = tensor_snapshot_json(s.tensor);
-    if (s.steps.valid()) o["steps"] = tensor_snapshot_json(s.steps);
+    if (s.tensor.valid() && s.tensor.sample_rate_hz() == 0) o["tensor"] = tensor_snapshot_json(s.tensor);
+    if (s.steps.valid() && s.steps.sample_rate_hz() == 0) o["steps"] = tensor_snapshot_json(s.steps);
     json columns = json::array();
     for (const ColumnInfo& c : s.columns) columns.push_back(c.to_json());
     o["columns"] = std::move(columns);
     o["values"] = has_nonfinite(s.values) ? cell_json(s.values) : s.values;
     if (!s.geometry.empty()) {
         json g = json::object();
-        for (const auto& [name, t] : s.geometry) g[name] = tensor_snapshot_json(t);
-        o["geometry"] = std::move(g);
+        for (const auto& [name, t] : s.geometry)
+            if (t.sample_rate_hz() == 0) g[name] = tensor_snapshot_json(t);
+        if (!g.empty()) o["geometry"] = std::move(g);
     }
     return o;
 }
 
 // The reads of the panel's slots, on top of the snapshot decoders' reads.
 struct PanelReader : snapshot_internal::Reader {
+    bool audio_sources(const json& panel, const std::string& path, PanelAudioSources* out) {
+        const auto sources = panel.find("audio_sources");
+        if (sources == panel.end()) return true;
+        const std::string audio_path = path + ".audio_sources";
+        if (!sources->is_object()) return fail(audio_path, "not an object");
+        for (auto it = sources->begin(); it != sources->end(); ++it) {
+            const auto& item = it.value();
+            const std::string item_path = audio_path + "." + it.key();
+            PanelAudioSource source;
+            std::int64_t sample_rate = 0, channels = 0, frames = 0;
+            if (!item.is_object()) return fail(item_path, "not an object");
+            if (!str(item, "source", item_path, &source.source) || !str(item, "slot", item_path, &source.slot) ||
+                !integer(item, "sample_rate", item_path, &sample_rate) ||
+                !integer(item, "channels", item_path, &channels) || !integer(item, "frames", item_path, &frames) ||
+                !number(item, "duration_s", item_path, &source.duration_s) ||
+                !optional_integer(item, "step", item_path, &source.step) ||
+                !integer(item, "generation", item_path, &source.generation))
+                return false;
+            if (source.slot.empty() || source.slot != it.key() || source.source.empty() ||
+                sample_rate <= 0 || sample_rate > std::numeric_limits<std::uint32_t>::max() ||
+                (channels != 1 && channels != 2) || frames <= 0 ||
+                !std::isfinite(source.duration_s) || source.duration_s <= 0)
+                return fail(item_path, "invalid audio source description");
+            source.sample_rate = static_cast<std::uint32_t>(sample_rate);
+            source.channels = static_cast<std::uint32_t>(channels);
+            source.frames = static_cast<std::uint64_t>(frames);
+            out->emplace(it.key(), std::move(source));
+        }
+        return true;
+    }
+
     bool slot(const json& o, const std::string& path, SlotData* s) {
         if (!o.is_object()) return fail(path, "not an object");
         std::string kind;
@@ -218,7 +251,7 @@ bool snapshot_unbase64(std::string_view text, std::vector<std::uint8_t>* out) {
 }
 
 json tensor_snapshot_json(const TensorData& t) {
-    if (!t.valid()) return nullptr;
+    if (!t.valid() || t.sample_rate_hz() != 0) return nullptr;
     const std::vector<std::uint8_t> bytes = little_endian_bytes(t);
     return {{"dtype", dtype_name(t.dtype())}, {"shape", t.shape()}, {"base64", snapshot_base64(bytes.data(), bytes.size())}};
 }
@@ -268,7 +301,7 @@ bool tensor_from_snapshot_json(const json& value, TensorData* out, std::string* 
     return true;
 }
 
-json panel_snapshot_json(const PanelData& d) {
+json panel_snapshot_json(const PanelData& d, const PanelAudioSources& audio_sources) {
     json sources = json::array();
     for (const caliper::BoundSource& b : d.sources) {
         json o = {{"source", b.source}, {"slot", b.slot}, {"state", state_name(b.state)}, {"on_demand", b.on_demand}};
@@ -277,7 +310,17 @@ json panel_snapshot_json(const PanelData& d) {
         sources.push_back(std::move(o));
     }
     json slots = json::array();
-    for (const SlotData& s : d.slots) slots.push_back(slot_json(s));
+    json audio = json::object();
+    if (d.primitive == blueprint::Primitive::ui) {
+        for (const auto& [slot, source] : audio_sources) audio[slot] = panel_audio_source_json(source);
+    }
+    for (const SlotData& s : d.slots) {
+        slots.push_back(slot_json(s));
+        if (d.primitive == blueprint::Primitive::ui) {
+            if (const auto source = describe_panel_audio_source(s))
+                audio[s.slot] = panel_audio_source_json(*source);
+        }
+    }
     json entities = json::array();
     for (const EntityData& e : d.entities) {
         json es = json::array();
@@ -293,6 +336,7 @@ json panel_snapshot_json(const PanelData& d) {
               {"slots", std::move(slots)},
               {"entities", std::move(entities)}};
     if (d.error) o["error"] = error_json(d.error);
+    if (!audio.empty()) o["audio_sources"] = std::move(audio);
     return o;
 }
 
@@ -347,6 +391,8 @@ PanelSnapshotDecode panel_from_snapshot_json(const json& value) {
             d.sources.push_back(std::move(b));
         }
     if (r.why.empty()) r.slots(value, path, &d.slots);
+    if (r.why.empty() && d.primitive == blueprint::Primitive::ui)
+        r.audio_sources(value, path, &out.audio_sources);
     const json* entities = r.why.empty() ? r.field(value, "entities", path) : nullptr;
     if (entities && !entities->is_array()) r.fail(path + ".entities", "not an array");
     if (entities && entities->is_array())

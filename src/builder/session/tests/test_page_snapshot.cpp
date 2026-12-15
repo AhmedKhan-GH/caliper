@@ -77,6 +77,57 @@ TensorData f32_tensor(std::vector<std::int64_t> shape, const std::vector<float>&
 
 }  // namespace
 
+TEST_CASE("page snapshot: UI audio keeps its description and leaves samples on the audio route") {
+    TensorData clip = f32_tensor({2, 1}, {0.25f, -0.5f});
+    clip.set_sample_rate_hz(16000);
+    SlotData speech;
+    speech.slot = "speech";
+    speech.source = "live:voice";
+    speech.step = 7;
+    speech.snapshot_step = 8;
+    speech.generation = 19;
+    speech.tensor = clip;
+    SlotData values;
+    values.slot = "values";
+    values.tensor = f32_tensor({2}, {1.25f, -2.0f});
+    PanelData panel;
+    panel.panel = "player";
+    panel.primitive = blueprint::Primitive::ui;
+    panel.slots = {speech, values};
+    panel.sources = {{"live:voice", "speech", caliper::SourceState::ready, 7}};
+    PageSnapshot snapshot;
+    PageFrame& f = snapshot.frame.emplace();
+    f.panels = {std::make_shared<const PanelData>(panel)};
+    f.kept_values = {{"live:voice", 7, clip}, {"live:value", 7, values.tensor}};
+
+    const json encoded = page_snapshot_json(snapshot);
+    const auto& encoded_panel = encoded.at("frame").at("panels").at(0);
+    CHECK_FALSE(encoded_panel.at("slots").at(0).contains("tensor"));
+    CHECK(encoded.at("frame").at("kept_values").size() == 1);
+    const auto& audio = encoded_panel.at("audio_sources").at("speech");
+    CHECK(audio.at("source") == "live:voice");
+    CHECK(audio.at("slot") == "speech");
+    CHECK(audio.at("sample_rate") == 16000);
+    CHECK(audio.at("channels") == 1);
+    CHECK(audio.at("frames") == 2);
+    CHECK(audio.at("duration_s").get<double>() == doctest::Approx(2.0 / 16000));
+    CHECK(audio.at("step") == 7);
+    CHECK(audio.at("generation") == 19);
+
+    const auto decoded = page_snapshot_from_json(json::parse(encoded.dump()));
+    REQUIRE_MESSAGE(decoded.ok(), decoded.why);
+    REQUIRE(decoded.snapshot.frame);
+    const PageFrame& frame = *decoded.snapshot.frame;
+    REQUIRE(frame.audio_sources.count("player") == 1);
+    REQUIRE(frame.audio_sources.at("player").count("speech") == 1);
+    CHECK(panel_audio_source_json(frame.audio_sources.at("player").at("speech")) == audio);
+    CHECK_FALSE(frame.panels.at(0)->slots.at(0).tensor.valid());
+    CHECK(frame.panels.at(0)->sources.at(0).state == caliper::SourceState::ready);
+    CHECK(frame.panels.at(0)->slots.at(1).tensor.element(0) == 1.25);
+    CHECK(frame.kept_values.at(0).source == "live:value");
+    CHECK(page_snapshot_json(decoded.snapshot) == encoded);
+}
+
 TEST_CASE("page snapshot: every part of a snapshot reads back to the same values") {
     PageSnapshot s;
     s.instrument = "run42";

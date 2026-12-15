@@ -27,6 +27,7 @@
 #include <caliper_builder/load_stage.h>
 #include <caliper_builder/loaders/tensor.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/run_control.h>
 #include <caliper_builder/session/values.h>
@@ -79,6 +80,8 @@ struct PageFrame {
     // Every panel of the blueprint, in its order. Shared, because the session keeps the data of a
     // panel whose generation did not change for the next snapshot.
     std::vector<std::shared_ptr<const PanelData>> panels;
+    // The decoded UI audio descriptions, by panel and slot. The corresponding tensor has no samples.
+    std::map<std::string, PanelAudioSources> audio_sources;
     std::map<std::string, nlohmann::json> states;     // each state variable's value
     std::map<std::string, nlohmann::json> controls;   // each control's value, for those that hold one
     std::map<std::string, PickFields> picks;          // each panel's last pick

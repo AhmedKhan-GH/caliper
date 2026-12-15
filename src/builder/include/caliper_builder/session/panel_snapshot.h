@@ -5,11 +5,15 @@
 // that PanelData holds: the kind, binding, source and column of each slot, every slot of a list,
 // the steps of a window, the cursor fields, the geometry of an operator and the entities of a scene
 // panel. The module decodes it into the same PanelData, so that its prepare_panel() and its drawing
-// get what the app's get. No limit is applied here beyond the resolver's own (ResolveLimits).
+// get the same numeric data. Audio samples travel through the audio route. An audio slot keeps
+// its binding, source and step and gives the clip description separately. No limit is applied to
+// the numeric data here beyond the resolver's own (ResolveLimits).
 //
 //   panel:  {"panel", "primitive", "generation", "error"?: {"code", "message", "where"},
 //            "sources": [{"source", "slot", "state", "step"?, "on_demand"}],
-//            "slots": [slot], "entities": [{"path", "error"?, "generation", "slots": [slot]}]}
+//            "slots": [slot], "entities": [{"path", "error"?, "generation", "slots": [slot]}],
+//            "audio_sources"?: {slot: {"source", "slot", "sample_rate", "channels", "frames",
+//                                      "duration_s", "step", "generation"}}}
 //   slot:   {"slot", "index", "binding", "source", "column", "kind", "generation", "truncated",
 //            "live_only", "step"?, "snapshot_step"?, "tensor"?: array, "steps"?: array,
 //            "columns": [{"name", "type"}], "values": [cells], "geometry"?: {"<name>": array}}
@@ -20,7 +24,7 @@
 // Nothing here throws.
 #include <caliper_builder/error.h>
 #include <caliper_builder/loaders/tensor.h>
-#include <caliper_builder/session/resolve.h>
+#include <caliper_builder/session/panel_data.h>
 
 #include <nlohmann/json.hpp>
 
@@ -32,18 +36,19 @@
 
 namespace caliper_builder {
 
-nlohmann::json panel_snapshot_json(const PanelData& data);
+nlohmann::json panel_snapshot_json(const PanelData& data, const PanelAudioSources& audio_sources = {});
 
 // The PanelData that panel_snapshot_json() wrote. `why` names the first field that does not decode,
 // such as "slots[2].tensor: the bytes do not match the shape", and is empty when all of it decodes.
 struct PanelSnapshotDecode {
     PanelData data;
+    PanelAudioSources audio_sources;
     std::string why;
     bool ok() const { return why.empty(); }
 };
 PanelSnapshotDecode panel_from_snapshot_json(const nlohmann::json& value);
 
-// One array: {"dtype", "shape", "base64"}. An invalid tensor is written as null.
+// One array in {"dtype", "shape", "base64"} form. An invalid tensor or an audio tensor gives null.
 nlohmann::json tensor_snapshot_json(const TensorData& tensor);
 // The tensor of tensor_snapshot_json(); false and `why` when it does not decode.
 bool tensor_from_snapshot_json(const nlohmann::json& value, TensorData* out, std::string* why);
