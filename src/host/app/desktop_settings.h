@@ -23,6 +23,7 @@ public:
     const std::string& note() const { return note_; }
 
 private:
+    struct File;
     struct Revision {
         std::error_code error;
         std::array<uint64_t, 7> metadata{};
