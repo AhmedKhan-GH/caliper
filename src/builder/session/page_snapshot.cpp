@@ -343,9 +343,8 @@ json run_state_snapshot_json(const RunState& s) {
     json actions = json::array();
     for (const RunAction& a : s.actions)
         actions.push_back({{"name", a.name}, {"help", a.help}, {"running", a.running}, {"queued", a.queued}});
-    json o = {{"attached", s.attached}, {"script", s.script},       {"control", s.control},
-              {"why_not", s.why_not},   {"state", s.state},         {"params", std::move(params)},
-              {"actions", std::move(actions)}};
+    json o = {{"attached", s.attached}, {"control", s.control}, {"state", s.state},
+              {"params", std::move(params)}, {"actions", std::move(actions)}};
     if (s.step) o["step"] = *s.step;
     if (s.steps_left) o["steps_left"] = *s.steps_left;
     return o;
@@ -356,8 +355,7 @@ bool run_state_from_snapshot_json(const json& o, RunState* s, std::string* why) 
     const std::string path = "run_state";
     if (!o.is_object()) {
         r.fail(path, "not an object");
-    } else if (r.boolean(o, "attached", path, &s->attached) && r.str(o, "script", path, &s->script) &&
-               r.boolean(o, "control", path, &s->control) && r.str(o, "why_not", path, &s->why_not) &&
+    } else if (r.boolean(o, "attached", path, &s->attached) && r.boolean(o, "control", path, &s->control) &&
                r.str(o, "state", path, &s->state) && r.optional_integer(o, "step", path, &s->step) &&
                r.optional_integer(o, "steps_left", path, &s->steps_left)) {
         if (const json* params = r.array(o, "params", path))
