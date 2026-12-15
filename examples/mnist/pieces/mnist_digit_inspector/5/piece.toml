@@ -1,0 +1,7 @@
+name = "mnist_digit_inspector"
+version = 5
+description = "Companion inspector for MNIST test digit image, 10-class outputs, step confusion matrix, and training curves"
+hash = "sha256:f859db014704fdd725ff4c1a1e01886750fab648d7296e15393ce690fb9cb7ce"
+
+[ui]
+frame_ms = 16

@@ -1,6 +1,7 @@
 // session_impl.cpp: core SessionImpl and public C++ API definitions for caliper_cpp.
 #include "session_impl.h"
 
+#include "audio/audio_gate.h"
 #include "caliper/live_net.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <sstream>
@@ -48,6 +50,74 @@ namespace wire = caliper_net::wire;
 namespace {
 
 constexpr int kWaitConnectedPollMs = 10;
+
+static_assert(kAudioMinSampleRateHz == static_cast<int>(CALIPER_NET_AUDIO_MIN_RATE_HZ));
+static_assert(kAudioMaxSampleRateHz == static_cast<int>(CALIPER_NET_AUDIO_MAX_RATE_HZ));
+static_assert(kAudioMaxChannels == static_cast<int>(CALIPER_NET_AUDIO_MAX_CHANNELS));
+static_assert(kAudioMaxFrames == static_cast<size_t>(CALIPER_NET_AUDIO_MAX_FRAMES));
+static_assert(kAudioMaxBytes == static_cast<size_t>(CALIPER_NET_RESOURCE_MAX_BYTES));
+static_assert(kViewNameMaxBytes == static_cast<size_t>(CALIPER_NET_NAME_MAX));
+
+void validate_audio_meta(const std::string& name, int sample_rate, const AudioOptions& opts, int64_t frames,
+                         int64_t channels) {
+    if (!valid_view_name(name) || name.find("##") != std::string::npos ||
+        name.find('\0') != std::string::npos) {
+        throw std::invalid_argument("invalid audio view name: '" + name + "'");
+    }
+    if (sample_rate < static_cast<int>(CALIPER_NET_AUDIO_MIN_RATE_HZ) ||
+        sample_rate > static_cast<int>(CALIPER_NET_AUDIO_MAX_RATE_HZ)) {
+        throw std::invalid_argument("audio sample_rate must be between 8000 and 192000 Hz");
+    }
+    if (opts.rate_hz.has_value() && (!std::isfinite(*opts.rate_hz) || *opts.rate_hz < 0.0)) {
+        throw std::invalid_argument("audio rate_hz must be finite and non-negative");
+    }
+    if (frames < 1) {
+        throw std::invalid_argument("audio samples must contain at least one frame");
+    }
+    if (channels < 1 || channels > static_cast<int64_t>(CALIPER_NET_AUDIO_MAX_CHANNELS)) {
+        throw std::invalid_argument("audio channels must be 1 (mono) or 2 (stereo)");
+    }
+    if (static_cast<uint64_t>(frames) > CALIPER_NET_AUDIO_MAX_FRAMES ||
+        static_cast<uint64_t>(frames) * static_cast<uint64_t>(channels) * sizeof(float) >
+            CALIPER_NET_RESOURCE_MAX_BYTES) {
+        throw std::invalid_argument("audio payload exceeds maximum frame byte limit");
+    }
+}
+
+void validate_audio_tensor_meta(const std::string& name, const TensorView& samples, int sample_rate,
+                                const AudioOptions& opts, int64_t* out_frames, int64_t* out_channels) {
+    if (samples.dtype != DType::F32 && samples.dtype != DType::F16 && samples.dtype != DType::BF16) {
+        throw std::invalid_argument("audio samples must use a floating-point dtype (f32, f16, or bf16)");
+    }
+    int64_t frames = 0;
+    int64_t channels = 0;
+    if (samples.shape.size() == 1) {
+        frames = samples.shape[0];
+        channels = 1;
+    } else if (samples.shape.size() == 2) {
+        frames = samples.shape[0];
+        channels = samples.shape[1];
+        if (frames <= 0 || channels <= 0) {
+            throw std::invalid_argument("audio samples must have positive shape");
+        }
+        if (channels != 1 && channels != 2) {
+            if ((frames == 1 || frames == 2) && channels > 2) {
+                throw std::invalid_argument(
+                    "audio samples use frames-first [frames, channels] layout; transpose channels-first "
+                    "input before calling audio()");
+            }
+            throw std::invalid_argument("audio channels must be 1 (mono) or 2 (stereo)");
+        }
+    } else {
+        throw std::invalid_argument("audio samples must be 1-D [frames] or 2-D [frames, channels]");
+    }
+    if (samples.device.is_cpu() && samples.data == nullptr) {
+        throw std::invalid_argument("audio CPU TensorView has null data pointer");
+    }
+    validate_audio_meta(name, sample_rate, opts, frames, channels);
+    *out_frames = frames;
+    *out_channels = channels;
+}
 constexpr int kSceneDrainPollMs = 4;
 
 uint64_t process_pid() {
@@ -537,6 +607,7 @@ void SessionImpl::ensure_net_started_locked(int listen_port, const std::string& 
     net_->enable_controls(allow_control_);
     net_->enable_programs(programs_enabled_);
     net_->enable_interventions(interventions_enabled_);
+    net_->enable_audio(effective_audio_locked());
     pump_stop_.store(false, std::memory_order_release);
     std::weak_ptr<SessionImpl> weak = shared_from_this();
     pump_thread_ = std::thread([weak]() { SessionImpl::pump_loop_entry(weak); });
@@ -551,6 +622,7 @@ void SessionImpl::serve(const ServeOptions& opts) {
         if (!opts.token.empty()) token_ = opts.token;
         allow_control_ = opts.control;
         programs_enabled_ = opts.programs;
+        if (opts.audio.has_value()) audio_override_ = *opts.audio;
         if (!net_) {
             ensure_net_started_locked(static_cast<int>(opts.port), opts.assets_dir, opts.max_connections,
                                       opts.series_retain);
@@ -558,6 +630,7 @@ void SessionImpl::serve(const ServeOptions& opts) {
             net_->enable_controls(allow_control_);
             net_->enable_programs(programs_enabled_);
             net_->enable_interventions(interventions_enabled_);
+            net_->enable_audio(effective_audio_locked());
             if (!net_->listening()) net_->listen(static_cast<int>(opts.port));
         }
         if (net_ && net_->listening()) {
@@ -578,12 +651,14 @@ void SessionImpl::connect(const std::string& hub_url, const ConnectOptions& opts
         if (!opts.session_id.empty()) session_id_ = opts.session_id;
         allow_control_ = opts.control;
         programs_enabled_ = opts.programs;
+        if (opts.audio.has_value()) audio_override_ = *opts.audio;
         if (!net_) {
             ensure_net_started_locked(-1, "", kDefaultMaxConnections, opts.series_retain);
         } else {
             net_->enable_controls(allow_control_);
             net_->enable_programs(programs_enabled_);
             net_->enable_interventions(interventions_enabled_);
+            net_->enable_audio(effective_audio_locked());
         }
         ident_json = build_identity_json_locked();
         net_->connect_upstream(ws_url, ident_json);
@@ -774,6 +849,7 @@ void SessionImpl::handle_ctl(const NetSender::Ctl& ctl) {
                 info.scene_pieces = flag("scene_pieces");
                 info.control = flag("control");
                 info.upstream = flag("upstream");
+                info.audio = flag("audio");
             }
         }
         std::lock_guard<std::mutex> lk(mu_);
@@ -895,10 +971,14 @@ void SessionImpl::reconcile_groups_locked(const std::string& name, const OfferDe
         auto git = groups_.find(as.group);
         const Json cur_dv = (git != groups_.end()) ? git->second.resolved_dv : Json();
         Json next_dv;
-        try {
-            next_dv = resolve_data_view(offer, cur_dv, series_retain_);
-        } catch (const DataViewError&) {
-            next_dv = offer.default_view;
+        if (offer.kind == CALIPER_NET_KIND_AUDIO) {
+            next_dv = Json::object();
+        } else {
+            try {
+                next_dv = resolve_data_view(offer, cur_dv, series_retain_);
+            } catch (const DataViewError&) {
+                next_dv = offer.default_view;
+            }
         }
         const std::string old_key = (git != groups_.end()) ? git->second.dv_key : std::string();
         const std::string new_key = next_dv.dump();
@@ -1010,15 +1090,37 @@ void SessionImpl::handle_subscribe(ConnId conn, const wire::Subscribe& msg) {
             return;
         }
 
-        try {
-            resolved = resolve_data_view(vr.offer, msg.data_view, series_retain_);
-        } catch (const DataViewError& e) {
-            Json err = Json::object();
-            err.set("code", CALIPER_NET_ERR_BAD_DATA_VIEW);
-            err.set("message", e.what());
-            reply.error = std::move(err);
-            if (net_) net_->send_message(conn, reply);
-            return;
+        if (vr.kind == CALIPER_NET_KIND_AUDIO) {
+            const auto pit = peers_.find(conn);
+            const bool peer_audio = pit != peers_.end() && pit->second.audio;
+            if (!effective_audio_locked() || !peer_audio) {
+                Json err = Json::object();
+                err.set("code", CALIPER_NET_ERR_UNKNOWN_VIEW);
+                err.set("message", "no view named '" + msg.view + "'");
+                reply.error = std::move(err);
+                if (net_) net_->send_message(conn, reply);
+                return;
+            }
+            if (!msg.data_view.is_null() && (!msg.data_view.is_object() || msg.data_view.size() != 0)) {
+                Json err = Json::object();
+                err.set("code", CALIPER_NET_ERR_BAD_DATA_VIEW);
+                err.set("message", "audio views do not accept a non-empty data_view");
+                reply.error = std::move(err);
+                if (net_) net_->send_message(conn, reply);
+                return;
+            }
+            resolved = Json::object();
+        } else {
+            try {
+                resolved = resolve_data_view(vr.offer, msg.data_view, series_retain_);
+            } catch (const DataViewError& e) {
+                Json err = Json::object();
+                err.set("code", CALIPER_NET_ERR_BAD_DATA_VIEW);
+                err.set("message", e.what());
+                reply.error = std::move(err);
+                if (net_) net_->send_message(conn, reply);
+                return;
+            }
         }
 
         reply.data_view = resolved;
@@ -1110,15 +1212,37 @@ void SessionImpl::handle_view_request(ConnId conn, const wire::ViewRequest& msg)
             if (net_) net_->send_message(conn, reply);
             return;
         }
-        try {
-            resolved = resolve_data_view(vr.offer, msg.data_view, series_retain_);
-        } catch (const DataViewError& e) {
-            Json err = Json::object();
-            err.set("code", CALIPER_NET_ERR_BAD_DATA_VIEW);
-            err.set("message", e.what());
-            reply.error = std::move(err);
-            if (net_) net_->send_message(conn, reply);
-            return;
+        if (vr.kind == CALIPER_NET_KIND_AUDIO) {
+            const auto pit = peers_.find(conn);
+            const bool peer_audio = pit != peers_.end() && pit->second.audio;
+            if (!effective_audio_locked() || !peer_audio) {
+                Json err = Json::object();
+                err.set("code", CALIPER_NET_ERR_UNKNOWN_VIEW);
+                err.set("message", "no view named '" + view_name + "'");
+                reply.error = std::move(err);
+                if (net_) net_->send_message(conn, reply);
+                return;
+            }
+            if (!msg.data_view.is_null() && (!msg.data_view.is_object() || msg.data_view.size() != 0)) {
+                Json err = Json::object();
+                err.set("code", CALIPER_NET_ERR_BAD_DATA_VIEW);
+                err.set("message", "audio views do not accept a non-empty data_view");
+                reply.error = std::move(err);
+                if (net_) net_->send_message(conn, reply);
+                return;
+            }
+            resolved = Json::object();
+        } else {
+            try {
+                resolved = resolve_data_view(vr.offer, msg.data_view, series_retain_);
+            } catch (const DataViewError& e) {
+                Json err = Json::object();
+                err.set("code", CALIPER_NET_ERR_BAD_DATA_VIEW);
+                err.set("message", e.what());
+                reply.error = std::move(err);
+                if (net_) net_->send_message(conn, reply);
+                return;
+            }
         }
 
         const double max_rate = sit->second.max_rate;
@@ -1188,6 +1312,12 @@ void SessionImpl::sync_views() {
             const ViewRecord& vr = it->second;
             if (vr.is_scene && vr.scene) {
                 plain.push(vr.scene->to_view_json(vr.id));
+            } else if (vr.kind == CALIPER_NET_KIND_AUDIO) {
+                if (!effective_audio_locked()) continue;
+                Json entry = vr.offer.to_view_json(vr.id);
+                entry.set("sample_rate", static_cast<uint64_t>(vr.audio_sample_rate));
+                entry.set("default", Json::object());
+                plain.push(std::move(entry));
             } else {
                 plain.push(vr.offer.to_view_json(vr.id));
             }
@@ -1204,8 +1334,7 @@ void SessionImpl::sync_views() {
 }
 
 std::shared_ptr<NetSender::Snap> SessionImpl::make_net_snap(const std::string& view_name, uint64_t seq,
-                                                            uint64_t stamp_ns,
-                                                            const PreparedSnapshot& ps) const {
+                                                            uint64_t stamp_ns, const PreparedSnapshot& ps) const {
     auto s = std::make_shared<NetSender::Snap>();
     s->view = view_name;
     s->seq = seq;
@@ -1236,6 +1365,7 @@ std::shared_ptr<NetSender::Snap> SessionImpl::make_net_snap(const std::string& v
 
 void SessionImpl::publish_group_snapshot(int64_t group_id, const std::string& view_name,
                                          const Json& resolved_dv) {
+    if (publish_audio_group_snapshot(group_id, view_name)) return;
     std::function<TensorView()> getter;
     std::optional<TensorView> cached_tensor;
     std::optional<TensorView> cached_aux;
@@ -1995,12 +2125,225 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
     return true;
 }
 
+bool SessionImpl::effective_audio_locked() const {
+    return audio_override_.has_value() ? *audio_override_ : caliper_audio::enabled();
+}
+
+bool SessionImpl::audio_enabled() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return effective_audio_locked();
+}
+
+void SessionImpl::enable_audio(bool enabled) {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        audio_override_ = enabled;
+        if (!enabled) {
+            std::vector<std::pair<ConnId, uint32_t>> to_drop;
+            for (const auto& [key, sub] : subs_) {
+                if (sub.kind == CALIPER_NET_KIND_AUDIO) to_drop.push_back(key);
+            }
+            for (const auto& [conn, sub_id] : to_drop) {
+                drop_sub_locked(conn, sub_id);
+                if (net_) net_->sub_close(conn, sub_id);
+            }
+        }
+        if (net_) net_->enable_audio(enabled);
+    }
+    sync_views();
+}
+
+bool SessionImpl::publish_audio_group_snapshot(int64_t group_id, const std::string& view_name) {
+    std::optional<PreparedSnapshot> cached_audio;
+    uint64_t seq = 0;
+    uint32_t sample_rate = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto vit = views_.find(view_name);
+        if (vit == views_.end() || vit->second.kind != CALIPER_NET_KIND_AUDIO) return false;
+        ViewRecord& vr = vit->second;
+        if (!vr.latest_audio_snap.has_value()) return true;
+        cached_audio = vr.latest_audio_snap;
+        sample_rate = vr.audio_sample_rate;
+        seq = ++vr.seq;
+    }
+    auto snap = make_net_snap(view_name, seq, mono_ns(), *cached_audio);
+    snap->sample_rate = sample_rate;
+    std::lock_guard<std::mutex> lk(mu_);
+    if (net_) net_->publish_snap(group_id, std::move(snap));
+    return true;
+}
+
+bool SessionImpl::audio_publish_f32(const std::string& name, const float* samples, int64_t frames,
+                                    int64_t channels, int sample_rate, const AudioOptions& opts,
+                                    uint64_t now) {
+    const size_t total = static_cast<size_t>(frames) * static_cast<size_t>(channels);
+    float lo = samples[0];
+    float hi = samples[0];
+    double sum_sq = 0.0;
+    for (size_t i = 0; i < total; ++i) {
+        const float v = samples[i];
+        if (!std::isfinite(v)) {
+            throw std::invalid_argument("audio samples must be finite (no NaN or Inf)");
+        }
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+        const double d = static_cast<double>(v);
+        sum_sq += d * d;
+    }
+    const double rms = std::sqrt(sum_sq / static_cast<double>(total));
+
+    PreparedSnapshot ps;
+    ps.kind = CALIPER_NET_KIND_AUDIO;
+    ps.dtype = CALIPER_NET_DTYPE_F32;
+    ps.shape = {frames, channels};
+    ps.colormap = 0;
+    ps.flags = 0;
+    ps.vmin = 0.0;
+    ps.vmax = 1.0;
+    ps.stats = {static_cast<double>(lo), static_cast<double>(hi), rms};
+    ps.data.resize(total * sizeof(float));
+    std::memcpy(ps.data.data(), samples, ps.data.size());
+
+    SourceDesc src;
+    src.name = "samples";
+    src.dims = {"frame", "channel"};
+    src.sizes = {frames, channels};
+    src.dtype = "f32";
+
+    OfferDesc offer;
+    offer.name = name;
+    offer.kind = CALIPER_NET_KIND_AUDIO;
+    offer.sources = {src};
+    offer.default_view = Json::object();
+
+    bool views_changed = false;
+    bool local_active = false;
+    uint64_t seq = 0;
+    std::vector<int64_t> target_groups;
+    const uint32_t rate_hz_u32 = static_cast<uint32_t>(sample_rate);
+
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!effective_audio_locked()) return false;
+        auto [it, inserted] = views_.try_emplace(name);
+        ViewRecord& vr = it->second;
+        bool offer_changed = false;
+        if (inserted) {
+            vr.id = next_view_id_++;
+            vr.name = name;
+            view_order_.push_back(name);
+            views_changed = true;
+        } else if (!offers_equal(vr.offer, offer) || vr.audio_sample_rate != rate_hz_u32) {
+            views_changed = true;
+            offer_changed = !offers_equal(vr.offer, offer);
+        }
+        vr.kind = CALIPER_NET_KIND_AUDIO;
+        vr.offer = offer;
+        vr.audio_sample_rate = rate_hz_u32;
+        vr.rate_hz = opts.rate_hz.value_or(inserted ? 0.0 : vr.rate_hz);
+        vr.last_emit_ns = now;
+        vr.seq++;
+        seq = vr.seq;
+        vr.latest_audio_snap = ps;
+        local_active = local_.is_open();
+
+        if (offer_changed) {
+            reconcile_groups_locked(name, offer);
+        }
+        for (const auto& [gid, gr] : groups_) {
+            if (gr.view == name && !gr.members.empty()) target_groups.push_back(gid);
+        }
+    }
+
+    if (views_changed) sync_views();
+
+    if (local_active) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (local_.is_open()) local_.publish_audio_snapshot(name, ps, now, rate_hz_u32);
+    }
+
+    if (!target_groups.empty()) {
+        auto snap = make_net_snap(name, seq, now, ps);
+        snap->sample_rate = rate_hz_u32;
+        std::lock_guard<std::mutex> lk(mu_);
+        if (net_) {
+            for (int64_t gid : target_groups) net_->publish_snap(gid, snap);
+        }
+    }
+    return true;
+}
+
+bool SessionImpl::audio(const std::string& name, const float* samples, size_t frames, int channels,
+                        int sample_rate, const AudioOptions& opts) {
+    if (!samples) throw std::invalid_argument("audio samples pointer must not be null");
+    if (frames > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
+        throw std::invalid_argument("audio payload exceeds maximum frame byte limit");
+    }
+    validate_audio_meta(name, sample_rate, opts, static_cast<int64_t>(frames), static_cast<int64_t>(channels));
+
+    const uint64_t now = mono_ns();
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!effective_audio_locked()) return false;
+        auto it = views_.find(name);
+        if (it != views_.end() && it->second.seq > 0) {
+            const double rate = opts.rate_hz.value_or(it->second.rate_hz);
+            if (rate > 0.0) {
+                const uint64_t interval_ns = static_cast<uint64_t>(1e9 / rate);
+                if (now - it->second.last_emit_ns < interval_ns) return false;
+            }
+        }
+    }
+
+    return audio_publish_f32(name, samples, static_cast<int64_t>(frames), static_cast<int64_t>(channels),
+                             sample_rate, opts, now);
+}
+
+bool SessionImpl::audio(const std::string& name, const TensorView& samples, int sample_rate,
+                        const AudioOptions& opts) {
+    int64_t frames = 0;
+    int64_t channels = 0;
+    validate_audio_tensor_meta(name, samples, sample_rate, opts, &frames, &channels);
+
+    const uint64_t now = mono_ns();
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!effective_audio_locked()) return false;
+        auto it = views_.find(name);
+        if (it != views_.end() && it->second.seq > 0) {
+            const double rate = opts.rate_hz.value_or(it->second.rate_hz);
+            if (rate > 0.0) {
+                const uint64_t interval_ns = static_cast<uint64_t>(1e9 / rate);
+                if (now - it->second.last_emit_ns < interval_ns) return false;
+            }
+        }
+    }
+
+    TensorView cpu = ensure_cpu(samples, mtl_contents_fn());
+    const size_t expected = static_cast<size_t>(frames) * static_cast<size_t>(channels);
+    if (cpu.dtype == DType::F32 && cpu.is_contiguous() && static_cast<size_t>(cpu.numel()) == expected &&
+        cpu.data != nullptr) {
+        const auto* ptr =
+            reinterpret_cast<const float*>(static_cast<const uint8_t*>(cpu.data) + cpu.byte_offset);
+        return audio_publish_f32(name, ptr, frames, channels, sample_rate, opts, now);
+    }
+    std::vector<float> f = copy_to_f32(cpu);
+    if (f.size() != expected) {
+        throw std::runtime_error("audio: staged CPU tensor element count mismatch");
+    }
+    return audio_publish_f32(name, f.data(), frames, channels, sample_rate, opts, now);
+}
+
 void SessionImpl::offer(const std::string& view_name, const std::vector<OfferSource>& sources,
                         const OfferOptions& opts) {
     if (!valid_view_name(view_name)) throw std::invalid_argument("invalid view name: '" + view_name + "'");
     if (sources.empty()) throw std::invalid_argument("offer() requires at least one source");
     const int32_t cmap = colormap_index(opts.cmap);
     const int64_t kind = static_cast<int64_t>(opts.kind);
+    if (kind == CALIPER_NET_KIND_AUDIO) {
+        throw std::invalid_argument("use Session::audio() to publish audio views");
+    }
 
     OfferDesc offer_desc;
     offer_desc.name = view_name;
@@ -2291,7 +2634,14 @@ void SessionImpl::set_data_view(const std::string& view_name, const std::string&
         std::lock_guard<std::mutex> lk(mu_);
         auto vit = views_.find(view_name);
         if (vit == views_.end()) throw std::invalid_argument("no view named '" + view_name + "'");
-        vit->second.offer.default_view = resolve_data_view(vit->second.offer, parsed, series_retain_);
+        if (vit->second.kind == CALIPER_NET_KIND_AUDIO) {
+            if (!parsed.is_null() && (!parsed.is_object() || parsed.size() != 0)) {
+                throw std::invalid_argument("audio views do not accept a non-empty data_view");
+            }
+            vit->second.offer.default_view = Json::object();
+        } else {
+            vit->second.offer.default_view = resolve_data_view(vit->second.offer, parsed, series_retain_);
+        }
     }
     sync_views();
 }
@@ -3122,6 +3472,16 @@ bool Session::histogram(const TensorView& values, const std::string& name, const
     return impl_->histogram(values, name, opts);
 }
 
+bool Session::audio(const std::string& name, const float* samples, size_t frames, int channels,
+                    int sample_rate, const AudioOptions& opts) {
+    return impl_->audio(name, samples, frames, channels, sample_rate, opts);
+}
+
+bool Session::audio(const std::string& name, const TensorView& samples, int sample_rate,
+                    const AudioOptions& opts) {
+    return impl_->audio(name, samples, sample_rate, opts);
+}
+
 void Session::offer(const std::string& view_name, const std::vector<OfferSource>& sources,
                     const OfferOptions& opts) {
     impl_->offer(view_name, sources, opts);
@@ -3148,6 +3508,8 @@ void Session::publish(const std::string& name, const TensorView& tensor) { impl_
 void Session::unpublish(const std::string& name) { impl_->unpublish(name); }
 void Session::enable_programs(bool enabled) { impl_->enable_programs(enabled); }
 void Session::enable_interventions(bool enabled) { impl_->enable_interventions(enabled); }
+void Session::enable_audio(bool enabled) { impl_->enable_audio(enabled); }
+bool Session::audio_enabled() const { return impl_->audio_enabled(); }
 void Session::set_pre_program_sync(std::function<void()> fn) { impl_->set_pre_program_sync(std::move(fn)); }
 bool Session::producer_loaded() const { return impl_->producer_loaded(); }
 

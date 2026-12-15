@@ -765,6 +765,9 @@ set_target_properties(caliper_sternbild_ui PROPERTIES CXX_STANDARD 17 CXX_STANDA
 caliper_fetch_luau()
 add_subdirectory(src/host/ui_piece)
 
+# Desktop miniaudio playback engine (linked only into desktop playback targets).
+include(cmake/CaliperAudio.cmake)
+
 add_executable(caliper
     src/main.cpp
     src/host/instrument_process/launch.cpp
@@ -832,7 +835,7 @@ target_include_directories(caliper PRIVATE ${THIRD_PARTY_DIR}/stb)
 # The host links the platform core (libcaliper, which PUBLIC-propagates
 # caliper_host_lib + ui_stack + the per-OS renderer backend) plus the UI/platform
 # libs it uses directly (imgui/glfw/implot chrome).
-target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_cli_setup caliper_blueprint_page caliper_new_template caliper_sternbild_ui ${CALIPER_DEPENDENCY_LIBS})
+target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api caliper_cli_setup caliper_blueprint_page caliper_new_template caliper_sternbild_ui caliper_audio_engine ${CALIPER_DEPENDENCY_LIBS})
 if(APPLE)
     # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
     target_link_libraries(caliper PRIVATE "-framework CoreServices")

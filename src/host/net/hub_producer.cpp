@@ -131,6 +131,7 @@ void Hub::Impl::set_producer_caps(Session& s, const std::vector<std::string>& ca
     s.selection_cap = has_cap(caps, CALIPER_NET_CAP_SELECTION);
     s.events_cap = has_cap(caps, CALIPER_NET_CAP_EVENTS);
     s.programs_cap = has_cap(caps, CALIPER_NET_CAP_PROGRAMS);
+    s.audio_cap = has_cap(caps, CALIPER_NET_CAP_AUDIO);
     s.interventions_cap = has_cap(caps, CALIPER_NET_CAP_INTERVENTIONS);
     s.interpretation_cap = has_cap(caps, CALIPER_NET_CAP_INTERPRETATION);
     s.text_params_cap = has_cap(caps, CALIPER_NET_CAP_TEXT_PARAMS);
@@ -555,6 +556,7 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
     Json list = Json::array();
     std::map<std::string, ViewInfo> index;
     for (size_t i = 0; i < m.list.size() && i < CALIPER_NET_MAX_VIEWS; ++i) {
+        if ((!opt.allow_audio || !s.audio_cap) && m.list[i].kind == CALIPER_NET_KIND_AUDIO) continue;
         list.push(m.views.at(i));
         index[m.list[i].name] = ViewInfo{m.list[i].id, m.list[i].kind};
     }
@@ -610,21 +612,23 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
         if (!subscribe_upstream(s, in)) s.channels.erase(cid);
     }
     // The viewers attached to the session hear the new list, with the item
-    // spaces, scenes, and timelines gated by each viewer's capabilities.
+    // spaces, scenes, timelines, and audio gated by each viewer's capabilities.
     for (bool with_items : {true, false})
         for (bool with_scenes : {true, false})
-            for (bool with_timelines : {true, false}) {
-                std::vector<uint8_t> b;
-                if (!wire::encode(views_msg(&s, with_items, with_scenes, with_timelines), &b)) continue;
-                auto shared = std::make_shared<const Bytes>(std::move(b));
-                for (ConnId v : s.viewers) {
-                    auto pt = peers.find(v);
-                    if (pt == peers.end() || pt->second.closing || pt->second.cap_selection != with_items ||
-                        pt->second.cap_scenes != with_scenes || pt->second.cap_timelines != with_timelines)
-                        continue;
-                    offer_views(pt->second, shared);
+            for (bool with_timelines : {true, false})
+                for (bool with_audio : {true, false}) {
+                    std::vector<uint8_t> b;
+                    if (!wire::encode(views_msg(&s, with_items, with_scenes, with_timelines, with_audio), &b)) continue;
+                    auto shared = std::make_shared<const Bytes>(std::move(b));
+                    for (ConnId v : s.viewers) {
+                        auto pt = peers.find(v);
+                        if (pt == peers.end() || pt->second.closing || pt->second.cap_selection != with_items ||
+                            pt->second.cap_scenes != with_scenes || pt->second.cap_timelines != with_timelines ||
+                            pt->second.cap_audio != with_audio)
+                            continue;
+                        offer_views(pt->second, shared);
+                    }
                 }
-            }
     if (s.views.size() != before) broadcast_sessions();
 }
 

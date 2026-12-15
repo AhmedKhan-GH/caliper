@@ -36,7 +36,7 @@ import weakref
 
 from . import _wire
 from ._net import (MAX_CONNECTIONS, SERIES_RETAIN, Link, NetServer, NetTransport, _Producer,
-                   _script_name)
+                   _audio_enabled, _script_name)
 from ._net_ring import NetRing
 from ._ring import KIND_SERIES
 
@@ -58,7 +58,26 @@ def refresh_interpretation() -> None:
 
 PUMP_END_S = 2.0        # the longest close() waits for the pump thread to hand over and end
 _DTYPE = {"torch.float32": _wire.DType.F32, "torch.uint8": _wire.DType.U8,
-          "float32": _wire.DType.F32, "uint8": _wire.DType.U8}
+          "float32": _wire.DType.F32, "uint8": _wire.DType.U8,
+          "<f4": _wire.DType.F32}
+
+
+def _ptr(arr) -> int:
+    if arr is None:
+        return 0
+    return int(arr.data_ptr()) if hasattr(arr, "data_ptr") else int(arr.ctypes.data)
+
+
+def _nbytes(arr) -> int:
+    if hasattr(arr, "numel"):
+        return int(arr.numel() * arr.element_size())
+    return int(arr.nbytes)
+
+
+def _numel(arr) -> int:
+    if arr is None:
+        return 0
+    return int(arr.numel()) if hasattr(arr, "numel") else int(arr.size)
 
 
 def _asset_table() -> list:
@@ -138,6 +157,7 @@ class _NativeProducer(_Producer):
             st = self.ring.series.get(s.view)
             if st is None:
                 return
+            self._pump_series(st)
             s.series = st
             st.watched = True
             self.nio.sub_open(link.conn, s.sub, s.view, int(s.kind), -1, "{}", s.max_rate,
@@ -154,6 +174,24 @@ class _NativeProducer(_Producer):
             gid = g.__dict__["gid"] = self._gids
         self.nio.sub_open(link.conn, s.sub, s.view, int(s.kind), gid,
                           json.dumps(s.resolved, sort_keys=True), s.max_rate, 0)
+        if s.kind == _wire.Kind.AUDIO:
+            with self.ring.lock:
+                v = self.ring.views.get(s.view)
+                latest = getattr(v, "latest", None) if v is not None and v.id == s.view_id else None
+            if latest is not None:
+                steps = latest.stamp_steps
+                step = _wire.STAMP_ABSENT if steps is None or steps[0] is None else int(steps[0])
+                self.nio.publish(
+                    gid, s.view, latest.seq, latest.stamp_ns, int(_wire.Kind.AUDIO), "[]", "",
+                    0, 0, 0.0, 1.0,
+                    _ptr(latest.stats), len(latest.stats_list),
+                    0, -1,
+                    int(_wire.DType.F32), list(latest.data.shape), _ptr(latest.data),
+                    _nbytes(latest.data),
+                    0, 0,
+                    "",
+                    steps is not None, step, int(steps[1]) if steps is not None else 0,
+                    int(latest.sample_rate))
 
     def leave(self, link: _NativeLink, s) -> None:
         self.nio.sub_close(link.conn, s.sub)
@@ -220,37 +258,43 @@ class _NativeProducer(_Producer):
             if sc.pump():
                 busy = True
             sc.native_wait = sc.pump_native(list(self.links), time.monotonic())
-        import array
         for st in list(ring.series.values()):
-            q = st.q
-            floats, stamps, stamp = [], [], 0
-            while q:
-                item = q[0]
-                if isinstance(item, tuple):
-                    floats.append(item[0])
-                    stamp = item[1]
-                    if len(item) >= 4:
-                        stamps.extend((item[2], item[3]))
-                else:
-                    if floats:
-                        self._append(st.name, floats, stamp, stamps)
-                        floats, stamps = [], []
-                    if not item.ready():
-                        busy = True
-                        break
-                    c_stamps = array.array("q")
-                    for cnt, step, wall in item.stamps:
-                        if cnt == 1:
-                            c_stamps.extend((step, wall))
-                        else:
-                            c_stamps.extend((step, wall) * cnt)
-                    s_ptr = c_stamps.buffer_info()[0] if c_stamps else 0
-                    self.nio.series_append(st.name, item.buf.data_ptr(), item.n, item.stamp_ns, s_ptr)
-                    if len(st.pool) < 4:
-                        st.pool.append(item.buf)              # copied: the training thread may reuse it
-                q.popleft()
-            if floats:
-                self._append(st.name, floats, stamp, stamps)
+            if self._pump_series(st):
+                busy = True
+        return busy
+
+    def _pump_series(self, st) -> bool:
+        import array
+        q = st.q
+        busy = False
+        floats, stamps, stamp = [], [], 0
+        while q:
+            item = q[0]
+            if isinstance(item, tuple):
+                floats.append(item[0])
+                stamp = item[1]
+                if len(item) >= 4:
+                    stamps.extend((item[2], item[3]))
+            else:
+                if floats:
+                    self._append(st.name, floats, stamp, stamps)
+                    floats, stamps = [], []
+                if not item.ready():
+                    busy = True
+                    break
+                c_stamps = array.array("q")
+                for cnt, step, wall in item.stamps:
+                    if cnt == 1:
+                        c_stamps.extend((step, wall))
+                    else:
+                        c_stamps.extend((step, wall) * cnt)
+                s_ptr = c_stamps.buffer_info()[0] if c_stamps else 0
+                self.nio.series_append(st.name, item.buf.data_ptr(), item.n, item.stamp_ns, s_ptr)
+                if len(st.pool) < 4:
+                    st.pool.append(item.buf)              # copied: the training thread may reuse it
+            q.popleft()
+        if floats:
+            self._append(st.name, floats, stamp, stamps)
         return busy
 
     def _append(self, name: str, floats: list, stamp: int, stamps: list) -> None:
@@ -276,17 +320,19 @@ class _NativeProducer(_Producer):
             if axes is None or g.__dict__.get("axes") != red.axes:
                 axes = json.dumps(red.axes, sort_keys=True)
                 g.__dict__["axes"], g.__dict__["axes_json"] = red.axes, axes
+            sample_rate = int(getattr(p, "sample_rate", 0) or 0)
             self.nio.publish(
                 gid, p.view, p.seq, p.stamp_ns, int(p.kind), axes,
                 json.dumps(red.tile, sort_keys=True) if red.tile is not None else "",
                 int(red.colormap), int(red.flags), float(red.vmin), float(red.vmax),
-                stage.stats.data_ptr() if red.stats is not None else 0, int(red.stats_count),
+                _ptr(stage.stats) if red.stats is not None else 0, int(red.stats_count),
                 int(red.points_dims or 0), int(red.label_count if red.label_count is not None else -1),
-                int(_DTYPE[str(data.dtype)]), list(data.shape), data.data_ptr(),
-                data.numel() * data.element_size(),
-                aux.data_ptr() if aux is not None else 0, aux.numel() if aux is not None else 0,
+                int(_DTYPE[str(data.dtype)]), list(data.shape), _ptr(data),
+                _nbytes(data),
+                _ptr(aux), _numel(aux),
                 json.dumps(p.cadence, sort_keys=True) if p.cadence else "",
-                steps is not None, step, int(steps[1]) if steps is not None else 0)
+                steps is not None, step, int(steps[1]) if steps is not None else 0,
+                sample_rate)
         stage.busy = False
         self.counters["published"] += 1
 
@@ -328,6 +374,8 @@ class NativeServer(NetServer):
         self.transport.producer = self.producer
         from ._net_controls import ControlsPort
         self.nio.enable_controls(bool(control))
+        if hasattr(self.nio, "enable_audio"):
+            self.nio.enable_audio(_audio_enabled())
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
             _SERVERS.add(self)
@@ -357,6 +405,8 @@ class NativeServer(NetServer):
         """Start listening for viewers (a producer that connect() started)."""
         self.producer.controls.allow = bool(control)
         self.nio.enable_controls(bool(control))
+        if hasattr(self.nio, "enable_audio"):
+            self.nio.enable_audio(_audio_enabled())
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
             self.nio.enable_interpretation(
@@ -417,7 +467,7 @@ class NativeServer(NetServer):
                 link.caps = frozenset(c for c in (_wire.CAP_CONTROLS, _wire.CAP_SELECTION,
                                                   _wire.CAP_SCENES, _wire.CAP_PROGRAMS,
                                                   _wire.CAP_INTERVENTIONS, _wire.CAP_INTERPRETATION, _wire.CAP_TEXT_PARAMS, _wire.CAP_RESOURCES,
-                                                  _wire.CAP_SCENE_PIECES, _wire.CAP_FINISHED_RUNS)
+                                                  _wire.CAP_SCENE_PIECES, _wire.CAP_FINISHED_RUNS, _wire.CAP_AUDIO)
                                       if info.get(c))
                 link.may_control = bool(info.get("control"))
             p.by_conn[conn] = link

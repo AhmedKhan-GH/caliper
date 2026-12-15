@@ -45,5 +45,22 @@ export default defineConfig({
       use: { ...base, launchOptions: { args: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader'] } },
     },
     { name: 'canvas2d', use: { ...base, launchOptions: { args: ['--disable-features=WebGPU'] } } },
+    {
+      name: 'audio',
+      testMatch: /audio\.spec\.ts/,
+      workers: CI ? 1 : undefined,
+      use: {
+        ...base,
+        launchOptions: {
+          args: [
+            '--enable-unsafe-webgpu',
+            '--enable-features=Vulkan,WebGPU',
+            '--use-angle=swiftshader',
+            '--autoplay-policy=no-user-gesture-required',
+            '--mute-audio',
+          ],
+        },
+      },
+    },
   ],
 });

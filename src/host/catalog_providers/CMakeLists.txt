@@ -25,7 +25,7 @@ if(BUILD_TESTS)
     # Headless; the case that reads a real core's live views needs an offscreen
     # canvas and is counted as skipped without one (gpu_skip.h, exit 77).
     add_executable(caliper_catalog_providers_tests tests/test_catalog_providers.cpp tests/test_live_catalog_steps.cpp
-        tests/test_live_catalog_restart.cpp)
+        tests/test_live_catalog_restart.cpp tests/test_live_catalog_audio.cpp)
     target_include_directories(caliper_catalog_providers_tests PRIVATE ${CMAKE_SOURCE_DIR}/tests)
     target_link_libraries(caliper_catalog_providers_tests PRIVATE caliper_catalog_providers doctest::doctest
         caliper_test_run_marker)
@@ -34,6 +34,9 @@ if(BUILD_TESTS)
     # The embed core's stores go to a work folder, never the user's app-data.
     set_tests_properties(caliper_catalog_providers_tests PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_catalog_providers_tests")
+    add_test(NAME caliper_live_catalog_audio_tests COMMAND caliper_catalog_providers_tests --test-suite=audio)
+    set_tests_properties(caliper_live_catalog_audio_tests PROPERTIES ENVIRONMENT
+        "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_live_catalog_audio_tests")
 endif()
 
 # What a live panel costs per snapshot and per frame (bench/bench_live_entropy.cpp):

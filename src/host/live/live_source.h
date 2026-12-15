@@ -16,6 +16,7 @@
 #include "net/json.h"       // the JSON values of wire protocol 3.1 controls
 #include "net/wire.h"       // the scene messages of wire protocol 3.2
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -66,6 +67,8 @@ struct Snapshot {
     uint64_t stamp_ns = 0;          // producer CLOCK_UPTIME_RAW at show()
     /// The step stamp of the snapshot (the first timeline of its stamp section); INT64_MIN when none.
     int64_t step = INT64_MIN;
+    /// For CALIPER_LIVE_KIND_AUDIO, the sample rate in Hz in [8000, 192000], or 0 for non-audio kinds.
+    uint32_t sample_rate = 0;
     const PayloadMap* map = nullptr; // borrowed until the next take() of the view; null = identity
     // Bytes the source copied to make this payload: a network snapshot
     // received into its slot, or series values appended to the ring; 0 when
@@ -187,11 +190,19 @@ struct ReceivedResource {
 // the receive thread. The host clears callbacks under this lock before teardown.
 struct Retention {
     std::mutex mutex;
+    // VIEWS announces the wire series IDs and the row count of a complete probe column set.
+    std::function<void(const std::string&, std::optional<std::size_t>,
+                       const std::map<std::string, std::uint64_t>&)> session;
     std::function<void(const std::string&, const Snapshot&)> snapshot;
+    std::function<void(const std::string&, const std::string&, std::uint64_t, std::uint64_t, std::uint64_t,
+                       const std::vector<float>&,
+                       const std::vector<std::int64_t>&)> series;
     std::function<void(const ReceivedResource&)> resource;
     void close() {
         std::lock_guard<std::mutex> lock(mutex);
+        session = {};
         snapshot = {};
+        series = {};
         resource = {};
     }
 };

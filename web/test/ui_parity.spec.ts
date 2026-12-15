@@ -94,6 +94,8 @@ interface UiStats {
   frames: number;
   memoryBytes: number;
   widgetsDrawn: number;
+  sourcesBound: number;
+  sourcesReady: number;
   plotPointsDrawn: number;
   canvasPrimitivesDrawn: number;
   commandsQueued?: number;
@@ -1160,6 +1162,10 @@ local function draw(ctx: UiContext): ()
     if w == nil or #w.shape ~= 2 or w.shape[1] ~= 2 or w.shape[2] ~= 2 or w.values[4] ~= 4.0 then
         error("unexpected tensor data")
     end
+    local steps = w.steps
+    if steps == nil or #steps ~= 2 or steps[1] ~= 0 or steps[2] ~= 12 then
+        error("unexpected tensor row steps")
+    end
     local tb = sources.table("metrics")
     if tb == nil or #tb.columns ~= 2 or #tb.rows ~= 2 or tb.rows[2][1] ~= "val" or tb.rows[2][2] ~= 0.5 then
         error("unexpected table data")
@@ -1211,7 +1217,8 @@ return { draw = draw }
     const inspectorData = ready('inspector', 'ui', {
       series: {},
       tensors: {
-        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]), truncated: false },
+        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]),
+          steps: f64([0, 12]), truncated: false },
       },
       tables: {
         metrics: { columns: ['split', 'loss'], rows: [['train', 1.25], ['val', 0.5]], total_rows: 2, truncated: false },
@@ -1303,6 +1310,71 @@ return { draw = draw }
     expect(finalState.uiPieces.inspector.stats.pickValue.index).toBe(5);
     expect(finalState.uiPieces.follower.stats.errorCard).toBe(false);
     expect(finalState.uiPieces.follower.stats.selections.inspector.index).toBe(5);
+
+    const traceRows = 8_192;
+    const traceClasses = 10;
+    const traceWireLimit = 65_536;
+    const traceShape = [traceRows, traceClasses];
+    const traceValues = Float32Array.from({ length: traceRows * traceClasses }, (_, i) => i / 8 - 32);
+    const traceSteps = Array.from({ length: traceRows }, (_, i) => 23 + 3 * i + Math.floor(i / 2));
+    const traceScript = `--!strict
+local checked = false
+local function draw(_ctx: UiContext): ()
+    ui.text("Retained Digit Trace")
+    if checked then
+        state.set("trace_checked", true)
+        return
+    end
+    if sources.tensor_step("trajectory") ~= ${traceSteps[traceRows - 1]} or
+       sources.tensor_generation == nil or sources.tensor_generation("trajectory") ~= 7 then
+        error("unexpected retained trace binding")
+    end
+    local trace = sources.tensor("trajectory")
+    if trace == nil or trace.dtype ~= "f32" or trace.truncated ~= false or trace.generation ~= 7 or
+       #trace.shape ~= 2 or trace.shape[1] ~= ${traceRows} or trace.shape[2] ~= ${traceClasses} or
+       #trace.values ~= ${traceValues.length} then
+        error("unexpected retained trace tensor")
+    end
+    for i, value in ipairs(trace.values) do
+        if value ~= (i - 1) / 8 - 32 then error("unexpected trace value at " .. tostring(i)) end
+    end
+    local steps = trace.steps
+    if steps == nil or #steps ~= ${traceRows} then error("missing retained trace steps") end
+    for i, step in ipairs(steps) do
+        local row = i - 1
+        if step ~= 23 + 3 * row + math.floor(row / 2) then
+            error("unexpected trace step at " .. tostring(i))
+        end
+    end
+    checked = true
+    state.set("trace_checked", true)
+end
+return { draw = draw }
+`;
+    const traceMock = standaloneUiMock('ui_full_trace', 'trace', 'Retained Digit Trace', traceScript, {}, false);
+    const tracePanel = traceMock.data.ui_full_trace.trace;
+    tracePanel.data.step = traceSteps[traceRows - 1];
+    tracePanel.data.bound_sources = [
+      { source: 'digit_trajectory', slot: 'trajectory', state: 'ready', step: tracePanel.data.step },
+    ];
+    tracePanel.data.tensors = {
+      trajectory: { shape: traceShape, dtype: 'f32', generation: 7,
+        values: f64(traceValues.subarray(0, traceWireLimit)), steps: f64(traceSteps), truncated: true },
+    };
+    tracePanel.data.raw_sources = {
+      trajectory: { source: 'digit_trajectory', shape: traceShape, dtype: 'f32',
+        base64: Buffer.from(traceValues.buffer).toString('base64') },
+    };
+    mock.blueprints.ui_full_trace = traceMock.blueprints.ui_full_trace;
+    mock.data.ui_full_trace = traceMock.data.ui_full_trace;
+    await openBlueprint(page, 'ui_full_trace');
+    const traceStats = await waitUiStats(page, 'trace', {
+      minFrames: 1, expectErrorCard: false, expectStates: { trace_checked: true },
+    }, consoleLines);
+    expect(traceStats.state).toBe('ready');
+    expect(traceStats.sourcesBound).toBe(1);
+    expect(traceStats.sourcesReady).toBe(1);
+    expect(traceStats.widgetsDrawn).toBeGreaterThan(0);
 
     const allowed = mock.requests.every((r) =>
       r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),

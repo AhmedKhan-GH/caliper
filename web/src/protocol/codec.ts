@@ -6,13 +6,14 @@
 // modules; this entry point dispatches messages and re-exports the full codec API.
 
 import {
-  DTYPE, LIMITS, MAX_BARS, MSG, PROTOCOL_MINOR,
+  AUDIO_MAX_CHANNELS, AUDIO_MAX_FRAMES, AUDIO_MAX_RATE_HZ, AUDIO_MIN_RATE_HZ, DTYPE, KIND_AUDIO,
+  LIMITS, MAX_BARS, MSG, PROTOCOL_MINOR,
   type DataView as DataViewSpec, type ErrorMsg, type Message, type MessageType, type PayloadAxis,
   type SeriesMsg, type SessionIdentity, type SnapshotMsg, type TimelineInfo, type UnknownMsg,
   type ViewEntry,
 } from './messages.js';
 import {
-  bad, decodeFrame, drop, encodeWithSource, f32, f32Section, i64, isBool, isIdentity, isInt,
+  bad, decodeFrame, drop, encodeWithSource, f32, f32Section, i64, intIn, isBool, isIdentity, isInt,
   isName, isNum, isObj, isSessionId, isStr, isStrs, isU32, isUint, NAME_MAX, numberSources, opt,
   optName, partSection, req, section, stampSection, stampSections, u8, utf8,
   type Frame, type Section,
@@ -63,6 +64,21 @@ const isViewEntry = (v: unknown) => {
       if (!isObj(d) || !isName(dd.name) || !isUint(dd.size) || !optName(dd.items)) return false;
     }
   }
+  if (o.kind === KIND_AUDIO) {
+    if (!intIn(AUDIO_MIN_RATE_HZ, AUDIO_MAX_RATE_HZ)(o.sample_rate)) return false;
+    const sources = o.sources as Record<string, unknown>[];
+    if (sources.length !== 1) return false;
+    const src = sources[0];
+    const dims = src.dims as Record<string, unknown>[];
+    if (src.name !== 'samples' || src.dtype !== 'f32' || dims.length !== 2) return false;
+    if (dims[0].name !== 'frame' || dims[1].name !== 'channel') return false;
+    const frames = dims[0].size as number;
+    const channels = dims[1].size as number;
+    if (frames < 1 || frames > AUDIO_MAX_FRAMES || channels < 1 || channels > AUDIO_MAX_CHANNELS) return false;
+    if (frames * channels > AUDIO_MAX_FRAMES) return false;
+    if (o.default !== undefined && o.default !== null
+      && (!isObj(o.default) || Object.keys(o.default as Record<string, unknown>).length !== 0)) return false;
+  }
   return (o.default === undefined || o.default === null || isObj(o.default))
     && (o.recorded === undefined || o.recorded === null || isRecorded(o.recorded));
 };
@@ -92,17 +108,34 @@ function decodeSnapshot(f: Frame): SnapshotMsg {
   const tile = opt(f, 'tile', isObj, 'an object', null);
   const pointsDims = opt<number | undefined>(f, 'points_dims', (v) => v === 2 || v === 3, '2 or 3', undefined);
   const label_count = opt<number | undefined>(f, 'label_count', isUint, 'an unsigned integer', undefined);
+  let sampleRate: number | undefined;
+  if (kind === KIND_AUDIO) {
+    sampleRate = req<number>(f, 'sample_rate', intIn(AUDIO_MIN_RATE_HZ, AUDIO_MAX_RATE_HZ),
+      `an integer from ${AUDIO_MIN_RATE_HZ} to ${AUDIO_MAX_RATE_HZ}`);
+    if (stats.length > 0 && (stats.length !== 3 || stats.some((x) => x === null || !Number.isFinite(x)))) {
+      bad(t, "audio 'stats' must be [min, max, rms] of 3 finite floats");
+    }
+  }
   let dims: 2 | 3 | undefined;
   let aux: Float32Array | undefined;
   if (!empty) {
     const d = data!;
-    const want: Record<number, [number, number]> = { 1: [DTYPE.f32, 2], 2: [DTYPE.u8, 3], 3: [DTYPE.f32, 2], 5: [DTYPE.f32, 1], 8: [DTYPE.f32, 1] };
+    const want: Record<number, [number, number]> = {
+      1: [DTYPE.f32, 2], 2: [DTYPE.u8, 3], 3: [DTYPE.f32, 2], 5: [DTYPE.f32, 1], 8: [DTYPE.f32, 1], [KIND_AUDIO]: [DTYPE.f32, 2],
+    };
     const w = want[kind];
     if (w) {
       // The encoding check is this viewer's own (the other codecs refuse a non-raw payload where it is read).
       if (d.dtype !== w[0] || d.shape.length !== w[1] || d.encoding !== 0) bad(t, `kind ${kind}: 'data' is dtype ${d.dtype} shape [${d.shape}]`);
       if (kind === 2 && d.shape[2] !== 4) bad(t, "an image's 'data' is (H, W, 4)");
       if (kind === 8 && !(d.shape[0] >= 1 && d.shape[0] <= MAX_BARS)) bad(t, `a bar chart has 1 to ${MAX_BARS} bars, got ${d.shape[0]}`);
+      if (kind === KIND_AUDIO) {
+        const [frames, channels] = d.shape;
+        if (frames < 1 || frames > AUDIO_MAX_FRAMES || channels < 1 || channels > AUDIO_MAX_CHANNELS
+          || frames * channels > AUDIO_MAX_FRAMES) {
+          bad(t, `audio 'data' must be (F, C) f32 with 1 <= F, 1 <= C <= ${AUDIO_MAX_CHANNELS}, and F * C <= ${AUDIO_MAX_FRAMES}, got [${d.shape}]`);
+        }
+      }
       if (kind === 3) {
         if ((d.shape[1] !== 2 && d.shape[1] !== 3) || (pointsDims !== undefined && pointsDims !== d.shape[1]))
           bad(t, "points 'data' is (N, points_dims) with points_dims 2 or 3");
@@ -123,6 +156,7 @@ function decodeSnapshot(f: Frame): SnapshotMsg {
     axes, tile, points_dims: dims, label_count,
   };
   if (empty) m.empty = true;
+  if (sampleRate !== undefined) m.sample_rate = sampleRate;
   // the 3.2 additions, checked after the 3.1 ones (_snapshot_32 of _wire.py)
   if (kind === 8 && !empty) {
     const b = data!.shape[0];
@@ -394,6 +428,7 @@ export function encode(msg: Message, minor: number = PROTOCOL_MINOR): Uint8Array
         flags: s.flags, vmin: s.vmin, vmax: s.vmax, stats: s.stats.map((x) => (Number.isFinite(x) ? x : null)), axes: s.axes,
         tile: s.tile, points_dims: s.points_dims, label_count: s.label_count, labels: s.labels,
         horizontal: s.horizontal ? true : undefined, static: s.static ? true : undefined, cursor: s.cursor, empty: s.empty ? true : undefined,
+        sample_rate: s.sample_rate,
       }), sections);
     }
     case 'controls':

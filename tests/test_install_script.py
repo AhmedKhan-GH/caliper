@@ -165,8 +165,24 @@ def _create_mock_uv(path: Path) -> None:
         '    cat > "$venv_dir/bin/python" <<\'PYEOF\'\n'
         "#!/bin/sh\n"
         'printf "Python 3.12.0 (mock)\\n"\n'
+        'printf "%s %s\\n" "$0" "$*"\n'
+        'printf "PYDIR=%s|CACHEDIR=%s\\n" "${UV_PYTHON_INSTALL_DIR:-}" "${UV_CACHE_DIR:-}"\n'
+        'test -z "$(ls -A "$TMPDIR")"\n'
         "PYEOF\n"
         '    chmod 0755 "$venv_dir/bin/python"\n'
+        "    ;;\n"
+        "  build)\n"
+        "    shift\n"
+        '    out_dir=""\n'
+        '    while [ "$#" -gt 0 ]; do\n'
+        '      case "$1" in\n'
+        '        --out-dir) out_dir="$2"; shift 2 ;;\n'
+        '        *) shift ;;\n'
+        "      esac\n"
+        "    done\n"
+        '    [ -n "$out_dir" ] || exit 2\n'
+        '    mkdir -p "$out_dir"\n'
+        '    touch "$out_dir/caliper-0.1.0-cp312-cp312-linux_aarch64.whl"\n'
         "    ;;\n"
         "  pip)\n"
         '    [ "${2:-}" = "install" ] || exit 2\n'
@@ -184,18 +200,19 @@ def _create_mock_uv(path: Path) -> None:
         '          [ -f "$2" ] || exit 4\n'
         "          shift 2\n"
         "          ;;\n"
-        "        --reinstall-package|--find-links)\n"
+        "        --reinstall-package|--find-links|--index-url|--link-mode)\n"
         "          shift 2\n"
         "          ;;\n"
         "        --compile-bytecode)\n"
         '          compiled=1\n'
         "          shift\n"
         "          ;;\n"
-        "        --require-hashes|--no-deps)\n"
+        "        --require-hashes|--no-deps|torch==*|torchvision==*)\n"
         "          shift\n"
         "          ;;\n"
         "        *)\n"
         '          [ -f "$1" ] || exit 5\n'
+        '          [ "${UV_MOCK_FAIL_WHEEL:-0}" != "1" ] || exit 8\n'
         "          shift\n"
         "          ;;\n"
         "      esac\n"
@@ -306,6 +323,7 @@ class InstallScriptTest(unittest.TestCase):
         self.assertIn("--no-models", help_proc.stdout)
         self.assertIn("--uninstall", help_proc.stdout)
         self.assertIn("--purge", help_proc.stdout)
+        self.assertIn("--linux-producer", help_proc.stdout)
 
         fake_bin = self.root / "fake-bin-x86"
         fake_bin.mkdir()
@@ -334,6 +352,67 @@ class InstallScriptTest(unittest.TestCase):
         bad_os = self._run_install([], bad_arch_env)
         self.assertEqual(bad_os.returncode, 1)
         self.assertIn("Linux", bad_os.stderr)
+
+    def test_linux_producer_source_install(self) -> None:
+        home = self.root / "linux-home"
+        home.mkdir()
+        prefix = home / "private producer"
+        checkout = self.root / "source checkout"
+        script = checkout / "scripts" / "install.sh"
+        script.parent.mkdir(parents=True)
+        shutil.copy2(INSTALL_SCRIPT, script)
+        (checkout / "pyproject.toml").touch()
+        glfw = checkout / "third_party" / "glfw"
+        glfw.mkdir(parents=True)
+        (glfw / "CMakeLists.txt").touch()
+
+        fake_bin = self.root / "fake-bin-linux"
+        fake_bin.mkdir()
+        fake_uname = fake_bin / "uname"
+        fake_uname.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-s" ]; then echo Linux; else echo aarch64; fi\n',
+            encoding="utf-8",
+        )
+        fake_uname.chmod(0o755)
+        uv_log = self.root / "linux-uv.log"
+        env = self._base_env(home, uv_log=uv_log, extra={"PATH": f"{fake_bin}:{MINIMAL_PATH}"})
+
+        args = ["--linux-producer", "--prefix", str(prefix)]
+        demo = [*args, "--demos", "mnist"]
+        env.update(UV_PYTHON_INSTALL_DIR=str(home / "python"), UV_CACHE_DIR=str(home / "cache"))
+        proc = self._run_install(demo, env, script_path=script)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        runtime = prefix / "share" / "caliper"
+        python = runtime / "venv" / "bin" / "python"
+        self.assertTrue(os.access(python, os.X_OK))
+        self.assertIn(f"{python} -I -m caliper.examples.mnist --mode app --device cuda", proc.stdout)
+        self.assertIn(f"PYDIR={env['UV_PYTHON_INSTALL_DIR']}|CACHEDIR={env['UV_CACHE_DIR']}", proc.stdout)
+        venv, build, cuda, install = uv_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("ARGS=venv --managed-python --python 3.12", venv)
+        self.assertIn(f"PYDIR={runtime / 'python'}", venv)
+        self.assertIn(f"ARGS=build --wheel --python {python}", build)
+        self.assertIn(f" {checkout.resolve()}|", build)
+        self.assertIn(f"ARGS=pip install --python {python}", cuda)
+        self.assertIn("--index-url https://download.pytorch.org/whl/cu132", cuda)
+        self.assertIn("torch==2.15.0+cu132 torchvision==0.29.1+cu132", cuda)
+        self.assertIn(f"ARGS=pip install --python {python}", install)
+        self.assertIn("caliper-0.1.0-cp312-cp312-linux_aarch64.whl", install)
+        self.assertFalse((prefix / "Applications").exists())
+        self.assertFalse((home / ".zprofile").exists())
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
+
+        install_only = self._run_install(args, env, script_path=script)
+        self.assertEqual(install_only.returncode, 0, install_only.stderr)
+        self.assertIn(str(prefix.resolve() / "share/caliper/venv/bin/python"), install_only.stdout)
+        self.assertNotIn("Python 3.12.0 (mock)", install_only.stdout)
+
+        # A failed wheel update must not start the previously installed demo.
+        env["UV_MOCK_FAIL_WHEEL"] = "1"
+        failed = self._run_install(demo, env, script_path=script)
+        self.assertEqual(failed.returncode, 8, failed.stderr)
+        self.assertNotIn("Python 3.12.0 (mock)", failed.stdout)
+        self.assertEqual(list(Path(env["TMPDIR"]).iterdir()), [])
 
     def test_checksum_verification_and_dist_dir_install(self) -> None:
         home = self.root / "home-dist"

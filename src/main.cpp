@@ -27,6 +27,7 @@
 #include "host/names_gen.h"
 #include "host/background_process.h"
 #include "host/app/shot.h"
+#include "host/app/stream_attach.h"
 #include "host/host_services.h"
 #include "host/core_lifecycle.h"
 #include "host/job_system.h"
@@ -45,6 +46,7 @@
 #include "host/live/live_views_state.h"   // the views' header look
 #include "host/live/live_scene.h"
 #include "host/api/app_api.h"
+#include "caliper/live_net.h"
 #include "host/api/window_captures.h"
 #include "host/open_url.h"
 #include "host/builder/app_hooks.h"
@@ -616,6 +618,12 @@ public:
             if (api_.running()) serve_api();
             session_->frame();
 #if CALIPER_WITH_BUILDER
+            if (pending_stream_ && !pending_stream_->link.empty() &&
+                !session_->opening() && !session_->worker_busy()) {
+                auto request = std::move(*pending_stream_);
+                pending_stream_.reset();
+                attach_stream(std::move(request));
+            }
             for (auto& [_, probe] : demo_feature_probes_) probe.frame();
             if (!builtin_demos_.empty() && agent_settings_.revision() != demo_agent_revision_) {
                 refresh_demo_python_state();
@@ -2131,7 +2139,11 @@ private:
     // only way the person ends an attachment, apart from attaching another
     // session. The live page goes Home; the blueprint's live sources go offline.
     void detach_live() {
+#if CALIPER_WITH_BUILDER
+        pending_stream_.reset();
+#endif
         live_.detach();
+        providers_.detach(live_);
         note_live_events();   // "detached"
         if (page_ == AppPage::Live) {
             page_ = AppPage::Landing;
@@ -2503,8 +2515,65 @@ private:
                 case caliper_api::Call::Kind::Capture:
                     captures_.add(c.ticket);
                     break;
+                case caliper_api::Call::Kind::Audio:
+                    api_audio(c);
+                    break;
             }
         }
+    }
+
+    // GET /v0/audio?source=<id>&step=<step>: resolves raw float32 PCM from the
+    // active workspace's StepHistory on the frame thread so no race occurs with
+    // workspace switches or teardown.
+    void api_audio(const caliper_api::Call& c) {
+#if CALIPER_WITH_BUILDER
+        caliper_builder::Session* bs = session_ ? session_->session() : nullptr;
+        if (!bs) {
+            api_.reply_error(c.ticket, 404, "no open workspace session");
+            return;
+        }
+        auto found = bs->history().at(c.audio_source, c.audio_step);
+        if (!found && c.audio_source.rfind("live:", 0) != 0) {
+            found = bs->history().at("live:" + c.audio_source, c.audio_step);
+        }
+        if (!found) {
+            api_.reply_error(c.ticket, 404, "audio clip not found");
+            return;
+        }
+        const caliper_builder::TensorData& t = found->second;
+        const std::uint32_t sr = t.sample_rate_hz();
+        if (!t.valid() || sr < CALIPER_NET_AUDIO_MIN_RATE_HZ || sr > CALIPER_NET_AUDIO_MAX_RATE_HZ ||
+            t.dtype() != caliper_builder::DType::f32 || t.rank() != 2 || t.shape()[0] < 1 ||
+            (t.shape()[1] != 1 && t.shape()[1] != 2) || t.data() == nullptr) {
+            api_.reply_error(c.ticket, 404, "source does not hold valid audio");
+            return;
+        }
+        const std::uint64_t frames = static_cast<std::uint64_t>(t.shape()[0]);
+        const std::uint64_t channels = static_cast<std::uint64_t>(t.shape()[1]);
+        const std::uint64_t frame_bytes = channels * sizeof(float);
+        if (frames > UINT64_MAX / frame_bytes) {
+            api_.reply_error(c.ticket, 413, "audio clip exceeds maximum byte limit");
+            return;
+        }
+        const std::uint64_t total_bytes = frames * frame_bytes;
+        if (total_bytes > CALIPER_NET_RESOURCE_MAX_BYTES) {
+            api_.reply_error(c.ticket, 413, "audio clip exceeds maximum byte limit");
+            return;
+        }
+        if (t.nbytes() != total_bytes) {
+            api_.reply_error(c.ticket, 404, "audio clip byte length disagrees with shape");
+            return;
+        }
+        caliper_api::AudioClip clip;
+        clip.sample_rate = static_cast<std::int32_t>(sr);
+        clip.channels = static_cast<std::int32_t>(channels);
+        clip.frames = static_cast<std::int64_t>(frames);
+        clip.step = found->first;
+        clip.pcm_bytes.assign(reinterpret_cast<const char*>(t.data()), static_cast<std::size_t>(total_bytes));
+        api_.reply_audio(c.ticket, std::move(clip));
+#else
+        api_.reply_error(c.ticket, 404, "builder is not in this build");
+#endif
     }
 
     // POST /v0/instruments/{id}/launch and the session's app.launch: opens
@@ -2669,10 +2738,10 @@ private:
         std::string session, url, script, run;
         int32_t pid = 0;
     };
-    bool make_room_for(const std::string& session, Previous* previous) {
+    bool make_room_for(const std::string& session, Previous* previous, bool keep_page = false) {
         if (!live_.attached()) return true;
         if (!session.empty() && session == live_.status().session) {
-            show_live_page();
+            if (!keep_page) show_live_page();
             return false;
         }
         previous->attached = true;
@@ -2768,23 +2837,7 @@ private:
         }
         const std::string next = providers_.next_run(*runner_, live_, live_url_);
         if (next.empty()) return;
-        // The blueprint page stays: its panels draw the runs. When a blueprint
-        // open is already in flight (such as launching a built-in demo), keep
-        // the current page instead of flashing the live page before the
-        // blueprint opens. From another page the app shows the run's live page.
-        const bool on_blueprint = page_ == AppPage::Blueprint;
-        const bool opening_blueprint = !pending_blueprint_open_.empty() || demo_open_inflight_;
-        const AppPage prev_page = page_;
-        attach_stream(next);
-        if ((on_blueprint || opening_blueprint) && page_ == AppPage::Live) {
-            page_ = on_blueprint ? AppPage::Blueprint : prev_page;
-            std::string title;
-            if (page_ == AppPage::Blueprint) title = app_window_title(blueprint_page_->title());
-            else if (page_ == AppPage::Instrument && active_instrument_ >= 0 && active_instrument_ < loader_->count())
-                title = app_window_title(loader_->at(active_instrument_).manifest.name);
-            else title = app_window_title();
-            glfwSetWindowTitle(window_, title.c_str());
-        }
+        attach_stream(caliper_host::StreamAttachRequest{next, caliper_host::StreamAttachIntent::Managed});
     }
 
     // Before the session closes: the session lets go of the runner, and the
@@ -2810,6 +2863,23 @@ private:
     // listens, a wrong token) stays on the landing and says why in Activity.
     // The link holds the session token, so only the part before '?' is shown.
     void attach_stream(const std::string& link) {
+        attach_stream(caliper_host::StreamAttachRequest{link});
+    }
+
+    void attach_stream(caliper_host::StreamAttachRequest request) {
+#if CALIPER_WITH_BUILDER
+        // Set Retention before the network source subscribes to its views.
+        if (session_->opening() || session_->worker_busy() ||
+            (!session_->session() && session_->open_error().empty())) {
+            pending_stream_ = std::move(request);
+            session_->ensure_open();
+            return;
+        }
+#endif
+        // Managed runs supply the blueprint panels without taking over their page.
+        const bool keep_page = request.keeps_page(page_ == AppPage::Blueprint,
+                                                   !pending_blueprint_open_.empty() || demo_open_inflight_);
+        const auto& link = request.link;
         const std::string shown = link.substr(0, link.find('?'));
         // A listed stream's row is matched by its session id; a pasted link
         // to the attached stream itself shows its page too.
@@ -2819,11 +2889,12 @@ private:
             return -1;
         }();
         if (live_.attached() && link == live_url_) {
-            show_live_page();
+            if (!keep_page) show_live_page();
             return;
         }
         Previous previous;
-        if (!make_room_for(i >= 0 ? sessions_.sessions()[(size_t)i].session : std::string(), &previous)) return;
+        if (!make_room_for(i >= 0 ? sessions_.sessions()[(size_t)i].session : std::string(), &previous, keep_page))
+            return;
         std::string err;
 #if CALIPER_WITH_BUILDER
         const auto managed = runner_ ? runner_->run_for_stream(link) : std::string();
@@ -2841,8 +2912,8 @@ private:
         live_pid_ = st.pid;
         live_url_ = link;
         live_frame_t_ = 0.0;
-        page_ = AppPage::Live;
-        set_live_title();
+        if (!keep_page) page_ = AppPage::Live;
+        if (page_ == AppPage::Live) set_live_title();
         note_live_events();   // "attached"
     }
 
@@ -3364,6 +3435,9 @@ private:
     caliper_host::LaunchChoice launch_;            // the workspace at launch (choose_launch_workspace)
     bool demo_without_run_ = false;                // a demo reopened at launch: its run does not start
     std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
+#if CALIPER_WITH_BUILDER
+    std::optional<caliper_host::StreamAttachRequest> pending_stream_;
+#endif
     std::string pending_project_;
     std::string pending_project_from_;
     bool demo_open_inflight_ = false;                       // demo instrument.open is queued or awaiting take_open()
