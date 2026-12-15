@@ -163,7 +163,11 @@ void record_step_observation(std::deque<std::int64_t>& recent,
                 std::memcpy(&pt, &u_cur, sizeof(pt));
                 tail_points[j - 1] = pt;
             }
+            const bool monotonic_advance = recent.empty() || new_step >= recent.back();
             for (std::size_t j = 0; j <= emit_intervals; ++j) {
+                if (monotonic_advance && !recent.empty() && tail_points[j] <= recent.back()) {
+                    continue;
+                }
                 append_step_sample(recent, tail_points[j]);
             }
             return;

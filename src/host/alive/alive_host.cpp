@@ -687,8 +687,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             obs.step != kStampAbsent && (rec.step == kStampAbsent || obs.step > rec.step);
         const bool step_reset_on_update =
             updates_changed && obs.step != kStampAbsent && rec.step != kStampAbsent && obs.step < rec.step;
-        if (updates_changed || step_advanced || step_reset_on_update ||
-            (rec.step == kStampAbsent && rec.wall_ns == kStampAbsent && has_step)) {
+        if (updates_changed || step_advanced || step_reset_on_update) {
             std::uint64_t updates_delta = 1;
             if (obs.updates > 0) {
                 if (prev_updates > 0 && obs.updates > prev_updates) {
@@ -700,8 +699,10 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                 if (rec.step == kStampAbsent || obs.step >= rec.step || step_reset_on_update) {
                     rec.step = obs.step;
                 }
-            } else if (rec.step == kStampAbsent && has_step) {
-                rec.step = step;
+            } else if (has_step) {
+                if (rec.step == kStampAbsent || step >= rec.step) {
+                    rec.step = step;
+                }
             }
             rec.wall_ns = wall_now;
             if (rec.step != kStampAbsent || rec.wall_ns != kStampAbsent) {
@@ -896,9 +897,10 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                             canonical_changed = true;
                         }
                     }
-                    if (srec.step == kStampAbsent && rs.catalog_id != source_key) {
+                    if (rs.catalog_id != source_key) {
                         const auto cvit = view_stamps_.find(rs.catalog_id);
-                        if (cvit != view_stamps_.end() && cvit->second.step != kStampAbsent) {
+                        if (cvit != view_stamps_.end() && cvit->second.step != kStampAbsent &&
+                            (srec.step == kStampAbsent || cvit->second.step > srec.step)) {
                             srec.step = cvit->second.step;
                             srec.wall_ns = cvit->second.wall_ns;
                             canonical_changed = true;

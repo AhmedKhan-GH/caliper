@@ -1008,7 +1008,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     // ---- Case 1: Decision Boundary (limits.every = 5) ----
     open_instrument("decision_boundary");
     {
-        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto open_bp = session->displayed_open_blueprint();
+        REQUIRE(open_bp.has_value());
+        const auto& bp = open_bp->blueprint;
         const auto* eval_src = bp.find_source("eval_result");
         REQUIRE(eval_src != nullptr);
         REQUIRE(!eval_src->evaluation_catalog.empty());
@@ -1060,7 +1062,8 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
             CHECK(!stg->age_text.empty());
         }
 
-        // Next pass of probe_digit_meta at step 96 clears behind immediately.
+        // Next pass of probe_digit_meta at step 96 clears behind immediately; two regular every = 5 passes
+        // at steps 101 and 106 restore the empirical 5-step rhythm ({85, 96, 101, 106} -> q0.6 = 5).
         in.steady_now_ns += 50 * kNsPerMs;
         in.wall_now_ns += 50 * kNsPerMs;
         in.live_views[3].step = 96;
@@ -1069,34 +1072,48 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         CHECK_FALSE(query_panel_header_freshness("digit_selector")->is_behind);
         CHECK_FALSE(query_panel_header_freshness("morph_stage")->is_behind);
 
+        for (std::int64_t reg_s : {101LL, 106LL}) {
+            in.steady_now_ns += 100 * kNsPerMs;
+            in.wall_now_ns += 100 * kNsPerMs;
+            in.live_step = reg_s;
+            in.live_views[0].step = reg_s;
+            in.live_views[0].updates = static_cast<std::uint64_t>(reg_s);
+            in.live_views[1].step = reg_s;
+            in.live_views[1].updates = static_cast<std::uint64_t>(reg_s);
+            in.live_views[3].step = reg_s;
+            in.live_views[3].updates += 1;
+            host.sync(in);
+        }
+
         // Runtime ProgramStatus::every override (e.g. script scaled cadence to every = 8):
-        // trailing by 15 steps (111 - 96 <= 2 * 8 = 16) stays healthy; +17 steps turns gold.
+        // trailing by 15 steps (121 - 106 <= 2 * 8 = 16) stays healthy; +17 steps (123 - 106) turns gold.
         caliper_builder::ProgramStatus ps_meta;
         ps_meta.id = "probe_digit_meta";
         ps_meta.state = "running";
         ps_meta.every_min = 5;
         ps_meta.every = 8;
         in.program_statuses = {ps_meta};
-        in.live_step = 111;
-        in.live_views[0].step = 111;
-        in.live_views[0].updates = 111;
-        in.live_views[1].step = 111;
-        in.live_views[1].updates = 111;
+        in.live_step = 121;
+        in.live_views[0].step = 121;
+        in.live_views[0].updates = 121;
+        in.live_views[1].step = 121;
+        in.live_views[1].updates = 121;
         host.sync(in);
         CHECK_FALSE(query_panel_header_freshness("digit_selector")->is_behind);
 
         in.wall_now_ns += 2 * kNsPerSec;
-        in.live_step = 113;  // 113 - 96 = 17 > 16
-        in.live_views[0].step = 113;
-        in.live_views[0].updates = 113;
-        in.live_views[1].step = 113;
-        in.live_views[1].updates = 113;
+        in.live_step = 123;  // 123 - 106 = 17 > 16
+        in.live_views[0].step = 123;
+        in.live_views[0].updates = 123;
+        in.live_views[1].step = 123;
+        in.live_views[1].updates = 123;
         host.sync(in);
         CHECK(query_panel_header_freshness("digit_selector")->is_behind);
 
         // Pause and resume across AliveHost::sync must preserve frozen age without dual-stamp reset.
         const std::int64_t t_before_pause = in.wall_now_ns;
         const auto pre_pause_age = query_panel_header_freshness("digit_selector")->age_text;
+        CHECK(!pre_pause_age.empty());
         in.live_run_state = "paused";
         host.sync(in);
         in.wall_now_ns = t_before_pause + 45 * kNsPerSec;
@@ -1110,13 +1127,33 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         CHECK(query_panel_header_freshness("digit_selector")->is_behind);
         CHECK(query_panel_header_freshness("digit_selector")->age_text == pre_pause_age);
         in.program_statuses.clear();
+
+        // Announced unreceived view (updates == 0, step == kStampAbsent) never gets a false stamp,
+        // while a stepless live view (updates > 0, step == kStampAbsent) advances to run_step on each update.
+        in.live_views.push_back(ObservedLiveView{"unreceived.tensor", 0, kStampAbsent, 0, std::nullopt});
+        in.live_views.push_back(ObservedLiveView{"stepless.tensor", 1, kStampAbsent, 0, std::nullopt});
+        in.live_step = 124;
+        host.sync(in);
+        CHECK_FALSE(host.freshness().evaluate("live:unreceived.tensor", in.wall_now_ns).has_data);
+        CHECK(host.freshness().evaluate("live:stepless.tensor", in.wall_now_ns).step == 124);
+
+        in.live_step = 128;
+        in.live_views.back().updates = 2;
+        host.sync(in);
+        CHECK_FALSE(host.freshness().evaluate("live:unreceived.tensor", in.wall_now_ns).has_data);
+        const ViewFreshness stepless_f = host.freshness().evaluate(
+            "live:stepless.tensor", in.wall_now_ns, FreshnessRunContext{true, false, 128});
+        CHECK(stepless_f.step == 128);
+        CHECK_FALSE(stepless_f.is_behind);
     }
 
     // ---- Case 3 first, then Case 2: also proves switching from Spatial Robustness (bound probe_scores)
     //      to Digit Occlusion (state-only probe_scores with empty bind) leaves zero stale gold/stamps! ----
     open_instrument("spatial_robustness");
     {
-        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto open_bp = session->displayed_open_blueprint();
+        REQUIRE(open_bp.has_value());
+        const auto& bp = open_bp->blueprint;
         const auto* land_src = bp.find_source("eval_reply_landscape");
         const auto* scan_src = bp.find_source("eval_reply_scan");
         const auto* grid_src = bp.find_source("eval_reply_grid");
@@ -1219,7 +1256,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     // ---- Case 2: Digit Occlusion (active sweep on probe_stage + empty-bind probe_scores) ----
     open_instrument("digit_occlusion");
     {
-        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto open_bp = session->displayed_open_blueprint();
+        REQUIRE(open_bp.has_value());
+        const auto& bp = open_bp->blueprint;
         const auto* eval_src = bp.find_source("eval_result");
         REQUIRE(eval_src != nullptr);
         const std::string eval_wire = strip_live(eval_src->evaluation_catalog);
@@ -1252,7 +1291,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     // ---- Case 4: Stroke Evidence (on-demand eval.single.* idle across 77 training steps + stalled eval) ----
     open_instrument("stroke_evidence");
     {
-        const auto& bp = session->displayed_open_blueprint()->blueprint;
+        const auto open_bp = session->displayed_open_blueprint();
+        REQUIRE(open_bp.has_value());
+        const auto& bp = open_bp->blueprint;
         const auto* single_src = bp.find_source("eval_input");
         const auto* reply_src = bp.find_source("eval_reply");
         REQUIRE(single_src != nullptr);
