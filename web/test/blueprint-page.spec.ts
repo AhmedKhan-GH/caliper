@@ -252,6 +252,83 @@ test.describe('WebGPU Instrument Page', () => {
     expect(errors).toEqual([]);
   });
 
+  test('a WebGPU frame failure stops the page until the viewer reloads', async ({ page }) => {
+    const instrument = 'stopped-view';
+    const blueprint = {
+      caliper_blueprint: 4,
+      instrument: { title: 'Stopped View Fixture' },
+      panel: [{ id: 'message', primitive: 'text', options: { text: 'Frame before the failure' } }],
+      layout: 'message',
+    };
+    const app: MockApp = { snapshots: { [instrument]: snapshot(instrument, blueprint, {
+      frame: { panels: [panelData('message', 'text')] },
+    }) }, requests: [] };
+    const consoleMessages: { type: string; text: string }[] = [];
+    page.on('console', (message) => consoleMessages.push({ type: message.type(), text: message.text() }));
+    let navigations = 0;
+    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations++; });
+    await mockApp(page, app);
+    await openBlueprint(page, instrument);
+    const canvas = page.locator(PAGE_CANVAS);
+    await settled(page, 1);
+    await expect(canvas).toBeVisible();
+    const stats = () => page.evaluate(() => (window as unknown as {
+      caliperStats: { frames: number; error?: string };
+    }).caliperStats);
+    await expect.poll(async () => (await stats()).frames ?? 0, { timeout: 15_000 }).toBeGreaterThan(0);
+    const lastGood = await stats();
+    const initialNavigations = navigations;
+
+    const failure = 'Test WebGPU submission failure';
+    await page.evaluate((message) => {
+      const submit = GPUQueue.prototype.submit;
+      GPUQueue.prototype.submit = function () {
+        GPUQueue.prototype.submit = submit;
+        throw new Error(message);
+      };
+    }, failure);
+
+    const notice = page.locator('#notice');
+    await expect(notice.getByRole('heading', { name: 'View Stopped', exact: true })).toBeVisible();
+    await expect(notice.locator('#detail')).toHaveText(
+      "The browser stopped this page's drawing after a graphics error. Reload the page to draw it again.",
+    );
+    await expect(notice).not.toContainText(failure);
+    await expect(canvas).toBeHidden();
+    await expect(page.getByRole('button')).toHaveCount(1);
+    const reload = notice.getByRole('button', { name: 'Reload', exact: true });
+    await expect(reload).toBeEnabled();
+    const stopped = await stats();
+    expect(stopped.error).toBe(failure);
+    expect(stopped.frames).toBeGreaterThanOrEqual(lastGood.frames);
+
+    const stoppedRequests = (await pageState(page)).requests;
+    const readCount = () => app.requests.filter((r) => r.name === 'page.snapshot').length;
+    const stoppedReads = readCount();
+    // Observe the stopped page across the former one-second read interval.
+    await page.waitForTimeout(1_100);
+    expect(navigations).toBe(initialNavigations);
+    expect((await pageState(page)).requests).toBe(stoppedRequests);
+    expect(readCount()).toBe(stoppedReads);
+    expect(await stats()).toMatchObject({ error: failure, frames: stopped.frames });
+    expect(consoleMessages.filter((m) => m.type === 'error' && m.text.includes(failure))).toEqual([
+      { type: 'error', text: `[caliper-views] ${failure}` },
+    ]);
+    expect(consoleMessages.some((m) => m.text.includes(TOKEN))).toBe(false);
+
+    await Promise.all([
+      page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
+      reload.click(),
+    ]);
+    const resumed = await settled(page, 1);
+    await expect(canvas).toBeVisible();
+    await expect(notice).toBeHidden();
+    expect(navigations).toBe(initialNavigations + 1);
+    expect(resumed).toMatchObject({ instrument, status: 'connected', state: null });
+    expect(readCount()).toBeGreaterThan(stoppedReads);
+    expect((await stats()).error).toBeUndefined();
+  });
+
   test('panel progress draws a determinate bar, shows an error, and clears', async ({ page }) => {
     const errors = noErrors(page);
     const blueprint = {
