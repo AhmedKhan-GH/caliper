@@ -233,7 +233,7 @@ jobs:
             exit
           fi
           ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
-            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
+            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|browser_session|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
       - timeout-minutes: 45
         if: failure()
         uses: actions/upload-artifact@v7
@@ -887,43 +887,42 @@ jobs:
           npm ci
           node build.mjs
           npx playwright install chromium-headless-shell
-      # The Viewer runs the real Python MNIST example on MPS, with the Python modules and Chromium above
+      # The Viewer and session tests run the real MNIST example on MPS with the Python modules and Chromium above
       # (TIMEOUT 900 in tests/programmable_graphics/CMakeLists.txt). Hosted macOS runners expose no GPU for
       # PyTorch MPS, so a missing Metal or MPS skip is logged as a notice and listed in CTest summary; any
       # non-GPU skip or missing pass fails the step.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
-        name: Dashboard Viewer Acceptance
+        name: Dashboard Viewer and Browser Session Acceptance
         env:
           PYTHON_MODULES_OUTCOME: ${{ steps.pymods.outcome }}
           BROWSER_FIXTURES_OUTCOME: ${{ steps.fixtures.outcome }}
         run: |
           set -euo pipefail
           if [ "$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success" ]; then
-            echo "::error::Dashboard Viewer prerequisites failed (Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
+            echo "::error::Browser acceptance prerequisites failed (Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
             exit 1
           fi
           cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
              "$RUNNER_TEMP/draw-parity-views"/caliper-views.js \
              "$RUNNER_TEMP/draw-parity-views"/caliper-views.wasm \
              python/caliper/_web/
-          log="$RUNNER_TEMP/dashboard-viewer-acceptance.log"
-          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 \
-              --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" \
-              -R '^caliper_dashboard_viewer_acceptance$' --output-on-failure -V --timeout 900 | tee "$log"
-          if grep -Eq '^[[:space:]]*[0-9]+: caliper_dashboard_viewer_acceptance passed$' "$log"; then
-            echo "Dashboard Viewer acceptance: RAN and passed"
-          elif grep -Eq 'caliper_dashboard_viewer_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)' "$log"; then
-            reason="$(grep -oE 'caliper_dashboard_viewer_acceptance skipped: .*' "$log" | tail -n 1)"
-            echo "::notice title=GPU test skipped::$reason"
-          elif grep -q 'caliper_dashboard_viewer_acceptance skipped' "$log"; then
-            echo "::error::Dashboard Viewer acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
-            exit 1
-          else
-            echo "::error::Dashboard Viewer acceptance: neither passed nor skipped for lack of Metal or MPS"
-            exit 1
-          fi
+          for suite in caliper_dashboard_viewer_acceptance caliper_browser_session_acceptance; do
+            log="$RUNNER_TEMP/$suite.log"
+            CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+              ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 \
+                --output-junit "$RUNNER_TEMP/ctest-junit/$suite.xml" \
+                -R "^${suite}$" --output-on-failure -V --timeout 900 | tee "$log"
+            if grep -Eq "^[[:space:]]*[0-9]+: $suite passed$" "$log"; then
+              echo "$suite passed"
+            elif grep -Eq "$suite skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+              reason="$(grep -oE "$suite skipped: .*" "$log" | tail -n 1)"
+              echo "::notice title=GPU test skipped::$reason"
+            else
+              echo "::error::$suite did not pass or report a missing Metal or MPS device"
+              exit 1
+            fi
+          done
       - timeout-minutes: 45
         name: Browser Layout and Selection
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && (!inputs.nightly) }}
