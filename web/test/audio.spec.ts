@@ -639,6 +639,7 @@ test.describe('browser WebAudio playback and Luau audio bridge', () => {
     const script = `--!strict
 local sent = false
 return { draw = function(_ctx: UiContext): ()
+    ui.button("Speech")
     if audio.duration("speech_audio") == 0 then return end
     if sent then
         audio.seek(0.75)
