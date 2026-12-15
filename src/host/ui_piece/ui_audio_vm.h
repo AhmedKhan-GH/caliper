@@ -1,0 +1,37 @@
+#pragma once
+
+#include "ui_piece/ui_vm.h"
+
+#include <cstddef>
+#include <vector>
+
+struct lua_State;
+
+namespace caliper_ui {
+
+inline constexpr std::size_t kAudioActionsPerFrameMax = 16;
+
+// Registers the read-only global `audio` library table into the Luau VM state.
+// Call only when caliper_audio::enabled() is true, before luaL_sandbox().
+void register_ui_audio_library(lua_State* L);
+
+// Scoped per-frame audio mirror and outbound action collector for UiVm::frame().
+class ScopedUiAudioFrame {
+public:
+    struct State;
+
+    ScopedUiAudioFrame(UiVm::Impl* owner, const UiAudioInfo& input_audio,
+                       std::size_t max_actions = kAudioActionsPerFrameMax);
+    ~ScopedUiAudioFrame();
+
+    ScopedUiAudioFrame(const ScopedUiAudioFrame&) = delete;
+    ScopedUiAudioFrame& operator=(const ScopedUiAudioFrame&) = delete;
+
+    std::vector<UiAudioAction> take_actions();
+
+private:
+    State* prev_ = nullptr;
+    State* state_ = nullptr;
+};
+
+}  // namespace caliper_ui

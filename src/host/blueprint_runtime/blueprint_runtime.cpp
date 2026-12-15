@@ -2,6 +2,7 @@
 // textures, the drawing of each primitive and the runtime that lays a blueprint
 // out and keeps its panels' data.
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "audio/audio_gate.h"
 #include "../../caliper_codes.gen.h"
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_live_host.h"
@@ -856,6 +857,42 @@ bool raw_source_from_kept_resource(
     return true;
 }
 
+bool audio_clip_meta_from_tensor(const caliper_builder::TensorData& t, caliper_ui::UiAudioClipMeta* out) {
+    if (!out || !t.valid()) return false;
+    const std::uint32_t sr = t.sample_rate_hz();
+    if (sr < caliper_audio::kMinSampleRateHz || sr > caliper_audio::kMaxSampleRateHz) return false;
+    if (t.dtype() != caliper_builder::DType::f32 || t.rank() != 2) return false;
+    if (t.shape()[0] < 1 || (t.shape()[1] != 1 && t.shape()[1] != 2)) return false;
+    out->sample_rate = sr;
+    out->channels = static_cast<std::uint32_t>(t.shape()[1]);
+    out->frames = static_cast<std::uint64_t>(t.shape()[0]);
+    out->duration_s = static_cast<double>(out->frames) / static_cast<double>(sr);
+    return true;
+}
+
+std::shared_ptr<const caliper_audio::AudioClipData> audio_clip_data_from_tensor(const caliper_builder::TensorData& t) {
+    caliper_ui::UiAudioClipMeta meta;
+    if (!audio_clip_meta_from_tensor(t, &meta) || t.data() == nullptr) return nullptr;
+    if (meta.frames > (std::numeric_limits<std::size_t>::max() / meta.channels)) return nullptr;
+    const std::size_t sample_count = static_cast<std::size_t>(meta.frames) * static_cast<std::size_t>(meta.channels);
+    const std::uint64_t need_bytes = static_cast<std::uint64_t>(sample_count) * sizeof(float);
+    if (t.nbytes() < need_bytes) return nullptr;
+
+    auto clip = std::make_shared<caliper_audio::AudioClipData>();
+    clip->frames = meta.frames;
+    clip->channels = meta.channels;
+    clip->sample_rate = meta.sample_rate;
+    const auto addr = reinterpret_cast<std::uintptr_t>(t.data());
+    if (t.storage_owner() != nullptr && (addr % alignof(float)) == 0) {
+        clip->storage_owner = t.storage_owner();
+        clip->external_samples = reinterpret_cast<const float*>(t.data());
+    } else {
+        clip->samples.resize(sample_count);
+        std::memcpy(clip->samples.data(), t.data(), static_cast<std::size_t>(need_bytes));
+    }
+    return clip;
+}
+
 caliper_ui::UiFrameInput build_ui_frame_input(
     const blueprint::Blueprint& shown, const std::string& panel_id,
     const blueprint::Program& prog, const ResolvedUiProgram& resolved,
@@ -1072,6 +1109,21 @@ caliper_ui::UiFrameInput build_ui_frame_input(
     }
     if (prior_implicit_hovers) {
         input.prior_implicit_hovers = *prior_implicit_hovers;
+    }
+    if (caliper_audio::enabled()) {
+        input.audio.enabled = true;
+        input.audio.clips = ui_data.audio.clips;
+        if (input.audio.clips.empty()) {
+            for (const auto& [slot, rs] : ui_data.raw_sources) {
+                caliper_ui::UiAudioClipMeta meta;
+                if (audio_clip_meta_from_tensor(rs.tensor, &meta)) {
+                    input.audio.clips[slot] = meta;
+                }
+            }
+        }
+        if (input.audio.clips.size() == 1) {
+            input.audio.active_source = input.audio.clips.begin()->first;
+        }
     }
     return input;
 }
@@ -2569,6 +2621,45 @@ struct BlueprintRuntime::UiPanelStates {
     std::string last_interacted_ui_panel;
     bool last_interacted_control = false;
     DrawLinkEvents last_draw_links;
+    struct AudioTrackIdentity {
+        std::string panel_id;
+        std::string slot;
+        std::string source_id;
+        std::optional<std::int64_t> step;
+        const void* data_owner = nullptr;
+        const std::uint8_t* data_ptr = nullptr;
+        std::uint64_t nbytes = 0;
+        std::uint32_t sample_rate = 0;
+        bool operator==(const AudioTrackIdentity& o) const {
+            return panel_id == o.panel_id && slot == o.slot && source_id == o.source_id && step == o.step &&
+                   data_owner == o.data_owner && data_ptr == o.data_ptr && nbytes == o.nbytes &&
+                   sample_rate == o.sample_rate;
+        }
+        bool operator!=(const AudioTrackIdentity& o) const { return !(*this == o); }
+    };
+    struct AudioSyncState {
+        std::optional<AudioTrackIdentity> loaded;
+        std::optional<std::int64_t> cursor_step;
+        void reset() {
+            loaded.reset();
+            cursor_step.reset();
+        }
+    };
+    static AudioTrackIdentity make_audio_track_identity(const std::string& panel_id,
+                                                        const std::string& slot,
+                                                        const PreparedUiRawSource& rs) {
+        AudioTrackIdentity id;
+        id.panel_id = panel_id;
+        id.slot = slot;
+        id.source_id = rs.source_id;
+        id.step = rs.step;
+        id.data_owner = rs.tensor.storage_owner().get();
+        id.data_ptr = rs.tensor.data();
+        id.nbytes = rs.tensor.nbytes();
+        id.sample_rate = rs.tensor.sample_rate_hz();
+        return id;
+    }
+    AudioSyncState audio_sync;
     std::uint64_t frame_counter = 0;
     std::uint64_t blueprint_gen = 0;
 
@@ -3141,6 +3232,7 @@ void BlueprintRuntime::set_blueprint(const blueprint::Blueprint& s) {
 }
 
 void BlueprintRuntime::clear_blueprint() {
+    shutdown_audio();
     ui_states_->retire_live();
     for (auto& e : entries_) textures_.release(e.second.view.texture);
     entries_.clear();
@@ -3277,11 +3369,25 @@ BlueprintRuntime::Scope BlueprintRuntime::current_scope() const {
     return {history_ ? history_->run() : std::string(), instrument_};
 }
 
+void BlueprintRuntime::shutdown_audio() {
+    audio_engine_.shutdown();
+    if (ui_states_) ui_states_->audio_sync.reset();
+}
+
+bool BlueprintRuntime::audio_playing() const {
+    return audio_engine_.playing();
+}
+
+double BlueprintRuntime::audio_position() const {
+    return audio_engine_.position();
+}
+
 void BlueprintRuntime::sync_scope() {
     const Scope now = current_scope();
     if (scope_ && *scope_ == now) return;
     bound_evaluations_.values.clear();
     if (scope_) {
+        shutdown_audio();
         // Another run, a new run, a fork that becomes the shown run, or another instrument replaces
         // every panel's input: the kept frames and prepared views of the old scope go now.
         ui_states_->retire_live();
@@ -3749,7 +3855,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     const bool transport_keys_changed = handle_transport_keys(shown, instruments);
     ui_states_->last_draw_links.shortcuts_changed = shortcuts_changed;
     ui_states_->last_draw_links.transport_keys_changed = transport_keys_changed;
-    tick_transport(instruments, ImGui::GetIO().DeltaTime);
+    if (!caliper_audio::enabled() || !audio_engine_.playing()) {
+        tick_transport(instruments, ImGui::GetIO().DeltaTime);
+    }
     give_program_cursor(ui_states_->active_program_host(), history_);
     const std::optional<blueprint::LayoutNode> root = caliper_builder::effective_layout(shown);
     if (!root) {
@@ -3765,6 +3873,27 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     // Only the panels shown are resolved; a panel in a hidden tab is resolved
     // when its tab is chosen.
     update_only(&layout_);
+    if (caliper_audio::enabled() && ui_states_->audio_sync.loaded.has_value() && history_ != nullptr) {
+        const caliper_builder::CursorState cur = history_->cursor();
+        const std::int64_t cur_step = cur.live ? cur.latest : cur.step;
+        if (ui_states_->audio_sync.cursor_step.has_value() && *ui_states_->audio_sync.cursor_step != cur_step) {
+            audio_engine_.pause();
+            ui_states_->audio_sync.cursor_step = cur_step;
+            const auto eit = entries_.find(ui_states_->audio_sync.loaded->panel_id);
+            if (eit != entries_.end()) {
+                const auto rit = eit->second.view.data.ui.raw_sources.find(ui_states_->audio_sync.loaded->slot);
+                if (rit != eit->second.view.data.ui.raw_sources.end()) {
+                    if (auto clip = audio_clip_data_from_tensor(rit->second.tensor)) {
+                        audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/true);
+                        ui_states_->audio_sync.loaded = UiPanelStates::make_audio_track_identity(
+                            ui_states_->audio_sync.loaded->panel_id,
+                            ui_states_->audio_sync.loaded->slot,
+                            rit->second);
+                    }
+                }
+            }
+        }
+    }
     const nlohmann::json run_prog = run_ ? run_->progress_state() : nlohmann::json();
     const double run_elapsed = caliper_builder::progress_elapsed_seconds(run_prog);
     const std::string run_state = run_prog.is_object() ? run_prog.value("state", std::string()) : std::string();
@@ -4032,6 +4161,42 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                     input.run = displayed_run;
                     input.held_mark_in_chrome = title_strip;
 
+                    if (caliper_audio::enabled()) {
+                        if (!panel_preview &&
+                            ui_states_->audio_sync.loaded.has_value() &&
+                            ui_states_->audio_sync.loaded->panel_id == panel_id) {
+                            const std::string active_slot = ui_states_->audio_sync.loaded->slot;
+                            const auto rit = ui_data.raw_sources.find(active_slot);
+                            if (rit == ui_data.raw_sources.end() ||
+                                !audio_clip_data_from_tensor(rit->second.tensor)) {
+                                audio_engine_.pause();
+                                audio_engine_.clear_clip();
+                                ui_states_->audio_sync.reset();
+                            } else {
+                                const auto cur_id =
+                                    UiPanelStates::make_audio_track_identity(panel_id, active_slot, rit->second);
+                                if (cur_id != *ui_states_->audio_sync.loaded) {
+                                    audio_engine_.pause();
+                                    if (auto clip = audio_clip_data_from_tensor(rit->second.tensor)) {
+                                        audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/true);
+                                        ui_states_->audio_sync.loaded = cur_id;
+                                        if (history_) {
+                                            const caliper_builder::CursorState cur = history_->cursor();
+                                            ui_states_->audio_sync.cursor_step = cur.live ? cur.latest : cur.step;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (ui_states_->audio_sync.loaded.has_value() &&
+                            ui_states_->audio_sync.loaded->panel_id == panel_id &&
+                            input.audio.clips.count(ui_states_->audio_sync.loaded->slot)) {
+                            input.audio.active_source = ui_states_->audio_sync.loaded->slot;
+                            input.audio.playing = audio_engine_.playing();
+                            input.audio.position_s = audio_engine_.position();
+                        }
+                    }
+
                     // Scene uniforms use private values until the complete frame is visible.
                     if (!live) provider.set_key_spaces(&input.key_spaces);
                     std::unique_ptr<caliper_builder::ValueStore> preview_values;
@@ -4166,6 +4331,80 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                             }
                         } else {
                             for (const auto& cw : out.cursor_writes) ui_states_->pending_cursor_writes.push_back(cw);
+                        }
+                        if (caliper_audio::enabled() && !out.audio_actions.empty()) {
+                            auto resolve_audio_slot = [&](const std::string& requested) -> std::string {
+                                if (!requested.empty()) return requested;
+                                if (ui_states_->audio_sync.loaded.has_value() &&
+                                    ui_states_->audio_sync.loaded->panel_id == panel_id) {
+                                    return ui_states_->audio_sync.loaded->slot;
+                                }
+                                if (input.audio.clips.size() == 1) {
+                                    return input.audio.clips.begin()->first;
+                                }
+                                return {};
+                            };
+                            for (const caliper_ui::UiAudioAction& act : out.audio_actions) {
+                                if (act.kind == caliper_ui::UiAudioAction::Kind::play) {
+                                    const std::string slot = resolve_audio_slot(act.source);
+                                    const auto rit = ui_data.raw_sources.find(slot);
+                                    if (rit == ui_data.raw_sources.end()) continue;
+                                    const auto id =
+                                        UiPanelStates::make_audio_track_identity(panel_id, slot, rit->second);
+                                    if (!ui_states_->audio_sync.loaded.has_value() ||
+                                        *ui_states_->audio_sync.loaded != id) {
+                                        auto clip = audio_clip_data_from_tensor(rit->second.tensor);
+                                        if (!clip) continue;
+                                        if (!audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/true)) {
+                                            continue;
+                                        }
+                                        ui_states_->audio_sync.loaded = id;
+                                    }
+                                    if (history_ != nullptr) {
+                                        const caliper_builder::CursorState cur = history_->cursor();
+                                        if (cur.live || cur.playing) {
+                                            caliper_builder::CursorState want = cur;
+                                            want.step = rit->second.step.value_or(cur.live ? cur.latest : cur.step);
+                                            want.live = false;
+                                            want.playing = false;
+                                            const caliper_builder::CursorState after = history_->set_cursor(want);
+                                            if (values_) values_->set_cursor(after);
+                                            give_program_cursor(ui_states_->active_program_host(), history_);
+                                            if (out_changed) *out_changed = true;
+                                            if (out_cursor_changed) *out_cursor_changed = true;
+                                            ui_states_->audio_sync.cursor_step = after.step;
+                                        } else {
+                                            ui_states_->audio_sync.cursor_step = cur.step;
+                                        }
+                                    }
+                                    audio_engine_.play();
+                                } else if (act.kind == caliper_ui::UiAudioAction::Kind::pause) {
+                                    audio_engine_.pause();
+                                } else if (act.kind == caliper_ui::UiAudioAction::Kind::seek) {
+                                    const std::string slot = resolve_audio_slot(act.source);
+                                    if (!slot.empty()) {
+                                        const auto rit = ui_data.raw_sources.find(slot);
+                                        if (rit != ui_data.raw_sources.end()) {
+                                            const auto id =
+                                                UiPanelStates::make_audio_track_identity(panel_id, slot, rit->second);
+                                            if (!ui_states_->audio_sync.loaded.has_value() ||
+                                                *ui_states_->audio_sync.loaded != id) {
+                                                if (auto clip = audio_clip_data_from_tensor(rit->second.tensor)) {
+                                                    if (audio_engine_.set_clip(std::move(clip), /*reset_playhead=*/false)) {
+                                                        ui_states_->audio_sync.loaded = id;
+                                                        if (history_) {
+                                                            const caliper_builder::CursorState cur = history_->cursor();
+                                                            ui_states_->audio_sync.cursor_step =
+                                                                cur.live ? cur.latest : cur.step;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    audio_engine_.seek(act.seconds);
+                                }
+                            }
                         }
                     }
                     // A scan can request evaluation before it publishes its completed frame.

@@ -168,6 +168,7 @@ struct PreparedUi {
     std::map<std::string, caliper_ui::UiTensorData> tensors;
     std::map<std::string, caliper_ui::UiTableData> tables;
     std::map<std::string, PreparedUiRawSource> raw_sources;
+    caliper_ui::UiAudioInfo audio;
 };
 
 // The ids of the first four colormaps of the format, as the live views number theirs, plus
