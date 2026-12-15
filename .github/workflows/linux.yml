@@ -98,12 +98,14 @@ jobs:
           gcc --version
       - name: Fetch the crates of the WGSL compiler
         run: cargo fetch --locked --manifest-path tools/shaders/caliper-wgsl/Cargo.toml
+      - uses: ./.github/actions/compiler-cache
       - id: configure
         name: Configure
         env:
           CARGO_NET_OFFLINE: "true"
         run: |
-          cmake --preset release-notorch -B "$BUILD_DIR"
+          cmake --preset release-notorch -B "$BUILD_DIR" \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           grep -E '^(CALIPER_WITH_TORCH|CALIPER_WITH_BUILDER|USE_CUDA):' "$BUILD_DIR/CMakeCache.txt"
       # The app link, the fast unit suite, and the builder and Caliper C++ test binaries of the selections below.
       - id: build
@@ -113,6 +115,8 @@ jobs:
         run: >-
           cmake --build "$BUILD_DIR" --target caliper caliper_tests
           caliper_builder_acp_tests caliper_cpp_wire_tests caliper_cpp_controls_tests
+      - run: sccache --show-stats
+        continue-on-error: true
       # The tests of the Linux track's CPU gate, in a private data folder.
       - name: CPU tests
         run: |

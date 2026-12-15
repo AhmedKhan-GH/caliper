@@ -28,18 +28,14 @@ concurrency:
 # LIBTORCH_VERSION matches registry/versions.toml (checked by scripts/registry.py)
 # so a version bump misses stale archives instead of reusing them.
 #
-# Compilers run through sccache (configure sets it as the compiler launcher),
-# which stores each object in the GitHub Actions cache, so a run recompiles
-# only the translation units whose preprocessed source, flags or compiler
-# changed. Before this every run rebuilt DuckDB, curl, zlib, glslang and GLFW
-# from scratch.
+# Each build restores one local sccache archive from main. The compiler, flags and
+# preprocessed source determine whether sccache can reuse each object.
 env:
   LIBTORCH_VERSION: 2.5.1
   # The Python torch of the acceptance tests. GPU programs import the script's MPS tensors through
   # DLPack and caliper.watch stages them in pinned memory, and torch 2.5.1 (the libtorch the build
   # fetches) does neither for MPS tensors, thus this torch is newer than that libtorch.
   ACCEPTANCE_TORCH_VERSION: 2.15.0
-  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   scope:
@@ -84,6 +80,9 @@ jobs:
   #                         clean-prefix install, setup, MNIST live stream, and uninstall check.
   #   - windows:            ready code pull requests, merge groups, pushes to main, manual dispatches, and nightly runs.
   macos-build:
+    permissions:
+      contents: read
+      actions: read  # Download the PR views from the Browser views run.
     # One job compiles the C++ once and runs the three groups of checks (C++, agent and Python;
     # the groups are named in the step comments). Each step has its own timeout-minutes, so that a hung
     # step ends as a failure and the later groups still run.
@@ -111,15 +110,13 @@ jobs:
       - timeout-minutes: 45
         run: ./init-submodules.sh
       - timeout-minutes: 45
-        uses: actions/cache@v6
+        uses: ./.github/actions/main-cache
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - timeout-minutes: 45
         id: sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: v0.19.0
+        uses: ./.github/actions/compiler-cache
       - timeout-minutes: 45
         uses: actions/setup-python@v7
         with:
@@ -170,7 +167,7 @@ jobs:
           rustc --version
           cargo --version
       - timeout-minutes: 45
-        uses: actions/cache@v6
+        uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -365,7 +362,7 @@ jobs:
       # does not depend on a live mirror more than once.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly && steps.pymods.outcome == 'success' }}
-        uses: actions/cache@v6
+        uses: ./.github/actions/main-cache
         with:
           path: ~/.cache/caliper/mnist
           key: mnist-dataset-v1
@@ -802,14 +799,25 @@ jobs:
         id: restore-pr-views
         if: ${{ !cancelled() && steps.build.outcome == 'success' && github.event_name == 'pull_request' && !inputs.nightly }}
         continue-on-error: true
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/caliper-pr-views
-          key: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}-${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.id }}
+          ARTIFACT: caliper-pr-views-release-${{ github.event.pull_request.number }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}-${{ github.sha }}
+        run: |
+          # A fork can have an empty pull_requests list. Match the producer by repository and head.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/web.yml/runs?event=pull_request&head_sha=$HEAD_SHA" \
+            --jq "[.workflow_runs[] | select(.head_repository.id == $HEAD_REPO) | .id]")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts" --method GET -f name="$ARTIFACT" |
+            jq -r --argjson runs "$runs" '[.artifacts[] | select(.expired == false and (.workflow_run.id | IN($runs[])))][0].workflow_run.id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" -n "$ARTIFACT" -D "$RUNNER_TEMP/caliper-pr-views"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
       - timeout-minutes: 45
         name: Validate the PR views
         id: validate-pr-views
-        if: ${{ !cancelled() && steps.restore-pr-views.outcome == 'success' && steps.restore-pr-views.outputs.cache-hit == 'true' }}
+        if: ${{ !cancelled() && steps.restore-pr-views.outcome == 'success' && steps.restore-pr-views.outputs.found == 'true' }}
         continue-on-error: true
         run: |
           PYTHONPATH=scripts python3 -B - <<'PY'
@@ -833,7 +841,7 @@ jobs:
           PY
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.validate-pr-views.outcome != 'success' }}
-        uses: actions/cache@v6
+        uses: ./.github/actions/main-cache
         with:
           path: ~/emsdk
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
@@ -1115,17 +1123,17 @@ jobs:
         with:
           mode: restore
       - run: ./init-submodules.sh
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: ~/.cache/caliper/mnist
           key: mnist-dataset-v1
       - id: emscripten-pin
         run: echo "emscripten=$(cat web/wasm/emscripten-version.txt)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: ~/emsdk
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.emscripten-pin.outputs.emscripten }}
@@ -1147,7 +1155,7 @@ jobs:
           fi
           rustc --version
           cargo --version
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.cargo/registry/index
@@ -1156,7 +1164,7 @@ jobs:
           restore-keys: |
             cargo-registry-macos-arm64-
             caliper-wgsl-source-macos-arm64-
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: ~/.cache/uv
           key: uv-package-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-${{ hashFiles('pyproject.toml', 'src/builder/agent/requirements.lock') }}
@@ -1164,9 +1172,7 @@ jobs:
             uv-package-macos-arm64-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
             uv-acceptance-macos-arm64-interp-agent-torch${{ env.ACCEPTANCE_TORCH_VERSION }}-
             uv-acceptance-macos-arm64-interp-
-      - uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: v0.19.0
+      - uses: ./.github/actions/compiler-cache
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -1257,15 +1263,13 @@ jobs:
           mode: restore
       - run: ./init-submodules.sh
         if: ${{ runner.os == 'Windows' }}
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         if: ${{ runner.os == 'Windows' }}
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-win-x64-cpu-release-${{ env.LIBTORCH_VERSION }}
-      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: ./.github/actions/compiler-cache
         if: ${{ runner.os == 'Windows' }}
-        with:
-          version: v0.19.0
       # sccache cannot cache MSVC compiles that write a PDB (/Zi). Release builds have no /Zi
       # (CMP0141 is NEW, so debug info is only requested for Debug and RelWithDebInfo).
       # It cannot cache precompiled-header compiles (/Yc, /Yu /Fp) either; glslang's
@@ -1281,6 +1285,9 @@ jobs:
           -DCALIPER_CPP_PROBE_DIR="$(cygpath -m "$RUNNER_TEMP")/cpp-probe"
       - run: cmake --build cmake-build-release --parallel
         if: ${{ runner.os == 'Windows' }}
+      - if: ${{ runner.os == 'Windows' }}
+        run: sccache --show-stats
+        continue-on-error: true
       - name: Run CTest Lane
         if: ${{ runner.os == 'Windows' }}
         run: |

@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The driver and the crates it was built from, keyed on the lock file and its source.
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.cargo/registry/index
