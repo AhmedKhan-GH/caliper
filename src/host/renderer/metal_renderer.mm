@@ -41,7 +41,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 
 namespace caliper_host {
@@ -280,8 +279,6 @@ public:
                     canvas_inflight_cmds_[canvas_inflight_slot_] = canvas_cmd_;
                     canvas_inflight_slot_ = (canvas_inflight_slot_ + 1) % kMaxFramesInFlight;
                 }
-            } else if (canvas_mode_ == CANVAS_WINDOW && canvas_drawable_ == nil) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             canvas_enc_ = nil;
             canvas_cmd_ = nil;
@@ -458,8 +455,6 @@ public:
                 inflight_slot_ = (inflight_slot_ + 1) % kMaxFramesInFlight;
                 last_submission_ = frame_cmd_;
                 if (caliper_load::file) caliper_host::load_frame().submitted(ImGui::GetFrameCount());
-            } else if (drawable_ == nil) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             frame_enc_ = nil;
             frame_cmd_ = nil;
