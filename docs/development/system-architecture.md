@@ -66,7 +66,7 @@ The interpretability runtime in `python/caliper/interp/` connects live instrumen
 
 ### Caliper JS and WebAssembly Views
 
-Caliper JS spans TypeScript sources in `web/src/` and an Emscripten WebAssembly project in `web/wasm/`. `web/wasm/` compiles the shared C++ live view, scene core, wire codec, and `DrawRuntime` sources into `caliper-views.wasm` over WebGPU. Native Metal and browser WebGPU thus render identical WGSL pieces from one source tree. TypeScript modules in `web/src/` provide `<caliper-view>`, `<caliper-controls>`, Jupyter anywidgets, the standalone browser page, and the `/v0/blueprint` instrument page. Those modules also render Canvas 2D fallback views when a browser lacks WebGPU.
+Caliper JS includes TypeScript sources in `web/src/` and an Emscripten project in `web/wasm/`. The WebAssembly module compiles the shared C++ live views, blueprint runtime, scene core, wire codec, and `DrawRuntime`. Native Metal and browser WebGPU draw WGSL pieces from the same sources. TypeScript provides browser elements, Jupyter widgets, the stream viewer, and the instrument page host. The instrument page requires WebGPU. The stream views can also use the TypeScript Canvas 2D renderer.
 
 ## Library Boundaries
 
@@ -99,7 +99,7 @@ Caliper separates host UI rendering, agent work, model computation, and untruste
 | Managed training run | `ModelRunner` (`src/host/runner/`) | Wire protocol version 3.2 WebSocket on `127.0.0.1`, `CALIPER_RUN_*` env | PyTorch model, optimizer, checkpoints, `caliper_producer` GPU state |
 | Managed inference run | `ModelRunner` (`caliper.interp._entry`) | Wire protocol version 3.2 WebSocket with `interpretation` and `text_params` | TransformerLens model, tokenizer, sparse dictionary, index, tracer |
 | Python loader worker | `src/builder/loaders/python_loader.cpp` | Subprocess arguments and temporary Arrow or tensor files | Workspace loader script execution (`python/caliper/loader_host.py`) |
-| Caliper JS | Default browser or Jupyter | HTTP `/v0/blueprint`, WebSocket `/v3/stream`, `panel.data` | WebGPU or Canvas 2D surfaces, decoded snapshots, piece resources |
+| Caliper JS | Default browser or Jupyter | HTTP `/v0/blueprint`, `page.snapshot`, WebSocket `/v3/stream` | Instrument page on WebGPU, stream views on WebGPU or Canvas 2D |
 
 On macOS, `src/host/instrument_process/` runs every C++ library instrument inside a separate `caliper-instrument-host` process. Each child loads one library with `dlopen`, owns its UI contexts, jobs, and Metal device, and sends frames through `IOSurface`. Caliper App owns the metrics, artifact, data, and feed stores and serves them over `caliper_process_services`. A `kqueue` parent watcher exits the child if the app terminates.
 
