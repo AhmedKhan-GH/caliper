@@ -567,7 +567,7 @@ end }
     };
 
     const auto first = draw_until([&] { return draw_at({2, 2}, false); },
-                                  [](const auto& out) { return out.published; });
+                                  [&](const auto& out) { return out.published && is_live_idle(host); });
     ImVec2 button_center{50.0f, 30.0f};
     bool found_button = false;
     for (const auto& w : first.widgets) {
@@ -584,7 +584,7 @@ end }
 
     // Press the button and publish that frame cleanly.
     const auto pressed = draw_until([&] { return draw_at(button_center, true); },
-                                    [](const auto& out) { return out.published; });
+                                    [&](const auto& out) { return out.published && is_live_idle(host); });
     int press_draws = 0;
     REQUIRE(read_state_int(pressed, "draws", &press_draws));
 
@@ -595,18 +595,20 @@ end }
     CHECK_FALSE(refused.published);
     CHECK(refused.held_mark);
 
-    // Collect the follow-up draw started by submit(false): the single click must register exactly once.
-    input.states["refuse_on_draw"] = 0;
+    // Collect the follow-up draw started by submit(false) without mutating read state mid-scan:
+    // draws is now press_draws + 2, so the scan completes and the single click registers once.
     const auto after_refusal = draw_until([&] { return draw_at(button_center, false); },
-                                          [](const auto& out) { return out.published; });
+                                          [&](const auto& out) { return out.published && is_live_idle(host); });
     int clicks = -1;
     REQUIRE(read_state_int(after_refusal, "clicks", &clicks));
     CHECK(clicks == 1);
+    input.states["refuse_on_draw"] = 0;
 
     // A subsequent press + release must still be delivered without dropped events.
-    draw_until([&] { return draw_at(button_center, true); }, [](const auto& out) { return out.published; });
+    draw_until([&] { return draw_at(button_center, true); },
+               [&](const auto& out) { return out.published && is_live_idle(host); });
     const auto second_click = draw_until([&] { return draw_at(button_center, false); },
-                                         [](const auto& out) { return out.published; });
+                                         [&](const auto& out) { return out.published && is_live_idle(host); });
     REQUIRE(read_state_int(second_click, "clicks", &clicks));
     CHECK(clicks == 2);
 }
@@ -1720,7 +1722,6 @@ end }
             }
             if (p0.has_ready_live_frame()) break;
         }
-        in0.states["use_scene"] = false;
         REQUIRE(p0.has_ready_live_frame());
         REQUIRE_FALSE(p1.busy());
         REQUIRE_FALSE(p1.has_ready_live_frame());
@@ -1745,6 +1746,7 @@ end }
     CHECK(in0.states["note"] == "");
     CHECK_FALSE(p0.busy());
     CHECK_FALSE(p0.has_ready_live_frame());
+    in0.states["use_scene"] = false;
 
     // Frame N+1 (zero new host events): queued text batch is visible to all pending-input queries.
     {
@@ -1798,10 +1800,11 @@ end }
     const auto pub_click = draw_pair(btn_center, false);
     CHECK(pub_click.first.published);
     int clicks_during_pub = 0;
-    read_state_int(pub_click.first, "clicks", &clicks_during_pub);
+    REQUIRE(read_state_int(pub_click.first, "clicks", &clicks_during_pub));
     CHECK(clicks_during_pub == 0);
     CHECK_FALSE(p0.busy());
     CHECK_FALSE(p0.has_ready_live_frame());
+    in0.states["use_scene"] = false;
 
     {
         surface.begin();

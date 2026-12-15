@@ -3071,7 +3071,6 @@ title = "Reader 3"
         };
         draw_frame();
         wait_clock.clock.on_await = nullptr;
-        set_use_scene(false);
 
         CHECK(await_calls == 1);
         CHECK(first_budget_ms == doctest::Approx(caliper_ui::limits::kQualityFrameMs));
@@ -3087,11 +3086,12 @@ title = "Reader 3"
         // reserve_() must run at most once per panel per display frame (F9).
         for (int i = 0; i < 4; ++i) CHECK(reserve_calls["p" + std::to_string(i)] == 1);
 
-        // Drain p0 cleanly back to Idle.
+        // Drain p0 cleanly back to Idle before resetting read scene-gate state.
         wait_until([&] {
             const auto* h0 = rt.ui_panel_host("p0");
             return h0 && !h0->busy() && !h0->has_ready_live_frame();
         });
+        set_use_scene(false);
     }
 
     // 2. Interactive click on p0: verify exact same-frame propagation to siblings (no retry loop).
@@ -3484,10 +3484,6 @@ options = { min = 0.0, max = 1.0 }
         };
         draw_frame();
         wait_clock.clock.on_await = nullptr;
-        REQUIRE_MESSAGE(
-            ses->values().set_state("use_scene", nlohmann::json(false), "test",
-                                    caliper_builder::CommandOrigin::ui, nullptr).ok(),
-            "clear use_scene");
 
         CHECK(await_calls == 1);
         CHECK(siblings_ready_during_p0);
@@ -3498,6 +3494,10 @@ options = { min = 0.0, max = 1.0 }
             const auto* h0 = rt.ui_panel_host("p0");
             return h0 && !h0->busy() && !h0->has_ready_live_frame();
         });
+        REQUIRE_MESSAGE(
+            ses->values().set_state("use_scene", nlohmann::json(false), "test",
+                                    caliper_builder::CommandOrigin::ui, nullptr).ok(),
+            "clear use_scene");
     }
 
     // B (R2-F1): Moving the mouse onto sibling p1 while p0 holds idle text focus must prioritize p1
@@ -3879,8 +3879,8 @@ title = "Reader"
     };
 
     auto prepare_ready_panel = [&](const std::string& target_id, const char* before_target,
-                                   const std::function<void(bool)>& set_scene_gate) {
-        set_scene_gate(true);
+                                   const std::function<void()>& enable_scene_gate) {
+        enable_scene_gate();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline) {
             const std::uint64_t before_frames = before_target ? rt.ui_panel_output(before_target)->frames : 0;
@@ -3901,7 +3901,6 @@ title = "Reader"
             }
             if (rt.ui_panel_host(target_id)->has_ready_live_frame()) break;
         }
-        set_scene_gate(false);
         REQUIRE(rt.ui_panel_host(target_id)->has_ready_live_frame());
         for (const char* oid : {"p0", "p1", "p2"}) {
             if (target_id == oid) continue;
@@ -3951,7 +3950,7 @@ title = "Reader"
     REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
     REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
 
-    prepare_ready_panel("p0", nullptr, [&](bool on) { set_state("p0_scene_steps", on ? 1 : 0); });
+    prepare_ready_panel("p0", nullptr, [&] { set_state("p0_scene_steps", 1); });
 
     // Frame N: publish p0's prior ready frame while typing 'R' into p0.
     io.AddInputCharacter('R');
@@ -3961,6 +3960,7 @@ title = "Reader"
     CHECK_FALSE(rt.ui_panel_host("p0")->busy());
     CHECK_FALSE(rt.ui_panel_host("p0")->has_ready_live_frame());
     CHECK(rt.ui_panel_host("p0")->piece_input().has_queued_action_batch());
+    set_state("p0_scene_steps", 0);
 
     // Frame N+1 (zero new host events): p0 consumes 'R' and propagates to p1 and p2 on this frame.
     draw_frame(ImVec2(-1.0f, -1.0f), false, false, [&] {
@@ -3977,7 +3977,7 @@ title = "Reader"
     // run first, consume its queued click, and propagate p1_clicks == 1 to p0 and p2.
     draw_frame(p1_btn, true, true);
     REQUIRE(rt.ui_panel_output("p1")->published);
-    prepare_ready_panel("p1", nullptr, [&](bool on) { set_state("p1_scene", on); });
+    prepare_ready_panel("p1", nullptr, [&] { set_state("p1_scene", true); });
 
     // Frame N: release BumpP1 and move pointer outside all panels in one host frame while p1 publishes.
     io.ConfigInputTrickleEventQueue = false;
@@ -3990,6 +3990,7 @@ title = "Reader"
     CHECK_FALSE(rt.ui_panel_host("p1")->has_ready_live_frame());
     CHECK(rt.ui_panel_host("p1")->piece_input().has_queued_action_batch());
     CHECK_FALSE(rt.ui_panel_host("p0")->piece_input().has_queued_action_batch());
+    set_state("p1_scene", false);
 
     // Frame N+1 (zero new host events, mouse outside all panels): p1 consumes its click before p0 and p2 kick.
     draw_frame(ImVec2(-1.0f, -1.0f), false, false, [&] {
@@ -4087,11 +4088,14 @@ title = "Reader"
 
     // Let p0 finish its slow frame cleanly; the queued 'B' remains pending until p0 is idle,
     // then consumes and propagates "B" to p1 and p2 on the next frame.
-    set_state("p0_scene_steps", 0);
-    wait_until([&] { return rt.ui_panel_output("p0")->published; });
+    wait_until([&] {
+        const auto* h0 = rt.ui_panel_host("p0");
+        return rt.ui_panel_output("p0")->published && h0 && !h0->busy() && !h0->has_ready_live_frame();
+    });
     CHECK(ses->values().value(state_ref("note")).get<std::string>().empty());
     CHECK_FALSE(rt.ui_panel_host("p0")->busy());
     CHECK(rt.ui_panel_host("p0")->piece_input().has_queued_action_batch());
+    set_state("p0_scene_steps", 0);
 
     draw_frame();
     CHECK(rt.ui_panel_output("p0")->published);
@@ -4132,7 +4136,6 @@ title = "Reader"
             CHECK_FALSE(caliper_ui::UiPieceInput::has_pending_keyboard_input(*contexts.imgui));
         });
         wait_clock.clock.on_await = nullptr;
-        set_state("p0_scene_steps", 0);
 
         CHECK(await_calls == 1);
         CHECK(siblings_ready_during_p0);
@@ -4143,13 +4146,14 @@ title = "Reader"
             const auto* h0 = rt.ui_panel_host("p0");
             return h0 && !h0->busy() && !h0->has_ready_live_frame();
         });
+        set_state("p0_scene_steps", 0);
     }
 
     // 4b: Ready sibling p1 partitions to index 0 ahead of idle focused p0 under non-UI pointer motion.
     REQUIRE(caliper_ui::UiPieceInput::keyboard_captured(*contexts.imgui));
     REQUIRE(caliper_ui::UiPieceInput::keyboard_owner(*contexts.imgui) == &rt.ui_panel_host("p0")->piece_input());
     set_state("p1_tag", 42);
-    prepare_ready_panel("p1", "p0", [&](bool on) { set_state("p1_scene", on); });
+    prepare_ready_panel("p1", "p0", [&] { set_state("p1_scene", true); });
     CHECK(ses->values().value(state_ref("p1_out_tag")).get<int>() == 0);
     CHECK(ses->values().value(state_ref("p0_saw_tag")).get<int>() == 0);
 
@@ -4162,4 +4166,5 @@ title = "Reader"
     CHECK(rt.ui_panel_output("p1")->published);
     CHECK(ses->values().value(state_ref("p1_out_tag")).get<int>() == 42);
     CHECK(ses->values().value(state_ref("p0_saw_tag")).get<int>() == 42);
+    set_state("p1_scene", false);
 }
