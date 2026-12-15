@@ -211,7 +211,6 @@ copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kPrefixLoader\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kPrefixLoader\b' },
     { file = "src/host/builder/builder_pane_draw.cpp", pattern = '\bcaliper_codes::kPrefixLoader\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bPREFIX_LOADER\b' },
 ]
 
 [prefixes.mcp]
@@ -363,7 +362,6 @@ source = "src/builder/loaders/tensor_ops.cpp"
 status = "active"
 copies = [
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kPrefixTransform\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bPREFIX_TRANSFORM\b' },
 ]
 
 # ---------------------------------------------------------------------------
@@ -405,11 +403,11 @@ copies = [
 "control.commit" = "Internal Component Kit UI command name emitted on slider edit completion in control_slider/1/ui.luau and blueprint_controls.cpp."
 "data.duckdb" = "Workspace DuckDB database filename in src/host/host_services.cpp."
 "data.pkl" = "PyTorch archive pickle member filename checked by pickle refusal rules in src/builder/loaders/pickle.cpp."
-"http.401" = "Synthetic browser HTTP 401 wrapper code constructed dynamically by `http.${res.status}` in web/src/blueprint/page.ts."
-"http.403" = "Synthetic browser HTTP 403 wrapper code constructed dynamically by `http.${res.status}` in web/src/blueprint/page.ts."
-"http.404" = "Synthetic browser HTTP 404 wrapper code constructed dynamically by `http.${res.status}` in web/src/blueprint/page.ts."
+"http.401" = "Synthetic browser HTTP 401 wrapper code constructed dynamically by `http.${response.status}` in web/src/blueprint/page.ts."
+"http.403" = "Synthetic browser HTTP 403 wrapper code constructed dynamically by `http.${response.status}` in web/src/blueprint/page.ts."
+"http.404" = "Synthetic browser HTTP 404 wrapper code constructed dynamically by `http.${response.status}` in web/src/blueprint/page.ts."
 "instrument.description" = "Blueprint diagnostic field path for the instrument description string in src/builder/blueprint/validate.cpp."
-"instrument.layout_locked" = "Blueprint diagnostic field path for the layout lock flag in blueprint_edit.cpp and web/src/blueprint/page.ts."
+"instrument.layout_locked" = "Blueprint diagnostic field path for the layout lock flag in blueprint_edit.cpp and web/wasm/src/page_runtime.cpp."
 "instrument.title" = "Blueprint diagnostic field path for the instrument title string in src/builder/blueprint/validate.cpp."
 "instrument.x" = "Blueprint diagnostic field path for the instrument extension map in src/builder/blueprint/validate.cpp."
 "loader.id" = "Loader diagnostic field path for the recipe identifier in src/builder/loaders/loader.cpp."
@@ -1002,7 +1000,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/session.cpp", pattern = '\bcaliper_codes::kBlueprintNoOpenBlueprint\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kBlueprintNoOpenBlueprint\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bBLUEPRINT_NO_OPEN_BLUEPRINT\b' },
 ]
 
 [entries."blueprint.not_built"]
@@ -1857,7 +1854,7 @@ source = "src/builder/session/control_edit.cpp"
 status = "active"
 copies = [
     { file = "src/builder/session/control_edit.cpp", pattern = '\bcaliper_codes::kControlNotClosable\b' },
-    { file = "web/src/blueprint/page.ts", pattern = '\bCONTROL_NOT_CLOSABLE\b' },
+    { file = "web/wasm/src/page_runtime.cpp", pattern = '\bcaliper_codes::kControlNotClosable\b' },
 ]
 
 [entries."control.not_found"]
@@ -1866,6 +1863,7 @@ source = "src/builder/session/control_edit.cpp"
 status = "active"
 copies = [
     { file = "src/builder/session/control_edit.cpp", pattern = '\bcaliper_codes::kControlNotFound\b' },
+    { file = "web/wasm/src/page_runtime.cpp", pattern = '\bcaliper_codes::kControlNotFound\b' },
     { file = "web/src/blueprint/page.ts", pattern = '\bCONTROL_NOT_FOUND\b' },
 ]
 
@@ -2592,7 +2590,7 @@ source = "src/builder/session/blueprint_edit.cpp"
 status = "active"
 copies = [
     { file = "src/builder/session/blueprint_edit.cpp", pattern = '\bcaliper_codes::kLayoutLocked\b' },
-    { file = "web/src/blueprint/page.ts", pattern = '\bLAYOUT_LOCKED\b' },
+    { file = "web/wasm/src/page_runtime.cpp", pattern = '\bcaliper_codes::kLayoutLocked\b' },
 ]
 
 [entries."layout.same_panel"]
@@ -3112,7 +3110,7 @@ source = "src/builder/session/blueprint_edit.cpp"
 status = "active"
 copies = [
     { file = "src/builder/session/blueprint_edit.cpp", pattern = '\bcaliper_codes::kPanelNotClosable\b' },
-    { file = "web/src/blueprint/page.ts", pattern = '\bPANEL_NOT_CLOSABLE\b' },
+    { file = "web/wasm/src/page_runtime.cpp", pattern = '\bcaliper_codes::kPanelNotClosable\b' },
 ]
 
 [entries."panel.not_found"]
@@ -3122,8 +3120,8 @@ status = "active"
 copies = [
     { file = "src/builder/session/blueprint_edit.cpp", pattern = '\bcaliper_codes::kPanelNotFound\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kPanelNotFound\b' },
+    { file = "web/wasm/src/page_runtime.cpp", pattern = '\bcaliper_codes::kPanelNotFound\b' },
     { file = "web/src/blueprint/page.ts", pattern = '\bPANEL_NOT_FOUND\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bPANEL_NOT_FOUND\b' },
 ]
 
 [entries."panel.render_failed"]
@@ -4115,7 +4113,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveCycle\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveCycle\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_CYCLE\b' },
 ]
 
 [entries."resolve.failed"]
@@ -4133,7 +4130,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveNotATensor\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveNotATensor\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_NOT_A_TENSOR\b' },
 ]
 
 [entries."resolve.not_tabular"]
@@ -4143,7 +4139,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveNotTabular\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveNotTabular\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_NOT_TABULAR\b' },
 ]
 
 [entries."resolve.operator_shape"]
@@ -4170,7 +4165,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveQueryFailed\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveQueryFailed\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_QUERY_FAILED\b' },
 ]
 
 [entries."resolve.reference_not_allowed"]
@@ -4196,7 +4190,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveTimeout\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveTimeout\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_TIMEOUT\b' },
 ]
 
 [entries."resolve.too_large"]
@@ -4206,7 +4199,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveTooLarge\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveTooLarge\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_TOO_LARGE\b' },
 ]
 
 [entries."resolve.unavailable"]
@@ -4217,7 +4209,6 @@ copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveUnavailable\b' },
     { file = "src/builder/session/resolve_served.cpp", pattern = '\bcaliper_codes::kResolveUnavailable\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveUnavailable\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_UNAVAILABLE\b' },
 ]
 
 [entries."resolve.unknown_column"]
@@ -4227,7 +4218,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveUnknownColumn\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveUnknownColumn\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_UNKNOWN_COLUMN\b' },
 ]
 
 [entries."resolve.unknown_source"]
@@ -4237,7 +4227,6 @@ status = "active"
 copies = [
     { file = "src/builder/session/resolve.cpp", pattern = '\bcaliper_codes::kResolveUnknownSource\b' },
     { file = "src/host/blueprint_runtime/blueprint_prepare.cpp", pattern = '\bcaliper_codes::kResolveUnknownSource\b' },
-    { file = "web/src/blueprint/prepare.ts", pattern = '\bRESOLVE_UNKNOWN_SOURCE\b' },
 ]
 
 [entries."resolve.waiting"]
