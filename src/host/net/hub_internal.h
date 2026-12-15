@@ -600,6 +600,7 @@ struct Hub::Impl {
     wire::Welcome hub_welcome(bool client_has_controls);
     void on_hello(hub_detail::Peer& p, const wire::Hello& h);
     void on_message(ConnId conn, Bytes&& data, bool binary);
+    void log_close(const Event& e);
     void on_closed(ConnId conn);
     void handle(Event& e);
     void tick();
