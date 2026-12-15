@@ -298,13 +298,16 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     m.u64(cursor.live);
     m.i64(cursor.step);
     m.u64(page_live);
-    for (const blueprint::Panel& p : saved.panels) m.u64(panel_generation(saved, p.id, sources, &chain));
-    snap.frame_version = m.hex();
+    Mix probe = m;
+    for (const blueprint::Panel& p : saved.panels) probe.u64(panel_generation(saved, p.id, sources, &chain));
+    snap.frame_version = probe.hex();
     if (known_frame != snap.frame_version) {
         PageFrame f;
         f.catalog_revision = revision;
         for (const blueprint::Panel& p : saved.panels)
             f.panels.push_back(std::make_shared<const PanelData>(resolve_panel(saved, p.id, *store, options.resolve, &sources, &chain)));
+        for (const auto& data : f.panels) m.u64(data->generation);
+        snap.frame_version = m.hex();
         if (!cursor.live) f.page_step = cursor.step;
         f.page_live = page_live;
         snap.frame = std::move(f);
@@ -377,11 +380,6 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     Mix m;
     m.str(c.version);
     m.u64(revision);
-    std::vector<std::uint64_t> generations;
-    for (const blueprint::Panel& p : bp->panels) {
-        generations.push_back(panel_generation(*bp, p.id, sources, &chain));
-        m.u64(generations.back());
-    }
     for (const auto& [key, version] : values.version_snapshot()) {
         m.u64(static_cast<std::uint64_t>(key.kind));
         m.str(key.id);
@@ -460,27 +458,51 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         m.str(n.error.code);
         m.str(n.error.message);
     }
-    snap.frame_version = m.hex();
+    Mix probe = m;
+    std::vector<std::uint64_t> generations;
+    for (const blueprint::Panel& p : bp->panels) {
+        generations.push_back(panel_generation(*bp, p.id, sources, &chain));
+        probe.u64(generations.back());
+    }
+    snap.frame_version = probe.hex();
     const std::string known_frame = str_arg(args, "known_frame");
     if (!has_resources && known_frame == snap.frame_version) {
         if (!snap.blueprint_text) return CommandOutput::ok(page_snapshot_json(snap));
     } else {
         PageFrame f;
         f.catalog_revision = revision;
-        for (std::size_t i = 0; i < bp->panels.size(); ++i) {
-            const std::string& id = bp->panels[i].id;
+        const auto cache_key = [&](std::uint64_t generation) {
             Mix key;
-            key.u64(generations[i]);
+            key.u64(generation);
             key.u64(revision);
             key.i64(chain.cursor_step);
             key.u64(chain.cursor_live);
-            auto it = c.panels.find(id);
-            if (it == c.panels.end() || it->second.first != key.h) {
-                auto data = std::make_shared<const PanelData>(resolve_panel(*bp, id, *store, options.resolve, &sources, &chain));
-                it = c.panels.insert_or_assign(id, std::make_pair(key.h, std::move(data))).first;
+            return key.h;
+        };
+        const auto resolve = [&](const std::string& id) {
+            auto data = std::make_shared<const PanelData>(resolve_panel(*bp, id, *store, options.resolve, &sources, &chain));
+            c.panels.insert_or_assign(id, std::make_pair(cache_key(data->generation), data));
+            return data;
+        };
+        std::vector<std::size_t> reused;
+        for (std::size_t i = 0; i < bp->panels.size(); ++i) {
+            const std::string& id = bp->panels[i].id;
+            const auto it = c.panels.find(id);
+            if (it != c.panels.end() && it->second.first == cache_key(generations[i])) {
+                reused.push_back(i);
+                f.panels.push_back(it->second.second);
+            } else {
+                f.panels.push_back(resolve(id));
             }
-            f.panels.push_back(it->second.second);
         }
+        // A feed without a served set pins its publication on the first read. If a miss
+        // pinned newer data, resolve the cached group together against the same frame.
+        if (reused.size() < f.panels.size() && std::any_of(reused.begin(), reused.end(), [&](std::size_t i) {
+                return generations[i] != panel_generation(*bp, bp->panels[i].id, sources, &chain);
+            }))
+            for (const auto i : reused) f.panels[i] = resolve(bp->panels[i].id);
+        for (const auto& data : f.panels) m.u64(data->generation);
+        snap.frame_version = m.hex();
         for (const blueprint::StateVar& sv : bp->states) {
             blueprint::Reference ref;
             ref.kind = blueprint::Reference::Kind::state;
