@@ -635,6 +635,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     probe_buffers = None
     startup_versions = {}
+    previous_server = caliper._server
     try:
         if sys.platform == "linux" and device.type == "cuda" and args.mode == "app" and managed is not None:
             # The offered Class Separation logits keep their initial values until the first subscriber.
@@ -656,6 +657,10 @@ def main(argv: list[str] | None = None) -> int:
                               pace=args.pace)
         # --8<-- [end:watch]
     except BaseException:
+        # A managed watch can start the stream before it finishes installing its hooks.
+        server = caliper._server
+        if managed is not None and server is not None and server is not previous_server:
+            server.close()
         _remove_versions(startup_versions)
         if probe_buffers is not None:
             from caliper import _programs
