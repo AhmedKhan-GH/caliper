@@ -1828,7 +1828,7 @@ copies = [
 
 [limit.program_source_max]
 summary = "Maximum byte size of one WGSL shader file or program source section."
-source = "64 KiB WGSL source bound shared by live_net.h, blueprint/program.h, piece.h, and producer.mm."
+source = "64 KiB WGSL source bound shared by live_net.h, blueprint/program.h, piece.h, and producer_runtime.inc."
 status = "active"
 class = "input_safety"
 value = 65536
@@ -1838,7 +1838,7 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_SOURCE_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kProgramSourceBytes = 64 \* 1024;' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kFileBytes = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kSourceBytes = 64 \* 1024;' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kSourceBytes = 64 \* 1024;' },
 ]
 
 [limit.program_state_rate_hz]
@@ -1901,7 +1901,7 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_MAX_INPUTS = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kInputs = (?P<value>\d+);' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kInputs = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kInputs = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kInputs = (?P<value>\d+);' },
 ]
 
 [limit.program_geometry_max_count]
@@ -1915,7 +1915,7 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^PROGRAM_MAX_COUNT = (?P<value>\d+)$' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_MAX_COUNT = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kMaxCount = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kMaxCount = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kMaxCount = (?P<value>\d+);' },
 ]
 
 [limit.program_side_max]
@@ -1929,7 +1929,7 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^PROGRAM_SIDE_MAX = (?P<value>\d+)$' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_SIDE_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kPixelsSide = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kPixelsSide = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kPixelsSide = (?P<value>\d+);' },
 ]
 
 [limit.program_time_ms_min]
@@ -1967,12 +1967,12 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^PROGRAM_TIME_MS_MAX = (?P<value>\d+)$' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_TIME_MS_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kTimeMsMax = (?P<value>\d+)\.0;' },
-    { file = "src/host/producer/producer.mm", pattern = 'kTimeMsMax = (?P<value>\d+)\.0;' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kTimeMsMax = (?P<value>\d+)\.0;' },
 ]
 
 [limit.program_memory_mb_max]
 summary = "Maximum configurable memory limit in megabytes for one GPU program or draw half."
-source = "512 MB cap shared by include/caliper/live_net.h, blueprint/program.h, piece.h, and producer.mm."
+source = "512 MB cap shared by include/caliper/live_net.h, blueprint/program.h, piece.h, and producer_runtime.inc."
 status = "active"
 class = "input_safety"
 value = 512
@@ -1982,7 +1982,7 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_MEMORY_MB_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kMemoryMbMax = (?P<value>\d+);' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kDrawMemoryMbMax = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kMemoryMax = uint64_t\((?P<value>\d+)\) << 20;' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kMemoryMax = uint64_t\((?P<value>\d+)\) << 20;' },
 ]
 
 [limit.program_every_max]
@@ -2010,7 +2010,7 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_WORKGROUPS_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kWorkgroupsPerDimension = (?P<value>\d+);' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = "kWorkgroupsMax = 65'535;" },
-    { file = "src/host/producer/producer.mm", pattern = 'kWorkgroupsPerDimension = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kWorkgroupsPerDimension = (?P<value>\d+);' },
 ]
 
 [limit.program_params_max]
@@ -2025,7 +2025,7 @@ copies = [
     { file = "web/src/protocol/messages.ts", pattern = '^export const PROGRAM_PARAMS_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'inline constexpr std::size_t kParams = (?P<value>\d+);' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'inline constexpr std::size_t kParams = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr size_t kParamsMax = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'constexpr size_t kParamsMax = (?P<value>\d+);' },
     { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr size_t kProgramMaxParams = (?P<value>\d+);$' },
 ]
 
@@ -2064,7 +2064,7 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^MAX_RESOURCES = (?P<value>\d+)$' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const MAX_RESOURCES = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kResources = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kResources = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kResources = (?P<value>\d+);' },
 ]
 
 [limit.wire_resource_max_bytes]
@@ -2090,7 +2090,7 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^RESOURCE_VERSION_MAX_BYTES = (?P<value>\d+)\b' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const RESOURCE_VERSION_MAX_BYTES = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kPublishedResourceBytesMax = 128ull << 20;' },
-    { file = "src/host/producer/producer.mm", pattern = 'kPublishedResourceBytesMax = uint64_t\(128\) << 20;' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kPublishedResourceBytesMax = uint64_t\(128\) << 20;' },
 ]
 
 [limit.wire_resource_texture_version_max_bytes]
@@ -2104,7 +2104,7 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^RESOURCE_TEXTURE_VERSION_MAX_BYTES = (?P<value>\d+)\b' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const RESOURCE_TEXTURE_VERSION_MAX_BYTES = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kPublishedTextureBytesMax = 256ull << 20;' },
-    { file = "src/host/producer/producer.mm", pattern = 'kPublishedTextureBytesMax = uint64_t\(256\) << 20;' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kPublishedTextureBytesMax = uint64_t\(256\) << 20;' },
 ]
 
 [limit.wire_resource_max_parts]
@@ -2133,7 +2133,7 @@ copies = [
 
 [limit.wire_resource_stride_max]
 summary = "Maximum element byte stride of one published piece buffer resource."
-source = "Caliper Net wire protocol 3.2 resource bound shared by live_net.h, piece.h, and producer.mm."
+source = "Caliper Net wire protocol 3.2 resource bound shared by live_net.h, piece.h, and producer_runtime.inc."
 status = "active"
 class = "input_safety"
 value = 256
@@ -2142,7 +2142,7 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^RESOURCE_STRIDE_MAX = (?P<value>\d+)$' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const RESOURCE_STRIDE_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kStrideMax = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kStrideMax = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kStrideMax = (?P<value>\d+);' },
 ]
 
 [limit.wire_resource_side_max]
@@ -2156,7 +2156,7 @@ copies = [
     { file = "python/caliper/_wire_programs.py", pattern = '^RESOURCE_SIDE_MAX = (?P<value>\d+)\b' },
     { file = "web/src/protocol/messages.ts", pattern = '^export const RESOURCE_SIDE_MAX = (?P<value>\d+);$' },
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kTextureSideMax = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kTextureSideMax = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kTextureSideMax = (?P<value>\d+);' },
 ]
 
 [limit.wire_piece_name_max]
@@ -3036,13 +3036,13 @@ copies = [
 
 [limit.piece_max_fields]
 summary = "Maximum fields declared inside one piece resource struct layout."
-source = "Piece manifest cap shared by blueprint/piece.h and producer.mm."
+source = "Piece manifest cap shared by blueprint/piece.h and producer_runtime.inc."
 status = "active"
 class = "input_safety"
 value = 16
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = '\bkFields = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr size_t kFields = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'constexpr size_t kFields = (?P<value>\d+);' },
     { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr size_t kPieceMaxFields = (?P<value>\d+);$' },
 ]
 
@@ -3054,29 +3054,29 @@ class = "input_safety"
 value = 33554432
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = "kCountMax = 33'554'432;" },
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr uint32_t kResourceCountMax = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'constexpr uint32_t kResourceCountMax = (?P<value>\d+);' },
 ]
 
 [limit.piece_private_resource_bytes]
 summary = "Maximum byte size of one private derive resource or draw-half buffer."
-source = "64 MiB cap shared by blueprint/piece.h and producer.mm."
+source = "64 MiB cap shared by blueprint/piece.h and producer_runtime.inc."
 status = "active"
 class = "input_safety"
 value = 67108864
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kResourceBytesMax = 64ull << 20;' },
-    { file = "src/host/producer/producer.mm", pattern = 'kResourceBytesMax = uint64_t\(64\) << 20;' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kResourceBytesMax = uint64_t\(64\) << 20;' },
 ]
 
 [limit.piece_max_derive_passes]
 summary = "Maximum compute passes declared in one piece derive half."
-source = "Piece manifest cap shared by blueprint/piece.h and producer.mm."
+source = "Piece manifest cap shared by blueprint/piece.h and producer_runtime.inc."
 status = "active"
 class = "input_safety"
 value = 8
 copies = [
     { file = "src/builder/include/caliper_builder/blueprint/piece.h", pattern = 'kDerivePasses = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'constexpr size_t kDerivePasses = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'constexpr size_t kDerivePasses = (?P<value>\d+);' },
     { file = "cpp/src/program_runtime.cpp", pattern = '^constexpr size_t kPieceMaxPasses = (?P<value>\d+);$' },
 ]
 
@@ -3252,7 +3252,7 @@ value = 256
 copies = [
     { file = "src/builder/programs/piece_reflection.cpp", pattern = 'kInvocationsMax = (?P<value>\d+);' },
     { file = "src/builder/include/caliper_builder/blueprint/program.h", pattern = 'kWorkgroupInvocations = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kWorkgroupInvocations = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kWorkgroupInvocations = (?P<value>\d+);' },
 ]
 
 [limit.wgsl_inter_stage_variables_max]
@@ -3273,7 +3273,7 @@ class = "input_safety"
 value = 8
 copies = [
     { file = "src/builder/programs/piece_reflection.cpp", pattern = 'kStageStorageMax = (?P<value>\d+);' },
-    { file = "src/host/producer/producer.mm", pattern = 'kPassStorageMax = (?P<value>\d+);' },
+    { file = "src/host/producer/producer_runtime.inc", pattern = 'kPassStorageMax = (?P<value>\d+);' },
     { file = "src/host/gfx/gfx.h", pattern = 'max_storage_buffers_per_stage = (?P<value>\d+),' },
 ]
 
