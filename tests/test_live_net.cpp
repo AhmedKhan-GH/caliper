@@ -1183,15 +1183,22 @@ TEST_CASE("live/scene queue: replacements keep order across a view move and a dr
     CHECK(sq_log(q) == std::vector<std::string>{"transforms arm,right", "clear arm", "arm-2:points",
                                                 "transforms left,arm", "classes static 2"});
 
-    SceneQ::Items taken;
-    q.take_items(taken);
-    CHECK(taken.size() == 5);
+    auto taken = q.take_items();
+    CHECK(taken.items.size() == 5);
     CHECK(qitems(q).empty());
     qpush(q, sq_update("arm-2", CALIPER_NET_PART_POINTS));
     qpush(q, sq_transforms({"arm", "right", "left"}));
     qpush(q, sq_classes(3));
     CHECK(sq_log(q) == std::vector<std::string>{"arm-2:points", "transforms arm,right,left", "classes static 3"});
-    CHECK(taken.size() == 5);
+    CHECK(taken.items.size() == 5);
+
+    // A partial match on "arm" must not hide later subsets of the new batch.
+    qpush(q, sq_transforms({"arm", "wrist"}));
+    qpush(q, sq_transforms({"left"}));
+    qpush(q, sq_transforms({"right"}));
+    qpush(q, sq_transforms({"right", "arm", "left"}));
+    CHECK(sq_log(q) == std::vector<std::string>{"arm-2:points", "classes static 3", "transforms arm,wrist",
+                                                "transforms right,arm,left"});
 }
 
 // While the display is paused a source keeps what SceneView::apply would leave: a clear removes

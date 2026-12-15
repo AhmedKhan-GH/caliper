@@ -18,9 +18,9 @@
 #include <algorithm>
 #include <list>
 #include <map>
-#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace caliper_live {
@@ -85,38 +85,33 @@ inline bool scene_clear_covers(const caliper_net::wire::SceneClear& a, const cal
     return true;
 }
 
-// The indexes point into the ordered list. Moving a queue preserves its positions.
-// The frame thread takes the list in one swap, before it moves any message data.
+// The list keeps arrival order and stable positions. Detach the indexes with
+// the list so that the frame thread releases them outside the receiver lock.
 struct SceneQueue {
     using Items = std::list<SceneItem>;
+    using Position = Items::iterator;
+    using Paths = std::vector<std::string_view>;
 
-    SceneQueue() = default;
-    SceneQueue(SceneQueue&&) = default;
-    SceneQueue& operator=(SceneQueue&&) = default;
+    struct Batch {
+        Items items;
+        std::multimap<std::string, Position> paths;  // updates and non-reset clears
+        std::map<Paths, Position> transforms[2];  // sorted paths into items, by layer
+        std::map<bool, Position> classes;
+
+        Batch() = default;
+        Batch(Batch&&) = default;
+        Batch& operator=(Batch&&) = default;
+    };
 
     bool resync = false;
     bool stopped = false;
 
-    const Items& items() const { return items_; }
-
-    void clear_items() {
-        paths_.clear();
-        for (auto& layer : transforms_) layer.clear();
-        classes_.clear();
-        items_.clear();
-    }
-
-    void take_items(Items& out) {
-        out.swap(items_);
-        clear_items();
-    }
+    const Items& items() const { return batch_.items; }
+    Batch take_items() { return std::exchange(batch_, Batch{}); }
+    void clear_items() { take_items(); }
 
 private:
-    using Position = Items::iterator;
-    Items items_;
-    std::multimap<std::string, Position> paths_;  // updates and non-reset clears
-    std::map<std::string, std::vector<Position>> transforms_[2];  // one watched path per batch, by layer
-    std::map<bool, Position> classes_;
+    Batch batch_;
 
     void remove_targets(const caliper_net::wire::SceneClear& clear) {
         namespace wire = caliper_net::wire;
@@ -126,59 +121,71 @@ private:
                 const auto* update = std::get_if<wire::SceneUpdate>(&pos->msg);
                 if (update ? scene_clear_removes(clear, *update)
                            : scene_clear_covers(clear, std::get<wire::SceneClear>(pos->msg))) {
-                    items_.erase(pos);
-                    first = paths_.erase(first);
+                    batch_.items.erase(pos);
+                    first = batch_.paths.erase(first);
                 } else {
                     ++first;
                 }
             }
         };
-        const auto exact = paths_.equal_range(clear.path);
+        const auto exact = batch_.paths.equal_range(clear.path);
         remove(exact.first, exact.second);
         if (!clear.recursive) return;
         // Descendants form a separate range. A sibling such as "arm-2" can
         // sort between the exact path "arm" and its first child "arm/joint".
         const std::string prefix = clear.path.empty() ? "" : clear.path + '/';
-        auto first = paths_.lower_bound(prefix);
+        auto first = batch_.paths.lower_bound(prefix);
         auto end = first;
-        while (end != paths_.end() && end->first.compare(0, prefix.size(), prefix) == 0) ++end;
+        while (end != batch_.paths.end() && end->first.compare(0, prefix.size(), prefix) == 0) ++end;
         remove(first, end);
     }
 
     void replace_update(const caliper_net::wire::SceneUpdate& update, Position pos) {
-        const auto range = paths_.equal_range(update.path);
+        const auto range = batch_.paths.equal_range(update.path);
         for (auto it = range.first; it != range.second; ++it) {
             const auto* old = std::get_if<caliper_net::wire::SceneUpdate>(&it->second->msg);
             if (old && old->part == update.part && old->is_static == update.is_static) {
-                items_.erase(it->second);
+                batch_.items.erase(it->second);
                 it->second = pos;
                 return;
             }
         }
-        paths_.emplace_hint(range.second, update.path, pos);
+        batch_.paths.emplace_hint(range.second, update.path, pos);
     }
 
-    void replace_transforms(const caliper_net::wire::SceneTransforms& batch, Position pos) {
-        // A replacement must include the watched path. If it misses another
-        // path, watch that one next. A shared joint then need not bring back
-        // every batch of an arm when the other joints change independently.
-        auto& watched = transforms_[batch.is_static];
-        const std::set<std::string_view> paths(batch.paths.begin(), batch.paths.end());
-        for (const auto& path : batch.paths) {
-            auto group = watched.extract(path);
-            if (!group) continue;
-            for (const auto old : group.mapped()) {
-                const auto& prior = std::get<caliper_net::wire::SceneTransforms>(old->msg).paths;
-                const auto missing = std::find_if(prior.begin(), prior.end(),
-                                                  [&](const auto& p) { return !paths.count(p); });
-                if (missing == prior.end())
-                    items_.erase(old);
-                else
-                    watched[*missing].push_back(old);
+    void replace_transforms(const caliper_net::wire::SceneTransforms& msg, Position pos) {
+        Paths paths(msg.paths.begin(), msg.paths.end());
+        std::sort(paths.begin(), paths.end());
+        paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
+        auto& layer = batch_.transforms[msg.is_static];
+        // All keys with the same sorted prefix are adjacent. Visit only
+        // prefixes that can be subsets of this batch (a set-trie query).
+        Paths next;
+        for (auto it = layer.begin(); it != layer.end();) {
+            const auto& prior = it->first;
+            auto part = prior.begin();
+            auto path = paths.begin();
+            for (; part != prior.end(); ++part) {
+                path = std::lower_bound(path, paths.end(), *part);
+                if (path == paths.end() || *path != *part) break;
+                ++path;
             }
+            if (part == prior.end()) {
+                const auto old = it->second;
+                it = layer.erase(it);
+                batch_.items.erase(old);
+                continue;
+            }
+            // Skip every key with the missing path. If no path can replace
+            // it, advance the last matched path that has a successor.
+            while (path == paths.end() && part != prior.begin())
+                path = std::upper_bound(paths.begin(), paths.end(), *--part);
+            if (path == paths.end()) break;
+            next.assign(prior.begin(), part);
+            next.push_back(*path);
+            it = layer.lower_bound(next);
         }
-        // The wire decoder requires at least one path per batch.
-        watched[batch.paths.front()].push_back(pos);
+        layer.emplace(std::move(paths), pos);
     }
 
     friend bool scene_queue_push(SceneQueue& sq, SceneItem item);
@@ -194,7 +201,7 @@ inline bool scene_queue_push(SceneQueue& sq, SceneItem item) {
         sq.resync = false;
     }
     if (sq.resync) return false;
-    auto& q = sq.items_;
+    auto& q = sq.batch_.items;
     if (const auto* note = std::get_if<std::string>(&item.msg); note && !q.empty()) {
         const auto* last = std::get_if<std::string>(&q.back().msg);
         if (last && *last == *note) return false;
@@ -204,16 +211,16 @@ inline bool scene_queue_push(SceneQueue& sq, SceneItem item) {
     if (const auto* c = std::get_if<wire::SceneClear>(&pos->msg)) {
         if (!c->reset) {
             sq.remove_targets(*c);
-            sq.paths_.emplace(c->path, pos);
+            sq.batch_.paths.emplace(c->path, pos);
         }
     } else if (const auto* u = std::get_if<wire::SceneUpdate>(&pos->msg)) {
         sq.replace_update(*u, pos);
     } else if (const auto* t = std::get_if<wire::SceneTransforms>(&pos->msg)) {
         sq.replace_transforms(*t, pos);
     } else if (const auto* c = std::get_if<wire::SceneClasses>(&pos->msg)) {
-        const auto previous = sq.classes_.find(c->is_static);
-        if (previous != sq.classes_.end()) q.erase(previous->second);
-        sq.classes_[c->is_static] = pos;
+        const auto previous = sq.batch_.classes.find(c->is_static);
+        if (previous != sq.batch_.classes.end()) q.erase(previous->second);
+        sq.batch_.classes[c->is_static] = pos;
     }
 
     if (q.size() <= kSceneQueueMax) return false;
