@@ -53,6 +53,11 @@ FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace
 FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                             const blueprint::PieceRef& pin);
 
+// Resolves the program's exact pin, then checks its provenance for export to a viewer.
+// A refusal carries the error and no piece files.
+FoundPiece resolve_viewer_piece(const PieceLibrary& library, const std::string& workspace,
+                                const blueprint::Blueprint& blueprint, const blueprint::Program& program);
+
 // A saved version of the workspace folder as the browser's instrument page receives it (page_snapshot.h):
 // its piece.toml and files as the folder holds them, or, when the folder form refuses the version, that
 // error alone, so that the page's memory form (MemoryWorkspacePieces) answers as the folder form does.
