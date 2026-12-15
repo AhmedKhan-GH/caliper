@@ -389,7 +389,8 @@ class NetRing:
         # even when its replacement has the same name and shape.
         if name in self.views:
             self.forget(name)
-        self._register(Call(plan.kind, name, plan), now)
+        v = self._register(Call(plan.kind, name, plan), now)
+        v.seen = now  # An offer counts as a recent call for the step gate, just as in take_call.
 
     # -- the ring interface (caliper._dispatch, under caliper's module lock) ----
     def wants(self, name: str, source: str) -> bool:
