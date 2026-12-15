@@ -326,7 +326,7 @@ test.describe('WebGPU Instrument Page', () => {
     expect(navigations).toBe(initialNavigations + 1);
     expect(resumed).toMatchObject({ instrument, status: 'connected', state: null });
     expect(readCount()).toBeGreaterThan(stoppedReads);
-    expect((await stats()).error).toBeUndefined();
+    await expect.poll(async () => (await stats()).error).toBe('');
   });
 
   test('panel progress draws a determinate bar, shows an error, and clears', async ({ page }) => {

@@ -3,6 +3,7 @@ import {
   PAGE_CANVAS, canvasPixels, clickCanvas, countColor, f64, mockApp, openBlueprint, pageState, panelData,
   rng, settled, snapshot, tensorSlot, type Json, type MockApp,
 } from './blueprint-mock.js';
+import { DELTA_E_JND, deltaEab } from './color.js';
 import { CATEGORICAL, HOUSE_PIGMENTS, TOKENS } from '../src/render/palette.gen.js';
 
 test.beforeEach(({}, info) => test.skip(info.project.name !== 'swiftshader', 'the production page uses the software WebGPU adapter here'));
@@ -132,10 +133,28 @@ test('a saved dashboard distinguishes Not Open from an offline source', async ({
   const before = await pageState(page);
   expect(before.notOpen).toBe(true);
   expect(before.banner).toBe('The app does not have this instrument open. It shows data when the instrument is open in the app.');
-  expect(before.page.panels.digits.rect.y).toBeGreaterThan(before.page.area[1]);
-  const beforePixels = await canvasPixels(page);
-  const banner = { x: before.page.area[0], y: before.page.area[1], w: 600, h: before.page.panels.digits.rect.y - before.page.area[1] };
-  expect(countColor(beforePixels, TOKENS.secondary, banner, 6)).toBeGreaterThan(50);
+  const [left, top, width] = before.page.area;
+  const bottom = before.page.panels.digits.rect.y;
+  const right = left + width;
+  expect(bottom).toBeGreaterThan(top);
+  const pixels = await canvasPixels(page);
+  expect(pixels.at(Math.floor(right) - 1, Math.floor((top + bottom) / 2)).slice(0, 3)).toEqual([...TOKENS.plate]);
+
+  // ImGui blends glyph coverage over the plate. Measure the visible ink in fully covered pixel equivalents.
+  const [plateRed, plateGreen, plateBlue] = TOKENS.plate;
+  const [inkRed, inkGreen, inkBlue] = TOKENS.secondary;
+  let inkCoverage = 0;
+  for (let y = Math.ceil(top); y < Math.floor(bottom); y++) {
+    for (let x = Math.ceil(left); x < Math.floor(right); x++) {
+      const [red, green, blue] = pixels.at(x, y);
+      const coverage = (red - plateRed) / (inkRed - plateRed);
+      if (coverage <= 0 || coverage > 1) continue;
+      const expectedGreen = Math.round(plateGreen + coverage * (inkGreen - plateGreen));
+      const expectedBlue = Math.round(plateBlue + coverage * (inkBlue - plateBlue));
+      if (deltaEab(red, green, blue, red, expectedGreen, expectedBlue) <= DELTA_E_JND) inkCoverage += coverage;
+    }
+  }
+  expect(inkCoverage).toBeGreaterThan(50);
 
   openInApp = true;
   await expect.poll(state).toBe('Source offline');
