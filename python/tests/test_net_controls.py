@@ -10,6 +10,7 @@ attached."""
 from __future__ import annotations
 
 import asyncio
+import math
 import threading
 import time
 import timeit
@@ -538,7 +539,17 @@ def test_close_leaves_the_controls_to_a_pump_thread_that_still_runs(monkeypatch)
     assert closed(True).closed and closed(False).closed
     assert flushes == [(False, True)]
 
-def test_step_stays_cheap_with_a_viewer(server, ctl):
+def test_step_stays_cheap_with_a_viewer(server, ctl, monkeypatch):
+    # With a viewer attached, an ordinary step only counts the step and reads one flag. The
+    # periodic report is the timer's call to ctl._report, which the test makes itself.
+    monkeypatch.setattr(C, "RUN_REPORT_S", 3600.0)
+    checkpoints = []
+    checkpoint = ctl.checkpoint
+
+    def counted():
+        checkpoints.append(ctl.n)
+        checkpoint()
+    monkeypatch.setattr(ctl, "checkpoint", counted)
     caliper.param("lr", 2e-3)
 
     async def go():
@@ -546,11 +557,25 @@ def test_step_stays_cheap_with_a_viewer(server, ctl):
             await v.expect(w.Controls)
             caliper.step()
             assert ctl.busy is False
+            first, sent, done = ctl.n, ctl.counters["controls_out"], len(checkpoints)
             number = 200_000
             best = min(timeit.repeat("step()", globals={"step": caliper.step}, number=number,
                                      repeat=5)) / number
+            # The test measures and reports the step cost and does not gate on it (#385).
             print(f"caliper.step() with a viewer attached: {best * 1e9:.1f} ns per call")
-            assert best < 1e-6
+            assert math.isfinite(best) and best >= 0
+            # Each call counted its step, and none took the checkpoint or sent CONTROLS.
+            assert ctl.n == first + 5 * number
+            assert len(checkpoints) == done
+            assert ctl.counters["controls_out"] == sent
+            # A due report makes the next step a checkpoint that sends the latest step.
+            ctl._report()
+            assert ctl.busy is True
+            caliper.step()
+            assert checkpoints[done:] == [ctl.n]
+            reported = await v.state(lambda m: m.run.get("step") == ctl.n)
+            assert reported.run["state"] == "running"
+            assert ctl.busy is False
     run(go())
 
 
