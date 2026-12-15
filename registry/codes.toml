@@ -1688,6 +1688,7 @@ status = "active"
 copies = [
     { file = "src/builder/commands/registry.cpp", pattern = '\bcaliper_codes::kCommandInvalidArgs\b' },
     { file = "src/host/api/api_server.cpp", pattern = '\bcaliper_codes::kCommandInvalidArgs\b' },
+    { file = "web/wasm/src/page_runtime.cpp", pattern = '\bcaliper_codes::kCommandInvalidArgs\b' },
     { file = "python/caliper/agent/caliper_api.py", pattern = '\bCOMMAND_INVALID_ARGS\b' },
 ]
 
