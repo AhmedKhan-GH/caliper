@@ -44,6 +44,8 @@
 #include <cctype>
 #include <cmath>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1641,7 +1643,9 @@ namespace {
 
 struct FrameRow {
     int down = 0, popup = 0, panel_down = 0;
-    std::string pointer, panel, camera;
+    std::pair<double, double> pointer;
+    double scene_height = 0;
+    std::string panel, camera;
 };
 
 std::vector<FrameRow> frame_rows(const std::string& path) {
@@ -1659,7 +1663,7 @@ std::vector<FrameRow> frame_rows(const std::string& path) {
     if (!std::getline(in, line)) return rows;
     const std::vector<std::string> head = split(line);
     for (size_t i = 0; i < head.size(); ++i) col[head[i]] = i;
-    for (const char* name : {"mouse_down", "popup", "panel", "panel_down", "mouse_x", "mouse_y", "camera"})
+    for (const char* name : {"mouse_down", "popup", "panel", "panel_down", "mouse_x", "mouse_y", "camera", "scene_height"})
         if (!col.count(name)) return rows;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -1669,7 +1673,8 @@ std::vector<FrameRow> frame_rows(const std::string& path) {
         r.down = std::atoi(f[col["mouse_down"]].c_str());
         r.popup = std::atoi(f[col["popup"]].c_str());
         r.panel_down = f[col["panel_down"]] == "1" ? 1 : 0;
-        r.pointer = f[col["mouse_x"]] + " " + f[col["mouse_y"]];
+        r.pointer = {std::atof(f[col["mouse_x"]].c_str()), std::atof(f[col["mouse_y"]].c_str())};
+        r.scene_height = std::atof(f[col["scene_height"]].c_str());
         r.panel = f[col["panel"]];
         r.camera = f[col["camera"]];
         rows.push_back(std::move(r));
@@ -1925,13 +1930,12 @@ struct DragStart {
     double pointer = 0;
 };
 
+double pointer_distance(const FrameRow& a, const FrameRow& b) {
+    return std::hypot(b.pointer.first - a.pointer.first, b.pointer.second - a.pointer.second);
+}
+
 DragStart drag_start(const std::vector<FrameRow>& rows, std::pair<size_t, size_t> run) {
     DragStart d;
-    auto xy = [](const std::string& p) {
-        double x = 0, y = 0;
-        std::istringstream(p) >> x >> y;
-        return std::make_pair(x, y);
-    };
     size_t first_move = 0, first_camera = 0;
     for (size_t i = run.first + 1; i <= run.second + 1 && i < rows.size(); ++i) {
         if (!first_move && i <= run.second && rows[i].pointer != rows[run.first].pointer) first_move = i;
@@ -1939,8 +1943,7 @@ DragStart drag_start(const std::vector<FrameRow>& rows, std::pair<size_t, size_t
     }
     if (first_move && first_camera) d.frames = int(first_camera) - int(first_move);
     d.steps = camera_steps(rows, run);
-    const auto a = xy(rows[run.first].pointer), b = xy(rows[run.second].pointer);
-    d.pointer = std::hypot(b.first - a.first, b.second - a.second);
+    d.pointer = pointer_distance(rows[run.first], rows[run.second]);
     return d;
 }
 
@@ -1953,6 +1956,32 @@ double sum_of(const std::vector<double>& v) {
     double s = 0;
     for (const double x : v) s += x;
     return s;
+}
+
+// The vertical field of view gives the visible world height at the orbit target.
+// Use the scene height of each input frame to measure its camera pan in pointer points.
+void check_pan_motion(const std::vector<FrameRow>& rows, std::pair<size_t, size_t> run) {
+    for (size_t i = run.first + 1; i <= run.second; ++i) {
+        CAPTURE(i);
+        const FrameRow& before = rows[i - 1];
+        const FrameRow& after = rows[i];
+        const auto a = camera_numbers(before.camera), b = camera_numbers(after.camera);
+        REQUIRE(a.size() == 5);
+        REQUIRE(b.size() == 5);
+        double distance = 0, fovy = 0;
+        REQUIRE(std::sscanf(before.camera.c_str(),
+                            "orbit target %*f %*f %*f distance %lf azimuth %*f elevation %*f up %*s fovy %lf",
+                            &distance, &fovy) == 2);
+        REQUIRE(distance > 0);
+        REQUIRE(fovy > 0);
+        REQUIRE(after.scene_height > 0);
+        CHECK(b[3] == a[3]);
+        CHECK(b[4] == a[4]);
+        const double target_motion = std::hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        const double world_height = 2.0 * distance * std::tan(fovy * 0.5);
+        const double pan_points = target_motion * after.scene_height / world_height;
+        CHECK(pan_points == doctest::Approx(pointer_distance(before, after)).epsilon(1e-3));
+    }
 }
 
 }  // namespace
@@ -2040,7 +2069,6 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     }
     // The slow pan, the right drags of 3 points, of 1 point and out and back, and the right click.
     REQUIRE(pans.size() == 5);
-    double pan_step = 0;
     for (const auto& drag : {std::make_pair(std::string("orbit"), orbits[0]), std::make_pair(std::string("pan"), pans[0])}) {
         const std::string& name = drag.first;
         CAPTURE(name);
@@ -2049,30 +2077,29 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
         CHECK(d.pointer == 30.0);
         CHECK(d.frames == 0);
         REQUIRE(d.steps.size() == 30);
+        if (name == "pan") {
+            check_pan_motion(rows, drag.second);
+            continue;
+        }
         const double median = median_of(d.steps);
         // No jump, and no point lost: the camera moved one step for each point of the pointer's way.
         MESSAGE(name << ": the first camera step is " << d.steps[0] / median << " times the median; the camera "
                      << "moved " << sum_of(d.steps) / median << " median steps for 30 points");
         CHECK(d.steps[0] <= 3.0 * median);
         CHECK(sum_of(d.steps) == doctest::Approx(30.0 * median).epsilon(1e-3));
-        if (name == "pan") pan_step = median;
     }
     auto popups = [&](size_t from, size_t to) {
         int n = 0;
         for (size_t i = from; i < to && i < rows.size(); ++i) n += rows[i].popup;
         return n;
     };
-    auto distance = [](const std::string& a, const std::string& b) {
-        const std::vector<double> x = camera_numbers(a), y = camera_numbers(b);
-        double d = 0;
-        for (size_t k = 0; k < x.size() && k < y.size(); ++k) d += (x[k] - y[k]) * (x[k] - y[k]);
-        return std::sqrt(d);
-    };
-    // The right drag of 3 points pans 3 steps of the slow pan from its first point and opens no menu.
+    // The right drag of 3 points pans from its first point and opens no menu.
+    REQUIRE(pans[1].second + 1 < rows.size());
     const DragStart short_drag = drag_start(rows, pans[1]);
     CHECK(short_drag.pointer == 3.0);
     CHECK(short_drag.frames == 0);
-    CHECK(sum_of(short_drag.steps) == doctest::Approx(3.0 * pan_step).epsilon(1e-3));
+    check_pan_motion(rows, pans[1]);
+    CHECK(rows[pans[1].second + 1].camera == rows[pans[1].second].camera);
     CHECK(popups(pans[1].first, pans[2].first) == 0);
     // The right press that wobbles a point pans on that point, puts the camera back exactly at its
     // release and opens the menu.
@@ -2085,8 +2112,8 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     // Out 30 points and back within one: a drag, which keeps its camera and opens no menu.
     REQUIRE(pans[3].second + 1 < rows.size());
     CHECK(drag_start(rows, pans[3]).pointer == 1.0);
-    const double kept = distance(rows[pans[3].second + 1].camera, rows[pans[3].first].camera);
-    CHECK(kept == doctest::Approx(pan_step).epsilon(1e-3));   // one point of pan from the press
+    check_pan_motion(rows, pans[3]);
+    CHECK(rows[pans[3].second + 1].camera == rows[pans[3].second].camera);
     CHECK(popups(pans[3].first, pans[4].first) == 0);
     // The right click without a drag leaves the camera and opens the menu.
     REQUIRE(pans[4].second + 1 < rows.size());
