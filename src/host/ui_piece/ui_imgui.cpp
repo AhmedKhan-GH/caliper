@@ -3144,7 +3144,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     // for another step. While a live run is followed the frame stays unmarked: a newer step that is
     // still arriving is the normal flow, and sources of mixed cadence would toggle a mark per step.
     auto held_on_other_step = [&](const caliper::SourceGate&, std::int64_t shown) {
-        return current_snapshot.cursor_step && *current_snapshot.cursor_step != shown;
+        return input.snapshot_pending || (current_snapshot.cursor_step && *current_snapshot.cursor_step != shown);
     };
     auto hold_frame = [&](const caliper::LoadStage* scan = nullptr) {
         out.kept_last_good_frame = !out.source_gate.unavailable &&
@@ -3186,7 +3186,9 @@ UiPanelDrawOutput UiPanelHost::draw(
                 }
             } else if (impl_->shown_step &&
                        (out.held_mark = held_on_other_step(out.source_gate, *impl_->shown_step))) {
-                out.held_stage = caliper::source_load_stage(out.source_gate);
+                out.held_stage = input.snapshot_pending
+                    ? caliper::LoadStage{caliper::LoadStageId::sources, "Receiving sources"}
+                    : caliper::source_load_stage(out.source_gate);
                 if (!input.held_mark_in_chrome && overlay) {
                     overlay->PushClipRect(mark_clip_min, mark_clip_max, false);
                     draw_ui_held_mark(content_min, content_max, *impl_->shown_step, out.held_stage, look, overlay);
@@ -3200,6 +3202,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         else
             caliper_host::ViewLoading::observe(out.source_gate, true);
     };
+    if (input.snapshot_pending && !resuming) {
+        out.source_gate = {};
+        hold_frame();
+        return out;
+    }
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
     const bool pending_run_or_cursor_changed =
         current_snapshot.run != impl_->pending_run || current_snapshot.cursor_step != impl_->pending_cursor_step;
@@ -3486,6 +3493,23 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 #endif
 
+    // Keep an older slice private once the cursor moves or its snapshot is pending.
+    if (resuming && (input.snapshot_pending || dispatch_snapshot.run != current_snapshot.run ||
+                     dispatch_snapshot.cursor_step != current_snapshot.cursor_step)) {
+        impl_->scan_writes.clear();
+        impl_->active_scan.clear();
+        if (backend) {
+            backend->finish_key_mask_frame(false);
+            unwind_attempt(true);
+        }
+        finish_piece_frame();
+        impl_->image_pool.end_frame(true, false);
+        out.source_gate = input.snapshot_pending ? caliper::SourceGate{} :
+            caliper::source_gate(input.bound_sources, current_snapshot.cursor_step);
+        hold_frame();
+        return out;
+    }
+
     out.memory_bytes = res.memory_bytes;
     out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm->peak_memory_bytes());
     out.widgets_drawn = res.widgets_drawn;
@@ -3531,21 +3555,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.error = std::move(res.error);
         out.error_card = true;
         draw_ui_error_card(content_min, content_max, out.error, look);
-        return out;
-    }
-
-    // An old draw can finish after the person places or moves the cursor.
-    // Keep its pixels and effects private until a frame has the current cursor.
-    if (resuming && (dispatch_snapshot.run != current_snapshot.run ||
-                     dispatch_snapshot.cursor_step != current_snapshot.cursor_step)) {
-        impl_->scan_writes.clear();
-        impl_->active_scan.clear();
-        backend->finish_key_mask_frame(false);
-        unwind_attempt(true);
-        finish_piece_frame();
-        impl_->image_pool.end_frame(true, false);
-        out.source_gate = caliper::source_gate(input.bound_sources, current_snapshot.cursor_step);
-        hold_frame();
         return out;
     }
 

@@ -17,10 +17,15 @@ using nlohmann::json;
 
 namespace {
 
+class MirrorHistory;
+
 // Each panel's data from the last frame. A panel that no frame gave yet waits, as a session's panel
 // does before its first value.
 class MirrorPanels final : public BlueprintPanelSource {
 public:
+    explicit MirrorPanels(const MirrorHistory& history) : history_(history) {}
+    bool frame_held() const override;
+
     cb::PanelData resolve(const blueprint::Blueprint& bp, std::string_view panel_id) override {
         const auto it = data_.find(std::string(panel_id));
         if (it != data_.end() && it->second) return *it->second;
@@ -55,6 +60,7 @@ public:
     }
 
 private:
+    const MirrorHistory& history_;
     std::map<std::string, std::shared_ptr<const cb::PanelData>> data_;
     std::uint64_t revision_ = 1;
     bool has_revision_ = false;
@@ -92,6 +98,15 @@ public:
     }
     std::vector<std::int64_t> kept_steps() const override { return kept_; }
     cb::CursorState cursor() const override { return local_ ? bounded(*local_) : app_; }
+    cb::CursorState frame_cursor() const override {
+        cb::CursorState c = app_;
+        if (frame_step_) {
+            c.step = *frame_step_;
+            c.live = false;
+            c.playing = false;
+        }
+        return c;
+    }
     cb::CursorState set_cursor(const cb::CursorState& wanted) override {
         cb::CursorState c = cursor();
         cb::cursor_set(kept_, wanted, &c, &play_);
@@ -118,6 +133,7 @@ public:
     void set(const cb::PageFrame& f) {
         run_ = f.run;
         app_ = f.cursor;
+        frame_step_ = f.page_step;
         kept_ = f.kept_steps;
         resources_ = f.resources;
         kept_values_ = f.kept_values;
@@ -127,6 +143,7 @@ public:
         if (!local_) return std::nullopt;
         return bounded(*local_).step;
     }
+    bool frame_held() const { return page_step() != frame_step_; }
 
 private:
     // Within the app's first and latest steps, as the app's history keeps its cursor.
@@ -146,11 +163,14 @@ private:
     std::string run_;
     cb::CursorState app_;
     std::optional<cb::CursorState> local_;
+    std::optional<std::int64_t> frame_step_;
     double play_ = 0;
     std::vector<std::int64_t> kept_;
     std::vector<cb::SnapshotResource> resources_;
     std::vector<cb::SnapshotKeptValue> kept_values_;
 };
+
+bool MirrorPanels::frame_held() const { return history_.frame_held(); }
 
 // The app's run as the snapshot shows it. The page sends no command to the app, so every request is
 // refused, and the controls bound to the run show that they cannot act here, in the words of the page
@@ -200,8 +220,8 @@ private:
 }  // namespace
 
 struct BlueprintMirror::Parts {
-    MirrorPanels panels;
     MirrorHistory history;
+    MirrorPanels panels{history};
     MirrorRun run;
     MirrorEvents events;
 };
