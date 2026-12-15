@@ -45,11 +45,20 @@ Edit nodes, wires, and camera pan with direct controls:
 - **Remove nodes:** Right-click a node and select **Remove**, or select blueprint nodes and press `Delete` or `Backspace`.
 - **Pan and frame:** Drag the background with the middle button or `Alt` and the left button to pan. Use the bottom-right minimap to orient large graphs. Click **Reset View** to fit the graph.
 
-Click **Auto Layout** in the Graph bar to clear saved node coordinates and restore the column layout. When a graph already uses automatic layout, **Auto Layout** stays disabled.
+## Node Positions and Auto Layout
+
+When you open a blueprint with no saved coordinates, the editor computes a deterministic Sugiyama layout in memory. The layout uses pure standard C++17. As a result, native Caliper App and Caliper Web produce identical graphs. Isolated state bands with more than six variables sit in a compact grid below the main flow. The algorithm uses four phases:
+
+- **Cycle removal:** Panel pick wires to upstream nodes act as feedback arcs, and states stay left of their panels. The layout reverses any other cycle arcs deterministically.
+- **Layer rank assignment:** Nodes follow left-to-right dataflow ranks with panels on the right edge. Edge-span reduction pulls upstream nodes toward their targets, and multi-rank wires use virtual dummy corridors.
+- **Port-aware crossing reduction:** Connected components run independently with forward and backward sweeps, adjacent swaps, and layer sifting to lower wire crossings.
+- **Pin-aligned placement:** Four directional passes (Brandes and Köpf) align connected pins horizontally, bound empty vertical gaps, and keep every node clear of overlap.
+
+The **Auto Layout** button stays enabled in the Graph bar. Click **Auto Layout** after manual drags to clear `x.node_editor` in one Undo step and restore the Sugiyama layout. When no saved positions exist, click **Auto Layout** to align nodes and frame the graph with zero blueprint commands.
 
 ## Blueprint Round Trip
 
-When you open a blueprint and do not move nodes, the editor places nodes in memory by topological depth and declaration order. Read-only inspection sends zero commands, writes no layout metadata, and leaves the document clean.
+When you open a blueprint and do not move nodes, the editor places nodes in memory with the Sugiyama layout. Read-only inspection sends zero commands, writes no layout metadata, and leaves the document clean.
 
 When you drag nodes and release the mouse button, the editor writes finite `[x, y]` coordinates into `x.node_editor` in `.blueprint.toml`. Sibling keys under root `x` and untouched blueprint sections stay intact across every edit. Sections such as `[instrument]`, `[layout]`, `[provenance]`, `[[piece]]`, `[[panel.annotation]]`, `options`, and `history` round-trip with no semantic loss.
 
