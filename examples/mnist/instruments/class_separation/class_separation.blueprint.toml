@@ -103,6 +103,12 @@ min = 0.0
 max = 511.0
 
 [[state]]
+id = "show_trail"
+title = "Trail"
+type = "boolean"
+default = false
+
+[[state]]
 id = "projection_space"
 title = "Projection Space"
 type = "text"
@@ -137,7 +143,7 @@ bind = "run:pause"
 [[program]]
 id = "class_axes_ui"
 title = "Class-Axis Projection UI"
-piece = { from = "workspace", hash = "sha256:e86bc9393fee3b433d2a609de643b34aa961301e434e237bcb727ce5371a4a3c", name = "mnist_class_axes", version = 8 }
+piece = { from = "workspace", hash = "sha256:57de7051135a32950ba3a6aecef29dcd388a4b5757d0b4fc12dbaea831356b99", name = "mnist_class_axes", version = 8 }
 panel = "class_projection"
 
 [[program]]

@@ -632,10 +632,11 @@ NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, 
         const float alw = mode_button_width(look, "Auto Layout");
         const ImRect alr(v2(x, btn_top), v2(x + alw, btn_bot));
         if (mode_button(look, "##node_editor.auto_layout", alr, "Auto Layout", false,
-                        has_saved_layout ? "Clear saved node positions and restore column layout"
-                                         : "Graph already uses automatic column layout",
-                        has_saved_layout)) {
-            res.auto_layout = true;
+                        has_saved_layout ? "Arrange graph with Sugiyama layered layout and clear saved positions"
+                                         : "Arrange and frame graph with Sugiyama layered layout",
+                        true)) {
+            if (has_saved_layout) res.auto_layout = true;
+            else res.reset_view = true;
         }
         items["graph:auto_layout"] = sr(alr);
         x += alw + gap;
@@ -768,7 +769,7 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
 
     // Apply layout positions before BeginNodeEditor() when the model, Undo/Redo,
     // Auto Layout, or Reset View requests it.
-    if (!state.layout_applied) {
+    if (!state.layout_applied || state.needs_fit) {
         state.baseline_grid_pos.clear();
         for (size_t i = 0; i < state.model.nodes.size(); ++i) {
             const GraphNode& node = state.model.nodes[i];

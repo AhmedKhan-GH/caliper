@@ -43,6 +43,7 @@ jobs:
     if: ${{ !cancelled() && needs.guard.outputs.unchanged != 'true' }}
     permissions:
       contents: read
+      actions: read  # Match the permissions of the reusable macos-build job.
     uses: ./.github/workflows/build.yml
     with:
       nightly: true

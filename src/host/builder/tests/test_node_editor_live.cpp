@@ -728,7 +728,8 @@ min = 0.0
 max = 1.0
 
 [[state]]
-id = "enabled"
+id = "show_trail"
+title = "Trail"
 type = "boolean"
 default = false
 
@@ -849,10 +850,10 @@ panel = "loss_panel"
     };
 
     // 1. Boolean toggle click -> updates ValueStore immediately, dirty==false, can_undo==false!
-    REQUIRE(pane.item_rect("graph:live:state:enabled:toggle", &r));
-    CHECK(read_state("enabled") == false);
+    REQUIRE(pane.item_rect("graph:live:state:show_trail:toggle", &r));
+    CHECK(read_state("show_trail") == false);
     ui.click_rect(pane, r);
-    CHECK(read_state("enabled") == true);
+    CHECK(read_state("show_trail") == true);
     CHECK_FALSE(session.open_blueprint()->dirty);
     CHECK_FALSE(pane.can_undo());
 
@@ -1039,9 +1040,10 @@ TEST_CASE("node_editor_live: live rewiring on class_separation copy updates pane
     CHECK(reparsed.blueprint.find_program("class_axes_ui") != nullptr);
     CHECK(reparsed.blueprint.find_program("digit_inspector_ui") != nullptr);
     CHECK(reparsed.blueprint.find_state("selected_digit") != nullptr);
-    const auto* projection_space = reparsed.blueprint.find_state("projection_space");
-    REQUIRE(projection_space != nullptr);
-    CHECK(projection_space->choices == std::vector<json>{"probs", "logits"});
+    const auto* trail = reparsed.blueprint.find_state("show_trail");
+    REQUIRE(trail != nullptr);
+    CHECK(trail->type == blueprint::StateType::boolean);
+    CHECK(trail->default_value == false);
     CHECK(reparsed.blueprint.find_control("step_transport") != nullptr);
     CHECK(reparsed.blueprint.find_panel("live_curve")->bind.at("y").bindings ==
           std::vector<std::string>{"accuracy_history"});

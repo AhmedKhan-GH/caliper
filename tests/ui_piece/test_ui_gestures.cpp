@@ -1523,6 +1523,7 @@ struct ClassSeparationPiece {
     bool with_trajectory = true;
     bool with_image = true;
     bool legacy_rotation = false;
+    bool show_trail = false;
     float dt = 1.0f / 60.0f;
     bool live = false;
     int latest = 12;
@@ -1576,6 +1577,7 @@ struct ClassSeparationPiece {
         const double mark = static_cast<double>(override_digit >= 0 ? override_digit : tensor_digit);
         input.states["selected_digit"] = selected;
         if (legacy_rotation) input.states["grand_tour_rotation"] = true;
+        input.states["show_trail"] = show_trail;
         input.dt = dt;
         input.states["projection_space"] = "probs";
         if (with_data) {
@@ -1608,6 +1610,8 @@ struct ClassSeparationPiece {
         scene.parts.clear();
         const auto result = vm.frame(input, backend);
         REQUIRE_MESSAGE(result.ok(), result.error.message);
+        for (const auto& write : result.state_writes)
+            if (write.id == "show_trail") show_trail = write.value.get<bool>();
         writes.insert(writes.end(), result.state_writes.begin(), result.state_writes.end());
         colors.clear();
         for (const auto& vertex : ImGui::GetWindowDrawList()->VtxBuffer)

@@ -1,7 +1,7 @@
 name = "mnist_class_axes"
 version = 7
 description = "Interactive 10-D orthonormal Grand Tour of MNIST softmax outputs with draggable class axes, training trajectories, and live separation milestones"
-hash = "sha256:982ffbe443191af0c4a196413bc0c5a34e706cc9999fe188d33f80ae026f1f84"
+hash = "sha256:a8b10fa74147c3d3cf8b9a75a73df0c04cf663b6ad22fdd416fc05589c0d3c81"
 
 [ui]
 frame_ms = 16

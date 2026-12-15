@@ -326,6 +326,19 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
     }
 }
 
+void Hub::Impl::log_close(const Event& e) {
+    const auto pt = peers.find(e.conn);
+    if (pt == peers.end()) return;
+    const auto role = pt->second.role;
+    const char* name = role == Peer::Role::Producer ? "producer" :
+                       role == Peer::Role::Viewer ? "viewer" :
+                       role == Peer::Role::Retired ? "retired" : "pending";
+    // Peer reasons can contain private data. Log only transport fields.
+    log("connection " + std::to_string(e.conn) + " closed: role=" + name +
+        " code=" + std::to_string(e.code) +
+        " local=" + (e.initiated_here ? "true" : "false"));
+}
+
 void Hub::Impl::on_closed(ConnId conn) {
     watch_only.erase(conn);
     auto pt = peers.find(conn);
@@ -380,17 +393,7 @@ void Hub::Impl::handle(Event& e) {
         case Event::Type::Pong:
             break;
         case Event::Type::Closed: {
-            auto pt = peers.find(e.conn);
-            if (pt != peers.end()) {
-                const auto role = pt->second.role;
-                const char* name = role == Peer::Role::Producer ? "producer" :
-                                   role == Peer::Role::Viewer ? "viewer" :
-                                   role == Peer::Role::Retired ? "retired" : "pending";
-                // Peer reasons can contain private data. Log only transport fields.
-                log("connection " + std::to_string(e.conn) + " closed: role=" + name +
-                    " code=" + std::to_string(e.code) +
-                    " local=" + (e.initiated_here ? "true" : "false"));
-            }
+            log_close(e);
             if (opt.on_disconnect) opt.on_disconnect(e.conn);
             on_closed(e.conn);
             break;
@@ -558,7 +561,10 @@ void Hub::Impl::run(const std::atomic<bool>& stop) {
             if (wire::encode(b, &bytes) && can_queue(kv.first, bytes.size()))
                 server.send(kv.first, std::make_shared<const Bytes>(std::move(bytes)));
         }
-    server.shutdown(CALIPER_NET_CLOSE_GOING_AWAY, opt.shutdown_timeout_ms);
+    // A peer can answer a close after the last poll. Record the result while
+    // the peer roles are still available, without dispatching new work.
+    for (const Event& e : server.shutdown(CALIPER_NET_CLOSE_GOING_AWAY, opt.shutdown_timeout_ms))
+        if (e.type == Event::Type::Closed) log_close(e);
     peers.clear();
     publish(true);
 }

@@ -59,7 +59,7 @@ The [next run](../assets/readme/mnist-run-again-live.webp) opens in the same ins
 
 Class Separation is the first instrument in the built-in MNIST demo (`examples/mnist/instruments/class_separation/class_separation.blueprint.toml`). It shows the Grand Tour projection with draggable class axes. The projection maps the 10 class scores of each of the 512 test digits onto a 2-D orthonormal plane. The view updates as the model trains in Caliper App and Caliper Web.
 
-![Class Separation during a class 3 axis drag at step 400.](../assets/readme/class-separation.webp)
+![Class Separation after a class-axis drag at step 400.](../assets/readme/class-separation.webp)
 
 ### Projection Method
 

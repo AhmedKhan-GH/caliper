@@ -163,7 +163,7 @@ Class Separation projects 512 test digits onto a 2-D orthonormal plane. The Gran
 Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail** to see the path of the digit across steps. Select a cell in the confusion matrix to inspect digits with those true and predicted classes. Scalar charts backfill recorded series history from step 0 and append new values as steps advance. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
 
 <p align="center">
-  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400 during a class 3 axis drag. The inspector shows test digit 259, a 6 that the model predicts as 0.">
+  <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400 after a class-axis drag. The inspector shows test digit 259, a 6 that the model predicts as 0.">
 </p>
 
 #### Stroke Evidence
