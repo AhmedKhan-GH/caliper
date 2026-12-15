@@ -159,6 +159,9 @@ struct UiPanelDrawOutput {
     bool running = false;
     bool stopped = false;
     bool published = false;
+#ifdef __EMSCRIPTEN__
+    bool browser_close_reserved = false;
+#endif
     double elapsed_ms = 0.0;
     // The retained frame shows another step than the requested one, and its plate says so.
     bool held_mark = false;
