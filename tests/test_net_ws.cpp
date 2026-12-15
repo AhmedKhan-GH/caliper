@@ -74,6 +74,17 @@ struct Raw {
     ~Raw() {
         if (fd != RAW_BAD) raw_close(fd);
     }
+    // The bytes the socket has received that this peer has not read.
+    size_t unread() const {
+#ifdef _WIN32
+        u_long n = 0;
+        ioctlsocket(fd, FIONREAD, &n);
+#else
+        int n = 0;
+        ioctl(fd, FIONREAD, &n);
+#endif
+        return (size_t)n;
+    }
     void send_all(const std::string& s) {
         size_t off = 0;
         while (off < s.size()) {
@@ -782,53 +793,37 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
     Pump p{&s};
     Raw r(s.port());
     const ConnId c = upgrade_raw(s, p, r);
-    // The peer never reads: fill both loopback socket buffers and the send
-    // queue, then keep topping up until poll flushes drain zero bytes after
-    // the peer acknowledges every in-flight segment.
+    // The peer never reads: fill the socket buffers, then the queue, to within a few bytes of its
+    // limit. The kernel still takes bytes of the queue while the peer's ACKs and window updates
+    // arrive, so each round of the fill ends at a barrier. The peer sends an empty pong, whose
+    // segment carries its latest ACK and window, and once the server has read it, a poll that does
+    // not wait flushes with that window. The fill is done when a round changed neither the queue
+    // nor the bytes that wait unread at the peer: the peer's window is then shut, and the queue
+    // stays as it is until the peer reads.
     const std::shared_ptr<const Bytes> chunks[] = {
         std::make_shared<const Bytes>(size_t(16) << 10, uint8_t(7)),
         std::make_shared<const Bytes>(size_t(1) << 10, uint8_t(7)),
         std::make_shared<const Bytes>(size_t(64), uint8_t(7)),
         std::make_shared<const Bytes>(size_t(1), uint8_t(7)),
     };
-    const std::string probe_pong = client_frame(0x8A, "");
+    const std::string empty_pong = client_frame(0x8A, "");
     const auto fill_end =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(10000));   // hang guard
-    int settled_rounds = 0;
-    while (settled_rounds < 2 && s.is_open(c) && std::chrono::steady_clock::now() < fill_end) {
-        for (const auto& b : chunks) {
-            while (s.is_open(c) && std::chrono::steady_clock::now() < fill_end && s.send(c, b)) p.once(0);
-        }
-        const size_t before = s.queued_bytes(c);
-        if (before + 15 <= so.max_queued_bytes || before > so.max_queued_bytes) {
-            settled_rounds = 0;
-            continue;
-        }
-        p.once(5);
-        if (s.queued_bytes(c) != before) {
-            settled_rounds = 0;
-            continue;
-        }
-        // An unsolicited empty pong triggers a client TCP segment that
-        // piggybacks any delayed ACK and window update without queueing server
-        // outbound bytes.
-        const size_t pongs_before = Pump::count(p.sev, Type::Pong, c);
-        r.send_all(probe_pong);
-        while (s.is_open(c) && Pump::count(p.sev, Type::Pong, c) == pongs_before &&
-               std::chrono::steady_clock::now() < fill_end) {
-            p.once(1);
-        }
-        if (Pump::count(p.sev, Type::Pong, c) == pongs_before || s.queued_bytes(c) != before) {
-            settled_rounds = 0;
-            continue;
-        }
-        p.once(5);
-        if (s.is_open(c) && s.queued_bytes(c) == before) ++settled_rounds;
-        else settled_rounds = 0;
+    bool settled = false;
+    while (!settled && s.is_open(c) && std::chrono::steady_clock::now() < fill_end) {
+        for (const auto& b : chunks)
+            while (s.send(c, b)) p.once(0);
+        const size_t queued = s.queued_bytes(c), unread = r.unread();
+        const size_t pongs = Pump::count(p.sev, Type::Pong, c);
+        r.send_all(empty_pong);
+        while (s.is_open(c) && Pump::count(p.sev, Type::Pong, c) == pongs &&
+               std::chrono::steady_clock::now() < fill_end)
+            p.once();
+        p.once(0);
+        settled = s.queued_bytes(c) == queued && r.unread() == unread && queued + 15 > so.max_queued_bytes;
     }
-    REQUIRE(settled_rounds == 2);
+    REQUIRE(settled);
     REQUIRE(s.is_open(c));
-    REQUIRE(s.queued_bytes(c) + 15 > so.max_queued_bytes);
     CHECK(s.queued_bytes(c) <= so.max_queued_bytes);
     r.send_all(client_frame(0x89, std::string(125, 'x')));
     REQUIRE(p.until([&] { return Pump::find(p.sev, Type::Closed, c) != nullptr; }, 10000));   // hang guard
