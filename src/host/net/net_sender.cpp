@@ -1198,15 +1198,20 @@ void NetSender::on_message(Link& l, Event& e) {
         wire::Error err;
         err.code = r.error_code;
         if (l.cap_eval_full_occlude && r.type == CALIPER_NET_MSG_CONTROL) {
-            err.request_id = wire::control_request_id(r.frame);
-            if (!err.request_id) {
-                xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID");
+            const auto* op = r.frame.meta.find("op");
+            const auto* request = r.frame.meta.find("interpretation");
+            if (op && *op == Json(CALIPER_NET_OP_INTERPRET) &&
+                request && wire::is_full_occlusion_request(*request)) {
+                err.request_id = wire::control_request_id(r.frame);
+                if (!err.request_id) {
+                    xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID");
+                    return;
+                }
+                err.in_reply_to = r.type;
+                err.message = "Invalid CONTROL request.";
+                queue(l, err, /*terminal=*/true);
                 return;
             }
-            err.in_reply_to = r.type;
-            err.message = "Invalid CONTROL request.";
-            queue(l, err, /*terminal=*/true);
-            return;
         }
         err.message = r.message;
         queue(l, err);

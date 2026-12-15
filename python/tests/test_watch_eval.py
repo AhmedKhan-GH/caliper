@@ -1957,6 +1957,16 @@ def test_full_occlusion_sender_negotiation_and_refusal(eval_env, monkeypatch, se
                     assert (error.in_reply_to, error.request_id, error.fatal) == (w.MsgType.CONTROL, 4, False)
                     assert not service.pending
 
+                    legacy_failures = (
+                        ({"op": "pause"}, "missing 'request_id'"),
+                        ({"request_id": 8, "op": "interpret"}, "missing 'interpretation'"),
+                        ({"request_id": 9, "op": "pause", "interpretation": request},
+                         "interpretation requires op interpret"),
+                    )
+                    for meta, message in legacy_failures:
+                        await current.ws.send(w.encode_frame(w.MsgType.CONTROL, meta))
+                        assert await current.expect(w.Error) == w.Error(w.ERR_BAD_REQUEST, message)
+
                     assert (await pair(current, 5, request)).status == "queued"
                     assert service.step(19) == 1
                     first = await current.expect(w.ControlReply, lambda msg: msg.request_id == 5)

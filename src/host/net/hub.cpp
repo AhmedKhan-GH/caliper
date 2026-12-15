@@ -313,8 +313,10 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
             return;
         }
         if (p.cap_eval_full_occlude && r.type == CALIPER_NET_MSG_CONTROL) {
+            const auto* op = r.frame.meta.find("op");
             const auto* request = r.frame.meta.find("interpretation");
-            if (request && wire::is_full_occlusion_request(*request)) {
+            if (op && *op == Json(CALIPER_NET_OP_INTERPRET) &&
+                request && wire::is_full_occlusion_request(*request)) {
                 const auto id = wire::control_request_id(r.frame);
                 if (!id) {
                     close(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "full occlusion control has no request ID");

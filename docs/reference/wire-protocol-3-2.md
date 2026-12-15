@@ -566,8 +566,10 @@ The hub checks both peers before it forwards the request.
 Each negotiation applies to one connection. A new connection can negotiate support after the model service starts.
 A producer refuses a full occlusion request if support is absent from the negotiation or the active model service.
 
-On a connection that negotiated full occlusion, a producer that cannot decode a CONTROL message sends ERROR with `in_reply_to` set to CONTROL and the validated nonzero `request_id`.
-If the producer cannot identify the request, it closes that connection.
+On a connection with `eval_full_occlude`, the producer and the hub identify a failed full occlusion CONTROL by its metadata.
+The op is `interpret` and the method is `run.eval`. The parameters have `reply = "full"` and an `expand` object with an `occlude` member.
+For this decode error, the producer or hub sends ERROR with `in_reply_to` set to CONTROL and the valid nonzero `request_id`.
+If the request ID is absent or invalid, the producer or hub closes that connection.
 A hub uses the producer's request ID to complete the corresponding full occlusion request with the viewer's original ID.
 
 A full occlusion request has `key`, `eval_id`, `reply = "full"`, and one input of shape `[1, C, H, W]`.

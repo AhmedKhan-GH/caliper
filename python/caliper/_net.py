@@ -480,7 +480,9 @@ class Link:
             msg = _wire._decode_message(decoded)
         except _wire.MessageError as e:
             if (decoded.type == _wire.MsgType.CONTROL
-                    and _wire.CAP_EVAL_FULL_OCCLUDE in self.caps):
+                    and _wire.CAP_EVAL_FULL_OCCLUDE in self.caps
+                    and decoded.meta.get("op") == _wire.OP_INTERPRET
+                    and _interpret_protocol.is_full_occlusion_request(decoded.meta.get("interpretation"))):
                 request_id = decoded.meta.get("request_id")
                 if not _wire._u32(request_id) or request_id == 0:
                     raise _Fatal(_wire.CLOSE_PROTOCOL_ERROR, "CONTROL has no valid request ID") from None
