@@ -121,6 +121,16 @@ struct CursorState {
 };
 nlohmann::json cursor_json(const CursorState& cursor);
 
+// The cursor's moves over a sorted list of kept steps, as StepHistory makes them, for a host that keeps
+// its steps elsewhere (the browser's mirror of the session): the kept step nearest a step (the older one
+// on a tie), cursor.set, a move by `count` kept steps, and a playing cursor advanced by a frame's time,
+// which goes live at `latest`. `play` holds the fraction of a step that a playing cursor has advanced.
+// The caller then keeps the cursor within its first and latest steps.
+std::int64_t nearest_kept_step(const std::vector<std::int64_t>& kept, std::int64_t step);
+void cursor_set(const std::vector<std::int64_t>& kept, const CursorState& wanted, CursorState* cursor, double* play);
+void cursor_step(const std::vector<std::int64_t>& kept, std::int64_t count, CursorState* cursor, double* play);
+void cursor_tick(double seconds, CursorState* cursor, double* play);
+
 // The depth that the sources of `blueprint` request for each live catalog id,
 // the largest of the sources that read it (history_depth() of each source that
 // keeps steps), for StepHistory::retain_depths().

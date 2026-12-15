@@ -411,6 +411,81 @@ TEST_CASE("pieces: a saved version whose manifest, size or hash changed is refus
     CHECK(err(*s, "piece.show", {{"name", "uv_field"}, {"version", 3}}) == "piece.bad_manifest");
 }
 
+namespace {
+
+// A saved version as its folder holds it, put into a memory form of the workspace.
+void put_folder(MemoryWorkspacePieces& memory, const std::string& ws, const std::string& name, std::uint32_t version) {
+    const std::string folder = ws + "/pieces/" + name + "/" + std::to_string(version);
+    std::map<std::string, std::string> files;
+    for (const char* file : blueprint::kPieceFiles)
+        if (fs::exists(folder + "/" + file)) files[file] = read_text(folder + "/" + file);
+    memory.put(name, version, fs::exists(folder + "/piece.toml") ? read_text(folder + "/piece.toml") : std::string(), files);
+}
+
+// Both forms give the same answer: the same error, or the same piece with its hash, files and path.
+void same_answer(const FoundPiece& folder, const FoundPiece& memory) {
+    CHECK(memory.error.code == folder.error.code);
+    CHECK(memory.error.message == folder.error.message);
+    CHECK(memory.error.where == folder.error.where);
+    CHECK(memory.from == folder.from);
+    CHECK(memory.path == folder.path);
+    CHECK(memory.piece.hash == folder.piece.hash);
+    CHECK(memory.piece.files == folder.piece.files);
+    CHECK(memory.piece == folder.piece);
+}
+
+}  // namespace
+
+// The browser module holds the workspace's pieces in memory (MemoryWorkspacePieces), as the page's
+// snapshot carries them, and resolves pins through it as the app resolves them through the folder.
+TEST_CASE("pieces: the memory form of the workspace answers as the folder form") {
+    std::string ws;
+    auto s = piece_session("piece_memory", &ws);
+    ok(*s, "piece.update", {{"piece", uv_field()}});
+    json next = uv_field();
+    next["params"][0]["default"] = 2.0;
+    const std::string hash2 = ok(*s, "piece.update", {{"piece", next}})["hash"];
+    const WorkspaceFolderPieces folder(ws);
+    MemoryWorkspacePieces memory;
+    put_folder(memory, ws, "uv_field", 1);
+    put_folder(memory, ws, "uv_field", 2);
+    REQUIRE(memory.size() == 2);
+
+    same_answer(folder.find("uv_field", 1), memory.find("uv_field", 1));
+    same_answer(folder.find("uv_field", std::nullopt), memory.find("uv_field", std::nullopt));
+    CHECK(memory.find("uv_field", std::nullopt).piece.version == 2);
+    same_answer(folder.find("uv_field", 3), memory.find("uv_field", 3));
+    CHECK(memory.find("uv_field", 3).error.code == "piece.not_found");
+    same_answer(folder.find("absent", std::nullopt), memory.find("absent", std::nullopt));
+    CHECK(memory.find("absent", std::nullopt).error.code == "piece.not_found");
+
+    // A pin resolves through either form alike: found, missing, or another hash than the pin's.
+    const auto open = s->open_blueprint();
+    REQUIRE(open);
+    const blueprint::Blueprint& bp = open->blueprint;
+    blueprint::PieceRef pin{"uv_field", 2, hash2, blueprint::PieceFrom::workspace};
+    same_answer(resolve_pin(PieceLibrary::builtin(), folder, bp, pin), resolve_pin(PieceLibrary::builtin(), memory, bp, pin));
+    CHECK(resolve_pin(PieceLibrary::builtin(), memory, bp, pin).error.ok());
+    pin.version = 3;
+    same_answer(resolve_pin(PieceLibrary::builtin(), folder, bp, pin), resolve_pin(PieceLibrary::builtin(), memory, bp, pin));
+    CHECK(resolve_pin(PieceLibrary::builtin(), memory, bp, pin).error.code == "piece.missing");
+    pin.version = 1;
+    same_answer(resolve_pin(PieceLibrary::builtin(), folder, bp, pin), resolve_pin(PieceLibrary::builtin(), memory, bp, pin));
+    CHECK(resolve_pin(PieceLibrary::builtin(), memory, bp, pin).error.code == "piece.hash_mismatch");
+
+    // A changed file, a manifest that names another version and a folder without a manifest.
+    write_text(ws + "/pieces/uv_field/2/draw.wgsl", std::string(kFieldDraw) + "// changed\n");
+    put_folder(memory, ws, "uv_field", 2);
+    same_answer(folder.find("uv_field", 2), memory.find("uv_field", 2));
+    CHECK(memory.find("uv_field", 2).error.code == "piece.hash_mismatch");
+    std::string manifest = read_text(ws + "/pieces/uv_field/1/piece.toml");
+    manifest.replace(manifest.find("version = 1"), 11, "version = 5");
+    write_text(ws + "/pieces/uv_field/1/piece.toml", manifest);
+    put_folder(memory, ws, "uv_field", 1);
+    same_answer(folder.find("uv_field", 1), memory.find("uv_field", 1));
+    CHECK(memory.find("uv_field", 1).error.code == "piece.bad_manifest");
+}
+
 TEST_CASE("pieces: the library is read-only; piece.copy forks it into the workspace as version 1") {
     std::string ws;
     auto s = piece_session("piece_copy", &ws);

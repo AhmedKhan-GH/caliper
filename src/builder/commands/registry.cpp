@@ -767,9 +767,10 @@ CommandResult CommandRegistry::run(CommandInvocation& inv, const Entry& entry,
         }
         if (entry.descriptor.mutates && history_observer_) history_observer_(history_changed);
         result = CommandResult::success(inv.id, std::move(out.result));
+        result.deferred = std::move(out.deferred);
     }
     if (result.ok && options_.check_results)
-        if (Error err = validate_command_value(entry.descriptor.result, result.result, "result")) {
+        if (Error err = validate_command_value(entry.descriptor.result, command_result_value(result), "result")) {
             err.code = caliper_codes::kCommandInvalidResult;
             return CommandResult::failure(inv.id, err);
         }
@@ -854,8 +855,9 @@ CommandResult CommandRegistry::run_follow_ups(const CommandInvocation& inv, cons
         history_.record(std::move(record), now_text());
     }
     CommandResult result = CommandResult::success(inv.id, std::move(out.result));
+    result.deferred = std::move(out.deferred);
     if (options_.check_results)
-        if (Error err = validate_command_value(entry.descriptor.result, result.result, "result")) {
+        if (Error err = validate_command_value(entry.descriptor.result, command_result_value(result), "result")) {
             err.code = caliper_codes::kCommandInvalidResult;
             return CommandResult::failure(inv.id, err);
         }

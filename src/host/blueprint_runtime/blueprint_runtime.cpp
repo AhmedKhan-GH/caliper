@@ -2673,6 +2673,8 @@ struct BlueprintRuntime::UiPanelStates {
     std::string stroke_attachment;
     std::vector<ForeignPieceApproval> pending_foreign_approvals;
     std::map<std::string, PanelState> command_notices;   // by panel id (note_command_result)
+    // The refusals behind command_notices: the command and its error, by panel id (command_refusals()).
+    std::map<std::string, std::pair<std::string, caliper_builder::Error>> command_refusals;
     std::map<std::string, std::string> drawn_notices;    // by panel id, as the last draw showed them
     std::string command_notice_run;                      // the run they were refused in
     std::string last_interacted_ui_panel;
@@ -3318,6 +3320,7 @@ void BlueprintRuntime::clear_blueprint() {
     ui_states_->pending_commands.clear();
     ui_states_->pending_foreign_approvals.clear();
     ui_states_->command_notices.clear();
+    ui_states_->command_refusals.clear();
     ui_states_->drawn_notices.clear();
     ++ui_states_->blueprint_gen;
     blueprint_.reset();
@@ -3673,13 +3676,19 @@ void BlueprintRuntime::note_command_result(const std::string& panel_id, const st
     if (generation != ui_states_->blueprint_gen) return;
     if (result.ok) {
         ui_states_->command_notices.erase(panel_id);
+        ui_states_->command_refusals.erase(panel_id);
         return;
     }
     if (result.error.code == caliper_codes::kCommandNeedsApproval) return;
+    ui_states_->command_refusals[panel_id] = {command, result.error};
     ui_states_->command_notices[panel_id] = PanelState{
         PanelStateKind::error, command + " was refused",
         result.error.message.empty() ? result.error.code : result.error.message};
     ui_states_->command_notice_run = history_ ? history_->run() : std::string();
+}
+
+std::map<std::string, std::pair<std::string, caliper_builder::Error>> BlueprintRuntime::command_refusals() const {
+    return ui_states_->command_refusals;
 }
 
 std::vector<BlueprintRuntime::ForeignPieceApproval> BlueprintRuntime::take_foreign_piece_approvals() {
@@ -3871,8 +3880,10 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
     if (script_statuses_ && blueprint_) slow_panels_ = slow_program_panels(*blueprint_, script_statuses_());
     textures_.collect();
     // A refusal belongs to the run it happened in.
-    if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run)
+    if (!ui_states_->command_notices.empty() && history_ && history_->run() != ui_states_->command_notice_run) {
         ui_states_->command_notices.clear();
+        ui_states_->command_refusals.clear();
+    }
     ui_states_->scene_host.merge_key_masks(&ui_states_->key_spaces.snapshots);
     ui_states_->pending_writes.clear();
     ui_states_->pending_picks.clear();

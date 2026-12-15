@@ -22643,6 +22643,153 @@
         "type": "object"
       },
       "summary": "Lists the steps that can be undone and redone, newest first, with the command that began each step, how many commands it holds, its group, who sent it and when. It changes nothing."
+    },
+    {
+      "agents": false,
+      "args": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor_step": {
+            "description": "Read the frame at this step of the page's own held cursor; the app's cursor when absent.",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "instrument": {
+            "description": "The saved instrument the page shows; the open blueprint when absent. A saved instrument that is not open is read as panel.data reads it.",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "known_blueprint": {
+            "description": "The version of the blueprint part you have, from an earlier answer.",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "known_frame": {
+            "description": "The version of the frame part you have, from an earlier answer.",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "brief": "Reads the instrument snapshot used by Caliper Web.",
+      "destructive": false,
+      "effect": "read",
+      "examples": [
+        {
+          "instrument": "grand_tour",
+          "known_blueprint": "0f3a9c2e41b7d855"
+        }
+      ],
+      "frame_thread": true,
+      "mutates": false,
+      "name": "page.snapshot",
+      "result": {
+        "additionalProperties": false,
+        "properties": {
+          "blueprint": {
+            "additionalProperties": false,
+            "description": "The blueprint part, present when known_blueprint differs.",
+            "properties": {
+              "pieces": {
+                "description": "The workspace pieces that its programs pin, as their folders hold them.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "description": "Why the folder's version cannot be read, as the app finds it; the piece is then left out.",
+                      "type": "object"
+                    },
+                    "files": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "The piece's files by name.",
+                      "type": "object"
+                    },
+                    "manifest": {
+                      "description": "The text of piece.toml.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The workspace piece name.",
+                      "type": "string"
+                    },
+                    "version": {
+                      "description": "The pinned version of the piece.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "version",
+                    "manifest",
+                    "files"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "text": {
+                "description": "The open blueprint as canonical JSON text.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "pieces"
+            ],
+            "type": "object"
+          },
+          "blueprint_version": {
+            "description": "The version of the blueprint part: 16 hex digits, empty when no blueprint is open.",
+            "type": "string"
+          },
+          "frame": {
+            "additionalProperties": true,
+            "description": "The frame part, present when known_frame differs. panels: every panel's resolved data, field by field, with arrays of numbers as objects of dtype, shape and base64 (the little-endian bytes). states and controls: values by id. picks: each panel's last pick. cursor: the app's cursor; page_step: the step it was read at when cursor_step was given. kept_steps: runs of [first, stride, count]. resources: what each published resource keeps, with its version at the cursor. kept_values: the kept value at the cursor of each source that a bound text reads. run_state and progress: the attached run's, null without one. load: what the app page's loading surfaces read, the state of the run that the page waits for (the attached run's, or else the session's run in the runner's list) and, while the attached script compiles the blueprint's programs, shaders as [compiled, total]. notices: the refusal of the last command that a piece of each panel sent.",
+            "required": [
+              "catalog_revision",
+              "panels",
+              "states",
+              "controls",
+              "picks",
+              "run",
+              "cursor",
+              "kept_steps",
+              "resources",
+              "kept_values",
+              "run_state",
+              "progress",
+              "load",
+              "notices"
+            ],
+            "type": "object"
+          },
+          "frame_version": {
+            "description": "The version of the frame part: 16 hex digits, empty when no blueprint is open.",
+            "type": "string"
+          },
+          "instrument": {
+            "description": "The open instrument's id; empty for an unsaved blueprint.",
+            "type": "string"
+          },
+          "open_in_app": {
+            "description": "Whether the instrument asked for is the one open in the app. When false, the frame holds only the panels' data, as panel.data reads a saved instrument.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "instrument",
+          "open_in_app",
+          "blueprint_version",
+          "frame_version"
+        ],
+        "type": "object"
+      },
+      "summary": "Returns what Caliper Web's instrument page draws, for the instrument that is open in the app: the open blueprint with the workspace pieces it pins, and a frame of every panel's resolved data, the values of its states and controls, each panel's last pick, the cursor and the kept steps, the published resources at the cursor, the run's state and progress, what the loading surfaces read, and the panels' notices. Each part has a version; pass the versions you have as known_blueprint and known_frame, and a part that did not change is left out. With cursor_step the data is read at that step of the page's own held cursor, without moving the app's cursor. For a saved instrument that is not open, open_in_app is false, and the answer holds its saved blueprint and its panels' data as panel.data reads them, without values, picks, cursor, resources or run. It changes nothing."
     }
   ],
   "version": 0

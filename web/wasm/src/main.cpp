@@ -46,6 +46,7 @@
 #include "web_input.h"
 #include "web_programs.h"
 #include "web_ui_piece.h"
+#include "page_runtime.h"
 #include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/programs/pieces.h>   // kMaxSelected
@@ -101,6 +102,7 @@ struct Config {
     bool page_feed = false;   // feed "page": no stream, the page feeds the programs
     bool frame_feed = false;  // feed "frames": no WebSocket, the page feeds wire v3 frames
     bool ui_feed = false;     // feed "ui" / kind "ui": no stream, the page feeds one UI piece
+    bool session_feed = false;  // feed "session": the app's runtime draws the instrument page (page_runtime.h)
     std::string scene;        // feed "page": the scene view's description, JSON
 };
 
@@ -247,6 +249,7 @@ void publish() {
     if (g.ui_piece) {
         put("ui", g.ui_piece->stats_json().c_str());
     }
+    if (caliper_web::page_runtime_active()) put("page", caliper_web::page_runtime_stats().c_str());
     put("state", g.net ? g.net->state_text().c_str() : "starting");
     put("messages", g.net ? (double)g.net->messages() : 0.0);
     put("bytes", g.net ? (double)g.net->bytes() : 0.0);
@@ -1026,7 +1029,9 @@ void frame() {
 
     g.renderer->new_frame();
     ImGui::NewFrame();
-    if (g.ui_piece) {
+    if (caliper_web::page_runtime_active()) {
+        caliper_web::page_runtime_draw(fs.css_w, fs.css_h, scale);
+    } else if (g.ui_piece) {
         draw_page_ui(fs.css_w, fs.css_h, scale);
     } else if (g.page_view) {
         draw_page_scene(fs.css_w, fs.css_h, scale);
@@ -1091,7 +1096,7 @@ void start() {
     const caliper_web::EmbeddedFont ui = caliper_web::ui_font(), mono = caliper_web::mono_font();
     sternbild::load_fonts_from_memory(ui.data, ui.size, mono.data, mono.size);
     sternbild::apply_style();
-    if (!g.cfg.page_feed && !g.cfg.ui_feed) {
+    if (!g.cfg.page_feed && !g.cfg.ui_feed && !g.cfg.session_feed) {
         caliper_web::apply_page_style(!g.cfg.header);
     }
     caliper_web::input_install();
@@ -1106,7 +1111,14 @@ void start() {
     caliper_live_views::set_event_sink(g.core, on_event);
     g.programs = std::make_unique<caliper_web::WebPrograms>(g.device);
 
-    if (g.cfg.ui_feed) {
+    if (g.cfg.session_feed) {
+        caliper_web::page_runtime_start(g.core, config_string("instrument"));
+        g.ready = true;
+        EM_ASM({
+            var f = Module["onReady"];
+            if (f) f();
+        });
+    } else if (g.cfg.ui_feed) {
         if (g.cfg.view.empty()) return fail("feed ui needs caliperConfig.view, the panel's id");
         g.ui_piece = std::make_unique<caliper_web::WebUiPieceController>();
         g.ui_piece->configure_gpu(
@@ -1644,6 +1656,7 @@ int main() {
     g.cfg.ui_feed = feed_str == "ui" || kind_str == "ui";
     g.cfg.page_feed = !g.cfg.ui_feed && feed_str == "page";
     g.cfg.frame_feed = !g.cfg.ui_feed && feed_str == "frames";
+    g.cfg.session_feed = !g.cfg.ui_feed && feed_str == "session";
     g.cfg.scene = config_string("scene");
 
     g.instance = wgpuCreateInstance(nullptr);

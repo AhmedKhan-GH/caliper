@@ -1649,6 +1649,10 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
         caliper_host::ViewLoading::observe(run_stage->stage, held);
     caliper_host::ViewLoading::observe(gate, held);
     if (held && !gate.unavailable) return;
+    if (const caliper_host::LoadSurface* instead = caliper_host::LoadingRun::instead()) {
+        draw_load_surface(rect_min, rect_max, *instead, look);
+        return;
+    }
     if (!gate.unavailable && caliper_host::ViewLoading::project()) {
         caliper_host::ViewLoading::note_panel_loading_surface();
         return;
