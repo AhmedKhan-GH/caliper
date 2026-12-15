@@ -486,7 +486,8 @@ inline UiSnapshotFilterResult filter_published_outputs(
     res.changed_spaces = changed_selection_spaces(before.key_spaces, now.key_spaces);
     res.skipped_mask_spaces = res.changed_spaces;
 
-    bool stale = (before.run != now.run || before.cursor_step != now.cursor_step);
+    const bool run_or_cursor_changed = (before.run != now.run || before.cursor_step != now.cursor_step);
+    bool stale = run_or_cursor_changed;
     bool staged_scan_valid = false;
     if (staged_scan && staged_scan->active()) {
         bool scan_key_space_conflict = false;
@@ -602,8 +603,18 @@ inline UiSnapshotFilterResult filter_published_outputs(
     }
 
     cursor_writes.clear();
-    commands.clear();
-    commands_queued = 0;
+    // Keep read-only run.eval requests from a completed draw on the same run and
+    // cursor step so persistent piece VM evaluation state machines never stall
+    // when a sibling or display control edits a read state key; drop mutating commands.
+    if (run_or_cursor_changed) {
+        commands.clear();
+    } else {
+        commands.erase(
+            std::remove_if(commands.begin(), commands.end(),
+                           [](const UiCommandCall& cmd) { return cmd.name != "run.eval"; }),
+            commands.end());
+    }
+    commands_queued = commands.size();
     return res;
 }
 
