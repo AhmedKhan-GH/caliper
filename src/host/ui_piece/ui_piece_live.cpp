@@ -316,6 +316,10 @@ bool UiLivePanel::busy() const {
     return phase == Generation::Loading || phase == Generation::Drawing || candidate_.pixels.valid();
 }
 
+bool UiLivePanel::ready_to_publish() const {
+    return candidate_.pixels.valid() || (worker_ && worker_->phase.load() == Generation::Complete);
+}
+
 void UiLivePanel::dispatch(const UiPieceContextScope& parent, const ImGuiViewport& viewport, const ImRect& clip,
                            ImVec2 min, ImVec2 max, const UiLookColors& look, UiFrameInput input, bool retained) {
     auto& job = *worker_;
@@ -531,7 +535,68 @@ void UiLivePanel::control(ImVec2 min, ImVec2 max, const UiLookColors& look, UiPa
     out.widgets.push_back({"button", action, {left, top, button_.GetWidth(), height}});
 }
 
-UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look) {
+bool UiLivePanel::kick(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look) {
+    if (stopped || !diagnostic.ok() || !worker_ || candidate_.pixels.valid()) return false;
+    if (worker_->phase.load() != Generation::Idle) return false;
+    UiPieceContextScope parent;
+    auto& display = *parent.imgui;
+    ImGuiWindow* host_window = display.CurrentWindow;
+    if (!host_window || host_window->Hidden || host_window->SkipItems || host_window->Collapsed ||
+        display.Style.Alpha <= 0.0f || display.IO.AppFocusLost) {
+        return false;
+    }
+    const ImVec2 pos = ImTrunc(min);
+    const ImVec2 size = ImTrunc(ImVec2(std::max(1.f, max.x - min.x), std::max(1.f, max.y - min.y)));
+    ImRect clip(pos, ImVec2(pos.x + size.x, pos.y + size.y));
+    clip.ClipWith(host_window->ClipRect);
+    if (clip.GetWidth() <= 0 || clip.GetHeight() <= 0) return false;
+    // Defer to draw() whenever input routing, focus, navigation, popups, or geometry
+    // require observe() to run before begin().
+    if (!input_.can_kick(display, min, clip.Min, clip.Max)) return false;
+    UiPieceRenderOwner owner(&display);
+    const auto& viewport = *ImGui::GetWindowViewport();
+    const ImRect surface(viewport.Pos, ImVec2(viewport.Pos.x + viewport.Size.x, viewport.Pos.y + viewport.Size.y));
+    images_.prepare(&display);
+    if (shown_.pixels.valid() && !shown_.pixels.belongs_to(&display)) shown_ = {};
+    if (shown_.pixels.valid()) {
+        std::vector<UiPieceOverlay> overlays;
+        if (shown_.pixels.recorded_popup(min, surface, overlays) != UiPiecePopup::None) return false;
+    }
+    auto bindings = input.bound_sources;
+    bool external = false;
+    if (provider_) {
+        auto panel = provider_->panel_sources(input.panel_id);
+        if (shown_.scene) {
+            auto prior = provider_->current_sources(shown_.scene);
+            panel.insert(panel.end(), prior.begin(), prior.end());
+        }
+        external = !panel.empty();
+        bindings.insert(bindings.end(), panel.begin(), panel.end());
+    }
+    const auto gate = caliper::source_gate(bindings, cursor_step(input));
+    if (gate.unavailable) return false;
+    const bool retained = !gate.complete();
+    if (retained && !(shown_.sources && (!external || shown_.scene))) return false;
+    auto next = input;
+    next.bound_sources = std::move(bindings);
+    if (retained) {
+        const auto& prior = *shown_.sources;
+        next.bound_sources = prior.bound_sources;
+        next.series = prior.series;
+        next.tensors = prior.tensors;
+        next.tables = prior.tables;
+        next.resources = prior.resources;
+        next.raw_sources = prior.raw_sources;
+        next.source_resolver = {};
+        next.step = prior.step;
+        next.source_revision = prior.source_revision;
+    }
+    dispatch(parent, viewport, clip, min, max, look, std::move(next), retained);
+    return worker_ && worker_->phase.load() != Generation::Idle;
+}
+
+UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look,
+                                    UiLiveFrameBudget* display_budget) {
     UiPanelDrawOutput out;
     UiPieceContextScope parent;
     auto& display = *parent.imgui;
@@ -618,22 +683,81 @@ UiPanelDrawOutput UiLivePanel::draw(ImVec2 min, ImVec2 max, const UiFrameInput& 
             // per frame and the display holds the last frame. A hidden panel
             // and a budget below one clock tick get no wait.
             using Wait = std::chrono::steady_clock;
-            const auto budget = hidden ? Wait::duration::zero()
-                                       : std::chrono::duration_cast<Wait::duration>(wait_left_);
-            const auto entered = Wait::now();
+            struct DisplayFrameWait {
+                int frame = -1;
+                double spent_ms = 0.0;
+
+                static void new_frame(ImGuiContext* context, ImGuiContextHook* hook) {
+                    auto* wait = static_cast<DisplayFrameWait*>(hook->UserData);
+                    wait->frame = context->FrameCount;
+                    wait->spent_ms = 0.0;
+                }
+
+                static void shutdown(ImGuiContext*, ImGuiContextHook* hook) {
+                    delete static_cast<DisplayFrameWait*>(hook->UserData);
+                }
+
+                static DisplayFrameWait& get(ImGuiContext& context) {
+                    for (const auto& hook : context.Hooks) {
+                        if (hook.Type == ImGuiContextHookType_NewFramePost && hook.Callback == new_frame) {
+                            auto& wait = *static_cast<DisplayFrameWait*>(hook.UserData);
+                            if (wait.frame != context.FrameCount) {
+                                wait.frame = context.FrameCount;
+                                wait.spent_ms = 0.0;
+                            }
+                            return wait;
+                        }
+                    }
+                    auto* wait = new DisplayFrameWait{context.FrameCount, 0.0};
+                    ImGuiContextHook hook;
+                    hook.UserData = wait;
+                    hook.Type = ImGuiContextHookType_NewFramePost;
+                    hook.Callback = new_frame;
+                    ImGui::AddContextHook(&context, &hook);
+                    hook.Type = ImGuiContextHookType_Shutdown;
+                    hook.Callback = shutdown;
+                    ImGui::AddContextHook(&context, &hook);
+                    return *wait;
+                }
+            };
+            auto& ctx_wait = DisplayFrameWait::get(display);
+            const double context_left_ms = std::max(0.0, limits_.quality_frame_ms - ctx_wait.spent_ms);
+            const double shared_left_ms = display_budget
+                ? std::min(std::max(0.0, display_budget->remaining_ms), context_left_ms)
+                : context_left_ms;
+            const double panel_left_ms = std::max(0.0, wait_left_.count());
+            const double allowed_ms = hidden ? 0.0 : std::min(panel_left_ms, shared_left_ms);
+            const auto budget = std::chrono::duration_cast<Wait::duration>(
+                std::chrono::duration<double, std::milli>(allowed_ms));
+            UiLiveWaitClock* const wait_clock = UiLiveWaitClock::current();
+            const auto wait_now = [&] {
+                return wait_clock && wait_clock->now ? wait_clock->now() : Wait::now();
+            };
+            const auto entered = wait_now();
             bool waited = false;
             for (;;) {
                 if (auto failure = generation->service.poll(renderer)) {
                     if (generation == worker_) cancel(failure);
                     break;
                 }
-                if (generation != worker_ || budget <= budget.zero() || Wait::now() - entered >= budget) break;
+                const auto spent = wait_now() - entered;
+                if (generation != worker_ || budget <= budget.zero() || spent >= budget) break;
+                const auto remaining = budget - spent;
+                if (wait_clock && wait_clock->on_await && !wait_clock->on_await(remaining)) break;
+                const auto deadline = wait_clock ? (Wait::now() + wait_clock->await_grace) : (entered + budget);
                 const bool more = generation->service.await_request(
-                    entered + budget, [&] { return generation->phase != Generation::Drawing; });
+                    deadline, [&] { return generation->phase != Generation::Drawing; });
                 waited = true;
                 if (!more) break;
             }
-            if (budget > budget.zero()) wait_left_ -= Wait::now() - entered;
+            const auto elapsed = std::max(Wait::duration::zero(), wait_now() - entered);
+            const auto elapsed_ms = std::chrono::duration<double, std::milli>(elapsed);
+            if (elapsed_ms.count() > 0.0) {
+                wait_left_ = std::max(std::chrono::duration<double, std::milli>::zero(), wait_left_ - elapsed_ms);
+                ctx_wait.spent_ms += elapsed_ms.count();
+                if (display_budget)
+                    display_budget->remaining_ms = std::max(0.0, display_budget->remaining_ms - elapsed_ms.count());
+            }
             if (waited && generation == worker_) phase = generation->phase.load();
         }
         if (phase == Generation::Failed) diagnostic = generation->error;

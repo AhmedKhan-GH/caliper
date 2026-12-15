@@ -109,11 +109,11 @@ On Linux CUDA, `caliper.watch(model, optimizer)` supports pause, step, parameter
 
 ## Programs in the Script
 
-Under `caliper.watch(model, optimizer)`, the script announces the capabilities `programs` and `interventions` to a viewer. The app then sends the GPU programs of its open blueprint as PROGRAM messages ([GPU Programs](../agents/gpu-programs.md)). The script needs no other line. A script that does not call `caliper.watch(model, optimizer)` announces neither capability.
+Under `caliper.watch(model, optimizer)`, the script announces the capabilities `programs` and `interventions` to a viewer. The app then sends the GPU programs of its open blueprint as PROGRAM messages ([GPU Programs](../agents/gpu-programs.md)). A script that does not call `caliper.watch(model, optimizer)` announces neither capability.
 
-On macOS, `caliper._producer` loads when the first program arrives, thus a script that only streams tensors loads nothing new. It compiles the program through the sandbox, imports each input tensor on the GPU in place and read-only, and never copies a training tensor. `caliper.step()` runs the programs that are due after the work of the step is done. A program runs every N steps, as the cadence of the program rules, and its GPU time has a limit. A program that is refused or stopped is an error of its panel and never raises in the script.
+`caliper._producer` runs programs on Metal on macOS and on Vulkan on Linux. It checks each program in the sandbox and reads each input tensor in place. After the model step, `caliper.step()` runs the programs that are due. The panel shows a refusal or a stopped program, and the script can continue.
 
-Only macOS builds ship `caliper._producer` for in-place GPU programs on Metal. On Linux CUDA, `caliper.watch(model, optimizer)` supports run control, parameter edits, checkpoints, and `run.eval`, while GPU programs report an unavailable status.
+On Linux, the model thread processes a remote install at a model step or a paused pass. The program can stay in `waiting` until then. Check [Linux CUDA Inputs](../agents/gpu-programs.md#linux-cuda-inputs) before you bind a tensor. An ordinary PyTorch CUDA allocation can supply a network view but cannot supply an in-place program input.
 
 An input is `live:<name>`. The name is a parameter name of the watched model, a parameter name with `.grad` added for its gradient, or a module name with `.act` added for the last output of the module. The script gives a geometry output to the publish path of `caliper.scene`, as a batch of the target entity. It gives a pixels output to `caliper.show`, as the live view `program.<id>`. A pick, a selection and a recording then work on the output as on any other. The script answers each PROGRAM with a PROGRAM_STATE, and it sends the status of each program again after a change and at most twice a second while programs run.
 

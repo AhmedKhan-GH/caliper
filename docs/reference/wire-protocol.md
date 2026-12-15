@@ -152,6 +152,7 @@ These pages define the messages:
 A slow viewer cannot block a producer, and a connection never blocks training. These rules apply:
 
 - A producer takes no snapshot of a view that no subscription names. With no subscription at all, a call costs one check, as in protocol v2.
+- `caliper.serve()` keeps the last published snapshot for each [resolved data view](data-view-messages.md#subscribe) of a source. A new subscriber can receive it before the next training step.
 - A producer retains appended series values whether or not anyone subscribes, so a late viewer receives the whole curve as backfill. It does not synchronize with its device to do this. It retains at least 4096 values per series.
 - A sender hands one data message (SNAPSHOT or SERIES) at a time to its socket. It chooses the next message only after the previous one drains. A message that is not yet handed over is pending.
 - Per connection, a sender keeps at most one pending snapshot per subscription, and a newer snapshot replaces it. A viewer with one subscription per view has one pending snapshot per view.

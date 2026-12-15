@@ -154,7 +154,8 @@ private:
 bool validate_cuda_view(const CudaAllocationInfo& allocation, const CudaTensorView& view,
                         uint64_t binding_alignment, CudaViewRange* range, std::string* error) {
     if (range) *range = {};
-    if (!range || !allocation.host_base || !allocation.cuda_base || !allocation.allocation_bytes ||
+    if (!range || (bool(allocation.host_base) == bool(allocation.segment)) ||
+        !allocation.cuda_base || !allocation.allocation_bytes ||
         !allocation.generation || allocation.device_ordinal < 0)
         return fail(error, "The CUDA allocation descriptor is invalid.");
     if (view.device_ordinal != allocation.device_ordinal)
@@ -184,7 +185,8 @@ bool validate_cuda_view(const CudaAllocationInfo& allocation, const CudaTensorVi
     uint64_t address = 0, allocation_end = 0, host_end = 0;
     if (!add(view.cuda_data, view.byte_offset, &address) ||
         !add(allocation.cuda_base, allocation.allocation_bytes, &allocation_end) ||
-        !add(uint64_t(reinterpret_cast<uintptr_t>(allocation.host_base)), allocation.allocation_bytes, &host_end) ||
+        (allocation.host_base &&
+         !add(uint64_t(reinterpret_cast<uintptr_t>(allocation.host_base)), allocation.allocation_bytes, &host_end)) ||
         address < allocation.cuda_base || address >= allocation_end)
         return fail(error, "The tensor address is outside the owned allocation.");
     (void)host_end;
@@ -213,7 +215,12 @@ struct CudaStorage::Impl {
     int ordinal = -1;
     std::array<uint8_t, 16> uuid{};
     std::thread::id thread = std::this_thread::get_id();
-    std::map<uint64_t, std::weak_ptr<CudaAllocation>> allocations;
+    struct AllocationRecord {
+        std::weak_ptr<CudaAllocation> owner;
+        uint64_t bytes = 0;
+        uint64_t generation = 0;
+    };
+    std::map<uint64_t, AllocationRecord> allocations;
     uint64_t next_generation = 1;
     mutable std::mutex retired_mutex;
     CudaAllocation* retired = nullptr;
@@ -274,6 +281,24 @@ bool CudaStorage::check_thread(std::string* error) const {
     return true;
 }
 
+bool CudaStorage::range_available(uint64_t cuda_base, uint64_t bytes, std::string* error) const {
+    uint64_t end = 0;
+    if (!cuda_base || !bytes || bytes > std::numeric_limits<size_t>::max() ||
+        !add(cuda_base, bytes, &end))
+        return fail(error, "The CUDA allocation range is invalid.");
+    auto next = impl_->allocations.lower_bound(cuda_base);
+    if (next != impl_->allocations.end() && next->first < end)
+        return fail(error, "The CUDA allocation overlaps an existing allocation owner.");
+    if (next != impl_->allocations.begin()) {
+        auto previous = next;
+        --previous;
+        uint64_t previous_end = 0;
+        if (!add(previous->first, previous->second.bytes, &previous_end) || previous_end > cuda_base)
+            return fail(error, "The CUDA allocation overlaps an existing allocation owner.");
+    }
+    return true;
+}
+
 std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, uint64_t host_alignment,
                                                    std::string* error) {
     if (!check_thread(error) || !collect(error)) return {};
@@ -321,10 +346,9 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
         return {};
     }
     allocation->info_.cuda_base = uint64_t(pointer);
-    if (!impl_->allocations.emplace(uint64_t(pointer), allocation).second) {
-        fail(error, "The CUDA alias overlaps an existing allocation owner.");
-        return {};
-    }
+    if (!range_available(uint64_t(pointer), allocation_bytes, error)) return {};
+    impl_->allocations.emplace(uint64_t(pointer),
+                               Impl::AllocationRecord{allocation, allocation_bytes, allocation->info_.generation});
     return allocation;
 #else
     (void)logical_bytes;
@@ -332,6 +356,27 @@ std::shared_ptr<CudaAllocation> CudaStorage::allocate(uint64_t logical_bytes, ui
     fail(error, "Registered producer storage requires Linux.");
     return {};
 #endif
+}
+
+std::shared_ptr<CudaAllocation> CudaStorage::register_segment(uint64_t cuda_base, uint64_t bytes,
+                                                          std::shared_ptr<CudaPoolSegment> segment,
+                                                          std::string* error) {
+    if (!check_thread(error) || !collect(error)) return {};
+    if (!segment) {
+        fail(error, "The CUDA pool segment owner is null.");
+        return {};
+    }
+    if (!range_available(cuda_base, bytes, error)) return {};
+    if (!impl_->next_generation) {
+        fail(error, "The CUDA allocation generation exceeds its range.");
+        return {};
+    }
+    CudaAllocationInfo info{nullptr, cuda_base, bytes, impl_->next_generation++, impl_->ordinal,
+                            impl_->uuid, std::move(segment)};
+    auto allocation = std::shared_ptr<CudaAllocation>(new CudaAllocation(std::move(info), shared_from_this()),
+        [](CudaAllocation* value) { value->storage_->retire(value); });
+    impl_->allocations.emplace(cuda_base, Impl::AllocationRecord{allocation, bytes, allocation->info_.generation});
+    return allocation;
 }
 
 bool CudaStorage::resolve(const CudaTensorView& view, std::shared_ptr<void> retained_capsule,
@@ -347,7 +392,7 @@ bool CudaStorage::resolve(const CudaTensorView& view, std::shared_ptr<void> reta
     if (found == impl_->allocations.begin())
         return fail(error, "The CUDA allocation has no registered producer owner.");
     --found;
-    auto owner = found->second.lock();
+    auto owner = found->second.owner.lock();
     if (!owner) return fail(error, "The CUDA allocation has no live producer owner.");
     CudaViewRange range;
     if (!validate_cuda_view(owner->info(), view, binding_alignment, &range, error)) return false;
@@ -389,8 +434,10 @@ bool CudaStorage::collect(std::string* error) {
         }
         auto* next = retired->retired_next_;
         auto found = impl_->allocations.find(retired->info_.cuda_base);
-        if (found != impl_->allocations.end() && found->second.expired()) impl_->allocations.erase(found);
-        std::free(retired->info_.host_base);
+        if (found != impl_->allocations.end() && found->second.generation == retired->info_.generation &&
+            found->second.owner.expired())
+            impl_->allocations.erase(found);
+        if (!retired->info_.segment) std::free(retired->info_.host_base);
         {
             std::lock_guard<std::mutex> lock(impl_->retired_mutex);
             impl_->retired_bytes -= retired->info_.allocation_bytes;
@@ -429,7 +476,7 @@ uint64_t CudaStorage::pending_bytes() const {
 size_t CudaStorage::live_allocations() const {
     size_t count = 0;
     for (const auto& allocation : impl_->allocations)
-        if (!allocation.second.expired()) ++count;
+        if (!allocation.second.owner.expired()) ++count;
     return count;
 }
 

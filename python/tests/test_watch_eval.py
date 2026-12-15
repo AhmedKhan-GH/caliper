@@ -1975,6 +1975,50 @@ def test_late_eval_reply_keeps_its_wire_step(eval_env, evaluated_step):
         handle.remove()
 
 
+def test_full_eval_snapshots_are_replayed_only_by_the_service(eval_env):
+    server = caliper.serve(port=0)
+    handle = caliper.watch(nn.Sequential(nn.Linear(4, 3)), activations=False, groups=False)
+    service = eval_env.eval_service
+    view = "eval.output"
+    x = torch.ones(1, 4)
+    with eval_env.lock:
+        eval_env.state = C.RUN_RUNNING
+
+    def evaluate(tensor, step):
+        replies = []
+        service.submit(_eval_request(tensor), lambda *reply: replies.append(reply))
+        assert service.step(step) == 1
+        assert replies[0][0] == "ok", replies
+
+    async def subscribe(viewer):
+        await viewer.send(w.Subscribe(1, view, 301))
+        assert (await viewer.expect(w.ViewReply, lambda m: m.sub == 1)).error is None
+
+    async def go():
+        async with Viewer(server, EVAL_CAPS) as viewer:
+            evaluate(x, 4)
+            await viewer.expect(w.Views, lambda m: any(entry["name"] == view for entry in m.views))
+            await subscribe(viewer)
+            await until(lambda: service.pending)
+            assert service.step(5) == 0
+            cached = await viewer.expect(w.Snapshot, lambda m: m.sub == 1)
+            assert not server.ring.views[view].retained
+
+            evaluate(x + 1, 6)
+            await viewer.expect(w.Snapshot, lambda m: m.sub == 1 and m.seq > cached.seq)
+
+        service.close()
+        async with Viewer(server, EVAL_CAPS) as viewer:
+            await subscribe(viewer)
+            await viewer.drain()
+            assert not any(isinstance(m, w.Snapshot) and m.sub == 1 for m in viewer.seen)
+
+    try:
+        run(go())
+    finally:
+        handle.remove()
+
+
 def test_keyed_replies_reach_late_subscribers_of_each_view_while_paused(eval_env):
     torch.manual_seed(5)
     model = MnistNet()

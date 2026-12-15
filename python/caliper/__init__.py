@@ -842,17 +842,17 @@ def _list_offered(ring, entries) -> None:
     for an ``offer()`` after ``serve()`` and, from ``serve()``, for one before it: a viewer then
     sees them in VIEWS and subscribes before the script's first ``update()``, so that the first
     update takes the run's first frame. The offer comes from the registry, with no device work."""
-    take_call = getattr(ring, "take_call", None)
-    if take_call is None:
+    register_offer = getattr(ring, "register_offer", None)
+    if register_offer is None:
         return
     now = time.perf_counter()
     with LOCK:
         for e in entries:
             source = e.sources.get(e.state[2])
-            if e.name in ring.views or source is None or source.get is None:
+            if source is None or source.get is None:
                 continue
             call = _dataview.DataCall(e, source.name, None, e.options)
-            take_call(e.name, _dataview.net_plan(call), now, None)   # registers the view, takes nothing
+            register_offer(e.name, _dataview.net_plan(call), now)
 
 
 def update(name: str | None = None):

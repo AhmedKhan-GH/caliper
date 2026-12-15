@@ -968,7 +968,7 @@ def render_markdown(parsed: dict) -> str:
         "%s (%s)" % (md_code(cmd), md_code(target)) for cmd, target in sorted(py["scripts"].items())
     )
     py_interfaces = (
-        "Linux (`caliper._netio`), "
+        "Linux (`caliper._netio`, `caliper._live`, `caliper._producer`), "
         "macOS (`caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, `caliper-viewer`)"
     )
     if scripts_entries:
@@ -999,7 +999,7 @@ def render_markdown(parsed: dict) -> str:
         "",
         "The **`caliper` Python Package** (%s %s, Python %s) ships `caliper`, `caliper.agent`, `caliper.examples`, and `caliper.interp` from `pyproject.toml`."
         % (md_code(py_name), md_code(py_ver), md_code(py_req)),
-        "The Linux wheel includes `caliper._netio` as its only native extension.",
+        "The Linux wheel includes `caliper._netio`, `caliper._live`, and `caliper._producer`.",
         "The macOS wheel includes `caliper._native`, `caliper._live`, `caliper._netio`, `caliper._producer`, and `caliper/bin/caliper-viewer`.",
         "Both wheels include the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files.",
         "Both wheels include the WebAssembly views when those files are present at build time.",
