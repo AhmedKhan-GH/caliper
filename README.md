@@ -217,14 +217,14 @@ Select **Launch** to open **Model 3D** in the demo workspace. Caliper App starts
 ```sh
 . "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh"
 cd "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/repo"
-python scripts/capture.py --with-daam --no-export
+python scripts/capture.py --live --with-daam --no-export
 ```
 
 Attach to the live stream in **Sessions** (`F4`) without a demo relaunch. Open **Word Attribution** from **Instruments** during or after capture, because both instruments share one workspace capture.
 
 The 50-step Stable Diffusion 1.5 capture includes 51 U-Net evaluations. Model 3D shows 18 slabs for the input and U-Net activations, with a clean-image `x0` preview. Each slab shows its channel count and resolution. Use the scrub bar to select an evaluation. Word Attribution shows DAAM maps for the prompt words from the same capture.
 
-For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/9ed1b974f305408330ace30eeb30dd503495d9da/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
+For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/5d9c1b976618e7c845c1b0a914e14e62df01f8c1/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
 
 <p align="center">
   <img src="docs/assets/examples/stable-diffusion.jpg" width="100%" alt="Model 3D in Caliper App with the Stable Diffusion 1.5 U-Net. The view shows channel L2 norms on 18 slabs and shows 12 skip links. The scrub bar is at evaluation 51 of 51. The coral reef preview is at the lower left.">
