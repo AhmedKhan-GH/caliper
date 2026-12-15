@@ -214,20 +214,19 @@ def _wait_for(pred, timeout=10.0):
 
 
 def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
-    """serve() writes <app data>/streams/<pid>.json, owner-only, with the stream
-    URL and its token, which the app's session list (F4) reads; the view list
-    follows the views; close() removes it."""
+    """serve() publishes a private discovery record and updates its views."""
     data = tmp_path / "data"
     monkeypatch.setenv("CALIPER_DATA_DIR", str(data))
     assert _net.app_data_dir() == str(data)
-    path = data / "streams" / f"{os.getpid()}.json"
     s = caliper.serve()
     try:
-        assert path.is_file()
+        name = s.session if sys.platform == "linux" else str(os.getpid())
+        path = data / "streams" / f"{name}.json"
+        assert list((data / "streams").glob("*.json")) == [path]
         assert path.stat().st_mode & 0o777 == 0o600
         assert (data / "streams").stat().st_mode & 0o777 == 0o700
         info = json.loads(path.read_text())
-        assert info["version"] == 1
+        assert info["version"] == (2 if sys.platform == "linux" else 1)
         assert info["pid"] == os.getpid()
         assert info["host"] == socket.gethostname()
         assert info["session"] == s.session
@@ -239,8 +238,13 @@ def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
         assert info["stream_url"] == s.stream_url
         assert info["stream_url"].startswith(f"ws://127.0.0.1:{s.port}/v3/stream?token=")
         assert info["control"] is True
-        assert set(info) == {"version", "pid", "host", "session", "script", "start_unix_ms", "port",
-                             "stream_url", "control", "views"}
+        fields = {"version", "pid", "host", "session", "script", "start_unix_ms", "port",
+                  "stream_url", "control", "views"}
+        if sys.platform == "linux":
+            fields.update(("boot_id", "net_ns"))
+            assert info["boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            assert info["net_ns"] == Path("/proc/thread-self/ns/net").stat().st_ino
+        assert set(info) == fields
         # A new view reaches the file from the pump thread (a series registers
         # its view at once; a heatmap only once a viewer is attached).
         caliper.series(1.0, name="loss_s")
@@ -249,9 +253,11 @@ def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
     finally:
         s.close()
     assert not path.exists()
-    # A read-only server says so; a second serve() writes the file again.
     s = caliper.serve(control=False)
     try:
+        name = s.session if sys.platform == "linux" else str(os.getpid())
+        path = data / "streams" / f"{name}.json"
+        assert list((data / "streams").glob("*.json")) == [path]
         assert json.loads(path.read_text())["control"] is False
     finally:
         s.close()
@@ -273,7 +279,7 @@ def test_stream_file_is_never_written_through_a_shared_folder(mode, tmp_path, mo
     s = caliper.serve()
     try:
         assert target.read_text() == "untouched\n"
-        assert not (streams / f"{os.getpid()}.json").exists()
+        assert not list(streams.glob("*.json"))
         err = capfd.readouterr().err
         assert "the stream file is not written" in err and "0700" in err
         assert s.token not in err
@@ -281,6 +287,7 @@ def test_stream_file_is_never_written_through_a_shared_folder(mode, tmp_path, mo
         s.close()
 
 
+@pytest.mark.skipif(sys.platform == "linux", reason="fixed temporary name belongs to version 1")
 def test_stream_file_replaces_a_leftover_without_following_it(mode, tmp_path, monkeypatch):
     """In a folder of this user's alone, a leftover at the temporary name is
     removed and the file is made new, never written through."""
@@ -301,6 +308,114 @@ def test_stream_file_replaces_a_leftover_without_following_it(mode, tmp_path, mo
         assert target.read_text() == "untouched\n"
     finally:
         s.close()
+
+
+@pytest.fixture
+def linux_stream_record(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(tmp_path))
+    server = types.SimpleNamespace(identity={"id": "clp-fixture", "script": "train.py", "start_unix_ms": 1},
+                                   port=54321, stream_url="ws://127.0.0.1:54321/v3/stream?token=fixture",
+                                   control=False)
+    record = _net.StreamFile(server, _net._stream_scope())
+    assert record.write(())
+    try:
+        yield record
+    finally:
+        record.remove()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux owner locks")
+def test_stream_file_locks_both_inodes_before_replacement(linux_stream_record, monkeypatch):
+    import fcntl
+
+    record = linux_stream_record
+    path = Path(record.path)
+    replace = os.replace
+    checked = []
+
+    def check_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        if dst == path.name:
+            # The version 1 reader skips this name before it tests a PID.
+            assert src.startswith(f"{path.stem}.tmp.v2.")
+            assert ".json.tmp." not in src and not src.endswith(".json")
+            for name, directory in ((src, src_dir_fd), (dst, dst_dir_fd)):
+                with os.fdopen(os.open(name, os.O_RDWR, dir_fd=directory), "rb") as current:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            checked.append(dst)
+        return replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    monkeypatch.setattr(os, "replace", check_replace)
+    assert record.write(("second",))
+    assert checked == [path.name]
+    assert json.loads(path.read_text())["views"] == ["second"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux record names and ownership")
+def test_stream_file_collision_and_unowned_replacement(linux_stream_record, tmp_path):
+    record = linux_stream_record
+    original = Path(record.path)
+    other = _net.StreamFile(record.server, _net._stream_scope())
+    try:
+        assert other.path == record.path
+        assert other.write(("other",))
+        assert other.path != record.path
+        assert json.loads(original.read_text())["views"] == []
+        assert json.loads(Path(other.path).read_text())["views"] == ["other"]
+    finally:
+        other.remove()
+    assert not Path(other.path).exists()
+    assert original.exists()
+
+    replacement = tmp_path / "replacement"
+    replacement.write_text("other owner's file")
+    replacement.replace(original)
+    assert not record.write(("update",))
+    record.remove()
+    assert original.read_text() == "other owner's file"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux owner locks and fork")
+def test_stream_file_fork_child_releases_the_descriptor(linux_stream_record):
+    import errno
+    import fcntl
+    import signal
+
+    record = linux_stream_record
+    path = Path(record.path)
+    with record._lock:
+        fd = record._fd
+        assert fd is not None
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(5)
+            code = 1
+            try:
+                record.remove()
+                if not record.write(("fork child",)):
+                    try:
+                        os.fstat(fd)
+                    except OSError as e:
+                        code = int(e.errno != errno.EBADF)
+            finally:
+                os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    with path.open("r+b") as current:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(current, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert json.loads(path.read_text())["views"] == []
+    record.remove()
+    assert not path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux network namespace identity")
+def test_stream_file_without_network_identity_leaves_serve_working(mode, tmp_path, monkeypatch):
+    monkeypatch.setenv("CALIPER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(_net, "_stream_scope", lambda: None)
+    with caliper.serve() as server:
+        assert not server.closed and server.url.startswith("http://127.0.0.1:")
+        assert not list((tmp_path / "streams").glob("*.json"))
 
 
 def test_stream_file_failure_leaves_serve_working(mode, tmp_path, monkeypatch):
@@ -1428,10 +1543,17 @@ def test_connect_finds_the_hub(hub, monkeypatch, tmp_path):
 
 
 @needs_native
-def test_serve_and_connect_share_one_producer(hub):
+def test_serve_and_connect_share_one_producer(hub, monkeypatch):
     conn = caliper.connect(hub.url)
+    if sys.platform == "linux":
+        scope = _net._stream_scope()
+        assert scope is not None
+        monkeypatch.setattr(_net, "_stream_scope", lambda: None)
     server = caliper.serve()                                        # starts listening on the same producer
     assert conn.wait_connected() and server is _net._producer
+    if sys.platform == "linux":
+        info = json.loads(Path(server._stream_file.path).read_text())
+        assert (info["boot_id"], info["net_ns"]) == scope
     W = torch.randn(64, 64, device=DEV)
     show = lambda: caliper.show(W, name="w", rate=0)  # noqa: E731
     hub.wait_for(lambda m: isinstance(m, w.Views) and any(v["name"] == "w" for v in m.views), pump=show)

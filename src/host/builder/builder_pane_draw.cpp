@@ -1065,6 +1065,11 @@ void BuilderPane::draw_sources(const BlueprintRect& rect) {
         ImGui::SetCursorScreenPos(v2(rect.x, list_y));
         if (ImGui::BeginChild("##sources.list", v2(rect.w, std::max(1.0f, rect.bottom() - list_y)), ImGuiChildFlags_None,
                               ImGuiWindowFlags_NoBackground)) {
+            ImGuiWindow* list = ImGui::GetCurrentWindowRead();
+            // When the list fits, the rule beside it keeps the drag outside the rows.
+            d.item("scroll:sources",
+                   list->ScrollbarY ? ImGui::GetWindowScrollbarRect(list, ImGuiAxis_Y)
+                                    : ImRect(v2(list->InnerRect.Max.x, list->InnerRect.Min.y), list->InnerRect.Max));
             ImDrawList* ldl = ImGui::GetWindowDrawList();
             const float row = d.m.row;
             const float w = ImGui::GetContentRegionAvail().x;

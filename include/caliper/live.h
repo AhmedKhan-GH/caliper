@@ -575,7 +575,11 @@ typedef struct CaliperLiveSessionInfo {
     int32_t  protocol;
     /** The wall clock time of the opening of the session, in milliseconds since the Unix epoch. */
     uint64_t start_unix_ms;
-    /** The process id of a viewer with a fresh heartbeat, or 0. */
+    /**
+     * The viewer's process ID in its own PID namespace, or 0.
+     * On Linux the reader lock determines admission. The viewer supplies its ID on its first heartbeat.
+     * On macOS the viewer must have a fresh heartbeat.
+     */
     int32_t  viewer_pid;
     /** 1 when `protocol` equals `CALIPER_LIVE_PROTOCOL_VERSION`. */
     int32_t  compatible;
@@ -595,9 +599,9 @@ typedef struct CaliperLiveSessionInfo {
 const char* caliper_live_data_root(void);
 /**
  * List the live sessions under `<data_root>/live` in the default root, newest first.
- * The call reclaims stale files, which are files of a dead or reused process id. It unlinks their shared memory names
- * and removes the file, and it does not list them. Thus a trainer that a signal killed leaks nothing past the next
- * listing. The call fills `min(n, cap)` entries and returns the number `n` of sessions, or -1 with a reason in
+ * The call reclaims stale sessions when it can verify ownership. Linux checks the producer lock.
+ * A different shared memory mount or an unknown layout can prevent cleanup. macOS checks process identity.
+ * The call fills `min(n, cap)` entries and returns the number `n` of sessions, or -1 with a reason in
  * `caliper_live_last_error`. The argument `out` may be `NULL` when `cap` is 0. Any thread may call it.
  */
 int caliper_live_list_sessions(CaliperLiveSessionInfo* out, int cap);
@@ -630,7 +634,7 @@ int caliper_live_list_sessions_in(const char* data_root, CaliperLiveSessionInfo*
 int  caliper_core_live_attach(CaliperCore* core, const char* session);
 /**
  * Attach to the session of the process `pid`, found by its session file under `data_root`, with `NULL` for the
- * default root. Added in protocol v2.
+ * default root. On Linux, use the session token when the PID matches multiple sessions. Added in protocol v2.
  */
 int  caliper_core_live_attach_pid(CaliperCore* core, int32_t pid, const char* data_root);
 /** Defined as 1 when the header declares `caliper_core_live_attach_url`. */
@@ -692,12 +696,13 @@ typedef struct CaliperLiveStatus {
     uint64_t client_dropped;
     /** The number of updates that the viewer refused. */
     uint64_t errors;
-    /** The number of latency samples in the current window, which starts at the last reset. */
+    /** The number of local latency samples since the last reset. This is 0 for a network stream. */
     uint64_t latency_samples;
     /**
      * The median, the 95th percentile and the largest step-to-screen latency in milliseconds over the current
      * window. The latency is the viewer monotonic time when the update is encoded minus the `show()` stamp
-     * of the client. The frame that draws the update is committed in the same tick.
+     * of the client. The frame that draws the update is committed in the same tick. These fields are 0
+     * for a network stream.
      */
     double   latency_ms_median, latency_ms_p95, latency_ms_max;
     /** The frames per second over the current window. */
@@ -746,7 +751,7 @@ typedef struct CaliperLiveViewStatus {
     uint64_t    skipped;
     /** The number of snapshots that the client dropped for this view. */
     uint64_t    client_dropped;
-    /** The step-to-screen latency of the last update, in milliseconds. */
+    /** The step-to-screen latency of the last local update, in milliseconds, or 0 for a network stream. */
     double      latency_ms_last;
     /** The reason for the failure of the last update, or an empty string when it succeeded. */
     const char* error;
@@ -778,6 +783,7 @@ int  caliper_core_live_view_status(CaliperCore* core, int index, CaliperLiveView
  * Copy the raw samples of the current latency window, so call it before a reset. Each sample is a pair of the
  * viewer monotonic time in nanoseconds when the update was encoded and the step-to-screen latency in
  * milliseconds. Copy up to `cap` pairs and return the number copied. Either array may be `NULL` to count only.
+ * A network stream has no samples.
  */
 size_t caliper_core_live_window_latencies(CaliperCore* core, uint64_t* t_ns, double* lat_ms, size_t cap);
 
