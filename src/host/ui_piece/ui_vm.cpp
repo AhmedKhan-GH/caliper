@@ -4657,7 +4657,6 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
         impl_->diagnostic = checked.diagnostic;
         return false;
     }
-    const auto* bytecode = &checked.bytecode;
 #else
     const auto bytecode = ui_bytecode_cache.load(source, lim.max_source_bytes, piece, impl_->diagnostic);
     if (!bytecode) return false;
@@ -4715,8 +4714,13 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     const int load_rc = luau_load(
         impl_->T,
         kUiChunkName,
+#ifdef __EMSCRIPTEN__
+        checked.bytecode.data(),
+        checked.bytecode.size(),
+#else
         bytecode->data(),
         bytecode->size(),
+#endif
         0);
     if (load_rc != 0) {
         impl_->diagnostic = impl_->classify_runtime_error(LUA_ERRRUN, impl_->T);
