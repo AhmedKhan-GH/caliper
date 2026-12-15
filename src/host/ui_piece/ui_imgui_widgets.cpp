@@ -1817,7 +1817,7 @@ bool ImGuiUiBackend::selectable(std::string_view label, bool selected) {
 
 void ImGuiUiBackend::progress_bar(float fraction, std::optional<std::string_view> label) {
     before_item();
-    caliper_host::ViewLoading::note_panel_loading_surface(true);
+    caliper_host::ViewLoading::note_panel_loading_surface();
     const float clamped = std::isnan(fraction)
         ? 0.0f
         : std::max(0.0f, std::min(1.0f, fraction));

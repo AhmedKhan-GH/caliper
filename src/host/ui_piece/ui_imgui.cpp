@@ -1640,12 +1640,17 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
                            const caliper::LoadStage* work, bool held) {
     const auto* run_stage = caliper_host::ViewLoading::panel_run_stage();
     const bool prefer_run_stage = run_stage != nullptr && (!work || work->id == caliper::LoadStageId::frame);
+    const auto* run = gate.unavailable ? caliper_host::LoadingRun::snapshot() : nullptr;
+    const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
+    const bool active_launch =
+        gate.unavailable && !gate.fault && phase != caliper::RunPhase::ended && prefer_run_stage && run_stage->active_run;
     if (work) caliper_host::ViewLoading::observe(*work, held);
-    if (!gate.unavailable && prefer_run_stage) caliper_host::ViewLoading::observe(run_stage->stage, held);
+    if (prefer_run_stage && (!gate.unavailable || active_launch))
+        caliper_host::ViewLoading::observe(run_stage->stage, held);
     caliper_host::ViewLoading::observe(gate, held);
     if (held && !gate.unavailable) return;
     if (!gate.unavailable && caliper_host::ViewLoading::project()) {
-        caliper_host::ViewLoading::note_panel_loading_surface(false);
+        caliper_host::ViewLoading::note_panel_loading_surface();
         return;
     }
     if (!caliper_host::ViewLoading::project()) {
@@ -1656,19 +1661,14 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     }
     if (gate.unavailable) {
         // The page's run decides what a source without data means: a run to wait for, or a run that ended without it.
-        const auto* run = caliper_host::LoadingRun::snapshot();
-        const caliper::RunPhase phase = run ? caliper::run_phase(run->attached, run->state) : caliper::RunPhase::none;
-        const bool active_launch =
-            !gate.fault && phase != caliper::RunPhase::ended && run_stage != nullptr && run_stage->active_run;
         if (!active_launch) {
             draw_load_surface(rect_min, rect_max,
                               {caliper::source_gate_title(gate, phase), caliper::source_gate_detail(gate, phase), 0, 0, false, true},
                               look);
             return;
         }
-        if (prefer_run_stage) caliper_host::ViewLoading::observe(run_stage->stage, held);
         if (caliper_host::ViewLoading::project()) {
-            caliper_host::ViewLoading::note_panel_loading_surface(false);
+            caliper_host::ViewLoading::note_panel_loading_surface();
             return;
         }
     }
@@ -1706,7 +1706,7 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
 
 void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
                        const caliper_host::LoadSurface& surface, const UiLookColors& look) {
-    caliper_host::ViewLoading::note_panel_loading_surface(!surface.stopped);
+    caliper_host::ViewLoading::note_panel_loading_surface();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float width = std::max(1.0f, std::min(360.0f, rect_max.x - rect_min.x - 32.0f));
     const float x = rect_min.x + (rect_max.x - rect_min.x - width) * 0.5f;
@@ -1774,7 +1774,7 @@ void draw_ui_recompute_bar(ImVec2 rect_min, ImVec2 rect_max,
                            ImDrawList* dl = nullptr) {
     if (!dl) dl = ImGui::GetWindowDrawList();
     if (!dl || rect_max.x - rect_min.x < 8.0f || rect_max.y - rect_min.y < 8.0f) return;
-    caliper_host::ViewLoading::note_panel_loading_surface(true);
+    caliper_host::ViewLoading::note_panel_loading_surface();
     const float s = look.text_scale > 0.0f ? look.text_scale : 1.0f;
     const float h = std::max(2.0f, std::round(3.0f * s));
     const ImVec2 start = rect_min;
@@ -1806,7 +1806,7 @@ void draw_ui_error_card(
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (!dl)
         return;
-    caliper_host::ViewLoading::note_panel_loading_surface(false);
+    caliper_host::ViewLoading::note_panel_loading_surface();
 
     const ImU32 ground = look.ground ? look.ground : sternbild::col::ground;
     const ImU32 plate = look.plate ? look.plate : sternbild::col::plate;
@@ -1947,7 +1947,7 @@ bool draw_ui_foreign_review_card(
     const float h = rect_max.y - rect_min.y;
     if (w <= 1.0f || h <= 1.0f)
         return false;
-    caliper_host::ViewLoading::note_panel_loading_surface(false);
+    caliper_host::ViewLoading::note_panel_loading_surface();
 
     const ImU32 ground = look.ground ? look.ground : sternbild::col::ground;
     const ImU32 deep = look.deep ? look.deep : sternbild::col::deep;

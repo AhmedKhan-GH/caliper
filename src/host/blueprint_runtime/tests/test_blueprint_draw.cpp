@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -34,6 +35,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -130,6 +132,7 @@ struct HeadlessDrawUi {
     ImGuiContext* ctx = nullptr;
     ImPlotContext* plot = nullptr;
     ImPlot3DContext* plot3d = nullptr;
+    ImFontAtlas* shared_atlas = nullptr;
     bool owns_atlas = false;
     bool owns_fonts = false;
     BlueprintLook look;
@@ -140,6 +143,7 @@ struct HeadlessDrawUi {
         prev_plot = ImPlot::GetCurrentContext();
         prev_plot3d = ImPlot3D::GetCurrentContext();
         ImFontAtlas* shared = sternbild::fonts().ok() ? sternbild::fonts().ui->OwnerAtlas : nullptr;
+        shared_atlas = shared;
         owns_atlas = (shared == nullptr);
         ctx = ImGui::CreateContext(shared);
         ImGui::SetCurrentContext(ctx);
@@ -202,10 +206,12 @@ struct HeadlessDrawUi {
         ImGui::End();
         ImGui::Render();
         for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+            const bool is_shared_gpu = !owns_atlas && shared_atlas && shared_atlas->TexList.contains(tex);
+            if (is_shared_gpu) continue;
             if (tex->Status == ImTextureStatus_WantCreate ||
-                (owns_atlas && tex->Status == ImTextureStatus_WantUpdates)) {
+                tex->Status == ImTextureStatus_WantUpdates) {
                 if (tex->TexID == ImTextureID_Invalid)
-                    tex->SetTexID(static_cast<ImTextureID>(static_cast<intptr_t>(1)));
+                    tex->SetTexID(static_cast<ImTextureID>(reinterpret_cast<std::uintptr_t>(tex)));
                 tex->SetStatus(ImTextureStatus_OK);
             } else if (tex->Status == ImTextureStatus_WantDestroy) {
                 tex->SetTexID(ImTextureID_Invalid);
@@ -488,6 +494,12 @@ TEST_CASE("draw: one loading bar per view across launch, data wait, scan, refine
         rs.active_run = true;
         CHECK(format_panel_run_reason(rs) == "Starting model process \xC2\xB7 2.2 s");
 
+        rs.elapsed_s = 59.94;
+        CHECK(format_panel_run_reason(rs) == "Starting model process \xC2\xB7 59.9 s");
+
+        rs.elapsed_s = 59.96;
+        CHECK(format_panel_run_reason(rs) == "Starting model process \xC2\xB7 1m 00s");
+
         rs.stage = {caliper::LoadStageId::model, "Loading weights", caliper::LoadUnits{1, 3}};
         rs.elapsed_s = 65.0;
         CHECK(format_panel_run_reason(rs) == "Loading weights, 1 of 3 \xC2\xB7 1m 05s");
@@ -600,8 +612,10 @@ return {
         CHECK(text.find('(') == std::string::npos);
     }
     {
-        // Stock series with unavailable pre-attach source_gate during active launch.
+        // Stock series with unavailable pre-attach source_gate and PanelStateKind::offline
+        // (matching prepare_panel on kResolveUnavailable) during active launch.
         BlueprintPanelView view = make_ready_series("series_launch_preattach");
+        view.data.state = {PanelStateKind::offline, "Source offline", "loss"};
         view.source_gate.total = 1;
         view.source_gate.ready = 0;
         view.source_gate.unavailable = true;
@@ -609,7 +623,9 @@ return {
         view.source_gate.missing = "loss";
         view.source_gate.sources = {{"loss", caliper::SourceState::unavailable}};
         view.progress = make_launch_progress(false);
+        const ViewLoading::Reports before = ViewLoading::reports();
         const BlueprintPanelFrame frame = draw_panel(view);
+        CHECK(ViewLoading::reports().waits == before.waits + 1);
         const ImDrawData* dd = ImGui::GetDrawData();
         CHECK(count_loading_bars_in_rect(dd, frame.content, ui.look) == 1);
         const std::string text = extract_text_in_rect(dd, frame.content, ui.look);
@@ -662,10 +678,11 @@ return {
         }
     }
     {
-        // ViewLoading::project() == true suppresses panel bars and observes the launch stage.
+        // ViewLoading::project() == true suppresses panel bars and observes the launch stage and gate.
         for (const int mode : {0, 1, 2}) {
             CAPTURE(mode);
             std::optional<caliper::LoadStage> observed;
+            bool has_gate = false;
             BlueprintPanelFrame frame;
             ui.frame([&](const ImRect& area) {
                 ViewLoading project(true, true);
@@ -689,6 +706,7 @@ return {
                     ImGui::PopID();
                 } else {
                     BlueprintPanelView view = make_ready_series(mode == 1 ? "proj_series_pending" : "proj_series_pre");
+                    if (mode == 2) view.data.state = {PanelStateKind::offline, "Source offline", "loss"};
                     view.source_gate.total = 1;
                     view.source_gate.missing = "loss";
                     view.source_gate.unavailable = (mode == 2);
@@ -699,12 +717,43 @@ return {
                     frame = draw_blueprint_panel(view, area, ui.look, *ui.textures);
                     ImGui::PopID();
                 }
+                has_gate = (project.gate() != nullptr);
                 observed = project.stage();
             });
             CHECK(count_loading_bars_in_rect(ImGui::GetDrawData(), frame.content, ui.look) == 0);
+            CHECK(has_gate);
             REQUIRE(observed.has_value());
             CHECK(observed->id == caliper::LoadStageId::python);
             CHECK(observed->label == "Starting model process");
+        }
+        // Without an active launch stage, an unavailable gate keeps project.gate() == nullptr.
+        {
+            bool has_gate = true;
+            std::optional<caliper::LoadStage> observed;
+            BlueprintPanelFrame frame;
+            ui.frame([&](const ImRect& area) {
+                ViewLoading project(true, true);
+                BlueprintPanelView view = make_ready_series("proj_series_offline_no_launch");
+                view.data.state = {PanelStateKind::offline, "Source offline", "loss"};
+                view.source_gate.total = 1;
+                view.source_gate.missing = "loss";
+                view.source_gate.unavailable = true;
+                view.source_gate.sources = {{"loss", caliper::SourceState::unavailable}};
+                PanelProgress first_frame;
+                first_frame.active = true;
+                first_frame.label = "Rendering first frame";
+                view.progress = first_frame;
+                ImGui::PushID(view.data.id.c_str());
+                frame = draw_blueprint_panel(view, area, ui.look, *ui.textures);
+                ImGui::PopID();
+                has_gate = (project.gate() != nullptr);
+                observed = project.stage();
+            });
+            CHECK_FALSE(has_gate);
+            CHECK_FALSE(observed.has_value());
+            CHECK(count_loading_bars_in_rect(ImGui::GetDrawData(), frame.content, ui.look) == 0);
+            CHECK(extract_text_in_rect(ImGui::GetDrawData(), frame.content, ui.look).find("Waiting for Data") !=
+                  std::string::npos);
         }
     }
 
@@ -889,6 +938,93 @@ return {
         });
         CHECK(has_bar_widget);
         CHECK(count_loading_bars_in_rect(ImGui::GetDrawData(), frame.content, ui.look) == 1);
+    }
+    {
+        // UiPanelHost::Mode::Live runs ImGuiUiBackend::progress_bar on a worker thread off the
+        // display thread; both launch before first frame and published ui.progress_bar with active
+        // PanelProgress must render 1 loading bar.
+        caliper_ui::UiPanelHost live_host(caliper_ui::UiPanelHost::Mode::Live);
+        live_host.set_piece("live_refine_ui", "live_refine_ui", R"luau(
+--!strict
+return {
+    draw = function(_ctx: UiContext): ()
+        ui.progress_bar(0.5, "Live refine 1/2")
+    end,
+}
+)luau");
+
+        caliper_ui::UiFrameInput input;
+        input.panel_id = "ui_live_refine";
+        caliper_ui::UiPanelDrawOutput last_out;
+
+        BlueprintPanelView view;
+        view.data.id = "ui_live_panel";
+        view.data.title = "Live Panel";
+        view.data.primitive = blueprint::Primitive::ui;
+        view.progress = make_launch_progress(true);
+        view.ui = [&](const ImRect& area, const BlueprintLook& look) {
+            ++input.frame;
+            input.width = area.GetWidth();
+            input.height = area.GetHeight();
+            last_out = live_host.draw(area.Min, area.Max, input, blueprint_to_ui_look(look));
+            return true;
+        };
+
+        // Pre-attach (unavailable) and pending launch before first frame: 1 loading bar each.
+        for (const caliper::SourceState src_state :
+             {caliper::SourceState::unavailable, caliper::SourceState::pending}) {
+            CAPTURE(static_cast<int>(src_state));
+            input.bound_sources = {{"loss", "loss", src_state, {}}};
+            const BlueprintPanelFrame launch_frame = draw_panel(view);
+            const ImDrawData* dd = ImGui::GetDrawData();
+            CHECK(src_state == caliper::SourceState::unavailable ? last_out.empty_state : last_out.loading);
+            CHECK(count_loading_bars_in_rect(dd, launch_frame.content, ui.look) == 1);
+            const std::string text = extract_text_in_rect(dd, launch_frame.content, ui.look);
+            CHECK(text.find("View Loading") != std::string::npos);
+            CHECK(text.find(expected_launch_reason) != std::string::npos);
+            CHECK(text.find("2.2s") == std::string::npos);
+            CHECK(text.find('(') == std::string::npos);
+        }
+
+        // Source becomes ready; wait for the worker thread to publish ui.progress_bar while
+        // non-error PanelProgress remains active.
+        input.step = 1;
+        input.cursor.step = 1;
+        input.cursor.latest = 1;
+        input.cursor.live = true;
+        input.bound_sources = {{"loss", "loss", caliper::SourceState::ready, 1}};
+        PanelProgress live_refine_prog;
+        live_refine_prog.active = true;
+        live_refine_prog.translucent = true;
+        live_refine_prog.stage = "running";
+        live_refine_prog.label = "Refining 1/2";
+        live_refine_prog.done = 1;
+        live_refine_prog.total = 2;
+        view.progress = live_refine_prog;
+
+        BlueprintPanelFrame live_frame;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline) {
+            live_frame = draw_panel(view);
+            CHECK(count_loading_bars_in_rect(ImGui::GetDrawData(), live_frame.content, ui.look) == 1);
+            if (!last_out.loading && last_out.frames > 0) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE_MESSAGE(last_out.error.ok(), last_out.error.message);
+        REQUIRE_FALSE(last_out.loading);
+        REQUIRE(last_out.frames > 0);
+        const bool has_live_bar_widget =
+            std::any_of(last_out.widgets.begin(), last_out.widgets.end(), [](const auto& w) {
+                return w.kind == "progress_bar" && w.label == "Live refine 1/2";
+            });
+        CHECK(has_live_bar_widget);
+        CHECK(count_loading_bars_in_rect(ImGui::GetDrawData(), live_frame.content, ui.look) == 1);
+
+        // Opaque non-error PanelProgress over the published Mode::Live frame still renders 1 bar.
+        live_refine_prog.translucent = false;
+        view.progress = live_refine_prog;
+        const BlueprintPanelFrame opaque_live_frame = draw_panel(view);
+        CHECK(count_loading_bars_in_rect(ImGui::GetDrawData(), opaque_live_frame.content, ui.look) == 1);
     }
     {
         BlueprintPanelView view = make_ready_series("series_refine");
@@ -1090,14 +1226,53 @@ return {
         CHECK(text.find("Starting model process") == std::string::npos);
     }
     {
-        // PanelStateKind::error keeps its text with 0 loading bars.
-        BlueprintPanelView view = make_ready_series("series_panel_error");
-        view.data.state = {PanelStateKind::error, "Resolution failed", "source broken"};
-        const BlueprintPanelFrame frame = draw_panel(view);
-        const ImDrawData* dd = ImGui::GetDrawData();
-        CHECK(count_loading_bars_in_rect(dd, frame.content, ui.look) == 0);
-        const std::string text = extract_text_in_rect(dd, frame.content, ui.look);
-        CHECK(text.find("Resolution failed") != std::string::npos);
+        // PanelStateKind::error, query_error, mismatch, and too_large keep their error text
+        // with 0 loading bars even when non-error PanelProgress (opaque or translucent) is active.
+        struct ErrorCase {
+            PanelStateKind kind;
+            const char* id;
+            const char* label;
+            const char* detail;
+        };
+        const ErrorCase cases[] = {
+            {PanelStateKind::error, "series_panel_error", "Resolution failed", "source broken"},
+            {PanelStateKind::query_error, "series_panel_query_error", "Query error", "timeout"},
+            {PanelStateKind::mismatch, "series_panel_mismatch", "Transform error", "bad rank"},
+            {PanelStateKind::too_large, "series_panel_too_large", "Data too large", "100M rows"},
+        };
+        for (const ErrorCase& ec : cases) {
+            CAPTURE(ec.id);
+            for (const int mode : {0, 1, 2}) {
+                CAPTURE(mode);
+                BlueprintPanelView view = make_ready_series(ec.id);
+                view.data.state = {ec.kind, ec.label, ec.detail};
+                if (mode == 1) view.progress = make_launch_progress(false);
+                else if (mode == 2) view.progress = make_launch_progress(true);
+                const BlueprintPanelFrame frame = draw_panel(view);
+                const ImDrawData* dd = ImGui::GetDrawData();
+                CHECK(count_loading_bars_in_rect(dd, frame.content, ui.look) == 0);
+                const std::string text = extract_text_in_rect(dd, frame.content, ui.look);
+                CHECK(text.find(ec.label) != std::string::npos);
+                CHECK(text.find(ec.detail) != std::string::npos);
+                CHECK(text.find("Starting model process") == std::string::npos);
+            }
+        }
+
+        // An incomplete source_gate (such as kResolveWaiting fallback to PanelStateKind::error)
+        // still receives panel_run_stage inside draw_ui_loading_state.
+        BlueprintPanelView waiting_err = make_ready_series("series_resolve_waiting");
+        waiting_err.data.state = {PanelStateKind::error, "Data error", "resolve.waiting"};
+        waiting_err.source_gate.total = 1;
+        waiting_err.source_gate.ready = 0;
+        waiting_err.source_gate.missing = "loss";
+        waiting_err.source_gate.sources = {{"loss", caliper::SourceState::pending}};
+        waiting_err.progress = make_launch_progress(false);
+        const BlueprintPanelFrame wf = draw_panel(waiting_err);
+        const ImDrawData* wdd = ImGui::GetDrawData();
+        CHECK(count_loading_bars_in_rect(wdd, wf.content, ui.look) == 1);
+        const std::string wtext = extract_text_in_rect(wdd, wf.content, ui.look);
+        CHECK(wtext.find("View Loading") != std::string::npos);
+        CHECK(wtext.find(expected_launch_reason) != std::string::npos);
     }
 }
 

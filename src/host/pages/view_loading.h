@@ -34,14 +34,12 @@ public:
         PanelScope& operator=(const PanelScope&) = delete;
 
         bool drew_loading_surface() const { return drew_loading_surface_; }
-        bool drew_progress_bar() const { return drew_progress_bar_; }
 
     private:
         friend class ViewLoading;
         PanelScope* previous_;
         const PanelRunStage* run_stage_;
         bool drew_loading_surface_ = false;
-        bool drew_progress_bar_ = false;
     };
 
     explicit ViewLoading(bool collect, bool project = false)
@@ -61,10 +59,8 @@ public:
     static const PanelRunStage* panel_run_stage() {
         return current_panel_ ? current_panel_->run_stage_ : nullptr;
     }
-    static void note_panel_loading_surface(bool with_bar = true) {
-        if (!current_panel_) return;
-        current_panel_->drew_loading_surface_ = true;
-        if (with_bar) current_panel_->drew_progress_bar_ = true;
+    static void note_panel_loading_surface() {
+        if (current_panel_) current_panel_->drew_loading_surface_ = true;
     }
 
     // What the views of this thread reported since the thread began.
@@ -175,10 +171,11 @@ inline std::string format_panel_run_reason(const ViewLoading::PanelRunStage& rs)
     }
     if (std::isfinite(rs.elapsed_s) && rs.elapsed_s >= 0.0) {
         char buf[48];
-        if (rs.elapsed_s < 60.0) {
-            std::snprintf(buf, sizeof buf, "%.1f s", rs.elapsed_s);
+        const double rounded_tenths = std::round(rs.elapsed_s * 10.0) / 10.0;
+        if (rounded_tenths < 60.0) {
+            std::snprintf(buf, sizeof buf, "%.1f s", rounded_tenths);
         } else {
-            const long long total = static_cast<long long>(std::floor(std::min(rs.elapsed_s, 1e12)));
+            const long long total = static_cast<long long>(std::floor(std::min(rounded_tenths, 1e12)));
             std::snprintf(buf, sizeof buf, "%lldm %02llds", total / 60, total % 60);
         }
         return base.empty() ? std::string(buf) : (base + " \xC2\xB7 " + buf);

@@ -152,6 +152,11 @@ void draw_held_title_mark(const ImRect& header, const std::string& title, std::o
     dl->PopClipRect();
 }
 
+bool is_panel_error_state(PanelStateKind state) {
+    return state == PanelStateKind::error || state == PanelStateKind::query_error ||
+           state == PanelStateKind::mismatch || state == PanelStateKind::too_large;
+}
+
 ViewLoading::PanelRunStage to_panel_run_stage(const PanelProgress& prog) {
     const auto id = prog.stage == "starting" ? caliper::LoadStageId::python :
                     prog.stage == "weights" ? caliper::LoadStageId::model :
@@ -1685,7 +1690,8 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     bool has_progress =
         view.progress && view.progress->active && state != PanelStateKind::offline && state != PanelStateKind::missing;
     std::optional<ViewLoading::PanelRunStage> panel_run_stage;
-    if (has_progress && !view.progress->error) panel_run_stage = to_panel_run_stage(*view.progress);
+    if (view.progress && view.progress->active && !view.progress->error && state != PanelStateKind::missing)
+        panel_run_stage = to_panel_run_stage(*view.progress);
     ViewLoading::PanelScope panel_scope(panel_run_stage ? &*panel_run_stage : nullptr);
 
     if (view.data.state.kind == PanelStateKind::waiting) {
@@ -1697,6 +1703,9 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     if (view.data.primitive != blueprint::Primitive::ui && !view.source_gate.complete() && !view.held_sources) {
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, view.source_gate, to_ui_look(L));
         return f;
+    }
+    if (has_progress && !view.progress->error && is_panel_error_state(state)) {
+        has_progress = false;
     }
     const bool keep_widget_surface =
         view.data.primitive == blueprint::Primitive::scene ||
