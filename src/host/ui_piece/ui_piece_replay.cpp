@@ -300,6 +300,10 @@ void compose_anchor(Destination& destination, ImDrawList& anchor, ImVector<ImDra
             continue;
 
         append_commands(destination, body, anchor, begin, i);
+        if (!cmd.UserCallbackData) {
+            begin = i + 1;
+            continue;
+        }
         const auto& placement = *static_cast<const Placement*>(cmd.UserCallbackData);
         ImDrawList* last_body = nullptr;
         for (const CapturedList& captured : placement.frame->lists) {
@@ -682,28 +686,46 @@ bool UiPieceReplay::uploads_ready() const {
     });
 }
 
-bool UiPieceReplay::replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImRect& body_clip,
-                           const ImRect& surface_clip) const {
-    if (!data_ || !anchor)
-        return false;
-    const auto destination = data_->destination.lock();
-    if (!destination || destination->context != ImGui::GetCurrentContext())
-        return false;
-    // Render omits hidden windows and their child draw lists.
+namespace {
+bool visible_window(const ImGuiWindow* anchor) {
     for (const ImGuiWindow* window = anchor; window; window = window->ParentWindow) {
-        if (!window->Active || window->Hidden)
-            return false;
-        if (!(window->Flags & ImGuiWindowFlags_ChildWindow))
-            break;
+        if (!window->Active || window->Hidden) return false;
+        if (!(window->Flags & ImGuiWindowFlags_ChildWindow)) break;
     }
-    if (data_->lists.empty())
-        return true;
+    return anchor != nullptr;
+}
+}  // namespace
 
+UiPieceReplay::Anchor UiPieceReplay::reserve(ImGuiWindow* window, ImVec2 origin, ImRect clip, ImRect surface) {
+    window->DrawList->AddCallback(draw_anchor, nullptr);
+    // AddCallback leaves one empty command for the next item.
+    return {window, origin, clip, surface, window->DrawList->CmdBuffer.Size - 2};
+}
+
+bool UiPieceReplay::Anchor::visible() const {
+    return visible_window(window) && has_area(clip);
+}
+
+bool UiPieceReplay::fits(const Anchor& anchor) const {
+    if (!anchor.visible() || !belongs_to(ImGui::GetCurrentContext()) || !cacheable()) return false;
+    const auto& commands = anchor.window->DrawList->CmdBuffer;
+    return anchor.command >= 0 && anchor.command < commands.Size &&
+           commands[anchor.command].UserCallback == draw_anchor;
+}
+
+void UiPieceReplay::install(const Anchor& anchor) const {
+    const auto destination = data_->destination.lock();
     if (!data_->textures.empty())
         frame_textures().insert(data_->textures.begin(), data_->textures.end());
     destination->placements.push_back(std::make_unique<Placement>(
-        Placement{data_, content_origin, body_clip, surface_clip, popups_dismissed_, overlays_dismissed_}));
-    anchor->DrawList->AddCallback(draw_anchor, destination->placements.back().get());
+        Placement{data_, anchor.origin, anchor.clip, anchor.surface, popups_dismissed_, overlays_dismissed_}));
+    anchor.window->DrawList->CmdBuffer[anchor.command].UserCallbackData = destination->placements.back().get();
+}
+
+bool UiPieceReplay::replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImRect& body_clip,
+                           const ImRect& surface_clip) const {
+    if (!belongs_to(ImGui::GetCurrentContext()) || !visible_window(anchor)) return false;
+    if (!data_->lists.empty()) install(reserve(anchor, content_origin, body_clip, surface_clip));
     return true;
 }
 

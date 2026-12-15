@@ -34,6 +34,8 @@ public:
     // The display may inspect only accepted hit data while the producer draws.
     void collect_live(ImGuiContext& host, bool clipped);
     std::uint64_t dismissal() const;
+    bool pending_action() const;
+    void cancel_actions();
     static void claim_control(ImGuiContext& host);
 
     // Route input before private NewFrame.
@@ -41,7 +43,7 @@ public:
     // Call with the private context current, after BeginChild and before its widgets.
     void prepare_body(ImGuiContext& piece, ImGuiWindow& child);
     // Call after private Render with the host current. Pass publish=false for an undisplayed result.
-    void finish(ImGuiContext& host, ImGuiContext& piece, bool publish = true);
+    void finish(ImGuiContext& host, ImGuiContext& piece, bool publish = true, ImGuiWindow* anchor = nullptr);
 
     // Publish only the popup rectangles from the accepted replay. Tooltips pass input through.
     void accept_hits(const std::vector<HitRect>& popups, UiPiecePopup popup);

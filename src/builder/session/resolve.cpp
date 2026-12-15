@@ -16,6 +16,7 @@
 #include <set>
 #include <variant>
 
+#include "retained_evaluation.h"
 #include "util.h"
 
 namespace caliper_builder {
@@ -312,6 +313,29 @@ Error select_evaluation(const Chain& chain, ChainValue& value) {
     return {};
 }
 
+// Pin both halves for one held UI response. Only catalogs claimed by
+// the native pair owner have a selection, which can itself be empty.
+struct HeldEvaluations {
+    std::optional<AcceptedEvaluations::Selection> selected;
+
+    bool matches(const Chain& chain, const ChainContext* ctx) {
+        if (!ctx || !ctx->history || ctx->cursor_live || chain.evaluation_role.empty() ||
+            chain.path.size() != 1 || !chain.path.front()->transforms.empty() ||
+            chain.path.front()->history.value_or(0) <= 0) return false;
+        if (!selected) selected = AcceptedEvaluations::select(*ctx->history, chain.catalog, ctx->cursor_step);
+        return selected && (chain.catalog == selected->full || chain.catalog == selected->scores);
+    }
+
+    // A terminal receipt can change the answer without another packet.
+    std::uint64_t generation(std::uint64_t raw) const {
+        if (!selected) return raw;
+        if (!selected->pair) return mix_generation(raw, 0);
+        const auto& pair = *selected->pair;
+        return mix_generation(mix_generation(raw, std::hash<std::string>{}(pair.full_id)),
+                              std::hash<std::string>{}(pair.scores_id));
+    }
+};
+
 class PanelResolver {
 public:
     PanelResolver(const blueprint::Blueprint& s, LoaderStore& store, const ResolveLimits& limits, DataSources* sources,
@@ -404,7 +428,7 @@ public:
         if (out.error) out.slots.clear();
         std::vector<std::string> bindings;
         for (const BoundSlot& b : bound) bindings.push_back(b.binding);
-        out.generation = panel_mix(served, generation, history, ctx,
+        out.generation = panel_mix(served, held_.generation(generation), history, ctx,
                                    reference_versions(blueprint_, *panel, bindings, ctx, sources_));
         return out;
     }
@@ -823,7 +847,13 @@ private:
                 if (history_depth(blueprint_, **it) > 0) keeper = *it;
             std::optional<std::pair<std::int64_t, TensorData>> kept;
             std::size_t first_transform = 0;
-            if (!chain.evaluation_role.empty()) {
+            if (keep_ui_frame && held_.matches(chain, &chain_)) {
+                const auto& pair = held_.selected->pair;
+                if (!pair) return Error(caliper_codes::kResolveWaiting,
+                                        "No kept evaluation at or before this cursor.", bound);
+                if (chain.catalog == held_.selected->full) kept.emplace(pair->full_step, pair->full);
+                else kept.emplace(pair->scores_step, pair->scores);
+            } else if (!chain.evaluation_role.empty()) {
                 auto retained = sources_->read_evaluation(*chain_.history, chain.catalog, chain_.cursor_step);
                 if (retained) {
                     if (keeper && retained->rank > static_cast<std::size_t>(history_depth(blueprint_, *keeper)))
@@ -1047,6 +1077,7 @@ private:
     const ResolveLimits& limits_;
     DataSources* sources_ = nullptr;
     ChainContext chain_;
+    HeldEvaluations held_;
     bool chain_given_ = false;   // a caller's context, not the default one
     std::map<std::string, std::set<std::string>> needed_;  // by tabular root
     std::set<std::string> whole_;                          // tabular roots read whole
@@ -1074,15 +1105,18 @@ std::uint64_t panel_generation(const blueprint::Blueprint& s, std::string_view p
     bool served = false;
     bool history = false;
     std::uint64_t generation = 0;
+    HeldEvaluations held;
     for (const std::string& b : bindings) {
         const Chain c = chain_of(s, split_binding(b).source, &sources);
         if (c.path.empty()) continue;
         history = history || reads_kept_steps(s, c);
         if (!is_served(c.kind)) continue;
         served = true;
+        if (panel->primitive == blueprint::Primitive::ui) held.matches(c, chain);
         generation = mix_generation(generation, sources.generation(c.catalog));
     }
-    return panel_mix(served, generation, history, chain, reference_versions(s, *panel, bindings, chain, &sources));
+    return panel_mix(served, held.generation(generation), history, chain,
+                     reference_versions(s, *panel, bindings, chain, &sources));
 }
 
 PanelData resolve_panel(const blueprint::Blueprint& s, std::string_view panel_id, LoaderStore& store,

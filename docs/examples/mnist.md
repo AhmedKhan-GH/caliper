@@ -177,7 +177,9 @@ python -m caliper.examples.mnist --mode app
 caliper --workspace examples/mnist
 ```
 
-One additional part in `examples/mnist/instruments/`, **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`), evaluates custom inputs through `run.eval` with five versioned pieces in `examples/mnist/pieces/`. It lets a person sketch or erase a `28x28` digit on a 2-D vector surface (`digit_draw_pad@4`). The pad centers each stamp. It sends a centered copy of each stroke to the model and keeps the ink under the pointer. Select **Center** to move the ink to the center of the pad. Three linked panels (`conv_layer_maps@2`, `pool_and_channel_detail@2`, and `dense_layer_response@2`) show the `conv1`, `conv2`, `pool1`, `fc1`, and `fc2` activations from the latest accepted reply. A fifth panel (`stroke_evidence@1`) maps how a movable grey square changes class probabilities across the drawn digit.
+Open **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`) to draw or erase a digit on the 28 by 28 pad (`digit_draw_pad@5`). The pad centers each stamp. It sends a centered copy of the ink to the model and keeps the original ink under the pointer. Select **Center** to move the ink to the center of the pad. Three panels (`conv_layer_maps@3`, `pool_and_channel_detail@3`, and `dense_layer_response@3`) show the model activations. The Evidence panel (`stroke_evidence@2`) maps how a gray square changes class probabilities across the digit.
+
+The prediction, activations, and evidence change together when the matching replies arrive. A thin bar marks an update while the current result stays visible. Move the cursor to see a recorded result. If the cursor has no matching result, the panels show a message and mark any result still on screen as previous. The prediction and map each show their original model step. In a held view, **Square** shows the recorded size, and you can select a class bar to view that class without another model request.
 
 ## Decision Boundary
 
@@ -286,7 +288,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
 | `class_projection` | `mnist_class_axes@5` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@5` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
-| Stroke Evidence | `digit_draw_pad@4`, `conv_layer_maps@2`, `pool_and_channel_detail@2`, `dense_layer_response@2`, `stroke_evidence@1` (`run.eval`) | Vector pad for a `28x28` digit. Updates `conv1`, `conv2`, `pool1`, `fc1`, `fc2`, class probabilities, and occlusion evidence live. |
+| Stroke Evidence | `digit_draw_pad@5`, `conv_layer_maps@3`, `pool_and_channel_detail@3`, `dense_layer_response@3`, `stroke_evidence@2` (`run.eval`) | Digit pad, model activations, class probabilities, and occlusion evidence. Scrub to a recorded result. |
 | Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@5` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 
 ## Model and Training Views
