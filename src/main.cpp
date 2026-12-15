@@ -26,6 +26,7 @@
 #include "host/env_gen.h"
 #include "host/names_gen.h"
 #include "host/background_process.h"
+#include "host/app/desktop_settings.h"
 #include "host/app/shot.h"
 #include "host/app/stream_attach.h"
 #include "host/host_services.h"
@@ -35,7 +36,6 @@
 #include "host/renderer/host_renderer.h"
 #include "host/frame_log.h"
 #include "host/mouse_latency.h"
-#include "host/net/json.h"
 #include "host/embed/embed_core.h"   // caliper_live_set_event_tap
 #include "host/live/live_attach.h"
 #ifdef __APPLE__
@@ -382,43 +382,6 @@ struct DemoFeatureProbe {
 
 namespace {
 
-constexpr const char* kZoomFile = "desktop-zoom.json";
-
-sternbild::DesktopZoom read_desktop_zoom() {
-    sternbild::DesktopZoom zoom;
-    std::ifstream file(caliper::app_data_path(kZoomFile), std::ios::binary);
-    if (!file) return zoom;
-    // The same size limit as the other local preferences.
-    std::string text((64 << 10) + 1, '\0');
-    file.read(text.data(), text.size());
-    if (!file.eof()) return zoom;
-    caliper_net::Json settings;
-    if (!caliper_net::Json::parse(text.data(), file.gcount(), &settings, nullptr)) return zoom;
-    const auto* level = settings.find("half_steps");
-    int64_t steps;
-    if (level && level->get_i64(&steps) && steps >= zoom.minimum && steps <= zoom.maximum)
-        zoom.half_steps = static_cast<int>(steps);
-    return zoom;
-}
-
-std::string save_desktop_zoom(const sternbild::DesktopZoom& zoom) {
-    const std::string path = caliper::app_data_path(kZoomFile);
-    const std::string tmp = path + ".tmp";
-    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
-    if (!file) return "Could not open the temporary file";
-    file << caliper_net::Json::object_of({{"half_steps", zoom.half_steps}}).dump() << '\n';
-    file.close();
-
-    std::error_code ec;
-    if (file) {
-        std::filesystem::rename(tmp, path, ec);
-        if (!ec) return {};
-    }
-    std::error_code ignored;
-    std::filesystem::remove(tmp, ignored);
-    return ec ? ec.message() : "Could not write the temporary file";
-}
-
 void zoom_shortcuts(sternbild::DesktopZoom& zoom) {
     // ImGui maps Command to Ctrl on macOS. The main keyboard's plus
     // sign is Shift+Equal. Exact chords leave unmodified text and tabs alone.
@@ -605,13 +568,14 @@ public:
         // Both renderers refresh the GLFW metrics immediately before NewFrame.
         // Only the desktop context uses this transform. The hidden drivers
         // already supply positions from logical item rectangles.
-        zoom_ = read_desktop_zoom();
+        desktop_settings_.start(caliper::app_data_dir());
         ImGuiContextHook hook;
         hook.Type = ImGuiContextHookType_NewFramePre;
         hook.UserData = this;
         hook.Callback = [](ImGuiContext* ctx, ImGuiContextHook* hook) {
             auto& app = *static_cast<CaliperApp*>(hook->UserData);
-            const ImVec2 units = app.zoom_.apply(ctx->IO);
+            app.desktop_settings_.refresh();
+            const ImVec2 units = app.desktop_settings_.zoom().apply(ctx->IO);
             if (!app.hidden_) app.pointer_.before_frame(*ctx, units);
         };
         ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
@@ -858,8 +822,9 @@ public:
                                  page_ == AppPage::Instrument))
                     feed_blueprint_ui();
             });
-            const int previous_zoom = zoom_.half_steps;
-            zoom_shortcuts(zoom_);
+            auto zoom = desktop_settings_.zoom();
+            zoom_shortcuts(zoom);
+            desktop_settings_.set_zoom(zoom);
             int dw, dh;
             glfwGetFramebufferSize(window_, &dw, &dh);
 #if CALIPER_WITH_BUILDER
@@ -1083,13 +1048,6 @@ public:
             // The live camera can consume deferred motion during the draw.
             if (!hidden_) pointer_.after_frame(*ImGui::GetCurrentContext());
 
-            // Settings and shortcuts share the same choice. The next frame
-            // applies it to every window at once.
-            if (zoom_.half_steps != previous_zoom) {
-                const std::string error = save_desktop_zoom(zoom_);
-                if (!error.empty()) landing_.log("settings", kZoomFile, "Could not save interface zoom. " + error);
-            }
-
             // The captures: a read-back that has finished on the GPU answers
             // its calls; one still copying is picked up by a later frame.
             captures_.after_frame(
@@ -1268,7 +1226,7 @@ public:
         {
             const caliper_host::AppWidgetEnv widget_env = caliper_host::app_widget_env(hidden_, std::string());
             caliper_host::AgentSettings::Options ao;
-            ao.zoom = &zoom_;
+            ao.desktop_settings = &desktop_settings_;
             ao.settings_path = caliper::app_data_path("widget-agent.json");
             ao.cache_dir = caliper::app_data_dir();
             ao.python = widget_env.python;
@@ -3525,7 +3483,7 @@ private:
 
     std::vector<std::string> instrument_dirs_;  // --instruments, in order
     bool hidden_ = false;                       // --hidden: the window is never shown
-    sternbild::DesktopZoom zoom_;
+    caliper_host::DesktopSettings desktop_settings_;
     WindowPointer pointer_;
     GLFWwindow* window_ = nullptr;
     std::unique_ptr<caliper_host::HostRenderer> renderer_;

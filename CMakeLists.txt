@@ -748,10 +748,12 @@ endif()
 # executable and the blueprint runtime (src/host/blueprint_runtime) both link, so the
 # two share one copy of the faces sternbild::fonts() points to.
 add_library(caliper_sternbild_ui STATIC
+    src/host/app/desktop_settings.cpp
     src/host/ui/sternbild_theme.cpp
     src/host/ui/sternbild_fonts.cpp)
 target_include_directories(caliper_sternbild_ui PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_sternbild_ui PUBLIC caliper::ui_stack caliper_app_paths sternbild::tokens)
+target_link_libraries(caliper_sternbild_ui PRIVATE caliper_net caliper_workspace_files)
 # A development build also finds the house fonts where the token package keeps them.
 if(NOT CALIPER_PACKAGE_BUILD)
     get_target_property(_sternbild_fonts_dir sternbild::tokens STERNBILD_FONTS_DIR)

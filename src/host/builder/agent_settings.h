@@ -82,7 +82,7 @@
 #include <utility>
 #include <vector>
 
-namespace sternbild { struct DesktopZoom; }
+namespace caliper_host { class DesktopSettings; }
 
 namespace caliper_host {
 
@@ -270,11 +270,12 @@ struct AgentSettingsLayoutInput {
     std::string demo_progress;                          // live status/output line wrapped under Demos title while active
     std::vector<DemoRowLayoutInput> demos;              // demo rows
     std::vector<std::string> zoom_choices;
+    std::string zoom_note;
 };
 
 struct AgentSettingsLayout {
     WidgetRect window, title, close;
-    WidgetRect zoom_label, zoom_combo, zoom_out, zoom_in, zoom_reset;
+    WidgetRect zoom_label, zoom_combo, zoom_out, zoom_in, zoom_reset, zoom_note;
     float content_h = 0.0f;                // full content height (exceeds window.h when scrollable)
     std::vector<WidgetRect> presets;       // in the presets' order
     WidgetRect note;
@@ -407,8 +408,8 @@ public:
         // Demo catalog JSON override; empty uses CALIPER_DEMO_CATALOG / bundled
         // demos.json / compiled-in catalog when setup/demos are active.
         std::string demo_catalog_path;
-        // The desktop owns and saves the zoom level. Offscreen tools omit it.
-        sternbild::DesktopZoom* zoom = nullptr;
+        // Offscreen tools omit the desktop preferences.
+        DesktopSettings* desktop_settings = nullptr;
     };
 
     AgentSettings();
