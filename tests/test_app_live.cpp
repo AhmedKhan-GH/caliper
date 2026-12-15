@@ -1645,7 +1645,7 @@ struct FrameRow {
     int down = 0, popup = 0, panel_down = 0;
     std::pair<double, double> pointer;
     double scene_height = 0;
-    std::string panel, camera;
+    std::string panel, camera, drawn_is_now;
 };
 
 std::vector<FrameRow> frame_rows(const std::string& path) {
@@ -1663,7 +1663,8 @@ std::vector<FrameRow> frame_rows(const std::string& path) {
     if (!std::getline(in, line)) return rows;
     const std::vector<std::string> head = split(line);
     for (size_t i = 0; i < head.size(); ++i) col[head[i]] = i;
-    for (const char* name : {"mouse_down", "popup", "panel", "panel_down", "mouse_x", "mouse_y", "camera", "scene_height"})
+    for (const char* name : {"mouse_down", "popup", "panel", "panel_down", "mouse_x", "mouse_y", "camera", "scene_height",
+                             "drawn_is_now"})
         if (!col.count(name)) return rows;
     while (std::getline(in, line)) {
         if (line.empty() || line[0] == '#') continue;
@@ -1677,6 +1678,7 @@ std::vector<FrameRow> frame_rows(const std::string& path) {
         r.scene_height = std::atof(f[col["scene_height"]].c_str());
         r.panel = f[col["panel"]];
         r.camera = f[col["camera"]];
+        r.drawn_is_now = f[col["drawn_is_now"]];
         rows.push_back(std::move(r));
     }
     return rows;
@@ -1958,30 +1960,51 @@ double sum_of(const std::vector<double>& v) {
     return s;
 }
 
-// The vertical field of view gives the visible world height at the orbit target.
-// Use the scene height of each input frame to measure its camera pan in pointer points.
+// The world height that a frame's scene shows at the orbit target: 2 d tan(fovy / 2).
+double world_height(const FrameRow& row) {
+    double distance = 0, fovy = 0;
+    REQUIRE(std::sscanf(row.camera.c_str(),
+                        "orbit target %*f %*f %*f distance %lf azimuth %*f elevation %*f up %*s fovy %lf",
+                        &distance, &fovy) == 2);
+    REQUIRE(distance > 0);
+    REQUIRE(fovy > 0);
+    return 2.0 * distance * std::tan(fovy * 0.5);
+}
+
+// A frame's camera target motion in pointer points, at the scene height of that frame.
+std::vector<double> pan_in_points(const FrameRow& before, const FrameRow& after) {
+    const auto a = camera_numbers(before.camera), b = camera_numbers(after.camera);
+    REQUIRE(a.size() == 5);
+    REQUIRE(b.size() == 5);
+    REQUIRE(after.scene_height > 0);
+    CHECK(world_height(after) == world_height(before));   // a pan keeps the distance
+    CHECK(b[3] == a[3]);                                   // and the azimuth
+    CHECK(b[4] == a[4]);                                   // and the elevation
+    const double scale = after.scene_height / world_height(before);
+    return {(b[0] - a[0]) * scale, (b[1] - a[1]) * scale, (b[2] - a[2]) * scale};
+}
+
+// Each input frame of `run` pans as far as the pointer moved in that frame, at that frame's scene
+// height, so a change of layout between gestures does not matter.
 void check_pan_motion(const std::vector<FrameRow>& rows, std::pair<size_t, size_t> run) {
     for (size_t i = run.first + 1; i <= run.second; ++i) {
         CAPTURE(i);
-        const FrameRow& before = rows[i - 1];
-        const FrameRow& after = rows[i];
-        const auto a = camera_numbers(before.camera), b = camera_numbers(after.camera);
-        REQUIRE(a.size() == 5);
-        REQUIRE(b.size() == 5);
-        double distance = 0, fovy = 0;
-        REQUIRE(std::sscanf(before.camera.c_str(),
-                            "orbit target %*f %*f %*f distance %lf azimuth %*f elevation %*f up %*s fovy %lf",
-                            &distance, &fovy) == 2);
-        REQUIRE(distance > 0);
-        REQUIRE(fovy > 0);
-        REQUIRE(after.scene_height > 0);
-        CHECK(b[3] == a[3]);
-        CHECK(b[4] == a[4]);
-        const double target_motion = std::hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-        const double world_height = 2.0 * distance * std::tan(fovy * 0.5);
-        const double pan_points = target_motion * after.scene_height / world_height;
-        CHECK(pan_points == doctest::Approx(pointer_distance(before, after)).epsilon(1e-3));
+        CAPTURE(rows[i].drawn_is_now);
+        const std::vector<double> d = pan_in_points(rows[i - 1], rows[i]);
+        CHECK(std::hypot(d[0], d[1], d[2]) == doctest::Approx(pointer_distance(rows[i - 1], rows[i])).epsilon(1e-3));
     }
+}
+
+// The camera's net pan from the press of `run` to the frame after its release, in pointer points:
+// the sum of each frame's motion at that frame's scene height. The pan axes stay as they are while
+// the azimuth and elevation do, so this is the distance from the press to where the pan ended.
+double net_pan_points(const std::vector<FrameRow>& rows, std::pair<size_t, size_t> run) {
+    double x = 0, y = 0, z = 0;
+    for (size_t i = run.first + 1; i <= run.second + 1; ++i) {
+        const std::vector<double> d = pan_in_points(rows[i - 1], rows[i]);
+        x += d[0], y += d[1], z += d[2];
+    }
+    return std::hypot(x, y, z);
 }
 
 }  // namespace
@@ -2114,6 +2137,8 @@ TEST_CASE("app live: a slow orbit and pan of a scene panel move the camera on th
     CHECK(drag_start(rows, pans[3]).pointer == 1.0);
     check_pan_motion(rows, pans[3]);
     CHECK(rows[pans[3].second + 1].camera == rows[pans[3].second].camera);
+    // It ends one point of pan from the press, where the pointer ended.
+    CHECK(net_pan_points(rows, pans[3]) == doctest::Approx(pointer_distance(rows[pans[3].first], rows[pans[3].second])).epsilon(1e-3));
     CHECK(popups(pans[3].first, pans[4].first) == 0);
     // The right click without a drag leaves the camera and opens the menu.
     REQUIRE(pans[4].second + 1 < rows.size());
