@@ -1330,16 +1330,30 @@ TEST_CASE("regression: ParamHandle, ActionHandle, ItemSpace, and Scene remain sa
     CHECK_FALSE(scene_handle.clear());
 }
 
-TEST_CASE("Concurrent first show calls share the view epoch until removal") {
+TEST_CASE("Concurrent first show calls share the view epoch and obey the rate limit") {
     caliper::Session sess;
     caliper::ShowOptions opts;
     opts.rate_hz = 0;
+    auto first_opts = opts;
     const std::array<float, 4> values{1, 2, 3, 4};
     const auto host = caliper::TensorView::from_cpu(values.data(), caliper::DType::F32, {2, 2});
 
+    constexpr auto timeout = std::chrono::seconds(5);
     bool remove = false;
     bool declare_first = true;
-    SUBCASE("Both calls publish the same view") {}
+    bool throttled = false;
+    bool wait_for_interval = false;
+    SUBCASE("Both calls publish at an unlimited rate") {}
+    SUBCASE("The later publication inherits the first publication's rate limit") {
+        opts.rate_hz.reset();
+        first_opts.rate_hz = 1.0 / (2 * timeout).count();
+        throttled = true;
+    }
+    SUBCASE("Both calls publish after the default rate interval") {
+        opts.rate_hz.reset();
+        first_opts.rate_hz.reset();
+        wait_for_interval = true;
+    }
     SUBCASE("Remove cancels a call before declaration") {
         remove = true;
         declare_first = false;
@@ -1349,7 +1363,6 @@ TEST_CASE("Concurrent first show calls share the view epoch until removal") {
     std::promise<void> entered, resume;
     auto reached = entered.get_future();
     auto released = resume.get_future();
-    constexpr auto timeout = std::chrono::seconds(5);
     auto slow = host;
     slow.device = caliper::Device::cuda();
     slow.to_cpu = [&] {
@@ -1361,13 +1374,17 @@ TEST_CASE("Concurrent first show calls share the view epoch until removal") {
     auto shown = std::async(std::launch::async, [&] { return sess.show(slow, "grid", opts); });
     REQUIRE(reached.wait_for(timeout) == std::future_status::ready);
 
-    if (declare_first) CHECK(sess.show(host, "grid", opts));
+    if (declare_first) CHECK(sess.show(host, "grid", first_opts));
     if (remove) {
         sess.remove("grid");
-        if (declare_first) CHECK(sess.show(host, "grid", opts));
+        if (declare_first) CHECK(sess.show(host, "grid", first_opts));
+    }
+    if (wait_for_interval) {
+        const auto interval = std::chrono::duration<double>(1.0 / caliper::kDefaultRateHz);
+        std::this_thread::sleep_for(std::chrono::ceil<std::chrono::milliseconds>(interval));
     }
     resume.set_value();
-    CHECK(shown.get() == !remove);
+    CHECK(shown.get() == (!remove && !throttled));
     CHECK(sess.data_view("grid").empty() == !declare_first);
 }
 

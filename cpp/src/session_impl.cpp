@@ -345,6 +345,13 @@ bool offers_equal(const OfferDesc& a, const OfferDesc& b) {
     return a.default_view.dump() == b.default_view.dump();
 }
 
+bool rate_limited(const ViewRecord& view, std::optional<double> rate_hz, uint64_t now) {
+    const double rate = rate_hz.value_or(view.rate_hz);
+    if (view.seq == 0 || !(rate > 0.0)) return false;
+    const uint64_t elapsed = now - std::min(now, view.last_emit_ns);
+    return static_cast<double>(elapsed) < std::floor(1e9 / rate);
+}
+
 }  // namespace
 
 uint64_t SessionImpl::mono_ns() {
@@ -1524,13 +1531,7 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         std::lock_guard<std::mutex> lk(mu_);
         const auto it = views_.find(name);
         call = initial.capture_locked(it == views_.end() ? nullptr : &it->second);
-        if (it != views_.end() && it->second.seq > 0) {
-            const double rate = opts.rate_hz.value_or(it->second.rate_hz);
-            if (rate > 0.0) {
-                const uint64_t interval_ns = static_cast<uint64_t>(1e9 / rate);
-                if (now - it->second.last_emit_ns < interval_ns) return false;
-            }
-        }
+        if (it != views_.end() && rate_limited(it->second, opts.rate_hz, now)) return false;
     }
 
 #ifdef __linux__
@@ -1639,6 +1640,9 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         if (!call_current_locked(name, call)) return false;
         auto [it, inserted] = views_.try_emplace(name);
         ViewRecord& vr = it->second;
+        // Another call can publish while this call prepares its input.
+        const uint64_t emit_ns = mono_ns();
+        if (rate_limited(vr, opts.rate_hz, emit_ns)) return false;
         bool offer_changed = false;
         if (inserted) {
             vr.id = next_view_id_++;
@@ -1660,7 +1664,7 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         vr.vmax = opts.vmax;
         vr.raw = opts.raw;
         vr.rate_hz = opts.rate_hz.value_or(inserted ? kDefaultRateHz : vr.rate_hz);
-        vr.last_emit_ns = now;
+        vr.last_emit_ns = emit_ns;
         vr.seq++;
         seq = vr.seq;
         local_active = local_.is_open();
@@ -1762,13 +1766,7 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         std::lock_guard<std::mutex> lk(mu_);
         const auto it = views_.find(name);
         call = initial.capture_locked(it == views_.end() ? nullptr : &it->second);
-        if (it != views_.end() && it->second.seq > 0) {
-            const double rate = opts.rate_hz.value_or(it->second.rate_hz);
-            if (rate > 0.0) {
-                const uint64_t interval_ns = static_cast<uint64_t>(1e9 / rate);
-                if (now - it->second.last_emit_ns < interval_ns) return false;
-            }
-        }
+        if (it != views_.end() && rate_limited(it->second, opts.rate_hz, now)) return false;
     }
 
 #ifdef __linux__
@@ -1836,6 +1834,8 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         if (!call_current_locked(name, call)) return false;
         auto [it, inserted] = views_.try_emplace(name);
         ViewRecord& vr = it->second;
+        const uint64_t emit_ns = mono_ns();
+        if (rate_limited(vr, opts.rate_hz, emit_ns)) return false;
         bool offer_changed = false;
         if (inserted) {
             vr.id = next_view_id_++;
@@ -1856,7 +1856,7 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         vr.vmin = opts.vmin;
         vr.vmax = opts.vmax;
         vr.rate_hz = opts.rate_hz.value_or(inserted ? kDefaultRateHz : vr.rate_hz);
-        vr.last_emit_ns = now;
+        vr.last_emit_ns = emit_ns;
         vr.seq++;
         seq = vr.seq;
         local_active = local_.is_open();
@@ -2019,13 +2019,7 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
         std::lock_guard<std::mutex> lk(mu_);
         const auto it = views_.find(name);
         call = initial.capture_locked(it == views_.end() ? nullptr : &it->second);
-        if (it != views_.end() && it->second.seq > 0) {
-            const double rate = opts.rate_hz.value_or(it->second.rate_hz);
-            if (rate > 0.0) {
-                const uint64_t interval_ns = static_cast<uint64_t>(1e9 / rate);
-                if (now - it->second.last_emit_ns < interval_ns) return false;
-            }
-        }
+        if (it != views_.end() && rate_limited(it->second, opts.rate_hz, now)) return false;
     }
 
     // A single fixed endpoint can invert the data-dependent range. Keep
@@ -2068,6 +2062,8 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
         if (!call_current_locked(name, call)) return false;
         auto [it, inserted] = views_.try_emplace(name);
         ViewRecord& vr = it->second;
+        const uint64_t emit_ns = mono_ns();
+        if (rate_limited(vr, opts.rate_hz, emit_ns)) return false;
         if (inserted) {
             vr.id = next_view_id_++;
             vr.epoch = call.view;
@@ -2083,7 +2079,7 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
         vr.kind = CALIPER_NET_KIND_HISTOGRAM;
         vr.offer = offer;
         vr.rate_hz = opts.rate_hz.value_or(inserted ? kDefaultRateHz : vr.rate_hz);
-        vr.last_emit_ns = now;
+        vr.last_emit_ns = emit_ns;
         vr.seq++;
         seq = vr.seq;
         if (ps) {
