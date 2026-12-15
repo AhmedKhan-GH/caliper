@@ -240,8 +240,8 @@ BlueprintMirror::Applied BlueprintMirror::apply(cb::PageSnapshot s) {
     }
     instrument_ = s.instrument;
     open_in_app_ = s.open_in_app;
-    if (!s.open_in_app && !parsed && !s.frame) {
-        // No blueprint is open in the app and none was named: nothing shows here.
+    // A saved instrument keeps its versions when both payloads are omitted.
+    if (!s.open_in_app && !parsed && !s.frame && s.blueprint_version.empty() && s.frame_version.empty()) {
         const bool had = blueprint_.has_value();
         blueprint_.reset();
         blueprint_version_.clear();
