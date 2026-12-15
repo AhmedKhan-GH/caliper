@@ -144,7 +144,8 @@ interface PixelCapture {
 // Read the content rectangle and copy its pixels in the same animation frame.
 async function pixels(page: Page, panel: string, scene?: string, requireProgram = true): Promise<JSHandle<PixelCapture>> {
   const capture = await page.evaluateHandle(({ panel, scene }) => new Promise<PixelCapture>((resolve, reject) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    const deadline = performance.now() + 10_000;
+    function captureFrame() {
       try {
         const state = (window as any).caliperBlueprint.debugState().page;
         const canvas = document.querySelector('canvas')!;
@@ -152,6 +153,11 @@ async function pixels(page: Page, panel: string, scene?: string, requireProgram 
         const rect = scene
           ? state.uiPieces[panel]?.widgets.find((widget: Json) => widget.kind === 'scene' && widget.label === scene)?.rect
           : state.panels[panel]?.contentRect;
+        // A held UI draw reports its host controls while it replays the prior image.
+        if (!rect && scene && performance.now() < deadline) {
+          requestAnimationFrame(captureFrame);
+          return;
+        }
         if (!rect) throw new Error(`no content rectangle for ${panel}/${scene ?? ''}`);
         const [x, y, width, height] = Array.isArray(rect) ? rect : [rect.x, rect.y, rect.w, rect.h];
         const scaleX = canvas.width / bounds.width;
@@ -173,7 +179,8 @@ async function pixels(page: Page, panel: string, scene?: string, requireProgram 
       } catch (error) {
         reject(error);
       }
-    }));
+    }
+    requestAnimationFrame(() => requestAnimationFrame(captureFrame));
   }), { panel, scene });
   try {
     if (requireProgram) {
@@ -532,7 +539,8 @@ function cursorLabel(step: number, live: boolean, playing: boolean): string {
 }
 
 async function expectCursor(
-  page: Page, step: number, live: boolean, panels: string[], playing = false,
+  page: Page, step: number, live: boolean, panels: string[],
+  { playing = false, shownStep = null }: { playing?: boolean; shownStep?: number | null } = {},
 ): Promise<void> {
   const wanted = { step, live, playing };
   const label = cursorLabel(step, live, playing);
@@ -548,7 +556,7 @@ async function expectCursor(
       resource: state.programs?.find((program: Json) => program.id === 'probe')?.draw?.resource_step,
     };
   }, { timeout: 10_000 }).toMatchObject({
-    cursor: wanted, panes: panels.map(() => ({ label, shownStep: step, errorCard: false })), resource: step,
+    cursor: wanted, panes: panels.map(() => ({ label, shownStep, errorCard: false })), resource: step,
   });
 }
 
@@ -837,7 +845,7 @@ return { draw = draw }
 
   // Playback detaches from the live cursor, and its flag reaches both UI pieces and the shader.
   await clickUiWidget(page, 'scrubber', 'Play');
-  await expectCursor(page, 30, false, ['scrubber', 'mirror'], true);
+  await expectCursor(page, 30, false, ['scrubber', 'mirror'], { playing: true });
   const rightPlay = await sampleSceneRgb(page, 'view', 0.75, 0.5);
   expect(rightPlay[2]).toBeLessThan(15);
   const afterPlayFrames = await facts(page);
@@ -1101,7 +1109,7 @@ return { draw = draw }
 
   // 2. Click "Step 10" -> same-WASM-instance cursor.set(10) scrubs embedded shader immediately to green (~0, 255, 0).
   await clickUiWidget(page, 'combo', 'Step 10');
-  await expectCursor(page, 10, false, ['combo']);
+  await expectCursor(page, 10, false, ['combo'], { shownStep: 10 });
 
   await expect.poll(async () => {
     const [r, g, b] = await sampleSceneRgb(page, 'combo', 0.25, 0.5, 'shader_vp');
