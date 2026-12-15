@@ -731,7 +731,11 @@ TEST_CASE("live/posix: malformed ranges are rejected before a claim") {
     SUBCASE("stats overlap another slot") { h->stats_offset[0] = h->slot_offset[1]; }
     SUBCASE("stats are not float aligned") { ++h->stats_offset[0]; }
     SUBCASE("payload is not page aligned") { h->slot_offset[0] += sizeof(float); }
-    SUBCASE("shape multiplication would wrap") { row.shape[0] = INT64_MAX; }
+    SUBCASE("shape multiplication would wrap") {
+        // 4 * N * 3 wraps to the original 24 bytes if overflow goes unchecked.
+        row.shape[0] = (INT64_C(1) << 62) + 2;
+        row.aux_count = 0;
+    }
     {
         auto reader = open_reader(test, device.get());
         std::vector<SourceView> views;
