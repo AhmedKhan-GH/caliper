@@ -201,7 +201,7 @@ return {
       const c = document.querySelector<HTMLCanvasElement>(selector)!;
       const facts = w.caliperBlueprint.debugState().page;
       const ui = facts.uiPieces.gpu_marks;
-      const mask = facts.pickMasks?.manifold;
+      const mask = ui.pickMasks?.manifold;
       const content = facts.panels.gpu_marks.contentRect;
       const state = facts.states;
       if (mask && content && c.width && c.height && ui.frames > previousFrame && state.front && state.side) {
@@ -245,7 +245,7 @@ return {
   const waitForCopy = async (selectedCount: number) => {
     await expect.poll(() => page.evaluate(expectedCount => {
       const facts = (window as any).caliperBlueprint.debugState().page;
-      const mask = facts.pickMasks?.manifold;
+      const mask = facts.uiPieces.gpu_marks.pickMasks?.manifold;
       const { states: state } = facts;
       return mask && mask.count === expectedCount && mask.version === mask.snapshotVersion &&
         state.copy_version >= mask.selectionVersion &&
@@ -273,7 +273,7 @@ return {
       frames: w.gpuMarkFrames as { frame: number; version: number; snapshotVersion: number; count: number;
         convergenceFrames: number; selectionVersion: number; gpu: boolean[][]; cpu: boolean[];
         expected: boolean[]; copy: boolean[]; copyVersion: number; points: number; active: boolean; surfaceAlpha: number }[],
-      finalMask: w.caliperBlueprint.debugState().page.pickMasks.manifold,
+      finalMask: w.caliperBlueprint.debugState().page.uiPieces.gpu_marks.pickMasks.manifold,
     };
   });
   expect(frames.length).toBeGreaterThan(0);

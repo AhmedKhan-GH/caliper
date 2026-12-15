@@ -38,6 +38,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -219,6 +220,15 @@ json rect_json(float x, float y, float w, float h) {
 
 json rect_json(const ImRect& rect) {
     return rect_json(rect.Min.x, rect.Min.y, rect.GetWidth(), rect.GetHeight());
+}
+
+json pick_mask_stats(const caliper_host::BlueprintRuntime& runtime, std::string_view panel_id = {}) {
+    json masks = json::object();
+    for (const auto& [name, mask] : runtime.pick_mask_status(panel_id)) {
+        masks[name] = {{"version", mask.version}, {"snapshotVersion", mask.snapshot_version}, {"count", mask.count},
+                       {"convergenceFrames", mask.convergence_frames}, {"selectionVersion", mask.selection_version}};
+    }
+    return masks;
 }
 
 json ui_stats(const caliper_ui::UiPanelDrawOutput& out) {
@@ -555,7 +565,9 @@ std::string page_runtime_stats() {
             }
             if (panel.primitive == bp::Primitive::ui) {
                 if (const auto out = p.runtime.ui_panel_output(panel.id)) {
-                    ui_pieces[panel.id] = ui_stats(*out);
+                    json ui = ui_stats(*out);
+                    ui["pickMasks"] = pick_mask_stats(p.runtime, panel.id);
+                    ui_pieces[panel.id] = std::move(ui);
                     if (item.contains("contentRect")) {
                         for (const auto& widget : out->widgets) {
                             if (widget.kind != "scene") continue;
@@ -598,17 +610,9 @@ std::string page_runtime_stats() {
         tabs.push_back({{"path", t.path}, {"active", t.active}, {"labels", t.labels},
                         {"bar", rect_json(t.bar.x, t.bar.y, t.bar.w, t.bar.h)}});
 
-    json pick_masks = json::object();
-    const auto channels = p.runtime.key_space_channel_versions();
-    for (const auto& [name, mask] : p.runtime.pick_mask_status()) {
-        const auto version = channels.find(name);
-        pick_masks[name] = {{"version", mask.version}, {"snapshotVersion", mask.snapshot_version}, {"count", mask.count},
-                            {"convergenceFrames", mask.convergence_frames},
-                            {"selectionVersion", version != channels.end() ? version->second.selection_version : 0}};
-    }
     json cursor = cb::cursor_json(p.mirror.history().cursor());
     cursor["keptSteps"] = p.mirror.history().kept_steps();
-    stats.update({{"states", std::move(states)}, {"picks", std::move(picks)}, {"pickMasks", std::move(pick_masks)},
+    stats.update({{"states", std::move(states)}, {"picks", std::move(picks)}, {"pickMasks", pick_mask_stats(p.runtime)},
                   {"cursor", std::move(cursor)}, {"programs", program_stats(p, drawn_programs)},
                   {"layout", std::move(layout)}, {"tabs", std::move(tabs)},
                   {"blueprintVersion", p.mirror.blueprint_version()}, {"frameVersion", p.mirror.frame_version()},

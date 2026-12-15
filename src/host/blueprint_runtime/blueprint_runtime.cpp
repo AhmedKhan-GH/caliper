@@ -3006,14 +3006,22 @@ std::uint64_t BlueprintRuntime::picks_version() const {
     return ui_states_ ? ui_states_->key_spaces.global_version : 0;
 }
 
-std::map<std::string, BlueprintRuntime::PickMaskStatus> BlueprintRuntime::pick_mask_status() const {
+std::map<std::string, BlueprintRuntime::PickMaskStatus> BlueprintRuntime::pick_mask_status(std::string_view panel_id) const {
     std::map<std::string, PickMaskStatus> out;
 #if defined(CALIPER_HAVE_DRAW)
-    if (ui_states_)
-        if (const auto* masks = ui_states_->scene_host.key_masks())
-            for (const auto& [name, mask] : masks->spaces())
-                out[name] = {mask.version, mask.snapshot->version, mask.snapshot->count,
-                             mask.convergence_frames, mask.readback_us, mask.region_gpu_ms};
+    if (!ui_states_) return out;
+    const auto* host = &ui_states_->scene_host;
+    if (ui_states_->live && !panel_id.empty()) {
+        const auto piece = ui_states_->piece_scenes.find(std::string(panel_id));
+        if (piece == ui_states_->piece_scenes.end()) return out;
+        host = piece->second.get();
+    }
+    if (const auto* masks = host->key_masks())
+        for (const auto& [name, mask] : masks->published_spaces())
+            out[name] = {mask.version, mask.snapshot->version, mask.snapshot->count,
+                         mask.convergence_frames, mask.readback_us, mask.region_gpu_ms, mask.selection_version};
+#else
+    (void)panel_id;
 #endif
     return out;
 }
