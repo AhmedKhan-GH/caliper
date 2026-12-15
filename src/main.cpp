@@ -26,6 +26,7 @@
 #include "host/env_gen.h"
 #include "host/names_gen.h"
 #include "host/background_process.h"
+#include "host/app/desktop_settings.h"
 #include "host/app/shot.h"
 #include "host/app/stream_attach.h"
 #include "host/host_services.h"
@@ -35,7 +36,6 @@
 #include "host/renderer/host_renderer.h"
 #include "host/frame_log.h"
 #include "host/mouse_latency.h"
-#include "host/net/json.h"
 #include "host/embed/embed_core.h"   // caliper_live_set_event_tap
 #include "host/live/live_attach.h"
 #ifdef __APPLE__
@@ -383,43 +383,6 @@ struct DemoFeatureProbe {
 
 namespace {
 
-constexpr const char* kZoomFile = "desktop-zoom.json";
-
-sternbild::DesktopZoom read_desktop_zoom() {
-    sternbild::DesktopZoom zoom;
-    std::ifstream file(caliper::app_data_path(kZoomFile), std::ios::binary);
-    if (!file) return zoom;
-    // The same size limit as the other local preferences.
-    std::string text((64 << 10) + 1, '\0');
-    file.read(text.data(), text.size());
-    if (!file.eof()) return zoom;
-    caliper_net::Json settings;
-    if (!caliper_net::Json::parse(text.data(), file.gcount(), &settings, nullptr)) return zoom;
-    const auto* level = settings.find("half_steps");
-    int64_t steps;
-    if (level && level->get_i64(&steps) && steps >= zoom.minimum && steps <= zoom.maximum)
-        zoom.half_steps = static_cast<int>(steps);
-    return zoom;
-}
-
-std::string save_desktop_zoom(const sternbild::DesktopZoom& zoom) {
-    const std::string path = caliper::app_data_path(kZoomFile);
-    const std::string tmp = path + ".tmp";
-    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
-    if (!file) return "Could not open the temporary file";
-    file << caliper_net::Json::object_of({{"half_steps", zoom.half_steps}}).dump() << '\n';
-    file.close();
-
-    std::error_code ec;
-    if (file) {
-        std::filesystem::rename(tmp, path, ec);
-        if (!ec) return {};
-    }
-    std::error_code ignored;
-    std::filesystem::remove(tmp, ignored);
-    return ec ? ec.message() : "Could not write the temporary file";
-}
-
 void zoom_shortcuts(sternbild::DesktopZoom& zoom) {
     // ImGui maps Command to Ctrl on macOS. The main keyboard's plus
     // sign is Shift+Equal. Exact chords leave unmodified text and tabs alone.
@@ -606,13 +569,14 @@ public:
         // Both renderers refresh the GLFW metrics immediately before NewFrame.
         // Only the desktop context uses this transform. The hidden drivers
         // already supply positions from logical item rectangles.
-        zoom_ = read_desktop_zoom();
+        desktop_settings_.start(caliper::app_data_dir());
         ImGuiContextHook hook;
         hook.Type = ImGuiContextHookType_NewFramePre;
         hook.UserData = this;
         hook.Callback = [](ImGuiContext* ctx, ImGuiContextHook* hook) {
             auto& app = *static_cast<CaliperApp*>(hook->UserData);
-            const ImVec2 units = app.zoom_.apply(ctx->IO);
+            app.desktop_settings_.refresh();
+            const ImVec2 units = app.desktop_settings_.zoom().apply(ctx->IO);
             if (!app.hidden_) app.pointer_.before_frame(*ctx, units);
         };
         ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
@@ -791,6 +755,19 @@ public:
             providers_.refresh_retention(program_host_);
             program_host_.pump(program_link_, session_->session());
 #endif
+#if CALIPER_WITH_BUILDER && defined(__APPLE__)
+            if (!pending_mnist_session_.empty()) {
+                // A save prompt can outlive the selection on the Live page.
+                if (page_ == AppPage::Live && pending_mnist_session_ == live_.status().session &&
+                    can_open_live_mnist()) {
+                    caliper_live::StreamUrl url;
+                    std::string why;
+                    if (caliper_live::parse_stream_url(live_url_, &url, &why))
+                        launch_builtin_demo_now("mnist", "class_separation", url.ws_url + "&session=" + pending_mnist_session_);
+                }
+                pending_mnist_session_.clear();
+            }
+#endif
             if (!pending_demo_launch_id_.empty()) {
                 const std::string demo_id = std::move(pending_demo_launch_id_);
                 pending_demo_launch_id_.clear();
@@ -823,7 +800,7 @@ public:
             // header Re-run action): offered only when the built-in demo has an ended run and no
             // live run, following the Launch restart path (#302).
             const bool show_run_again =
-                active_demo_ && runner_ && session_->session() &&
+                active_demo_ && !stream_demo_ && runner_ && session_->session() &&
                 pending_demo_launch_id_.empty() && pending_demo_run_.empty() &&
                 !demo_open_inflight_ && pending_blueprint_open_.empty() &&
                 caliper_host::can_run_demo_again(*active_demo_, workspace_dir_, demo_runs_cache_, demo_script_check_);
@@ -859,8 +836,15 @@ public:
                                  page_ == AppPage::Instrument))
                     feed_blueprint_ui();
             });
-            const int previous_zoom = zoom_.half_steps;
-            zoom_shortcuts(zoom_);
+            auto zoom = desktop_settings_.zoom();
+            zoom_shortcuts(zoom);
+            desktop_settings_.set_zoom(zoom);
+#if !CALIPER_WITH_BUILDER
+            if (const auto& note = desktop_settings_.note(); note != desktop_settings_note_) {
+                desktop_settings_note_ = note;
+                landing_.log(note.empty() ? "settings ready" : "settings error", "settings.json", note);
+            }
+#endif
             int dw, dh;
             glfwGetFramebufferSize(window_, &dw, &dh);
 #if CALIPER_WITH_BUILDER
@@ -1050,9 +1034,8 @@ public:
             }
             if (active_demo_ && runner_ && session_->session() && !session_->worker_busy()) {
                 session_->session()->history().retain_programs(demo_capture_.programs);
-                // A demo reopened at launch shows its instrument and starts no
-                // run: a run starts only with the person's Launch.
-                if (demo_without_run_ && !pending_demo_run_.empty()) {
+                // Reopening a project or using an external stream never starts a local trainer.
+                if ((demo_without_run_ || stream_demo_) && !pending_demo_run_.empty()) {
                     pending_demo_run_.clear();
                     demo_without_run_ = false;
                 }
@@ -1068,8 +1051,10 @@ public:
                     else demo_runs_cache_.clear();
                     pending_demo_run_.clear();
                 }
-                const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
-                if (!error.empty()) landing_.log("demo fork failed", active_demo_->title, error);
+                if (!stream_demo_) {
+                    const auto error = caliper_host::advance_demo_forks(*active_demo_, *runner_, demo_forks_attempted_);
+                    if (!error.empty()) landing_.log("demo fork failed", active_demo_->title, error);
+                }
             }
 #endif
 
@@ -1084,13 +1069,6 @@ public:
             renderer_->render(dw, dh);
             // The live camera can consume deferred motion during the draw.
             if (!hidden_) pointer_.after_frame(*ImGui::GetCurrentContext());
-
-            // Settings and shortcuts share the same choice. The next frame
-            // applies it to every window at once.
-            if (zoom_.half_steps != previous_zoom) {
-                const std::string error = save_desktop_zoom(zoom_);
-                if (!error.empty()) landing_.log("settings", kZoomFile, "Could not save interface zoom. " + error);
-            }
 
             // The captures: a read-back that has finished on the GPU answers
             // its calls; one still copying is picked up by a later frame.
@@ -1145,11 +1123,12 @@ public:
     // the pointer: whether it holds a drag, whether a pick waits for its readback, its scene
     // view's frame count, whether it redrew since the last line, its programs' frame count, the
     // newest step of the resources they drew, whether its last frame drew the camera it has now,
-    // and that camera. "-" stands for a value that does not apply.
+    // and that camera. The last column gives the scene height in window points.
+    // "-" stands for a value that does not apply.
     static constexpr const char* kFrameLogHeader =
         "frame\tt_ms\tframe_ms\twork_ms\twait_ms\twait\tpoll_ms\tdrawable_ms\tdrawable\tpage\tfocused\toccluded\t"
         "moves\tbuttons\twheel\tother\tmouse_x\tmouse_y\tmouse_down\tpopup\tpanel\tpanel_down\tpick_pending\t"
-        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera\tsources";
+        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera\tsources\tscene_height";
 
     void log_frame() {
         if (!frame_log_.on()) return;
@@ -1197,6 +1176,8 @@ public:
             log_panel_.clear();
         }
         line += "\t" + (page_ == AppPage::Blueprint ? blueprint_page_->source_frame_json() : "{}");
+        line += '\t';
+        line += p.rect[3] > 0.0f ? std::to_string(p.rect[3]) : "-";
         frame_log_.line(line);
     }
 
@@ -1248,6 +1229,11 @@ public:
                 note += (note.empty() ? "" : "  \xc2\xb7  ") + ("instrument " + agent_blueprint_note_ + " open");
             return note;
         });
+#if !CALIPER_WITH_BUILDER
+        set_host_status_flag([this] {
+            return page_ == AppPage::Landing ? desktop_settings_.note() : std::string();
+        });
+#endif
         jobs_tray_.set_next_strip([this] { approvals_->draw_strip(); });
 #if CALIPER_WITH_BUILDER
         // The library's and the workspace's pieces that the programs pin. The
@@ -1270,7 +1256,7 @@ public:
         {
             const caliper_host::AppWidgetEnv widget_env = caliper_host::app_widget_env(hidden_, std::string());
             caliper_host::AgentSettings::Options ao;
-            ao.zoom = &zoom_;
+            ao.desktop_settings = &desktop_settings_;
             ao.settings_path = caliper::app_data_path("widget-agent.json");
             ao.cache_dir = caliper::app_data_dir();
             ao.python = widget_env.python;
@@ -2193,7 +2179,25 @@ private:
                                              pending_demo_launch_id_, pending_demo_instrument_);
     }
 
-    void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {}) {
+#ifdef __APPLE__
+    bool can_open_live_mnist() {
+        const auto& st = live_.status();
+        if (live_url_.empty() || !st.alive || st.pending || st.session.empty() ||
+            !live_.attached() || !runner_) return false;
+        const auto* demo = find_builtin_demo("mnist");
+        if (!demo || !demo->demo_dir.empty()) return false;
+        auto* core = live_.core();
+        auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(core));
+        return net && net->programs_ready(nullptr) && net->supports_interpretation() &&
+               caliper_live_views::find(core, "probe.class_separation.images") &&
+               caliper_live_views::find(core, "probe.class_separation.labels") &&
+               caliper_live_views::find(core, "probe.class_separation.logits") &&
+               runner_->run_for_stream(live_url_).empty();
+    }
+#endif
+
+    void launch_builtin_demo_now(const std::string& demo_id, const std::string& instrument = {},
+                                 const std::string& stream = {}) {
         const auto* found = find_builtin_demo(demo_id);
         if (!found) return;
         caliper_host::BuiltInDemo demo = *found;
@@ -2224,8 +2228,17 @@ private:
             demo_runs_cache_.clear();
             switch_workspace(workspace, "demo");
             program_host_.set_capture_blueprint(demo_capture_);
+            if (!stream.empty()) {
+                // switch_workspace detached the old core. The new workspace must own
+                // retention before the first subscription, including for late joins.
+                pending_stream_ = caliper_host::StreamAttachRequest{stream, caliper_host::StreamAttachIntent::Demo};
+            }
         } else {
             session_->ensure_open();
+        }
+        if (!stream.empty()) {
+            stream_demo_ = true;
+            demo_launch_by_person_ = false;
         }
         caliper_host::remember_demo_workspace(active_demo_->id);
         // An instrument that this update deleted is gone from the workspace: the demo opens its default instrument.
@@ -2297,6 +2310,7 @@ private:
     void detach_live() {
 #if CALIPER_WITH_BUILDER
         pending_stream_.reset();
+        stream_demo_ = false;
 #endif
         live_.detach();
         providers_.detach(live_);
@@ -2891,6 +2905,7 @@ private:
     // (restore_previous), and nothing is lost.
     struct Previous {
         bool attached = false;
+        bool stream_demo = false;
         std::string session, url, script, run;
         int32_t pid = 0;
     };
@@ -2906,6 +2921,8 @@ private:
         previous->script = live_script_;
         previous->pid = live_pid_;
 #if CALIPER_WITH_BUILDER
+        previous->stream_demo = stream_demo_;
+        stream_demo_ = false;
         if (session_->session()) previous->run = session_->session()->history().run();
 #endif
         live_.detach();
@@ -2941,6 +2958,9 @@ private:
         live_script_ = live_display_text(st.script, p.script);
         live_pid_ = st.pid ? st.pid : p.pid;
         live_url_ = p.url;
+#if CALIPER_WITH_BUILDER
+        stream_demo_ = p.stream_demo;
+#endif
         note_live_events();   // "attached"
     }
 
@@ -3057,6 +3077,9 @@ private:
         providers_.connect(*session_, live_, program_host_, managed.empty() ? shown : managed);
 #endif
         if (!live_.attach_url(renderer_.get(), link, &err)) {
+#if CALIPER_WITH_BUILDER
+            if (request.intent == caliper_host::StreamAttachIntent::Demo) stream_demo_ = false;
+#endif
             landing_.log("attach failed", shown, err);
             caliper_host::StderrLine() << "[live] attach failed: " << shown << ": " << err;
             restore_previous(previous);
@@ -3067,6 +3090,9 @@ private:
         live_script_ = live_display_text(st.script, st.session.empty() ? shown : st.session);
         live_pid_ = st.pid;
         live_url_ = link;
+#if CALIPER_WITH_BUILDER
+        stream_demo_ = request.intent == caliper_host::StreamAttachIntent::Demo;
+#endif
         live_frame_t_ = 0.0;
         if (!keep_page) page_ = AppPage::Live;
         if (page_ == AppPage::Live) set_live_title();
@@ -3119,6 +3145,7 @@ private:
         blueprint_ui_->set_agent_settings(&agent_settings_);
 #endif
         blueprint_ui_->feed(*blueprint_page_, *session_, chat_.get());
+        blueprint_ui_->clear_live_items();
         if (blueprint_ui_->take_shot_request()) captures_.add(caliper_host::BlueprintUiDriver::kShotTicket);
         for (const std::string& line : blueprint_ui_->take_log()) caliper_host::StderrLine() << "[ui] " << line;
         if (blueprint_ui_->quit()) glfwSetWindowShouldClose(window_, GLFW_TRUE);
@@ -3410,6 +3437,17 @@ private:
                 ImGui::TextUnformatted("live");
                 ImGui::PopStyleColor();
             }
+#if CALIPER_WITH_BUILDER && defined(__APPLE__)
+            if (can_open_live_mnist()) {
+                ImGui::Separator();
+                if (sternbild::word_button("Open MNIST Demo")) {
+                    save_prompt_.ask("open MNIST", [this, session = st.session] {
+                        pending_mnist_session_ = session;
+                    });
+                }
+                if (blueprint_ui_) blueprint_ui_->remember_live_item("live:mnist");
+            }
+#endif
             // ⌘L Chat at the right end: the side chat, which can build a blueprint
             // over this stream's live sources.
             if (caliper_host::ChatPane::built()) {
@@ -3605,7 +3643,10 @@ private:
 
     std::vector<std::string> instrument_dirs_;  // --instruments, in order
     bool hidden_ = false;                       // --hidden: the window is never shown
-    sternbild::DesktopZoom zoom_;
+    caliper_host::DesktopSettings desktop_settings_;
+#if !CALIPER_WITH_BUILDER
+    std::string desktop_settings_note_;
+#endif
     WindowPointer pointer_;
     GLFWwindow* window_ = nullptr;
     std::unique_ptr<caliper_host::HostRenderer> renderer_;
@@ -3673,6 +3714,8 @@ private:
     std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
 #if CALIPER_WITH_BUILDER
     std::optional<caliper_host::StreamAttachRequest> pending_stream_;
+    std::string pending_mnist_session_;
+    bool stream_demo_ = false;  // the external trainer owns the run until detach
 #endif
     std::string pending_project_;
     std::string pending_project_from_;

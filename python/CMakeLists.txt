@@ -70,25 +70,35 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(TARGETS _live LIBRARY DESTINATION caliper COMPONENT python)
 endif()
 
-# caliper._producer — the producer runtime of GPU programs (python/src/_producer.mm over
-# src/host/producer/caliper_producer.h): the graphics layer without a window, the WGSL
-# compiler and the sandbox in the script's process. It links no libcaliper, and the facade
-# caliper._programs loads it on the first program only. Metal only for now.
+# The first GPU program loads the headless producer. Both bindings use the
+# same runtime, WGSL compiler and sandbox without linking libcaliper.
 if(APPLE AND TARGET caliper_producer)
-    # A package build ships the module with the WGSL compiler and the sandbox, which every derive
-    # half needs; without them each program is refused with program.compiler_unavailable.
     if(SKBUILD AND NOT (TARGET caliper::wgsl AND TARGET caliper_builder_programs))
         message(FATAL_ERROR "The package build of caliper._producer needs the runtime WGSL compiler "
             "(caliper::wgsl) and the sandbox (caliper_builder_programs). pyproject.toml gives them with "
             "CALIPER_WGSL_FROM_SOURCE=ON, which needs Rust, and CALIPER_WITH_BUILDER=ON.")
     endif()
     nanobind_add_module(_producer NB_STATIC src/_producer.mm)
-    target_include_directories(_producer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src)
     target_compile_options(_producer PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
-    set_target_properties(_producer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
-        OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+    set_target_properties(_producer PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     target_link_libraries(_producer PRIVATE caliper_producer "-framework Metal" "-framework Foundation")
     target_link_options(_producer PRIVATE "LINKER:-exported_symbol,_PyInit__producer")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(TARGET caliper_cuda_storage AND TARGET caliper::wgsl AND TARGET caliper_builder_programs)
+        nanobind_add_module(_producer NB_STATIC src/_producer.cpp)
+        target_link_libraries(_producer PRIVATE caliper_producer volk::volk)
+        set(producer_exports "${CMAKE_CURRENT_BINARY_DIR}/producer.exports")
+        file(GENERATE OUTPUT "${producer_exports}" CONTENT "{ global: PyInit__producer; local: *; };\n")
+        target_link_options(_producer PRIVATE "LINKER:--version-script=${producer_exports}")
+        set_property(TARGET _producer APPEND PROPERTY LINK_DEPENDS "${producer_exports}")
+    elseif(SKBUILD)
+        message(FATAL_ERROR "The Linux wheel needs Vulkan, the runtime WGSL compiler and the program sandbox. "
+            "Enable CALIPER_WITH_VULKAN, CALIPER_WGSL_FROM_SOURCE and CALIPER_WITH_BUILDER.")
+    endif()
+endif()
+if(TARGET _producer)
+    target_include_directories(_producer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src)
+    set_target_properties(_producer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     install(TARGETS _producer LIBRARY DESTINATION caliper COMPONENT python)
 endif()
 

@@ -260,6 +260,19 @@ caliper_fetch_tomlplusplus()
 
 add_library(caliper_workspace_files STATIC src/builder/workspace_files.cpp)
 
+if(NOT APPLE)
+    # Runtime CUDA driver API loader (nvcuda.dll / libcuda.so.1) with zero
+    # GLFW, ImGui, or desktop dependencies so headless producer and renderer
+    # targets share one cached driver module handle.
+    add_library(caliper_cuda_driver STATIC src/host/renderer/cuda_driver.cpp)
+    target_include_directories(caliper_cuda_driver PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
+    set_target_properties(caliper_cuda_driver PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    if(UNIX)
+        target_link_libraries(caliper_cuda_driver PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endif()
+
 add_library(caliper_host_lib STATIC
     src/host/instrument_manifest.cpp
     src/host/negotiation.cpp
@@ -302,8 +315,8 @@ else()
     # no ML framework and no CUDA toolkit linked. Machines without an
     # NVIDIA driver fall through to the same CPU defaults as the old stub.
     target_sources(caliper_host_lib PRIVATE
-        src/host/device_query_cuda.cpp
-        src/host/renderer/cuda_driver.cpp)
+        src/host/device_query_cuda.cpp)
+    target_link_libraries(caliper_host_lib PUBLIC caliper_cuda_driver)
     if(UNIX)
         target_link_libraries(caliper_host_lib PRIVATE ${CMAKE_DL_LIBS})
     endif()
@@ -404,6 +417,10 @@ if(APPLE)
     set_source_files_properties(src/host/gfx/metal_backend.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(caliper_gfx PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     target_link_libraries(caliper_gfx PUBLIC "-framework Metal" "-framework Foundation")
+elseif(WIN32)
+    # Isolated Win32 NT handle RAII and Vulkan Win32 helpers (<windows.h> confined here).
+    target_sources(caliper_gfx PRIVATE src/host/gfx/vulkan_win32.cpp)
+    target_link_libraries(caliper_gfx PUBLIC Vulkan::Headers PRIVATE volk::volk)
 endif()
 
 # The scene store, transforms, cameras, labels, and frame picks. Library pieces draw the batches.
@@ -574,8 +591,8 @@ if(WIN32)
         PRIVATE IMGUI_IMPL_VULKAN_USE_VOLK
                 VK_USE_PLATFORM_WIN32_KHR)
     target_link_libraries(caliper_vulkan_backend
-        PUBLIC caliper::sdk caliper_tensor_bridge volk::volk
-        PRIVATE caliper::ui_stack imgui_backends glfw)
+        PUBLIC caliper::sdk caliper_tensor_bridge
+        PRIVATE caliper_cuda_driver caliper_gfx volk::volk caliper::ui_stack imgui_backends glfw)
     set_target_properties(caliper_vulkan_backend PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
         POSITION_INDEPENDENT_CODE ON)
@@ -748,10 +765,12 @@ endif()
 # executable and the blueprint runtime (src/host/blueprint_runtime) both link, so the
 # two share one copy of the faces sternbild::fonts() points to.
 add_library(caliper_sternbild_ui STATIC
+    src/host/app/desktop_settings.cpp
     src/host/ui/sternbild_theme.cpp
     src/host/ui/sternbild_fonts.cpp)
 target_include_directories(caliper_sternbild_ui PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_sternbild_ui PUBLIC caliper::ui_stack caliper_app_paths sternbild::tokens)
+target_link_libraries(caliper_sternbild_ui PRIVATE caliper_net caliper_workspace_files)
 # A development build also finds the house fonts where the token package keeps them.
 if(NOT CALIPER_PACKAGE_BUILD)
     get_target_property(_sternbild_fonts_dir sternbild::tokens STERNBILD_FONTS_DIR)

@@ -352,7 +352,7 @@ private:
 enum class Route : uint32_t { InPlace, CopiedOnGpu, CopiedFromHost, Refused };
 const char* route_name(Route r);   // in-place, copied-on-gpu, copied-from-host, refused
 
-enum class ExternalKind : uint32_t { MetalBuffer, HostMemory, Win32Memory, MetalTexture };
+enum class ExternalKind : uint32_t { MetalBuffer, HostMemory, Win32Memory, MetalTexture, VulkanBuffer };
 
 struct ExternalSync {
     enum Kind : uint32_t { Drained, MetalEvent, CudaStream } kind = Drained;
@@ -362,7 +362,7 @@ struct ExternalSync {
 
 struct ExternalBuffer {
     ExternalKind kind = ExternalKind::HostMemory;
-    void* handle = nullptr;        // id<MTLBuffer>, a page-aligned host pointer, or a Win32 HANDLE (duplicated)
+    void* handle = nullptr;        // id<MTLBuffer>, aligned host pointer, Win32 HANDLE or VulkanBufferView*
     uint64_t size = 0;
     uint32_t usage = 0;            // kVertex | kIndex | kStorage | kCopySrc
     bool allow_copy = true;        // false: refuse rather than copy (geometry service instruments ask for this)
@@ -374,7 +374,7 @@ struct ExternalBuffer {
     // StorageReadWrite binding, thus no program of the layer can write it.
     bool read_only = false;
     const char* label = nullptr;
-    // Keeps a non-transient host allocation accessible through the last device use.
+    // Keeps a non-transient allocation accessible through the last device use.
     std::shared_ptr<void> owner;
 };
 struct ExternalTexture {

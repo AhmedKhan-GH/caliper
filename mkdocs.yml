@@ -121,4 +121,5 @@ markdown_extensions:
           format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.snippets:
       base_path: ['.']
+      dedent_subsections: true
       check_paths: true
