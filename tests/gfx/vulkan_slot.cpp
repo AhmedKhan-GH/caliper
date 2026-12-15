@@ -185,6 +185,9 @@ void run(const char* session, const char* file, int ordinal, cudaStream_t stream
                     "the frame did not rotate to a new publication");
             require(!renderer->read(source, view->key, stream, previous.get(), false, error) && !error.empty(),
                     "two occupied claims should report an error");
+            require(!renderer->read(source, view->key, stream, frame.get(), false, error) && error.empty(),
+                    "the current frame needs no new claim while both frames are held");
+            std::cerr << "Only the older frame needed a new claim while both frames were held\n";
             check_frame(*previous);
             std::cout << "held" << std::endl;
             std::string release;

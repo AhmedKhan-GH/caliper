@@ -292,12 +292,13 @@ public:
         const uint32_t prev = load_seqcst(&h->viewer_prev_slot);
         if (s == CALIPER_LIVE_SLOT_NONE) return {};
         if (s >= m->layout.slot_count) return fail("Invalid published CUDA slot.");
+        // A held slot has stable metadata. A poll of the current frame needs
+        // no new claim, even while its predecessor is still on display.
+        const bool held = s == old || s == prev;
+        if (held && h->slot[s].seq <= after_seq) return {};
         if (old != CALIPER_LIVE_SLOT_NONE && prev != CALIPER_LIVE_SLOT_NONE)
             return fail("Both CUDA slot claims are in use.");
-        if (s == old || s == prev) {
-            if (h->slot[s].seq <= after_seq) return {};
-            return fail("The published CUDA slot already has a reader claim.");
-        }
+        if (held) return fail("The published CUDA slot already has a reader claim.");
 
         std::unique_ptr<Claim> claim(new Claim{admission_, m->mapping, s});
         // Writers load reading before previous. Never reverse this transfer,
