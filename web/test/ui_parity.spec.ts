@@ -1537,12 +1537,15 @@ return { draw = draw }
     const mock = uiApp(interaction, refusalFixture);
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 900, height: 640 });
-    await openBlueprint(page, 'ui_interact_standalone');
     // Keep a strip outside the canvas but inside the browser for the captured drag.
-    await page.locator(PAGE_CANVAS).evaluate((canvas: HTMLCanvasElement) => {
-      canvas.style.marginTop = '42px';
-      canvas.style.height = 'calc(100% - 42px)';
+    await page.addInitScript(() => {
+      window.addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style');
+        style.textContent = '#drawing canvas { margin-top: 42px; height: calc(100% - 42px) !important }';
+        document.head.append(style);
+      }, { once: true });
     });
+    await openBlueprint(page, 'ui_interact_standalone');
 
     await page.waitForFunction(() => {
       const facts = (window as any).caliperBlueprint?.debugState()?.page;
