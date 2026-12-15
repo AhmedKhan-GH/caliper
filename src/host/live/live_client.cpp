@@ -333,7 +333,8 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
         f.segments.assign(1, ctl_shm);
         std::string why;
 #ifdef __linux__
-        const bool written = write_owned_session_file(c->file, dir + "/" + pid, f, &why, c->file_lock);
+        const std::string stem = dir + "/session-" + pid + "-" + session;
+        const bool written = write_owned_session_file(c->file, stem, f, &why, c->file_lock);
 #else
         const bool written = write_session_file(c->file, f, &why, &c->file_fd);
 #endif

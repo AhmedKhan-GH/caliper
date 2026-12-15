@@ -76,9 +76,13 @@ def meta(slot, **kw):
 # ---------------------------------------------------------------------------
 def test_open_writes_session_file(root, tr):
     f = Path(tr.session_file)
-    assert f == root / "live" / f"{os.getpid()}.json"
     assert (f.stat().st_mode & 0o777) == 0o600
     d = json.loads(f.read_text())
+    if sys.platform.startswith("linux"):
+        assert f == root / "live" / f"session-{os.getpid()}-{tr.session}.json"
+        assert d["record_lock"] is True
+    else:
+        assert f == root / "live" / f"{os.getpid()}.json"
     assert d["protocol"] == live._ext().PROTOCOL_VERSION
     assert d["pid"] == os.getpid()
     assert d["session"] == tr.session

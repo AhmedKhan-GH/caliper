@@ -344,6 +344,8 @@ inline std::string session_json(const SessionFile& f) {
     if (!f.boot.empty()) { o += "  \"boot_id\": "; json_str(o, f.boot); o += ",\n"; }
 #ifdef __linux__
     if (f.control_ino) {
+        // Legacy readers reject this Boolean and leave the owned record alone.
+        o += "  \"record_lock\": true,\n";
         o += "  \"shm_dev\": " + std::to_string(f.shm_dev) + ",\n";
         o += "  \"shm_dir_ino\": " + std::to_string(f.shm_dir_ino) + ",\n";
         o += "  \"control_ino\": " + std::to_string(f.control_ino) + ",\n";
@@ -364,8 +366,7 @@ inline std::string session_json(const SessionFile& f) {
     return o;
 }
 
-// A small reader for exactly what session_json writes (a flat object of
-// numbers, strings and string arrays). Anything else: false.
+// A small reader for the flat object that session_json writes.
 class JsonReader {
 public:
     explicit JsonReader(const std::string& s) : s_(s) {}
@@ -392,6 +393,10 @@ public:
                 if (!strs(&v)) return false;
                 if (key == "views") f->views = std::move(v);
                 else if (key == "segments") f->segments = std::move(v);
+#ifdef __linux__
+            } else if (key == "record_lock" && s_.compare(i_, 4, "true") == 0) {
+                i_ += 4;
+#endif
             } else {
                 uint64_t n = 0;
                 if (!num(&n)) return false;
@@ -775,11 +780,8 @@ inline bool write_owned_session_file(std::string& path, const std::string& stem,
     struct stat st{};
     if (first) {
         next = stem + ".json";
-        for (uint64_t n = 1; lstat(next.c_str(), &st) == 0; ++n) {
-            next = stem + "-" + f.session;
-            if (n > 1) next += "-" + std::to_string(n);
-            next += ".json";
-        }
+        for (uint64_t n = 1; lstat(next.c_str(), &st) == 0; ++n)
+            next = stem + "-" + std::to_string(n) + ".json";
         if (errno != ENOENT) {
             if (why) *why = "lstat('" + next + "'): " + std::strerror(errno);
             return false;
@@ -808,7 +810,7 @@ inline bool write_owned_session_file(std::string& path, const std::string& stem,
     }
     if (!publish_session_file(next, tmp, f, fd, first, why)) return false;
     published.take(replacement);
-    path = std::move(next);
+    if (first) path = std::move(next);   // callers can keep a pointer to the published path
     return true;
 }
 
