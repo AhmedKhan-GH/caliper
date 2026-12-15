@@ -1,6 +1,7 @@
 import pytest
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 
@@ -171,3 +172,87 @@ def test_mnist_offers_the_untrained_probe_before_the_first_update(monkeypatch):
     with torch.no_grad():
         torch.testing.assert_close(snapshots["probe.class_separation.logits"][1], model.eval()(inputs))
     assert not torch.equal(snapshots["probe.class_separation.logits"][0], snapshots["probe.class_separation.logits"][1])
+
+
+@pytest.mark.gpu
+def test_managed_cuda_mnist_refreshes_importable_probes(monkeypatch, tmp_path):
+    import torch
+
+    if sys.platform != "linux" or not torch.cuda.is_available():
+        pytest.skip("requires Linux CUDA")
+
+    import caliper
+    from caliper import _producer, _publish
+    from caliper.examples import mnist
+
+    inputs = torch.linspace(-0.4, 1.2, 2 * 28 * 28, device="cuda").reshape(2, 1, 28, 28)
+    labels = torch.tensor([3, 7], device="cuda")
+    batch = [(inputs, labels)]
+    monkeypatch.setattr(mnist, "load_mnist", lambda *_: (batch, batch, None))
+    monkeypatch.setattr(mnist, "make_probe", lambda *_: (inputs, labels, torch.zeros(128, 3, device="cuda")))
+    monkeypatch.setattr(mnist, "wait_for_app", lambda _: True)
+    for name in mnist._managed._VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CALIPER_RUN_DIR", str(tmp_path))
+    monkeypatch.setattr(caliper._CTL, "n", 0)
+
+    publications = {}
+    publish_many = _publish._publish_many
+
+    def capture_publications(tensors, **kwargs):
+        publish_many(tensors, **kwargs)
+        for name, tensor in tensors.items():
+            publications.setdefault(name, []).append((_producer.cuda_generation(tensor), tensor.cpu()))
+
+    monkeypatch.setattr(_publish, "_publish_many", capture_publications)
+    monkeypatch.setattr(_publish, "_TENSORS", {})
+    monkeypatch.setattr(_publish, "_VERSIONS", {})
+    monkeypatch.setattr(_publish, "_VERSION", 0)
+
+    offered = {}
+    snapshots = []
+    logits_view = mnist._CLASS_PROBE_LOGITS_VIEW
+
+    def subscribed(*_):
+        return len(publications["probe.logits"]) > 1
+
+    ring = SimpleNamespace(immediate_publish=lambda **_: nullcontext(), selects=subscribed, tap=lambda *_: None)
+    monkeypatch.setattr(caliper, "_server", SimpleNamespace(session="mnist", url="test", ring=ring))
+
+    def update(name):
+        if not subscribed():
+            return False
+        if name == logits_view:
+            snapshots.append(offered[name].cpu())
+        return True
+
+    def watch(*_args, **_kwargs):
+        assert set(publications) == {"probe.images", "probe.labels", "probe.logits", "robust.draws"}
+        assert all(len(values) == 1 for values in publications.values())
+        assert offered[logits_view].data_ptr() != _publish._resolve("probe.logits").data_ptr()
+        return SimpleNamespace(_run=None, remove=_publish._clear)
+
+    monkeypatch.setattr(caliper, "watch", watch)
+    monkeypatch.setattr(caliper, "offer", lambda name, tensor, **_: offered.update({name: tensor}))
+    monkeypatch.setattr(caliper, "update", update)
+    for name in ("show", "points", "series", "histogram", "finish", "close"):
+        monkeypatch.setattr(caliper, name, lambda *_args, **_kwargs: None)
+
+    try:
+        assert mnist.main(["--mode", "app", "--steps", "2", "--probe-every", "1", "--device", "cuda"]) == 0
+    finally:
+        _publish._clear()
+        _producer.collect_cuda()
+
+    for name in ("probe.logits", "robust.draws"):
+        assert len({generation for generation, _tensor in publications[name]}) == 1
+    initial_logits, first_logits, latest_logits = [tensor for _generation, tensor in publications["probe.logits"]]
+    assert not torch.equal(initial_logits, first_logits)
+    assert len(snapshots) == 2
+    torch.testing.assert_close(snapshots[0], initial_logits)
+    torch.testing.assert_close(snapshots[1], latest_logits)
+    draws = [tensor for _generation, tensor in publications["robust.draws"]]
+    assert len(draws) == 4
+    assert torch.isnan(draws[0]).all()
+    for step, tensor in enumerate(draws[1:]):
+        assert torch.all(tensor[:, -1] == step)

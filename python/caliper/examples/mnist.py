@@ -338,6 +338,29 @@ def stamp_robust_draws(draws: torch.Tensor, step: int) -> torch.Tensor:
     return torch.cat((draws, steps), dim=1)
 
 
+def _cuda_probe_copies(tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tensor] | None:
+    """Give the desktop programs persistent, importable storage for their inputs."""
+    from caliper import _programs
+
+    try:
+        if not hasattr(_programs._producer_module(), "cuda_empty"):
+            print("Caliper's producer does not support CUDA probe storage.", file=sys.stderr, flush=True)
+            return None
+        buffers = {
+            name: _programs._cuda_empty(value.shape, dtype=value.dtype, device=value.device)
+            for name, value in tensors.items()
+        }
+    except _programs._Refused as exc:
+        _programs._collect_cuda()
+        if exc.error["code"] != _programs.PROGRAM_UNAVAILABLE:
+            raise RuntimeError(f"Caliper could not allocate CUDA probe storage. {exc}") from exc
+        print(f"Caliper CUDA probe storage is unavailable. {exc}", file=sys.stderr, flush=True)
+        return None
+    for name, value in tensors.items():
+        buffers[name].copy_(value)
+    return buffers
+
+
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -358,6 +381,7 @@ def train(
     probe_series: bool = False,
     lr_factor=None,
     seed: int = 1,
+    _probe_buffers: dict[str, torch.Tensor] | None = None,
 ) -> dict[str, float | int]:
     """Run the MNIST training loop and publish live Caliper views."""
     from caliper._publish import publish as publish_tensor
@@ -400,6 +424,13 @@ def train(
     h_conv1 = model.conv1.register_forward_hook(save_conv1)
     h_fc1 = model.fc1.register_forward_hook(save_hidden)
 
+    def publish_probe_tensor(name: str, value: torch.Tensor) -> None:
+        if _probe_buffers is None:
+            value = value.to(probe_x.device).contiguous()
+        else:
+            value = _probe_buffers[name].copy_(value)
+        publish_tensor(name, value)
+
     def publish_robustness(logits: torch.Tensor) -> None:
         model_step = initial_step + step
         natural, random_accuracy, worst_accuracy, draws = robustness(
@@ -408,7 +439,7 @@ def train(
         caliper.series(natural, "robust.natural")
         caliper.series(random_accuracy, "robust.random")
         caliper.series(worst_accuracy, "robust.worst10")
-        publish_tensor("robust.draws", stamp_robust_draws(draws, model_step).to(probe_x.device))
+        publish_probe_tensor("robust.draws", stamp_robust_draws(draws, model_step))
 
     def publish_probe() -> None:
         nonlocal capturing
@@ -424,7 +455,7 @@ def train(
                 model.train()
         caliper.show(probe_acts["conv1"], "conv1.act")
         caliper.points(probe_acts["hidden"] @ proj, probe_y, "embedding", classes=10)
-        publish_tensor("probe.logits", probe_out.contiguous())
+        publish_probe_tensor("probe.logits", probe_out)
         archive_probe(probe_out)
         # Keep the initial buffer intact until its first subscriber can receive it.
         # The live history interprets a lower stamp after a newer one as a new run.
@@ -575,14 +606,7 @@ def main(argv: list[str] | None = None) -> int:
         args.data_dir, args.batch_size, args.test_batch_size
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
-    from caliper._publish import publish as publish_tensor
-    # A program of the app imports the draws when the app attaches, before the first step, and refuses a name that
-    # the script has not published, or a tensor that is not on the model device. NaN marks that no draw exists yet;
-    # the instrument draws none for it.
-    publish_tensor(
-        "robust.draws",
-        torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"), dtype=torch.float32, device=device),
-    )
+    from caliper._publish import _publish_many
 
     # --8<-- [start:setup]
     model = Net().to(device)
@@ -600,9 +624,19 @@ def main(argv: list[str] | None = None) -> int:
 
     probe_images = (probe_x.squeeze(1) * MNIST_STD[0] + MNIST_MEAN[0]).clamp(0.0, 1.0).contiguous()
     probe_labels = probe_y.to(torch.int32).contiguous()
-    publish_tensor("probe.images", probe_images)
-    publish_tensor("probe.labels", probe_labels)
-    publish_tensor("probe.logits", probe_logits)
+    # Programs can import the draws before the first step. NaN marks that no draw exists yet.
+    publications = {
+        "robust.draws": torch.full((probe_x.size(0), 5 * ROBUST_DRAWS + 1), float("nan"),
+                                   dtype=torch.float32, device=device),
+        "probe.images": probe_images,
+        "probe.labels": probe_labels,
+        "probe.logits": probe_logits,
+    }
+    probe_buffers = None
+    if sys.platform == "linux" and device.type == "cuda" and args.mode == "app" and managed is not None:
+        # The offered Class Separation logits keep their initial values until the first subscriber.
+        probe_buffers = _cuda_probe_copies(publications)
+    _publish_many(probe_buffers if probe_buffers is not None else publications)
     # Limit the number of offered digits without pooling across their identities.
     pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
     caliper.offer(_CLASS_PROBE_IMAGES_VIEW, pixels, dims=("digit", "pixel"),
@@ -630,6 +664,7 @@ def main(argv: list[str] | None = None) -> int:
         probe_series=args.probe_series,
         lr_factor=lambda: watch._run.factor if watch._run is not None else 1.0,
         seed=args.seed,
+        _probe_buffers=probe_buffers,
     )
 
     try:
@@ -681,6 +716,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         caliper.finish()
     finally:
+        if probe_buffers is not None:
+            probe_buffers.clear()
         watch.remove()
         caliper.close()
     return 0
