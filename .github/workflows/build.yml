@@ -127,6 +127,7 @@ jobs:
       # need the full test Python stack. The local action makes it in $RUNNER_TEMP/acceptance-py with the
       # shared uv cache, as the sanitizer jobs of sanitizers.yml do.
       - timeout-minutes: 45
+        id: test-python
         uses: ./.github/actions/test-python
         with:
           torch-version: ${{ env.ACCEPTANCE_TORCH_VERSION }}
@@ -1099,12 +1100,12 @@ jobs:
         if: ${{ always() && steps.sccache.outcome == 'success' }}
         run: sccache --show-stats
       - timeout-minutes: 45
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
       - timeout-minutes: 45
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
@@ -1118,6 +1119,15 @@ jobs:
         with:
           path: ${{ runner.temp }}/sccache
           key: ${{ steps.sccache.outputs.save-key }}
+      - timeout-minutes: 45
+        name: Save the test Python cache
+        if: >-
+          ${{ success() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') &&
+              steps.test-python.outputs.save-key != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/uv
+          key: ${{ steps.test-python.outputs.save-key }}
 
   macos-package:
     if: ${{ inputs.nightly && github.event.pull_request.draft != true }}
@@ -1213,11 +1223,11 @@ jobs:
             --mnist-data-dir "$HOME/.cache/caliper/mnist"
       - if: always()
         run: sccache --show-stats
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
@@ -1348,11 +1358,11 @@ jobs:
         run: python scripts/ctest_summary.py "$(cygpath -m "$RUNNER_TEMP")/ctest-junit"
       - if: ${{ always() && runner.os == 'Windows' }}
         run: sccache --show-stats
-      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+      - if: ${{ success() && runner.os == 'Windows' }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
-      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+      - if: ${{ success() && runner.os == 'Windows' }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save

@@ -207,7 +207,7 @@ jobs:
             web/playwright-report
             web/test-results
           if-no-files-found: ignore
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
@@ -267,11 +267,11 @@ jobs:
           if-no-files-found: error
       - if: always()
         run: sccache --show-stats
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/source-cache
         with:
           mode: save
-      - if: ${{ !cancelled() }}
+      - if: ${{ success() }}
         uses: ./.github/actions/submodule-cache
         with:
           mode: save
