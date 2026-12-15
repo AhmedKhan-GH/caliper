@@ -368,6 +368,9 @@ class Route:
     def snapshot_state(self) -> list:
         return self.ctl.snapshot_state()
 
+    def snapshot_state_with_rev(self) -> tuple[list, int | None]:
+        return self.ctl.snapshot_state_with_rev()
+
     def annotate_view(self, entry: dict) -> dict:
         return self.ctl.annotate_view(entry)
 
@@ -381,10 +384,12 @@ class Route:
             except Exception:
                 _log.debug("a reply failed", exc_info=True)
 
-    def _broadcast(self, type_, meta, after_data: bool = False) -> None:
+    def _broadcast(self, type_, meta, after_data: bool = False, points_rev=None) -> None:
         if self.attached:
             try:
-                if after_data:
+                if int(type_) == _w().MsgType.CONTROLS and hasattr(self.transport, "broadcast_controls"):
+                    self.transport.broadcast_controls(meta, after_data=after_data, points_rev=points_rev)
+                elif after_data:
                     self.transport.broadcast(type_, meta, after_data=True)
                 else:
                     self.transport.broadcast(type_, meta)

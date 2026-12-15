@@ -504,7 +504,6 @@ TEST_CASE("component kit: stock series preserves sixty-four full-length lines") 
         REQUIRE(output.has_value());
         REQUIRE_MESSAGE(output->error.ok(), output->error.message);
         CHECK(output->memory_bytes < caliper_ui::limits::kMemoryBytesMax);
-        CHECK(output->steps_used < caliper_ui::limits::kStepsMax);
     });
 }
 
@@ -639,8 +638,8 @@ TEST_CASE("component kit: blueprint.check validates slider_showcase and saved in
                       (res.overlapping_text.empty() ? std::string() : res.overlapping_text[0]));
         REQUIRE(res.controls.size() == parsed.blueprint.controls.size());
         CHECK(res.peak_heap_bytes > 0);
-        REQUIRE(res.guard_usage.count("widgets") == 1);
-        CHECK(res.guard_usage.at("widgets").used > 0);
+        REQUIRE(res.guard_usage.count("memory_bytes") == 1);
+        CHECK(res.guard_usage.at("memory_bytes").used > 0);
         REQUIRE(res.panels.size() == 2);
         for (const auto& panel : res.panels) {
             CHECK_MESSAGE(panel.peak_heap_bytes > 0, panel.id);

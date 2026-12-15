@@ -112,6 +112,12 @@ def resolve_data_view(view: dict, request: dict | None, *,
     retention. Raises :class:`MessageError` (``bad_data_view``)."""
     if view.get("kind") == Kind.SCENE:          # 3.2 draft
         return resolve_scene_data_view(view, request)
+    if view.get("kind") == Kind.AUDIO:          # 3.2 draft
+        if request is not None and not _obj(request):
+            _dv_bad("a data view is a JSON object")
+        if request:
+            _dv_bad("an audio view takes no data view")
+        return {}
     if request is not None and not _obj(request):
         _dv_bad("a data view is a JSON object")
     dv = _merge(request, view.get("default"))
@@ -226,7 +232,7 @@ def payload_layout(view: dict, resolved: dict) -> dict:
     source index start + p * step. A pooled axis aggregates those positions,
     a sampled axis (points) takes the first."""
     kind = view.get("kind")
-    if kind in (Kind.SERIES, Kind.HISTOGRAM, Kind.TEXT):
+    if kind in (Kind.SERIES, Kind.HISTOGRAM, Kind.TEXT, Kind.AUDIO):
         return {"extent": [], "axes": [], "tile": None}
     src = next(s for s in view["sources"] if s["name"] == resolved["source"])
     index, reduce, tile = resolved["index"], resolved["reduce"], resolved.get("tile")

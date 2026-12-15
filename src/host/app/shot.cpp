@@ -262,7 +262,10 @@ int run_shot(const CommandLine& cl) {
     // The instrument the page shows, -1 while the blueprint page shows; a launch
     // through the API, and an instrument.open, change it.
     int current = idx;
-    s.blueprint_page = std::make_unique<BlueprintPage>();
+    // A standalone shot needs the piece output in the frame it captures.
+    // The plot settle frames cannot guarantee that a live piece has loaded.
+    const bool serve_api = api_wanted(cl);
+    s.blueprint_page = std::make_unique<BlueprintPage>(/*live_pieces=*/serve_api);
     BlueprintPage& blueprint_page = *s.blueprint_page;
     bool on_blueprint = blueprint_shot;
 
@@ -352,7 +355,7 @@ int run_shot(const CommandLine& cl) {
     // so a capture is read back from it at the end of a frame, as the image is.
     void (*old_int)(int) = SIG_DFL;
     void (*old_term)(int) = SIG_DFL;
-    if (api_wanted(cl)) {
+    if (serve_api) {
         s.api = std::make_unique<AppApi>();
         // Its command endpoints serve the session's command layer, from the
         // first request on.

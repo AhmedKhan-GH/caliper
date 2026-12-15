@@ -401,14 +401,6 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
     const std::string state = string_field(j, "state", "ready");
     const std::string source = string_field(j, "source");
 
-    double frame_ms = caliper_ui::limits::kFrameMsDefault;
-    if (const auto fit = j.find("frame_ms"); fit != j.end() && fit->is_number()) {
-        const double raw = fit->get<double>();
-        if (std::isfinite(raw)) {
-            frame_ms = std::clamp(raw, 0.1, caliper_ui::limits::kFrameMsMax);
-        }
-    }
-
     params_.clear();
     if (const auto pmit = j.find("params"); pmit != j.end() && pmit->is_object()) {
         for (const auto& [k, v] : pmit->items()) {
@@ -446,7 +438,6 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
         host_.set_refused(id, std::move(diag));
     } else {
         caliper_ui::UiFrameLimits limits{};
-        limits.max_frame_ms = std::max(caliper_ui::limits::kRunawayFrameMs, frame_ms);
         limits.quality_frame_ms = caliper_ui::limits::kQualityFrameMs;
         host_.set_piece(id, hash, source, limits);
     }
@@ -521,7 +512,9 @@ bool WebUiPieceController::feed_data(const char* data_json) {
         series_ = std::move(next_series);
     }
 
-    if (const auto ten_it = j.find("tensors"); ten_it != j.end() && ten_it->is_object()) {
+    const auto ten_it = j.find("tensors");
+    const bool has_tensors = ten_it != j.end() && ten_it->is_object();
+    if (has_tensors) {
         std::map<std::string, caliper_ui::UiTensorData> next_tensors;
         for (const auto& [slot, entry] : ten_it->items()) {
             if (!entry.is_object()) continue;
@@ -544,6 +537,13 @@ bool WebUiPieceController::feed_data(const char* data_json) {
                     td.truncated = true;
                 }
             }
+            if (const auto steps = entry.find("steps"); steps != entry.end() &&
+                !td.shape.empty() && td.shape.front() > 0) {
+                auto stamps = decode_wire_doubles(*steps);
+                if (stamps.size() == static_cast<std::uint64_t>(td.shape.front()) &&
+                    std::all_of(stamps.begin(), stamps.end(), [](double step) { return std::isfinite(step); }))
+                    td.steps = std::move(stamps);
+            }
             next_tensors[slot] = std::move(td);
         }
         tensors_ = std::move(next_tensors);
@@ -562,11 +562,13 @@ bool WebUiPieceController::feed_data(const char* data_json) {
                 {"u16", caliper_ui::UiRawDType::u16}, {"i32", caliper_ui::UiRawDType::i32},
                 {"u32", caliper_ui::UiRawDType::u32}, {"i64", caliper_ui::UiRawDType::i64},
                 {"u64", caliper_ui::UiRawDType::u64}, {"bool", caliper_ui::UiRawDType::boolean}};
-            const auto type = types.find(string_field(value, "dtype"));
+            const std::string dtype = string_field(value, "dtype");
+            const auto type = types.find(dtype);
             if (type == types.end() || !value.contains("shape") || !value["shape"].is_array()) continue;
             caliper_ui::UiRawSource source;
             source.dtype = type->second;
-            std::uint64_t bytes = caliper_ui::ui_raw_dtype_size(source.dtype);
+            const std::size_t element_size = caliper_ui::ui_raw_dtype_size(source.dtype);
+            std::uint64_t bytes = element_size;
             bool valid = true;
             for (const auto& dim : value["shape"]) {
                 if (!dim.is_number_integer() || dim.get<std::int64_t>() < 0) { valid = false; break; }
@@ -578,6 +580,23 @@ bool WebUiPieceController::feed_data(const char* data_json) {
             if (!valid || source.shape.empty()) continue;
             auto storage = std::make_shared<std::vector<std::uint8_t>>(decode_base64(text->get_ref<const std::string&>()));
             if (storage->size() != bytes) continue;
+
+            // Use tensor metadata from this payload to complete a stamped window.
+            const auto tensor = has_tensors ? tensors_.find(slot) : tensors_.end();
+            if (tensor != tensors_.end()) {
+                auto& td = tensor->second;
+                const std::size_t count = storage->size() / element_size;
+                if (td.truncated && !td.steps.empty() && td.dtype == dtype &&
+                    td.shape == source.shape && count > td.values.size() &&
+                    count <= caliper_ui::limits::kTensorValuesMax) {
+                    td.values.resize(count);
+                    for (std::size_t i = 0; i < count; ++i) {
+                        td.values[i] = caliper_ui::ui_raw_read_scalar(storage->data() + i * element_size, source.dtype);
+                    }
+                    td.truncated = false;
+                }
+            }
+
             source.source_id = string_field(value, "source", slot);
             const auto binding = std::find_if(bound_sources_.begin(), bound_sources_.end(),
                 [&slot_name = slot](const auto& bound) { return bound.slot == slot_name; });
@@ -996,7 +1015,6 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"message", diag.message},
         {"line", diag.line},
         {"frames", frames},
-        {"stepsUsed", out ? out->steps_used : std::uint64_t(0)},
         {"memoryBytes", out ? out->memory_bytes : std::size_t(0)},
         {"widgetsDrawn", out ? out->widgets_drawn : std::size_t(0)},
         {"plotPointsDrawn", out ? out->plot_points_drawn : std::size_t(0)},

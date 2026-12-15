@@ -73,6 +73,8 @@ Caliper keeps third-party code as git submodules in `third_party/`. Run `./init-
 - The subject line says what changed, in plain words. Start it with the area when that helps, as in `Site: ...`, `CI: ...` or `Docs: ...`.
 - The body says why, and anything a reviewer cannot see in the diff.
 
+Pull requests merge into `sternbild-org/caliper` through the GitHub merge queue rather than direct branch merges. Queue a ready pull request with `gh pr merge <n> -R sternbild-org/caliper --merge --auto`. The queue triggers `merge_group` workflows (`Build`, `Sanitizers`, and `Browser views`) to run required checks on the combined tree before merge.
+
 ## Repository Layout
 
 | Path | Contents |
@@ -86,7 +88,7 @@ Caliper keeps third-party code as git submodules in `third_party/`. Run `./init-
 | `design/` | Proposals for unbuilt work, built separately (`design/mkdocs.yml`) and not published |
 | `docs-theme/` | C reference hook, build-time packages page script, Python reference templates, and docstring extension. The theme and roadmap come from `sternbild-docs` (pinned under `docs` in `pyproject.toml`). |
 | `site/` | Landing page, published with the docs |
-| `.github/workflows/` | Eight GitHub Actions workflows: `Build`, `Browser views`, `Shaders`, `WGSL Library`, `Interpretability`, `Release`, `Docs`, and `Deploy Pages` |
+| `.github/workflows/` | Eleven GitHub Actions workflows: `Build`, `Sanitizers`, `Browser views`, `Nightly Tests`, `Shaders`, `WGSL Library`, `Interpretability`, `Release`, `Docs`, `Site`, and `Deploy Pages` |
 
 ## Documentation Rules
 

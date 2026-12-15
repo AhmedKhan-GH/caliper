@@ -43,7 +43,7 @@ In a browser, each `<caliper-view>` element selects its renderer per view ([Rend
 
 ## Device-Side Reduction
 
-Training tensors can exceed what a viewer needs to draw. Under the default budget, a heatmap pools to at most 512 by 512 values, or 1 MiB ([Data Views](data-views.md)). For MPS, the network route reduces tensors on the device before it copies each snapshot into pinned host memory. For CUDA, the snapshot plan copies tensors to the CPU and prepares the snapshot there.
+Training tensors can exceed what a viewer needs to draw. Under the default budget, a heatmap pools to at most 512 by 512 values, or 1 MiB ([Data Views](data-views.md)). For MPS, the network route reduces tensors on the device before it copies each snapshot into pinned host memory. For CUDA, `python/caliper/_convert.py` detaches tensors and copies them to the CPU before data views and wire encoding. It also copies same-device point labels to the CPU before wire encoding.
 
 The producer computes tensor reductions. See the MPS measurements in [Platform and Memory](../development/platform-and-memory.md#live-streaming).
 
@@ -67,14 +67,24 @@ To minimize GIL contention, `caliper._netio` moves HTTP serving, framing, coales
 
 Individual view rates and viewer `max_rate` settings throttle subscriptions down without raising the tick rate. When `caliper._netio` is absent or `CALIPER_NETIO=0` is set, `caliper.serve()` falls back to a pure-Python `websockets` sender on an `asyncio` thread and logs a one-time notice. Measured overhead for both senders appears in [Platform and Memory](../development/platform-and-memory.md#live-streaming).
 
+## Remote CUDA Streams
+
+A training script on a remote Linux machine with CUDA or NVIDIA GB10 streams to macOS over an SSH tunnel. Start `caliper.serve()` inside the remote training script, or start `caliper serve` on that machine and call `caliper.connect()`. Both modes bind only to `127.0.0.1` and print a private HTTP URL with a session token. Because traffic travels over SSH to local loopback, the remote server never exposes a public network port.
+
+```sh
+ssh -L <port>:127.0.0.1:<port> <user>@<host>
+```
+
+Run that SSH command on your local machine to forward the remote loopback port to `127.0.0.1:<port>`. On macOS, attach Caliper App with `caliper --url <http-url>`, or paste the URL into **Sessions** in Caliper App. You can also open the same `http://127.0.0.1:<port>/?token=<token>` URL directly in Caliper Web. Keep the token private and out of shared logs because any local client with that URL can access the stream.
+
 ## Limits
 
-Network streaming delivers reduced snapshots over loopback on one machine with the following bounds.
+Network streaming delivers reduced snapshots over loopback on one machine or through SSH port forwarding with the following bounds.
 
 | Limit | Value |
 |---|---|
 | Platform | macOS and the Linux aarch64 training build |
-| Machine | The browser must run on the producer host because widgets connect to `127.0.0.1`. |
+| Machine | The server binds to `127.0.0.1`. Remote viewers connect through SSH port forwarding. |
 | Copies | MPS copies after device-side reduction. CUDA copies to the CPU for snapshot preparation. |
 | Browser Work | Browsers draw snapshots and run no model code or library Instruments. |
 | WebAssembly Heap | 32-bit WebAssembly caps the view module heap at 512 MiB, bounding snapshot sizes. |

@@ -10,7 +10,8 @@ flowchart LR
     runtime --> gfx["caliper_gfx Backend"]
     gfx --> metal["Metal Backend"]
     gfx --> webgpu["WebGPU Backend"]
-    gfx --> rec["Headless Backend"]
+    gfx --> rec["Recording Backend"]
+    gfx --> vulkan["Linux Vulkan Compute"]
 ```
 
 [](){#backends}
@@ -28,11 +29,21 @@ Whole-frame validation runs before command encode. If a frame contains one inval
 
 External memory enters the layer through `import_buffer()` and `import_texture()` with explicit `transient` and `read_only` flags. Each import returns an `ImportResult` with its transfer `Route` (`InPlace`, `CopiedOnGpu`, `CopiedFromHost`, or `Refused`) and byte count. When `Caps` sets `kCapPersistentMap`, `mapped()` returns a read-only CPU pointer for host-visible buffers or CPU-readable imports. `take_stats()` resets and reports submit counts, import routes, copied bytes, encode time, and completed GPU time.
 
-Three concrete backends implement `caliper_gfx::Backend`. On macOS, `src/host/gfx/metal_backend.mm` shares `HostRenderer::native_device()` and `HostRenderer::native_queue()`, thus commit order serializes its work with ImGui passes. It imports device `MTLBuffer` objects and non-transient page-aligned host memory in place, and it copies other host memory. It resolves each bind group once into Metal objects and updates dynamic offsets with `setVertexBufferOffset`. It skips duplicate state binds and omits command-buffer resource retention because the core defers destruction. Direct CPU writes update idle buffers and shared textures immediately, while writes to busy resources queue as blits to keep commit order.
+Four concrete backends implement `caliper_gfx::Backend`. On macOS, `src/host/gfx/metal_backend.mm` shares `HostRenderer::native_device()` and `HostRenderer::native_queue()`, thus commit order serializes its work with ImGui passes. It imports device `MTLBuffer` objects and non-transient page-aligned host memory in place, and it copies other host memory. It resolves each bind group once into Metal objects and updates dynamic offsets with `setVertexBufferOffset`. It skips duplicate state binds and omits command-buffer resource retention because the core defers destruction. Direct CPU writes update idle buffers and shared textures immediately, while writes to busy resources queue as blits to keep commit order.
 
 In the browser, `src/host/renderer/webgpu_backend.cpp` runs on WebGPU (`webgpu.h`) behind the WebAssembly renderer ([WebGPU Backend](../instruments/rendering.md#webgpu-backend)). It copies every host import into power-of-two buffers from a spare pool capped at 64 MiB and 16 buffers. It honors compatibility-mode WebGPU limits and collects asynchronous shader, pipeline, and submit errors inside `device_errors()`. For headless unit tests, `src/host/gfx/recording_backend.cpp` needs no GPU, keeps buffer and texture bytes in host memory, and logs every frame operation. On Windows, `src/host/renderer/vulkan_renderer.cpp` supplies the Caliper App UI and tensor textures today without a `caliper_gfx::Backend` scene path.
 
-Three test suites validate the graphics layer. `caliper_tests --test-case="gfx layer*"` verifies handles, limits, uniform arenas, deferred release, readbacks, imports, and frame refusals on `recording_backend.cpp`. `caliper_gfx_tests --test-case="gfx/Metal layer*"` checks indexed draws, depth, additive blending, `RG32Uint` targets, in-place `MTLBuffer` imports, and generated compute pipelines on Metal. Optional variables `CALIPER_GFX_CAPTURE_DIR` and `CALIPER_GFX_LAYER_BENCH=1` write PNG captures and measure CPU draw-encode speed. `web/test/wasm.spec.ts` runs the WebGPU backend in headless Chromium on default and compatibility-mode devices ([Testing](testing.md)).
+The following tests validate the graphics layer. `caliper_tests --test-case="gfx layer*"` verifies handles, limits, uniform arenas, deferred release, readbacks, imports, and frame refusals on `recording_backend.cpp`. `caliper_gfx_tests --test-case="gfx/Metal layer*"` checks indexed draws, depth, additive blending, `RG32Uint` targets, in-place `MTLBuffer` imports, and generated compute pipelines on Metal. Optional variables `CALIPER_GFX_CAPTURE_DIR` and `CALIPER_GFX_LAYER_BENCH=1` write PNG captures and measure CPU draw-encode speed. `web/test/wasm.spec.ts` runs the WebGPU backend in headless Chromium on default and compatibility-mode devices ([Testing](testing.md)).
+
+### Headless Vulkan Compute on Linux
+
+The Linux backend selects the Vulkan device with the same UUID as the CUDA device. It needs Vulkan 1.1 and `VK_EXT_external_memory_host`. The backend loads the driver at run time. It has no window or presentation queue.
+
+The producer owns each host allocation and registers its pages with CUDA. Vulkan checks the address, size, storage usage and memory type before it imports those pages. The allocation must cover the full buffer, including alignment. A descriptor exposes only the requested range. Packed inputs include the last complete word. The producer refuses an unknown owner or an incompatible view.
+
+The caller must complete all CUDA writes before submission. The backend orders compute passes with barriers and retains each allocation until the queue fence signals completion. Check `submit_failure()` after `wait()` before use of a result. A rejected submission has no serial.
+
+The Linux build enables `CALIPER_WITH_VULKAN` by default. For device tests, configure the `release-notorch` preset with `-DCALIPER_TEST_VULKAN_CUDA=ON`. Build and run `caliper_gfx_vulkan_tests` on a compatible device with the Khronos validation layer. This test requires the WGSL compiler and CUDA support for coherent host pages.
 
 ## Colormap by Keys
 

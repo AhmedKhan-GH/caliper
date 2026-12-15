@@ -155,7 +155,10 @@ class Controls(_Msg):
         meta = {"run": dict(self.run), "params": list(self.params),
                 "actions": list(self.actions)}
         if self.interventions is not None:
-            meta["interventions"] = self.interventions
+            iv = dict(self.interventions)
+            if "points" in iv and iv["points"] is None:
+                del iv["points"]
+            meta["interventions"] = iv
         return meta
 
     def to_sections(self):

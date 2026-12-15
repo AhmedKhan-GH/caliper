@@ -96,11 +96,16 @@ target_link_libraries(caliper_tests PRIVATE doctest::doctest caliper::sdk calipe
 # producers and viewers, not on Windows yet (caliper_net_tests below).
 target_sources(caliper_tests PRIVATE test_net_wire.cpp)
 target_sources(caliper_tests PRIVATE test_net_wire_32.cpp)
+target_sources(caliper_tests PRIVATE test_audio_wire.cpp)
 if(NOT WIN32)
     target_sources(caliper_tests PRIVATE test_net_ws.cpp test_net_hub.cpp)
     target_sources(caliper_tests PRIVATE test_net_hub_32.cpp)   # the scenes of the 3.2 draft
 endif()
 target_link_libraries(caliper_tests PRIVATE caliper_net)
+if(TARGET caliper_live_posix)
+    target_link_libraries(caliper_tests PRIVATE caliper_live_posix)
+    target_compile_definitions(caliper_tests PRIVATE CALIPER_TESTS_HAVE_LIVE_POSIX=1)
+endif()
 set_target_properties(caliper_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 
 # The graphics layer's core on its recording backend, with no GPU (src/host/gfx).
@@ -222,6 +227,10 @@ add_test(NAME caliper_tests COMMAND caliper_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_tests PROPERTIES RUN_SERIAL TRUE COST 44 ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_tests")
 
+add_test(NAME caliper_audio_wire_tests COMMAND caliper_tests --test-suite=audio)
+set_tests_properties(caliper_audio_wire_tests PROPERTIES RUN_SERIAL TRUE ENVIRONMENT
+    "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_audio_wire_tests")
+
 # The scene core (src/host/scene): the store, matrices, cameras, fits, compiled draw lists
 # and picks, and the camera press of a scene's picture (src/host/live/camera_drag.h),
 # headless and with no GPU, and the fixture draw lists through the graphics
@@ -282,11 +291,6 @@ target_link_libraries(caliper_ui_vector_tests PRIVATE caliper_ui_vector doctest:
 set_target_properties(caliper_ui_vector_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME caliper_ui_vector_tests COMMAND caliper_ui_vector_tests)
 set_tests_properties(caliper_ui_vector_tests PROPERTIES LABELS "ui;ui_parity")
-
-# Repeatable 100 ms single-panel runaway guard benchmark harness (native arm64 / x86_64).
-add_executable(caliper_ui_bench EXCLUDE_FROM_ALL ui_piece/bench_ui_guards.cpp)
-target_link_libraries(caliper_ui_bench PRIVATE caliper_ui_imgui caliper_sternbild_ui)
-set_target_properties(caliper_ui_bench PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
 # Login-shell environment loader at startup (src/host/login_shell_env.h):
 # tests Finder-like minimal env, shell banner filtering, caller precedence, and hang guard.
@@ -564,6 +568,10 @@ if(TARGET caliper)
     caliper_cli_test(demo_bad_action ARGS "demo|bogus" EXIT 2
         ERROR "unknown demo action: bogus")
     if(NOT WIN32)
+        add_test(NAME caliper_cli_url_stdin
+                 COMMAND caliper_tests "--test-case=cli: --url stdin keeps the input out of startup errors")
+        set_tests_properties(caliper_cli_url_stdin PROPERTIES LABELS cli
+            ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1")
         add_test(NAME caliper_cli_serve
                  COMMAND caliper_tests "--test-case=cli: caliper serve runs as a process*")
         set_tests_properties(caliper_cli_serve PROPERTIES LABELS cli

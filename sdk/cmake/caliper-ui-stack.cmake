@@ -19,7 +19,7 @@ if(NOT TARGET caliper_sdk_ui_stack)
     add_library(caliper_sdk_ui_stack STATIC EXCLUDE_FROM_ALL
         "${_caliper_ui_root}/imgui/imgui.cpp"
         "${_caliper_ui_root}/imgui/imgui_demo.cpp"
-        "${_caliper_ui_root}/imgui/imgui_draw.cpp"
+        "${_caliper_ui_root}/imgui/caliper_imgui_draw.cpp"
         "${_caliper_ui_root}/imgui/imgui_tables.cpp"
         "${_caliper_ui_root}/imgui/imgui_widgets.cpp"
         "${_caliper_ui_root}/implot/implot.cpp"

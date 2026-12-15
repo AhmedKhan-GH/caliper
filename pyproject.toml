@@ -97,7 +97,7 @@ sdist.exclude = ["build", "dist", ".venv", "cmake-build-*", "site", "dump"]
 
 [[tool.scikit-build.overrides]]
 if.platform-system = "^linux$"
-build.targets = ["_netio"]
+build.targets = ["_netio", "_live"]
 
 [tool.scikit-build.metadata.version]
 provider = "scikit_build_core.metadata.regex"

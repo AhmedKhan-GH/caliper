@@ -353,7 +353,7 @@ TEST_CASE("node_editor: graph projection and layout on all five MNIST blueprints
         const NodeGraphModel g = build_node_graph(bp);
         check_unique_imnodes_ids(g);
         CHECK(g.count_category(NodeCategory::catalog) == 5);
-        CHECK(g.count_category(NodeCategory::source) == 9);
+        CHECK(g.count_category(NodeCategory::source) == 11);
         CHECK(g.count_category(NodeCategory::state) == 4);  // 3 declared + state:cursor
         CHECK(g.count_category(NodeCategory::control) == 2);
         CHECK(g.count_category(NodeCategory::piece) == 2);
@@ -365,6 +365,8 @@ TEST_CASE("node_editor: graph projection and layout on all five MNIST blueprints
         CHECK(g.has_edge("control:step_transport", "write", "state:cursor", "write"));
         CHECK(g.has_edge("program:class_axes_ui", "ui", "panel:class_projection", "program"));
         CHECK(g.has_edge("source:digit_trajectory", "out", "panel:class_projection", "trajectory"));
+        CHECK(g.has_edge("source:loss_history", "out", "panel:digit_inspector", "loss"));
+        CHECK(g.has_edge("source:selected_labels", "out", "panel:digit_inspector", "selected_labels"));
 
         const NodeGraphLayout lay = compute_node_graph_layout(g, bp.x);
         check_no_overlaps(lay, "class_separation");

@@ -32,7 +32,6 @@ export interface ModuleUiStats {
   message: string;
   line: number;
   frames: number;
-  stepsUsed: number;
   memoryBytes: number;
   widgetsDrawn: number;
   plotPointsDrawn: number;
