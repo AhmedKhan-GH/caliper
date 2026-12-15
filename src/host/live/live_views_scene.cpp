@@ -606,6 +606,12 @@ SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, cons
     if (state.down) {
         released = !ImGui::IsMouseDown(state.button);
         if (state.selecting) {
+            // A Shift press has no camera to track the origin across desktop zoom changes.
+            const ImVec2 origin = io.MouseClickedPos[state.button];
+            if (!state.moved && (!released || io.MouseReleased[state.button]) && ImGui::IsMousePosValid(&origin)) {
+                state.x0 = origin.x;
+                state.y0 = origin.y;
+            }
             const float ox = io.MousePos.x - state.x0, oy = io.MousePos.y - state.y0;
             if (valid && (std::fabs(ox) > io.MouseDragThreshold || std::fabs(oy) > io.MouseDragThreshold))
                 state.moved = true;
@@ -665,7 +671,7 @@ SceneRectResult draw_scene_view_in_rect(SceneView& view, float pixel_scale, cons
             if (state.selecting) {
                 if (sc->clear_selection() && sink) sink("select", "{}");
             } else {   // the item under the press, with the camera of the press
-                const ImVec2 t = target_px(state.x0, state.y0);
+                const ImVec2 t = target_px(state.press.x0, state.press.y0);
                 state.click = ask_picks(*sc, state, t.x, t.y) || state.click;
             }
         }

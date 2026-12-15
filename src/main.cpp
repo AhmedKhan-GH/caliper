@@ -35,6 +35,7 @@
 #include "host/renderer/host_renderer.h"
 #include "host/frame_log.h"
 #include "host/mouse_latency.h"
+#include "host/net/json.h"
 #include "host/embed/embed_core.h"   // caliper_live_set_event_tap
 #include "host/live/live_attach.h"
 #ifdef __APPLE__
@@ -75,6 +76,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <cmath>
 #include <condition_variable>
 #include <csignal>
@@ -378,6 +380,133 @@ struct DemoFeatureProbe {
 }  // namespace
 #endif
 
+namespace {
+
+constexpr const char* kZoomFile = "desktop-zoom.json";
+
+sternbild::DesktopZoom read_desktop_zoom() {
+    sternbild::DesktopZoom zoom;
+    std::ifstream file(caliper::app_data_path(kZoomFile), std::ios::binary);
+    if (!file) return zoom;
+    // The same size limit as the other local preferences.
+    std::string text((64 << 10) + 1, '\0');
+    file.read(text.data(), text.size());
+    if (!file.eof()) return zoom;
+    caliper_net::Json settings;
+    if (!caliper_net::Json::parse(text.data(), file.gcount(), &settings, nullptr)) return zoom;
+    const auto* level = settings.find("half_steps");
+    int64_t steps;
+    if (level && level->get_i64(&steps) && steps >= zoom.minimum && steps <= zoom.maximum)
+        zoom.half_steps = static_cast<int>(steps);
+    return zoom;
+}
+
+std::string save_desktop_zoom(const sternbild::DesktopZoom& zoom) {
+    const std::string path = caliper::app_data_path(kZoomFile);
+    const std::string tmp = path + ".tmp";
+    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
+    if (!file) return "Could not open the temporary file";
+    file << caliper_net::Json::object_of({{"half_steps", zoom.half_steps}}).dump() << '\n';
+    file.close();
+
+    std::error_code ec;
+    if (file) {
+        std::filesystem::rename(tmp, path, ec);
+        if (!ec) return {};
+    }
+    std::error_code ignored;
+    std::filesystem::remove(tmp, ignored);
+    return ec ? ec.message() : "Could not write the temporary file";
+}
+
+void zoom_shortcuts(sternbild::DesktopZoom& zoom) {
+    // ImGui maps Command to Ctrl on macOS. The main keyboard's plus
+    // sign is Shift+Equal. Exact chords leave unmodified text and tabs alone.
+    auto pressed = [](ImGuiKey key) { return ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | key); };
+    if (pressed(ImGuiKey_0) || pressed(ImGuiKey_Keypad0))
+        zoom.half_steps = zoom.default_steps;
+    else if (pressed(ImGuiKey_Equal) || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Equal) ||
+             pressed(ImGuiKey_KeypadAdd) || pressed(ImGuiKey_KeypadEqual))
+        zoom.half_steps = std::min(zoom.maximum, zoom.half_steps + 1);
+    else if (pressed(ImGuiKey_Minus) || pressed(ImGuiKey_KeypadSubtract))
+        zoom.half_steps = std::max(zoom.minimum, zoom.half_steps - 1);
+}
+
+// GLFW reports window points. ImGui uses logical positions for all hit
+// tests. Keep the original point between polls, even if the pointer stays
+// still through several zoom changes. ImGui floors its copy each frame.
+struct WindowPointer {
+    ImVec2 native = ImVec2(-FLT_MAX, -FLT_MAX);
+    ImVec2 units = ImVec2(1.0f, 1.0f);
+    ImU32 next_event = 0;
+
+    void before_poll(ImGuiIO& io) {
+        // GLFW also uses MousePos to suppress duplicates and to warp the cursor.
+        if (!ImGui::IsMousePosValid(&io.MousePos)) return;
+        if (io.WantSetMousePos) native = ImVec2(io.MousePos.x / units.x, io.MousePos.y / units.y);
+        io.MousePos = native;
+    }
+
+    void before_frame(ImGuiContext& ctx, ImVec2 next) {
+        ImGuiIO& io = ctx.IO;
+        const bool present = ImGui::IsMousePosValid(&io.MousePos);
+        const bool known = ImGui::IsMousePosValid(&native);
+        const ImVec2 logical = known ? ImVec2(native.x * next.x, native.y * next.y) : native;
+        if (present) io.MousePos = logical;
+        if (known && (units.x != next.x || units.y != next.y)) {
+            // Keep the exact drag distance before this frame's events. Scaling
+            // a rounded origin can move it even when the pointer stays still.
+            const ImVec2 previous = ctx.MouseLastValidPos;
+            ctx.MouseLastValidPos = ImFloor(logical);
+            if (present) io.MousePosPrev = ctx.MouseLastValidPos;
+            for (int b = 0; b < ImGuiMouseButton_COUNT; ++b) {
+                ImVec2& origin = io.MouseClickedPos[b];
+                if (!ImGui::IsMousePosValid(&origin)) continue;
+                if (io.MouseDown[b]) {
+                    origin.x += ctx.MouseLastValidPos.x - previous.x;
+                    origin.y += ctx.MouseLastValidPos.y - previous.y;
+                } else {
+                    origin = ImVec2(origin.x * (next.x / units.x), origin.y * (next.y / units.y));
+                }
+            }
+        }
+        units = next;
+        next_event = ctx.InputEventsNextEventId;
+        for (auto& event : ctx.InputEventsQueue) {
+            if (event.Type != ImGuiInputEventType_MousePos) continue;
+            auto& p = event.MousePos;
+            if (p.PosX == -FLT_MAX || p.PosY == -FLT_MAX) continue;
+            p.PosX *= units.x;
+            p.PosY *= units.y;
+        }
+    }
+
+    void after_frame(ImGuiContext& ctx) {
+        // AddMousePosEvent records whole window points. Restore any events
+        // that ImGui deferred, before the next poll appends to the queue.
+        auto point = [this](const ImGuiInputEventMousePos& p) {
+            if (p.PosX == -FLT_MAX || p.PosY == -FLT_MAX) return ImVec2(p.PosX, p.PosY);
+            return ImVec2(std::round(p.PosX / units.x), std::round(p.PosY / units.y));
+        };
+        for (int i = ctx.InputEventsTrail.Size - 1; i >= 0; --i) {
+            const auto& event = ctx.InputEventsTrail[i];
+            if (event.Type != ImGuiInputEventType_MousePos) continue;
+            // Retain the last window point for a held press outside the window.
+            if (ImGui::IsMousePosValid(&ctx.IO.MousePos)) native = point(event.MousePos);
+            break;
+        }
+        for (auto& event : ctx.InputEventsQueue) {
+            if (event.EventId == next_event) break;  // New events already use window points.
+            if (event.Type != ImGuiInputEventType_MousePos) continue;
+            const ImVec2 p = point(event.MousePos);
+            event.MousePos.PosX = p.x;
+            event.MousePos.PosY = p.y;
+        }
+    }
+};
+
+}  // namespace
+
 class CaliperApp {
 public:
     // `instrument_dirs`: the --instruments folders, searched first. `hidden`:
@@ -472,6 +601,20 @@ public:
         // exists, so this precedes renderer_->init().
         sternbild::load_fonts();
         sternbild::apply_style();
+
+        // Both renderers refresh the GLFW metrics immediately before NewFrame.
+        // Only the desktop context uses this transform. The hidden drivers
+        // already supply positions from logical item rectangles.
+        zoom_ = read_desktop_zoom();
+        ImGuiContextHook hook;
+        hook.Type = ImGuiContextHookType_NewFramePre;
+        hook.UserData = this;
+        hook.Callback = [](ImGuiContext* ctx, ImGuiContextHook* hook) {
+            auto& app = *static_cast<CaliperApp*>(hook->UserData);
+            const ImVec2 units = app.zoom_.apply(ctx->IO);
+            if (!app.hidden_) app.pointer_.before_frame(*ctx, units);
+        };
+        ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook);
 
         if (!create_window_and_init(ww, wh)) {
             caliper_host::StderrLine() << "caliper: "
@@ -705,6 +848,7 @@ public:
             renderer_->new_frame_with_input([this] {
                 // The drawable wait must finish before callbacks queue this frame's input.
                 const double poll0 = frame_log_.on() ? frame_log_.now_ms() : 0.0;
+                if (!hidden_) pointer_.before_poll(ImGui::GetIO());
                 glfwPollEvents();
                 if (frame_log_.on()) frame_times_.poll_ms = frame_log_.now_ms() - poll0;
                 // Hidden tests supply input at the same point as native callbacks.
@@ -714,6 +858,8 @@ public:
                                  page_ == AppPage::Instrument))
                     feed_blueprint_ui();
             });
+            const int previous_zoom = zoom_.half_steps;
+            zoom_shortcuts(zoom_);
             int dw, dh;
             glfwGetFramebufferSize(window_, &dw, &dh);
 #if CALIPER_WITH_BUILDER
@@ -844,12 +990,10 @@ public:
                 }
 
                 double now = glfwGetTime();
-                int ww = 0, wh = 0;
-                glfwGetWindowSize(window_, &ww, &wh);
                 CaliperFrameInfo fi{};
                 fi.struct_size = sizeof fi;
                 fi.fb_width = dw; fi.fb_height = dh;              // physical px
-                fi.dpi_scale = (ww > 0) ? (float)dw / (float)ww : 1.0f;
+                fi.dpi_scale = ImGui::GetIO().DisplayFramebufferScale.x;
                 fi.time_sec = now;
                 fi.delta_sec = now - last_frame_time_;
                 last_frame_time_ = now;
@@ -936,6 +1080,15 @@ public:
                 nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 
             renderer_->render(dw, dh);
+            // The live camera can consume deferred motion during the draw.
+            if (!hidden_) pointer_.after_frame(*ImGui::GetCurrentContext());
+
+            // Settings and shortcuts share the same choice. The next frame
+            // applies it to every window at once.
+            if (zoom_.half_steps != previous_zoom) {
+                const std::string error = save_desktop_zoom(zoom_);
+                if (!error.empty()) landing_.log("settings", kZoomFile, "Could not save interface zoom. " + error);
+            }
 
             // The captures: a read-back that has finished on the GPU answers
             // its calls; one still copying is picked up by a later frame.
@@ -1115,6 +1268,7 @@ public:
         {
             const caliper_host::AppWidgetEnv widget_env = caliper_host::app_widget_env(hidden_, std::string());
             caliper_host::AgentSettings::Options ao;
+            ao.zoom = &zoom_;
             ao.settings_path = caliper::app_data_path("widget-agent.json");
             ao.cache_dir = caliper::app_data_dir();
             ao.python = widget_env.python;
@@ -3371,6 +3525,8 @@ private:
 
     std::vector<std::string> instrument_dirs_;  // --instruments, in order
     bool hidden_ = false;                       // --hidden: the window is never shown
+    sternbild::DesktopZoom zoom_;
+    WindowPointer pointer_;
     GLFWwindow* window_ = nullptr;
     std::unique_ptr<caliper_host::HostRenderer> renderer_;
     AppPage page_ = AppPage::Landing;
