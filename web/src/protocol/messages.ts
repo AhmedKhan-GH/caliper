@@ -47,9 +47,9 @@ export const MSG = {
 } as const;
 export type MessageType = keyof typeof MSG;
 
-/** The live view kinds; scene (6) is the protocol 3.2 draft's (KIND_SCENE below). */
-export type Kind = 'heatmap' | 'image' | 'points' | 'series' | 'histogram' | 'scene' | 'text' | 'bars';
-export const KIND_IDS: Record<Kind, number> = { heatmap: 1, image: 2, points: 3, series: 4, histogram: 5, scene: 6, text: 7, bars: 8 };
+/** The live view kinds; scene (6) through audio (9) belong to the protocol 3.2 draft. */
+export type Kind = 'heatmap' | 'image' | 'points' | 'series' | 'histogram' | 'scene' | 'text' | 'bars' | 'audio';
+export const KIND_IDS: Record<Kind, number> = { heatmap: 1, image: 2, points: 3, series: 4, histogram: 5, scene: 6, text: 7, bars: 8, audio: 9 };
 export function kindName(id: number): Kind | null {
   for (const k in KIND_IDS) if (KIND_IDS[k as Kind] === id) return k as Kind;
   return null;
@@ -140,6 +140,8 @@ export interface ViewEntry {
   default?: DataView | null;
   /** 3.1, series only: the item space that the series' absolute index numbers. */
   items?: string;
+  /** 3.2 draft, audio only: sample rate in Hz (8,000 to 192,000). */
+  sample_rate?: number;
   [key: string]: unknown;
 }
 
@@ -229,7 +231,7 @@ export interface SnapshotMsg {
   stamp_ns: number;
   kind: number;
   data_view: DataView;
-  /** heatmap (H, W) f32, image (H, W, 4) u8, points (N, D) f32, histogram or bars (B,) f32; empty (length 0) when `empty`. */
+  /** heatmap (H, W) f32, image (H, W, 4) u8, points (N, D) f32, histogram or bars (B,) f32, audio (F, C) f32; empty (length 0) when `empty`. */
   data: Float32Array | Uint8Array;
   shape: number[];
   /** points: (N,) f32 labels or values. */
@@ -255,6 +257,8 @@ export interface SnapshotMsg {
   cursor?: number;
   /** A recorded view with nothing at the cursor: no section. */
   empty?: boolean;
+  /** 3.2 draft, audio only: sample rate in Hz (8,000 to 192,000). */
+  sample_rate?: number;
 }
 
 /** Series values start .. start + values.length; total appended so far. */
@@ -721,6 +725,15 @@ export const MIN_SPEED = 0.0625;
 export const MAX_SPEED = 64;
 export const RECORDING_LINGER_MS = 600000;
 
+// --- 3.2 draft: audio live view kind (include/caliper/live_net.h, capability "audio") ---
+
+export const CAP_AUDIO = 'audio';
+export const KIND_AUDIO = 9;
+export const AUDIO_MIN_RATE_HZ = 8000;
+export const AUDIO_MAX_RATE_HZ = 192000;
+export const AUDIO_MAX_CHANNELS = 2;
+export const AUDIO_MAX_FRAMES = 16760832;
+
 // --- 3.2 draft: GPU programs and interventions (include/caliper/live_net.h, capabilities "programs" and "interventions") ---
 
 /** Capability: a viewer sends PROGRAM only to a producer that announced it, and the producer answers with PROGRAM_STATE. */
@@ -856,8 +869,8 @@ export interface InterveneRequest {
   clear?: string | null;
   clear_all?: true | null;
 }
-/** CONTROLS "interventions": the points an intervention may use and the interventions in force. Re-emitted unchanged. */
-export interface InterventionsInfo { points: Record<string, unknown>[]; active: InterventionStatus[] }
+/** CONTROLS "interventions": the optional points an intervention may use and the interventions in force. Re-emitted unchanged. */
+export interface InterventionsInfo { points?: Record<string, unknown>[]; active: InterventionStatus[] }
 
 /** Viewer to producer: install or replace (op set), remove (op remove) or change the parameters of (op params) one GPU program. A set carries the declaration without its source, the scene of a geometry output, the SHA-256 of the source and the section "wgsl". */
 export interface ProgramMsg {

@@ -243,6 +243,7 @@ wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls) {
                       CALIPER_NET_CAP_SCENE_PIECES,    // 3.2 draft: bundled per entity part
                       CALIPER_NET_CAP_FINISHED_RUNS,
                       CALIPER_NET_CAP_TIMELINES};
+    if (opt.allow_audio) w.capabilities.push_back(CALIPER_NET_CAP_AUDIO);
     Json sw = Json::object();
     sw.set("name", "caliper-hub");
     sw.set("version", opt.software_version);
@@ -277,6 +278,7 @@ void Hub::Impl::on_hello(Peer& p, const wire::Hello& h) {
     p.cap_resources = has_cap(h.capabilities, CALIPER_NET_CAP_RESOURCES);
     p.cap_scene_pieces = p.cap_scenes && has_cap(h.capabilities, CALIPER_NET_CAP_SCENE_PIECES);
     p.cap_timelines = has_cap(h.capabilities, CALIPER_NET_CAP_TIMELINES);
+    p.cap_audio = opt.allow_audio && has_cap(h.capabilities, CALIPER_NET_CAP_AUDIO);
     wire::Welcome w = hub_welcome(p.cap_controls);
     if (p.cap_controls && p.watch_only) w.control = false;
     send(p.conn, w);

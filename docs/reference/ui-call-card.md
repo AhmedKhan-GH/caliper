@@ -226,6 +226,7 @@ Use [Instrument Design](../agents/instrument-design.md) for the five-step method
 | `sources.series_nearest()` | `(slot: string, x: number) -> (number?, number?)` |
 | `sources.tensor()` | `(slot: string) -> TensorData?` |
 | `sources.tensor_step()` | `(slot: string) -> number?` |
+| `sources.tensor_generation()` | `((slot: string) -> number?)?` |
 | `sources.evaluation_id()` | `(slot: string) -> (string?, string?)` |
 | `sources.table()` | `(slot: string) -> TableData?` |
 | `sources.resource()` | `(name: string) -> ResourceData?` |

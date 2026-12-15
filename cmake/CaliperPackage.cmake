@@ -53,6 +53,15 @@ install(FILES
     COMPONENT cpp
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(FILES
+        "${CMAKE_SOURCE_DIR}/cpp/include/caliper/detail/local_cuda.hpp"
+        "${CMAKE_SOURCE_DIR}/cpp/include/caliper/detail/torch_cuda.hpp"
+        DESTINATION include/caliper-cpp/caliper/detail
+        COMPONENT cpp
+    )
+endif()
+
 # ---- Optional Embed component (Caliper::Embed on macOS and Windows) ----
 # caliper_embed stays solely in CaliperEmbedTargets (no EXPORT here) so
 # --component embed stays isolated while install(TARGETS) still scrubs build

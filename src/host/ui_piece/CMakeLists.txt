@@ -29,6 +29,7 @@ caliper_fetch_nlohmann_json()
 
 add_library(caliper_ui_vm STATIC
     ui_anim.cpp
+    ui_audio_vm.cpp
     ui_gestures.cpp
     ui_host_modules.cpp
     ui_lint.cpp
@@ -138,4 +139,10 @@ elseif(TARGET caliper_view_layer)
         CXX_STANDARD_REQUIRED ON
         POSITION_INDEPENDENT_CODE ON
     )
+endif()
+
+if(TARGET caliper_ui_imgui AND NOT EMSCRIPTEN)
+    find_package(Threads REQUIRED)
+    target_sources(caliper_ui_imgui PRIVATE ui_piece_service.cpp ui_piece_live.cpp)
+    target_link_libraries(caliper_ui_imgui PRIVATE Threads::Threads)
 endif()

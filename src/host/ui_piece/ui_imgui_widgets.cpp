@@ -522,11 +522,13 @@ bool ImGuiUiBackend::item_deactivated_after_edit() const {
 bool ImGuiUiBackend::scroll_begin(std::string_view id, float w, float h) {
     before_item();
     const std::string id_str = id.empty() ? std::string("##scroll") : std::string(id);
+    body_capture.pause();
     const bool vis = ImGui::BeginChild(
         id_str.c_str(),
         ImVec2(w, h),
         ImGuiChildFlags_Borders,
         ImGuiWindowFlags_NoBackground);
+    body_capture.resume();
     flow_stack_.push_back(FlowScope{false, 0});
     window_region_stack_.push_back(next_region_id_++);
     ++scroll_depth_;
@@ -542,7 +544,9 @@ void ImGuiUiBackend::scroll_end() {
         window_region_stack_.pop_back();
     if (scroll_depth_ > 0)
         --scroll_depth_;
+    body_capture.pause();
     ImGui::EndChild();
+    body_capture.resume();
 }
 
 namespace {
@@ -663,7 +667,9 @@ bool ImGuiUiBackend::area_begin(
     if (!opts.interactive)
         win_flags |= ImGuiWindowFlags_NoInputs;
 
+    body_capture.pause();
     const bool vis = ImGui::BeginChild(child_id.c_str(), ImVec2(aw, ah), child_flags, win_flags);
+    body_capture.resume();
     ImGui::PopStyleVar(3);
 
     scope.child_window = ImGui::GetCurrentWindow();
@@ -720,7 +726,9 @@ void ImGuiUiBackend::area_end() {
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
     }
 
+    body_capture.pause();
     ImGui::EndChild();
+    body_capture.resume();
 
     if (ImGuiWindow* parent = ImGui::GetCurrentWindow(); parent && parent == scope.parent_window) {
         parent->DC.CursorPos = scope.saved_cursor_pos;
@@ -776,15 +784,14 @@ bool ImGuiUiBackend::begin_table(std::string_view id, int cols, const UiTableOpt
 
     bool open = false;
     bool pushed_style = false;
-    bool table_scroll_y = (opts.scroll_y || opts.height > 0.0f);
+    // A scrolling table opens its own child window inside BeginTable.
+    const bool table_scroll_y = opts.booktabs || opts.scroll_y || opts.height > 0.0f;
+    if (table_scroll_y) body_capture.pause();
     if (opts.booktabs) {
         ImGuiTableFlags flags = opts.fixed_fit ? ImGuiTableFlags_SizingFixedFit : ImGuiTableFlags_None;
         if (opts.resizable)
             flags |= ImGuiTableFlags_Resizable;
         open = sternbild::begin_table(id_str.c_str(), cols, outer_size, flags);
-        if (!open)
-            return false;
-        table_scroll_y = true;
     } else {
         ImGuiTableFlags flags =
             (opts.fixed_fit ? ImGuiTableFlags_SizingFixedFit : ImGuiTableFlags_SizingStretchProp) |
@@ -813,13 +820,12 @@ bool ImGuiUiBackend::begin_table(std::string_view id, int cols, const UiTableOpt
             opts.row_bg ? sternbild::with_alpha(plate, 128) : IM_COL32_BLACK_TRANS);
 
         open = ImGui::BeginTable(id_str.c_str(), cols, flags, outer_size);
-        if (!open) {
-            ImGui::PopStyleColor(kTableStyleColorCount);
-            return false;
-        }
-        pushed_style = true;
+        if (!open) ImGui::PopStyleColor(kTableStyleColorCount);
+        pushed_style = open;
     }
 
+    if (table_scroll_y) body_capture.resume();
+    if (!open) return false;
     table_stack_.push_back(TableScope{pushed_style, opts.booktabs, table_scroll_y, opts.row_height, cols});
     if (table_scroll_y)
         ++table_scroll_depth_;
@@ -974,6 +980,7 @@ void ImGuiUiBackend::end_table() {
         scope = table_stack_.back();
         table_stack_.pop_back();
     }
+    if (scope.scroll_y) body_capture.pause();
     if (scope.booktabs) {
         sternbild::end_table();
     } else {
@@ -981,6 +988,7 @@ void ImGuiUiBackend::end_table() {
         if (scope.pushed_style)
             ImGui::PopStyleColor(kTableStyleColorCount);
     }
+    if (scope.scroll_y) body_capture.resume();
     if (scope.scroll_y && table_scroll_depth_ > 0)
         --table_scroll_depth_;
     if (!flow_stack_.empty())

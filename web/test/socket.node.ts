@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { RECONNECT_BASE_MS, RECONNECT_CAP_MS, SocketClient } from '../src/client/socket.js';
 import type { ConnectionState } from '../src/client/stream.js';
 import { decode, encode, MessageError } from '../src/protocol/codec.js';
-import { CAP, CLOSE, type ControlMsg, type ControlReplyMsg, type InterpretationRequest, type Message } from '../src/protocol/messages.js';
+import { CAP, CAP_AUDIO, CLOSE, KIND_AUDIO, type ControlMsg, type ControlReplyMsg, type InterpretationRequest, type Message, type SnapshotMsg } from '../src/protocol/messages.js';
 
 // Exercise the public client through encoded peer frames without a network.
 class PeerSocket {
@@ -544,4 +544,204 @@ test('Socket retryNow Cancels Backoff Timer and Opens a Fresh WebSocket Immediat
   assert.equal(client.state, 'open');
   assert.equal(client.reconnecting, false);
   assert.equal(client.retryCount, 0);
+});
+
+test('Socket Audio Capability Is Off by Default and Drops Unrequested Audio Snapshots', (t) => {
+  const { client, peer, session } = connected(t);
+  const hello = peer.sent[0];
+  assert.equal(hello.type, 'hello');
+  if (hello.type === 'hello') {
+    assert.equal(hello.capabilities.includes(CAP_AUDIO), false);
+  }
+  assert.equal(client.audioEnabled, false);
+
+  const received: SnapshotMsg[] = [];
+  client.listen({ onSnapshot: (snap) => received.push(snap) });
+  peer.receive({
+    type: 'views',
+    session: session.id,
+    views: [{
+      id: 1,
+      name: 'speech_audio',
+      kind: KIND_AUDIO,
+      sample_rate: 16000,
+      sources: [{ name: 'samples', dtype: 'f32', dims: [{ name: 'frame', size: 2 }, { name: 'channel', size: 1 }] }],
+      default: {},
+    }],
+  });
+  const sub = client.subscribe('speech_audio');
+  peer.receive({
+    type: 'snapshot',
+    sub,
+    view: 'speech_audio',
+    seq: 1,
+    stamp_ns: 10,
+    kind: KIND_AUDIO,
+    data_view: {},
+    sample_rate: 16000,
+    shape: [2, 1],
+    data: new Float32Array([0.25, -0.25]),
+    flags: 0,
+    vmin: 0,
+    vmax: 0,
+    colormap: 0,
+    stats: [-0.25, 0.25, 0.25],
+    axes: [],
+    empty: false,
+  });
+  assert.equal(received.length, 0);
+  assert.equal(client.audioSnapshots.size, 0);
+});
+
+test('Socket Audio Opt-In Announces CAP_AUDIO and Exposes Decoded KIND_AUDIO Snapshots', (t) => {
+  const originalWs = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket');
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'WebSocket', { configurable: true, value: PeerSocket });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { location: { search: '?token=abc&audio=1' } },
+  });
+  const client = new SocketClient('ws://localhost/v3/stream');
+  const explicitOff = new SocketClient('ws://localhost/v3/stream', { audio: false });
+  t.after(() => {
+    client.close();
+    explicitOff.close();
+    if (originalWs) Object.defineProperty(globalThis, 'WebSocket', originalWs);
+    else Reflect.deleteProperty(globalThis, 'WebSocket');
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+
+  assert.equal(client.audioEnabled, true);
+  assert.equal(explicitOff.audioEnabled, false);
+
+  client.connect();
+  const peer = PeerSocket.current;
+  peer.onopen?.();
+  const hello = peer.sent[0];
+  assert.equal(hello.type, 'hello');
+  if (hello.type === 'hello') {
+    assert.equal(hello.capabilities.includes(CAP_AUDIO), true);
+  }
+
+  peer.receive({ type: 'welcome', role: 'producer', capabilities: [CAP_AUDIO], control: false, minor: 1 });
+  peer.receive({
+    type: 'views',
+    session: 'audio-run',
+    views: [{
+      id: 1,
+      name: 'speech_audio',
+      kind: KIND_AUDIO,
+      sample_rate: 16000,
+      sources: [{ name: 'samples', dtype: 'f32', dims: [{ name: 'frame', size: 2 }, { name: 'channel', size: 2 }] }],
+      default: {},
+    }],
+  });
+
+  const received: SnapshotMsg[] = [];
+  client.listen({ onSnapshot: (snap) => received.push(snap) });
+  const sub = client.subscribe('speech_audio');
+  peer.receive({
+    type: 'snapshot',
+    sub,
+    view: 'speech_audio',
+    seq: 7,
+    stamp_ns: 42,
+    kind: KIND_AUDIO,
+    data_view: {},
+    sample_rate: 16000,
+    shape: [2, 2],
+    data: new Float32Array([0.5, -0.5, 0.25, -0.25]),
+    flags: 0,
+    vmin: 0,
+    vmax: 0,
+    colormap: 0,
+    stats: [-0.5, 0.5, 0.3952847],
+    axes: [],
+    empty: false,
+  });
+
+  assert.equal(received.length, 1);
+  assert.equal(received[0].kind, KIND_AUDIO);
+  assert.equal(received[0].sample_rate, 16000);
+  assert.ok(received[0].data instanceof Float32Array);
+  assert.deepEqual(Array.from(received[0].data), [0.5, -0.5, 0.25, -0.25]);
+  assert.equal(client.audioSnapshots.get('speech_audio')?.seq, 7);
+
+  // Switching to another session clears retained audio snapshots.
+  peer.receive({ type: 'views', session: 'next-run', views: [] });
+  assert.equal(client.audioSnapshots.size, 0);
+});
+
+test('Socket Retains Intervention Points Across Compact Controls and Resets on Session Change', (t) => {
+  const { client, peer } = connected(t, {
+    serverCaps: [...caps, CAP.interventions],
+    sessionCaps: [...caps, CAP.interventions],
+    controls: false,
+  });
+  const seen: Array<{ step?: number; points?: number; active?: number }> = [];
+  client.listen({
+    onControls: (c) => {
+      if (!c) seen.push({});
+      else seen.push({ step: c.run.step, points: c.interventions?.points?.length, active: c.interventions?.active.length });
+    },
+  });
+
+  const pts = [
+    { point: 'conv1', module: 'conv1', kind: 'module' },
+    { point: 'fc1', module: 'fc1', kind: 'module' },
+  ];
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 1 },
+    params: [],
+    actions: [],
+    interventions: { points: pts, active: [] },
+  });
+  assert.equal(client.controls?.interventions?.points?.length, 2);
+
+  // Compact CONTROLS without points keeps the 2 points and updates active/step.
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 2 },
+    params: [],
+    actions: [],
+    interventions: { active: [{ point: 'conv1', op: 'ablate', state: 'active', since_step: 2 }] },
+  });
+  assert.deepEqual(client.controls?.interventions?.points, pts);
+  assert.equal(client.controls?.interventions?.active.length, 1);
+  assert.deepEqual(seen.at(-1), { step: 2, points: 2, active: 1 });
+
+  // Explicit empty points replaces retained points.
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 3 },
+    params: [],
+    actions: [],
+    interventions: { points: [], active: [] },
+  });
+  assert.deepEqual(client.controls?.interventions?.points, []);
+
+  // Re-populate points, then switch session via VIEWS: stale points must not carry over.
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 4 },
+    params: [],
+    actions: [],
+    interventions: { points: pts, active: [] },
+  });
+  assert.equal(client.controls?.interventions?.points?.length, 2);
+
+  const current = () => client.controls;
+  peer.receive({ type: 'views', session: 'next', views: [] });
+  assert.equal(current(), null);
+  peer.receive({
+    type: 'controls',
+    run: { state: 'running', step: 1 },
+    params: [],
+    actions: [],
+    interventions: { active: [] },
+  });
+  assert.deepEqual(current()?.interventions?.points, []);
+  assert.deepEqual(seen.at(-1), { step: 1, points: 0, active: 0 });
 });

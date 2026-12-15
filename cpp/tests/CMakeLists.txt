@@ -31,7 +31,7 @@ if(WIN32)
 endif()
 
 # 2. Core sending tests (otool isolation, local shm, serve, Hub connect, data views, scenes, controls)
-add_executable(caliper_cpp_sending_tests test_cpp_sending.cpp)
+add_executable(caliper_cpp_sending_tests test_cpp_sending.cpp test_cpp_audio.cpp)
 target_link_libraries(caliper_cpp_sending_tests PRIVATE Caliper::Caliper caliper_net doctest::doctest)
 target_include_directories(caliper_cpp_sending_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/cpp/include
@@ -51,6 +51,8 @@ if(APPLE OR UNIX)
 endif()
 add_test(NAME caliper_cpp_sending_tests COMMAND caliper_cpp_sending_tests)
 set_tests_properties(caliper_cpp_sending_tests PROPERTIES LABELS "cpp;sending" TIMEOUT 120)
+add_test(NAME caliper_cpp_audio_tests COMMAND caliper_cpp_sending_tests --test-suite=audio)
+set_tests_properties(caliper_cpp_audio_tests PROPERTIES LABELS "cpp;sending;audio" TIMEOUT 120)
 if(WIN32)
     add_custom_command(TARGET caliper_cpp_sending_tests POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -114,8 +116,10 @@ endif()
 if(CALIPER_WITH_TORCH)
     add_executable(caliper_cpp_torch_tests
         test_cpp_torch.cpp
+        test_cpp_audio.cpp
         ${CMAKE_SOURCE_DIR}/src/host/sha256.cpp
     )
+    target_compile_definitions(caliper_cpp_torch_tests PRIVATE CALIPER_TEST_WITH_TORCH=1)
     if(APPLE AND TARGET caliper_producer_shared)
         add_dependencies(caliper_cpp_torch_tests caliper_producer_shared)
     endif()
@@ -147,6 +151,18 @@ if(CALIPER_WITH_TORCH)
         RUN_SERIAL TRUE
         RESOURCE_LOCK "gpu"
     )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set_tests_properties(caliper_cpp_torch_tests PROPERTIES SKIP_RETURN_CODE 77)
+        if(USE_CUDA AND TARGET CUDA::cudart AND CUDAToolkit_NVCC_EXECUTABLE AND
+           TARGET caliper_live_posix_tests AND (TARGET torch_cuda OR TORCH_CUDA_LIBRARIES))
+            add_dependencies(caliper_cpp_torch_tests caliper_live_posix_tests)
+            # live.h needs SDK tensor types. Keep Caliper::Caliper first for caliper/caliper.hpp.
+            target_link_libraries(caliper_cpp_torch_tests PRIVATE CUDA::cudart caliper::sdk)
+            target_compile_definitions(caliper_cpp_torch_tests PRIVATE
+                CALIPER_CPP_CUDA_READER="$<TARGET_FILE:caliper_live_posix_tests>"
+                CALIPER_CPP_TEST_SCRATCH_DIR="${_cpp_test_scratch}")
+        endif()
+    endif()
     if(WIN32)
         add_custom_command(TARGET caliper_cpp_torch_tests POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different

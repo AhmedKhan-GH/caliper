@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <tuple>
@@ -77,6 +78,7 @@ const char* view_type_of(std::uint32_t kind) {
         case CALIPER_LIVE_KIND_POINTS: return "points";
         case CALIPER_LIVE_KIND_SERIES: return "series";
         case CALIPER_LIVE_KIND_HISTOGRAM: return "histogram";
+        case CALIPER_LIVE_KIND_AUDIO: return "audio";
         default: return nullptr;
     }
 }
@@ -101,6 +103,7 @@ std::optional<std::string> view_name(const std::string& id) {
 TensorResult copy_payload(const LiveCatalog::ViewFrame& f) {
     TensorResult out = TensorData::allocate(f.dtype, f.shape);
     if (out.error) return out;
+    if (f.sample_rate_hz > 0) out.tensor.set_sample_rate_hz(f.sample_rate_hz);
     std::uint8_t* dst = out.tensor.mutable_data();
     const std::uint64_t n = out.tensor.nbytes();
     if (!dst || n == 0) return out;
@@ -215,6 +218,21 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
             if (v.kind == CALIPER_LIVE_KIND_SERIES) f.series_total = v.first + v.values.size();
             return f;
         }
+        case CALIPER_LIVE_KIND_AUDIO: {
+            if (v.audio_sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ ||
+                v.audio_sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ || v.audio_frames < 1 ||
+                (v.audio_channels != 1 && v.audio_channels != 2) ||
+                v.audio_samples.size() !=
+                    static_cast<std::size_t>(v.audio_frames) * static_cast<std::size_t>(v.audio_channels))
+                return f;
+            f.has_payload = true;
+            f.dtype = DType::f32;
+            f.shape = {v.audio_frames, v.audio_channels};
+            f.data = reinterpret_cast<const std::uint8_t*>(v.audio_samples.data());
+            f.payload_bytes = v.audio_samples.size() * sizeof(float);
+            f.sample_rate_hz = v.audio_sample_rate;
+            return f;
+        }
         default: return f;
     }
 }
@@ -231,15 +249,145 @@ std::uint64_t LiveCatalog::now() const {
                                           .count());
 }
 
+namespace {
+constexpr char kProbeLogits[] = "probe.class_separation.logits";
+constexpr char kProbeCatalog[] = "live:probe.class_separation.logits";
+}  // namespace
+
+void LiveCatalog::reset_probe() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    probe_ = {};
+    if (options_.history) options_.history->reserve_frames(kProbeCatalog, 0);
+}
+
+void LiveCatalog::set_probe_offer(const std::string& session, std::optional<std::size_t> rows,
+                                  const std::map<std::string, std::uint64_t>& series_ids) {
+    if (!options_.history) return;
+    auto ids = caliper_live::probe_history_offer_ids(series_ids, rows);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (session == probe_.session && ids == probe_.ids) return;
+    // An offer with different identities cannot complete an earlier matrix.
+    // Withdrawal alone leaves the last live result intact.
+    if ((!probe_.session.empty() && session != probe_.session) || (!ids.empty() && !probe_.ids.empty()))
+        options_.history->forget_view(kProbeCatalog);
+    probe_ = {};
+    options_.history->reserve_frames(kProbeCatalog, 0);
+    probe_.session = session;
+    probe_.ids = std::move(ids);
+    probe_.epoch = options_.history->epoch();
+}
+
+void LiveCatalog::retain_column(const std::string& session, const std::string& name, std::uint64_t id,
+                                std::uint64_t start, const std::vector<float>& values,
+                                const std::vector<std::int64_t>& steps) {
+    const auto column = caliper_live::probe_history_column(name);
+    if (!options_.history || !column || values.empty() || values.size() != steps.size() ||
+        values.size() > std::numeric_limits<std::uint64_t>::max() - start) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto offered = probe_.ids.find(name);
+    if (session != probe_.session || offered == probe_.ids.end() || offered->second != id || probe_.rejected) return;
+    auto& history = *options_.history;
+    const auto epoch = history.epoch();
+    if (epoch != probe_.epoch) {
+        probe_.pending.clear();
+        history.reserve_frames(kProbeCatalog, 0);
+        probe_.epoch = epoch;
+    }
+    constexpr auto classes = caliper_live::kProbeClasses;
+    const auto rows = column->rows;
+    const auto bytes = rows * classes * sizeof(float);
+    std::map<std::int64_t, TensorData> ready;
+    auto reject = [&] {
+        probe_.rejected = true;
+        probe_.pending.clear();
+        history.reserve_frames(kProbeCatalog, 0);
+    };
+    for (std::size_t at = 0; at < values.size();) {
+        const auto index = start + at;
+        const auto sequence = index / rows;
+        const auto row = static_cast<std::size_t>(index % rows);
+        const auto count = std::min(rows - row, values.size() - at);
+        const auto step = steps[at];
+        const auto* data = values.data() + at;
+        at += count;
+        if (sequence < probe_.first || step == INT64_MIN ||
+            !std::all_of(steps.begin() + at - count, steps.begin() + at,
+                         [step](auto stamp) { return stamp == step; })) continue;
+        auto it = probe_.pending.find(sequence);
+        if (it == probe_.pending.end()) {
+            if (row != 0) continue;  // The producer dropped the beginning of this frame.
+            if (!history.reserve_frames(kProbeCatalog, (probe_.pending.size() + ready.size() + 1) * bytes)) return reject();
+            auto tensor = TensorData::allocate(DType::f32, {static_cast<std::int64_t>(rows), classes});
+            if (tensor.error) return reject();
+            it = probe_.pending.emplace(sequence, PartialFrame{step, std::move(tensor.tensor)}).first;
+        }
+        auto& frame = it->second;
+        auto& filled = frame.filled[column->column];
+        if (frame.step != step || row > filled) continue;
+        auto* out = reinterpret_cast<float*>(frame.logits.mutable_data());
+        for (std::size_t i = 0; i < count; ++i)
+            out[(row + i) * classes + column->column] = data[i];
+        filled = std::max(filled, row + count);
+        if (std::all_of(frame.filled.begin(), frame.filled.end(), [rows](auto n) { return n == rows; })) {
+            ready[step] = std::move(frame.logits);
+            // Columns arrive in index order. No earlier gap can now be completed.
+            probe_.first = sequence + 1;
+            probe_.pending.erase(probe_.pending.begin(), std::next(it));
+        }
+    }
+    if (ready.empty()) return;
+    history.refill_view(kProbeCatalog, CALIPER_LIVE_KIND_HEATMAP, ready, probe_.pending.size() * bytes);
+    // A late prefix changes the window even when the ordinary snapshot
+    // already shows the last step. Invalidate the served panel in that case.
+    if (auto current = views_.find(kProbeLogits); current != views_.end() && current->second.copy.valid()) {
+        current->second.generation = next_generation_++;
+        ++served_version_;
+    }
+}
+
+void LiveCatalog::refresh_probe() {
+    if (!options_.history || probe_.ids.empty()) return;
+    auto found = views_.find(kProbeLogits);
+    if (found == views_.end()) return;
+    auto& view = found->second;
+    view.history_note = probe_.rejected || !probe_.pending.empty()
+        ? "Complete probe history is unavailable. The chart shows the available steps." : "";
+    if (probe_.rejected) return;
+    const auto latest = options_.history->at(kProbeCatalog, INT64_MAX);
+    if (!latest) return;
+    if (view.copy.valid() && view.copy_step && *view.copy_step >= latest->first && view.has_payload) return;
+    // A late viewer can receive the archived columns before its first snapshot.
+    // The ordinary snapshot path remains independent of the column offer.
+    if (!view.has_payload || view.shape != latest->second.shape()) ++revision_;
+    view.step = view.copy_step = latest->first;
+    view.copy = latest->second;
+    view.shape = view.copy.shape();
+    view.dtype = view.copy.dtype();
+    view.bytes = view.copy.nbytes();
+    view.has_payload = view.readable = true;
+    view.generation = next_generation_++;
+    ++served_version_;
+}
+
 void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
     if (!options_.history || snapshot.step == INT64_MIN || !snapshot.host_base) return;
+    if (snapshot.kind == CALIPER_LIVE_KIND_AUDIO) {
+        if (snapshot.dtype != CALIPER_DT_F32 || snapshot.ndim != 2 || snapshot.shape[0] < 1 ||
+            snapshot.shape[0] > static_cast<std::int64_t>(CALIPER_NET_AUDIO_MAX_FRAMES) ||
+            snapshot.shape[1] < 1 ||
+            snapshot.shape[1] > static_cast<std::int64_t>(CALIPER_NET_AUDIO_MAX_CHANNELS) ||
+            snapshot.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ ||
+            snapshot.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)
+            return;
+    }
     ViewFrame f;
     f.name = name;
     f.kind = snapshot.kind;
     f.dtype = snapshot.dtype == CALIPER_DT_U8 ? DType::u8 : DType::f32;
     f.shape.assign(snapshot.shape, snapshot.shape + snapshot.ndim);
     f.data = static_cast<const std::uint8_t*>(snapshot.host_base) + snapshot.byte_offset;
-    f.payload_bytes = snapshot.copied_bytes;
+    f.payload_bytes = snapshot.copied_bytes > 0 ? snapshot.copied_bytes : shape_bytes(f.dtype, f.shape);
+    f.sample_rate_hz = snapshot.kind == CALIPER_LIVE_KIND_AUDIO ? snapshot.sample_rate : 0u;
     if (snapshot.kind == CALIPER_LIVE_KIND_HEATMAP && snapshot.map && snapshot.map->axes.size() == 3 &&
         snapshot.map->tile_rows > 0 && snapshot.map->tile_cols > 0) {
         const auto& map = *snapshot.map;
@@ -276,6 +424,7 @@ void LiveCatalog::restore() {
         f.shape = value.value.shape();
         f.data = value.value.data();
         f.payload_bytes = value.value.nbytes();
+        f.sample_rate_hz = value.value.sample_rate_hz();
         f.updates = 1;
         f.step = value.step;
         frames.push_back(std::move(f));
@@ -374,6 +523,8 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         std::lock_guard<std::mutex> lock(mutex_);
         set_publication(std::move(state));
         if (!attached) {
+            probe_ = {};
+            if (options_.history) options_.history->reserve_frames(kProbeCatalog, 0);
             if (attached_ || !views_.empty()) {
                 ++revision_;
                 ++served_version_;
@@ -407,6 +558,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         for (const ViewFrame& f : views) {
             auto [it, fresh] = views_.try_emplace(f.name);
             View& v = it->second;
+            if (f.name == kProbeLogits && !probe_.ids.empty() && !f.has_payload && v.copy.valid()) continue;
             const auto served_fields = [](const View& x) { return std::make_tuple(x.has_payload, x.bytes, x.readable); };
             const auto served_before = served_fields(v);
             if (fresh) {
@@ -508,7 +660,11 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         if (r.error) continue;
         made.emplace_back(f, std::move(r.tensor));
     }
-    if (made.empty() && series.empty()) return;
+    if (made.empty() && series.empty()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refresh_probe();
+        return;
+    }
     const std::map<std::string, std::string> notes = keep_steps(made, steps, series);
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& [name, note] : notes)
@@ -525,6 +681,7 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
         v.copied_at = t;
         ++copies_;
     }
+    refresh_probe();
 }
 
 CatalogEntry LiveCatalog::entry_of(const View& v) const {

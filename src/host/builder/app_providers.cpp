@@ -55,13 +55,33 @@ void AppProviders::connect(AppSession& session, caliper_live::Attachment& live,
     frame(session, live, programs);
     if (!impl_->session || !impl_->providers.live) return;
     if (impl_->retention) impl_->retention->close();
+    impl_->providers.live->reset_probe();
     impl_->session->history().select_run(run);
     impl_->retention = std::make_shared<caliper_live::Retention>();
+    impl_->retention->session = [catalog = impl_->providers.live](const auto& wire_session, auto probe_rows,
+                                                                  const auto& series_ids) {
+        catalog->set_probe_offer(wire_session, probe_rows, series_ids);
+    };
     impl_->retention->snapshot = [catalog = impl_->providers.live](const auto& name, const auto& snapshot) {
         catalog->retain_snapshot(name, snapshot);
     };
+    impl_->retention->series = [catalog = impl_->providers.live](const auto& wire_session, const auto& name,
+                                                                 std::uint64_t view_id, std::uint64_t start,
+                                                                 std::uint64_t, const auto& values,
+                                                                 const auto& steps) {
+        catalog->retain_column(wire_session, name, view_id, start, values, steps);
+    };
     refresh_retention(programs);
     live.set_retention(impl_->retention);
+}
+
+void AppProviders::detach(caliper_live::Attachment& live) {
+    live.set_retention({});
+    if (impl_->retention) impl_->retention->close();
+    impl_->retention.reset();
+    // A frame without a core can still serve a finished run. Explicit Detach
+    // removes its live views and leaves the selected run's history for restore.
+    if (impl_->providers.live) impl_->providers.live->apply(false, {}, {});
 }
 
 void AppProviders::refresh_retention(caliper_live::AppProgramHost& programs) {
@@ -73,6 +93,7 @@ void AppProviders::refresh_retention(caliper_live::AppProgramHost& programs) {
 void AppProviders::restore(const std::string& run) {
     if (!impl_->session || !impl_->providers.live) return;
     if (impl_->retention) impl_->retention->close();
+    impl_->providers.live->reset_probe();
     impl_->session->history().select_run(run);
     impl_->providers.live->restore();
 }
@@ -91,7 +112,10 @@ void AppProviders::close(AppSession& session) {
     Impl& im = *impl_;
     if (im.retention) im.retention->close();
     im.retention.reset();
-    if (im.session && im.session == session.session()) unregister_catalog_providers(*im.session);
+    if (im.session && im.session == session.session()) {
+        if (im.providers.live) im.providers.live->reset_probe();
+        unregister_catalog_providers(*im.session);
+    }
     im.providers = {};   // joins the metrics summary's thread
     im.session = nullptr;
 }
@@ -105,6 +129,7 @@ std::string AppProviders::next_run(caliper_runner::ModelRunner&, const caliper_l
 void AppProviders::frame(AppSession&, const caliper_live::Attachment&, const caliper_live::AppProgramHost&) {}
 void AppProviders::close(AppSession&) {}
 void AppProviders::connect(AppSession&, caliper_live::Attachment&, caliper_live::AppProgramHost&, const std::string&) {}
+void AppProviders::detach(caliper_live::Attachment&) {}
 void AppProviders::refresh_retention(caliper_live::AppProgramHost&) {}
 void AppProviders::restore(const std::string&) {}
 std::vector<std::string> AppProviders::dim_names(const std::string&) const { return {}; }

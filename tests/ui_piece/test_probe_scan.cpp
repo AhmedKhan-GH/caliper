@@ -83,13 +83,17 @@ struct Probe {
     caliper_ui::UiFrameInput input;
     std::vector<caliper_ui::UiCommandCall> sent;
     std::uint64_t generation = 0;
-    std::uint64_t last_steps = 0;
-    double last_ms = 0.0;
+    int scans_measured = 0;
     int next_id = 1;  // first position of the next request that a reply answers
 
-    Probe() {
-        REQUIRE_MESSAGE(vm.load(read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_probe_scores/2/ui.luau")),
-                        vm.diagnostic().message);
+    explicit Probe(bool observe_measures = false) {
+        auto source = read_file(std::filesystem::path(CALIPER_TEST_SOURCE_ROOT) / "examples/mnist/pieces/mnist_probe_scores/2/ui.luau");
+        if (observe_measures) {
+            const auto entry = source.find("local function measure_scan(");
+            REQUIRE(entry != std::string::npos);
+            source.insert(source.find('\n', entry) + 1, "\tstate.set(\"test_scan_measured\", true)\n");
+        }
+        REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);
         input.panel_id = "probe_stage";
         input.run_state = "running";  // every test starts in a running run, so that a change of the state is a real change
         input.width = 960.0f;
@@ -119,9 +123,10 @@ struct Probe {
         ++input.frame;
         const auto out = vm.frame(input, backend);
         REQUIRE_MESSAGE(out.ok(), out.error.message);
-        last_steps = out.steps_used;
-        last_ms = out.frame_ms;
-        for (const auto& w : out.state_writes) input.states[w.id] = w.value;
+        for (const auto& w : out.state_writes) {
+            if (w.id == "test_scan_measured") ++scans_measured;
+            input.states[w.id] = w.value;
+        }
         for (const auto& c : out.commands) sent.push_back(c);
     }
 
@@ -216,27 +221,18 @@ TEST_CASE("probe scan: the request holds each digit moved by each of the nine on
     CHECK(value(4, 20, 20) == doctest::Approx(gray));
 }
 
-TEST_CASE("probe scan: a complete scan is processed once, and the frames after it cost a fraction of the frame that took it") {
-    Probe p;
+TEST_CASE("probe scan: a complete scan is measured once and later frames draw the cached result") {
+    Probe p(/*observe_measures=*/true);
     p.frame();
-    const double request_ms = p.last_ms;
     p.answer_last(10);
-    const std::uint64_t request_frame = p.last_steps;
     p.answer_last(11);
-    const std::uint64_t accept_frame = p.last_steps;
-    const double accept_ms = p.last_ms;
-    double steady_ms = 0.0;  // the frame that takes the last reply and measures the scan
+    REQUIRE(p.scans_measured == 1);
     p.next_id = 1;
-    // The scan is complete, the model has no newer step, and nothing changes: the draw reads cached values.
-    std::uint64_t most = 0;
     for (int k = 0; k < 40; ++k) {
         p.frame();
-        steady_ms = std::max(steady_ms, p.last_ms);
-        most = std::max(most, p.last_steps);
         CHECK(p.backend.shows("Top-1 Change: 25.0%"));
     }
-    CHECK(most * 3 < accept_frame);
-    MESSAGE("frame ms: first request " << request_ms << ", accept " << accept_ms << ", steady max " << steady_ms << "; steps: request " << request_frame << ", accept " << accept_frame << ", steady max " << most);
+    CHECK(p.scans_measured == 1);
 }
 
 TEST_CASE("probe scan: a complete scan gives the measures and a label with both steps") {

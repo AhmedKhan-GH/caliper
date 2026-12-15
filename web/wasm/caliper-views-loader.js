@@ -23,6 +23,8 @@
 //     onUiState,    // feed 'ui': (id, value, panel) => {}, local state writes emitted by a UI piece
 //     onUiPick,     // feed 'ui': (pick, panel) => {}, local pick updates (object or null to clear) emitted by a UI piece
 //     onUiCursor,   // feed 'ui': (cursor, panel) => {}, local cursor updates emitted by a UI piece
+//     onUiAudio,    // feed 'ui': (panel, actionsJson) => {}, audio playback actions emitted by a UI piece
+//     audio,        // true: enable browser WebAudio and Luau audio.* global (off by default)
 //     scene,        // feed 'page': the scene view's {space, up, units, labels, scale_bar, view_camera, views}
 //     assetQuery,   // a query such as '?token=<token>' for the module's two files, when their server needs one
 //   });
@@ -92,7 +94,7 @@ export function preloadCaliperViews(assetBase, assetQuery = '') {
 
 export async function mountCaliperViews(container, options = {}) {
   const { src = '', view = '', kind = '', height, header = true, assetBase, onSelect, onEvent, onInfo, onToggle, augment, onDataView,
-          onFrame, onUiState, onUiPick, onUiCursor, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
+          onFrame, onUiState, onUiPick, onUiCursor, onUiAudio, audio = false, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
   if (!container) throw new Error('caliper-views: no container element');
   if (!navigator.gpu) throw new Error('caliper-views: this browser has no WebGPU');
 
@@ -150,12 +152,19 @@ export async function mountCaliperViews(container, options = {}) {
     }
     if (parsed && typeof parsed === 'object') onUiCursor(parsed, panel);
   };
+  const emitUiAudio = (panel, actionsJson) => {
+    if (!onUiAudio || destroyed) return;
+    if (view && panel !== view) return;
+    onUiAudio(panel, actionsJson);
+  };
+  const caliperConfig = { src, view, kind, header: header ? 'true' : 'false', compat: compat ? 'true' : 'false',
+                          feed, scene: scene ? JSON.stringify(scene) : '' };
+  if (audio === true) caliperConfig['audio'] = true;
   let module;
   try {
     module = await factory({
       canvas,
-      caliperConfig: { src, view, kind, header: header ? 'true' : 'false', compat: compat ? 'true' : 'false',
-                       feed, scene: scene ? JSON.stringify(scene) : '' },
+      caliperConfig,
       instantiateWasm: (imports, receive) => {
         WebAssembly.instantiate(wasm, imports).then((instance) => receive(instance, wasm));
         return {};
@@ -173,12 +182,14 @@ export async function mountCaliperViews(container, options = {}) {
       ['onUiState']: emitUiState,
       ['onUiPick']: emitUiPick,
       ['onUiCursor']: emitUiCursor,
+      ['onUiAudio']: emitUiAudio,
       print: () => {},
       printErr: (t) => console.warn('[caliper-views]', t),
     });
     module['onUiState'] = emitUiState;
     module['onUiPick'] = emitUiPick;
     module['onUiCursor'] = emitUiCursor;
+    module['onUiAudio'] = emitUiAudio;
   } catch (e) {
     canvas.remove();
     throw e;
@@ -332,6 +343,18 @@ export async function mountCaliperViews(container, options = {}) {
       const ptr = module.stringToNewUTF8(JSON.stringify(stateObj ?? {}));
       try {
         return module._caliper_views_feed_ui_state(ptr) === 1;
+      } finally {
+        module._free(ptr);
+      }
+    },
+    // feed 'ui': browser WebAudio playback state snapshot JSON ({enabled, playing, position_s, active_source, clips}).
+    feedUiAudio(infoOrJson) {
+      if (destroyed || (feed !== 'ui' && kind !== 'ui') ||
+          typeof module._caliper_views_feed_ui_audio !== 'function') return false;
+      const text = typeof infoOrJson === 'string' ? infoOrJson : JSON.stringify(infoOrJson ?? {});
+      const ptr = module.stringToNewUTF8(text);
+      try {
+        return module._caliper_views_feed_ui_audio(ptr) === 1;
       } finally {
         module._free(ptr);
       }

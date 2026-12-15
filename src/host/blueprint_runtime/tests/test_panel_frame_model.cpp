@@ -17,6 +17,7 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <map>
 #include <memory>
 #include <string>
@@ -302,6 +303,59 @@ end }
         CHECK_FALSE(rt->page_covered());
     }
     CHECK(page.openings == 1);
+    c->with_context([&] { rt.reset(); });
+}
+
+TEST_CASE("frame model: Lock Layout and unlock keep the live piece frame and script state") {
+    auto* c = canvas();
+    if (!c) return;
+    auto bp = parse(R"(caliper_blueprint = 4
+[[panel]]
+id = "main"
+primitive = "ui"
+)");
+    const auto piece = inline_piece("layout_state", R"luau(
+local color = 0xffbe9628
+return { draw = function(_ctx: UiContext)
+    canvas.begin("mark", 80, 60)
+    canvas.rect_filled(0, 0, 80, 60, color)
+    canvas.finish()
+    color = 0xff2864dc
+end }
+)luau");
+    add_ui_program(bp, piece, "main", piece.hash);
+    std::unique_ptr<BlueprintRuntime> rt;
+    c->with_context([&] { rt = std::make_unique<BlueprintRuntime>(c->textures(), /*live_pieces=*/true); });
+    rt->set_blueprint(bp);
+    Page page{c, *rt};
+    const auto next_publication = [&] {
+        // Use the GPU fixture's hang guard while the live piece draws.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (;;) {
+            auto image = page.frame();
+            const auto output = rt->ui_panel_output("main");
+            REQUIRE(output);
+            REQUIRE_MESSAGE(output->error.ok(), output->error.message);
+            if (output->published) return image;
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+        }
+    };
+    REQUIRE(next_publication().count(near(0xffbe9628u)).n > 0);
+    const auto changed = near(0xff2864dcu);
+    REQUIRE(next_publication().count(changed).n > 0);
+    const auto* host = rt->ui_panel_host("main");
+    REQUIRE(host);
+    for (bool locked : {true, false}) {
+        CAPTURE(locked);
+        if (locked) bp.instrument.layout_locked = true;
+        else bp.instrument.layout_locked.reset();
+        rt->set_blueprint(bp);
+        CHECK(rt->blueprint()->instrument.layout_locked == bp.instrument.layout_locked);
+        REQUIRE(rt->ui_panel_host("main") == host);
+        CHECK(page.frame().count(changed).n > 0);
+        CHECK_FALSE(rt->page_covered());
+        CHECK(next_publication().count(changed).n > 0);
+    }
     c->with_context([&] { rt.reset(); });
 }
 

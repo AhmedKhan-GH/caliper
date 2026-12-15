@@ -71,6 +71,7 @@ class Interventions:
         self.model = model
         self.adapter = adapter
         self.points: list = []
+        self.points_rev: int = 0
         self.names: frozenset = frozenset()
         self._shapes_off = None
         self.executor = InterventionExecutor(model, adapter=adapter)
@@ -370,6 +371,8 @@ class _InterventionsMixin:
             _log.debug("the shape hooks failed", exc_info=True)
         with self.lock:
             self._check_metadata_budget(points=m.points, ivs={})
+            self._iv_points_rev += 1
+            m.points_rev = self._iv_points_rev
             self._iv_model = m
             self._iv_revision += 1
             self._iv_due = m._shapes_off is not None
@@ -601,6 +604,8 @@ class _InterventionsMixin:
                     if self._iv_model is m:
                         self._check_metadata_budget(points=pts)
                         m.points = pts
+                        self._iv_points_rev += 1
+                        m.points_rev = self._iv_points_rev
                         points_changed = True
                 except Exception:
                     _log.debug("the shapes of the points failed", exc_info=True)

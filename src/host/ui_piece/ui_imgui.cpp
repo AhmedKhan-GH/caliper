@@ -3,10 +3,14 @@
 #include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "ui_piece/ui_imgui_internal.h"
-#include "ui_piece/ui_piece_fonts.h"
+#include "ui_piece/ui_piece_context.h"
+#ifndef __EMSCRIPTEN__
+#include "ui_piece/ui_piece_live.h"
+#endif
 #include "ui_piece/ui_piece_input.h"
 #include "ui_piece/ui_piece_render_owner.h"
 #include "ui_piece/ui_piece_replay.h"
+#include "ui_piece/ui_snapshot_filter.h"
 
 #include "caliper_codes.gen.h"
 #include "ui/frame_textures.h"
@@ -29,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -178,43 +183,61 @@ ImFont* font_or_current(ImFont* font) {
     return font ? font : ImGui::GetFont();
 }
 
+// Draw data of one window.
+std::size_t window_draw_bytes(const ImGuiWindow* window) {
+    if (!window || !window->DrawList)
+        return 0;
+    const ImDrawList* dl = window->DrawList;
+    return static_cast<std::size_t>(dl->VtxBuffer.Size) * sizeof(ImDrawVert) +
+           static_cast<std::size_t>(dl->IdxBuffer.Size) * sizeof(ImDrawIdx) +
+           static_cast<std::size_t>(dl->CmdBuffer.Size) * sizeof(ImDrawCmd);
+}
+
+bool window_in_piece(const ImGuiWindow* window, const ImGuiWindow* body, bool include_overlays) {
+    for (const ImGuiWindow* w = window; w; w = w->ParentWindow) {
+        if (w == body || (include_overlays && (w->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip))))
+            return true;
+    }
+    return false;
+}
+
+bool triangle_overlaps(const ImRect& clip, ImVec2 a, ImVec2 b, ImVec2 c) {
+    ImRect bounds(a, a);
+    bounds.Add(b);
+    bounds.Add(c);
+    if (!clip.Overlaps(bounds) || ImTriangleArea(a, b, c) == 0.0f)
+        return false;
+
+    // The rectangle axes passed. For each triangle edge, the innermost
+    // corner of the clip must be strictly on the interior side.
+    if (!ImTriangleIsClockwise(a, b, c))
+        std::swap(b, c);
+    const auto reaches_inside = [&](ImVec2 p, ImVec2 q) {
+        const ImVec2 normal(p.y - q.y, q.x - p.x);
+        const ImVec2 corner(normal.x > 0 ? clip.Max.x : clip.Min.x,
+                            normal.y > 0 ? clip.Max.y : clip.Min.y);
+        return ImDot(normal, ImVec2(corner.x - p.x, corner.y - p.y)) > 0;
+    };
+    return reaches_inside(a, b) && reaches_inside(b, c) && reaches_inside(c, a);
+}
+
 bool limits_equal(const UiFrameLimits& a, const UiFrameLimits& b) {
     return a.max_source_bytes == b.max_source_bytes &&
            a.max_memory_bytes == b.max_memory_bytes &&
-           a.max_steps == b.max_steps &&
-           a.max_frame_ms == b.max_frame_ms &&
+           a.max_frame_host_bytes == b.max_frame_host_bytes &&
            a.quality_frame_ms == b.quality_frame_ms &&
-           a.max_widgets == b.max_widgets &&
-           a.max_plot_points == b.max_plot_points &&
            a.max_commands == b.max_commands &&
            a.max_cmd_array_values == b.max_cmd_array_values &&
            a.max_cmd_buffer_bytes == b.max_cmd_buffer_bytes &&
-           a.max_canvas_primitives == b.max_canvas_primitives &&
-           a.max_vector_primitives == b.max_vector_primitives &&
-           a.max_vector_path_points == b.max_vector_path_points &&
-           a.max_vector_subpaths == b.max_vector_subpaths &&
-           a.max_vector_transform_depth == b.max_vector_transform_depth &&
-           a.max_heatmap_cells == b.max_heatmap_cells &&
-           a.max_image_pixels == b.max_image_pixels &&
            a.max_tensor_values == b.max_tensor_values &&
            a.max_table_rows == b.max_table_rows &&
            a.max_resource_elements == b.max_resource_elements &&
            a.max_scene_views == b.max_scene_views &&
-           a.max_scene_points == b.max_scene_points &&
            a.max_anim_channels == b.max_anim_channels &&
            a.max_area_depth == b.max_area_depth &&
            a.max_source_texture_side == b.max_source_texture_side &&
            a.max_source_texture_texels == b.max_source_texture_texels &&
            a.max_source_scene_points == b.max_source_scene_points;
-}
-
-VectorLimits vector_limits_from_frame(const UiFrameLimits& lim) {
-    VectorLimits vl;
-    vl.max_primitives = lim.max_vector_primitives;
-    vl.max_path_points = lim.max_vector_path_points;
-    vl.max_subpaths = lim.max_vector_subpaths;
-    vl.max_transform_depth = lim.max_vector_transform_depth;
-    return vl;
 }
 
 }  // namespace
@@ -274,6 +297,7 @@ UiImageTexturePool::~UiImageTexturePool() {
 
 void UiImageTexturePool::clear() {
     used_source_textures_.clear();
+    frame_bytes_ = 0;
     pinned_source_textures_.clear();
     discard_pending();
     auto retire = [&](ImTextureData* texture) {
@@ -322,6 +346,14 @@ void UiImageTexturePool::begin_frame() {
     used_source_textures_.clear();
     for (Entry& e : live_)
         e.used_this_frame = false;
+    frame_bytes_ = 0;
+}
+
+void UiImageTexturePool::mark_used(Entry& e) {
+    if (e.used_this_frame)
+        return;
+    e.used_this_frame = true;
+    frame_bytes_ += static_cast<std::size_t>(e.w) * static_cast<std::size_t>(e.h) * sizeof(std::uint32_t);
 }
 
 ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rgba_pixels) {
@@ -344,7 +376,7 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     for (Entry& e : live_) {
         if (!e.used_this_frame && e.w == w && e.h == h && e.tex != nullptr &&
             std::memcmp(e.tex->GetPixels(), rgba_pixels, byte_count) == 0) {
-            e.used_this_frame = true;
+            mark_used(e);
             e.idle_frames = 0;
             return e.tex;
         }
@@ -354,7 +386,7 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     //    attempts never mutate textures referenced by last_good_frame.
     for (Entry& e : live_) {
         if (!e.used_this_frame && !e.pinned_by_cache && !e.pinned_by_pending && e.w == w && e.h == h && e.tex != nullptr) {
-            e.used_this_frame = true;
+            mark_used(e);
             e.idle_frames = 0;
             e.source_key.clear();
             e.source_digest = 0;
@@ -382,7 +414,8 @@ ImTextureData* UiImageTexturePool::acquire(int w, int h, const std::uint32_t* rg
     ImGui::SetCurrentContext(owner);
     ImGui::RegisterUserTexture(t);
     ImGui::SetCurrentContext(piece);
-    live_.push_back(Entry{t, w, h, true, false, false, 0});
+    live_.push_back(Entry{t, w, h, false, false, false, 0});
+    mark_used(live_.back());
     return t;
 }
 
@@ -485,7 +518,7 @@ ImTextureData* UiImageTexturePool::resolve(
     for (Entry& e : live_) {
         if (e.tex && e.source_key == widget_key && e.source_digest == digest) {
             e.idle_frames = 0;
-            e.used_this_frame = true;
+            mark_used(e);
             if (out_w) *out_w = e.w;
             if (out_h) *out_h = e.h;
             return e.tex;
@@ -511,6 +544,66 @@ ImTextureData* UiImageTexturePool::resolve(
     return tex;
 }
 
+void UiPieceBody::start(ImGuiWindow& root) {
+    // The private body has no background or border. Only its first BeginChild
+    // can supply a scrollbar before the script starts.
+    if ((!root.DrawList->VtxBuffer.empty() || !root.DrawList->IdxBuffer.empty()) &&
+        (root.BeginCount != 1 || !(root.ScrollbarX || root.ScrollbarY)))
+        return;
+    root_ = &root;
+    resume();
+}
+
+void UiPieceBody::resume() {
+    if (root_)
+        first_ = ImGui::GetCurrentWindowRead()->DrawList->VtxBuffer.Size;
+}
+
+void UiPieceBody::pause() {
+    if (!root_) return;
+    auto* window = ImGui::GetCurrentWindowRead();
+    const auto* list = window->DrawList;
+    const unsigned end = list->VtxBuffer.Size;
+    if (end <= first_ || !ImGui::IsWindowChildOf(window, root_, false, false)) return;
+    spans_[list].push_back({first_, end});
+    bytes_ += sizeof(Span);
+}
+
+bool UiPieceBody::visible(const ImDrawData& data) const {
+    for (const ImDrawList* list : data.CmdLists) {
+        const auto found = spans_.find(list);
+        if (found == spans_.end()) continue;
+        const auto& spans = found->second;
+        const unsigned index_count = list->IdxBuffer.Size;
+        const unsigned vertex_count = list->VtxBuffer.Size;
+        for (const auto& cmd : list->CmdBuffer) {
+            if (cmd.UserCallback || !cmd.ElemCount) continue;
+            if (cmd.IdxOffset > index_count || cmd.ElemCount > index_count - cmd.IdxOffset ||
+                cmd.VtxOffset >= vertex_count) continue;
+            ImRect clip(cmd.ClipRect);
+            clip.ClipWith(root_->OuterRectClipped);
+            if (clip.GetWidth() <= 0 || clip.GetHeight() <= 0) continue;
+            const auto* indices = list->IdxBuffer.Data + cmd.IdxOffset;
+            for (unsigned i = 0; i + 2 < cmd.ElemCount; i += 3) {
+                const unsigned a = cmd.VtxOffset + indices[i];
+                const unsigned b = cmd.VtxOffset + indices[i + 1];
+                const unsigned c = cmd.VtxOffset + indices[i + 2];
+                const unsigned first = std::min({a, b, c});
+                const auto span = std::upper_bound(spans.begin(), spans.end(), first,
+                    [](unsigned index, const Span& s) { return index < s.end; });
+                if (span == spans.end() || first < span->first ||
+                    std::max({a, b, c}) >= std::min(span->end, vertex_count))
+                    continue;
+                const auto& v = list->VtxBuffer;
+                if (((v[a].col | v[b].col | v[c].col) & IM_COL32_A_MASK) &&
+                    triangle_overlaps(clip, v[a].pos, v[b].pos, v[c].pos))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
 ImGuiUiBackend::ImGuiUiBackend(
     const UiLookColors& look,
     ImVec2 panel_min,
@@ -519,16 +612,91 @@ ImGuiUiBackend::ImGuiUiBackend(
     std::string panel_id,
     UiSceneProvider* scene_provider,
     UiImageTexturePool* image_pool,
-    const VectorLimits& vector_limits)
+    bool include_overlays)
     : look_(look),
       panel_min_(panel_min),
       panel_max_(panel_max),
       widgets_(widgets),
+      include_overlays_(include_overlays),
       panel_id_(std::move(panel_id)),
       scene_provider_(scene_provider),
       image_pool_(image_pool) {
-    vector_surface_.set_limits(vector_limits);
-    vector_surface_.set_frame_usage(&vector_usage_);
+    root_window_ = ImGui::GetCurrentContext() ? ImGui::GetCurrentWindow() : nullptr;
+    root_base_bytes_ = window_draw_bytes(root_window_);
+}
+
+std::size_t ImGuiUiBackend::frame_host_bytes(bool exact) const {
+    if (exact) {
+        std::size_t draw = 0;
+        if (root_window_) {
+            // Popup and tooltip windows can be outside the panel's child tree.
+            for (const ImGuiWindow* window : root_window_->Ctx->Windows) {
+                if (window->Active && window_in_piece(window, root_window_, include_overlays_))
+                    draw += window_draw_bytes(window);
+            }
+        }
+        draw_bytes_ = draw > root_base_bytes_ ? draw - root_base_bytes_ : 0;
+    } else if (ImGuiWindow* current = ImGui::GetCurrentContext() ? ImGui::GetCurrentWindow() : nullptr;
+               root_window_ && window_in_piece(current, root_window_, include_overlays_)) {
+        const std::size_t base = current == root_window_ ? root_base_bytes_ : 0;
+        const std::size_t now = std::max(window_draw_bytes(current), base) - base;
+        auto [it, inserted] = seen_draw_bytes_.try_emplace(current, 0);
+        draw_bytes_ = draw_bytes_ - it->second + now;
+        it->second = now;
+    }
+    std::size_t bytes = draw_bytes_ + widget_bytes_ + scene_staged_bytes_ + body_capture.bytes();
+    bytes += vector_surface_.path_point_count() * sizeof(ImVec2);
+    bytes += vector_surface_.transform_depth() * sizeof(Affine2D);
+    if (image_pool_)
+        bytes += image_pool_->frame_bytes();
+    return bytes;
+}
+
+std::size_t ImGuiUiBackend::quad_bytes() const {
+    return 4 * sizeof(ImDrawVert) + 6 * sizeof(ImDrawIdx);
+}
+
+std::size_t ImGuiUiBackend::text_bytes(std::string_view content, bool mono) {
+    const std::size_t quad = quad_bytes();
+    const auto quads = [quad](std::size_t bytes) {
+        return bytes > static_cast<std::size_t>(-1) / quad ? static_cast<std::size_t>(-1) : bytes * quad;
+    };
+    // The same choice as text() below. Dear ImGui's TextEx draws a wrapped text, or one of at most
+    // 2,000 bytes, with one RenderText call, which reserves one quad for each byte from the first
+    // visible line to the end of the text (third_party/imgui/imgui_widgets.cpp, imgui_draw.cpp).
+    // When the top line is visible, that is every byte. A wrap position that a container pushed
+    // wraps the text too.
+    const bool wrap = !mono && !manual_same_line_pending_ && (flow_stack_.empty() || !flow_stack_.back().is_row);
+    ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    if (wrap || content.size() <= 2000 || window == nullptr || window->DC.TextWrapPos >= 0.0f)
+        return quads(content.size());
+    // A longer text without wrapping draws only the lines that meet the clip rectangle, one RenderText
+    // call for each line. The count takes those lines and two more on each side, because before_item()
+    // can move the cursor by up to one row before the text draws.
+    ImFont* font = mono ? look_.mono_font : look_.ui_font;
+    const float size = mono ? (look_.mono_size > 0.0f ? look_.mono_size : 13.0f)
+                            : (look_.ui_size > 0.0f ? look_.ui_size : 15.0f);
+    if (font)
+        ImGui::PushFont(font, size);
+    const float line_height = ImGui::GetTextLineHeight();
+    if (font)
+        ImGui::PopFont();
+    if (!(line_height > 0.0f))
+        return quads(content.size());
+    const double top = window->DC.CursorPos.y;
+    const double first = std::floor((window->ClipRect.Min.y - top) / line_height) - 2.0;
+    const double last = std::ceil((window->ClipRect.Max.y - top) / line_height) + 2.0;
+    std::size_t bytes = 0;
+    double line = 0.0;
+    for (std::size_t pos = 0; pos <= content.size() && line <= last; line += 1.0) {
+        std::size_t end = content.find('\n', pos);
+        if (end == std::string_view::npos)
+            end = content.size();
+        if (line >= first)
+            bytes += end - pos;
+        pos = end + 1;
+    }
+    return quads(bytes);
 }
 
 ImGuiUiBackend::~ImGuiUiBackend() {
@@ -568,6 +736,9 @@ void ImGuiUiBackend::record_rect_item(const char* kind, const std::string& label
         label,
         {rmin.x, rmin.y, rmax.x - rmin.x, rmax.y - rmin.y},
     });
+    // Each record keeps a full copy of its label, also for an item out of view that draws nothing.
+    const UiWidgetRect& w = widgets_.back();
+    widget_bytes_ += sizeof(UiWidgetRect) + w.kind.capacity() + w.label.capacity();
 }
 
 namespace {
@@ -1042,6 +1213,11 @@ void ImGuiUiBackend::finish_key_mask_frame(bool commit) {
 void ImGuiUiBackend::commit_key_mask_frame() {
     defer_key_mask_commit = false;
     finish_key_mask_frame(true);
+}
+
+bool ImGuiUiBackend::release_key_mask_frame() {
+    defer_key_mask_commit = false;
+    return std::exchange(key_mask_frame_active_, false);
 }
 
 std::uint64_t ImGuiUiBackend::key_mask_readback_bytes() const {
@@ -1848,11 +2024,9 @@ bool draw_ui_foreign_review_card(
                 std::snprintf(
                     lbuf,
                     sizeof lbuf,
-                    "frame_ms <= %.1f ms (guard %.0f ms), memory <= %zu MiB, steps <= %llu",
+                    "frame_ms <= %.1f ms, memory <= %zu MiB",
                     info.frame_ms,
-                    limits::kRunawayFrameMs,
-                    limits::kMemoryBytesMax >> 20,
-                    static_cast<unsigned long long>(limits::kStepsMax));
+                    limits::kMemoryBytesMax >> 20);
                 limits_line = lbuf;
             }
             ImGui::TextUnformatted(limits_line.data(), limits_line.data() + limits_line.size());
@@ -2118,123 +2292,15 @@ PlotHistoryOwner destination_plot_history(ImGuiContext& destination) {
     return *owner;
 }
 
-struct PieceContext {
-    ImGuiContext* imgui = nullptr;
-    ImPlotContext* implot = nullptr;
-    UiPlot3DStore plots3d;
-    UiPieceFonts fonts;
-    std::weak_ptr<UiPlotAppearanceHistory> plot_history;
-    ImGuiID plot_body_id = 0;
-
-    ~PieceContext() {
-        if (!imgui) return;
-        UiPieceContextScope parent;
-        select();
-        ImPlot3D::DestroyContext(plots3d.context);
-        plots3d.context = nullptr;
-        ImPlot::DestroyContext(implot);
-        ImGui::DestroyContext(imgui);
-    }
-
-    void create() {
-        if (imgui) return;
-        UiPieceContextScope parent;
-        imgui = ImGui::CreateContext();
-        ImGui::SetCurrentContext(imgui);
-        implot = ImPlot::CreateContext();
-        plots3d.context = ImPlot3D::CreateContext();
-        imgui->IO.IniFilename = nullptr;
-        imgui->IO.LogFilename = nullptr;
-    }
-
-    void select() const {
-        ImGui::SetCurrentContext(imgui);
-        ImPlot::SetCurrentContext(implot);
-        ImPlot3D::SetCurrentContext(plots3d.context);
-    }
-
-    void bind_plot_history(const PlotHistoryOwner& history, ImGuiID body) {
-        if (plot_history.lock() == history && plot_body_id == body)
-            return;
-        // A different destination or body has its own plot identities.
-        ImPlot::BustPlotCache();
-        plot_history = history;
-        plot_body_id = body;
-    }
-
-    void prepare(const UiPieceContextScope& parent) {
-        ImGuiIO& io = imgui->IO;
-        const ImGuiIO& parent_io = parent.imgui->IO;
-        io.BackendFlags = ImGuiBackendFlags_RendererHasTextures |
-            (parent_io.BackendFlags & ImGuiBackendFlags_RendererHasVtxOffset);
-        io.ConfigInputTextCursorBlink = parent_io.ConfigInputTextCursorBlink;
-        io.ConfigInputTextEnterKeepActive = parent_io.ConfigInputTextEnterKeepActive;
-        io.ConfigErrorRecovery = parent_io.ConfigErrorRecovery;
-        io.ConfigErrorRecoveryEnableAssert = parent_io.ConfigErrorRecoveryEnableAssert;
-        io.ConfigErrorRecoveryEnableDebugLog = parent_io.ConfigErrorRecoveryEnableDebugLog;
-        io.ConfigErrorRecoveryEnableTooltip = parent_io.ConfigErrorRecoveryEnableTooltip;
-        imgui->ErrorCallback = parent.imgui->ErrorCallback;
-        imgui->ErrorCallbackUserData = parent.imgui->ErrorCallbackUserData;
-        io.MouseDoubleClickTime = parent_io.MouseDoubleClickTime;
-        io.MouseDoubleClickMaxDist = parent_io.MouseDoubleClickMaxDist;
-        io.MouseDragThreshold = parent_io.MouseDragThreshold;
-        io.KeyRepeatDelay = parent_io.KeyRepeatDelay;
-        io.KeyRepeatRate = parent_io.KeyRepeatRate;
-
-        const ImGuiPlatformIO& platform = parent.imgui->PlatformIO;
-        imgui->PlatformIO.Renderer_TextureMaxWidth = platform.Renderer_TextureMaxWidth;
-        imgui->PlatformIO.Renderer_TextureMaxHeight = platform.Renderer_TextureMaxHeight;
-        // These callbacks are only identifiers on the producing context.
-        // The compositor supplies the destination operations when it replays.
-        imgui->PlatformIO.DrawCallback_ResetRenderState = platform.DrawCallback_ResetRenderState;
-        imgui->PlatformIO.DrawCallback_SetSamplerNearest = platform.DrawCallback_SetSamplerNearest;
-        imgui->PlatformIO.DrawCallback_SetSamplerLinear = platform.DrawCallback_SetSamplerLinear;
-
-        if (parent.implot) {
-            auto& source = parent.implot->ColormapData;
-            auto& target = implot->ColormapData;
-            implot->Style = parent.implot->Style;
-            const auto colormap = implot->Style.Colormap;
-            const char* name = source.GetName(colormap);
-            int mapped = target.GetIndex(name);
-            if (mapped < 0)
-                mapped = target.Append(name, source.GetKeys(colormap), source.GetKeyCount(colormap), source.IsQual(colormap));
-            implot->Style.Colormap = mapped;
-            implot->InputMap = parent.implot->InputMap;
-        }
-        if (parent.implot3d) {
-            auto& source = parent.implot3d->ColormapData;
-            auto& target = plots3d.context->ColormapData;
-            auto& style = plots3d.context->Style;
-            style = parent.implot3d->Style;
-            const auto colormap = style.Colormap;
-            const char* name = source.GetName(colormap);
-            int mapped = target.GetIndex(name);
-            if (mapped < 0)
-                mapped = target.Append(name, source.GetKeys(colormap), source.GetKeyCount(colormap), source.IsQual(colormap));
-            style.Colormap = mapped;
-        }
-    }
-};
-
-constexpr ImGuiWindowFlags kPieceBodyFlags = ImGuiWindowFlags_NoBackground;
-
-void begin_piece_body(ImVec2 size, bool flush_padding, bool placeholder) {
-    const ImGuiWindowFlags scroll_flags = (flush_padding || placeholder)
-        ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0;
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, flush_padding ? ImVec2(0.0f, 0.0f) : ImVec2(10.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, flush_padding ? ImVec2(0.0f, 0.0f) : ImVec2(8.0f, 6.0f));
-    ImGui::BeginChild("##ui_piece_body", size,
-        flush_padding ? ImGuiChildFlags_None : ImGuiChildFlags_AlwaysUseWindowPadding,
-        kPieceBodyFlags | scroll_flags);
-}
-
 } // namespace
 
 struct UiPanelHost::Impl {
     PieceContext context;
     UiPieceInput input;
-    UiVm vm;
+    std::unique_ptr<UiVm> vm;
+#ifndef __EMSCRIPTEN__
+    std::unique_ptr<UiLivePanel> live;
+#endif
     UiImageTexturePool image_pool;
     UiPieceReplay last_good_frame;
     UiPieceReplay pending_frame;
@@ -2243,6 +2309,36 @@ struct UiPanelHost::Impl {
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> shown_scene_sources;
     std::shared_ptr<const UiSceneProvider::SourceSnapshot> pending_scene_sources;
     UiPanelDrawOutput pending_output;
+    // Display snapshot at the script frame of a pending upload, its read
+    // dependencies, and any staged scan state.
+    nlohmann::json pending_states;
+    std::map<std::string, double> pending_params;
+    std::map<std::string, UiKeySpaceSnapshot> pending_key_spaces;
+    nlohmann::json pending_selections;
+    std::string pending_run;
+    std::optional<std::int64_t> pending_cursor_step;
+    std::set<std::string> pending_state_reads;
+    std::set<std::string> pending_param_reads;
+    std::set<std::string> pending_key_space_reads;
+    std::set<std::string> pending_mutated_mask_spaces;
+    std::map<std::string, std::shared_ptr<const void>> pending_mask_captures;
+    UiStagedScan pending_staged_scan;
+    UiStagedScan active_scan;
+
+    void clear_pending_upload() {
+        pending_states = nullptr;
+        pending_params.clear();
+        pending_key_spaces.clear();
+        pending_selections = nullptr;
+        pending_run.clear();
+        pending_cursor_step.reset();
+        pending_state_reads.clear();
+        pending_param_reads.clear();
+        pending_key_space_reads.clear();
+        pending_mutated_mask_spaces.clear();
+        pending_mask_captures.clear();
+        pending_staged_scan.clear();
+    }
     std::int64_t upload_start = 0;
     std::function<bool()> uploads_done;
     std::optional<std::int64_t> shown_step;
@@ -2272,10 +2368,36 @@ void UiPieceContextScope::restore() const {
     ImPlot3D::SetCurrentContext(implot3d);
 }
 
-UiPanelHost::UiPanelHost() : impl_(std::make_unique<Impl>()) {}
+UiPanelHost::UiPanelHost(Mode mode) : impl_(std::make_unique<Impl>()) {
+#ifndef __EMSCRIPTEN__
+    if (mode == Mode::Live) {
+        impl_->live = std::make_unique<UiLivePanel>(impl_->input);
+        return;
+    }
+#endif
+    impl_->vm = std::make_unique<UiVm>();
+}
 UiPanelHost::~UiPanelHost() = default;
 
 void UiPanelHost::set_scene_provider(UiSceneProvider* provider) {
+    if (impl_->scene_provider != provider) {
+#ifndef __EMSCRIPTEN__
+        if (impl_->live) {
+            const bool replace = impl_->scene_provider && impl_->has_piece && !impl_->live->stopped;
+            impl_->live->set_provider(provider);
+            if (replace) impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
+        } else
+#endif
+        {
+            impl_->pending_frame.clear();
+            impl_->clear_pending_upload();
+            impl_->image_pool.discard_pending();
+            impl_->pending_input.reset();
+            impl_->pending_scene_sources.reset();
+            impl_->pending_output = {};
+            impl_->uploads_done = {};
+        }
+    }
     impl_->scene_provider = provider;
 }
 
@@ -2304,6 +2426,8 @@ void UiPanelHost::set_piece(
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload();
+    impl_->active_scan.clear();
     impl_->shown_input.reset();
     impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
@@ -2313,10 +2437,19 @@ void UiPanelHost::set_piece(
     impl_->image_pool.unpin_all();
     impl_->holding_last_good_frame = false;
     impl_->scan_writes.clear();
-    impl_->vm.load(impl_->source, impl_->limits, impl_->program_id);
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) {
+        impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
+        return;
+    }
+#endif
+    impl_->vm->load(impl_->source, impl_->limits, impl_->program_id);
 }
 
 void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) impl_->live->clear();
+#endif
     impl_->program_id = std::move(program_id);
     impl_->has_piece = false;
     impl_->refused = true;
@@ -2324,6 +2457,8 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload();
+    impl_->active_scan.clear();
     impl_->shown_input.reset();
     impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
@@ -2339,12 +2474,17 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
 }
 
 void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) impl_->live->clear();
+#endif
     impl_->program_id = info.program_id;
     impl_->has_piece = false;
     impl_->refused = true;
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload();
+    impl_->active_scan.clear();
     impl_->shown_input.reset();
     impl_->shown_scene_sources.reset();
     impl_->pending_input.reset();
@@ -2387,8 +2527,16 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
-    if (!impl_->vm.ready()) {
-        UiDiagnostic diag = impl_->vm.diagnostic();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) {
+        control_press();
+        out = impl_->live->draw(content_min, content_max, input, look);
+        impl_->frames = out.frames;
+        return out;
+    }
+#endif
+    if (!impl_->vm->ready()) {
+        UiDiagnostic diag = impl_->vm->diagnostic();
         if (diag.ok()) {
             diag.code = caliper_codes::kProgramUiError;
             diag.message = "UI piece is not loaded.";
@@ -2396,7 +2544,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         draw_ui_error_card(content_min, content_max, diag, look);
         out.error = std::move(diag);
         out.error_card = true;
-        out.memory_bytes = impl_->vm.current_memory_bytes();
+        out.memory_bytes = impl_->vm->current_memory_bytes();
         return out;
     }
 
@@ -2506,6 +2654,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.empty_state = out.source_gate.unavailable;
         if (out.source_gate.unavailable) {
             impl_->scan_writes.clear();
+            impl_->active_scan.clear();
             impl_->last_good_frame.clear();
             impl_->shown_input.reset();
             impl_->shown_scene_sources.reset();
@@ -2519,6 +2668,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.hover_pick.reset();
         out.hover_writes.clear();
         out.cursor_writes.clear();
+        out.audio_actions.clear();
         out.commands.clear();
         out.commands_queued = 0;
         if (out.kept_last_good_frame) {
@@ -2552,16 +2702,24 @@ UiPanelDrawOutput UiPanelHost::draw(
             caliper_host::ViewLoading::observe(out.source_gate, true);
     };
     // A candidate owns its textures until the uploads complete. No script runs while it waits.
+    const bool pending_run_or_cursor_changed =
+        input.run != impl_->pending_run || held_step != impl_->pending_cursor_step;
     if (impl_->pending_frame.valid() && (!impl_->pending_frame.belongs_to(parent.imgui) ||
-        out.source_gate.unavailable || after_cursor(impl_->pending_output.source_gate.step) ||
+        out.source_gate.unavailable || pending_run_or_cursor_changed ||
+        after_cursor(impl_->pending_output.source_gate.step) ||
         (out.source_gate.complete() && out.source_gate.step != impl_->pending_output.source_gate.step))) {
-        // A destination change or a cursor move can invalidate an outstanding upload.
+        // A destination change, run switch, or cursor move can invalidate an outstanding upload.
         impl_->pending_frame.clear();
+        impl_->clear_pending_upload();
         impl_->image_pool.discard_pending();
         impl_->pending_input.reset();
         impl_->pending_scene_sources.reset();
         impl_->pending_output = {};
         impl_->uploads_done = {};
+        if (pending_run_or_cursor_changed) {
+            impl_->scan_writes.clear();
+            impl_->active_scan.clear();
+        }
     }
     const bool upload_pending = impl_->pending_frame.valid();
     const bool source_wait = !out.source_gate.complete() &&
@@ -2586,6 +2744,40 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->shown_input = std::move(impl_->pending_input);
             impl_->shown_scene_sources = std::move(impl_->pending_scene_sources);
             out = std::move(impl_->pending_output);
+            // Keep display edits made while the frame waited. Compare against
+            // pre-overlay display states and keep staged scan writes separate.
+            const UiDispatchSnapshot pending_snapshot{
+                impl_->pending_states,
+                impl_->pending_params,
+                impl_->pending_key_spaces,
+                impl_->pending_selections,
+                impl_->pending_run,
+                impl_->pending_cursor_step,
+            };
+            const auto filter = filter_published_outputs(
+                pending_snapshot,
+                make_dispatch_snapshot(input),
+                impl_->pending_state_reads,
+                impl_->pending_param_reads,
+                impl_->pending_key_space_reads,
+                impl_->pending_staged_scan.active() ? &impl_->pending_staged_scan : nullptr,
+                out.state_writes,
+                out.pick_writes,
+                out.pick_write,
+                out.cursor_writes,
+                out.commands,
+                out.commands_queued,
+                impl_->pending_mutated_mask_spaces);
+            const bool commit_masks = !filter.dropped_effects && !filter.dropped_picks && !filter.key_space_conflict;
+            if (commit_masks && impl_->scene_provider && !impl_->pending_mask_captures.empty()) {
+                impl_->scene_provider->set_key_spaces(&input.key_spaces);
+                for (const auto& [space, cap] : impl_->pending_mask_captures) {
+                    if (cap) impl_->scene_provider->apply_captured_key_mask(space, cap);
+                }
+                impl_->pending_mask_captures.clear();
+                impl_->scene_provider->set_key_spaces(nullptr);
+            }
+            impl_->clear_pending_upload();
             impl_->shown_step = out.source_gate.step;
             impl_->shown_revision = impl_->pending_revision;
             out.shown_step = impl_->shown_step;
@@ -2618,6 +2810,11 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate = check_sources();
     }
     active_input = &*adjusted_input;
+    if (impl_->active_scan.active() &&
+        staged_scan_stale(impl_->active_scan, make_dispatch_snapshot(input))) {
+        impl_->scan_writes.clear();
+        impl_->active_scan.clear();
+    }
     if (!impl_->scan_writes.empty()) {
         for (const auto& [id, value] : impl_->scan_writes.items())
             adjusted_input->states[id] = value;
@@ -2799,6 +2996,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.widgets.clear();
     };
 
+    UiPieceBody content;
     auto finish_piece_frame = [&](UiPieceReplay* frame = nullptr) {
         if (child_win->DC.IsSetPos) {
             ImGui::SetCursorScreenPos(content_min);
@@ -2815,17 +3013,18 @@ UiPanelDrawOutput UiPanelHost::draw(
             ImGui::PopFont();
         ImGui::PopClipRect();
         ImGui::End();
+        bool visible = false;
         if (frame) {
             ImGui::Render();
             frame->capture(child_win, content_min, parent.imgui);
+            visible = frame->cacheable() && content.visible(*ImGui::GetDrawData());
         } else {
             ImGui::EndFrame();
         }
         parent.restore();
         impl_->input.finish(*parent.imgui, *impl_->context.imgui, false);
+        return visible;
     };
-
-    const VectorLimits vlim = vector_limits_from_frame(impl_->limits);
 
     std::map<std::string, UiGuardEntry> attempt_usage;
     auto run_attempt = [&](UiFrameResult& res_out, std::unique_ptr<ImGuiUiBackend>& backend_out) {
@@ -2837,7 +3036,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             active_input->panel_id,
             impl_->scene_provider,
             &impl_->image_pool,
-            vlim);
+            /*include_overlays=*/true);
         backend_out->defer_key_mask_commit = true;
         backend_out->set_control_chrome(active_input->control_chrome);
         backend_out->set_plot_appearance_history(*plot_history, host_child->ID);
@@ -2848,11 +3047,12 @@ UiPanelDrawOutput UiPanelHost::draw(
         backend_out->plot3d_store = &impl_->context.plots3d;
         backend_out->set_table_font(table_font ? table_font : ImGui::GetFont());
         if (impl_->scene_provider) {
-            const auto heap = impl_->vm.current_memory_bytes() + impl_->scene_provider->key_mask_memory();
+            const auto heap = impl_->vm->current_memory_bytes() + impl_->scene_provider->key_mask_memory();
             impl_->scene_provider->set_source_texture_budget(
                 impl_->limits.max_memory_bytes - std::min<std::uint64_t>(heap, impl_->limits.max_memory_bytes));
         }
-        res_out = impl_->vm.frame(*active_input, *backend_out);
+        backend_out->body_capture.start(*child_win);
+        res_out = impl_->vm->frame(*active_input, *backend_out);
         if (impl_->scene_provider) {
             const auto total_bytes = res_out.memory_bytes +
                 impl_->scene_provider->source_texture_memory(active_input->panel_id) +
@@ -2875,22 +3075,10 @@ UiPanelDrawOutput UiPanelHost::draw(
         res_out.guard_usage = attempt_usage;
     };
 
-    std::size_t vec_prims = 0;
-    std::size_t vec_path_pts = 0;
-    std::size_t vec_subpaths = 0;
-    std::size_t vec_tdepth = 0;
-    auto capture_vector_hw = [&](const ImGuiUiBackend& b) {
-        vec_prims = std::max(vec_prims, b.peak_vector_primitives());
-        vec_path_pts = std::max(vec_path_pts, b.peak_vector_path_points());
-        vec_subpaths = std::max(vec_subpaths, b.peak_vector_subpaths());
-        vec_tdepth = std::max(vec_tdepth, b.peak_vector_transform_depth());
-    };
-
     UiFrameResult res;
     std::unique_ptr<ImGuiUiBackend> backend;
     out.retried_after_gc = impl_->holding_last_good_frame;
     run_attempt(res, backend);
-    capture_vector_hw(*backend);
     out.recovered_after_gc = out.retried_after_gc && res.ok();
 
     if (!res.ok()) {
@@ -2902,10 +3090,9 @@ UiPanelDrawOutput UiPanelHost::draw(
         const bool allow_same_frame_retry =
             is_guard && !impl_->last_good_frame.valid() && !impl_->holding_last_good_frame;
 
-        if (allow_same_frame_retry && impl_->vm.collect_garbage_and_recover()) {
+        if (allow_same_frame_retry && impl_->vm->collect_garbage_and_recover()) {
             out.retried_after_gc = true;
             run_attempt(res, backend);
-            capture_vector_hw(*backend);
             if (res.ok()) {
                 out.recovered_after_gc = true;
             } else {
@@ -2919,9 +3106,8 @@ UiPanelDrawOutput UiPanelHost::draw(
                                   caliper_ui::UiClock::now() - draw_t0)
                                   .count();
 
-    out.steps_used = res.steps_used;
     out.memory_bytes = res.memory_bytes;
-    out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm.peak_memory_bytes());
+    out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm->peak_memory_bytes());
     out.widgets_drawn = res.widgets_drawn;
     out.plot_points_drawn = res.plot_points_drawn;
     out.canvas_primitives_drawn = res.canvas_primitives_drawn;
@@ -2932,17 +3118,6 @@ UiPanelDrawOutput UiPanelHost::draw(
         res.slow_frame ||
         (impl_->limits.quality_frame_ms > 0.0 && elapsed_ms > impl_->limits.quality_frame_ms);
     out.guard_usage = std::move(res.guard_usage);
-    {
-        auto rec = [&](const char* key, std::uint64_t used, std::uint64_t limit) {
-            used = std::max(used, out.guard_usage[key].used);
-            const double ratio = limit > 0 ? static_cast<double>(used) / static_cast<double>(limit) : 0.0;
-            out.guard_usage[key] = UiGuardEntry{used, limit, ratio};
-        };
-        rec("vector_primitives", vec_prims, impl_->limits.max_vector_primitives);
-        rec("vector_path_points", vec_path_pts, impl_->limits.max_vector_path_points);
-        rec("vector_subpaths", vec_subpaths, impl_->limits.max_vector_subpaths);
-        rec("vector_transform_depth", vec_tdepth, impl_->limits.max_vector_transform_depth);
-    }
     out.missing_sources = std::move(res.missing_sources);
     out.empty_sources = std::move(res.empty_sources);
     out.nan_sources = std::move(res.nan_sources);
@@ -2959,7 +3134,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             // next frame to retry after a full collection.
             impl_->image_pool.end_frame(/*keep_existing_pins=*/true, /*pin_used=*/false);
             impl_->holding_last_good_frame = true;
-            impl_->vm.collect_garbage_and_recover();
+            impl_->vm->collect_garbage_and_recover();
             out.kept_last_good_frame = true;
             out.error = std::move(res.error);
             out.error_card = false;
@@ -3009,8 +3184,12 @@ UiPanelDrawOutput UiPanelHost::draw(
     }
 
     if (res.scan) {
-        for (const auto& write : res.state_writes)
+        impl_->active_scan.record_stage(make_dispatch_snapshot(input),
+                                        res.state_reads, res.param_reads,
+                                        res.key_space_reads, res.state_writes);
+        for (const auto& write : res.state_writes) {
             impl_->scan_writes[write.id] = write.value;
+        }
         backend->finish_key_mask_frame(false);
         unwind_attempt(*backend, true);
         backend.reset();
@@ -3024,7 +3203,14 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
     out.plots3d = std::move(backend->plots3d);
-    backend->commit_key_mask_frame();
+    struct PendingMaskGuard {
+        UiSceneProvider* provider = nullptr;
+        bool active = false;
+        void finish(bool commit) {
+            if (std::exchange(active, false) && provider) provider->finish_key_mask_frame(commit);
+        }
+        ~PendingMaskGuard() { finish(false); }
+    } key_mask_guard{impl_->scene_provider, impl_->scene_provider && backend->release_key_mask_frame()};
     backend->finalize_areas();
     out.area_links = std::move(backend->area_links);
     backend->analyze_text_layout(out.clipped_text, out.overlapping_text);
@@ -3048,6 +3234,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             if (current == out.state_writes.end()) out.state_writes.push_back({write_id, value});
         }
         impl_->scan_writes.clear();
+        impl_->active_scan.clear();
     };
     // GPU queue order is the barrier for source textures and scene buffers.
     // The destination acknowledges registered image uploads.
@@ -3059,9 +3246,10 @@ UiPanelDrawOutput UiPanelHost::draw(
     const bool wait_for_sources = new_source &&
         ((done && !done()) || !impl_->image_pool.uploads_ready());
     UiPieceReplay candidate;
+    backend->body_capture.pause();
+    content = std::move(backend->body_capture);
     backend.reset();
-    finish_piece_frame(&candidate);
-    const bool cacheable = child_dl_mark.vtx_size == 0 && child_dl_mark.idx_size == 0 && candidate.cacheable();
+    const bool cacheable = finish_piece_frame(&candidate);
 
     if (!candidate.valid() || (new_source && !cacheable)) {
         impl_->image_pool.end_frame(true, false);
@@ -3082,12 +3270,34 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (caliper_load::file) impl_->upload_start = caliper_load::now();
         impl_->uploads_done = std::move(done);
         out.state_writes = std::move(res.state_writes);
-        flush_scan_writes();
+        impl_->pending_states = input.states;
+        impl_->pending_params = input.params;
+        impl_->pending_key_spaces = input.key_spaces;
+        impl_->pending_selections = input.selections;
+        impl_->pending_run = input.run;
+        impl_->pending_cursor_step = held_step;
+        impl_->pending_state_reads = std::move(res.state_reads);
+        impl_->pending_param_reads = std::move(res.param_reads);
+        impl_->pending_key_space_reads = std::move(res.key_space_reads);
+        impl_->pending_mutated_mask_spaces = impl_->scene_provider
+            ? impl_->scene_provider->mutated_key_mask_spaces() : std::set<std::string>{};
+        impl_->pending_mask_captures.clear();
+        if (impl_->scene_provider) {
+            for (const auto& space : impl_->pending_mutated_mask_spaces) {
+                if (auto cap = impl_->scene_provider->capture_key_mask_selection(space))
+                    impl_->pending_mask_captures.emplace(space, std::move(cap));
+            }
+        }
+        key_mask_guard.finish(false);
+        impl_->pending_staged_scan = std::move(impl_->active_scan);
+        impl_->active_scan.clear();
+        impl_->scan_writes.clear();
         out.pick_write = std::move(res.pick_write);
         out.pick_writes = std::move(res.pick_writes);
         out.hover_pick = std::move(res.hover_pick);
         out.hover_writes = std::move(res.hover_writes);
         out.cursor_writes = std::move(res.cursor_writes);
+        out.audio_actions = std::move(res.audio_actions);
         out.commands = std::move(res.commands);
         out.commands_queued = res.commands_queued;
         impl_->pending_output = out;
@@ -3095,6 +3305,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         return out;
     }
 
+    key_mask_guard.finish(true);
     impl_->shown_step = out.source_gate.step;
     impl_->shown_revision = active_input->source_revision;
     impl_->shown_input = retain_input();
@@ -3132,6 +3343,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.hover_pick = std::move(res.hover_pick);
     out.hover_writes = std::move(res.hover_writes);
     out.cursor_writes = std::move(res.cursor_writes);
+    out.audio_actions = std::move(res.audio_actions);
     out.commands = std::move(res.commands);
     out.commands_queued = res.commands_queued;
     if (waiting_gate) {
@@ -3143,10 +3355,39 @@ UiPanelDrawOutput UiPanelHost::draw(
     return out;
 }
 
+#ifndef __EMSCRIPTEN__
+void UiPanelHost::stop() {
+    if (impl_->live && impl_->has_piece) impl_->live->stop();
+}
+
+void UiPanelHost::restart() {
+    if (impl_->live && impl_->has_piece)
+        impl_->live->load(impl_->program_id, impl_->source, impl_->limits, true);
+}
+
+bool UiPanelHost::busy() const { return impl_->live && impl_->live->busy(); }
+bool UiPanelHost::stopped() const { return impl_->live && impl_->live->stopped; }
+
+bool UiPanelHost::control_press() {
+    if (!impl_->live || !impl_->has_piece || !impl_->live->pressed()) return false;
+    if (stopped()) restart();
+    else stop();
+    return true;
+}
+#endif
+
 void UiPanelHost::reset_frames() {
+#ifndef __EMSCRIPTEN__
+    if (impl_->live && impl_->has_piece) {
+        impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
+        return;
+    }
+#endif
     impl_->input.reset();
     impl_->last_good_frame.clear();
     impl_->pending_frame.clear();
+    impl_->clear_pending_upload();
+    impl_->active_scan.clear();
     impl_->image_pool.discard_pending();
     impl_->shown_input.reset();
     impl_->pending_input.reset();
@@ -3160,7 +3401,10 @@ void UiPanelHost::reset_frames() {
 }
 
 const UiDiagnostic& UiPanelHost::diagnostic() const {
-    return impl_->refused ? impl_->refusal : impl_->vm.diagnostic();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live && !impl_->refused) return impl_->live->diagnostic;
+#endif
+    return impl_->refused ? impl_->refusal : impl_->vm->diagnostic();
 }
 
 std::uint64_t UiPanelHost::frames_drawn() const {
@@ -3168,15 +3412,21 @@ std::uint64_t UiPanelHost::frames_drawn() const {
 }
 
 std::size_t UiPanelHost::collect_garbage() {
-    return impl_->vm.collect_garbage();
+    return impl_->vm ? impl_->vm->collect_garbage() : current_memory_bytes();
 }
 
 std::size_t UiPanelHost::current_memory_bytes() const {
-    return impl_->vm.current_memory_bytes();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) return impl_->live->current_memory_bytes;
+#endif
+    return impl_->vm->current_memory_bytes();
 }
 
 std::size_t UiPanelHost::peak_memory_bytes() const {
-    return impl_->vm.peak_memory_bytes();
+#ifndef __EMSCRIPTEN__
+    if (impl_->live) return impl_->live->peak_memory_bytes;
+#endif
+    return impl_->vm->peak_memory_bytes();
 }
 
 const UiPieceInput& UiPanelHost::piece_input() const {

@@ -13,7 +13,6 @@
 namespace caliper_ui {
 namespace {
 
-constexpr int kCachedDrawListMaxVertices = 524288;
 
 enum class Layer { Body, Popup, Tooltip };
 enum class RendererOp { None, Reset, Nearest, Linear };
@@ -123,7 +122,6 @@ struct UiPieceReplayData {
     std::vector<CapturedList> lists;
     std::vector<Texture> atlas_textures;
     FrameTextures textures;
-    std::size_t body_vertices = 0;
     bool has_body_commands = false;
     bool retainable_body = true;
     ImGuiID popup_id = 0;
@@ -139,6 +137,7 @@ struct Placement {
     ImRect body_clip;
     ImRect surface_clip;
     bool popups_dismissed;
+    bool overlays_dismissed;
 };
 
 struct ColorRefresh {
@@ -156,6 +155,7 @@ struct Destination {
     std::vector<Texture> atlas_textures;
     std::vector<std::unique_ptr<Placement>> placements;
     std::vector<std::unique_ptr<ImDrawList, DeleteDrawList>> output;
+    std::unordered_map<ImGuiID, ImDrawList*> controls;
     std::unordered_map<const CapturedList*, ColorRefresh> colors;
 
     void retire_textures() {
@@ -303,7 +303,8 @@ void compose_anchor(Destination& destination, ImDrawList& anchor, ImVector<ImDra
         const auto& placement = *static_cast<const Placement*>(cmd.UserCallbackData);
         ImDrawList* last_body = nullptr;
         for (const CapturedList& captured : placement.frame->lists) {
-            if (placement.popups_dismissed && captured.popup_owned)
+            if ((placement.popups_dismissed && captured.popup_owned) ||
+                (placement.overlays_dismissed && captured.layer != Layer::Body))
                 continue;
             ImDrawList* list = materialize(destination, placement, captured);
             if (list->CmdBuffer.empty())
@@ -322,7 +323,7 @@ void compose_anchor(Destination& destination, ImDrawList& anchor, ImVector<ImDra
 }
 
 void compose(Destination& destination) {
-    if (destination.placements.empty())
+    if (destination.placements.empty() && destination.controls.empty())
         return;
     ImGuiContext& context = *destination.context;
     const auto owners = draw_list_owners(context);
@@ -363,6 +364,13 @@ void compose(Destination& destination) {
                 for (ImDrawList* list : popups) add(list);
             if (i == tooltip_at)
                 for (ImDrawList* list : tooltips) add(list);
+            if (i == popup_at) {
+                const auto control = destination.controls.find(viewport->ID);
+                if (control != destination.controls.end()) {
+                    control->second->_PopUnusedDrawCmd();
+                    add(control->second);
+                }
+            }
             if (i < body.Size)
                 add(body[i]);
         }
@@ -381,6 +389,7 @@ void destination_hook(ImGuiContext*, ImGuiContextHook* hook) {
         (*owner)->colors.clear();
     } else {
         (*owner)->colors.clear();
+        (*owner)->controls.clear();
         (*owner)->output.clear();
         (*owner)->placements.clear();
         (*owner)->retire_textures();
@@ -502,6 +511,27 @@ Texture transfer_atlas(Source& source, ImTextureData& texture, Destination& dest
 
 }  // namespace
 
+ImDrawList* UiPieceReplay::control_draw_list() {
+    auto* context = ImGui::GetCurrentContext();
+    auto* viewport = ImGui::GetWindowViewport();
+    if (context->OpenPopupStack.empty())
+        return ImGui::GetForegroundDrawList(viewport);
+
+    // The host can submit its menus after the panels. Use their final draw
+    // order, including when first load has no piece frame to replay.
+    auto destination = destination_state(context);
+    auto*& list = destination->controls[viewport->ID];
+    if (!list) {
+        list = destination->keep(IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData()));
+        list->_OwnerName = "##PieceControls";
+        list->_ResetForNewFrame();
+        list->PushTexture(context->IO.Fonts->TexRef);
+        list->PushClipRect(viewport->Pos,
+            ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y));
+    }
+    return list;
+}
+
 std::weak_ptr<const void> UiPieceReplay::track_color_updates(ImDrawList* list) {
     Source& source = source_state(ImGui::GetCurrentContext());
     if (!source.frame)
@@ -534,6 +564,7 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
     std::vector<std::pair<std::size_t, const ImDrawList*>> colors;
     const auto owners = draw_list_owners(*context);
     const ImVec2 relative(-content_origin.x, -content_origin.y);
+    std::size_t body_vertices = 0;
     for (const ImDrawList* draw_list : draw_data->CmdLists) {
         const auto owner = owners.find(draw_list);
         if (owner == owners.end())
@@ -583,13 +614,13 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
         }
         list.indices = draw_list->IdxBuffer;
         if (layer == Layer::Body) {
-            captured->body_vertices += static_cast<std::size_t>(list.vertices.Size);
+            body_vertices += static_cast<std::size_t>(list.vertices.Size);
             captured->has_body_commands |= !list.commands.empty();
         }
     }
     // The original retained body flattened its child lists into one index range.
     if (sizeof(ImDrawIdx) == 2 && !(io.BackendFlags & ImGuiBackendFlags_RendererHasVtxOffset))
-        captured->retainable_body = captured->body_vertices <= std::numeric_limits<ImDrawIdx>::max();
+        captured->retainable_body = body_vertices <= std::numeric_limits<ImDrawIdx>::max();
 
     const auto owner = destination_state(destination);
     captured->destination = owner;
@@ -630,9 +661,12 @@ bool UiPieceReplay::capture(ImGuiWindow* body, ImVec2 content_origin, ImGuiConte
     return true;
 }
 
+bool UiPieceReplay::retainable() const {
+    return data_ && data_->retainable_body;
+}
+
 bool UiPieceReplay::cacheable() const {
-    return data_ && data_->retainable_body && data_->has_body_commands &&
-        data_->body_vertices <= kCachedDrawListMaxVertices;
+    return retainable() && data_->has_body_commands;
 }
 
 bool UiPieceReplay::belongs_to(const ImGuiContext* context) const {
@@ -668,14 +702,14 @@ bool UiPieceReplay::replay(ImGuiWindow* anchor, ImVec2 content_origin, const ImR
     if (!data_->textures.empty())
         frame_textures().insert(data_->textures.begin(), data_->textures.end());
     destination->placements.push_back(std::make_unique<Placement>(
-        Placement{data_, content_origin, body_clip, surface_clip, popups_dismissed_}));
+        Placement{data_, content_origin, body_clip, surface_clip, popups_dismissed_, overlays_dismissed_}));
     anchor->DrawList->AddCallback(draw_anchor, destination->placements.back().get());
     return true;
 }
 
 void UiPieceReplay::collect_overlays(ImVec2 content_origin, const ImRect& surface_clip,
                                      std::vector<UiPieceOverlay>& out) const {
-    if (!data_ || data_->destination.expired())
+    if (!data_ || data_->destination.expired() || overlays_dismissed_)
         return;
     for (const CapturedList& list : data_->lists) {
         if (list.layer == Layer::Body || (popups_dismissed_ && list.popup_owned))
@@ -699,6 +733,14 @@ UiPiecePopup UiPieceReplay::project_popup(const ImGuiContext& piece, ImVec2 cont
         return popup_measuring(piece.OpenPopupStack.front()) ? UiPiecePopup::Measuring : UiPiecePopup::None;
     }
 
+    return recorded_popup(content_origin, surface_clip, out);
+}
+
+UiPiecePopup UiPieceReplay::recorded_popup(ImVec2 content_origin, const ImRect& surface_clip,
+                                           std::vector<UiPieceOverlay>& out) const {
+    if (!data_ || popups_dismissed_ || data_->popup_frame < 0)
+        return UiPiecePopup::None;
+    if (data_->measuring_popup) return UiPiecePopup::Measuring;
     bool visible = false;
     for (const auto& list : data_->lists) {
         if (list.layer != Layer::Popup)

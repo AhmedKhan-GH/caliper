@@ -98,7 +98,8 @@ public:
         bool home = false;   // the page bar's Home was clicked
     };
 
-    BlueprintPage();
+    // Standalone shots use the synchronous renderer. Interactive pages use live pieces.
+    explicit BlueprintPage(bool live_pieces = true);
     ~BlueprintPage();
     BlueprintPage(const BlueprintPage&) = delete;
     BlueprintPage& operator=(const BlueprintPage&) = delete;
