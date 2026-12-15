@@ -110,9 +110,10 @@ std::set<std::string> snapshot_resource_keys(const blueprint::Blueprint& bp,
             if (binding.compare(0, prefix.size(), prefix) != 0) continue;
             const auto dependency = published.find(binding.substr(prefix.size()));
             if (dependency == published.end()) continue;
-            const auto input = std::find_if(piece.inputs.begin(), piece.inputs.end(), [&](const blueprint::PieceInput& i) {
-                return i.name == slot && i.kind == blueprint::InputKind::buffer;
-            });
+            const auto input = std::find_if(
+                piece.inputs.begin(), piece.inputs.end(), [&name = slot](const blueprint::PieceInput& i) {
+                    return i.name == name && i.kind == blueprint::InputKind::buffer;
+                });
             if (input != piece.inputs.end() && dependency->second->kind == blueprint::ResourceKind::buffer &&
                 programs::check_buffer_binding(*input, dependency->second->layout).ok())
                 keys.insert(dependency->first);
