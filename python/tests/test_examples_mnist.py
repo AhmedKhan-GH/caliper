@@ -1,9 +1,10 @@
-import pytest
+import hashlib
 import subprocess
 import sys
-from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
-from weakref import ref
+
+import pytest
 
 
 _BLOCK_TRANSFORMER_LENS = """
@@ -175,141 +176,194 @@ def test_mnist_offers_the_untrained_probe_before_the_first_update(monkeypatch):
     assert not torch.equal(snapshots["probe.class_separation.logits"][0], snapshots["probe.class_separation.logits"][1])
 
 
-@pytest.fixture
-def managed_cuda_mnist(monkeypatch, tmp_path):
-    import torch
+def _run_cuda_mnist(case):
+    """Run in the model process, where we can check the mappings before interpreter exit."""
+    import os
 
-    if sys.platform != "linux" or not torch.cuda.is_available():
-        pytest.skip("requires Linux CUDA")
+    import torch
+    from cuda.bindings import driver
+    from torch.optim.optimizer import register_optimizer_step_pre_hook
 
     import caliper
     from caliper import _publish
     from caliper.examples import mnist
 
-    inputs = torch.linspace(-0.4, 1.2, 2 * 28 * 28, device="cuda").reshape(2, 1, 28, 28)
-    labels = torch.tensor([3, 7], device="cuda")
-    batch = [(inputs, labels)]
-    monkeypatch.setattr(mnist, "load_mnist", lambda *_: (batch, batch, None))
-    monkeypatch.setattr(mnist, "make_probe", lambda *_: (inputs, labels, torch.zeros(128, 3, device="cuda")))
-    monkeypatch.setattr(mnist, "wait_for_app", lambda _: True)
-    for name in mnist._managed._VARS:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("CALIPER_RUN_DIR", str(tmp_path))
-    monkeypatch.setattr(caliper._CTL, "n", 0)
-    monkeypatch.setattr(_publish, "_TENSORS", {})
-    monkeypatch.setattr(_publish, "_VERSIONS", {})
-    monkeypatch.setattr(_publish, "_VERSION", 0)
-    return mnist
+    names = set(_PROBE_INPUTS)
+    addresses = {}
+    publish = _publish._publish_many
+
+    def memory_type(ptr):
+        return driver.cuPointerGetAttribute(driver.CUpointer_attribute.CU_POINTER_ATTRIBUTE_MEMORY_TYPE, ptr)
+
+    def observe(values, **kwargs):
+        publish(values, **kwargs)
+        for name in names.intersection(values):
+            tensor = _publish._resolve(name)
+            ptr = tensor.data_ptr()
+            assert addresses.setdefault(name, ptr) == ptr
+            assert memory_type(ptr) == (driver.CUresult.CUDA_SUCCESS, driver.CUmemorytype.CU_MEMORYTYPE_HOST)
+        if names <= values.keys():
+            assert torch.isnan(values["robust.draws"]).all()
+            if case == "pace":
+                publish({"probe.logits": replacement})
+
+    _publish._publish_many = observe
+    # Step 1 refreshes the probe. Step 3 forces the last refresh before the default interval.
+    args = ["--mode", "app", "--device", "cuda", "--steps", "3", "--seed", "1"]
+    if case == "pace":
+        unrelated, replacement = torch.zeros(1), torch.ones(1)
+        _publish.publish("unrelated", unrelated)
+        with pytest.raises(ValueError, match="pace must be a finite number of seconds >= 0"):
+            mnist.main(args + ["--pace", "-1"])
+        torch.testing.assert_close(_publish._resolve("unrelated"), unrelated)
+        torch.testing.assert_close(_publish._resolve("probe.logits"), replacement)
+        names.remove("probe.logits")
+    elif case == "link":
+        # The managed watch writes its link after the server opens and the actions attach.
+        link = Path(os.environ["CALIPER_RUN_LINK_FILE"])
+        link.mkdir()
+        with pytest.raises(IsADirectoryError) as error:
+            mnist.main(args)
+        assert error.value.filename2 == str(link)
+    elif case == "no-viewer":
+        assert mnist.main(args + ["--wait", "0"]) == 3
+    else:
+        def first_checkpoint(*_):
+            hook.remove()
+            caliper.pause()
+
+        with register_optimizer_step_pre_hook(first_checkpoint) as hook, pytest.raises(SystemExit) as done:
+            mnist.main(args)
+        assert done.value.code == 0
+
+    assert caliper._server is None
+    assert not caliper._CTL.actions
+    assert all(_publish._resolve(name) is None for name in names)
+    assert addresses.keys() == set(_PROBE_INPUTS)
+    # The CUDA driver still recognizes retired pages until the owner unregisters them.
+    for name, ptr in addresses.items():
+        assert memory_type(ptr)[0] == driver.CUresult.CUDA_ERROR_INVALID_VALUE, name
 
 
-@pytest.mark.gpu
-def test_managed_cuda_mnist_refreshes_importable_probes(monkeypatch, managed_cuda_mnist):
+@pytest.fixture
+def managed_cuda_mnist(tmp_path, request):
     import torch
 
-    import caliper
-    from caliper import _producer, _publish
+    if sys.platform != "linux" or not torch.cuda.is_available():
+        pytest.skip("requires Linux CUDA")
 
-    mnist = managed_cuda_mnist
-    publications = {}
-    publish_many = _publish._publish_many
+    from caliper.examples import mnist
+    from test_managed_run import Run
+    from test_mnist_idx_loader import _has_real_mnist
 
-    def capture_publications(tensors, **kwargs):
-        publish_many(tensors, **kwargs)
-        for name, tensor in tensors.items():
-            publications.setdefault(name, []).append((_producer.cuda_generation(tensor), tensor.cpu()))
-
-    monkeypatch.setattr(_publish, "_publish_many", capture_publications)
-
-    offered = {}
-    snapshots = []
-    logits_view = mnist._CLASS_PROBE_LOGITS_VIEW
-
-    def subscribed(*_):
-        return len(publications["probe.logits"]) > 1
-
-    ring = SimpleNamespace(immediate_publish=lambda **_: nullcontext(), selects=subscribed, tap=lambda *_: None)
-    monkeypatch.setattr(caliper, "_server", SimpleNamespace(session="mnist", url="test", ring=ring))
-
-    def update(name):
-        if not subscribed():
-            return False
-        if name == logits_view:
-            snapshots.append(offered[name].cpu())
-        return True
-
-    def watch(*_args, **_kwargs):
-        assert set(publications) == {"probe.images", "probe.labels", "probe.logits", "robust.draws"}
-        assert all(len(values) == 1 for values in publications.values())
-        assert offered[logits_view].data_ptr() != _publish._resolve("probe.logits").data_ptr()
-        return SimpleNamespace(_run=None, remove=_publish._clear)
-
-    monkeypatch.setattr(caliper, "watch", watch)
-    monkeypatch.setattr(caliper, "offer", lambda name, tensor, **_: offered.update({name: tensor}))
-    monkeypatch.setattr(caliper, "update", update)
-    for name in ("show", "points", "series", "histogram", "finish", "close"):
-        monkeypatch.setattr(caliper, name, lambda *_args, **_kwargs: None)
-
+    assert _has_real_mnist(mnist.DEFAULT_DATA_DIR), "Set CALIPER_MNIST_DATA_DIR to the local MNIST IDX cache"
+    # Run sets PYTHONPATH to the producer package. The test runner can supply pytest separately.
+    script = f"""
+import sys
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+sys.path.append({str(Path(pytest.__file__).parent.parent)!r})
+from test_examples_mnist import _run_cuda_mnist
+_run_cuda_mnist({request.param!r})
+"""
+    child = Run(tmp_path, script, request.param, "native")
     try:
-        assert mnist.main(["--mode", "app", "--steps", "2", "--probe-every", "1", "--device", "cuda"]) == 0
+        yield child
     finally:
-        _publish._clear()
-        _producer.collect_cuda()
-
-    for name in ("probe.logits", "robust.draws"):
-        assert len({generation for generation, _tensor in publications[name]}) == 1
-    initial_logits, first_logits, latest_logits = [tensor for _generation, tensor in publications["probe.logits"]]
-    assert not torch.equal(initial_logits, first_logits)
-    assert len(snapshots) == 2
-    torch.testing.assert_close(snapshots[0], initial_logits)
-    torch.testing.assert_close(snapshots[1], latest_logits)
-    draws = [tensor for _generation, tensor in publications["robust.draws"]]
-    assert len(draws) == 4
-    assert torch.isnan(draws[0]).all()
-    for step, tensor in enumerate(draws[1:]):
-        assert torch.all(tensor[:, -1] == step)
+        child.close()
 
 
 @pytest.mark.gpu
-def test_managed_cuda_mnist_releases_probes_when_watch_fails(monkeypatch, managed_cuda_mnist):
+@pytest.mark.parametrize("managed_cuda_mnist", ["pace", "link", "no-viewer"], indirect=True)
+def test_managed_cuda_mnist_releases_probes_on_startup_exit(managed_cuda_mnist):
+    child = managed_cuda_mnist
+    assert child.proc.wait(timeout=60) == 0, child.output()  # Hang guard.
+
+
+# One pixel, label, draw step, horizontal shift and ten class scores for the first digit.
+_PROBE_INPUTS = ("probe.images", "probe.labels", "probe.logits", "robust.draws")
+_READ_PROBE = """
+@group(0) @binding(0) var<storage, read> images: array<f32>;
+@group(0) @binding(1) var<storage, read> labels: array<i32>;
+@group(0) @binding(2) var<storage, read> logits: array<f32>;
+@group(0) @binding(3) var<storage, read> draws: array<f32>;
+@group(0) @binding(4) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1)
+fn read_probe() {
+    out[0] = images[8u * 28u + 14u];
+    out[1] = f32(labels[0]);
+    out[2] = draws[50];  // Ten draws of five fields, then the step.
+    out[3] = draws[0];
+    for (var i = 0u; i < 10u; i++) { out[4u + i] = logits[i]; }
+}
+"""
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("managed_cuda_mnist", ["train"], indirect=True)
+def test_managed_cuda_mnist_refreshes_importable_probes(managed_cuda_mnist):
     import torch
+    from caliper import _wire as w
+    from caliper.examples import mnist
+    from net_helpers import views_entry
+    from test_managed_run import _stream
+    from test_net_controls import Viewer, run
 
-    import caliper
-    from caliper import _programs, _publish
+    child = managed_cuda_mnist
+    raw = mnist.DEFAULT_DATA_DIR / "MNIST" / "raw"
+    pixel = mnist._read_idx_images(raw / "t10k-images-idx3-ubyte")[0, 8, 14].item() / 255
+    label = mnist._read_idx_labels(raw / "t10k-labels-idx1-ubyte")[0].item()
+    caps = [w.CAP_CONTROLS, w.CAP_PROGRAMS, w.CAP_TIMELINES, w.CAP_FINISHED_RUNS]
+    decl = {"inputs": [{"var": name.split(".")[1], "source": "live:" + name} for name in _PROBE_INPUTS],
+            "output": {"kind": "tensor", "shape": [1, 14]}, "workgroups": [1, 1, 1]}
 
-    unrelated = torch.zeros(1)
-    replacement = torch.ones(1)
-    _publish.publish("unrelated", unrelated)
-    holders = []
-    allocate = _programs._cuda_empty
-    collect = _programs._collect_cuda
-    watch = caliper.watch
-    collected = []
+    async def exercise():
+        async with Viewer(_stream(child.link()), caps) as viewer:
+            async def subscribe(sub, name):
+                await views_entry(viewer, name)
+                await viewer.send(w.Subscribe(sub, name, sub))
+                reply = await viewer.expect(w.ViewReply, lambda msg: msg.sub == sub)
+                assert not reply.error, reply
 
-    def allocate_probe(*args, **kwargs):
-        holder = allocate(*args, **kwargs)
-        holders.append(ref(holder))
-        return holder
+            async def install(sub, pid):
+                sha = hashlib.sha256(_READ_PROBE.encode()).hexdigest()
+                await viewer.send(w.Program(sub, w.PROGRAM_SET, pid, decl, _READ_PROBE, sha))
+                state = await viewer.expect(w.ProgramState, lambda msg: msg.request_id == sub)
+                program = next(p for p in state.programs if p["id"] == pid)
+                assert not program.get("error"), program
+                await subscribe(sub, "program." + pid)
 
-    def start_watch(*args, **kwargs):
-        assert "probe.logits" in _publish._TENSORS
-        _publish.publish("probe.logits", replacement)
-        return watch(*args, **kwargs)
+            async def read(sub, step):
+                frame = await viewer.expect(w.Snapshot, lambda msg: msg.sub == sub and msg.stamp.array()[0] == step)
+                return torch.from_numpy(frame.data.array().copy())[0]
 
-    def collect_probes():
-        assert len(holders) == 4 and all(holder() is None for holder in holders)
-        assert set(_publish._TENSORS) == {"unrelated", "probe.logits"}
-        collect()
-        collected.append(True)
+            # A watch checkpoint precedes the optimizer update. Step 1 reads the untrained model.
+            await viewer.state(lambda m: m.run["state"] == "paused" and m.run["step"] == 1)
+            await install(1, "live")
+            initial = await read(1, 1)
+            assert (await viewer.control("step", count=1)).status == "ok"
+            await viewer.state(lambda m: m.run["state"] == "paused" and m.run["step"] == 2)
+            updated = await read(1, 2)
+            await subscribe(2, mnist._CLASS_PROBE_LOGITS_VIEW)
+            # Keep the last update on hold until the late subscriber has the original offer.
+            assert (await viewer.control("step", count=1)).status == "ok"
+            await viewer.state(lambda m: m.run["state"] == "paused" and m.run["step"] == 3)
+            torch.testing.assert_close(initial[4:], await read(2, 0))
+            assert (await viewer.control("resume")).status == "ok"
+            await viewer.state(lambda m: m.run["state"] == "finished" and m.run["step"] == 3)
 
-    monkeypatch.setattr(_programs, "_cuda_empty", allocate_probe)
-    monkeypatch.setattr(_programs, "_collect_cuda", collect_probes)
-    monkeypatch.setattr(caliper, "offer", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(caliper, "watch", start_watch)
+            # A new program must import the final update even at the same checkpoint number.
+            await install(3, "late")
+            final = await read(3, 3)
+            torch.testing.assert_close(final[4:], await read(2, 3))
+            assert not torch.equal(initial[4:], updated[4:])
+            assert not torch.equal(updated[4:], final[4:])
+            for step, row in ((0, initial), (1, updated), (3, final)):
+                # mnist.robustness seeds its draws with seed * 1_000_003 + model step.
+                generator = torch.Generator().manual_seed(1_000_003 + step)
+                dx = (2 * torch.rand((), generator=generator) - 1) * mnist.ROBUST_SHIFT_MAX
+                torch.testing.assert_close(row[:4], torch.tensor([pixel, label, step, dx]))
+            assert (await viewer.control("run", name="caliper.stop")).status == "queued"
+            assert (await viewer.expect(w.Bye)).reason == w.BYE_SHUTDOWN
 
-    with pytest.raises(ValueError, match="pace must be a finite number of seconds >= 0"):
-        managed_cuda_mnist.main(["--mode", "app", "--device", "cuda", "--pace", "-1"])
-
-    assert collected == [True]
-    assert set(_publish._VERSIONS) == {"unrelated", "probe.logits"}
-    torch.testing.assert_close(_publish._resolve("unrelated"), unrelated)
-    torch.testing.assert_close(_publish._resolve("probe.logits"), replacement)
+    run(exercise())
+    assert child.proc.wait(timeout=60) == 0, child.output()  # Hang guard.
