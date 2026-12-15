@@ -1,8 +1,11 @@
 // Browser verifier for viewer_driver.py. The app serves the instrument page in Chromium.
 // In programs mode, verify the scene programs' draw state and sample ten rendered frames.
 // In not-open mode, read the banner and the state of every panel.
+// In session mode, read both states in the same tab. The driver sends the link
+// and then the instrument change signal on standard input.
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 export function redactCredentials(text) {
@@ -92,45 +95,108 @@ async function readNotOpen(page, out) {
   await page.waitForFunction(() => {
     const s = window.caliperBlueprint?.debugState();
     const panels = Object.values(s?.page.panels ?? {});
-    return s?.notOpen && panels.length > 0 && panels.every((p) => p.state !== null);
+    return s?.notOpen && panels.length > 0 && panels.every((p) => p.state != null);
   }, null, { timeout: 60000, polling: 200 });
   const s = await page.evaluate(() => window.caliperBlueprint.debugState());
   out.banner = s.banner;
   out.panels = Object.entries(s.page.panels).map(([id, p]) => ({ id, state: p.state }));
 }
 
+function watchSession(page) {
+  const exchangeStatus = [];
+  const writeCommands = new Set();
+  let snapshots = 0;
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'POST' || !path.startsWith('/v0/commands/')) return;
+    const command = path.slice('/v0/commands/'.length);
+    if (command !== 'page.snapshot') writeCommands.add(command);
+  });
+  page.on('response', (response) => {
+    const request = response.request();
+    if (request.method() !== 'POST') return;
+    const path = new URL(response.url()).pathname;
+    if (path === '/v0/session') exchangeStatus.push(response.status());
+    if (path === '/v0/commands/page.snapshot' && response.status() === 200 &&
+        request.headers()['x-caliper-origin'] === 'ui') snapshots++;
+  });
+  return async (instrument, openInApp) => {
+    const facts = await page.evaluate(() => {
+      const s = window.caliperBlueprint.debugState();
+      return {
+        linkRemoved: !new URLSearchParams(location.search).has('token'),
+        connected: s.status === 'connected' && s.answer === 'ok',
+        instrument: s.instrument,
+        openInApp: s.openInApp,
+      };
+    });
+    if (exchangeStatus.length !== 1 || exchangeStatus[0] !== 200 || !facts.linkRemoved || !snapshots) {
+      throw new Error('Open in Browser did not exchange the launch code for a live browser session');
+    }
+    if (!facts.connected || facts.instrument !== instrument || facts.openInApp !== openInApp) {
+      throw new Error('The browser session did not stay connected to the requested instrument');
+    }
+    if (writeCommands.size) throw new Error('The read-only browser session sent another command');
+    return { ...facts, exchangeStatus: exchangeStatus[0], snapshots };
+  };
+}
+
 async function main() {
   const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
-  const web = arg('web'), url = arg('url'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
+  const web = arg('web'), project = arg('project', 'webgpu'), mode = arg('mode', 'programs');
+  const session = process.argv.includes('--session');
   const { chromium } = createRequire(path.join(web, 'package.json'))('@playwright/test');
   const flags = {
     webgpu: ['--enable-unsafe-webgpu', '--use-angle=metal'],
     swiftshader: ['--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--use-angle=swiftshader'],
   }[project];
-  const browser = await chromium.launch({ headless: true, args: flags });
+  const input = arg('url') ? null : createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const messages = input?.[Symbol.asyncIterator]();
+  const emit = (result) => console.log(JSON.stringify(result));
   const out = { project, mode };
+  let browser = null;
   let page = null;
+  let result = out;
   const lines = [];
   try {
+    const url = arg('url') ?? (await messages.next()).value;
+    if (!url) throw new Error('The driver did not send the instrument link');
+    const instrument = new URL(url).searchParams.get('instrument');
+    browser = await chromium.launch({ headless: true, args: flags });
     page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const verifySession = session ? watchSession(page) : null;
     page.on('console', (m) => lines.push(`[${m.type()}] ${redactCredentials(m.text())}`));
     page.on('pageerror', (e) => lines.push(`[pageerror] ${redactCredentials(e.message)}`));
     await page.addInitScript(installPanelPixelProbe, { rectKey: 'sceneRect', tolerance: 1 });
     await page.goto(url);
-    if (mode === 'programs') await readPrograms(page, out);
-    else await readNotOpen(page, out);
+    if (mode === 'not-open') {
+      await readNotOpen(page, out);
+    } else {
+      await readPrograms(page, out);
+      if (verifySession) out.session = await verifySession(instrument, true);
+      if (mode === 'session') {
+        emit({ ...out, console: lines.slice(-20) });
+        result = { project, mode: 'not-open' };
+        if ((await messages.next()).value !== 'not-open') return;
+        await readNotOpen(page, result);
+        result.session = await verifySession(instrument, false);
+        if (result.session.snapshots <= out.session.snapshots) {
+          throw new Error('The open browser session did not read another snapshot');
+        }
+      }
+    }
   } catch (e) {
-    out.error = redactCredentials(String(e));
-    out.state = await page?.evaluate(() => {
+    result.error = redactCredentials(String(e));
+    result.state = await page?.evaluate(() => {
       const s = window.caliperBlueprint?.debugState();
       return s ? { status: s.status, state: s.state, notOpen: s.notOpen, requests: s.requests,
         programs: s.page.programs, panels: s.page.panels } : null;
     }).catch((x) => redactCredentials(String(x)));
   } finally {
-    await browser.close();
+    input?.close();
+    await browser?.close();
   }
-  out.console = lines.slice(-20);
-  console.log(JSON.stringify(out));
+  emit({ ...result, console: lines.slice(-20) });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
