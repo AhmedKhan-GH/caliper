@@ -2329,6 +2329,35 @@ PlotHistoryOwner destination_plot_history(ImGuiContext& destination) {
     return *owner;
 }
 
+#ifdef __EMSCRIPTEN__
+bool audio_actions_match_clips(const UiAudioInfo& before,
+                               const UiAudioInfo& now,
+                               const std::vector<UiAudioAction>& actions) {
+    if (actions.empty()) return true;
+    if (!before.enabled || !now.enabled) return false;
+
+    // A play action selects the clip for any pause or seek that follows.
+    std::string_view active = now.active_source;
+    for (const auto& action : actions) {
+        if (action.kind == UiAudioAction::Kind::play) {
+            active = action.source;
+        } else if (active != action.source) {
+            return false;
+        }
+
+        if (action.source.empty()) continue;
+        const auto previous = before.clips.find(action.source);
+        const auto current = now.clips.find(action.source);
+        if (previous == before.clips.end() || current == now.clips.end()) return false;
+        const auto& a = previous->second;
+        const auto& b = current->second;
+        if (a.key != b.key || a.sample_rate != b.sample_rate ||
+            a.channels != b.channels || a.frames != b.frames) return false;
+    }
+    return true;
+}
+#endif
+
 } // namespace
 
 struct UiPanelHost::Impl {
@@ -2343,6 +2372,7 @@ struct UiPanelHost::Impl {
         bool load = false;
         bool stopped = false;
         std::unique_ptr<PanelFrame> paused;
+        UiAudioInfo pending_audio;
         double started_ms = 0;
         double previous_tick = -1;
         double cadence_ms = caliper_ui::limits::kQualityFrameMs;
@@ -2382,6 +2412,9 @@ struct UiPanelHost::Impl {
     UiStagedScan active_scan;
 
     void clear_pending_upload() {
+#ifdef __EMSCRIPTEN__
+        if (browser) browser->pending_audio = {};
+#endif
         pending_states = nullptr;
         pending_params.clear();
         pending_key_spaces.clear();
@@ -3351,7 +3384,13 @@ UiPanelDrawOutput UiPanelHost::draw(
                 out.commands,
                 out.commands_queued,
                 impl_->pending_mutated_mask_spaces,
-                viewer && !out.hover_pick && out.hover_writes.empty());
+                viewer && !out.hover_pick && out.hover_writes.empty() && out.audio_actions.empty());
+#ifdef __EMSCRIPTEN__
+            if (browser && (filter.dropped_effects ||
+                            !audio_actions_match_clips(browser->pending_audio, input.audio, out.audio_actions))) {
+                out.audio_actions.clear();
+            }
+#endif
             const bool commit_masks = !filter.dropped_effects && !filter.dropped_picks && !filter.key_space_conflict;
             if (commit_masks && impl_->scene_provider && !impl_->pending_mask_captures.empty()) {
                 impl_->scene_provider->set_key_spaces(&input.key_spaces);
@@ -3787,6 +3826,9 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.hover_writes = std::move(res.hover_writes);
         out.cursor_writes = std::move(res.cursor_writes);
         out.audio_actions = std::move(res.audio_actions);
+#ifdef __EMSCRIPTEN__
+        if (browser && !out.audio_actions.empty()) browser->pending_audio = active_input->audio;
+#endif
         out.commands = std::move(res.commands);
         out.commands_queued = res.commands_queued;
         impl_->pending_output = out;
@@ -3801,7 +3843,13 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->active_scan.active() ? &impl_->active_scan : nullptr, res.state_writes, res.pick_writes,
             res.pick_write, res.cursor_writes, res.commands, res.commands_queued,
             impl_->scene_provider ? impl_->scene_provider->mutated_key_mask_spaces() : std::set<std::string>{},
-            viewer && !res.hover_pick && res.hover_writes.empty());
+            viewer && !res.hover_pick && res.hover_writes.empty() && res.audio_actions.empty());
+#ifdef __EMSCRIPTEN__
+        if (filter.dropped_effects ||
+            !audio_actions_match_clips(active_input->audio, input.audio, res.audio_actions)) {
+            res.audio_actions.clear();
+        }
+#endif
         commit_masks = !filter.dropped_effects && !filter.dropped_picks && !filter.key_space_conflict;
         if (impl_->scene_provider) {
             if (!commit_masks) impl_->scene_provider->skip_key_mask_merge({""});
