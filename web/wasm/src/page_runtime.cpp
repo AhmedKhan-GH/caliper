@@ -515,6 +515,11 @@ std::string page_runtime_stats() {
                          {"primitive", bp::to_string(panel.primitive)}, {"closable", !p.layout_locked && panel.closable.value_or(true)},
                          {"state", prepared && !prepared->state.ready() ? json(prepared->state.label) : json()},
                          {"info", prepared ? prepared->info : ""}};
+            if (prepared && panel.primitive == bp::Primitive::series) {
+                json lines = json::array();
+                for (const auto& line : prepared->series.lines) lines.push_back(line.name);
+                item["lines"] = std::move(lines);
+            }
             if (prepared && panel.primitive == bp::Primitive::text) {
                 item["text"] = prepared->text.text;
                 item["value"] = prepared->text.value;
