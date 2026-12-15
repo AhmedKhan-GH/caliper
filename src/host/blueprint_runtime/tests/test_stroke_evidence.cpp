@@ -765,9 +765,15 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
         runtime.draw(ImRect({0, 0}, ImGui::GetIO().DisplaySize), {});
         return runtime.take_ui_commands();
     };
+    auto until = [&](const std::string& phase, auto ready) {
+        INFO("Stamp phase ", phase, ", target=", state("target_class").dump(),
+             ", square=", state("square_size").dump(), ", updating=", state("draw_updating").dump(),
+             ", left down=", ImGui::GetIO().MouseDown[ImGuiMouseButton_Left]);
+        surface.until(ready);
+    };
     auto request = [&](const std::string& panel) {
         std::vector<Runtime::UiPanelCommand> commands;
-        surface.until([&] {
+        until("request from " + panel, [&] {
             commands = draw();
             return !commands.empty();
         });
@@ -836,7 +842,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
         ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
     };
     auto settle = [&](int step) {
-        surface.until([&] {
+        until("settle step " + std::to_string(step), [&] {
             REQUIRE(draw().empty());
             return state("draw_updating") == false;
         });
@@ -883,7 +889,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     // job when it publishes, even if its first display pass replays old pixels.
     std::uint64_t warm_frame = 0;
     std::set<std::string> published;
-    surface.until([&] {
+    until("warm publication", [&] {
         if (!warm_frame && idle()) {
             warm_frame = static_cast<std::uint64_t>(ImGui::GetFrameCount());
             wait.clock.on_await = check_wait;
@@ -909,21 +915,40 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     auto pin = [&](int target) {
         REQUIRE(values.set_state("target_class", target, "test", cb::CommandOrigin::ui, nullptr).ok());
     };
+    const cb::blueprint::Reference target_class{cb::blueprint::Reference::Kind::state, "target_class", {}, {}, {}};
     auto await_pin = [&](int target) {
-        surface.until([&] {
+        const auto version = values.version(target_class);
+        until("visible pin " + std::to_string(target), [&] {
             REQUIRE(draw().empty());
             REQUIRE(state("target_class") == target);
             const auto* host = runtime.ui_panel_host(group.evidence);
             const auto* frame = UiLivePanel::linked_frame(*host, ImGui::GetFrameCount());
-            return frame && frame->states.at("target_class") == target && idle();
+            // A held map can stay visible, but a stale click must never publish its map.
+            const bool current = frame && frame->states.at("target_class") == target &&
+                                 frame->props.at("stroke").at("target_version") == version;
+            if (runtime.ui_panel_output(group.evidence)->published) CHECK(current);
+            return current && idle();
         });
+    };
+    auto click_pin = [&](int target) {
+        press_segment(group.evidence, "bars", (target + 0.5f) / 10);
+        until("bar press on " + std::to_string(target), [&] {
+            REQUIRE(draw().empty());
+            REQUIRE(state("target_class") == target);
+            const auto& input = runtime.ui_panel_host(group.evidence)->piece_input();
+            REQUIRE(input.owns_body_button(*ImGui::GetCurrentContext(), ImGuiMouseButton_Left));
+            return runtime.ui_panel_output(group.evidence)->published && !input.pending_action();
+        });
+        // The canvas reports a click on release. This is the draw that can change the pin.
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     };
     pin(3);
     await_pin(3);
     for (int newer : {3, 7}) {
-        press_segment(group.evidence, "bars", 0.35f);
+        CAPTURE(newer);
+        click_pin(3);
         wait.clock.on_await = [](auto) { return false; };
-        surface.until([&] {
+        until("delayed bar release", [&] {
             REQUIRE(draw().empty());
             CHECK(state("target_class") == 3);
             CHECK_FALSE(runtime.ui_panel_output(group.evidence)->published);
@@ -932,16 +957,14 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
         wait.clock.on_await = nullptr;
         pin(7);
         if (newer == 3) pin(3);  // A later edit can restore the same value.
-        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         await_pin(newer);
     }
-    // A fresh press on the new pin still returns to the prediction.
-    press_segment(group.evidence, "bars", 0.75f);
-    surface.until([&] {
+    // A fresh click on the new pin still returns to the prediction.
+    click_pin(7);
+    until("fresh unpin", [&] {
         REQUIRE(draw().empty());
         return state("target_class") == -1;
     });
-    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
     await_pin(-1);
     visible(first);
 
@@ -971,7 +994,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     REQUIRE(disposition() == CommandState::drain);
     // The page polls before draw. The next draw accepts B and observes a new catalog revision.
     ++source.rev;
-    surface.until([&] {
+    until("catalog revision", [&] {
         REQUIRE(draw().empty());
         return true;
     });
@@ -992,7 +1015,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     // any sibling has an anchor. Its no-op release lets B through.
     press_segment(group.pad, "##tool", 0.25f);
     reply(replacement, 25);
-    surface.until([&] {
+    until("Draw press", [&] {
         REQUIRE(draw().empty());
         REQUIRE_FALSE(order.empty());
         CHECK(order.front() == group.pad);
@@ -1009,7 +1032,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
                         blueprint_test::f32("", "", {32, 1, 3, 3}, std::vector<float>(32 * 9)).tensor);
     auto old_size = request(group.evidence);
     press_segment(group.evidence, "Square", 3.0f / 8.0f);
-    surface.until([&] {
+    until("Square press", [&] {
         REQUIRE(draw().empty());
         visible(replacement);
         return runtime.ui_panel_output(group.evidence)->published &&
@@ -1027,7 +1050,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     SUBCASE("Square release with the normal service budget") {}
     SUBCASE("Square release still with the worker at the first vote") {
         wait.clock.on_await = [](auto) { return false; };
-        surface.until([&] {
+        until("delayed Square release", [&] {
             REQUIRE(draw().empty());
             CHECK(state("square_size") == 6);
             retained(replacement);
@@ -1035,7 +1058,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
         });
         wait.clock.on_await = nullptr;
     }
-    surface.until([&] {
+    until("Square change", [&] {
         REQUIRE(draw().empty());
         visible(replacement);
         retained(replacement);
@@ -1055,7 +1078,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     cursor.live = true;
     history.set_cursor(cursor);
     reply(resized, 26);
-    surface.until([&] {
+    until("resized result", [&] {
         REQUIRE(draw().empty());
         if (state("draw_updating") == true) {
             visible(replacement);
