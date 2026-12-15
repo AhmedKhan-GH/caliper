@@ -825,6 +825,12 @@ public:
             auto zoom = desktop_settings_.zoom();
             zoom_shortcuts(zoom);
             desktop_settings_.set_zoom(zoom);
+#if !CALIPER_WITH_BUILDER
+            if (const auto& note = desktop_settings_.note(); note != desktop_settings_note_) {
+                desktop_settings_note_ = note;
+                landing_.log(note.empty() ? "settings ready" : "settings error", "settings.json", note);
+            }
+#endif
             int dw, dh;
             glfwGetFramebufferSize(window_, &dw, &dh);
 #if CALIPER_WITH_BUILDER
@@ -1204,6 +1210,11 @@ public:
                 note += (note.empty() ? "" : "  \xc2\xb7  ") + ("instrument " + agent_blueprint_note_ + " open");
             return note;
         });
+#if !CALIPER_WITH_BUILDER
+        set_host_status_flag([this] {
+            return page_ == AppPage::Landing ? desktop_settings_.note() : std::string();
+        });
+#endif
         jobs_tray_.set_next_strip([this] { approvals_->draw_strip(); });
 #if CALIPER_WITH_BUILDER
         // The library's and the workspace's pieces that the programs pin. The
@@ -3484,6 +3495,9 @@ private:
     std::vector<std::string> instrument_dirs_;  // --instruments, in order
     bool hidden_ = false;                       // --hidden: the window is never shown
     caliper_host::DesktopSettings desktop_settings_;
+#if !CALIPER_WITH_BUILDER
+    std::string desktop_settings_note_;
+#endif
     WindowPointer pointer_;
     GLFWwindow* window_ = nullptr;
     std::unique_ptr<caliper_host::HostRenderer> renderer_;

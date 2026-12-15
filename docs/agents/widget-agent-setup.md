@@ -16,7 +16,7 @@ In a packaged install, Caliper App locates Caliper AI automatically in its priva
 
 ## Settings Access
 
-Settings open over the current page from any of three places:
+On builds with Builder, Settings open over the current page from any of three places:
 
 - The **⌘, Agent** button at the right of the command bar on the landing screen
 - The shortcut **⌘,** (Ctrl+, on Windows) on any page
@@ -37,6 +37,8 @@ You can edit `settings.json` by hand or from a script. To set the size to 110%, 
 ```
 
 Use an integer from the five percentages above. Omit `interface_size` or use `{}` for the default size of 100%. The app reloads the file while it runs. If it cannot read or use the file, it applies the default size and shows an error in Settings. Correct the file or its permissions to apply your choice.
+
+Builds without Builder, including the default Windows build, show file errors in the Home status bar and Event Log. Use the zoom shortcuts or edit `settings.json` to change the size on these builds.
 
 If the new file is absent at startup, the app can copy a valid size from `desktop-zoom.json` once. It keeps the old file as a backup.
 

@@ -3174,6 +3174,7 @@ void AgentSettings::draw(float x, float y, float w, float h, const BlueprintLook
         if (!lay.zoom_out.empty()) {
             const char* modifier = ImGui::GetIO().ConfigMacOSXBehaviors ? "\xe2\x8c\x98" : "Ctrl+";
             const auto zoom_button = [&](const WidgetRect& r, const char* id, const char* label, bool enabled) {
+                enabled = enabled && settings->zoom_editable();
                 ImGui::BeginDisabled(!enabled);
                 const bool clicked = house_button(L, outer_dl, r, id, label, enabled);
                 ImGui::EndDisabled();
