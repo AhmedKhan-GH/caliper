@@ -43,7 +43,7 @@ std::string Session::local_session_file() const;
 |---|---|---|---|
 | `session` | `std::string` | empty | Explicit session token (auto-generated `clp-<pid>-<hex>` when empty) |
 | `script` | `std::string` | empty | Display name stored in the control header and session file |
-| `data_dir` | `std::string` | empty | Root folder for `live/<pid>.json` (uses `CALIPER_DATA_DIR` or OS default when empty) |
+| `data_dir` | `std::string` | empty | Root folder for live session records in `live/` (uses `CALIPER_DATA_DIR` or OS default when empty) |
 | `write_session_file` | `bool` | `true` | Write the mode `0600` discovery file under `<data_dir>/live/` |
 
 ## Direct Server Calls

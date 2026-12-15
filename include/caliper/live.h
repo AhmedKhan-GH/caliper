@@ -575,7 +575,11 @@ typedef struct CaliperLiveSessionInfo {
     int32_t  protocol;
     /** The wall clock time of the opening of the session, in milliseconds since the Unix epoch. */
     uint64_t start_unix_ms;
-    /** The process id of a viewer with a fresh heartbeat, or 0. */
+    /**
+     * The viewer's process ID in its own PID namespace, or 0.
+     * On Linux the reader lock determines admission. The viewer supplies its ID on its first heartbeat.
+     * On macOS the viewer must have a fresh heartbeat.
+     */
     int32_t  viewer_pid;
     /** 1 when `protocol` equals `CALIPER_LIVE_PROTOCOL_VERSION`. */
     int32_t  compatible;
@@ -595,9 +599,9 @@ typedef struct CaliperLiveSessionInfo {
 const char* caliper_live_data_root(void);
 /**
  * List the live sessions under `<data_root>/live` in the default root, newest first.
- * The call reclaims stale files, which are files of a dead or reused process id. It unlinks their shared memory names
- * and removes the file, and it does not list them. Thus a trainer that a signal killed leaks nothing past the next
- * listing. The call fills `min(n, cap)` entries and returns the number `n` of sessions, or -1 with a reason in
+ * The call reclaims stale sessions when it can verify ownership. Linux checks the producer lock.
+ * A different shared memory mount or an unknown layout can prevent cleanup. macOS checks process identity.
+ * The call fills `min(n, cap)` entries and returns the number `n` of sessions, or -1 with a reason in
  * `caliper_live_last_error`. The argument `out` may be `NULL` when `cap` is 0. Any thread may call it.
  */
 int caliper_live_list_sessions(CaliperLiveSessionInfo* out, int cap);
@@ -630,7 +634,7 @@ int caliper_live_list_sessions_in(const char* data_root, CaliperLiveSessionInfo*
 int  caliper_core_live_attach(CaliperCore* core, const char* session);
 /**
  * Attach to the session of the process `pid`, found by its session file under `data_root`, with `NULL` for the
- * default root. Added in protocol v2.
+ * default root. On Linux, use the session token when the PID matches multiple sessions. Added in protocol v2.
  */
 int  caliper_core_live_attach_pid(CaliperCore* core, int32_t pid, const char* data_root);
 /** Defined as 1 when the header declares `caliper_core_live_attach_url`. */

@@ -92,6 +92,9 @@ struct CaliperLiveState {
     uint64_t                retry_ns = 0;
     bool                    detach_requested = false;
     std::string             pending_why;
+#ifdef __linux__
+    std::string             pending_root;
+#endif
     caliper_live::NetSource* net = nullptr;  // the source, when it is a network stream (attach_url)
     std::string             net_problem;     // its last problem() (logged when it changes)
     caliper_live::RunControls controls;      // a stream's controls and selections (wire protocol 3.1)
@@ -458,6 +461,13 @@ bool find_session(const std::string& root, const std::string& token, SessionEntr
     return false;
 }
 
+#ifdef __linux__
+bool pending_producer_alive(const CaliperLiveState* L) {
+    SessionEntry e;
+    return find_session(L->pending_root, L->session, &e) && (e.alive || e.starting);
+}
+#endif
+
 // Try to open the source of L->session. true: open (or still pending).
 bool try_open(CaliperCore* core, CaliperLiveState* L, std::string* err,
               caliper_live::OpenFail* out_fail = nullptr) {
@@ -506,11 +516,19 @@ int attach_impl(CaliperCore* core, const std::string& token, const char* root = 
     if (!core->live) core->live = new CaliperLiveState();
     CaliperLiveState* L = core->live;
     L->session = token;
+#ifdef __linux__
+    L->pending_root = root && root[0] ? caliper_live::data_root(root) : root_of(L);
+#endif
     L->attached = true;
     std::string err;
     caliper_live::OpenFail fail = caliper_live::OpenFail::None;
     if (try_open(core, L, &err, &fail)) {
-        if (L->pending) L->retry_ns = caliper_live::now_ns() + kPendingRetryNs;
+        if (L->pending) {
+            L->retry_ns = caliper_live::now_ns() + kPendingRetryNs;
+#ifdef __linux__
+            L->client_alive = pending_producer_alive(L);
+#endif
+        }
         core->last_error.clear();
         return 1;
     }
@@ -521,6 +539,7 @@ int attach_impl(CaliperCore* core, const std::string& token, const char* root = 
         find_session(root && root[0] ? caliper_live::data_root(root) : root_of(L), token, &e) &&
         (e.alive || e.starting)) {
         L->pending = true;
+        L->client_alive = true;
         L->pending_why = err;
         L->pid = e.pid;
         L->script = e.script;
@@ -641,7 +660,11 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
             L->retry_ns = t + kPendingRetryNs;
             std::string err;
             if (!try_open(core, L, &err)) L->pending_why = err;
+#ifdef __linux__
+            if (!L->source) L->client_alive = pending_producer_alive(L);
+#else
             if (!L->source && L->pid && !caliper_live::pid_alive(L->pid)) L->client_alive = false;
+#endif
         }
         if (!L->source) return 0;
     }
@@ -899,6 +922,14 @@ extern "C" int caliper_core_live_attach_pid(CaliperCore* core, int32_t pid, cons
         core->fail("live_attach_pid: " + err);
         return 0;
     }
+#ifdef __linux__
+    // A PID is local to its namespace. Two records can name different producers.
+    if (std::count_if(all.begin(), all.end(), [pid](const SessionEntry& e) { return e.pid == pid; }) > 1) {
+        core->fail("live_attach_pid: more than one session has pid " + std::to_string(pid) +
+                   ". Select a session by its token.");
+        return 0;
+    }
+#endif
     for (const auto& e : all)
         if (e.pid == pid) return attach_impl(core, e.session, data_root);
     core->fail("live_attach_pid: no live session of pid " + std::to_string(pid) + " under " +
