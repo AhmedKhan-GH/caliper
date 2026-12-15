@@ -5,6 +5,7 @@
 #include "builder/builder_pane_layout.h"
 #include "builder/node_editor_edit.h"
 #include "builder/node_editor_layout.h"
+#include "builder/node_editor_live.h"
 #include "builder/node_editor_model.h"
 
 #include <caliper_builder/blueprint/blueprint.h>
@@ -65,6 +66,7 @@ struct NodeEditorState {
     std::string context_node_key;
     int context_link_id = 0;
     std::string pending_select_node;
+    std::size_t live_active_wire_count = 0;
 
     NodeEditorState() = default;
     ~NodeEditorState();
@@ -91,7 +93,8 @@ struct NodeEditorBarResult {
 NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, const BlueprintLook& look,
                                               bool graph_mode, size_t node_count, size_t edge_count,
                                               std::map<std::string, BlueprintRect>& items,
-                                              bool has_saved_layout = false);
+                                              bool has_saved_layout = false,
+                                              const NodeEditorLiveSnapshot* live = nullptr);
 
 struct NodeEditorCallbacks {
     std::function<void(const std::string& panel_id)> focus_panel;
@@ -104,18 +107,23 @@ struct NodeEditorCallbacks {
     std::function<bool(const std::vector<std::string>& node_keys)> delete_nodes;
     std::function<bool(const std::map<std::string, std::pair<double, double>>& positions)> commit_positions;
     std::function<bool(const NodeAddRequest& req)> add_node;
+    std::function<bool(const std::string& state_id, const nlohmann::json& value)> set_live_state;
+    std::function<bool(const std::string& control_id, const nlohmann::json& value)> set_live_control;
+    std::function<bool(const std::string& control_id)> trigger_live_control;
     std::vector<std::string> catalog_ids;
 };
 
 // Draws the interactive imnodes graph inside `body_rect`, syncing selection to
-// BuilderPane focus, routing wire/node/drag edits through `callbacks`, and
-// recording `graph:node:<key>`, `graph:pin:<key>:<port>`, and `graph:edge:...`
-// screen rectangles in `items`.
+// BuilderPane focus, routing wire/node/drag edits through `callbacks`, rendering
+// live telemetry and inline controls from `live`, and recording `graph:node:<key>`,
+// `graph:pin:<key>:<port>`, `graph:edge:...`, and `graph:live:...` screen
+// rectangles in `items`.
 void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::blueprint::Blueprint* blueprint,
                             const std::string& canonical_text, const nlohmann::json* piece_list_result,
                             std::uint64_t pieces_revision, const BlueprintRect& body_rect, const BlueprintLook& look,
                             const std::string& current_focus_panel, const std::string& current_focus_source,
                             const NodeEditorCallbacks& callbacks, std::map<std::string, BlueprintRect>& items,
-                            std::uint64_t document_id = 0, const std::string& open_id = {});
+                            std::uint64_t document_id = 0, const std::string& open_id = {},
+                            const NodeEditorLiveSnapshot* live = nullptr);
 
 }  // namespace caliper_host
