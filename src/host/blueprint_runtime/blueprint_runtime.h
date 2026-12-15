@@ -459,8 +459,10 @@ public:
         std::uint64_t version = 0, snapshot_version = 0;
         std::uint32_t count = 0, convergence_frames = 0;
         double readback_us = 0, region_gpu_ms = -1;
+        std::uint64_t selection_version = 0;
     };
-    std::map<std::string, PickMaskStatus> pick_mask_status() const;
+    // A live UI panel owns its masks. An empty panel ID selects the shared native and stock host.
+    std::map<std::string, PickMaskStatus> pick_mask_status(std::string_view panel_id = {}) const;
     // The scene view of a UI piece's embedded scene.begin() viewport, or null.
     caliper_live_views::SceneView* ui_viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
     // The scene view of a scene panel with entities, made on first use and up to date with its
