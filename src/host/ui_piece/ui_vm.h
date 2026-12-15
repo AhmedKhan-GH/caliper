@@ -353,6 +353,8 @@ struct UiFrameInput {
     std::string run;
     // The host chrome shows the held mark in the panel's title strip; otherwise the panel draws it.
     bool held_mark_in_chrome = false;
+    // The requested cursor still needs a snapshot before the piece can draw at that cursor.
+    bool snapshot_pending = false;
     bool flush_padding = false;
     bool control_chrome = false;
     std::function<void()> plot_overlay_hook;

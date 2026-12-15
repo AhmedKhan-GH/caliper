@@ -168,6 +168,8 @@ public:
                                                                     std::int64_t hi) const = 0;
     virtual std::vector<std::int64_t> kept_steps() const = 0;
     virtual CursorState cursor() const = 0;
+    // The cursor for the data in the frame. A remote frame can lag behind a local cursor move.
+    virtual CursorState frame_cursor() const { return cursor(); }
     virtual CursorState set_cursor(const CursorState& wanted) = 0;
     virtual CursorState step_cursor(std::int64_t count) = 0;
     virtual void tick(double seconds) = 0;

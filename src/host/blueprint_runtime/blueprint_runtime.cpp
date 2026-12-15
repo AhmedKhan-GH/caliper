@@ -791,6 +791,24 @@ nlohmann::json read_ui_ref(const blueprint::Reference& r, const caliper_builder:
     return values ? values->value(r) : r.fallback;
 }
 
+caliper_draw::DrawHost::Evaluate draw_param_values(const caliper_builder::ValueStore* values,
+                                                 const caliper_builder::StepHistorySource* history) {
+    if (!values) return {};
+#ifdef __EMSCRIPTEN__
+    return [values, history](const blueprint::Reference& ref) -> nlohmann::json {
+        if (history && ref.kind == blueprint::Reference::Kind::state && ref.target == blueprint::kCursorState) {
+            // Cursor bindings select the same frame as caliper_view and the resources.
+            if (!ref.field || *ref.field == "step") return history->frame_cursor().step;
+            if (*ref.field == "live") return history->frame_cursor().live;
+        }
+        return values->value(ref);
+    };
+#else
+    (void)history;
+    return [values](const blueprint::Reference& ref) { return values->value(ref); };
+#endif
+}
+
 caliper_ui::UiRawDType map_builder_dtype(caliper_builder::DType dt) {
     using D = caliper_builder::DType;
     using R = caliper_ui::UiRawDType;
@@ -1946,7 +1964,7 @@ std::string current_program_workspace() {
 // The cursor of the step history for the programs, before a panel draws them.
 void give_program_cursor(ProgramHost& p, const caliper_builder::StepHistorySource* history) {
     if (!history) return;
-    const caliper_builder::CursorState c = history->cursor();
+    const caliper_builder::CursorState c = history->frame_cursor();
     if (c.step != p.last_step && !c.live) ++p.moves;
     p.last_step = c.step;
     p.host.set_cursor({c.step, c.latest, c.live, p.moves});
@@ -3055,9 +3073,7 @@ void BlueprintRuntime::set_instrument_state(caliper_builder::ValueStore* values,
     if ((values || history) && !ui_states_->isolated_host) ph.state_owner = this;
     // The programs' params follow their references, and their resources come from the history.
     caliper_draw::DrawHost& programs = ph.host;
-    programs.set_evaluate(values ? caliper_draw::DrawHost::Evaluate(
-                                       [values](const blueprint::Reference& r) { return values->value(r); })
-                                 : nullptr);
+    programs.set_evaluate(draw_param_values(values, history));
     programs.set_resources(
         history ? caliper_draw::DrawHost::Resources(
                       [history, held = std::make_shared<std::shared_ptr<const std::vector<std::uint8_t>>>()](
@@ -4193,7 +4209,9 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         input.run_state = ui_states_->run_state;
         input.run = displayed_run;
         input.held_mark_in_chrome = title_strip;
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+        input.snapshot_pending = ui_states_->live && source_ && source_->frame_held();
+#else
         // Both kick and draw must see the same pinned pair, including on first load.
         if (pen && pen->bindings.programs.count(panel_id) && pen->bindings.programs.at(panel_id) == prog.id)
             pen->prepare(input, false, values_);
@@ -4636,8 +4654,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                             provider = nullptr;
                         }
                         ~PreviewHooks() { clear(); }
-                    } preview_hooks{&provider, ph.host, values_ ? caliper_draw::DrawHost::Evaluate(
-                        [values = values_](const blueprint::Reference& r) { return values->value(r); }) : nullptr};
+                    } preview_hooks{&provider, ph.host, draw_param_values(values_, history_)};
                     provider.set_before_draw_hook([this, panel_id, &preview_values, &preview_history]() {
                         ProgramHost& ph = ui_states_->active_program_host();
                         give_program_cursor(ph, preview_history ? preview_history.get() : history_);
@@ -4663,9 +4680,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                                         preview_spaces.apply_pick_write(panel_id, pw, &cleared_panels);
                                         apply_ui_pick_write(ph, panel_id, pw, preview_values.get(), nullptr, cleared_panels, &shown);
                                     }
-                                    ph.host.set_evaluate([values = preview_values.get()](const blueprint::Reference& r) {
-                                        return values->value(r);
-                                    });
+                                    ph.host.set_evaluate(draw_param_values(preview_values.get(), preview_history.get()));
                                 }
                                 // Stamped UI data belongs to the input cursor. Commit its cursor write
                                 // after this whole frame, or the scene would advance before the labels.

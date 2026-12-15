@@ -172,6 +172,55 @@ TEST_CASE("mirror: the browser's own cursor moves over the app's kept steps and 
     CHECK(h.set_cursor(want).step == 70);
 }
 
+TEST_CASE("mirror: the displayed cursor and its resources wait for the requested snapshot") {
+    BlueprintMirror m;
+    cb::PageSnapshot initial = snapshot(kInstrument, 50);
+    initial.frame->resources.front().at->step = 50;
+    REQUIRE(m.apply(std::move(initial)).frame);
+    cb::StepHistorySource& h = m.history();
+    CHECK_FALSE(m.panels().frame_held());
+
+    cb::CursorState wanted = h.cursor();
+    wanted.live = false;
+    CHECK(h.set_cursor(wanted).step == 50);
+    CHECK(m.panels().frame_held());
+    wanted.step = 40;
+    CHECK(h.set_cursor(wanted).step == 40);
+    CHECK(m.page_step() == std::optional<std::int64_t>(40));
+    CHECK(m.panels().frame_held());
+    CHECK(h.frame_cursor().live);
+    CHECK(h.frame_cursor().step == 50);
+    const auto previous = h.resource_at("bars/values", h.frame_cursor().step);
+    REQUIRE(previous);
+    CHECK(previous->step == 50);
+
+    cb::PageSnapshot held = snapshot(kInstrument, 50);
+    held.blueprint_text.reset();
+    held.frame_version = "held40";
+    held.frame->page_step = 40;
+    REQUIRE(m.apply(std::move(held)).frame);
+    CHECK_FALSE(m.panels().frame_held());
+    CHECK_FALSE(h.frame_cursor().live);
+    CHECK(h.frame_cursor().step == 40);
+    const auto sparse = h.resource_at("bars/values", h.frame_cursor().step);
+    REQUIRE(sparse);
+    CHECK(sparse->step == 30);
+
+    wanted = h.cursor();
+    wanted.live = true;
+    CHECK(h.set_cursor(wanted).live);
+    CHECK_FALSE(m.page_step());
+    CHECK(m.panels().frame_held());
+    CHECK(h.frame_cursor().step == 40);
+
+    cb::PageSnapshot follow = snapshot(kInstrument, 60);
+    follow.blueprint_text.reset();
+    REQUIRE(m.apply(std::move(follow)).frame);
+    CHECK_FALSE(m.panels().frame_held());
+    CHECK(h.frame_cursor().live);
+    CHECK(h.frame_cursor().step == 60);
+}
+
 TEST_CASE("mirror: a value that the person changes in the browser keeps over later snapshots") {
     BlueprintMirror m;
     REQUIRE(m.apply(snapshot(kInstrument, 50)).why.empty());
