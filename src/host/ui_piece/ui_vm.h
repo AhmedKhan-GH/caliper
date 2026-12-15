@@ -293,6 +293,10 @@ struct UiAudioClipMeta {
     std::uint32_t channels = 0;
     std::uint64_t frames = 0;
     double duration_s = 0.0;
+#ifdef __EMSCRIPTEN__
+    // The source, step and generation of the clip that a sliced draw can control.
+    std::string key;
+#endif
 };
 
 struct UiAudioInfo {
