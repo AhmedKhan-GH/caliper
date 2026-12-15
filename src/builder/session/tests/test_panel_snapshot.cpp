@@ -37,7 +37,7 @@ void same_tensor(const TensorData& a, const TensorData& b) {
     CHECK(a.dtype() == b.dtype());
     CHECK(a.shape() == b.shape());
     REQUIRE(a.nbytes() == b.nbytes());
-    CHECK(std::memcmp(a.data(), b.data(), a.nbytes()) == 0);
+    if (a.nbytes() != 0) CHECK(std::memcmp(a.data(), b.data(), a.nbytes()) == 0);
 }
 
 void same_error(const Error& a, const Error& b) {
