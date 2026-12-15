@@ -212,10 +212,11 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
       const layout = async () => {
         const panel = (await pageState(page))?.page?.panels?.[id];
         const rect = panel?.sceneRect;
+        const labels: SceneLabel[] = panel?.labels ?? [];
         return {
           width: rect?.w ?? 0, height: rect?.h ?? 0, cameraMode: panel?.cameraMode,
-          labels: (panel?.labels ?? []).map((l: SceneLabel): [string, number, number, number, number] =>
-            [l.text, l.x0 - rect.x, l.y0 - rect.y, l.x1 - rect.x, l.y1 - rect.y]),
+          labels: rect ? labels.map((l): [string, number, number, number, number] =>
+            [l.text, l.x0 - rect.x, l.y0 - rect.y, l.x1 - rect.x, l.y1 - rect.y]) : [],
         };
       };
       await expect.poll(async () => (await layout()).labels.length, { timeout: 60_000 }).toBe(count);
