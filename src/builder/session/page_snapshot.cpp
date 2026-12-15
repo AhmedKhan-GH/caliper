@@ -63,7 +63,15 @@ json step_runs(const std::vector<std::int64_t>& steps) {
 
 json frame_json(const PageFrame& f) {
     json panels = json::array();
-    for (const auto& p : f.panels) panels.push_back(p ? panel_snapshot_json(*p) : json());
+    for (const auto& p : f.panels) {
+        if (!p) {
+            panels.push_back(nullptr);
+            continue;
+        }
+        const auto audio = f.audio_sources.find(p->panel);
+        panels.push_back(audio == f.audio_sources.end() ? panel_snapshot_json(*p)
+                                                        : panel_snapshot_json(*p, audio->second));
+    }
     json states = json::object();
     for (const auto& [id, v] : f.states) states[id] = v;
     json controls = json::object();
@@ -74,7 +82,8 @@ json frame_json(const PageFrame& f) {
     for (const SnapshotResource& r : f.resources) resources.push_back(resource_json(r));
     json kept = json::array();
     for (const SnapshotKeptValue& k : f.kept_values)
-        kept.push_back({{"source", k.source}, {"step", k.step}, {"tensor", tensor_snapshot_json(k.value)}});
+        if (k.value.sample_rate_hz() == 0)
+            kept.push_back({{"source", k.source}, {"step", k.step}, {"tensor", tensor_snapshot_json(k.value)}});
     json notices = json::object();
     for (const auto& [panel, n] : f.notices) {
         json o = error_json(n.error);
@@ -130,6 +139,7 @@ bool frame_from(Reader& r, const json& o, const std::string& path, PageFrame* f)
     for (std::size_t i = 0; i < panels->size(); ++i) {
         PanelSnapshotDecode d = panel_from_snapshot_json((*panels)[i]);
         if (!d.ok()) return r.fail(path + ".panels[" + std::to_string(i) + "]", d.why);
+        if (!d.audio_sources.empty()) f->audio_sources.emplace(d.data.panel, std::move(d.audio_sources));
         f->panels.push_back(std::make_shared<const PanelData>(std::move(d.data)));
     }
     const json* states = r.object(o, "states", path);
