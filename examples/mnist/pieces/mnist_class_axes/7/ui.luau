@@ -880,6 +880,11 @@ return {
 		local use_logits = space_idx == 2
 
 		local sel_idx = state_typed.int("selected_digit", 0, 0, 511)
+		local trail_enabled = state_typed.bool("show_trail", false)
+		if trail_enabled and not show_trail then
+			cached_traj_steps = 0
+		end
+		show_trail = trail_enabled
 
 		local cur_info = cursor.get()
 
@@ -1027,6 +1032,7 @@ return {
 
 			local next_trail, trail_changed = ui.checkbox("Trail", show_trail)
 			if trail_changed then
+				state.set("show_trail", next_trail)
 				show_trail = next_trail
 				if show_trail then
 					cached_traj_steps = 0
