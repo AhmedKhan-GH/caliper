@@ -720,7 +720,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         params.set("reply", "scores");
         params.set("key", "lane123");
         params.set("eval_id", "0123456789abcdef0123456789abcdef");
-        params.set("data_b64", "AAAAAA==");
+        caliper_net::Json chunks = caliper_net::Json::array();
+        chunks.push("AAAAAA==");
+        params.set("data_b64", chunks);
         caliper_net::Json shape = caliper_net::Json::array();
         shape.push(1);
         params.set("shape", shape);
@@ -959,7 +961,9 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         "title = \"Stroke Evidence\"\n"
         "bind = { y = [\"eval_result\", \"eval_reply\"] }\n");
 
-    auto opened_ws = caliper_builder::Session::open(ws.string());
+    caliper_builder::SessionOptions sess_opts;
+    sess_opts.scope_instrument_evaluations = true;
+    auto opened_ws = caliper_builder::Session::open(ws.string(), sess_opts);
     REQUIRE_MESSAGE(opened_ws.error.ok(), opened_ws.error.code << ": " << opened_ws.error.message);
     std::unique_ptr<caliper_builder::Session> session = std::move(opened_ws.session);
 
