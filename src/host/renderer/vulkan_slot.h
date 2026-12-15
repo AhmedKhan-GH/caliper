@@ -21,6 +21,8 @@ public:
 
     // One outstanding request per view. The previous frame remains usable until
     // its replacement completes. No newer publication returns null with no error.
+    // If read() reports that both CUDA slot claims are in use for a newer
+    // publication, release the older frame after its last sampling fence and retry.
     std::unique_ptr<VulkanSlotFrame> read(const std::shared_ptr<caliper_live::Source>& source,
         uint64_t key,
         void* stream, const VulkanSlotFrame* previous, bool readback, std::string& error);
