@@ -544,8 +544,11 @@ void debug_line(const CaliperCore* core, const std::string& text) {
 // "seq 41  lat 2.3 ms  upd 41  drop 0  [paused]"; "rel lat" when the stamps came
 // from another clock (CALIPER_LIVE_APPLY_STAMP_RELATIVE).
 void telemetry(char* buf, size_t cap, const CaliperLiveViewsState* S, const View& v) {
-    std::snprintf(buf, cap, "seq %llu  %s %.1f ms  upd %llu  drop %llu%s",
-                  (unsigned long long)v.seq, v.latency_relative ? "rel lat" : "lat", v.latency_ms,
+    char latency[32] = {};
+    if (v.stamp_ns)
+        std::snprintf(latency, sizeof latency, "  %s %.1f ms", v.latency_relative ? "rel lat" : "lat", v.latency_ms);
+    std::snprintf(buf, cap, "seq %llu%s  upd %llu  drop %llu%s",
+                  (unsigned long long)v.seq, latency,
                   (unsigned long long)v.updates,
                   (unsigned long long)v.dropped, S->paused ? "  [paused]" : "");
 }

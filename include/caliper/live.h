@@ -692,12 +692,13 @@ typedef struct CaliperLiveStatus {
     uint64_t client_dropped;
     /** The number of updates that the viewer refused. */
     uint64_t errors;
-    /** The number of latency samples in the current window, which starts at the last reset. */
+    /** The number of local latency samples since the last reset. This is 0 for a network stream. */
     uint64_t latency_samples;
     /**
      * The median, the 95th percentile and the largest step-to-screen latency in milliseconds over the current
      * window. The latency is the viewer monotonic time when the update is encoded minus the `show()` stamp
-     * of the client. The frame that draws the update is committed in the same tick.
+     * of the client. The frame that draws the update is committed in the same tick. These fields are 0
+     * for a network stream.
      */
     double   latency_ms_median, latency_ms_p95, latency_ms_max;
     /** The frames per second over the current window. */
@@ -746,7 +747,7 @@ typedef struct CaliperLiveViewStatus {
     uint64_t    skipped;
     /** The number of snapshots that the client dropped for this view. */
     uint64_t    client_dropped;
-    /** The step-to-screen latency of the last update, in milliseconds. */
+    /** The step-to-screen latency of the last local update, in milliseconds, or 0 for a network stream. */
     double      latency_ms_last;
     /** The reason for the failure of the last update, or an empty string when it succeeded. */
     const char* error;
@@ -778,6 +779,7 @@ int  caliper_core_live_view_status(CaliperCore* core, int index, CaliperLiveView
  * Copy the raw samples of the current latency window, so call it before a reset. Each sample is a pair of the
  * viewer monotonic time in nanoseconds when the update was encoded and the step-to-screen latency in
  * milliseconds. Copy up to `cap` pairs and return the number copied. Either array may be `NULL` to count only.
+ * A network stream has no samples.
  */
 size_t caliper_core_live_window_latencies(CaliperCore* core, uint64_t* t_ns, double* lat_ms, size_t cap);
 

@@ -694,6 +694,8 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         }
         Snapshot s;
         if (!L->source->take(v.key, v.seq, &s)) continue;
+        // Only a local producer shares the viewer's monotonic clock.
+        if (L->net) s.stamp_ns = 0;
         const uint64_t skipped = v.seq && s.seq > v.seq + 1 ? s.seq - v.seq - 1 : 0;
         // Until the view adopts the new snapshot, it reads the slot of the claim before this take
         // (its imported buffer, and the values that the hover shows). That claim stays. The source
@@ -716,9 +718,16 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         } else if (!series) {
             L->source->release_prev(v.key);   // one claim for read-once kinds
         }
-        const uint64_t t = caliper_live::now_ns();
-        const double lat = t > s.stamp_ns ? (double)(t - s.stamp_ns) * 1e-6 : 0.0;
-        v.latency_ms_last = lat;
+        if (!L->net) {
+            const uint64_t t = caliper_live::now_ns();
+            const double lat = t > s.stamp_ns ? (double)(t - s.stamp_ns) * 1e-6 : 0.0;
+            v.latency_ms_last = lat;
+            L->window_lat.push_back(lat);
+            L->window_lat_t.push_back(t);
+            L->recent_lat.push_back(lat);
+            if (L->recent_lat.size() > 240)
+                L->recent_lat.erase(L->recent_lat.begin(), L->recent_lat.begin() + 120);
+        }
         v.seq = s.seq;
         v.series_total = s.series_total;
         v.points_dims = s.points_dims;
@@ -729,10 +738,6 @@ int poll_attached(CaliperCore* core, CaliperLiveState* L) {
         v.skipped += skipped;
         ++L->updates; ++L->window_updates;
         L->skipped += skipped;
-        L->window_lat.push_back(lat);
-        L->window_lat_t.push_back(t);
-        L->recent_lat.push_back(lat);
-        if (L->recent_lat.size() > 240) L->recent_lat.erase(L->recent_lat.begin(), L->recent_lat.begin() + 120);
         L->source->drew(v.key, s.seq, skipped);
         ++applied;
     }
@@ -827,11 +832,17 @@ void draw_status(CaliperCore* core, CaliperLiveState* L, float lw, float lh) {
                     kSpin[(L->frames / 8) % 4], L->fps_shown, (int)L->views.size());
         ImGui::Text("updates %llu  skipped %llu  errors %llu", (unsigned long long)L->updates,
                     (unsigned long long)L->skipped, (unsigned long long)L->errors);
-        ImGui::Text("step-to-screen ms  median %.2f  p95 %.2f  (last %zu)",
-                    percentile(L->recent_lat, 0.5), percentile(L->recent_lat, 0.95), L->recent_lat.size());
+        if (L->net) {
+            if (const auto rtt = L->net->rtt_ms()) ImGui::Text("%.2f ms RTT", *rtt);
+        } else {
+            ImGui::Text("step-to-screen ms  median %.2f  p95 %.2f  (last %zu)",
+                        percentile(L->recent_lat, 0.5), percentile(L->recent_lat, 0.95), L->recent_lat.size());
+        }
         for (const auto& v : L->views) {
-            ImGui::Text("  %s (%s): seq %llu  lat %.1f ms  dropped@client %llu%s%s", v.name.c_str(),
-                        kind_name(v.kind), (unsigned long long)v.seq, v.latency_ms_last,
+            char latency[32] = {};
+            if (!L->net) std::snprintf(latency, sizeof latency, "  lat %.1f ms", v.latency_ms_last);
+            ImGui::Text("  %s (%s): seq %llu%s  dropped@client %llu%s%s", v.name.c_str(),
+                        kind_name(v.kind), (unsigned long long)v.seq, latency,
                         (unsigned long long)(L->source ? L->source->producer_dropped(v.key) : 0),
                         v.error.empty() ? "" : "  ERROR: ", v.error.c_str());
         }
@@ -1086,6 +1097,11 @@ caliper_live::RunControls* caliper_live_controls(CaliperCore* core) {
 caliper_live::Source* caliper_live_stream(CaliperCore* core) {
     if (!core || !core->live || !core->live->attached || !core->live->net) return nullptr;
     return core->live->source.get();
+}
+
+std::optional<double> caliper_live_rtt_ms(CaliperCore* core) {
+    if (!core || !core->live || !core->live->attached || !core->live->net) return std::nullopt;
+    return core->live->net->rtt_ms();
 }
 
 uint64_t caliper_live_view_key(CaliperCore* core, const char* name) {
