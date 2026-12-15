@@ -1054,6 +1054,31 @@ struct FailedLaunch final : caliper::detail::CudaWrite {
     }
 };
 
+// Let enqueue() succeed. Report failure only when the real write completes.
+struct FailedCompletion final : caliper::detail::CudaWrite {
+    FailedCompletion(std::unique_ptr<caliper::detail::CudaWrite> writer,
+                     std::shared_ptr<std::promise<void>> retired)
+        : writer(std::move(writer)), retired(std::move(retired)) {}
+
+    ~FailedCompletion() override {
+        writer.reset();
+        retired->set_value();
+    }
+
+    void enqueue(const caliper::detail::CudaSlot& slot, caliper::TensorView& source,
+                 caliper::TensorView* aux) override {
+        writer->enqueue(slot, source, aux);
+    }
+
+    caliper::detail::Completion query() noexcept override {
+        const auto state = writer->query();
+        return state == caliper::detail::Completion::Ready ? caliper::detail::Completion::Failed : state;
+    }
+
+    std::unique_ptr<caliper::detail::CudaWrite> writer;
+    std::shared_ptr<std::promise<void>> retired;
+};
+
 // Index 0 of the allocator statistics is the aggregate of all pools.
 int64_t allocated_bytes(int ordinal) {
     return c10::cuda::CUDACachingAllocator::getDeviceStats(ordinal).allocated_bytes[0].current;
@@ -1479,6 +1504,46 @@ TEST_CASE("a CUDA slot write that fails before its event never blocks close_loca
         CHECK(returned.wait_for(kWait) == std::future_status::ready);
     }
     CHECK(threw.get());
+}
+
+TEST_CASE("A failed CUDA completion leaves the slot unpublished and reusable") {
+    if (!torch::cuda::is_available() || caliper_test::force_no_gpu() ||
+        !caliper::detail::CaptureCheck<c10::Stream>::available)
+        CALIPER_SKIP_NO_GPU("CUDA LibTorch with stream capture queries is unavailable");
+    int ordinal = -1;
+    REQUIRE(cudaGetDevice(&ordinal) == cudaSuccess);
+    if (!caliper_host::cudadrv::query_device(ordinal).ats_access)
+        CALIPER_SKIP_NO_GPU("the selected device lacks pageable access through host page tables");
+
+    caliper::Session session;
+    caliper::LocalOptions local;
+    local.data_dir = CALIPER_CPP_TEST_SCRATCH_DIR;
+    session.open_local(local);
+    Reader reader;
+    reader.start(session, ordinal);
+    const auto device = torch::TensorOptions().device(torch::kCUDA, ordinal).dtype(torch::kFloat);
+    caliper::ShowOptions plain;
+    plain.rate_hz = 0;
+
+    const auto failed = std::make_shared<Observation>();
+    auto input = observe(torch::full({2, 2}, 1.f, device), failed);
+    auto* stage = input.to_cpu.target<caliper::detail::CudaStage>();
+    REQUIRE(stage);
+    auto retired = std::make_shared<std::promise<void>>();
+    auto done = retired->get_future();
+    stage->begin = [begin = stage->begin, retired](const auto& source, const auto* aux) {
+        return std::make_unique<FailedCompletion>(begin(source, aux), retired);
+    };
+    REQUIRE(session.show(input, "heat", plain));
+    // The worker releases the writer after it processes the query result.
+    REQUIRE(done.wait_for(kWait) == std::future_status::ready);
+    reader.expect("heat", "pending");
+
+    const auto next = std::make_shared<Observation>();
+    REQUIRE(session.show(observe(torch::full({2, 2}, 2.f, device), next), "heat", plain));
+    const auto frame = reader.hold("heat", 1, *next, Floats(4, 2), {2, 2});
+    CHECK(failed->addresses[0] == next->addresses[0]);
+    reader.finish(frame);
 }
 
 TEST_CASE("the network pump defers an incomplete CUDA observation and close() does not wait for the stream") {
