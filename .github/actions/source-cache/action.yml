@@ -56,7 +56,9 @@ runs:
         else
           echo "changed=false" >> "$GITHUB_OUTPUT"
         fi
-    - if: ${{ inputs.mode == 'save' && !cancelled() && steps.check.outputs.changed == 'true' }}
+    - if: >-
+        ${{ inputs.mode == 'save' && !cancelled() && steps.check.outputs.changed == 'true' &&
+            github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/caliper-sources

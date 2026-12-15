@@ -56,7 +56,6 @@ env:
   # scripts/registry.py).
   LIBTORCH_VERSION: 2.5.1
   ACCEPTANCE_TORCH_VERSION: 2.15.0
-  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   scope:
@@ -96,7 +95,7 @@ jobs:
   # As one job, tsan took about 1.5 times as long as asan (medians of 8 runs: 3948 s and 2587 s). Thus tsan
   # runs as two shards in parallel on standard hosted runners. The blueprint shard runs the suites with the
   # blueprint_runtime label, which run one at a time and take most of the tsan GPU time. The main shard runs
-  # the CPU suites and the other GPU suites. Each shard builds with the shared sccache. asan runs as one job.
+  # the CPU suites and the other GPU suites. Each shard uses its own sccache archive. asan runs as one job.
   # A commit that changes src/ then uses the five macOS jobs that the account runs at once: these three,
   # macos-build of build.yml and views of web.yml.
   asan-all:
@@ -130,15 +129,13 @@ jobs:
         id: submodules
         run: ./init-submodules.sh
       - timeout-minutes: 45
-        uses: actions/cache@v6
+        uses: ./.github/actions/main-cache
         with:
           path: ~/.cache/caliper/libtorch
           key: libtorch-cache-macos-arm64-cpu-${{ env.LIBTORCH_VERSION }}
       - timeout-minutes: 45
         id: sccache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: v0.19.0
+        uses: ./.github/actions/compiler-cache
       - timeout-minutes: 45
         uses: actions/setup-python@v7
         with:
@@ -161,7 +158,7 @@ jobs:
           rustc --version
           cargo --version
       - timeout-minutes: 45
-        uses: actions/cache@v6
+        uses: ./.github/actions/main-cache
         with:
           path: |
             ~/.cargo/registry/index

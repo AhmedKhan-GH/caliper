@@ -67,7 +67,7 @@ jobs:
       # The emsdk checkout at the tag of the pinned release, with that release
       # installed. The cache keeps the toolchain and the emdawnwebgpu port that
       # the first build downloads into upstream/emscripten/cache.
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: ~/emsdk
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}
@@ -233,9 +233,7 @@ jobs:
         with:
           mode: restore
       - run: ./init-submodules.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: v0.19.0
+      - uses: ./.github/actions/compiler-cache
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -246,7 +244,6 @@ jobs:
       - name: Build the wheel
         env:
           MACOSX_DEPLOYMENT_TARGET: '14.0'
-          SCCACHE_GHA_ENABLED: 'true'
           # scikit-build-core passes CMAKE_ARGS to the configure.
           CMAKE_ARGS: >-
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache

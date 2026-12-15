@@ -1,0 +1,25 @@
+name: Compiler Cache
+description: Keep the local sccache directory in one archive per platform and build configuration.
+inputs:
+  configuration:
+    description: Job ID of the build that supplies the archive.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: mozilla-actions/sccache-action@v0.0.11
+      with:
+        version: v0.19.0
+    # Keep the preprocessed source in the object key, as with the remote backend.
+    - shell: bash
+      run: |
+        echo "SCCACHE_DIR=$RUNNER_TEMP/sccache" >> "$GITHUB_ENV"
+        echo "SCCACHE_DIRECT=false" >> "$GITHUB_ENV"
+        echo "SCCACHE_CACHE_SIZE=${{ env.SANITIZER && '1G' || '512M' }}" >> "$GITHUB_ENV"
+    # A run gets a new immutable key. The common prefix selects the latest archive from main.
+    - uses: ./.github/actions/main-cache
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: sccache-v0.19.0-${{ runner.os }}-${{ runner.arch }}-${{ inputs.configuration || github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: sccache-v0.19.0-${{ runner.os }}-${{ runner.arch }}-${{ inputs.configuration || github.job }}-
