@@ -16,6 +16,7 @@
 #include "scene/label_layout.h"   // fit_with_ellipsis
 #include "draw/draw_host.h"
 #include "pages/load_frame.h"
+#include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "draw/key_mask.h"                 // the programs of the scene panels
 #include "scene/scene.h"   // kPalette
@@ -1655,7 +1656,12 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     }
     if (f.content.GetWidth() < 8.0f || f.content.GetHeight() < 8.0f) return f;
 
-    if (view.data.state.kind == PanelStateKind::waiting) {
+    const auto state = view.data.state.kind;
+    if (const auto* surface = state == PanelStateKind::offline ? LoadingRun::instead() : nullptr) {
+        caliper_ui::draw_load_surface(f.content.Min, f.content.Max, *surface, to_ui_look(L));
+        return f;
+    }
+    if (state == PanelStateKind::waiting) {
         const caliper::LoadStage stage{caliper::LoadStageId::frame, view.data.state.label};
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, {}, to_ui_look(L), &stage);
         return f;
@@ -1667,7 +1673,6 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
             draw_progress_overlay(*view.progress, f.content, L);
         return f;
     }
-    const auto state = view.data.state.kind;
     bool has_progress = view.progress && view.progress->active && state != PanelStateKind::offline && state != PanelStateKind::missing;
     if (has_progress && !view.progress->translucent && view.data.primitive != blueprint::Primitive::scene) {
         draw_progress_overlay(*view.progress, f.content, L);
