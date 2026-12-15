@@ -111,6 +111,11 @@ private:
         double age = 0;
         bool revoked = false;
     };
+    struct Completion {
+        Selection pair;
+        std::string run;
+        std::int64_t latest;
+    };
     struct Edit {
         std::vector<float> pixels;
         std::string action;
@@ -118,6 +123,8 @@ private:
         std::optional<caliper_ui::UiCommandCall> intent;
     };
     void poll(std::optional<Flight>& flight, caliper_builder::DataSources* sources, float dt);
+    void accept_scores();
+    void revoke_scores();
     bool needs_scores() const;
     void change_square(int square);
     void replace();
@@ -125,6 +132,7 @@ private:
     History history_;
     Parent work_;
     Selection live_, shown_, next_;
+    std::optional<Completion> received_;
     std::optional<Flight> full_, scores_;
     std::optional<caliper_ui::UiCommandCall> waiting_, child_;
     std::optional<Edit> edit_;

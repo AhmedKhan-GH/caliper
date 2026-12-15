@@ -332,9 +332,8 @@ void Controller::poll(std::optional<Flight>& lane, cb::DataSources* sources, flo
             auto pair = match(flight.parent, flight.frame);
             if (pair && pair->square == square_ &&
                 pair->scores.tensor.element(0) == request.args.at("tag").get<double>()) {
-                history_.publish(request.evaluation_run, *pair);
-                live_ = std::move(pair);
-                scored_latest_ = flight.latest;
+                // Prepare the draw now. A routed action can still supersede this pair.
+                received_ = Completion{std::move(pair), request.evaluation_run, flight.latest};
                 accepted = true;
             }
         } else if (auto full = read_full(flight.frame); full && echoes(request, *full)) {
@@ -348,18 +347,36 @@ void Controller::poll(std::optional<Flight>& lane, cb::DataSources* sources, flo
     lane.reset();
 }
 
+void Controller::accept_scores() {
+    history_.publish(received_->run, *received_->pair);
+    live_ = std::move(received_->pair);
+    scored_latest_ = received_->latest;
+    received_.reset();
+}
+
+void Controller::revoke_scores() {
+    child_.reset();
+    if (scores_) scores_->revoked = true;
+    if (received_) {
+        received_.reset();
+        next_ = shown_;
+        wanted = current;
+    }
+}
+
 bool Controller::needs_scores() const {
     // A replacement can need scores while the previous request still occupies the lane.
     if (!work_) return false;
-    if (!live_ || live_->full->id != work_->id || square_ != live_->square) return true;
+    const auto& pair = received_ ? received_->pair : live_;
+    if (!pair || pair->full->id != work_->id || square_ != pair->square) return true;
     // The scores reply can itself advance the cursor to the step it covers.
-    return scored_latest_ != cursor_.latest && live_->scores.step != cursor_.latest;
+    const auto latest = received_ ? received_->latest : scored_latest_;
+    return latest != cursor_.latest && pair->scores.step != cursor_.latest;
 }
 
 void Controller::change_square(int square) {
     square_ = square;
-    child_.reset();
-    if (scores_) scores_->revoked = true;
+    revoke_scores();
     if (!cursor_.live || !live_ || !writable_ || pad_stopped_ || evidence_stopped_) return;
     // Reopen alone needs no command. The first Square change can reuse
     // the retained model input without creating a pad edit.
@@ -379,10 +396,9 @@ bool Controller::updating() const {
 
 void Controller::replace() {
     if (full_) full_->revoked = true;
-    if (scores_) scores_->revoked = true;
+    revoke_scores();
     work_.reset();
     waiting_.reset();
-    child_.reset();
     need_full_ = false;
     invalidated = true;
 }
@@ -410,10 +426,7 @@ bool Controller::begin(cb::DataSources* sources,
     if (!pad_stopped && pad_stopped_) need_full_ = has_ink_;
     pad_stopped_ = pad_stopped;
     evidence_stopped_ = evidence_stopped;
-    if (evidence_stopped) {
-        if (scores_) scores_->revoked = true;
-        child_.reset();
-    }
+    if (evidence_stopped) revoke_scores();
     if (square_size(square) && square_ != square) change_square(square);
     // A scores request can own the live result before the first pad edit.
     const bool discover = !revision_ && !work_;
@@ -423,7 +436,9 @@ bool Controller::begin(cb::DataSources* sources,
     }
     poll(full_, sources, dt);
     poll(scores_, sources, dt);
-    auto selected = cursor.live ? live_ : history_.at(cursor.step, next_);
+    // Scrub retires live actions. A valid completion still belongs to the run.
+    if (!cursor.live && received_) accept_scores();
+    auto selected = cursor.live ? (received_ ? received_->pair : live_) : history_.at(cursor.step, next_);
     const bool missing = !cursor.live && !selected;
     if (missing) selected = shown_;
     // Pin the candidate across draws. New live work cannot outrun its upload.
@@ -611,6 +626,10 @@ bool Controller::ready(const Placements& places) const {
 }
 
 void Controller::stage(Placements& places) {
+    // Intake can span frames. Wait for the input decision, independent of uploads.
+    if (received_ && std::none_of(places.begin(), places.end(), [](const auto& item) {
+            return item.second.active() && item.second.pending();
+        })) accept_scores();
     if (invalidated) {
         for (auto& [id, place] : places) place.discard();
     } else if (ready(places) && std::any_of(places.begin(), places.end(),
@@ -628,7 +647,7 @@ void Controller::stage(Placements& places) {
 }
 
 std::optional<Request> Controller::submit(const std::string& panel) {
-    if (invalidated || current != wanted || !writable_ || !cursor_.live || pad_stopped_) return {};
+    if (received_ || invalidated || current != wanted || !writable_ || !cursor_.live || pad_stopped_) return {};
     const bool child = panel == bindings.evidence;
     if (!child && panel != bindings.pad) return {};
     auto& lane = child ? scores_ : full_;

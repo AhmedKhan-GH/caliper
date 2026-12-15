@@ -830,9 +830,28 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     });
     reply(old_size, 26);
     ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    auto retained = [&](const Runtime::UiPanelCommand& expected) {
+        History reopened(group, history);
+        reopened.refresh(group);
+        const auto pair = reopened.at(26);
+        REQUIRE(pair);
+        CHECK(pair->scores.id == expected.command.evaluation_id);
+    };
+    SUBCASE("Square release with the normal service budget") {}
+    SUBCASE("Square release still with the worker at the first vote") {
+        wait.clock.on_await = [](auto) { return false; };
+        surface.until([&] {
+            REQUIRE(draw().empty());
+            CHECK(state("square_size") == 6);
+            retained(replacement);
+            return true;
+        });
+        wait.clock.on_await = nullptr;
+    }
     surface.until([&] {
         REQUIRE(draw().empty());
         visible(replacement);
+        retained(replacement);
         return state("square_size") == 3;
     });
     auto resized = request(group.evidence);
@@ -840,6 +859,14 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
     CHECK(resized.command.parent_evaluation == b);
     CHECK(resized.command.args.at("expand").at("occlude").at("size") == 3);
     visible(replacement);
+    auto cursor = history.cursor();
+    cursor.live = false;
+    cursor.step = 26;
+    REQUIRE(history.set_cursor(cursor).step == 26);
+    settle(25);
+    visible(replacement);
+    cursor.live = true;
+    history.set_cursor(cursor);
     reply(resized, 26);
     surface.until([&] {
         REQUIRE(draw().empty());
@@ -848,6 +875,7 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
             return false;
         }
         visible(resized);
+        retained(resized);
         for (const auto& panel : bp.panels) CHECK(runtime.ui_panel_output(panel.id)->published);
         return true;
     });
@@ -957,6 +985,24 @@ TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pa
         REQUIRE(p.history.set_cursor(cursor).step == 10);
         p.begin(3);
         CHECK(p.input(group.evidence).props["stroke"]["missing"] == true);
+    }
+    SUBCASE("A second Square change supersedes a same-step reply at intake") {
+        p.history.append_view(group.scores.catalog, 14,
+            scores(cmd.evaluation_id, id('b'), 14, 3, -3.0f, cmd.args.at("tag").get<float>()));
+        *request->receipt = true;
+        p.begin(3);
+        auto release = p.input(group.evidence, true);
+        release.states["square_size"] = 3;
+        change.state_writes = {{"square_size", 5.0}};
+        pen.intake(release, change, -1);
+        REQUIRE(pen.writes.size() == 1);
+        Controller::Placements places;
+        pen.stage(places);
+        History reopened(group, p.history);
+        reopened.refresh(group);
+        const auto pair = reopened.at(14);
+        REQUIRE(pair);
+        CHECK(pair->scores.id == id('c'));
     }
     SUBCASE("An accepted refresh survives a later packet") {
         // Only the new map has a low cell. The old map and its scale are flat.
