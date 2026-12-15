@@ -231,6 +231,15 @@ add_test(NAME caliper_audio_wire_tests COMMAND caliper_tests --test-suite=audio)
 set_tests_properties(caliper_audio_wire_tests PROPERTIES RUN_SERIAL TRUE ENVIRONMENT
     "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_audio_wire_tests")
 
+# Desktop miniaudio playback engine tests (headless under CALIPER_AUDIO_BACKEND=null).
+if(TARGET caliper_audio_engine)
+    add_executable(test_audio_engine test_main.cpp test_audio_engine.cpp)
+    target_link_libraries(test_audio_engine PRIVATE caliper_audio_engine doctest::doctest)
+    set_target_properties(test_audio_engine PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_test(NAME test_audio_engine COMMAND test_audio_engine)
+    set_tests_properties(test_audio_engine PROPERTIES LABELS "audio" RUN_SERIAL TRUE TIMEOUT 60)
+endif()
+
 # The scene core (src/host/scene): the store, matrices, cameras, fits, compiled draw lists
 # and picks, and the camera press of a scene's picture (src/host/live/camera_drag.h),
 # headless and with no GPU, and the fixture draw lists through the graphics
@@ -255,6 +264,7 @@ add_test(NAME caliper_scene_tests COMMAND caliper_scene_tests)
 add_executable(caliper_ui_tests
     test_main.cpp
     ui_piece/test_ui_piece.cpp
+    ui_piece/test_ui_audio.cpp
     ui_piece/test_ui_limits_recovery.cpp
     ui_piece/test_ui_anim.cpp
     ui_piece/test_ui_area.cpp
@@ -274,6 +284,8 @@ set_target_properties(caliper_ui_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_R
 sternbild_tokens_copy_assets(caliper_ui_tests FONTS_DIR "$<TARGET_FILE_DIR:caliper_ui_tests>/assets/fonts")
 add_test(NAME caliper_ui_tests COMMAND caliper_ui_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_ui_tests PROPERTIES LABELS "ui;ui_parity" RUN_SERIAL TRUE)
+add_test(NAME test_ui_audio COMMAND caliper_ui_tests --test-suite=ui_audio)
+set_tests_properties(test_ui_audio PROPERTIES LABELS "ui;audio" RUN_SERIAL TRUE)
 
 # 2,000-frame soak test across all MNIST exemplar UI pieces: verifies zero refusals
 # and flat post-GC Luau VM heap after warmup.
@@ -645,7 +657,7 @@ if(TARGET caliper)
         if(APPLE)
             add_test(NAME caliper_app_live_controls
                      COMMAND caliper_tests "--test-case=app: the hidden app's run bar*")
-            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240 COST 23
+            set_tests_properties(caliper_app_live_controls PROPERTIES LABELS "cli;live" TIMEOUT 240 COST 23 RESOURCE_LOCK gpu
                 ENVIRONMENT "${_api_env}"
                 SKIP_REGULAR_EXPRESSION "run skipped: no GPU")
         endif()

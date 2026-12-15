@@ -145,7 +145,7 @@ fs.writeFileSync(path.join(dist, 'blueprint.html'),
   blueprintTemplate.replace('/*@FONTS@*/', () => fonts).replace('/*@SCRIPT@*/', () => blueprintScript));
 
 if (process.argv.includes('--test')) {
-  for (const name of ['text-params', 'blueprint-colormaps', 'replay']) {
+  for (const name of ['text-params', 'blueprint-colormaps', 'replay', 'audio-player']) {
     const nodeTest = at(`test-dist/${name}.mjs`);
     await esbuild.build({
       bundle: true, platform: 'node', format: 'esm', logLevel: 'warning',

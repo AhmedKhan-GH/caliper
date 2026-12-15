@@ -54,13 +54,18 @@ public:
     // the panel's active state map.
     bool feed_state(const char* state_json);
 
+    // Updates browser WebAudio state from JSON {enabled, playing, position_s,
+    // active_source, clips: {<slot>: {sample_rate, channels, frames, duration_s}}}.
+    bool feed_audio(const char* audio_json);
+
     // Executes and renders one frame inside [content_min, content_max], applies
     // any emitted state, pick, and cursor writes locally, populates the output
     // parameters, and updates stats_json(). Returns true if published diagnostics changed.
     bool draw(ImVec2 content_min, ImVec2 content_max, float dt, float pixel_scale,
               std::vector<caliper_ui::UiStateWrite>* state_writes_out,
               std::optional<caliper_ui::UiPickWrite>* pick_write_out = nullptr,
-              std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out = nullptr);
+              std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out = nullptr,
+              std::vector<caliper_ui::UiAudioAction>* audio_actions_out = nullptr);
 
     std::string cursor_json() const;
     const std::string& stats_json() const { return stats_json_; }
@@ -96,6 +101,7 @@ private:
     std::uint64_t source_revision_ = 0;
     std::optional<std::int64_t> step_;
     caliper_ui::UiCursorInfo cursor_;
+    caliper_ui::UiAudioInfo audio_;
     bool can_evaluate_ = true;
     std::optional<std::string> run_state_;
     caliper_ui::UiPanelDrawOutput last_output_;

@@ -286,6 +286,28 @@ struct UiCursorWrite {
     std::int64_t delta = 0;
 };
 
+struct UiAudioClipMeta {
+    std::uint32_t sample_rate = 0;
+    std::uint32_t channels = 0;
+    std::uint64_t frames = 0;
+    double duration_s = 0.0;
+};
+
+struct UiAudioInfo {
+    bool enabled = false;
+    bool playing = false;
+    double position_s = 0.0;
+    std::string active_source;
+    std::map<std::string, UiAudioClipMeta> clips;
+};
+
+struct UiAudioAction {
+    enum class Kind { play, pause, seek };
+    Kind kind = Kind::play;
+    std::string source;
+    double seconds = 0.0;
+};
+
 struct UiCommandCall {
     std::string name;
     nlohmann::json args = nlohmann::json::object();
@@ -355,6 +377,7 @@ struct UiFrameInput {
     std::uint64_t picks_global_version = 0;
     std::uint64_t picks_next_seq = 0;
     UiCursorInfo cursor;
+    UiAudioInfo audio;
 };
 
 struct UiSliderOptions {
@@ -1602,6 +1625,7 @@ struct UiFrameResult {
     std::optional<UiPickData> hover_pick;
     std::vector<UiHoverWrite> hover_writes;
     std::vector<UiCursorWrite> cursor_writes;
+    std::vector<UiAudioAction> audio_actions;
     // Outbound commands queued by cmd.run(name, args?). Empty when input.viewer_only is true.
     std::vector<UiCommandCall> commands;
     std::size_t commands_queued = 0;

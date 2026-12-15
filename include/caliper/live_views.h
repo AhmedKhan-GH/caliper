@@ -135,9 +135,9 @@ typedef struct CaliperLiveSnapshot {
     /** The publish counter of the producer for this view. */
     uint64_t             seq;
     /**
-     * The time of the snapshot in the clock of the viewer, which is `CLOCK_UPTIME_RAW` on Apple.
-     * A producer on the same machine stamps with that clock, and a network source maps the stamps
-     * of the producer into it. The value 0 means unknown.
+     * The time of the snapshot in the viewer's clock, which is `CLOCK_UPTIME_RAW` on Apple.
+     * A shared-memory producer uses that clock. The value 0 means unknown.
+     * Use `CALIPER_LIVE_APPLY_STAMP_RELATIVE` when the source maps stamps for relative timing.
      */
     uint64_t             stamp_ns;
     /**
@@ -177,7 +177,7 @@ typedef struct CaliperLiveViewInfo {
     uint64_t    dropped;
     /** The `seq` of the last applied snapshot. */
     uint64_t    seq;
-    /** The `stamp_ns` of the last applied snapshot. */
+    /** The `stamp_ns` of the last applied snapshot, or 0 when the stamp in the viewer clock is unknown. */
     uint64_t    stamp_ns;
     /** The CPU wall time of the last apply in milliseconds. */
     double      last_apply_ms;

@@ -1843,6 +1843,7 @@ void BlueprintPage::shutdown() {
     if (impl_->settings) impl_->settings->set_on_change(nullptr);
     impl_->settings = nullptr;
     impl_->builder.reset();
+    if (impl_->runtime) impl_->runtime->shutdown_audio();
     impl_->runtime.reset();
     impl_->source.reset();
     impl_->bound = nullptr;

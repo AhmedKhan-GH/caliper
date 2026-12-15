@@ -142,12 +142,14 @@ class SubQueue:
     announced "scene_pieces"), a batch with a piece
     route goes as the RESOURCE versions of its scene program followed by the SCENE_UPDATE in the
     piece form, one frame after the other (caliper._scene_pieces)."""
-    __slots__ = ("sub", "view", "interval", "state", "pending", "last", "transforms", "classes",
-                 "pieces", "piece_form")
+    __slots__ = ("sub", "view", "view_id", "interval", "state", "pending", "last", "transforms",
+                 "classes", "pieces", "piece_form")
 
-    def __init__(self, sub: int, view: str, interval: float, piece_form: bool = False):
+    def __init__(self, sub: int, view: str, interval: float, piece_form: bool = False,
+                 view_id: int | None = None):
         self.sub = sub
         self.view = view
+        self.view_id = view_id
         self.interval = interval
         self.piece_form = piece_form
         self.state: collections.deque = collections.deque()   # sent first, in order, never dropped
@@ -279,12 +281,29 @@ class SceneRoute:
     def __init__(self, ring):
         self.ring = ring
         self.lock = threading.Lock()
-        self.watch: dict[str, int] = {}               # scene -> open subscriptions
-        self.subs: dict[str, dict] = {}               # scene -> {(link, sub): SubQueue}
-        self.pending: list = []                       # items in flight, in call order (under lock)
-        self.held: dict[str, dict] = {}               # scene -> {(path, part): newest stamped Batch}
+        self.watch: dict[tuple[str, int | None], int] = {}  # (scene, view_id) -> open subscriptions
+        self.subs: dict[str, dict] = {}                     # scene -> {(link, sub): SubQueue}
+        self.pending: list = []                             # (item, view_id) in flight, in call order (under lock)
+        self.held: dict[tuple[str, int | None], dict] = {}  # (scene, view_id) -> {(path, part): newest stamped Batch}
         self.counters = collections.Counter()
-        self.native_wait = None                       # native sender: a scene frame is waiting
+        self.native_wait = None                             # native sender: a scene frame is waiting
+
+    def _active_view_id(self, name: str, *, locked: bool = False) -> tuple[bool, int | None]:
+        """(live, view_id) for scene ``name`` in ``ring.views``. When the ring has no
+        registry (unit tests with a stub ring), returns ``(True, None)``."""
+        ring = self.ring
+        views = getattr(ring, "views", None)
+        if views is None:
+            return True, None
+        ring_lock = getattr(ring, "lock", None) if locked else None
+        if ring_lock is not None:
+            with ring_lock:
+                v = views.get(name)
+        else:
+            v = views.get(name)
+        if v is None or v.kind != KIND_SCENE:
+            return False, None
+        return True, v.id
 
     # -- the training thread ---------------------------------------------------------
     def ensure(self, st: SceneState) -> None:
@@ -299,18 +318,35 @@ class SceneRoute:
                 ring._wake()
             return
         with ring.lock:
-            v = SceneViewState(st.name, ring._next_id, st)
-            ring._next_id += 1
-            ring.views[st.name] = v
-            ring.views_version += 1
+            v = ring.views.get(st.name)
+            if v is not None and getattr(v, "scene", None) is st:
+                if v.version != st.version:
+                    v.version = st.version
+                    ring.views_version += 1
+                else:
+                    return
+            else:
+                v = SceneViewState(st.name, ring._next_id, st)
+                ring._next_id += 1
+                ring.views[st.name] = v
+                ring.views_version += 1
         ring._wake()
 
     def watched(self, name: str) -> bool:
-        return name in self.watch
+        if not self.watch:
+            return False
+        live, view_id = self._active_view_id(name)
+        if not live:
+            return False
+        with self.lock:
+            return (name, view_id) in self.watch
 
     def queue(self, item) -> None:
+        live, view_id = self._active_view_id(item.scene)
+        if not live:
+            return
         with self.lock:
-            self.pending.append(item)
+            self.pending.append((item, view_id))
         self.counters["queued"] += 1
         self.ring._wake()
 
@@ -327,22 +363,28 @@ class SceneRoute:
             return False
         with self.lock:
             done, left, blocked = [], [], set()
-            for item in self.pending:
-                if item.scene in blocked or not item.ready():
-                    blocked.add(item.scene)
-                    left.append(item)
+            for entry in self.pending:
+                item, view_id = entry
+                skey = (item.scene, view_id)
+                if skey in blocked or not item.ready():
+                    blocked.add(skey)
+                    left.append(entry)
                 else:
-                    done.append(item)
+                    done.append(entry)
             self.pending = left
-        for item in done:
+        for item, view_id in done:
             if not finish(item):
                 self.counters["refused"] += 1
                 continue
             st = SCENES.get(item.scene)
             if st is None:
                 continue                              # removed meanwhile
+            live, active_id = self._active_view_id(item.scene, locked=True)
+            if not live or active_id != view_id:
+                continue                              # removed or replaced meanwhile
+            skey = (item.scene, view_id)
             if isinstance(item, Clear):
-                h = self.held.get(item.scene, {})
+                h = self.held.get(skey, {})
                 for key in [k for k in h if item.removes(k[0], False)]:
                     del h[key]
             elif isinstance(item, Batch):
@@ -351,13 +393,15 @@ class SceneRoute:
                     if st.cameras.get(item.path) is not item:
                         continue                      # a newer camera replaced it, or a clear
                 elif not item.static:
-                    h = self.held.setdefault(item.scene, {})
+                    h = self.held.setdefault(skey, {})
                     old = h.get(key)
                     if old is None or old.seq < item.seq:
                         h[key] = item
                 elif st.static.get(key) is not item:
                     continue                          # a newer static batch replaced it, or a clear
             for (link, _sub), q in list(self.subs.get(item.scene, {}).items()):
+                if q.view_id != view_id:
+                    continue
                 if q.offer(item):
                     link.stats["scene_superseded"] += 1
                 link.wake.set()
@@ -366,16 +410,40 @@ class SceneRoute:
         return bool(left)
 
     def _drop_gone(self) -> None:
-        for name in [n for n in self.held if n not in SCENES]:
-            del self.held[name]
+        if not self.held:
+            return
+        for skey in list(self.held):
+            name, view_id = skey
+            live, active_id = self._active_view_id(name, locked=True)
+            if name not in SCENES or not live or active_id != view_id:
+                del self.held[skey]
 
     def join(self, link, s) -> None:
         """A subscription to a scene opened: queue the scene's state for it."""
         st = SCENES.get(s.view)
         if st is None:
             return
+        view_id = getattr(s, "view_id", None)
+        ring = self.ring
+        views = getattr(ring, "views", None)
+        if views is not None:
+            ring_lock = getattr(ring, "lock", None)
+            if ring_lock is not None:
+                with ring_lock:
+                    v = views.get(s.view)
+            else:
+                v = views.get(s.view)
+            if v is None or v.kind != KIND_SCENE:
+                return
+            scene = getattr(v, "scene", None)
+            if scene is not None and scene is not st:
+                return
+            if view_id is not None and v.id != view_id:
+                return
+            view_id = v.id
         q = SubQueue(s.sub, s.view, s.interval,
-                     _wire.CAP_SCENE_PIECES in getattr(link, "caps", ()))
+                     _wire.CAP_SCENE_PIECES in getattr(link, "caps", ()),
+                     view_id=view_id)
         q.state.append(_wire.SceneClear(s.sub, s.view, st.seq, time.monotonic_ns(), "",
                                         reset=True, state=True))
         late = []
@@ -391,7 +459,7 @@ class SceneRoute:
             if group:
                 q.state.extend(_transforms(s.sub, s.view, group, static, True))
         items = dict(st.static)
-        for key, b in self.held.get(s.view, {}).items():
+        for key, b in self.held.get((s.view, view_id), {}).items():
             if key not in items or items[key].seq < b.seq:
                 items[key] = b
         for path, b in list(st.cameras.items()):
@@ -406,26 +474,31 @@ class SceneRoute:
                 late.append(b)                         # the pump offers it once its copy is done
         if late:
             with self.lock:
-                known = set(map(id, self.pending))
-                self.pending.extend(b for b in late if id(b) not in known)
+                known = {id(it) for it, _ in self.pending}
+                self.pending.extend((b, view_id) for b in late if id(b) not in known)
         scenes = link.scenes
         if scenes is None:
             scenes = link.scenes = LinkScenes()
         scenes.subs[s.sub] = q
         self.subs.setdefault(s.view, {})[(link, s.sub)] = q
-        self.watch[s.view] = self.watch.get(s.view, 0) + 1
+        key = (s.view, view_id)
+        with self.lock:
+            self.watch[key] = self.watch.get(key, 0) + 1
         self.counters["joined"] += 1
         link.wake.set()
         self.ring._wake()
 
     def leave(self, link, s) -> None:
         subs = self.subs.get(s.view)
-        if subs is not None and subs.pop((link, s.sub), None) is not None:
-            n = self.watch.get(s.view, 1) - 1
-            if n > 0:
-                self.watch[s.view] = n
-            else:
-                self.watch.pop(s.view, None)
+        q = subs.pop((link, s.sub), None) if subs is not None else None
+        if q is not None:
+            key = (s.view, q.view_id)
+            with self.lock:
+                n = self.watch.get(key, 1) - 1
+                if n > 0:
+                    self.watch[key] = n
+                else:
+                    self.watch.pop(key, None)
             if not subs:
                 del self.subs[s.view]
         if link.scenes is not None:

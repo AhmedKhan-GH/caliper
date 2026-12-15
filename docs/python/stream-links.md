@@ -34,16 +34,16 @@ The server binds to `127.0.0.1` on an available port (or a specific `port=`), ge
 
 ### Stream Listing
 
-While `caliper.serve()` listens, it writes a stream file `streams/<pid>.json` with mode `0600` inside a mode `0700` folder under the Caliper data directory ([Folders and Environment](../reference/folders-and-environment.md)). The server removes that file when it closes.
+The server writes one JSON file with mode `0600` in `streams/` under the [Caliper data directory](../reference/folders-and-environment.md). Only the owner can access this folder (mode `0700`). On Linux, the file name includes the session ID. Other platforms use `<pid>.json`. The server removes the file on close.
 
 The Caliper App `F4` session list reads `streams/` and displays each active stream with state `stream`. Caliper Viewer (`caliper-viewer`) does not list stream files. The app accepts a stream file only when all four checks pass:
 
 - The file belongs to the same user with no group or world read bits.
-- The file was written on this computer.
-- The listed process ID still runs.
+- The hostname matches the name of this computer. On Linux, the boot ID and the network namespace must also match.
+- On Linux, the server holds the file lock. On macOS, the process ID and start time identify a live process.
 - The link targets `127.0.0.1` on the recorded port.
 
-Stale stream files from exited processes are removed automatically on the next listing.
+The app removes stale files when it lists streams. Linux readers skip version 1 records because these records have no lock. To attach to an older server, use its stream link.
 
 ### Link Forms
 

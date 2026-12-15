@@ -1453,6 +1453,10 @@ def drive(args) -> dict:
         "shot app_interaction",
         f"touch {g_cm_done}",
         f"wait-file {g_bar_go}",
+        # At the default size the accuracy plot is below the matrix. The scrollbar
+        # thumb is 12 logical points from the panel's right edge. If both plots fit,
+        # the same drag stays in the right padding.
+        "drag panel:mnist_ctrl -12 0.35 to panel:mnist_ctrl -12 0.95 steps 12",
         # Direct click on a per-class accuracy bar (digit ~7) -> selects that class across all predictions!
         "click ui:mnist_ctrl:Per-Class_Probe_Accuracy_(%) 0.79 0.52",
         "wait 6",
@@ -1461,6 +1465,8 @@ def drive(args) -> dict:
         "shot app_instrument",
         f"touch {g_bar_done}",
         f"wait-file {g_resume_go}",
+        # Drag the lowered thumb back up to reach the run controls.
+        "drag panel:mnist_ctrl -12 0.85 to panel:mnist_ctrl -12 0.25 steps 12",
         "click ui:mnist_ctrl:Resume",
         "cards 1",
         f"touch {g_resume_card}",
