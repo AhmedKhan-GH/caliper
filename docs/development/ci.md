@@ -37,7 +37,9 @@ The app uses Metal for the instrument page comparisons. An exit code of 77 fails
 
 Before a merge, the lead runs the eight [local real-model acceptance suites](testing.md#local-real-model-gate) with `CALIPER_REQUIRE_GPU=1` on a Mac with Metal. Every suite must pass, and a skip fails the gate. The pull request records each result.
 
-The macOS agent and parity job supplies native interpretation fixtures and WebAssembly views in both lanes. Layout, hover, and selection checks run in the merge lane. The merge lane also compares Caliper Web's instrument page with the app: two native tools draw recorded instruments with the app's runtime, and the page draws the same `page.snapshot` answers with that runtime in the module. The nightly lane compares the other native captures with headless SwiftShader output. It sets `CALIPER_REQUIRE_PARITY_APP=1`, thus missing fixtures or Metal fail the comparison. It uploads parity metrics and failure captures.
+The macOS build job supplies native interpretation fixtures and WebAssembly views in both lanes. The merge lane checks interpretation layout, hover, and selection. The Browser views workflow checks instrument page startup on SwiftShader in the merge lane.
+
+The nightly macOS job compares native captures with browser output on SwiftShader. Two CTest entries draw the dashboard and UI fixtures on Metal and write the `page.snapshot` answers beside the captures. The browser draws those answers with the app's runtime in the module. The job sets `CALIPER_REQUIRE_PARITY_APP=1`, and missing fixtures or Metal fail the comparison. The job uploads parity metrics and failure captures.
 
 The nightly lane also runs the browser memory soak on the machine’s GPU. The other nightly browser job uses SwiftShader and Canvas 2D. An owner must inspect each nightly failure before the next merge.
 
@@ -56,7 +58,7 @@ Both platforms in `.github/workflows/build.yml` use these core steps. The extern
 2. Restore the shared LibTorch cache at `~/.cache/caliper/libtorch` and initialize `sccache`.
 3. Configure with `cmake --preset release`, `sccache` launchers, and external probe directories (`CALIPER_SDK_PROBE_DIR`, `CALIPER_EMBED_PROBE_DIR`, `CALIPER_CPP_PROBE_DIR`).
 4. Build with `cmake --build cmake-build-release --parallel`. The core build compiles no instruments.
-5. Run CTest with `-LE '^(nightly|manual)$'` for the merge lane or `-L '^nightly$'` for the nightly lane.
+5. Run CTest with `-LE '^(nightly|manual)$'` for the merge lane or `-L '^nightly$'` for the nightly lane. The nightly pixel comparison step runs the dashboard and UI parity entries separately.
 6. Upload `Testing/Temporary/LastTest.log` on failure.
 7. Install Caliper SDK and build external instruments with `scripts/build_instruments_against_sdk.sh`, which builds `examples/hello_world` and, when LibTorch is enabled in Caliper SDK, `examples/mnist`, then run `caliper new starter-check` and build and test that project against the installed Caliper SDK.
 8. Print `sccache --show-stats`.

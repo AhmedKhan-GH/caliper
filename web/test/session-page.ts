@@ -96,6 +96,62 @@ export async function areaPixels(page: Page, w: number, h: number): Promise<Uint
   return out;
 }
 
+type Draws = Record<string, { step: number; draws: number; instances: number }>;
+
+/** Copies the whole instrument during a publish whose programs drew the recorded frame. */
+export async function captureProgramFrame(page: Page, draws: Draws, width: number, height: number) {
+  const shot = await page.evaluate(({ draws, width, height }) => new Promise<{ pixels: string; stats: Json }>((resolve, reject) => {
+    const stats = (globalThis as any).M.caliperStats;
+    const source = document.querySelector<HTMLCanvasElement>('#c')!;
+    const copy = document.createElement('canvas');
+    copy.width = width;
+    copy.height = height;
+    const ctx = copy.getContext('2d', { willReadFrequently: true })!;
+    let last: Json = {}, previousFrame = -1, raw = stats.page as string;
+    let previous = new Map<string, number>();
+    const restore = () => Object.defineProperty(stats, 'page', { configurable: true, enumerable: true, writable: true, value: raw });
+    const timeout = window.setTimeout(() => {
+      restore();
+      reject(new Error(`No frame with the app's program draws. Browser: ${JSON.stringify(last.programs)}. App: ${JSON.stringify(draws)}`));
+    }, 120_000);
+
+    Object.defineProperty(stats, 'page', {
+      configurable: true,
+      enumerable: true,
+      get: () => raw,
+      set: (value: string) => {
+        raw = value;
+        last = JSON.parse(value);
+        const frame = last.frames as number;
+        if (frame === previousFrame) return;
+        const programs = new Map<string, Json>((last.programs as Json[]).map((p) => [p.id, p]));
+        const elapsed = frame - previousFrame;
+        const matched = previousFrame >= 0 && Object.entries(draws).every(([id, expected]) => {
+          const current = programs.get(id);
+          return current?.draw?.state === 'running' && current.draw.resource_step === expected.step &&
+            current.draw.draws === expected.draws && current.draw.instances === expected.instances &&
+            current.frames - (previous.get(id) ?? Infinity) === elapsed;
+        });
+        previous = new Map([...programs].map(([id, p]) => [id, p.frames]));
+        previousFrame = frame;
+        if (!matched) return;
+
+        const [x, y] = last.area.map(Math.round);
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(source, x, y, width, height, 0, 0, width, height);
+        const rgba = ctx.getImageData(0, 0, width, height).data;
+        if (rgba[3] !== 255) return;
+        const chunks: string[] = [];
+        for (let i = 0; i < rgba.length; i += 0x8000) chunks.push(String.fromCharCode(...rgba.subarray(i, i + 0x8000)));
+        window.clearTimeout(timeout);
+        restore();
+        resolve({ pixels: btoa(chunks.join('')), stats: last });
+      },
+    });
+  }), { draws, width, height });
+  return { web: new Uint8Array(Buffer.from(shot.pixels, 'base64')), stats: shot.stats };
+}
+
 export function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
   const table = Array.from({ length: 256 }, (_, n) => {
     let c = n;

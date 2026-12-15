@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Expect } from '../../web/node_modules/@playwright/test/index';
-import { appSideMissing, recordParityMetrics, REPO, WEB, serve } from '../../web/test/util.js';
-import { mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from '../../web/test/blueprint-mock.js';
+import { appSideMissing, decodePng, recordParityMetrics, REPO, WEB, serve } from '../../web/test/util.js';
+import { mockApp, openBlueprint, PAGE_CANVAS, pageState, VIEWS_FILES, type MockApp } from '../../web/test/blueprint-mock.js';
 import { ColorStats, pixelDeltaE, sameColor, DELTA_E_JND } from '../../web/test/color.js';
 
 // The rules of web/test/draw_parity.spec.ts, without a bloom: an interior pixel has the same color in
@@ -187,40 +187,41 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
     }
   });
 
+  const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
+  const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
+  const pageSnapshot = (id: string, info: Parameters<typeof appSideMissing>[0]) => {
+    const file = path.join(fixture, id + '.snapshot.json');
+    if (!fs.existsSync(file) || !VIEWS_FILES.every((f) => fs.existsSync(path.join(wasm, f))))
+      appSideMissing(info, 'the native page snapshot or the WebAssembly views are absent');
+    const snapshot = fs.readFileSync(file, 'utf8');
+    const { instrument, open_in_app } = JSON.parse(snapshot).result;
+    return (args: Record<string, unknown>) => args.known_blueprint && args.known_frame
+      ? { id: 'unchanged', ok: true, result: { instrument, open_in_app, blueprint_version: args.known_blueprint, frame_version: args.known_frame } }
+      : snapshot;
+  };
+
   for (const [id, count, rows] of [['graph', 4, 1], ['examples_0', 200, 8], ['examples_1', 200, 8], ['logits', 10, 1]] as const) {
     test(`the browser ${id} panel fits its orthographic layout and label bounds`, async ({ page }, info) => {
       test.skip(info.project.name === 'canvas2d', 'Piece draws require WebGPU.');
-      const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
-      const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
-      const available = fs.existsSync(path.join(fixture, `${id}.viewer.json`)) && VIEWS_FILES.every((f) => fs.existsSync(path.join(wasm, f)));
-      if (!available) appSideMissing(info, 'the native layout fixture or the WebAssembly views are absent');
       test.setTimeout(120_000);
-      const program = JSON.parse(fs.readFileSync(path.join(fixture, `${id}.viewer.json`), 'utf8'));
-      for (const r of program.resources) { r.base64 = Buffer.from(r.bytes).toString('base64'); delete r.bytes; }
-      const blueprint = {
-        caliper_blueprint: 4, instrument: { title: 'Layout Test' },
-        panel: [{ id, primitive: 'scene', bind: {}, options: { labels: true, scale_bar: false } }],
-        program: [{ id, params: program.params }], layout: id,
-      };
-      const app: MockApp = { blueprints: { 'layout-test': blueprint }, data: { 'layout-test': {
-        [id]: ready(id, 'scene', { scene: null, programs: [program] }),
-      } }, requests: [] };
+      const app: MockApp = { snapshots: { 'layout-test': pageSnapshot(id, info) }, requests: [] };
       await mockApp(page, app, wasm);
       await page.setViewportSize({ width: 1600, height: 800 });
       await page.mouse.move(1, 1);
       await openBlueprint(page, 'layout-test');
-      const layout = () => page.evaluate((id) => {
-        const mount = (window as any).caliperBlueprint?.programs.mounts.get(id);
-        const canvas = (window as any).caliperBlueprint?.programs.canvasOf(id) as HTMLCanvasElement | undefined;
-        const rect = canvas?.getBoundingClientRect();
-        const stats = mount?.handle?.stats;
-        return { width: rect?.width ?? 0, height: rect?.height ?? 0, orbit: stats?.pageOrbit,
-          labels: JSON.parse(stats?.pageLabels ?? '[]') as [string, number, number, number, number][] };
-      }, id);
+      const layout = async () => {
+        const panel = (await pageState(page))?.page?.panels?.[id];
+        const rect = panel?.sceneRect;
+        return {
+          width: rect?.w ?? 0, height: rect?.h ?? 0, cameraMode: panel?.cameraMode,
+          labels: (panel?.labels ?? []).map((l: SceneLabel): [string, number, number, number, number] =>
+            [l.text, l.x0 - rect.x, l.y0 - rect.y, l.x1 - rect.x, l.y1 - rect.y]),
+        };
+      };
       await expect.poll(async () => (await layout()).labels.length, { timeout: 60_000 }).toBe(count);
       const check = async () => {
         const state = await layout();
-        expect(state.orbit).toBe('null');
+        expect(state.cameraMode).toBe('panzoom');
         expect(state.labels).toHaveLength(count);
         const ys = new Set(state.labels.map((l) => l[2]));
         expect(ys.size).toBe(rows);
@@ -245,10 +246,10 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
       const before = await check();
       await page.screenshot({ path: info.outputPath(`${id}-panel.png`) });
       await page.setViewportSize({ width: 1000, height: 640 });
-      await expect.poll(async () => (await layout()).width).toBeLessThan(before.width);
       await expect.poll(async () => {
         const s = await layout();
-        return s.labels.length === count && s.labels.every((l) => l[3] <= s.width && l[4] <= s.height);
+        return s.width > 0 && s.width < before.width && s.labels.length === count &&
+          s.labels.every((l) => l[3] <= s.width && l[4] <= s.height);
       }).toBe(true);
       await check();
       await page.screenshot({ path: info.outputPath(`${id}-resized.png`) });
@@ -257,118 +258,99 @@ export function registerInterpPieceTests(test: typeof import('../../web/node_mod
 
   test('the browser blueprint page shows pointer hover labels and preserves local picks', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'Piece draws require WebGPU.');
-    const fixture = process.env.CALIPER_INTERP_PIECES_OUT ?? path.join(REPO, 'cmake-build-release/tests/interp_pieces/out');
-    const wasm = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python/caliper/_web');
-    const available = fs.existsSync(path.join(fixture, 'hover.json')) && VIEWS_FILES.every((f) => fs.existsSync(path.join(wasm, f)));
-    if (!available) appSideMissing(info, 'the native hover fixture or the WebAssembly views are absent');
     test.setTimeout(120_000);
-    const program = JSON.parse(fs.readFileSync(path.join(fixture, 'hover.json'), 'utf8'));
+    const panel = 'graph_selected';
+    const snapshot = pageSnapshot(panel, info);
+    const hoverFile = path.join(fixture, 'hover.json');
+    if (!fs.existsSync(hoverFile)) appSideMissing(info, 'the native hover resource is absent');
+    const program = JSON.parse(fs.readFileSync(hoverFile, 'utf8'));
     expect(program.instance.manifest.draw.text.hover).toEqual({ anchor: 33, string_offset: 32 });
     expect(program.instance.manifest.draw.text.selected).toEqual({ anchor: 32, param: 'selected_node', string_offset: 32 });
-    for (const r of program.resources) { r.base64 = Buffer.from(r.bytes).toString('base64'); delete r.bytes; }
-    const panel = program.id as string;
-    const blueprint = {
-      caliper_blueprint: 4, instrument: { title: 'Hover Test' },
-      panel: [{ id: panel, primitive: 'scene', bind: {}, options: { labels: true, select: { state: 'selected_node', field: 'index' } } }],
-      program: [{ id: panel, params: { selected_node: { state: 'selected_node', default: 4 } } }], layout: panel,
-    };
-    const app: MockApp = { blueprints: { 'hover-test': blueprint }, data: { 'hover-test': {
-      [panel]: ready(panel, 'scene', { scene: null, programs: [program] }),
-    } }, requests: [] };
+    const app: MockApp = { snapshots: { 'hover-test': snapshot }, requests: [] };
     await mockApp(page, app, wasm);
     await page.setViewportSize({ width: 800, height: 640 });
     await page.mouse.move(1, 1);
     await openBlueprint(page, 'hover-test');
-    await page.waitForFunction((id) => {
-      const p = (window as any).caliperBlueprint?.debugState().programs[id]?.programs[0];
-      return p?.module === 'running' && p.frames > 0;
-    }, panel, { timeout: 60_000, polling: 'raf' });
-    const labels = () => page.evaluate((id) => {
-      const raw = (window as any).caliperBlueprint.programs.mounts.get(id)?.handle?.stats.pageLabels ?? '[]';
-      return (JSON.parse(raw) as [string, ...number[]][]).map((label) => label[0]);
-    }, panel);
-    await expect.poll(labels).toContain('label 36');
-    // The feature discs that the scan must find, from the fixture: the nodes of kind 1 (the `kind` field of
-    // `nodes`, after `position: vec4<f32>` and `index: u32`, at byte 20), less the selected one. node_fs of
-    // attribution_graph@1 draws a feature disc in palette[1], (0.25, 0.82, 0.65), which the mask below takes, and
-    // mixes the selected node with white by 0.65, which the mask leaves out.
+    const facts = async () => (await pageState(page))?.page;
+    const labels = async () => ((await facts())?.panels?.[panel]?.labels ?? []).map((l: SceneLabel) => l.text);
+    await expect.poll(labels, { timeout: 60_000 }).toContain('label 36');
+
+    // The fixture supplies every feature disc, less the selected one with a different color.
     const nodes = program.resources.find((r: { resource: string }) => r.resource === 'nodes');
-    const nodeBytes = Buffer.from(nodes.base64, 'base64');
-    const selected = blueprint.program[0].params.selected_node.default;
+    expect(nodes).toBeDefined();
+    const selected = program.params.selected_node;
+    const nodeBytes = Buffer.from(nodes.bytes);
     let discs = 0;
     for (let i = 0; i < nodes.count; ++i)
       if (nodeBytes.readUInt32LE(i * nodes.stride + 20) === 1 && i !== selected) ++discs;
-    // Feature discs have green pixels. Connected components give actual visible node centers.
-    // The later click proves the hovered node's ID without a synthetic hover parameter.
-    const scan = await page.evaluate(async ({ id, discs }) => {
-      const canvas = (window as any).caliperBlueprint.programs.canvasOf(id) as HTMLCanvasElement;
-      const probe = document.createElement('canvas'); probe.width = canvas.width; probe.height = canvas.height;
-      const context = probe.getContext('2d', { willReadFrequently: true })!;
-      const sample = () => {
-        context.drawImage(canvas, 0, 0);
-        const pixels = context.getImageData(0, 0, probe.width, probe.height).data;
-        const mask = new Uint8Array(probe.width * probe.height);
-        for (let i = 0; i < mask.length; ++i) {
-          const r = pixels[4 * i], g = pixels[4 * i + 1], b = pixels[4 * i + 2];
-          if (g > r + 45 && g > b + 20 && b > r + 60 && g > 100) mask[i] = 1;
-        }
-        const bounds = canvas.getBoundingClientRect(), found: { x: number; y: number; count: number }[] = [];
-        for (let i = 0; i < mask.length; ++i) {
-          if (!mask[i]) continue;
-          const todo = [i]; mask[i] = 0;
-          let x = 0, y = 0, count = 0;
-          while (todo.length) {
-            const p = todo.pop()!, px = p % probe.width, py = Math.floor(p / probe.width);
-            x += px; y += py; ++count;
-            for (const [nx, ny] of [[px - 1, py], [px + 1, py], [px, py - 1], [px, py + 1]]) {
-              if (nx < 0 || ny < 0 || nx >= probe.width || ny >= probe.height) continue;
-              const next = ny * probe.width + nx;
-              if (mask[next]) { mask[next] = 0; todo.push(next); }
-            }
-          }
-          found.push({ x: bounds.left + (x / count + 0.5) * bounds.width / probe.width,
-            y: bounds.top + (y / count + 0.5) * bounds.height / probe.height, count });
-        }
-        return found.sort((a, b) => b.count - a.count);
-      };
-      // Each component is a disc: the wait ends at a frame that shows every disc, and the frame cap is a hang guard.
-      let found: { x: number; y: number; count: number }[] = [];
-      for (let frame = 0; frame < 120; ++frame) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        found = sample();
-        if (found.length === discs) return { found, frame };
-      }
-      return { found, frame: -1 };
-    }, { id: panel, discs });
-    const centers = scan.found;
-    console.log(`[${info.project.name}] hover discs: ${centers.length} components of the mask, ${discs} feature discs in the ` +
-      `fixture, at frame ${scan.frame}; sizes ${centers.map((c) => c.count).join(', ')} px`);
-    expect(centers.length, `the components of the mask are the fixture's feature discs (sizes ${centers.map((c) => c.count).join(', ')} px)`)
-      .toBe(discs);
-    const hoverLabels = async () => (await labels()).filter((s) => /^label (3[2-9]|4[0-7])$/.test(s) && s !== 'label 36');
-    await page.mouse.move(centers[0].x, centers[0].y);
+    const canvas = page.locator(PAGE_CANVAS);
+    const scene = (await facts()).panels[panel].sceneRect;
+    const bounds = (await canvas.boundingBox())!;
+    const clip = { x: bounds.x + Math.round(scene.x), y: bounds.y + Math.round(scene.y),
+      width: Math.floor(scene.w), height: Math.floor(scene.h) };
+    let centers: { x: number; y: number; count: number }[] = [];
+    await expect.poll(async () => {
+      centers = featureDiscs(decodePng(await page.screenshot({ clip })));
+      return centers.length;
+    }, { timeout: 60_000 }).toBe(discs);
+    console.log(`[${info.project.name}] hover discs: ${centers.length} components of the mask, ${discs} feature discs in the fixture`);
+
+    const hoverLabels = async () => (await labels()).filter((s: string) => /^label (3[2-9]|4[0-7])$/.test(s) && s !== 'label 36');
+    const point = (i: number) => ({ x: clip.x + centers[i].x, y: clip.y + centers[i].y });
+    const a = point(0), b = point(1);
+    await page.mouse.move(a.x, a.y);
     await expect.poll(hoverLabels).toHaveLength(1);
     const first = (await hoverLabels())[0];
-    await page.mouse.move(centers[1].x, centers[1].y);
+    await page.mouse.move(b.x, b.y);
     await expect.poll(hoverLabels).toHaveLength(1);
     await expect.poll(async () => (await hoverLabels())[0]).not.toBe(first);
     const second = (await hoverLabels())[0];
-    expect(await page.evaluate(() => (window as any).caliperBlueprint.debugState().picks.length)).toBe(0);
-    expect(await page.evaluate(() => (window as any).caliperBlueprint.programs.localState)).toEqual({});
+    expect((await facts()).picks).toEqual({});
+    expect((await facts()).states.selected_node).toBe(selected);
     await page.screenshot({ path: info.outputPath('hover-node.png') });
     await page.mouse.move(1, 1);
     await expect.poll(hoverLabels).toHaveLength(0);
     expect(await labels()).toContain('label 36');
     await page.screenshot({ path: info.outputPath('hover-exit.png') });
-    await page.mouse.click(centers[1].x, centers[1].y);
-    await expect.poll(() => page.evaluate(() => (window as any).caliperBlueprint.debugState().picks.length)).toBe(1);
-    const picked = await page.evaluate(() => (window as any).caliperBlueprint.debugState().picks[0].detail);
+    await page.mouse.click(b.x, b.y);
+    await expect.poll(async () => Object.keys((await facts()).picks)).toEqual([panel]);
+    const picked = (await facts()).picks[panel];
     expect(second).toBe(`label ${32 + picked.item}`);
-    expect(picked.fields.index).toBe(picked.item);
-    expect(await page.evaluate(() => (window as any).caliperBlueprint.programs.localState.selected_node)).toBe(picked.item);
+    expect(Object.fromEntries(picked.program_fields).index).toBe(picked.item);
+    expect((await facts()).states.selected_node).toBe(picked.item);
     await page.mouse.move(1, 1);
-    const nodeLabels = async () => (await labels()).filter((s) => /^label (3[2-9]|4[0-7])$/.test(s));
-    await expect.poll(nodeLabels).toEqual([second]);
-    expect(app.requests.filter((r) => ['state.set', 'selection.set', 'trace.run'].includes(r.name))).toEqual([]);
+    await expect.poll(async () => (await labels()).filter((s: string) => /^label (3[2-9]|4[0-7])$/.test(s))).toEqual([second]);
+    expect(app.requests.filter((r) => !r.name.startsWith('GET ') && !['instrument.list', 'page.snapshot'].includes(r.name))).toEqual([]);
   });
+}
+
+interface SceneLabel { text: string; x0: number; y0: number; x1: number; y1: number }
+
+/** Finds the centers of the drawn feature discs by their visible color. */
+function featureDiscs({ width, height, data }: ReturnType<typeof decodePng>) {
+  const mask = new Uint8Array(width * height);
+  for (let i = 0; i < mask.length; ++i) {
+    const r = data[4 * i], g = data[4 * i + 1], b = data[4 * i + 2];
+    if (g > r + 45 && g > b + 20 && b > r + 60 && g > 100) mask[i] = 1;
+  }
+  const found: { x: number; y: number; count: number }[] = [];
+  for (let i = 0; i < mask.length; ++i) {
+    if (!mask[i]) continue;
+    const todo = [i];
+    mask[i] = 0;
+    let x = 0, y = 0, count = 0;
+    while (todo.length) {
+      const p = todo.pop()!, px = p % width, py = Math.floor(p / width);
+      x += px; y += py; ++count;
+      for (const [nx, ny] of [[px - 1, py], [px + 1, py], [px, py - 1], [px, py + 1]]) {
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const next = ny * width + nx;
+        if (!mask[next]) continue;
+        mask[next] = 0;
+        todo.push(next);
+      }
+    }
+    found.push({ x: x / count + 0.5, y: y / count + 0.5, count });
+  }
+  return found.sort((a, b) => b.count - a.count);
 }
