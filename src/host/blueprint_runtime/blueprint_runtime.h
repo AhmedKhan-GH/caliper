@@ -386,6 +386,11 @@ public:
     // A blueprint with no panels shows "No panels" over its instrument id; with a hint
     // (the builder's, in build mode), "No panels" over the hint instead.
     void set_empty_hint(std::string hint) { empty_hint_ = std::move(hint); }
+    // The page can hide leaves locally without changing the instrument or its piece hosts.
+    void set_layout_override(std::optional<caliper_builder::blueprint::LayoutNode> layout) {
+        layout_override_.emplace(std::move(layout));
+    }
+    void clear_layout_override() { layout_override_.reset(); }
 
     // Instruments (blueprint version 1, design/instruments.md). The runtime pushes
     // the picks and selections of its scene panels to `events` with the
@@ -611,6 +616,7 @@ private:
     BlueprintTabChoice tabs_;
     BlueprintColorKey key_;
     BlueprintLayout layout_;
+    std::optional<std::optional<caliper_builder::blueprint::LayoutNode>> layout_override_;
     std::string empty_hint_;
     std::function<float(const BlueprintPanelFrame&)> reserve_;
     std::function<void(const BlueprintPanelFrame&)> overlay_;
