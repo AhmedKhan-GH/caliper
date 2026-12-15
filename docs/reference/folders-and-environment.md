@@ -33,6 +33,7 @@ The folder holds these items:
 | `live/` | The live session folder. A script that calls `caliper.show` writes `<pid>.json` here, and the viewer lists these files. See [Caliper Viewer Attachment](../python/script-attachment.md). |
 | `streams/` | One `<pid>.json` (mode 0600) for each script whose `caliper.serve()` listens: its stream link with the token. The server removes it when it closes. The app's `F4 Attach Session` lists these streams. See [Stream Links](../python/stream-links.md). |
 | `imgui.ini` | The saved window layout. Delete it to return to the default layouts. |
+| `settings.json` | Caliper App preferences. Edit `interface_size` to change the desktop interface size. See [Settings Access](../agents/widget-agent-setup.md#settings-access). |
 | `recent-projects.json` | The recent projects of the landing screen: the path and the last-opened time of each project folder. Removal from the list leaves the folders. See [Landing Screen](../instruments/hello-world.md#projects). |
 | `metrics.duckdb`, `data.duckdb`, `artifacts.duckdb` | The stores behind [`metrics.v1`](../instruments/services/caliper-metrics-v1.md), [`data.v1`](../instruments/services/caliper-data-v1.md) and [`artifacts.v1`](../instruments/services/caliper-artifacts-v1.md). |
 | `artifacts/` | The content-addressed files of `artifacts.v1`. |
