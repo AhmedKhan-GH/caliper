@@ -151,6 +151,7 @@ private:
     bool interpretation_ = false;
     bool text_params_ = false;
     bool timelines_listed_ = false;
+    std::optional<std::size_t> probe_offer_rows_;
     std::uint64_t interpretation_revision_ = 0;
     std::map<std::uint32_t, std::pair<std::string, Reply>> interpretation_replies_;
     std::string session_;

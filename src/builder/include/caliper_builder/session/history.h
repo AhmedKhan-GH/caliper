@@ -275,6 +275,14 @@ public:
     void append_view(const std::string& catalog_id, std::int64_t step,
                      const TensorData& value, bool series = false,
                      std::uint32_t kind = 0, std::vector<std::string> dims = {});
+    // Reserve the payload of incomplete columns before assembly. Completed
+    // tensors move from this reservation into the raw view under the same lock.
+    bool reserve_frames(const std::string& catalog_id, std::uint64_t bytes);
+    // Fill the archive from stamped frames, also when newer snapshots arrived
+    // first. Backfill never starts an epoch or changes the live append boundary.
+    void refill_view(const std::string& catalog_id, std::uint32_t kind,
+                     const std::map<std::int64_t, TensorData>& frames, std::uint64_t pending_bytes);
+    void forget_view(const std::string& catalog_id);
     // How many new epochs began so far. A series whose view still holds values
     // from before a new epoch must not put them back: the caller compares this
     // number with the one of its last look.

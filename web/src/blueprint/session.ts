@@ -19,7 +19,7 @@ const sessionUrl = (base: URL) => new URL(`/${HTTP_API_PREFIX}/session`, base);
  * reads the app then refuses too, so that the page shows Access refused.
  */
 export async function exchangeLinkToken(base: URL, link: string): Promise<PageCredentials> {
-  const viewer: PageCredentials = { token: link, assetToken: link, origin: 'viewer' };
+  const viewer: PageCredentials = { token: link, assetToken: link, origin: 'viewer', audio: false };
   if (!link) return viewer;
   let res: Response;
   try {
@@ -28,9 +28,10 @@ export async function exchangeLinkToken(base: URL, link: string): Promise<PageCr
     return viewer;
   }
   if (res.status !== 200) return viewer;
-  const body = (await res.json()) as { token?: string; asset_token?: string };
-  if (!body.token || !body.asset_token) return viewer;
-  return { token: body.token, assetToken: body.asset_token, origin: 'ui' };
+  const body = (await res.json()) as { token?: string; asset_token?: string; audio?: boolean };
+  const audio = body.audio === true;
+  if (!body.token || !body.asset_token) return { ...viewer, audio };
+  return { token: body.token, assetToken: body.asset_token, origin: 'ui', audio };
 }
 
 /**

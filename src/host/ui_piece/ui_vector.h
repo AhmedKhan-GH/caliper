@@ -12,27 +12,9 @@ namespace caliper_ui {
 
 namespace vector_limits {
 
-inline constexpr std::size_t kVectorPrimitivesMax = 200000;
-inline constexpr std::size_t kVectorPathPointsMax = 524288;
-inline constexpr std::size_t kVectorSubpathsMax = 3072;
-inline constexpr std::size_t kVectorTransformDepthMax = 16384;
 inline constexpr std::size_t kVectorBatchTrianglesMax = 16384;
 
 }  // namespace vector_limits
-
-struct VectorLimits {
-    std::size_t max_primitives = vector_limits::kVectorPrimitivesMax;
-    std::size_t max_path_points = vector_limits::kVectorPathPointsMax;
-    std::size_t max_subpaths = vector_limits::kVectorSubpathsMax;
-    std::size_t max_transform_depth = vector_limits::kVectorTransformDepthMax;
-};
-
-struct VectorFrameUsage {
-    std::size_t primitives = 0;
-    std::size_t path_points = 0;
-    std::size_t subpaths = 0;
-    bool exceeded = false;
-};
 
 enum class FillRule {
     NonZero,
@@ -206,7 +188,6 @@ public:
     VectorCheckpoint checkpoint() const;
     void rewind_to(const VectorCheckpoint& cp);
     bool active() const { return active_; }
-    void set_frame_usage(VectorFrameUsage* usage) { frame_usage_ = usage; }
 
     // Transform stack
     bool push_transform();
@@ -373,8 +354,6 @@ public:
     ImDrawList* draw_list() const { return dl_; }
 
     // Per-frame telemetry and error reporting
-    void set_limits(const VectorLimits& limits) { limits_ = limits; }
-    const VectorLimits& limits() const { return limits_; }
     const std::string& live_hit_id() const { return live_hit_id_; }
     bool pointer_inside_clip() const { return pointer_inside_clip_; }
     std::size_t primitives_emitted() const { return primitives_; }
@@ -519,9 +498,6 @@ private:
     std::vector<ImDrawVert> batch_verts_;
     std::vector<std::uint16_t> batch_indices_;
 
-    VectorLimits limits_{};
-    VectorFrameUsage* frame_usage_ = nullptr;
-    bool consume_frame(std::size_t& used, std::size_t limit, const char* label);
 
     enum class LastEmitSource : std::uint8_t { None, Subpaths, Scratch, TextBox };
     LastEmitSource last_emit_source_ = LastEmitSource::None;

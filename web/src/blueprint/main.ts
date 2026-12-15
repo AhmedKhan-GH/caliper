@@ -12,7 +12,7 @@ const byId = (id: string) => document.getElementById(id) as HTMLElement;
 const base = new URL(location.href);
 const link = params.get('token') ?? '';
 // Filled by the exchange before start(); the page exists at once, as a test expects.
-const credentials: PageCredentials = { token: '', assetToken: '', origin: 'viewer' };
+const credentials: PageCredentials = { token: '', assetToken: '', origin: 'viewer', audio: false };
 const parts = { title: byId('title'), area: byId('area'), canvas: byId('canvas') as HTMLCanvasElement,
   overlay: byId('overlay') as HTMLCanvasElement, status: byId('status'), list: byId('list'),
   banner: byId('banner'), lock: byId('lock') as HTMLButtonElement };
@@ -21,6 +21,7 @@ const page = new BlueprintPage(parts, base, credentials, params.get('instrument'
 
 void exchangeLinkToken(base, link).then((exchanged) => {
   Object.assign(credentials, exchanged);
+  page.setAudioEnabled(credentials.audio === true);
   if (credentials.origin === 'ui') holdSession(base, credentials);
   page.start();
 });

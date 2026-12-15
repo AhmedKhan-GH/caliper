@@ -12,6 +12,8 @@ The third way is an agent outside the app. It drives the app through Caliper MCP
 
 The command layer is the single path for every change. A command that edits the open blueprint waits on an approval card until you approve it. This rule holds for the side chat, Caliper AI, and outside agents. Only your own session token runs commands without review, and the app writes that token to no file. [Caliper API](http-api.md) describes the tokens and the command origins.
 
+The file `agent-permissions.json` in the app-data folder stores approval modes and saved command rules. When an external edit changes permissions on disk, the app reloads the file. It then shows a `PERMISSIONS` banner with a change notice in [Side Chat](side-chat.md).
+
 ```mermaid
 flowchart TB
     chat["Side chat"] -->|ACP| layer["Command layer"]
@@ -29,4 +31,4 @@ The side chat needs no setup beyond an agent on your `PATH`. The app finds the f
 
 Caliper AI needs a model provider. You choose Claude, OpenAI, Gemini, OpenRouter, a local server, or any server with an OpenAI-compatible endpoint. [Caliper AI Setup](widget-agent-setup.md) shows the steps. After setup, ⌘K on a panel opens the inline prompt.
 
-An outside agent starts `caliper-mcp` as a stdio server and requires the app to start with `--api`. [Caliper MCP](mcp-server.md) describes the tools and options.
+An outside agent starts `caliper-mcp` as a stdio server and connects through Caliper API. Start the app with `--api` or `CALIPER_API=1` to enable Caliper API. Pass `--api-token-file <file>` with `--api` to supply your session token from a file. Caliper App also starts the local HTTP interface automatically when you use the side chat or choose Open in browser. [Caliper MCP](mcp-server.md) describes the tools and options, and [Caliper API](http-api.md#startup) covers startup and tokens.

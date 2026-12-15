@@ -203,6 +203,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self._iv_due = False
         self._iv_boundary_failures = 0
         self._iv_revision = 0
+        self._iv_points_rev = 0
         self._alone_since = None
         self._linger_next = 0.0
         self._held_announced = False     # rule G2: a held state (paused, finished) is announced after its data
@@ -831,12 +832,21 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         with self.lock:
             return self._controls_meta()
 
+    def controls_meta_with_rev(self) -> tuple[dict, int | None]:
+        with self.lock:
+            return self._controls_meta_with_rev()
+
     def _controls_meta(self) -> dict:
         meta = {"run": self._run_obj(), "params": [p.entry() for p in self.params.values()],
                 "actions": [a.entry() for a in self.actions.values()]}
         if self._iv_model is not None:
             meta["interventions"] = self._interventions_obj()
         return meta
+
+    def _controls_meta_with_rev(self) -> tuple[dict, int | None]:
+        meta = self._controls_meta()
+        rev = self._iv_model.points_rev if self._iv_model is not None else None
+        return meta, rev
 
     def _check_metadata_budget(self, *, params=None, actions=None, ivs=None, points=None):
         meta = self._controls_meta()
@@ -856,12 +866,17 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         _check_controls_budget(meta, ivs=self._ivs)
 
     def snapshot_state(self) -> list:
+        out, _ = self.snapshot_state_with_rev()
+        return out
+
+    def snapshot_state_with_rev(self) -> tuple[list, int | None]:
         w = _w()
         with self.lock:
-            out = [(w.MsgType.CONTROLS, self._controls_meta())]
+            meta, rev = self._controls_meta_with_rev()
+            out = [(w.MsgType.CONTROLS, meta)]
             out += [(w.MsgType.SELECTION, self._selection_meta(sp))
                     for sp in self.spaces.values() if sp._selection]
-        return out
+        return out, rev
 
     def _publish(self, after_data: bool = False) -> None:
         if not self.routes:
@@ -869,14 +884,14 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         w = _w()
         with self._send:
             with self.lock:
-                meta = self._controls_meta()
+                meta, rev = self._controls_meta_with_rev()
                 routes = list(self.routes)
                 if self.state == RUN_STEPPING:
                     self._steps_reported = time.monotonic()
                 self._arm_report()
             self.counters["controls_out"] += 1
             for r in routes:
-                r._broadcast(w.MsgType.CONTROLS, meta, after_data)
+                r._broadcast(w.MsgType.CONTROLS, meta, after_data, points_rev=rev)
 
     def attach(self, transport) -> Route:
         r = Route(self, transport)

@@ -5,7 +5,7 @@ figure: none
 
 # View and Data Calls
 
-View calls on `caliper::Session` publish heatmaps, images, point clouds, scalar series, histograms, multi-source offers, and named GPU tensors. Free functions in `namespace caliper` forward to `default_session()` unless noted as `Session`-only below.
+View calls on `caliper::Session` publish heatmaps, images, point clouds, scalar series, histograms, audio clips, multi-source offers, and named GPU tensors. Free functions in `namespace caliper` forward to `default_session()` unless noted as `Session`-only below.
 
 ## `show`
 
@@ -62,6 +62,19 @@ bool histogram(const TensorView& values, const std::string& name, const Histogra
 
 Bins all finite values of `values` into equal-width buckets. `HistogramOptions` holds `bins` (default `kDefaultHistogramBins`, `64`), `min` (`std::optional<double>`), `max` (`std::optional<double>`), and `rate_hz` (`std::optional<double>`).
 
+## `audio`
+
+```cpp
+bool audio(const std::string& name, const float* samples, size_t frames, int channels,
+           int sample_rate, const AudioOptions& opts = {});
+bool audio(const std::string& name, const TensorView& samples, int sample_rate,
+           const AudioOptions& opts = {});
+void Session::enable_audio(bool enabled);
+bool Session::audio_enabled() const;
+```
+
+Publishes frames-first float32 PCM audio with 1 or 2 channels and a sample rate from 8000 to 192000 Hz. Audio stays off by default. Enable audio with `CALIPER_AUDIO=1`, `ServeOptions::audio = true`, `ConnectOptions::audio = true`, or `Session::enable_audio(true)`. When audio is off, `audio()` checks argument metadata and returns `false` with no device copy or network send. `AudioOptions` holds `rate_hz` (`std::optional<double>`).
+
 ## Offers and Data Views
 
 ```cpp
@@ -94,4 +107,6 @@ void Session::set_pre_program_sync(std::function<void()> fn);
 bool producer_loaded();
 ```
 
-`publish()` registers a `TensorView` as `live:<name>` for sandboxed GPU derive programs without a host copy. `unpublish()` removes that name. `enable_programs()` and `enable_interventions()` toggle wire capability flags on `Session`. `set_pre_program_sync()` registers a callback invoked inside `Session::step()` right before GPU passes run. `producer_loaded()` returns `true` only after `libcaliper_producer.dylib` loads on demand.
+`publish()` registers a `TensorView` as `live:<name>` for sandboxed GPU derive programs without a host copy, and `unpublish()` removes that name. `enable_programs()` and `enable_interventions()` toggle wire capability flags on `Session`. `set_pre_program_sync()` registers a callback that `Session::step()` calls before GPU passes run, such as `torch::mps::commit()` on Apple Silicon MPS. `producer_loaded()` returns `true` only after `libcaliper_producer.dylib` loads on demand.
+
+On Linux, `libcaliper_cpp.so` sends CPU and CUDA views over headless network sessions (`caliper::Session::serve()` and `connect()`). CUDA tensors synchronize when `libcaliper_cpp.so` copies them into host wire buffers for subscribed viewers. Attach Caliper App on macOS (`caliper --url`) or Caliper Web to a remote Linux session over SSH port forwarding (`ssh -L`). `Caliper::Embed` targets macOS and Windows, and `libcaliper_producer.dylib` targets macOS only, so `producer_loaded()` stays `false` on Linux.

@@ -16,6 +16,7 @@
 #include "../src/caliper_versions.gen.h"
 
 #include "api/command_gateway.h"
+#include "app/stream_attach.h"
 #include "builder/app_session.h"
 #include "builder/panel_renderer.h"
 #include "builder/blueprint_page.h"
@@ -53,6 +54,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -438,6 +440,25 @@ TEST_CASE("app session: commands from another thread run on the frame thread, in
     // took at least half as many frames as commands and never held one for long.
     for (const auto& f : per_frame) CHECK(f.second <= 2);
     CHECK(per_frame.size() >= runs.size() / 2);
+}
+
+TEST_CASE("app session: deferred managed streams preserve blueprint navigation") {
+    using caliper_host::StreamAttachIntent;
+    using caliper_host::StreamAttachRequest;
+
+    std::optional<StreamAttachRequest> pending = StreamAttachRequest{"managed stream", StreamAttachIntent::Managed};
+    auto request = std::move(*pending);
+    pending.reset();
+    CHECK(request.link == "managed stream");
+    CHECK_FALSE(request.keeps_page(false, false));
+    CHECK(request.keeps_page(false, true));
+    CHECK(request.keeps_page(true, false));
+
+    pending = StreamAttachRequest{"explicit stream"};
+    request = std::move(*pending);
+    CHECK(request.link == "explicit stream");
+    CHECK_FALSE(request.keeps_page(true, false));
+    CHECK_FALSE(request.keeps_page(false, true));
 }
 
 TEST_CASE("app session: a long loader runs on the job system and never holds a frame") {

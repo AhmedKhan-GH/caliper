@@ -74,7 +74,9 @@ typedef enum CaliperLiveKind {
     /** A series, an `(M,)` array of `float` that is an append-only ring in one slot. */
     CALIPER_LIVE_KIND_SERIES    = 4,
     /** A histogram, a `(B,)` array of `float` bin counts over the range from `stats[0]` to `stats[1]`. */
-    CALIPER_LIVE_KIND_HISTOGRAM = 5
+    CALIPER_LIVE_KIND_HISTOGRAM = 5,
+    /** Audio PCM, an `(F,C)` frames-first array of `float` with `C` in `{1, 2}` and sample rate in `slot.sample_rate`. */
+    CALIPER_LIVE_KIND_AUDIO     = 9
 } CaliperLiveKind;
 
 /** The state of one row of the control table. */
@@ -235,8 +237,8 @@ typedef struct CaliperLiveSlotMeta {
     int32_t  label_count;
     /** The number of meaningful `float` values in the stats region of the slot. Added in protocol v2. */
     int32_t  stats_count;
-    /** Reserved. */
-    uint32_t reserved1;
+    /** For audio views, the sample rate in Hz in `[8000, 192000]`, or 0 for non-audio kinds. */
+    uint32_t sample_rate;
 } CaliperLiveSlotMeta;
 
 /**
@@ -551,6 +553,11 @@ int                 caliper_live_segment_claims(CaliperLiveSegment* s, uint32_t*
 void                caliper_live_segment_count_drop(CaliperLiveSegment* s);
 /** Give back an acquired slot without a publish. */
 void                caliper_live_segment_abandon(CaliperLiveSegment* s, int slot);
+/**
+ * Set the sample rate in Hz on one slot of an audio view segment before publish. Return 1 on success.
+ */
+int                 caliper_live_segment_set_audio_rate(CaliperLiveSegment* s, int slot,
+                                                        uint32_t sample_rate);
 
 /* --- session discovery (any process; src/host/live/live_session.cpp) -------- */
 

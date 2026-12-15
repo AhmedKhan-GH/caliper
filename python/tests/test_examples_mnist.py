@@ -69,7 +69,11 @@ def test_robustness_is_repeatable_for_a_seed_and_a_step_and_names_its_draws():
     x = torch.randn(8, 1, 28, 28)
     y = torch.randint(0, 10, (8,))
     first = mnist.robustness(model, x, y, seed=1, step=5)
-    again = mnist.robustness(model, x, y, seed=1, step=5)
+    model.eval()
+    with torch.no_grad():
+        logits = model(x)
+    again = mnist.robustness(model, x, y, seed=1, step=5, logits=logits)
+    assert first[:3] == again[:3]
     other = mnist.robustness(model, x, y, seed=1, step=6)
     natural, random_accuracy, worst_accuracy, draws = first
     assert draws.shape == (8, 5 * mnist.ROBUST_DRAWS)

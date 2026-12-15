@@ -29,7 +29,8 @@ std::string state_text(const SessionEntry& e) {
         case SessionState::Incompatible: return "protocol v" + std::to_string(e.protocol);
         case SessionState::Starting:     return "starting";
         case SessionState::Closing:      return "closing";
-        case SessionState::Viewed:       return "viewed by " + std::to_string(e.viewer_pid);
+        case SessionState::Viewed:
+            return e.viewer_pid > 0 ? "viewed by " + std::to_string(e.viewer_pid) : "viewed";
         case SessionState::Running:      return "running";
     }
     return "running";

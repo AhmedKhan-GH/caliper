@@ -10,14 +10,15 @@ endif()
 # imgui: the core library, the part of the UI stack that instruments also compile
 # (caliper::ui_stack). It carries the UI-stack definitions, which the SDK hands
 # to instruments so both sides compile ImGui the same way.
+include(FontAtlas.cmake)
 add_library(imgui STATIC
     ${IMGUI_SRC_DIR}/imgui.cpp
     ${IMGUI_SRC_DIR}/imgui_demo.cpp
-    ${IMGUI_SRC_DIR}/imgui_draw.cpp
+    ${CALIPER_IMGUI_DRAW}
     ${IMGUI_SRC_DIR}/imgui_tables.cpp
     ${IMGUI_SRC_DIR}/imgui_widgets.cpp
 )
-target_include_directories(imgui PUBLIC ${IMGUI_SRC_DIR})
+target_include_directories(imgui PUBLIC ${IMGUI_SRC_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 if(CALIPER_UI_STACK_DEFINITIONS)
     target_compile_definitions(imgui PUBLIC ${CALIPER_UI_STACK_DEFINITIONS})
 endif()

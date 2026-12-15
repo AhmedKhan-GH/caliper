@@ -40,6 +40,16 @@ The scripts `check_host_names_no_instrument.py`, `check_theme_colors.py`, and `c
 
 `caliper_tests`, `caliper_app_session` (from `test_app_session.cpp`), and `caliper_api_commands` use `RUN_SERIAL`. Thus their network and timer cases do not compete with other CTest entries.
 
+## Sanitizers and Thread Safety
+
+Sanitizer builds run tests several times slower than release builds. `tools/sanitize.sh` configures `CALIPER_TEST_TIMEOUT_SCALE=4` for AddressSanitizer, UndefinedBehaviorSanitizer, and ThreadSanitizer builds, while regular builds keep factor `1`. CMake multiplies each CTest `TIMEOUT` by that factor, except for four install and CLI build tests that compile without sanitizers. Named wait helpers in test sources apply `caliper_test::scaled_wait()` from `tests/test_wait.h` to their release deadlines instead of hand-tuned sanitizer bounds.
+
+The `Sanitizers` workflow runs `asan-all` alongside two parallel ThreadSanitizer shards on macOS. The `tsan-main` shard runs CPU suites and general GPU suites, while `tsan-blueprint` runs serial `blueprint_runtime` suites. After each step, `scripts/sanitizer_expectations.py` validates the JUnit file and report folder with `--ctest-exit-code`, `--reports-dir`, and `--require-gpu` on GPU steps. Any sanitizer finding, crash, abort, timeout, or exception fails the job, while `asan-all` accepts only exact per-case assertion entries in `tools/sanitizer-expectations.txt`.
+
+On macOS, `tools/sanitizer-suppressions/tsan.txt` suppresses only documented false reports with reproduction proofs. Its `race_top` entries classify stale-shadow reports from freed DuckDB blocks and reused `errno` addresses without broad wildcards. To expose intermittent races, the nightly `tsan-stress` job repeats the `live_session` and `live` suites for 45 minutes with `CALIPER_STRESS_SECONDS=2700`.
+
+Static lock checks complement dynamic ThreadSanitizer runs on macOS. Targets in `CALIPER_THREAD_SAFETY_SOURCES` compile with Clang `-Wthread-safety` (`-Werror=thread-safety`), which checks `CALIPER_GUARDED_BY` and `CALIPER_REQUIRES` annotations at build time. The network receiver (`src/host/live/live_net_source.mm`) uses these annotations first, and [Thread Safety Annotations](code-conventions.md#thread-safety-annotations) explains the macros and limits.
+
 ## Local Real-Model Gate
 
 Before each merge, run all eight acceptance suites on a Mac with Metal. Configure `CALIPER_ACCEPTANCE_PYTHON` with an interpreter that has the test dependencies and native Python modules. Build the WebAssembly views for the UI acceptance suite. [Setup and Build](setup-and-build.md) gives these steps.
@@ -71,6 +81,8 @@ The three MNIST instrument suites check real data in their panels and retained s
 | `CALIPER_AGENT_OFFLINE` | Value `1` blocks network model calls in builder, runner, and interpretability suites. |
 | `HF_HUB_OFFLINE` | Value `1` stops Hugging Face Hub downloads during offline interpretability tests. |
 | `CALIPER_REQUIRE_PARITY_APP` | Value `1` fails the comparisons with the app in `web/test/draw_parity.spec.ts`, `web/test/draw_parity_dashboard.spec.ts` and `web/test/interp_pieces.spec.ts` when the app side, a fixture or the WebAssembly views are absent. Without it, Playwright reports these tests as skipped. |
+| `CALIPER_TEST_TIMEOUT_SCALE` | Multiplier for CTest `TIMEOUT` values and `caliper_test::scaled_wait()` in `tests/test_wait.h`. Defaults to `1`, and `tools/sanitize.sh` sets `4`. |
+| `CALIPER_STRESS_SECONDS` | Duration in seconds for repeated suites in the nightly `tsan-stress` job (`2700` in CI). |
 
 ## Fast Unit Suite
 
@@ -195,6 +207,8 @@ The Playwright tests of Caliper JS run in three projects of headless Chromium: `
 - `web/test/edges.spec.ts` checks the color of every colormap edge case in both renderers.
 - `web/test/points3d.spec.ts` checks the 3-D box, default camera, depth cues and rotate toggle in WebAssembly and Canvas 2D. Four WebGPU cases also compare the initial and replaced payload draws through `points@1`.
 - `web/test/renderer.spec.ts` and `web/test/fallback.spec.ts` check which renderer draws a view, with a stub of the loader of the WebAssembly views and without the loader.
+
+Software WebGPU on SwiftShader runs slower than hardware WebGPU, thus two Playwright suites keep targeted stability guards. In `web/test/gpu_marks.spec.ts`, the nightly lasso test calls `test.slow` on the `swiftshader` project to extend its deadline. In `web/test/edges.spec.ts`, `elementPixels` reuses the single PNG capture on `swiftshader` in CI when the element bounds and pixel grid match.
 
 ### Hidden Windows
 

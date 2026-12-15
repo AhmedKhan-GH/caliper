@@ -1,0 +1,93 @@
+{
+  "header": {
+    "flags": 0,
+    "frame_len": 360,
+    "magic": 1464615235,
+    "major": 3,
+    "meta_len": 279,
+    "minor": 2,
+    "reserved": 0,
+    "section_count": 2,
+    "type": 48
+  },
+  "meta": {
+    "axes": [],
+    "colormap": 0,
+    "data_view": {},
+    "flags": 0,
+    "kind": 9,
+    "sample_rate": 16000,
+    "sections": [
+      {
+        "dtype": 0,
+        "name": "data",
+        "shape": [
+          4,
+          2
+        ]
+      },
+      {
+        "dtype": 3,
+        "name": "stamp",
+        "shape": [
+          2
+        ]
+      }
+    ],
+    "seq": 9,
+    "stamp_ns": 81234567894723,
+    "stats": [
+      -0.5,
+      0.5,
+      0.5
+    ],
+    "sub": 6,
+    "view": "speech_audio",
+    "vmax": 1.0,
+    "vmin": 0.0
+  },
+  "meta_offset": 32,
+  "name": "v3_2/audio_snapshot",
+  "section_lengths": [
+    32,
+    16
+  ],
+  "sections": [
+    {
+      "dtype": 0,
+      "encoding": 0,
+      "length": 32,
+      "name": "data",
+      "offset": 312,
+      "shape": [
+        4,
+        2
+      ],
+      "values": [
+        0.5,
+        -0.5,
+        0.5,
+        -0.5,
+        -0.5,
+        0.5,
+        -0.5,
+        0.5
+      ]
+    },
+    {
+      "dtype": 3,
+      "encoding": 0,
+      "length": 16,
+      "name": "stamp",
+      "offset": 344,
+      "shape": [
+        2
+      ],
+      "values": [
+        1200,
+        1763200000123456789
+      ]
+    }
+  ],
+  "type_name": "snapshot"
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Real-model MNIST acceptance test of the scalar chart history.
+"""Real-model MNIST acceptance test of scalar and probe history.
 
-The charts of the training series (batch accuracy in Class Separation, the three
+The charts of the training series (loss, batch accuracy and Digit Trace in Class Separation, the three
 robustness series in Spatial Robustness) show every recorded step from step 0 when their
 instrument opens at the start of a run, during training or after the run, and then continue
 live (docs/builder/time-cursor.md, Series History).
@@ -132,10 +132,36 @@ def check_kept(label: str, before: dict[str, dict], after: dict[str, dict]) -> N
                 raise Fail(f"{label}/{slot}: the recorded {key} changed")
 
 
-def check_class_separation(s: Session, phase: str, **bounds) -> dict[str, dict]:
-    # The loss slot of the inspector binds the newest kept value, not a window of kept steps, so
-    # it has no line to check here.
-    return check_chart(s, phase, "digit_inspector", ("accuracy",), **bounds)
+def check_class_separation(s: Session, phase: str, every: int, through: int, *, last: int) -> dict[str, dict]:
+    result = check_chart(s, phase, "digit_inspector", ("accuracy", "loss"), last=last)
+    expected = probe_steps(through, every)
+
+    def trajectory():
+        data = s.call("panel_data", {"panel": "digit_inspector"}).get("data") or {}
+        tensors = data.get("tensors") or {}
+        trace = tensors.get("trajectory") or {}
+        if data.get("loading") or "steps" not in trace or "logits" not in tensors:
+            return None
+        steps = decode_values(trace["steps"])
+        if not steps.size or steps[-1] < through:
+            return None
+        return steps, trace, tensors["logits"]
+
+    steps, trace, logits = s.until(f"{phase}: Digit Trace reaches step {through}", trajectory)
+    # A pause can land on the checkpoint before or after that batch publishes its probe.
+    if last + 1 > through and steps[-1] == last + 1 and (last + 1) % every == 0:
+        through = last + 1
+        expected = probe_steps(through, every)
+    if not np.array_equal(steps, expected) or trace["shape"] != [len(expected), 10] or trace["truncated"]:
+        raise Fail(f"{phase}: incomplete Digit Trace at {through}, received {steps.tolist()}")
+    values = decode_values(trace["values"]).reshape(-1, 10)
+    # The stock inspector selects test digit 259.
+    current = decode_values(logits["values"]).reshape(-1, 10)[259]
+    if not np.isfinite(values).all() or not np.array_equal(values[-1], current):
+        raise Fail(f"{phase}: Digit Trace does not match the selected digit at {through}")
+    result["trajectory"] = {"points": len(expected), "first": 0, "last": through,
+                            "steps": steps.tolist(), "values": values.tolist()}
+    return result
 
 
 def check_spatial_robustness(s: Session, phase: str, every: int, **bounds) -> dict[str, dict]:
@@ -351,14 +377,17 @@ def drive(args: argparse.Namespace) -> dict:
                                             at_least=probe_floor))
         # Class Separation opens for the first time during training.
         s.call("instrument_open", {"id": "class_separation"})
-        during_class = check_class_separation(s, "open during training", last=paused - 1)
+        during_class = check_class_separation(s, "open during training", LONG_RUN_PROBE_EVERY,
+                                             probe_floor, last=paused - 1)
         s.call("run_pause", {"op": "resume", "run": run1})
         wait_finished(s, run1, LONG_RUN_STEPS)
         # The instrument that opened during training continued live to the end of the run.
-        after_class = check_class_separation(s, "open during training, read after the run", last=LONG_RUN_STEPS - 1)
+        after_class = check_class_separation(s, "open during training, read after the run",
+                                            LONG_RUN_PROBE_EVERY, LONG_RUN_STEPS, last=LONG_RUN_STEPS - 1)
         check_kept("class separation after the run", during_class, after_class)
         hold_step(s, PAUSE_AFTER_STEP)
-        held_class = check_class_separation(s, "held cursor after the run", last=PAUSE_AFTER_STEP)
+        held_class = check_class_separation(s, "held cursor after the run", LONG_RUN_PROBE_EVERY,
+                                           PAUSE_AFTER_STEP, last=PAUSE_AFTER_STEP)
         check_kept("class separation at a held cursor", held_class, after_class)
         s.call("cursor_set", {"live": True})
         s.call("instrument_open", {"id": "spatial_robustness"})
@@ -376,7 +405,8 @@ def drive(args: argparse.Namespace) -> dict:
         run2 = start_mnist_run(s, data_dir, steps=STOCK_RUN_STEPS, probe_every=STOCK_RUN_PROBE_EVERY)
         wait_finished(s, run2, STOCK_RUN_STEPS)
         s.call("instrument_open", {"id": "class_separation"})
-        late_class = check_class_separation(s, "first open after the run", last=STOCK_RUN_STEPS - 1)
+        late_class = check_class_separation(s, "first open after the run", STOCK_RUN_PROBE_EVERY,
+                                           STOCK_RUN_STEPS, last=STOCK_RUN_STEPS - 1)
         s.call("instrument_open", {"id": "spatial_robustness"})
         late_spatial = check_spatial_robustness(s, "first open after the run", STOCK_RUN_PROBE_EVERY,
                                                 last=STOCK_RUN_STEPS)

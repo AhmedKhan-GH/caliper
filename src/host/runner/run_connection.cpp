@@ -2,6 +2,7 @@
 #include "run_connection.h"
 
 #include "../../caliper_codes.gen.h"
+#include "live/probe_history_series.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
@@ -97,10 +98,12 @@ bool RunConnection::open(const std::string& link, std::string* error) {
     interpretation_ = false;
     text_params_ = false;
     timelines_listed_ = false;
+    session_.clear();
     controls_ = json();
     interpretation_replies_.clear();
     subscribed_.clear();
     sub_views_.clear();
+    probe_offer_rows_.reset();
     snapshots_.clear();
     snapshot_history_bytes_ = 0;
     next_history_order_ = 0;
@@ -220,14 +223,28 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
         text_params_ = std::find(w->capabilities.begin(), w->capabilities.end(), CALIPER_NET_CAP_TEXT_PARAMS) != w->capabilities.end();
         if (const Json* id = w->session.find("id"); id && id->is_string()) session_ = id->as_string();
     } else if (const auto* v = std::get_if<wire::Views>(&msg)) {
+        const std::string next_session = v->session.value_or("");
+        if (!v->session || next_session != session_) controls_ = json();
+        session_ = next_session;
         const Json* first = v->timelines.is_array() && !v->timelines.items().empty() ? &v->timelines.items().front() : nullptr;
         const Json* kind = first && first->is_object() ? first->find("kind") : nullptr;
         const Json* name = first && first->is_object() ? first->find("name") : nullptr;
         timelines_listed_ = kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE &&
                             name && name->is_string() && name->as_string() == "step";
+        probe_offer_rows_ = caliper_live::probe_history_offer_rows(*v, timelines_listed_);
         for (const wire::ViewInfo& info : v->list) {
             const bool is_series = info.kind == CALIPER_NET_KIND_SERIES;
             const bool is_snapshot = info.kind == CALIPER_NET_KIND_HEATMAP || info.kind == CALIPER_NET_KIND_IMAGE;
+            if (is_series && caliper_live::is_probe_history_series(info.name, probe_offer_rows_)) {
+                series_.erase(info.name);
+                if (const auto sub = subscribed_.find(info.name); sub != subscribed_.end()) {
+                    std::vector<std::uint8_t> out;
+                    if (wire::encode(wire::Unsubscribe{sub->second}, &out)) send_bytes(out);
+                    sub_views_.erase(sub->second);
+                    subscribed_.erase(sub);
+                }
+                continue;
+            }
             if ((!is_series && !is_snapshot) || subscribed_.count(info.name)) continue;
             wire::Subscribe sub;
             sub.sub = next_sub_++;
@@ -318,6 +335,7 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
     } else if (const auto* s = std::get_if<wire::Series>(&msg)) {
         const auto it = sub_views_.find(s->sub);
         const std::string name = it != sub_views_.end() ? it->second : s->view;
+        if (caliper_live::is_probe_history_series(name, probe_offer_rows_)) return;
         if (name.empty() || !s->values.data || s->values.size % sizeof(float) != 0) return;
         const std::size_t m = s->values.size / sizeof(float);
         std::vector<float> vals(m);
@@ -351,8 +369,19 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
             ser.first += drop;
         }
     } else if (const auto* c = std::get_if<wire::Controls>(&msg)) {
+        json prev_points;
+        if (controls_.is_object() && controls_.contains("interventions") &&
+            controls_["interventions"].is_object() && controls_["interventions"].contains("points") &&
+            controls_["interventions"]["points"].is_array()) {
+            prev_points = controls_["interventions"]["points"];
+        }
         controls_ = json{{"run", from_net(c->run)}, {"params", from_net(c->params)}, {"actions", from_net(c->actions)}};
-        if (!c->interventions.is_null()) controls_["interventions"] = from_net(c->interventions);
+        if (!c->interventions.is_null()) {
+            json iv = from_net(c->interventions);
+            if (iv.is_object() && !iv.contains("points"))
+                iv["points"] = prev_points.is_array() ? std::move(prev_points) : json::array();
+            controls_["interventions"] = std::move(iv);
+        }
     } else if (const auto* cr = std::get_if<wire::ControlReply>(&msg)) {
         Reply rep;
         rep.request_id = cr->request_id;

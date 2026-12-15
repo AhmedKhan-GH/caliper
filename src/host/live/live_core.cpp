@@ -342,6 +342,20 @@ bool apply_typed(CaliperCore* core, View& v, const Snapshot& s) {
 // snapshot and still shows the one before it. That occurs while the display is paused, because the
 // typed path then counts and drops a snapshot (caliper_core_live_apply in live_views.cpp).
 bool apply_snapshot(CaliperCore* core, View& v, const Snapshot& s, bool* adopted) {
+    if (s.kind == CALIPER_LIVE_KIND_AUDIO) {
+        *adopted = !caliper_core_live_paused(core);
+        if (v.shown && !v.typed) remove_view(core, v);
+        std::string why;
+        if (!caliper_live_views::audio_apply(core, v.name, s, &why)) {
+            v.error = why;
+            return false;
+        }
+        if (s.copied_bytes) caliper_stats::note_copy(core, v.name, s.copied_bytes);
+        v.error.clear();
+        v.shown = true;
+        v.typed = true;
+        return true;
+    }
     const bool typed = uses_live_views(s.kind);
     *adopted = !(typed && caliper_core_live_paused(core));
     if (v.shown && v.typed != typed) remove_view(core, v);
@@ -601,7 +615,7 @@ int attach_url_impl(CaliperCore* core, const std::string& url) {
         return S->picker.draw(S->source.get(), key, v.name, (uint32_t)v.kind, width, look.faint, look.small_size,
                               caliper_live::now_ns());
     });
-    core->log(1, "live: attached to the stream of session '" + L->session + "'" +
+    core->log(1, "live: attached to the stream of session '" + L->net->display_text(L->session) + "'" +
                      (L->pending ? " (waiting for a session)" : ""));
     core->last_error.clear();
     return 1;
@@ -733,6 +747,7 @@ const char* kind_name(uint32_t k) {
         case CALIPER_LIVE_KIND_SERIES: return "series";
         case CALIPER_LIVE_KIND_HISTOGRAM: return "histogram";
         case (uint32_t)caliper_live_views::kKindScene: return "scene";
+        case CALIPER_LIVE_KIND_AUDIO: return "audio";
         default: return "?";
     }
 }
@@ -906,7 +921,8 @@ extern "C" int caliper_core_live_poll(CaliperCore* core) {
     if (L->attached && L->detach_requested) {
         // Detach clicked in the status window (performed here, between frames,
         // never inside the ImGui frame that drew the views).
-        core->log(1, "live: detached from session '" + L->session + "'");
+        const std::string name = L->net ? L->net->display_text(L->session) : L->session;
+        core->log(1, "live: detached from session '" + name + "'");
         if (L->picker_enabled) {
             teardown_attached(core, L);
             refresh_picker(L, true);

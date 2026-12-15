@@ -12,9 +12,8 @@
 // two frames), its contexts share that context's font atlas, so the house
 // faces of sternbild::fonts() draw in both; otherwise it loads the house
 // faces itself, and sternbild::fonts() points into its atlas while it lives.
-// So without a current context only one canvas may exist at a time; a second
-// is refused, and its maker draws with the first. Every call puts the
-// caller's contexts back as they were, so the app can render a panel between
+// Each thread without a current context can own one such canvas. Each call
+// restores the contexts of the caller. The app can render a panel between
 // two of its frames on the frame thread.
 //
 // OffscreenPanelRenderer draws one panel of a blueprint from resolved data and

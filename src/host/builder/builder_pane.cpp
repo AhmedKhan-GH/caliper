@@ -3,6 +3,7 @@
 #include "builder/builder_pane.h"
 
 #include "../../caliper_codes.gen.h"
+#include "env_gen.h"
 
 #include <caliper_builder/catalog/catalog_entry.h>
 #include <caliper_builder/session/blueprint_edit.h>
@@ -10,6 +11,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <random>
 
 namespace caliper_host {
@@ -188,6 +191,19 @@ void BuilderPane::set_build_mode(bool on) {
     }
 }
 
+bool BuilderPane::node_editor_enabled() const {
+    if (options_.node_editor.has_value()) return *options_.node_editor;
+    if (const char* v = std::getenv(caliper_env::kNodeEditor); v && *v) {
+        return std::strcmp(v, "1") == 0 || std::strcmp(v, "true") == 0 || std::strcmp(v, "TRUE") == 0 ||
+               std::strcmp(v, "yes") == 0 || std::strcmp(v, "on") == 0;
+    }
+    return false;
+}
+
+bool BuilderPane::graph_mode() const { return node_editor_enabled() && graph_mode_; }
+
+// set_graph_mode() is in builder_pane_draw.cpp, where BuilderPane::Draw is complete.
+
 std::string BuilderPane::next_group() { return prefix_ + "-" + std::to_string(++groups_); }
 
 std::string BuilderPane::merge_key(const std::string& what) const { return prefix_ + "." + what; }
@@ -325,6 +341,7 @@ void BuilderPane::update_piece_list() {
     }
     if (pieces_ == reply.result) return;
     pieces_ = std::move(reply.result);
+    ++pieces_revision_;
     rebuild_rows();
     invalidate_caches();
 }
