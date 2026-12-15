@@ -8,13 +8,13 @@
 #include "producer/cuda_pool.h"
 #include "producer/cuda_storage.h"
 #include "producer/producer_linux.h"
+#include "renderer/cuda_driver.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
-#include <dlfcn.h>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -34,44 +34,39 @@ struct Error {
 };
 
 struct OrdinaryCudaAllocation {
-    void* library = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
-    void* context = nullptr;
-    unsigned long long address = 0;
+    const caliper_host::cudadrv::HostApi* driver = &caliper_host::cudadrv::host_api();
+    caliper_host::cudadrv::CUcontext context = nullptr;
+    caliper_host::cudadrv::CUdeviceptr address = 0;
     int ordinal = 0;
-    using Push = int (*)(void*);
-    using Pop = int (*)(void**);
-    using Free = int (*)(unsigned long long);
-    using Release = int (*)(int);
-    Push push = nullptr;
-    Pop pop = nullptr;
-    Free free_memory = nullptr;
-    Release release = nullptr;
+
+    caliper_host::cudadrv::CUresult push(caliper_host::cudadrv::CUcontext ctx) const {
+        return driver && driver->ok ? driver->cuCtxPushCurrent(ctx) : -1;
+    }
+    caliper_host::cudadrv::CUresult pop(caliper_host::cudadrv::CUcontext* out) const {
+        return driver && driver->ok ? driver->cuCtxPopCurrent(out) : -1;
+    }
 
     explicit OrdinaryCudaAllocation(int device) : ordinal(device) {
-        if (!library) return;
-        using Retain = int (*)(void**, int);
-        using Allocate = int (*)(unsigned long long*, size_t);
-        auto retain = reinterpret_cast<Retain>(dlsym(library, "cuDevicePrimaryCtxRetain"));
-        auto allocate = reinterpret_cast<Allocate>(dlsym(library, "cuMemAlloc_v2"));
-        push = reinterpret_cast<Push>(dlsym(library, "cuCtxPushCurrent_v2"));
-        pop = reinterpret_cast<Pop>(dlsym(library, "cuCtxPopCurrent_v2"));
-        free_memory = reinterpret_cast<Free>(dlsym(library, "cuMemFree_v2"));
-        release = reinterpret_cast<Release>(dlsym(library, "cuDevicePrimaryCtxRelease_v2"));
-        if (!retain || !allocate || !push || !pop || !free_memory || !release) return;
-        if (retain(&context, ordinal) != 0 || push(context) != 0) return;
-        const int result = allocate(&address, 16);
-        void* previous = nullptr;
-        CHECK(pop(&previous) == 0);
-        CHECK(result == 0);
+        if (!driver || !driver->ok) return;
+        if (driver->cuDevicePrimaryCtxRetain(&context, ordinal) != caliper_host::cudadrv::CUDA_SUCCESS ||
+            driver->cuCtxPushCurrent(context) != caliper_host::cudadrv::CUDA_SUCCESS) {
+            return;
+        }
+        const caliper_host::cudadrv::CUresult result = driver->cuMemAlloc(&address, 16);
+        caliper_host::cudadrv::CUcontext previous = nullptr;
+        CHECK(driver->cuCtxPopCurrent(&previous) == caliper_host::cudadrv::CUDA_SUCCESS);
+        CHECK(result == caliper_host::cudadrv::CUDA_SUCCESS);
     }
     ~OrdinaryCudaAllocation() {
-        if (address && push && pop && free_memory && push(context) == 0) {
-            CHECK(free_memory(address) == 0);
-            void* previous = nullptr;
-            CHECK(pop(&previous) == 0);
+        if (driver && driver->ok && address &&
+            driver->cuCtxPushCurrent(context) == caliper_host::cudadrv::CUDA_SUCCESS) {
+            CHECK(driver->cuMemFree(address) == caliper_host::cudadrv::CUDA_SUCCESS);
+            caliper_host::cudadrv::CUcontext previous = nullptr;
+            CHECK(driver->cuCtxPopCurrent(&previous) == caliper_host::cudadrv::CUDA_SUCCESS);
         }
-        if (context && release) CHECK(release(ordinal) == 0);
-        if (library) dlclose(library);
+        if (driver && driver->ok && context) {
+            CHECK(driver->cuDevicePrimaryCtxRelease(ordinal) == caliper_host::cudadrv::CUDA_SUCCESS);
+        }
     }
 };
 
