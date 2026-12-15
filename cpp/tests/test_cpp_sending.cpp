@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1327,6 +1328,47 @@ TEST_CASE("regression: ParamHandle, ActionHandle, ItemSpace, and Scene remain sa
     CHECK_FALSE(scene_handle.is_3d());
     CHECK_FALSE(scene_handle.watched());
     CHECK_FALSE(scene_handle.clear());
+}
+
+TEST_CASE("Concurrent first show calls share the view epoch until removal") {
+    caliper::Session sess;
+    caliper::ShowOptions opts;
+    opts.rate_hz = 0;
+    const std::array<float, 4> values{1, 2, 3, 4};
+    const auto host = caliper::TensorView::from_cpu(values.data(), caliper::DType::F32, {2, 2});
+
+    bool remove = false;
+    bool declare_first = true;
+    SUBCASE("Both calls publish the same view") {}
+    SUBCASE("Remove cancels a call before declaration") {
+        remove = true;
+        declare_first = false;
+    }
+    SUBCASE("Remove cancels a call from before a new declaration") { remove = true; }
+
+    std::promise<void> entered, resume;
+    auto reached = entered.get_future();
+    auto released = resume.get_future();
+    constexpr auto timeout = std::chrono::seconds(5);
+    auto slow = host;
+    slow.device = caliper::Device::cuda();
+    slow.to_cpu = [&] {
+        entered.set_value();
+        if (released.wait_for(timeout) != std::future_status::ready)
+            throw std::runtime_error("timed out before show could complete");
+        return host;
+    };
+    auto shown = std::async(std::launch::async, [&] { return sess.show(slow, "grid", opts); });
+    REQUIRE(reached.wait_for(timeout) == std::future_status::ready);
+
+    if (declare_first) CHECK(sess.show(host, "grid", opts));
+    if (remove) {
+        sess.remove("grid");
+        if (declare_first) CHECK(sess.show(host, "grid", opts));
+    }
+    resume.set_value();
+    CHECK(shown.get() == !remove);
+    CHECK(sess.data_view("grid").empty() == !declare_first);
 }
 
 #if !defined(_WIN32)

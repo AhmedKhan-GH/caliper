@@ -564,9 +564,28 @@ void SessionImpl::close_local() {
     local_.close();
 }
 
+SessionImpl::CallEpoch SessionImpl::InitialViewCall::capture_locked(const ViewRecord* view) {
+    if (view) return {session.local_gen_, view->epoch};
+    auto [it, inserted] = session.initial_views_.try_emplace(name);
+    if (inserted) it->second.epoch = session.next_epoch_++;
+    ++it->second.callers;
+    epoch = it->second.epoch;
+    return {session.local_gen_, epoch};
+}
+
+SessionImpl::InitialViewCall::~InitialViewCall() {
+    if (epoch == 0) return;
+    std::lock_guard<std::mutex> lk(session.mu_);
+    const auto it = session.initial_views_.find(name);
+    if (it != session.initial_views_.end() && it->second.epoch == epoch && --it->second.callers == 0)
+        session.initial_views_.erase(it);
+}
+
 SessionImpl::CallEpoch SessionImpl::call_epoch_locked(const std::string& name) const {
     const auto it = views_.find(name);
-    return {local_gen_, it == views_.end() ? 0 : it->second.epoch};
+    if (it != views_.end()) return {local_gen_, it->second.epoch};
+    const auto initial = initial_views_.find(name);
+    return {local_gen_, initial == initial_views_.end() ? 0 : initial->second.epoch};
 }
 
 bool SessionImpl::call_current_locked(const std::string& name, const CallEpoch& call) const {
@@ -1499,11 +1518,12 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
     const uint64_t now = mono_ns();
 
     // Quick rate check when view already exists.
+    InitialViewCall initial{*this, name};
     CallEpoch call;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        call = call_epoch_locked(name);
-        auto it = views_.find(name);
+        const auto it = views_.find(name);
+        call = initial.capture_locked(it == views_.end() ? nullptr : &it->second);
         if (it != views_.end() && it->second.seq > 0) {
             const double rate = opts.rate_hz.value_or(it->second.rate_hz);
             if (rate > 0.0) {
@@ -1622,11 +1642,12 @@ bool SessionImpl::show(const TensorView& tensor, const std::string& name, const 
         bool offer_changed = false;
         if (inserted) {
             vr.id = next_view_id_++;
-            vr.epoch = next_epoch_++;
+            vr.epoch = call.view;
             vr.name = name;
             view_order_.push_back(name);
             views_changed = true;
         } else if (!offers_equal(vr.offer, offer)) {
+            if (initial.epoch != 0) return false;
             vr.epoch = next_epoch_++;
             views_changed = true;
             offer_changed = true;
@@ -1735,11 +1756,12 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
     const int32_t cmap = colormap_index(opts.cmap);
     const uint64_t now = mono_ns();
 
+    InitialViewCall initial{*this, name};
     CallEpoch call;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        call = call_epoch_locked(name);
-        auto it = views_.find(name);
+        const auto it = views_.find(name);
+        call = initial.capture_locked(it == views_.end() ? nullptr : &it->second);
         if (it != views_.end() && it->second.seq > 0) {
             const double rate = opts.rate_hz.value_or(it->second.rate_hz);
             if (rate > 0.0) {
@@ -1817,11 +1839,12 @@ bool SessionImpl::points(const TensorView& xyz, const TensorView* aux_or_labels,
         bool offer_changed = false;
         if (inserted) {
             vr.id = next_view_id_++;
-            vr.epoch = next_epoch_++;
+            vr.epoch = call.view;
             vr.name = name;
             view_order_.push_back(name);
             views_changed = true;
         } else if (!offers_equal(vr.offer, offer)) {
+            if (initial.epoch != 0) return false;
             vr.epoch = next_epoch_++;
             views_changed = true;
             offer_changed = true;
@@ -1990,11 +2013,12 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
     if (!valid_view_name(name)) throw std::invalid_argument("invalid view name: '" + name + "'");
     const uint64_t now = mono_ns();
 
+    InitialViewCall initial{*this, name};
     CallEpoch call;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        call = call_epoch_locked(name);
-        auto it = views_.find(name);
+        const auto it = views_.find(name);
+        call = initial.capture_locked(it == views_.end() ? nullptr : &it->second);
         if (it != views_.end() && it->second.seq > 0) {
             const double rate = opts.rate_hz.value_or(it->second.rate_hz);
             if (rate > 0.0) {
@@ -2046,11 +2070,12 @@ bool SessionImpl::histogram(const TensorView& values, const std::string& name, c
         ViewRecord& vr = it->second;
         if (inserted) {
             vr.id = next_view_id_++;
-            vr.epoch = next_epoch_++;
+            vr.epoch = call.view;
             vr.name = name;
             view_order_.push_back(name);
             views_changed = true;
         } else if (!offers_equal(vr.offer, offer)) {
+            if (initial.epoch != 0) return false;
             vr.epoch = next_epoch_++;
             views_changed = true;
         }
@@ -2660,6 +2685,7 @@ void SessionImpl::remove(const std::string& name) {
     std::map<std::string, ViewRecord>::node_type removed;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        initial_views_.erase(name);
         auto vit = views_.find(name);
         if (vit != views_.end()) {
             existed = true;
