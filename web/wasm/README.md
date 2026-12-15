@@ -176,15 +176,30 @@ A data view change that changes the payload's shape makes the heatmap a new text
 
 ## Size
 
-Release build with Emscripten 6.0.13, as `python/caliper/_web` ships it, measured on 6 December 2026:
+The Spark measured the release files on 14 December 2026. Emscripten 6.0.13 built the module for `python/caliper/_web`.
 
 | File | Raw | gzip -9 | Brotli 11 |
 |---|---|---|---|
-| `caliper-views.wasm` | 9,274,990 B | 3,358,200 B | 2,364,751 B |
-| `caliper-views.js` | 37,831 B | 14,238 B | 12,489 B |
-| `caliper-views-loader.js` | 17,791 B | 5,482 B | 4,704 B |
+| `caliper-views.wasm` | 9,581,473 B | 3,481,195 B | 2,459,746 B |
+| `caliper-views.js` | 38,254 B | 14,391 B | 12,587 B |
+| `caliper-views-loader.js` | 20,866 B | 6,265 B | 5,380 B |
 
-A page therefore transfers about 2.4 MB of the module with Brotli, once per page however many views it mounts. The app's blueprint runtime, the builder sources that it calls and the instrument page add 1,086,281 bytes (392,469 with gzip, 253,846 with Brotli) to the build without them, which was 8,188,709 bytes. The figures below this paragraph are from an earlier build of 1.65 MB and describe the view layer of that build. Drawing through the graphics layer added 130,764 bytes to the module (47,712 with gzip, 34,940 with Brotli) over the build of the commit before it, which was 1,488,484 bytes: the layer's core, with its validation and handle tables, and its WebGPU backend, and the self-test the browser tests start. The copy counters of the live views and the scene messages of Caliper Net wire protocol 3.2 in the codec add the other 28,733 bytes. The breakdown below was measured before that. The module holds about 0.97 MB of code and a 407 KB data segment, of which the two embedded faces take 321 KB (Source Code Pro 210 KB, IBM Plex Sans Condensed 111 KB). Attributed by origin in a relink at `-O1` that keeps function names, where little is inlined across origins, the code is:
+With Brotli, the page downloads the module once and transfers about 2.5 MB. All views on that page use the same download.
+The earlier build without the instrument page and blueprint runtime was 8,188,709 bytes.
+The current module adds 1,392,764 bytes relative to that build, or 515,464 bytes with gzip and 348,841 bytes with Brotli.
+The difference includes other changes between the two builds.
+
+### Earlier View Measurements
+
+An earlier 1.65 MB build included the graphics layer, its WebGPU backend and the browser self-test.
+These changes added 130,764 bytes to the preceding 1,488,484-byte module, or 47,712 bytes with gzip and 34,940 bytes with Brotli.
+The view copy counters and the Caliper Net 3.2 scene messages added another 28,733 bytes.
+
+The table below describes the view layer before these additions.
+That module contained about 0.97 MB of code and a 407 KB data segment.
+Source Code Pro used 210 KB and IBM Plex Sans Condensed used 111 KB.
+A separate link at `-O1` kept function names and limited inlining between libraries.
+The table groups the code by source.
 
 | Origin | Share of code |
 |---|---|
