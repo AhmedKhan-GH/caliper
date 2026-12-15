@@ -276,7 +276,7 @@ test.describe('WebGPU Instrument Page', () => {
       const sessionToken = 'stopped-view-session-token';
       const cleanUrl = `${ORIGIN}/v0/blueprint?instrument=${instrument}`;
       const sessionRequests: string[] = [];
-      type DeviceProbe = Window & { fixtureGpuDevices: GPUDevice[] };
+      type DeviceProbe = typeof window & { fixtureGpuDevices: GPUDevice[] };
       if (fault === 'device') {
         await page.addInitScript(() => {
           const devices: GPUDevice[] = [];
