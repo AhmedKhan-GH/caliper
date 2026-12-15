@@ -66,7 +66,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import _wire
+from . import _dataview, _wire
 from ._net_dataview import Call, Reduced, make_engine
 from ._programs import FLOOR_S
 from ._ring import DEFAULT_RATE_HZ, KIND_SERIES, rate_interval
@@ -125,6 +125,13 @@ class Group:
         self.interval = 1.0 / rate
 
 
+@dataclass(frozen=True)
+class Retained:
+    seq: int
+    source_epoch: object
+    payload: Any
+
+
 @dataclass(eq=False)
 class ViewState:
     name: str
@@ -134,11 +141,40 @@ class ViewState:
     offer: dict = field(default_factory=dict)
     offer_t: float = -math.inf
     groups: dict = field(default_factory=dict)  # key -> Group
+    retained: dict[str, Retained] = field(default_factory=dict)  # canonical data view -> host snapshot
+    source_epochs: dict = field(default_factory=dict)
+    registry_backed: bool = False
     last: float = -math.inf
     seq: int = 0
     seen: float = -math.inf                     # perf_counter of its last call through due()
     iv: float = 0.0                             # the call's own interval (rate=)
     eval_reply: bool = False                    # a run.eval reply view (caliper._watch_eval), of any watch
+
+    def set_offer(self, sig, offer: dict, registry_entry) -> None:
+        """Keep values for sources whose registration and schema still match."""
+        names = [s["name"] for s in offer.get("sources", [])]
+        if registry_entry is None:
+            epochs = {name: object() for name in names}
+        else:
+            # A Source replaces its metadata tuple when its schema changes. The
+            # tuple identifies the publication without keeping the Source or its getter.
+            epochs = {name: registry_entry.sources[name].meta for name in names
+                      if name in registry_entry.sources}
+        live = {id(epoch) for epoch in epochs.values()}
+        for key, value in list(self.retained.items()):
+            if id(value.source_epoch) not in live:
+                del self.retained[key]
+        self.source_epochs = epochs
+        self.registry_backed = registry_entry is not None
+        self.sig, self.offer = sig, offer
+
+    def source_epoch(self, name: str | None) -> object | None:
+        epoch = self.source_epochs.get(name)
+        if epoch is None or not self.registry_backed:
+            return epoch
+        entry = _dataview.REGISTRY.get(self.name)
+        source = entry.sources.get(name) if entry is not None else None
+        return epoch if source is not None and source.meta is epoch else None
 
     def entry(self) -> dict:
         e = {"id": self.id, "name": self.name, "kind": int(self.kind),
@@ -170,10 +206,12 @@ class Pending:
     stage: Stage
     red: Reduced
     kind: int
+    source_epoch: object | None
     event: Any = None
     mps: bool = False                           # its copies are on torch's MPS stream
     stamp_steps: tuple | None = None            # (run step or None, wall ns) of the call
     cadence: dict | None = None                 # the shared cadence at its pass (3.2 draft)
+    retain: bool = True
 
     def ready(self) -> bool:
         return self.event is None or self.event.query()
@@ -277,19 +315,22 @@ class NetRing:
         return getattr(self._immediate, "depth", 0) > 0
 
     @contextmanager
-    def immediate_publish(self, step=None):
+    def immediate_publish(self, step=None, *, retain: bool = True):
         """Bypass pass gating and tick pacing for out-of-band snapshots on this thread."""
         depth = getattr(self._immediate, "depth", 0)
         if depth == 0 and self.tick is not None:
             self._close_tick()
         previous_step = getattr(self._immediate, "step", None)
+        previous_retain = getattr(self._immediate, "retain", True)
         self._immediate.step = previous_step if step is None else step
+        self._immediate.retain = previous_retain and retain
         self._immediate.depth = depth + 1
         self.next_due = 0.0
         try:
             yield
         finally:
             self._immediate.step = previous_step
+            self._immediate.retain = previous_retain
             self._immediate.depth = depth
             if depth == 0:
                 if self.tick is not None:
@@ -301,16 +342,20 @@ class NetRing:
 
     # -- the registry (training thread writes, network thread reads) -----------
     def _view(self, name: str, kind: int, now: float, sig=None,
-              offer: dict | None = None) -> ViewState:
+              offer: dict | None = None, registry_entry=None) -> ViewState:
         v = self.views.get(name)
         if v is None or v.kind != kind:
             if v is not None:
                 self.series.pop(name, None)
             v = ViewState(name, self._next_id, kind)
             if offer is not None:
-                v.sig, v.offer, v.offer_t = sig, offer, now
+                v.set_offer(sig, offer, registry_entry)
+                v.offer_t = now
             self._next_id += 1
             with self.lock:
+                old = self.views.get(name)
+                if old is not None:
+                    old.retained.clear()
                 self.views[name] = v
                 self.views_version += 1
             self.next_due = 0.0
@@ -319,22 +364,32 @@ class NetRing:
 
     def _register(self, call: Call, now: float) -> ViewState:
         sig = self.engine.signature(call)
+        write = call.plan.write
+        entry = write.call.entry if isinstance(write, _dataview.DVWrite) else None
         v = self.views.get(call.name)
         if v is None or v.kind != call.kind:
             # A new view enters the list together with its offer, in one change of the list: a
             # pass of the pump between the two would announce the view without its sources.
-            return self._view(call.name, call.kind, now, sig, self.engine.offer(call))
+            return self._view(call.name, call.kind, now, sig, self.engine.offer(call), entry)
         if sig != v.sig or now - v.offer_t >= OFFER_REFRESH_S:
             v.offer_t = now
             if sig != v.sig:
                 offer = self.engine.offer(call)
                 with self.lock:
-                    v.sig = sig
-                    if offer != v.offer:
-                        v.offer = offer
+                    changed = offer != v.offer
+                    v.set_offer(sig, offer, entry)
+                    if changed:
                         self.views_version += 1
                 self._wake()
         return v
+
+    def register_offer(self, name: str, plan, now: float) -> None:
+        """Register an explicit offer without taking a snapshot, including a replacement."""
+        # The hub and viewers use the wire ID to discard the previous source,
+        # even when its replacement has the same name and shape.
+        if name in self.views:
+            self.forget(name)
+        self._register(Call(plan.kind, name, plan), now)
 
     # -- the ring interface (caliper._dispatch, under caliper's module lock) ----
     def wants(self, name: str, source: str) -> bool:
@@ -642,8 +697,12 @@ class NetRing:
         taken = 0
         serves = getattr(self.engine, "serves", None)
         for g in groups:
-            if serves is not None and not serves(call, g.resolved):
-                continue                    # another source's group, or a data view that no longer fits
+            if serves is not None:
+                fits = serves(call, g.resolved)
+                if v.registry_backed and self._stale(v):   # a getter can reveal changed source metadata
+                    self._register(call, now)
+                if not fits:
+                    continue                 # another source's group, or a data view that no longer fits
             if t is not None and g in t.served:
                 self._close_tick(immediate=immediate)          # served in this tick: the next step began
                 if immediate:
@@ -719,9 +778,11 @@ class NetRing:
             stage.stats[:red.stats_count].copy_(red.stats[:red.stats_count], non_blocking=nb)
         stage.busy = True
         v.seq += 1
-        return Pending(g, v.name, v.id, v.seq, stamp, stage, red, v.kind, None,
+        return Pending(g, v.name, v.id, v.seq, stamp, stage, red, v.kind,
+                       v.source_epoch(g.resolved.get("source")), None,
                        data.device.type == "mps", steps,
-                       self.cadence if self.gate_open and self.cadence else None)
+                       self.cadence if self.gate_open and self.cadence else None,
+                       retain=getattr(self._immediate, "retain", True))
 
     def append(self, name, sp, now, interval) -> bool:
         return False                         # series come through tap()
@@ -923,7 +984,9 @@ class NetRing:
         if self.tick is not None:
             self._close_tick()
         with self.lock:
-            if self.views.pop(name, None) is not None:
+            v = self.views.pop(name, None)
+            if v is not None:
+                v.retained.clear()
                 self.views_version += 1
             self.series.pop(name, None)
         self.engine_forget(name)
@@ -938,7 +1001,10 @@ class NetRing:
         """The server closed: the shared cadence stops gating this ring, so that a later step
         neither keeps the programs at the share of attached views nor gates the scene colors for
         a route that is gone."""
-        self.closed = True
+        with self.lock:
+            self.closed = True
+            for v in self.views.values():
+                v.retained.clear()
         if self.registered:
             self.registered = False
             from . import _programs

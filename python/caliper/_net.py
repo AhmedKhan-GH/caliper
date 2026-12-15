@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import copy
 import hmac
 import itertools
 import json
@@ -46,7 +47,7 @@ import sys
 import threading
 import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any, Callable
 from urllib.parse import parse_qs
@@ -61,7 +62,7 @@ from ._env_gen import (
 )
 from ._machine_budget import control_queue_bytes
 from ._names_gen import PRODUCT_TITLES
-from ._net_ring import Group, NetRing, canonical
+from ._net_ring import Group, NetRing, Pending, Retained, ViewState, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
 
 __all__ = ["serve", "current_server", "NetServer", "NetTransport", "Link"]
@@ -177,7 +178,7 @@ class SnapData:
     data: Any                 # numpy
     aux: Any                  # numpy or None
     stats: list
-    red: Any                  # the Reduced (colormap, flags, range, axes, points fields)
+    red: Any                  # reduction metadata (colormap, flags, range, axes, points fields)
     stamp_steps: tuple | None = None   # (run step or None, wall ns) for the "timelines" stamp
     cadence: dict | None = None        # the shared cadence of its pass, for "programs" peers
 
@@ -772,7 +773,7 @@ class _Producer:
             return
         with self.ring.lock:
             v = self.ring.views.get(s.view)
-            if v is None or v.id != s.view_id:
+            if self.ring.closed or v is None or v.id != s.view_id:
                 return
             key = canonical(s.resolved)
             g = v.groups.get(key)
@@ -781,7 +782,16 @@ class _Producer:
             g.subs[(link, s.sub)] = s
             g.update_rate()
             s.group = g
+            saved = v.retained.get(key)
+            if saved is not None and saved.source_epoch is not v.source_epoch(s.resolved.get("source")):
+                del v.retained[key]
+                saved = None
+            self._open_snapshot_sub(link, s, g, saved.payload if saved is not None else None)
         self.ring.changed()
+
+    def _open_snapshot_sub(self, link: Link, s: Sub, group: Group, snap) -> None:
+        if snap is not None:
+            link.offer_snapshot(s.sub, snap)
 
     def leave(self, link: Link, s: Sub) -> None:
         s.snap = None
@@ -904,9 +914,39 @@ class _Producer:
             self.history(st).append(floats, stamp, stamps or None)
         return got, busy
 
-    def deliver(self, p) -> None:
-        """A completed snapshot: copy it out of pinned memory and offer it to
-        every subscriber of its group."""
+    def _snapshot_view(self, p: Pending) -> ViewState | None:
+        """The current owner of a completed stage, with the ring lock held."""
+        v = self.ring.views.get(p.view)
+        if self.ring.closed or v is None or v.id != p.view_id:
+            return None
+        epoch = v.source_epoch(p.group.resolved.get("source"))
+        if epoch is None or epoch is not p.source_epoch:
+            return None
+        current = v.retained.get(p.group.key)
+        return v if current is None or p.seq > current.seq else None
+
+    def deliver(self, p: Pending) -> None:
+        """Keep the latest completed host snapshot, even if its group went away."""
+        try:
+            with self.ring.lock:
+                if self._snapshot_view(p) is None:
+                    return
+            snap = self._copy_snapshot(p)
+        finally:
+            p.stage.busy = False
+        with self.ring.lock:
+            v = self._snapshot_view(p)
+            if v is None:
+                return
+            key = p.group.key
+            if not p.retain:
+                self._publish_snapshot(p.group, snap)
+            else:
+                v.retained[key] = Retained(p.seq, p.source_epoch, snap)
+                self._publish_snapshot(v.groups.get(key), snap)
+        self.counters["published"] += 1
+
+    def _copy_snapshot(self, p: Pending) -> SnapData:
         stage, red = p.stage, p.red
         data = stage.data.numpy().copy()
         aux = stage.aux.numpy().copy() if stage.aux is not None else None
@@ -914,14 +954,15 @@ class _Producer:
             stats = host_stats(p.kind, data, aux)
         else:
             stats = stage.stats[:red.stats_count].numpy().tolist() if red.stats_count else []
-        stage.busy = False
-        self.counters["published"] += 1
-        snap = SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
-                        data, aux, stats, red, p.stamp_steps, p.cadence)
-        with self.ring.lock:
-            subs = list(p.group.subs)
-        for link, sub in subs:
-            link.offer_snapshot(sub, snap)
+        metadata = replace(red, data=None, aux=None, stats=None,
+                           axes=copy.deepcopy(red.axes), tile=copy.deepcopy(red.tile))
+        return SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
+                        data, aux, stats, metadata, p.stamp_steps, p.cadence)
+
+    def _publish_snapshot(self, group: Group | None, snap) -> None:
+        if group is not None:
+            for link, sub in group.subs:
+                link.offer_snapshot(sub, snap)
 
 
 def host_stats(kind: int, data, aux) -> list:

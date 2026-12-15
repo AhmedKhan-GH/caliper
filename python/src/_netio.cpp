@@ -67,6 +67,9 @@ NB_MODULE(_netio, m) {
           "Whether a caliper.watch(model, optimizer) is on, so that a server with controls announces "
           "programs and interventions to the peers that connect from now on.");
     using R = nb::call_guard<nb::gil_scoped_release>;
+    // Bind the shared pointer as an opaque value. The native queue can release its copy
+    // on the I/O thread without touching the Python object.
+    nb::class_<NetSender::Snapshot>(m, "_Snapshot");
     nb::class_<NetSender>(m, "Server")
         .def(nb::init<int, std::string, std::string, std::string,
                       std::vector<std::tuple<std::string, std::string, std::string>>, int, size_t, int, int,
@@ -130,10 +133,13 @@ NB_MODULE(_netio, m) {
         .def("queued", &NetSender::queued, R())
         .def("control_bytes", &NetSender::control_bytes, nb::arg("conn"), R())
         .def("sub_open", &NetSender::sub_open, nb::arg("conn"), nb::arg("sub"), nb::arg("view"), nb::arg("kind"),
-             nb::arg("group"), nb::arg("data_view"), nb::arg("max_rate"), nb::arg("backfill"), R())
+             nb::arg("group"), nb::arg("data_view"), nb::arg("max_rate"), nb::arg("backfill"),
+             nb::arg("initial").none() = nb::none(), R())
         .def("sub_close", &NetSender::sub_close, R())
         .def("series_drop", &NetSender::series_drop, R())
         .def("publish", &NetSender::publish, R())
+        .def_static("_copy_snapshot", &NetSender::copy_snapshot, R())
+        .def("_publish_snapshot", &NetSender::publish_snap, R())
         .def("series_append", &NetSender::series_append, nb::arg("view"), nb::arg("ptr"), nb::arg("n"),
              nb::arg("stamp_ns"), nb::arg("stamps_ptr") = 0, R())
         .def("stats", [](NetSender& self) {

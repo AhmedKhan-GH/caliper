@@ -499,6 +499,19 @@ def test_retained_snapshot_per_data_view_after_disconnect(sender, monkeypatch):
             assert {m.sub for m in live} == {3, 4}
             assert all(m.stamp.array()[0] == 8 and (m.data.array() == -1).all() for m in live)
 
+            # A hub discards its previous values when the wire ID changes.
+            old_id = entry(late.views[-1], name)["id"]
+            caliper.offer(name, torch.zeros_like(rows), dims=("row", "col"))
+            changed = await late.next(w.Views, lists(name, with_sources=True))
+            assert entry(changed, name)["id"] != old_id
+            await wait_for_subs(server, name, set())
+            await subscribe(late, 6, first)
+            await wait_for_subs(server, name, {6})
+            with server.ring.immediate_publish(step=9):
+                assert caliper.update(name)
+            fresh = await late.next(w.Snapshot)
+            assert fresh.sub == 6 and fresh.stamp.array()[0] == 9 and (fresh.data.array() == 0).all()
+
     try:
         asyncio.run(go())
     finally:
