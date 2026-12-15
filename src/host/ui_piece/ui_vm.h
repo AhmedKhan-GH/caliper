@@ -131,6 +131,8 @@ struct UiResourceData {
     std::vector<std::string> fields;
     nlohmann::json values = nlohmann::json::array();
     bool truncated = false;
+    // The number of packed values for each field. Zero marks a field absent from a row.
+    std::vector<std::uint32_t> field_components = {};
 };
 
 enum class UiRawDType : std::uint8_t {
