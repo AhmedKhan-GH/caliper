@@ -29,28 +29,29 @@ test.beforeEach(({}, info) => {
 test('the instrument page keeps drawing after it starts at device scale 2', async ({ browser }) => {
   test.setTimeout(STARTS * 60_000);
   const answer = fs.readFileSync(ANSWER, 'utf8');
-  const stopped: string[] = [];
   for (let n = 1; n <= STARTS; n++) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
     const page = await context.newPage();
-    const errors: string[] = [];
-    page.on('pageerror', (e) => errors.push(e.message));
-    try {
+    // A graphics error can end the frame loop. Report it before the frame wait times out.
+    const stopped = new Promise<never>((_, reject) => {
+      page.once('pageerror', (error) => reject(new Error(`start ${n}: ${error.message}`)));
+    });
+    const draw = async () => {
       await openSessionPage(page, 'grand_tour', 1280, 800);
       await applySnapshot(page, answer);
       const applied = await page.evaluate(() => ((globalThis as any).M.caliperStats ?? {}).frames ?? 0);
       await page.waitForFunction((at) => (((globalThis as any).M.caliperStats ?? {}).frames ?? 0) >= at + 30, applied,
-        { timeout: 60_000 }).catch(() => errors.push(`fewer than 30 frames after the answer`));
-      if (!errors.length) {
-        const st = await pageStats(page);
-        const drawn = Object.values(st.panels ?? {}).filter((p: any) => p.prepared).length;
-        if (st.instrument !== 'grand_tour' || drawn !== 2) errors.push(`instrument ${st.instrument}, ${drawn} panels drawn`);
-      }
+        { timeout: 60_000 });
+      const st = await pageStats(page);
+      const drawn = Object.values(st.panels ?? {}).filter((p: any) => p.prepared).length;
+      expect(st.instrument, `start ${n}`).toBe('grand_tour');
+      expect(drawn, `start ${n}: prepared panels`).toBe(2);
+    };
+    try {
+      await Promise.race([draw(), stopped]);
     } finally {
       await context.close();
     }
-    if (errors.length) stopped.push(`start ${n}: ${errors.join('; ')}`);
   }
-  console.log(`[${test.info().project.name}] session page starts: ${STARTS - stopped.length} of ${STARTS} kept drawing`);
-  expect(stopped, 'every start keeps drawing').toEqual([]);
+  console.log(`[${test.info().project.name}] session page starts: ${STARTS} of ${STARTS} kept drawing`);
 });
