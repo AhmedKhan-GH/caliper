@@ -85,6 +85,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest AND NOT WIN32)
         endif()
         add_test(NAME caliper_agent_settings_app COMMAND caliper_agent_settings_tests --test-suite=app)
         set_tests_properties(caliper_agent_settings_app PROPERTIES LABELS "builder;widget;cli" TIMEOUT 400 COST 106
-            ENVIRONMENT "${_settings_app_env}" SKIP_REGULAR_EXPRESSION "caliper_agent_settings_app skipped")
+            RESOURCE_LOCK gpu ENVIRONMENT "${_settings_app_env}"
+            SKIP_REGULAR_EXPRESSION "caliper_agent_settings_app skipped")
     endif()
 endif()
