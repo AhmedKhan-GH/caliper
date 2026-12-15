@@ -26,19 +26,17 @@
   html, body { margin: 0; height: 100%; }
   body { display: flex; flex-direction: column; background: var(--caliper-ground); color: var(--caliper-parchment);
          font: 11.54px/1 var(--caliper-text); -webkit-font-smoothing: antialiased; overflow: hidden; }
-  /* The page bar and the status strip keep their places at the window's edges, as the app's do. */
-  .bar { flex: 0 0 28px; display: flex; align-items: center; gap: 12px; padding: 0 8px;
-         background: var(--caliper-ground); border-bottom: 1px solid var(--caliper-rule); }
-  .wordmark { font: 12.3px/1 var(--caliper-text); letter-spacing: .14em; text-transform: uppercase; color: var(--caliper-parchment);
-              padding-right: 12px; border-right: 1px solid var(--caliper-rule); line-height: 27px; }
-  .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--caliper-parchment); }
-  .bar-btn { margin-left: auto; flex: 0 0 auto; height: 20px; padding: 0 8px; border: 1px solid var(--caliper-rule);
-             background: var(--caliper-plate); color: var(--caliper-secondary); font: 11px/1 var(--caliper-text); cursor: pointer; }
-  .bar-btn:hover { color: var(--caliper-parchment); }
-  .bar-btn[aria-pressed="true"] { border-color: var(--caliper-bronze); color: var(--caliper-parchment); }
-  main { position: relative; flex: 1 1 auto; min-height: 0; }
-  canvas { position: absolute; inset: 0; display: block; }
+  main { position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; }
+  .drawing { position: absolute; inset: 0; }
+  .quiet { visibility: hidden; }
   [hidden] { display: none !important; }
+  .notice { margin: 16px; padding: 12px 16px; border: 1px solid var(--caliper-rule);
+            background: var(--caliper-plate); }
+  .notice h1 { margin: 0; font: 16px/1.4 var(--caliper-text); }
+  .notice p { margin: 4px 0 0; color: var(--caliper-secondary); font: 14px/1.4 var(--caliper-text); }
+  .notice button { margin-top: 12px; padding: 5px 12px; border: 1px solid var(--caliper-bronze);
+                   background: var(--caliper-ground); color: var(--caliper-parchment);
+                   font: 14px/1.4 var(--caliper-text); cursor: pointer; }
   .list { margin: 0; padding: 16px; list-style: none; }
   .list li { display: flex; gap: 16px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--caliper-rule); }
   .list a { color: var(--caliper-parchment); text-decoration: none; }
@@ -47,15 +45,18 @@
   .status { flex: 0 0 22px; display: flex; align-items: center; padding: 0 12px; background: var(--caliper-deep);
             border-top: 1px solid var(--caliper-rule); font: 10.77px/1 var(--caliper-text); color: var(--caliper-secondary); white-space: nowrap; overflow: hidden; }
   .status[data-state="offline"] { color: var(--caliper-bronze); }
-  /* A saved instrument that the app does not have open: one line under the bar says why no live data shows. */
-  .banner { flex: 0 0 auto; padding: 6px 12px; background: var(--caliper-plate); border-bottom: 1px solid var(--caliper-rule);
-            color: var(--caliper-parchment); font: 11.54px/1.3 var(--caliper-text); }
 </style>
 </head>
 <body>
-<header class="bar"><span class="wordmark">Caliper</span><span class="title" id="title"></span><button class="bar-btn" id="lock" type="button" hidden>Lock Layout</button></header>
-<div class="banner" id="banner" role="note" hidden></div>
-<main id="area"><canvas id="canvas"></canvas><canvas id="overlay" style="pointer-events:none;z-index:10"></canvas><ul class="list" id="list" hidden></ul></main>
+<main>
+  <div class="drawing quiet" id="drawing"></div>
+  <section class="notice" id="notice" aria-labelledby="heading">
+    <h1 id="heading">Connecting</h1>
+    <p id="detail" hidden></p>
+    <button id="reload" type="button" hidden>Reload</button>
+  </section>
+  <ul class="list" id="list" hidden></ul>
+</main>
 <footer class="status" id="status" role="status" data-state="connecting">connecting</footer>
 <script type="module">/*@SCRIPT@*/</script>
 </body>

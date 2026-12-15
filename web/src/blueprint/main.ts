@@ -12,16 +12,26 @@ const byId = (id: string) => document.getElementById(id) as HTMLElement;
 const base = new URL(location.href);
 const link = params.get('token') ?? '';
 // Filled by the exchange before start(); the page exists at once, as a test expects.
-const credentials: PageCredentials = { token: '', assetToken: '', origin: 'viewer', audio: false };
-const parts = { title: byId('title'), area: byId('area'), canvas: byId('canvas') as HTMLCanvasElement,
-  overlay: byId('overlay') as HTMLCanvasElement, status: byId('status'), list: byId('list'),
-  banner: byId('banner'), lock: byId('lock') as HTMLButtonElement };
+const credentials: PageCredentials = { token: '', assetToken: '', origin: 'viewer' };
+const parts = { drawing: byId('drawing'), notice: byId('notice'), heading: byId('heading'), detail: byId('detail'),
+  reload: byId('reload') as HTMLButtonElement, status: byId('status'), list: byId('list') };
 const page = new BlueprintPage(parts, base, credentials, params.get('instrument') ?? '');
-(window as unknown as { caliperBlueprint: BlueprintPage }).caliperBlueprint = page;
+Object.assign(window, { caliperBlueprint: {
+  debugState: () => page.debugState(),
+  refresh: () => page.refresh(),
+  stop: () => page.stop(),
+  setLayoutLocked: (locked: boolean) => page.setLayoutLocked(locked),
+  closePanel: (id: string) => page.closePanel(id),
+  closeControl: (id: string) => page.closeControl(id),
+} });
+Object.defineProperty(window, 'caliperStats', { get: () => page.stats });
+
+addEventListener('pagehide', (event) => {
+  if (!event.persisted) page.dispose();
+});
 
 void exchangeLinkToken(base, link).then((exchanged) => {
   Object.assign(credentials, exchanged);
-  page.setAudioEnabled(credentials.audio === true);
   if (credentials.origin === 'ui') holdSession(base, credentials);
   page.start();
 });

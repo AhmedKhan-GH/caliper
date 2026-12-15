@@ -21,6 +21,7 @@
 //     feed,         // 'page': scene programs; 'ui': Luau UI piece; 'frames': wire v3 frames from the page (no WebSocket);
 //                   // 'session': the app's own runtime draws the instrument page from page.snapshot answers
 //     instrument,   // feed 'session': the saved instrument of the page's address; '' for the one open in the app
+//     onStopped,    // feed 'session': (message) => {}, the module's frame stopped with an error
 //     onFrame,      // feed 'frames': (bytes, handle) => {}, outgoing wire v3 frames from the viewer
 //     onUiState,    // feed 'ui': (id, value, panel) => {}, local state writes emitted by a UI piece
 //     onUiPick,     // feed 'ui': (pick, panel) => {}, local pick updates (object or null to clear) emitted by a UI piece
@@ -97,10 +98,11 @@ export function preloadCaliperViews(assetBase, assetQuery = '') {
 export async function mountCaliperViews(container, options = {}) {
   const { src = '', view = '', kind = '', height, header = true, assetBase, onSelect, onEvent, onInfo, onToggle, augment, onDataView,
           onFrame, onUiState, onUiPick, onUiCursor, onUiAudio, audio = false, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '',
-          instrument = '' } = options;
+          instrument = '', onStopped } = options;
   if (!container) throw new Error('caliper-views: no container element');
-  if (!navigator.gpu) throw new Error('caliper-views: this browser has no WebGPU');
+  if (!navigator.gpu) throw webGpuUnavailable('caliper-views: this browser has no WebGPU');
 
+  const { factory, wasm } = await preloadCaliperViews(assetBase, assetQuery);
   const canvas = document.createElement('canvas');
   canvas.tabIndex = 0;
   canvas.style.display = 'block';
@@ -108,11 +110,29 @@ export async function mountCaliperViews(container, options = {}) {
   canvas.style.height = height ? `${height}px` : '100%';
   container.appendChild(canvas);
 
-  const { factory, wasm } = await preloadCaliperViews(assetBase, assetQuery);
-  let ready;
-  const readyPromise = new Promise((resolve) => { ready = resolve; });
+  let ready, failReady;
+  const readyPromise = new Promise((resolve, reject) => { ready = resolve; failReady = reject; });
+  // Device initialization can fail before the caller receives the handle.
+  void readyPromise.catch(() => {});
   let handle = null;
   let destroyed = false;
+  let stopped = false;
+  let module;
+  const scriptUrl = base(assetBase) + 'caliper-views.js' + assetQuery;
+  const onModuleError = (event) => {
+    const stack = event.error?.stack;
+    if (stopped || destroyed || !module || typeof stack !== 'string' || !stack.includes(scriptUrl + ':')) return;
+    stopped = true;
+    const message = event.error.message || event.message;
+    (module.caliperStats ??= {}).error = message;
+    event.preventDefault();
+    console.error('[caliper-views]', message);
+    queueMicrotask(() => {
+      if (!destroyed) onStopped?.(message);
+    });
+    failReady(new Error(message));
+  };
+  if (feed === 'session') window.addEventListener('error', onModuleError);
   const queuedFrames = [];
   const emitFrame = (bytes) => {
     if (!onFrame || destroyed) return;
@@ -163,16 +183,18 @@ export async function mountCaliperViews(container, options = {}) {
   const caliperConfig = { src, view, kind, header: header ? 'true' : 'false', compat: compat ? 'true' : 'false',
                           feed, scene: scene ? JSON.stringify(scene) : '', instrument };
   if (audio === true) caliperConfig['audio'] = true;
-  let module;
   try {
-    module = await factory({
+    let failInstantiation;
+    const instantiationFailure = new Promise((_, reject) => { failInstantiation = reject; });
+    module = await Promise.race([factory({
       canvas,
       caliperConfig,
       instantiateWasm: (imports, receive) => {
-        WebAssembly.instantiate(wasm, imports).then((instance) => receive(instance, wasm));
+        WebAssembly.instantiate(wasm, imports).then((instance) => receive(instance, wasm)).catch(failInstantiation);
         return {};
       },
       onReady: () => ready(),
+      onPageFailure: (message, unavailable) => failReady(unavailable ? webGpuUnavailable(message) : new Error(message)),
       onDataView: (v, dataView) => { if (onDataView && (!view || v === view)) onDataView(dataView, v); },
       onEvent: (v, type, detail) => {
         if (onEvent) onEvent({ view: v, type, detail });
@@ -188,12 +210,13 @@ export async function mountCaliperViews(container, options = {}) {
       ['onUiAudio']: emitUiAudio,
       print: () => {},
       printErr: (t) => console.warn('[caliper-views]', t),
-    });
+    }), instantiationFailure]);
     module['onUiState'] = emitUiState;
     module['onUiPick'] = emitUiPick;
     module['onUiCursor'] = emitUiCursor;
     module['onUiAudio'] = emitUiAudio;
   } catch (e) {
+    if (feed === 'session') window.removeEventListener('error', onModuleError);
     canvas.remove();
     throw e;
   }
@@ -332,6 +355,30 @@ export async function mountCaliperViews(container, options = {}) {
         module._free(ptr);
       }
     },
+    // feed 'session': the small page summary, available as soon as a snapshot or local action applies.
+    pageInfo() {
+      if (destroyed || feed !== 'session') return null;
+      return readPageJson(module, module._caliper_views_page_info());
+    },
+    // feed 'session': the last rendered frame's facts, without waiting for the next counters update.
+    pageStats() {
+      if (destroyed || feed !== 'session') return null;
+      return readPageJson(module, module._caliper_views_page_stats());
+    },
+    // feed 'session': a layout action on this page. No command goes to the app.
+    pageAction(action) {
+      if (destroyed || feed !== 'session') return { ok: false };
+      const ptr = module.stringToNewUTF8(JSON.stringify(action));
+      try {
+        return readPageJson(module, module._caliper_views_page_action(ptr)) ?? { ok: false };
+      } finally {
+        module._free(ptr);
+      }
+    },
+    setPageConnection(state) {
+      if (destroyed || feed !== 'session') return;
+      module._caliper_views_page_connection(state === 'connected' ? 1 : state === 'offline' ? 2 : 0);
+    },
     // feed 'frames': one wire protocol v3 binary frame (Uint8Array) from the page.
     feedFrame(bytes) {
       if (destroyed || feed !== 'frames' || !(bytes instanceof Uint8Array) || !bytes.length) return false;
@@ -388,8 +435,18 @@ export async function mountCaliperViews(container, options = {}) {
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      module._caliper_views_destroy();
-      canvas.remove();
+      if (feed === 'session') {
+        window.removeEventListener('error', onModuleError);
+        failReady(new Error('caliper-views: the page closed'));
+      }
+      try {
+        module._caliper_views_destroy();
+      } catch (error) {
+        // An aborted WebAssembly instance can refuse even its own teardown.
+        if (!stopped) throw error;
+      } finally {
+        canvas.remove();
+      }
     },
   };
   if (queuedFrames.length && onFrame) {
@@ -402,4 +459,19 @@ export async function mountCaliperViews(container, options = {}) {
     });
   }
   return handle;
+}
+
+function readPageJson(module, ptr) {
+  if (!ptr) return null;
+  try {
+    return JSON.parse(module.UTF8ToString(ptr));
+  } finally {
+    module._free(ptr);
+  }
+}
+
+function webGpuUnavailable(message) {
+  const error = new Error(message);
+  error.name = 'CaliperViewsUnavailable';
+  return error;
 }
