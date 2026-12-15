@@ -600,7 +600,7 @@ struct Hub::Impl {
 
     // ---- connections, timers & loop (hub.cpp) --------------------------------------
     static bool has_cap(const std::vector<std::string>& caps, const char* cap);
-    wire::Welcome hub_welcome(bool client_has_controls);
+    wire::Welcome hub_welcome(bool client_has_controls, bool client_has_full_occlusion);
     void on_hello(hub_detail::Peer& p, const wire::Hello& h);
     void on_message(ConnId conn, Bytes&& data, bool binary);
     void log_close(const Event& e);

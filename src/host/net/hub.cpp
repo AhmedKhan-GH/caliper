@@ -234,15 +234,16 @@ bool Hub::Impl::has_cap(const std::vector<std::string>& caps, const char* cap) {
 // The hub's WELCOME. 3.1: it announces `controls` and `selection`, and to a
 // client that announced `controls` it says whether it takes (to a viewer)
 // or forwards (to a producer) controls: only with allow_control.
-wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls) {
+wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls, bool client_has_full_occlusion) {
     wire::Welcome w;
     w.role = CALIPER_NET_ROLE_HUB;
     w.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_SELECTION,
                       CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_INTERVENTIONS, CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
                       CALIPER_NET_CAP_RESOURCES,       // 3.2 draft: forwarded
                       CALIPER_NET_CAP_SCENE_PIECES,    // 3.2 draft: bundled per entity part
-                      CALIPER_NET_CAP_FINISHED_RUNS, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE,
+                      CALIPER_NET_CAP_FINISHED_RUNS,
                       CALIPER_NET_CAP_TIMELINES};
+    if (client_has_full_occlusion) w.capabilities.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
     if (opt.allow_audio) w.capabilities.push_back(CALIPER_NET_CAP_AUDIO);
     Json sw = Json::object();
     sw.set("name", "caliper-hub");
@@ -281,7 +282,7 @@ void Hub::Impl::on_hello(Peer& p, const wire::Hello& h) {
     p.cap_scene_pieces = p.cap_scenes && has_cap(h.capabilities, CALIPER_NET_CAP_SCENE_PIECES);
     p.cap_timelines = has_cap(h.capabilities, CALIPER_NET_CAP_TIMELINES);
     p.cap_audio = opt.allow_audio && has_cap(h.capabilities, CALIPER_NET_CAP_AUDIO);
-    wire::Welcome w = hub_welcome(p.cap_controls);
+    wire::Welcome w = hub_welcome(p.cap_controls, p.cap_eval_full_occlude);
     if (p.cap_controls && p.watch_only) w.control = false;
     send(p.conn, w);
     std::vector<uint8_t> sb;

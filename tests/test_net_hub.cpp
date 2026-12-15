@@ -2575,6 +2575,8 @@ TEST_CASE("net/hub: full occlusion follows the selected producer's capability") 
     auto legacy_reader = viewer(world, hub, legacy_caps);
     const auto& hub_caps = reader->last<wire::Welcome>()->capabilities;
     CHECK(std::count(hub_caps.begin(), hub_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 1);
+    const auto& legacy_hub_caps = legacy_reader->last<wire::Welcome>()->capabilities;
+    CHECK(std::count(legacy_hub_caps.begin(), legacy_hub_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 0);
 
     auto session_supports = [&](const char* session) {
         for (const auto& entry : reader->sessions()->sessions.items()) {
