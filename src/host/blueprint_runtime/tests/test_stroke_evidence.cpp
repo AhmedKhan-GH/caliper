@@ -547,6 +547,25 @@ TEST_CASE("Stroke Evidence accepts integral controls once and keeps viewer actio
     CHECK(pen.writes.empty());
 }
 
+TEST_CASE("Stroke Evidence stops the progress bar when only the stopped panel needs scores") {
+    Pen p;
+    auto& pen = *p.control;
+    pen.begin(nullptr, 6, true, false, true, 0);
+    p.edit('a', 0.25f);
+    pen.accept_input(false);
+    const auto parent = pen.submit(p.group.pad);
+    REQUIRE(parent);
+    CHECK(pen.updating());
+    p.history.append_view(p.group.full.catalog, 10, full('a', 10));
+    *parent->receipt = true;
+    pen.begin(nullptr, 6, true, false, true, 0);
+    CHECK_FALSE(p.input(p.group.pad).props["stroke"]["updating"].get<bool>());
+    CHECK_FALSE(p.input(p.group.evidence).props["stroke"].contains("work"));
+    p.begin();
+    CHECK(pen.updating());
+    CHECK(p.input(p.group.evidence).props["stroke"]["work"]["id"] == id('a'));
+}
+
 TEST_CASE("Stroke Evidence drops superseded scores and a held edit after a second scrub") {
     Pen p;
     auto& pen = *p.control;

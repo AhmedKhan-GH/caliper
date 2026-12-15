@@ -409,7 +409,7 @@ void Controller::change_square(int square) {
 bool Controller::updating() const {
     return writable_ && cursor_.live && !pad_stopped_ &&
         (need_full_ || waiting_ || (full_ && !full_->revoked) || (scores_ && !scores_->revoked) ||
-         needs_scores());
+         (!evidence_stopped_ && needs_scores()));
 }
 
 void Controller::replace() {
