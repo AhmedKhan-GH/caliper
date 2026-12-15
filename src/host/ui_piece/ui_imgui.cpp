@@ -1672,7 +1672,9 @@ void draw_ui_loading_state(ImVec2 rect_min, ImVec2 rect_max,
     store->SetInt(frame_id, frame);
     store->SetInt(stage_id, static_cast<int>(stage.id));
     const auto fraction = stage.fraction();
-    const float fill = std::max(fresh ? 0.f : store->GetFloat(fill_id), static_cast<float>(fraction.value_or(0)));
+    const float fill = fraction
+        ? std::max(fresh ? 0.f : store->GetFloat(fill_id), static_cast<float>(*fraction))
+        : 0.f;
     store->SetFloat(fill_id, fill);
     draw_load_surface(rect_min, rect_max, {caliper::source_gate_title(gate), stage.description(), fill,
                       ImGui::GetTime() - store->GetFloat(since_id), !fraction || *fraction == 0}, look);
@@ -1697,13 +1699,16 @@ void draw_load_surface(ImVec2 rect_min, ImVec2 rect_max,
         const ImVec2 start{x, y + 30}, end{x + width, y + 36};
         const ImU32 accent = look.accent ? look.accent : sternbild::col::bronze;
         dl->AddRectFilled(start, end, look.rule ? look.rule : sternbild::col::rule);
-        const float filled = x + width * static_cast<float>(surface.fill);
-        if (filled > x) dl->AddRectFilled(start, ImVec2(filled, end.y), accent);
+        const float clamped_fill = std::clamp(static_cast<float>(surface.fill), 0.0f, 1.0f);
+        const float filled = x + width * clamped_fill;
+        if (surface.activity && surface.fill <= 0.0) {
+            draw_activity_mark(dl, start, end, accent, look.text_scale);
+        } else if (surface.fill > 0.0 && !surface.activity) {
+            dl->AddRectFilled(start, ImVec2(filled, end.y), accent);
+        } else if (surface.activity) {
+            draw_activity_mark(dl, start, end, accent, look.text_scale);
+        }
         if (surface.activity) {
-            // Keep the measured fill visible while the activity mark travels on its own track.
-            const float offset = filled > x ? end.y - start.y : 0.0f;
-            draw_activity_mark(dl, ImVec2(x, start.y + offset), ImVec2(end.x, end.y + offset),
-                               accent, look.text_scale);
             char elapsed[48];
             std::snprintf(elapsed, sizeof elapsed, "  (%.1f s)", surface.elapsed);
             detail += elapsed;

@@ -27,6 +27,7 @@
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
 #include "ui_piece/ui_piece_input.h"
+#include "alive/view_header_format.h"
 
 #include <caliper_builder/session/program_host.h>   // DrawStatusHost, ProgramStatus
 #include <caliper_builder/session/values.h>
@@ -1579,15 +1580,55 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
     // data it keeps.
     const PanelState& notice = view.data.notice.ready() ? view.command_notice : view.data.notice;
     const bool held = !notice.ready();
-    if (hh > 0.0f && view.data.state.ready() && (held || !view.data.info.empty())) {
+    if (hh > 0.0f && view.data.state.ready()) {
         const float left = title_end + 14.0f * s, right = rect.Max.x - pad;
-        const std::string line = held ? notice.label + "  " + notice.detail : view.data.info;
-        const std::string info = fit_text(L.mono, L.mono_size, line, right - left);
-        if (held) f.notice = info;
-        if (!info.empty()) {
-            const ImVec2 is = text_size(L.mono, L.mono_size, info);
-            text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, rect.Min.y + (hh - is.y) * 0.5f),
-                    held ? L.accent : L.faint, info);
+        if (held) {
+            const std::string line = notice.label + "  " + notice.detail;
+            const std::string info = fit_text(L.mono, L.mono_size, line, right - left);
+            f.notice = info;
+            if (!info.empty()) {
+                const ImVec2 is = text_size(L.mono, L.mono_size, info);
+                text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, rect.Min.y + (hh - is.y) * 0.5f),
+                        L.accent, info);
+            }
+        } else {
+            const std::string clean_info = caliper_alive::sanitize_view_header_info(view.data.info);
+            const auto fresh = caliper_alive::query_panel_header_freshness(view.data.id);
+            const float avail_w = right - left;
+            if (fresh && !fresh->step_text.empty() && avail_w > 0.0f) {
+                std::string tail;
+                if (fresh->is_behind && !fresh->age_text.empty()) tail += " \xC2\xB7 " + fresh->age_text;
+                if (!clean_info.empty()) tail += " \xC2\xB7 " + clean_info;
+                const ImVec2 step_sz = text_size(L.mono, L.mono_size, fresh->step_text);
+                const ImU32 step_col = fresh->is_behind ? sternbild::col::primary_action : L.faint;
+                if (step_sz.x <= avail_w) {
+                    const std::string fit_tail =
+                        tail.empty() ? std::string() : fit_text(L.mono, L.mono_size, tail, avail_w - step_sz.x);
+                    const ImVec2 tail_sz =
+                        fit_tail.empty() ? ImVec2(0.0f, 0.0f) : text_size(L.mono, L.mono_size, fit_tail);
+                    const float draw_x = right - (step_sz.x + tail_sz.x);
+                    text_at(dl, L.mono, L.mono_size, ImVec2(draw_x, rect.Min.y + (hh - step_sz.y) * 0.5f),
+                            step_col, fresh->step_text);
+                    if (!fit_tail.empty()) {
+                        text_at(dl, L.mono, L.mono_size,
+                                ImVec2(draw_x + step_sz.x, rect.Min.y + (hh - tail_sz.y) * 0.5f), L.faint, fit_tail);
+                    }
+                } else {
+                    const std::string fit_step = fit_text(L.mono, L.mono_size, fresh->step_text, avail_w);
+                    if (!fit_step.empty()) {
+                        const ImVec2 is = text_size(L.mono, L.mono_size, fit_step);
+                        text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, rect.Min.y + (hh - is.y) * 0.5f),
+                                step_col, fit_step);
+                    }
+                }
+            } else if (!clean_info.empty()) {
+                const std::string info = fit_text(L.mono, L.mono_size, clean_info, avail_w);
+                if (!info.empty()) {
+                    const ImVec2 is = text_size(L.mono, L.mono_size, info);
+                    text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, rect.Min.y + (hh - is.y) * 0.5f),
+                            L.faint, info);
+                }
+            }
         }
     }
 
@@ -3576,9 +3617,41 @@ void BlueprintRuntime::draw_tabs(const BlueprintLayoutTabs& t, const BlueprintLo
                 preview_tag(dl, L, ImVec2(std::round(left), std::round(a.y + (t.bar.h - th) * 0.5f)));
             left += preview_tag_width(L) + 14.0f * s;
         }
-        if (!e->view.data.state.ready() || e->view.data.info.empty()) break;
+        if (!e->view.data.state.ready()) break;
+        const std::string clean_info = caliper_alive::sanitize_view_header_info(e->view.data.info);
+        const auto fresh = caliper_alive::query_panel_header_freshness(e->view.data.id);
         const float right = b.x - std::round(8.0f * s);
-        const std::string info = fit_text(L.mono, L.mono_size, e->view.data.info, right - left);
+        const float avail_w = right - left;
+        if (fresh && !fresh->step_text.empty() && avail_w > 0.0f) {
+            std::string tail;
+            if (fresh->is_behind && !fresh->age_text.empty()) tail += " \xC2\xB7 " + fresh->age_text;
+            if (!clean_info.empty()) tail += " \xC2\xB7 " + clean_info;
+            const ImVec2 step_sz = text_size(L.mono, L.mono_size, fresh->step_text);
+            const ImU32 step_col = fresh->is_behind ? sternbild::col::primary_action : L.faint;
+            if (step_sz.x <= avail_w) {
+                const std::string fit_tail =
+                    tail.empty() ? std::string() : fit_text(L.mono, L.mono_size, tail, avail_w - step_sz.x);
+                const ImVec2 tail_sz =
+                    fit_tail.empty() ? ImVec2(0.0f, 0.0f) : text_size(L.mono, L.mono_size, fit_tail);
+                const float draw_x = right - (step_sz.x + tail_sz.x);
+                text_at(dl, L.mono, L.mono_size, ImVec2(draw_x, a.y + (t.bar.h - step_sz.y) * 0.5f),
+                        step_col, fresh->step_text);
+                if (!fit_tail.empty()) {
+                    text_at(dl, L.mono, L.mono_size,
+                            ImVec2(draw_x + step_sz.x, a.y + (t.bar.h - tail_sz.y) * 0.5f), L.faint, fit_tail);
+                }
+            } else {
+                const std::string fit_step = fit_text(L.mono, L.mono_size, fresh->step_text, avail_w);
+                if (!fit_step.empty()) {
+                    const ImVec2 is = text_size(L.mono, L.mono_size, fit_step);
+                    text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, a.y + (t.bar.h - is.y) * 0.5f),
+                            step_col, fit_step);
+                }
+            }
+            break;
+        }
+        if (clean_info.empty()) break;
+        const std::string info = fit_text(L.mono, L.mono_size, clean_info, avail_w);
         if (info.empty()) break;
         const ImVec2 is = text_size(L.mono, L.mono_size, info);
         text_at(dl, L.mono, L.mono_size, ImVec2(right - is.x, a.y + (t.bar.h - is.y) * 0.5f), L.faint, info);
@@ -3778,6 +3851,27 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             return sp->primitive == blueprint::Primitive::ui;
         return false;
     };
+
+    if (ui_states_->live && ViewLoading::project()) {
+        std::int64_t total_ui = 0;
+        std::int64_t compiled_ui = 0;
+        for (const auto& lp : layout_.panels) {
+            if (!is_ui_panel(lp)) continue;
+            ++total_ui;
+            const auto hit = ui_states_->hosts.find(lp.id);
+            if (hit != ui_states_->hosts.end() && hit->second) {
+                const auto oit = ui_states_->outputs.find(lp.id);
+                const bool output_ready = oit != ui_states_->outputs.end() &&
+                    (oit->second.frames > 0 || oit->second.empty_state || oit->second.error_card || !oit->second.loading);
+                bool ready = hit->second->frames_drawn() > 0 || output_ready;
+#ifndef __EMSCRIPTEN__
+                ready = ready || !hit->second->busy();
+#endif
+                if (ready) ++compiled_ui;
+            }
+        }
+        if (total_ui > 0) ViewLoading::note_live_ui_pieces(compiled_ui, total_ui);
+    }
 
     auto panel_uses_live_source = [&](const blueprint::Panel& p) -> bool {
         auto is_live = [&](const std::string& binding) -> bool {

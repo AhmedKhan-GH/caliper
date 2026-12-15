@@ -74,28 +74,6 @@ std::int64_t safe_sub_nonneg(std::int64_t base, std::int64_t delta) {
     return base - delta;
 }
 
-bool is_ascii_space(char c) {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-}
-
-bool starts_with_sv(std::string_view s, std::string_view prefix) {
-    return s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix;
-}
-
-bool is_internal_source_token(std::string_view token) {
-    static constexpr std::string_view kInternalPrefixes[] = {
-        "live:",
-        "metric:",
-        "run:",
-        "eval:",
-        "data:",
-    };
-    for (std::string_view prefix : kInternalPrefixes) {
-        if (starts_with_sv(token, prefix)) return true;
-    }
-    return false;
-}
-
 bool is_older_stamp(const ViewStamp& candidate, const ViewStamp& current) {
     if (candidate.has_wall() && current.has_wall()) {
         if (candidate.wall_ns != current.wall_ns) {
@@ -207,47 +185,6 @@ std::optional<std::int64_t> parse_utc_iso8601_ns(std::string_view utc_text) {
     const std::int64_t total_ns = unix_sec * kNsPerSec + frac_ns;
     if (total_ns == kStampAbsent) return std::nullopt;
     return total_ns;
-}
-
-std::string sanitize_view_header_info(std::string_view info) {
-    if (info.empty()) return {};
-
-    constexpr std::string_view kMidDotUtf8 = "\xC2\xB7";
-    std::vector<std::string> clean_segments;
-
-    std::size_t seg_start = 0;
-    while (seg_start <= info.size()) {
-        const std::size_t dot_pos = info.find(kMidDotUtf8, seg_start);
-        const std::string_view segment =
-            (dot_pos == std::string_view::npos) ? info.substr(seg_start)
-                                                : info.substr(seg_start, dot_pos - seg_start);
-
-        std::string cleaned_seg;
-        std::size_t i = 0;
-        while (i < segment.size()) {
-            while (i < segment.size() && is_ascii_space(segment[i])) ++i;
-            const std::size_t tok_start = i;
-            while (i < segment.size() && !is_ascii_space(segment[i])) ++i;
-            if (i <= tok_start) continue;
-            const std::string_view tok = segment.substr(tok_start, i - tok_start);
-            if (is_internal_source_token(tok)) continue;
-            if (!cleaned_seg.empty()) cleaned_seg.push_back(' ');
-            cleaned_seg.append(tok.data(), tok.size());
-        }
-        if (!cleaned_seg.empty()) {
-            clean_segments.push_back(std::move(cleaned_seg));
-        }
-
-        if (dot_pos == std::string_view::npos) break;
-        seg_start = dot_pos + kMidDotUtf8.size();
-    }
-
-    std::string out;
-    for (std::size_t i = 0; i < clean_segments.size(); ++i) {
-        if (i > 0) out += kDotSep;
-        out += clean_segments[i];
-    }
-    return out;
 }
 
 void FreshnessTracker::observe_stamp(std::string_view view_id,

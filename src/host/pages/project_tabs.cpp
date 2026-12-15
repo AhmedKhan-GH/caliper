@@ -3,6 +3,7 @@
 #include "demo_workspace.h"
 #include "instrument_loader.h"
 #include "ui/sternbild_theme.h"
+#include "alive/alive_host.h"
 
 #include <algorithm>
 
@@ -75,11 +76,17 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (row && row->original) marks = "Original";
             if (dirty) marks += marks.empty() ? "unsaved" : " \xc2\xb7 unsaved";
             marks_[tab.id] = marks;
+            const auto tab_alive = caliper_alive::host_tab_activity(tab.id, selected);
+            const bool has_alive_mark = !selected && (tab_alive.has_unread_data || tab_alive.has_snapshot_loss);
+            const std::string tab_label = has_alive_mark
+                ? tab.name + (tab_alive.has_unread_data && tab_alive.has_snapshot_loss ? "     " : "   ") +
+                      "###project-tab-" + tab.id
+                : label;
             if (selected) ImGui::PushStyleColor(ImGuiCol_TabHovered, sternbild::col::selection_surface);
             ImGui::BeginDisabled(!enabled);
             ImGuiTabItemFlags flags = selected && sync_selection_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
             if (dirty) flags |= ImGuiTabItemFlags_UnsavedDocument;
-            if (ImGui::BeginTabItem(label.c_str(), nullptr, flags)) {
+            if (ImGui::BeginTabItem(tab_label.c_str(), nullptr, flags)) {
                 visible = tab.id;
                 ImGui::EndTabItem();
             }
@@ -90,6 +97,11 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             ImGui::EndDisabled();
             if (selected) ImGui::PopStyleColor();
             const ImRect rect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            if (has_alive_mark && rect.GetWidth() > 0 && ImGui::IsItemVisible()) {
+                const float label_end_x =
+                    rect.Min.x + ImGui::GetStyle().FramePadding.x + ImGui::CalcTextSize(tab.name.c_str()).x;
+                caliper_alive::draw_host_tab_marks(rect, label_end_x, tab.id, selected);
+            }
             if (rect.GetWidth() > 0 && ImGui::IsItemVisible()) {
                 items["tab:" + tab.id] = rect;
                 if (selected) items["selected-tab:" + tab.id] = rect;

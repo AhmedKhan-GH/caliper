@@ -93,6 +93,7 @@
 #ifdef _WIN32
 #include <io.h>
 #endif
+#include "alive/alive_host.h"
 
 // SIGTERM requests normal teardown and a checkpoint flush. The hidden app also handles SIGINT.
 static volatile std::sig_atomic_t g_app_stop = 0;
@@ -729,6 +730,7 @@ public:
                 note_failed_jobs(views);
                 jobs_tray_.begin_frame(std::move(views), glfwGetTime());
             }
+            sync_alive_host();
 
             if (page_ == AppPage::Landing) {
                 // The workstation home, identical on every backend. It reads
@@ -3033,6 +3035,79 @@ private:
         }
     }
 
+    void sync_alive_host() {
+#if CALIPER_WITH_BUILDER && defined(CALIPER_WITH_ALIVE) && CALIPER_WITH_ALIVE
+        caliper_alive::AliveHostFrameInput in;
+        in.steady_now_ns = caliper_alive::now_steady_ns();
+        in.wall_now_ns = caliper_alive::now_wall_ns();
+        in.renderer_name = renderer_ ? renderer_->name() : "";
+        in.device = &caliper_host::device_info();
+        in.workspace_dir = workspace_dir_;
+        in.app_launch_inflight =
+            !pending_demo_launch_id_.empty() || !pending_demo_run_.empty() ||
+            demo_open_inflight_ || !pending_blueprint_open_.empty() ||
+            (session_ && session_->opening());
+
+        // Newest managed runs sit at the back of demo_runs_cache_; prefer an active or attached managed run.
+        const caliper_builder::RunEntry* chosen_run = nullptr;
+        for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+            if (!it->managed) continue;
+            if (it->attached || it->state == "starting" || it->state == "running" ||
+                it->state == "paused" || it->state == "pausing" || it->state == "stepping") {
+                chosen_run = &*it;
+                break;
+            }
+        }
+        if (!chosen_run) {
+            for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+                if (it->managed) {
+                    chosen_run = &*it;
+                    break;
+                }
+            }
+        }
+        if (chosen_run) {
+            in.managed_run_id = chosen_run->id;
+            in.managed_run_state = chosen_run->state;
+            if (!workspace_dir_.empty() && !chosen_run->id.empty()) {
+                in.load_log_path =
+                    (std::filesystem::path(workspace_dir_) / "runs" / chosen_run->id / "launch.tsv").string();
+            }
+        }
+        if (in.load_log_path.empty()) {
+            if (const char* env_log = std::getenv(caliper_env::kLoadLog); env_log && *env_log) {
+                in.load_log_path = env_log;
+            }
+        }
+
+        in.live = &live_;
+        in.live_url = live_url_;
+#ifdef __APPLE__
+        if (live_.attached() && !live_url_.empty()) {
+            if (auto* net = dynamic_cast<caliper_live::NetSource*>(caliper_live_stream(live_.core()))) {
+                in.net_pending = net->pending();
+                in.net_problem = net->problem();
+            }
+        }
+#endif
+        in.session = (session_ && !session_->worker_busy()) ? session_->session() : nullptr;
+        if (loader_) {
+            in.tabs.reserve(static_cast<std::size_t>(loader_->count()));
+            for (int i = 0; i < loader_->count(); ++i) {
+                const auto& entry = loader_->at(i);
+                const std::string tab_id = loader_->saved_id(entry);
+                if (!tab_id.empty() && !entry.blueprint_path.empty()) {
+                    in.tabs.push_back({tab_id, entry.blueprint_path});
+                }
+            }
+        }
+        in.active_tab_id = blueprint_page_ ? blueprint_page_->instrument_id() : std::string();
+        in.program_statuses = program_host_.status();
+        in.side_chat = chat_ ? caliper_host::chat_pane_chat(*chat_) : nullptr;
+        caliper_alive::alive_host().sync(in);
+#endif
+    }
+
     void set_live_title() {
         std::string detail = live_script_ + " (pid " + std::to_string(live_pid_) + ")";
         if (live_.attached() && !live_.status().alive && !live_.status().pending)
@@ -3149,6 +3224,7 @@ private:
         // Status bar: the machine, then the session's facts.
         sternbild::status_bar_begin();
         draw_host_status_items(renderer_->name());
+        caliper_alive::draw_host_alive_status_items();
         {
             char text[64];
             std::snprintf(text, sizeof text, "pid %d", live_pid_);
@@ -3195,6 +3271,7 @@ private:
         }
         live_.draw(area.Min.x, area.Min.y, views_w, area.GetHeight(),
                    ImGui::GetIO().DisplayFramebufferScale.x);
+        caliper_alive::draw_host_launch_log_overlay(area);
 
         if (detach) pending_detach_ = true;
         else if (go_back) pending_live_home_ = true;

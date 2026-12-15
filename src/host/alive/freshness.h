@@ -1,5 +1,7 @@
 #pragma once
 
+#include "alive/view_header_format.h"
+
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -37,7 +39,6 @@ struct ViewFreshness {
 };
 
 std::optional<std::int64_t> parse_utc_iso8601_ns(std::string_view utc_text);
-std::string sanitize_view_header_info(std::string_view info);
 
 class FreshnessTracker {
 public:

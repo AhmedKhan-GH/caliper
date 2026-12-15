@@ -37,6 +37,7 @@
 #include "ui/work_area.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_piece_input.h"
+#include "alive/alive_host.h"
 
 #include <caliper_builder/commands/command.h>
 #include <caliper_builder/session/context_bundle.h>
@@ -911,6 +912,7 @@ struct BlueprintPage::Impl {
                 builder->page_bar(right - ImGui::GetCursorPosX() - 2.0f * sternbild::metric::pad);
                 ImGui::SameLine();
             }
+            caliper_alive::draw_host_header_alive_items(right, &items);
             if (right > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(right);
             if (show_run_again) {
                 if (sternbild::solid_button(kRunAgainLabel)) {
@@ -943,6 +945,7 @@ struct BlueprintPage::Impl {
         // The status bar: the machine, then the page's facts.
         sternbild::status_bar_begin();
         ::draw_host_status_items(renderer_name);
+        caliper_alive::draw_host_alive_status_items(&items);
         {
             char text[96];
             std::snprintf(text, sizeof text, "workspace %s", workspace.c_str());
@@ -1479,6 +1482,7 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         im.new_instrument();
     im.draw_blueprint();
+    caliper_alive::draw_host_launch_log_overlay(work_area(), &im.items);
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same

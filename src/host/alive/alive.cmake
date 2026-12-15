@@ -20,8 +20,10 @@ add_library(caliper_alive STATIC
     ${_alive_dir}/connection_pill.cpp
     ${_alive_dir}/launch_log.cpp
     ${_alive_dir}/reason_line.cpp
-    ${_alive_dir}/alive_ui.cpp)
+    ${_alive_dir}/alive_ui.cpp
+    ${_alive_dir}/alive_host.cpp)
 target_include_directories(caliper_alive PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
+target_compile_definitions(caliper_alive PUBLIC CALIPER_WITH_ALIVE=1)
 target_link_libraries(caliper_alive PUBLIC caliper_blueprint_runtime caliper_side_chat caliper_builder_session)
 set_target_properties(caliper_alive PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(NOT MSVC)
@@ -65,4 +67,7 @@ endif()
 
 if(TARGET caliper)
     target_link_libraries(caliper PRIVATE caliper_alive)
+endif()
+if(TARGET caliper_builder_pane_tests)
+    target_link_libraries(caliper_builder_pane_tests PRIVATE caliper_alive)
 endif()

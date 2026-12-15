@@ -49,6 +49,13 @@ public:
         return true;
     }
 
+    static void note_live_ui_pieces(std::int64_t compiled, std::int64_t total) {
+        if (!project() || total <= 0) return;
+        auto& view = *current_;
+        view.live_compiled_ = std::max<std::int64_t>(0, std::min(compiled, total));
+        view.live_total_ = total;
+    }
+
     static void sources(const caliper::SourceGate& gate) {
         if (current_) current_->collect_sources(gate.sources);
     }
@@ -74,12 +81,19 @@ public:
     const caliper::SourceGate* gate() const {
         return gate_ && !gate_->unavailable ? &*gate_ : nullptr;
     }
-    bool has_status() const { return gate_.has_value(); }
+    bool has_status() const { return gate_.has_value() || live_compiled_ < live_total_; }
 
     std::optional<caliper::LoadStage> stage() const {
-        if (prepared_ < pieces_)
-            return caliper::LoadStage{caliper::LoadStageId::ui_compile, "Compiling interface",
-                                      caliper::LoadUnits{prepared_, pieces_}};
+        const std::int64_t done = live_total_ > 0 ? live_compiled_ : prepared_;
+        const std::int64_t total = live_total_ > 0 ? live_total_ : pieces_;
+        if (done < total) {
+            const std::int64_t remaining = total - done;
+            const std::string reason = remaining == 1
+                ? std::string("compiling 1 piece")
+                : "compiling " + std::to_string(remaining) + " pieces";
+            return caliper::LoadStage{caliper::LoadStageId::ui_compile, reason,
+                                      caliper::LoadUnits{done, total}, reason};
+        }
         if (stage_ && stage_->id != caliper::LoadStageId::frame) return stage_;
         if (stage_ && gate_ && gate_->sources.empty()) return stage_;
         if (!gate_ || gate_->unavailable) return {};
@@ -111,6 +125,7 @@ private:
     bool project_, prepared_cold_piece_ = false;
     bool gate_held_ = false, stage_held_ = false;
     std::int64_t prepared_ = 0, pieces_ = 0;
+    std::int64_t live_compiled_ = 0, live_total_ = 0;
     std::map<std::string, caliper::SourceState> sources_;
     std::optional<caliper::SourceGate> gate_;
     std::optional<caliper::LoadStage> stage_;

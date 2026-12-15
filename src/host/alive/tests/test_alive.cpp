@@ -1,6 +1,8 @@
 // Behavioral unit tests, Python launch-stage subprocess integration, and headless
 // Dear ImGui render tests for src/host/alive/*.
+#include "alive/alive_host.h"
 #include "alive/alive_ui.h"
+#include "pages/view_loading.h"
 
 #include "device_query.h"
 #include "live/live_source.h"
@@ -1606,4 +1608,201 @@ TEST_CASE("alive ui: renders all eight widgets headlessly with floating Details,
 
     // Zero ImGui errors across all rendered frames.
     CHECK(ui.errors.empty());
+}
+
+TEST_CASE("view_header_format: freshness hook defaults to nullopt and routes cleanly") {
+    set_panel_header_freshness_fn(nullptr);
+    CHECK_FALSE(query_panel_header_freshness("class_projection").has_value());
+
+    set_panel_header_freshness_fn([](std::string_view panel_id) -> std::optional<PanelHeaderFreshness> {
+        if (panel_id != "class_projection") return std::nullopt;
+        return PanelHeaderFreshness{"step 90", "updated 12 s ago", true};
+    });
+    const auto hit = query_panel_header_freshness("class_projection");
+    REQUIRE(hit.has_value());
+    CHECK(hit->step_text == "step 90");
+    CHECK(hit->age_text == "updated 12 s ago");
+    CHECK(hit->is_behind);
+    CHECK_FALSE(query_panel_header_freshness("other_panel").has_value());
+    set_panel_header_freshness_fn(nullptr);
+}
+
+TEST_CASE("ViewLoading: live UI piece counts report real fractions and singular/plural text") {
+    caliper_host::ViewLoading loading(/*collect=*/true, /*project=*/true);
+    caliper_host::ViewLoading::note_live_ui_pieces(1, 4);
+    CHECK(loading.has_status());
+    const auto st3 = loading.stage();
+    REQUIRE(st3.has_value());
+    CHECK(st3->id == caliper::LoadStageId::ui_compile);
+    CHECK(st3->description() == "compiling 3 pieces");
+    REQUIRE(st3->fraction().has_value());
+    CHECK(*st3->fraction() == doctest::Approx(0.25));
+
+    caliper_host::ViewLoading::note_live_ui_pieces(3, 4);
+    const auto st1 = loading.stage();
+    REQUIRE(st1.has_value());
+    CHECK(st1->description() == "compiling 1 piece");
+    REQUIRE(st1->fraction().has_value());
+    CHECK(*st1->fraction() == doctest::Approx(0.75));
+
+    caliper_host::ViewLoading::note_live_ui_pieces(4, 4);
+    CHECK_FALSE(loading.has_status());
+    CHECK_FALSE(loading.stage().has_value());
+}
+
+TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset") {
+    AliveHost& host = alive_host();
+    host.reset();
+
+    const fs::path tmp = fresh_test_dir("alive_host_wiring");
+    const fs::path bp_a = tmp / "tab_a.blueprint.toml";
+    const fs::path bp_b = tmp / "tab_b.blueprint.toml";
+    {
+        std::ofstream f(bp_a);
+        f << "caliper_blueprint = 4\n"
+             "[instrument]\n"
+             "title = \"Tab A\"\n"
+             "[[source]]\n"
+             "id = \"loss\"\n"
+             "catalog = \"live:loss\"\n"
+             "history = 64\n"
+             "[[panel]]\n"
+             "id = \"loss_panel\"\n"
+             "primitive = \"series\"\n"
+             "bind = { y = \"loss\" }\n";
+    }
+    {
+        std::ofstream f(bp_b);
+        f << "caliper_blueprint = 4\n"
+             "[instrument]\n"
+             "title = \"Tab B\"\n"
+             "[[source]]\n"
+             "id = \"probe\"\n"
+             "catalog = \"live:probe.logits\"\n"
+             "history = 64\n"
+             "[[panel]]\n"
+             "id = \"probe_panel\"\n"
+             "primitive = \"series\"\n"
+             "bind = { y = \"probe\" }\n";
+    }
+
+    caliper_host::DeviceInfo mac_dev;
+    mac_dev.kind = CALIPER_DEV_METAL;
+    mac_dev.name = "Apple M4 Max";
+
+    // 1. Launch starting: status bar must show starting, connection pill must not say offline.
+    AliveHostFrameInput in;
+    in.steady_now_ns = 10 * kNsPerSec;
+    in.wall_now_ns = 1'765'000'000LL * kNsPerSec;
+    in.renderer_name = "metal";
+    in.device = &mac_dev;
+    in.app_launch_inflight = true;
+    in.managed_run_id = "run-1";
+    in.managed_run_state = "starting";
+    in.live_url = "ws://127.0.0.1:43210/v3/stream?token=secret_token_value_123456";
+    in.attached = true;
+    in.live_pending = true;
+    in.producer_alive = false;
+    in.tabs = {{"tab_a", bp_a.string()}, {"tab_b", bp_b.string()}};
+    in.active_tab_id = "tab_a";
+    {
+        caliper_builder::ProgramStatus p1;
+        p1.id = "p1";
+        p1.state = "compiled";
+        caliper_builder::ProgramStatus p2;
+        p2.id = "p2";
+        p2.state = "waiting";
+        in.program_statuses = {p1, p2};
+    }
+    host.sync(in);
+
+    CHECK(host.heartbeat().run_state == "starting");
+    CHECK(host.heartbeat().summary_text.find("idle") == std::string::npos);
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 starting");
+    CHECK(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().stage(LaunchStageKey::gpu_programs).detail == "1 / 2");
+
+    // 2. First step arrives: launch content bar leaves immediately; hidden tab gets unread mark + #351 loss.
+    in.steady_now_ns = 13 * kNsPerSec;
+    in.wall_now_ns += 3 * kNsPerSec;
+    in.app_launch_inflight = false;
+    in.managed_run_state = "running";
+    in.live_pending = false;
+    in.producer_alive = true;
+    in.live_run_state = "running";
+    in.live_step = 1;
+    in.live_views = {
+        ObservedLiveView{"loss", 1, 1, 0, std::nullopt},
+        ObservedLiveView{"probe.logits", 1, 1, 0, std::nullopt},
+    };
+    host.sync(in);
+
+    CHECK(host.launch_log().first_step_arrived());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    CHECK(host.heartbeat().run_state == "running");
+    CHECK(host.connection().state == ConnectionRouteState::local);
+    CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 local");
+    CHECK_FALSE(host_tab_activity("tab_b", false).has_unread_data);
+
+    // Advance hidden tab's source and report a #351 drop.
+    in.steady_now_ns = 14 * kNsPerSec;
+    in.wall_now_ns += 1 * kNsPerSec;
+    in.live_step = 4;
+    in.live_views = {
+        ObservedLiveView{"loss", 4, 4, 0, std::nullopt},
+        ObservedLiveView{"probe.logits", 2, 4, 2, caliper_live::SnapshotLoss{1u, 99u}},
+    };
+    host.sync(in);
+
+    const TabMark hidden_mark = host_tab_activity("tab_b", false);
+    CHECK(hidden_mark.has_unread_data);
+    CHECK(hidden_mark.has_snapshot_loss);
+    CHECK(hidden_mark.loss_tooltip.find("2 snapshots lost") != std::string::npos);
+    CHECK(hidden_mark.loss_tooltip.find("step 4") != std::string::npos);
+    CHECK(hidden_mark.loss_tooltip.find("99") == std::string::npos);
+
+    // Selecting tab_b clears unread immediately.
+    in.active_tab_id = "tab_b";
+    host.sync(in);
+    CHECK_FALSE(host_tab_activity("tab_b", true).has_unread_data);
+
+    // 3. Remote GB10 reconnect keeps device and puts host:port in tooltip without token.
+    caliper_host::DeviceInfo gb10_dev;
+    gb10_dev.kind = CALIPER_DEV_CUDA;
+    gb10_dev.name = "NVIDIA GB10";
+
+    AliveHostFrameInput remote;
+    remote.steady_now_ns = 20 * kNsPerSec;
+    remote.wall_now_ns = in.wall_now_ns + 6 * kNsPerSec;
+    remote.renderer_name = "cuda";
+    remote.device = &gb10_dev;
+    remote.live_url = "ws://gb10-spark:8765/v3/stream?token=super_secret_token_999999";
+    remote.live_session = "remote-sess-1";
+    remote.attached = true;
+    remote.producer_alive = true;
+    remote.live_run_state = "running";
+    remote.live_step = 20;
+    host.sync(remote);
+    CHECK(host.connection().state == ConnectionRouteState::live);
+    CHECK(host.connection().text == "GB10 \xC2\xB7 CUDA \xC2\xB7 live");
+
+    remote.steady_now_ns = 21 * kNsPerSec;
+    remote.wall_now_ns += 1 * kNsPerSec;
+    remote.producer_alive = false;
+    remote.net_pending = true;
+    remote.net_problem = "reconnecting to server";
+    host.sync(remote);
+    CHECK(host.connection().state == ConnectionRouteState::reconnecting);
+    CHECK(host.connection().text == "GB10 \xC2\xB7 CUDA \xC2\xB7 reconnecting\xE2\x80\xA6");
+    CHECK(host.connection().tooltip == "Reconnecting to gb10-spark:8765");
+    CHECK(host.connection().tooltip.find("token") == std::string::npos);
+
+    // 4. Reset detaches panel freshness hook cleanly.
+    host.reset();
+    CHECK_FALSE(query_panel_header_freshness("loss_panel").has_value());
+    CHECK_FALSE(host.has_synced());
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
 }
