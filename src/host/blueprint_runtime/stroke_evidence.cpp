@@ -621,7 +621,7 @@ void Controller::accept_input(bool followed) {
     ++revision_;
     pixels_ = std::move(edit.pixels);
     has_ink_ = std::any_of(pixels_.begin(), pixels_.end(), [](float v) { return v > 0; });
-    if (!has_ink_ || edit.action == "stamp" || edit.action == "cancel") {
+    if (!has_ink_ || edit.action == "stamp" || edit.action == "center" || edit.action == "cancel") {
         replace();
         if (!has_ink_) live_.reset();
         else if (!followed) live_ = shown_;

@@ -325,12 +325,12 @@ struct Pen {
         return cmd;
     }
 
-    void edit(char name, float value) {
+    void edit(char name, float value, const char* action = "ink", int gesture = 1) {
         auto frame = input(group.pad);
         UiCommandCall local;
         local.name = "stroke.edit";
         local.args = {{"revision", frame.props["stroke"]["revision"].get<int>() + 1},
-                      {"action", "ink"}, {"gesture", 1}};
+                      {"action", action}, {"gesture", gesture}};
         local.buffers["raw"] = buffer(value);
         UiPanelDrawOutput out;
         out.commands.push_back(local);
@@ -477,6 +477,70 @@ TEST_CASE("Stroke Evidence drains A while held and retains B as separate work") 
     REQUIRE(pen.writes.size() == 1);
     p.begin(3);
     CHECK(p.input(group.evidence).props["stroke"]["work"]["id"] == id('b'));
+}
+
+TEST_CASE("Stroke Evidence keeps same-gesture replies eligible and drops replies superseded by Center") {
+    Pen p;
+    auto& pen = *p.control;
+    const auto& group = p.group;
+    Controller::Placements places;
+    auto request_scores = [&](char name, char parent) {
+        UiPanelDrawOutput out;
+        out.commands = {Pen::request(name, parent)};
+        pen.intake(p.input(group.evidence), out, -1);
+        auto request = pen.submit(group.evidence);
+        REQUIRE(request);
+        return request;
+    };
+    auto retained = [&](int step) {
+        History reopened(group, p.history);
+        reopened.refresh(group);
+        return reopened.at(step);
+    };
+
+    p.begin();
+    p.edit('a', 0.25f);
+    pen.accept_input(false);
+    auto a = pen.submit(group.pad);
+    REQUIRE(a);
+    p.history.append_view(group.full.catalog, 10, full('a', 10));
+    *a->receipt = true;
+    p.begin();
+    auto c = request_scores('c', 'a');
+    p.history.append_view(group.scores.catalog, 14, scores('c', 'a', 14));
+    *c->receipt = true;
+    p.begin();
+
+    SUBCASE("Newer ink in the same gesture keeps the completed segment") {
+        p.edit('b', 0.5f);
+        pen.accept_input(false);
+        pen.stage(places);
+        const auto pair = retained(14);
+        REQUIRE(pair);
+        CHECK(pair->scores.id == id('c'));
+    }
+    SUBCASE("Center suppresses the completed segment before the display vote") {
+        p.edit('b', 0.5f, "center", 0);
+        pen.accept_input(false);
+        pen.stage(places);
+        CHECK(p.input(group.evidence).raw_sources.empty());
+        CHECK_FALSE(retained(14));
+
+        p.begin();
+        auto b = pen.submit(group.pad);
+        REQUIRE(b);
+        p.history.append_view(group.full.catalog, 16, full('b', 16));
+        *b->receipt = true;
+        p.begin();
+        auto d = request_scores('d', 'b');
+        p.history.append_view(group.scores.catalog, 18, scores('d', 'b', 18));
+        *d->receipt = true;
+        p.begin();
+        pen.stage(places);
+        const auto pair = retained(18);
+        REQUIRE(pair);
+        CHECK(pair->scores.id == id('d'));
+    }
 }
 
 TEST_CASE("Stroke Evidence keeps an empty accepted history across retirement and a run switch") {
