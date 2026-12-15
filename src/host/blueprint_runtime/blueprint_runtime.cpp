@@ -1034,7 +1034,15 @@ caliper_ui::UiFrameInput build_ui_frame_input(
             it == input.resources.end() ? caliper::SourceState::unavailable : caliper::SourceState::ready,
             it == input.resources.end() ? std::nullopt : std::optional<std::int64_t>(it->second.step)});
     }
-    if (const auto gate = caliper::source_gate(input.bound_sources); gate.step) input.step = gate.step;
+    std::optional<std::int64_t> held_step;
+#ifdef __EMSCRIPTEN__
+    // A newer evaluation reply stays ready at a held cursor but supplies no draw step.
+    if (!input.cursor.live) {
+        held_step = input.cursor.step;
+        input.step = held_step;
+    }
+#endif
+    if (const auto gate = caliper::source_gate(input.bound_sources, held_step); gate.step) input.step = gate.step;
     for (const auto& [slot, raw] : ui_data.raw_sources)
         input.source_revision ^= raw.serial + 0x9e3779b97f4a7c15ull + (input.source_revision << 6) + (input.source_revision >> 2);
     input.series = ui_data.series;
