@@ -607,6 +607,43 @@ TEST_CASE("interpretation: run.eval sends the key of a scores request and refuse
     session->set_run_control(nullptr);
 }
 
+TEST_CASE("interpretation: full occlusion requires an owned single-image request") {
+    FakeRun run = training();
+    CommandDescriptor descriptor;
+    CommandInvocation invocation;
+    invocation.name = "run.eval";
+    invocation.args = {{"values", {0, 1, 2, 3}}, {"shape", {1, 1, 2, 2}}, {"reply", "full"},
+                       {"tag", 12}, {"expand", {{"occlude", {{"size", 1}, {"stride", 1}, {"fill", 0}}}}}};
+    const CommandContext context{invocation, descriptor};
+    CHECK(interpretation_command(context, &run).error.code == "command.invalid_args");
+    invocation.evaluation_owner = "stroke";
+    CHECK(interpretation_command(context, &run).error.code == "command.invalid_args");
+
+    invocation.evaluation_id = std::string(32, 'a');
+    REQUIRE(interpretation_command(context, &run).error.ok());
+    REQUIRE(run.interpretations.size() == 1);
+    CHECK(run.interpretations.back().at("eval_id") == invocation.evaluation_id);
+    CHECK(run.interpretations.back().at("key").get<std::string>().size() == 52);
+    CHECK(run.interpretations.back().at("expand") == invocation.args.at("expand"));
+    CHECK(run.interpretations.back().at("tag") == 12);
+
+    invocation.evaluation_id = std::string(32, 'A');
+    CHECK(interpretation_command(context, &run).error.code == "command.invalid_args");
+    invocation.evaluation_id = std::string(32, 'a');
+    invocation.parent_evaluation = std::string(32, 'b');
+    CHECK(interpretation_command(context, &run).error.code == "command.invalid_args");
+    invocation.parent_evaluation.clear();
+
+    invocation.args["shape"] = {2, 1, 1, 2};
+    CHECK(interpretation_command(context, &run).error.code == "command.invalid_args");
+    invocation.args["shape"] = {1, 1, 2, 2};
+    invocation.args["expand"]["occlude"].erase("fill");
+    CHECK(interpretation_command(context, &run).error.code == "command.invalid_args");
+    invocation.args["expand"] = {{"affine", {{"dx", {0}}, {"dy", {0}}, {"angles", {0}}, {"fill", 0}}}};
+    CHECK(interpretation_command(context, &run).error.code == "command.invalid_args");
+    CHECK(run.interpretations.size() == 1);
+}
+
 TEST_CASE("interpretation: source slots use the caller panel and reject ambiguity") {
     auto opened = Session::open(fresh_dir("eval_panel_slots") + "/workspace");
     REQUIRE(opened.error.ok());
