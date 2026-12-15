@@ -1974,8 +1974,7 @@ TEST_CASE("net/hub 3.1: parameter echoes are not held back while data streams") 
     auto v = viewer(w, h, kCaps31);
     REQUIRE(w.until([&] { return v->views() && v->views()->session && v->last<wire::Controls>(); }));
     // The viewer takes 20 messages a second per subscription while the
-    // producer sends 200: the hub always has a snapshot and series values
-    // pending for it, and is never drained.
+    // producer sends 200, so the stream never drains.
     v->subscribe(1, "heat", 1, Json(), 20);
     v->subscribe(2, "loss", 2, Json(), 20);
     REQUIRE(w.until([&] {
@@ -1983,7 +1982,10 @@ TEST_CASE("net/hub 3.1: parameter echoes are not held back while data streams") 
     }));
     // The producer sends an echo once the viewer has the one before it. The
     // hub thus never holds two echoes at once, which would replace the older
-    // one. The data keeps its pace through every wait.
+    // one. The data keeps its pace through every wait. Echo 1 goes out in one
+    // flush with the first snapshot and series values, so the hub holds it for
+    // that data. A later echo waits when data comes between the release of the
+    // echo before it and its own arrival.
     constexpr int kEchoes = 15;
     std::map<int, uint64_t> sent;   // echo number -> when the producer sent it
     int echoes = 0;
