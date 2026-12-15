@@ -1187,33 +1187,47 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
 
 namespace {
 
-// One stream file read by the rules of list_streams; false when it is not
-// listed. *reclaim is set when the file is stale (its process has gone, or
-// the pid was reused) and may be removed.
-bool read_stream_file(const std::string& path, const std::string& host, SessionEntry* e, bool* reclaim) {
-    *reclaim = false;
-    constexpr off_t kMaxBytes = 64 * 1024;
-    // A regular file of this user that no one else can read: the stream URL in
-    // it carries the session token. Its type is checked before it is opened,
-    // so a FIFO or a device under that name never blocks the frame thread in
-    // open(), and it is opened without blocking or following a link, then
-    // checked again as the file it opened.
+// Read an owner-only regular file. The open descriptor stays tied to the
+// record across replacement and until any cleanup finishes.
+bool read_stream_file(int directory, const std::string& name, const std::string& path,
+                      const std::string& host, bool temporary, SessionEntry* e) {
+    auto private_record = [](const struct stat& st) {
+        constexpr off_t kMaxBytes = 64 * 1024;
+        return S_ISREG(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 077) == 0 &&
+               st.st_size > 0 && st.st_size <= kMaxBytes;
+    };
     struct stat ls{};
-    if (lstat(path.c_str(), &ls) != 0 || !S_ISREG(ls.st_mode) || ls.st_uid != getuid() || (ls.st_mode & 077) != 0 ||
-        ls.st_size <= 0 || ls.st_size > kMaxBytes)
+    if (fstatat(directory, name.c_str(), &ls, AT_SYMLINK_NOFOLLOW) != 0 || !private_record(ls))
         return false;
-    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    const int flags = O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+#ifdef __linux__
+    const LockFd record([&] {
+        // Exclusive flock needs write access on some file systems.
+        const int fd = openat(directory, name.c_str(), O_RDWR | flags);
+        if (fd < 0 && (errno == EACCES || errno == EROFS))
+            return openat(directory, name.c_str(), O_RDONLY | flags);
+        return fd;
+    });
+    const int fd = record.get();
+#else
+    (void)temporary;
+    const int fd = openat(directory, name.c_str(), O_RDONLY | flags);
+#endif
     if (fd < 0) return false;
     struct stat st{};
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_dev != ls.st_dev || st.st_ino != ls.st_ino ||
-        st.st_uid != getuid() || (st.st_mode & 077) != 0 || st.st_size <= 0 || st.st_size > kMaxBytes) {
-        close(fd);
-        return false;
+    const bool valid = fstat(fd, &st) == 0 && same_file(ls, st) && private_record(st);
+    std::string text(valid ? (size_t)st.st_size : 0, '\0');
+    size_t offset = 0;
+    while (offset < text.size()) {
+        const ssize_t n = read(fd, text.data() + offset, text.size() - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        offset += (size_t)n;
     }
-    std::string text((size_t)st.st_size, '\0');
-    const ssize_t n = read(fd, text.data(), text.size());
+#ifndef __linux__
     close(fd);
-    if (n != (ssize_t)text.size()) return false;
+#endif
+    if (!valid || offset != text.size()) return false;
     caliper_net::Json j;
     std::string err;
     if (!caliper_net::Json::parse(text.data(), text.size(), &j, &err) || !j.is_object()) return false;
@@ -1226,7 +1240,13 @@ bool read_stream_file(const std::string& path, const std::string& host, SessionE
         uint64_t x = 0;
         return v && v->get_u64(&x) ? x : 0;
     };
+#ifdef __linux__
+    // Version 1 has no owner lock. Keep those files because there is no proof
+    // that their producer has exited, and omit them from discovery.
+    if (u64("version") != 2) return false;
+#else
     if (u64("version") != 1) return false;
+#endif
     const uint64_t pid = u64("pid"), port = u64("port");
     const std::string url = str("stream_url");
     const std::string session = str("session");
@@ -1240,14 +1260,29 @@ bool read_stream_file(const std::string& path, const std::string& host, SessionE
     if (url.compare(0, want.size(), want) != 0 || url.size() == want.size() ||
         url.find_first_of("&#/ ", want.size()) != std::string::npos)
         return false;
-    // Its process runs, and started before the file was written (a pid
-    // reused by a later process makes the file stale).
     const uint64_t start_ms = u64("start_unix_ms");
+    struct stat current{};
+#ifdef __linux__
+    // The writer locks each inode before it writes the record. Hold a cleanup
+    // lock until unlink and recheck the name against the opened inode. A
+    // writer can replace only its own, still-locked publication.
+    int rc;
+    do { rc = flock(fd, LOCK_EX | LOCK_NB); } while (rc < 0 && errno == EINTR);
+    const bool live = rc < 0 && errno == EWOULDBLOCK;
+    if (rc < 0 && !live) return false;
+    if (fstatat(directory, name.c_str(), &current, AT_SYMLINK_NOFOLLOW) != 0 || !same_file(st, current))
+        return false;
+    if (rc == 0) unlinkat(directory, name.c_str(), 0);
+    if (!live || temporary) return false;
+#else
+    // A process on this host must have started before it wrote the record.
     const uint64_t proc_us = proc_start_unix_us((int32_t)pid);
     if (!pid_alive((int32_t)pid) || (proc_us && start_ms && proc_us > start_ms * 1000ull + 1000000ull)) {
-        *reclaim = true;
+        if (fstatat(directory, name.c_str(), &current, AT_SYMLINK_NOFOLLOW) == 0 && same_file(st, current))
+            unlinkat(directory, name.c_str(), 0);
         return false;
     }
+#endif
     e->path = path;
     e->session = session;
     e->script = str("script");
@@ -1278,25 +1313,27 @@ bool list_streams(const std::string& root, std::vector<SessionEntry>* out, std::
     }
     std::vector<std::string> names;
     while (dirent* de = readdir(d)) names.emplace_back(de->d_name);
-    closedir(d);
+    const int directory = dirfd(d);
     char host_buf[256] = {0};
     gethostname(host_buf, sizeof host_buf - 1);
     const std::string host = host_buf;
     for (const auto& n : names) {
-        const std::string path = dir + "/" + n;
         const size_t tmp = n.find(".json.tmp.");
-        if (tmp != std::string::npos) {   // an interrupted atomic write
+        const bool temporary = tmp != std::string::npos;
+#ifndef __linux__
+        if (temporary) {
             const int32_t writer = (int32_t)std::atoi(n.c_str() + tmp + 10);
             struct stat st{};
-            if (!pid_alive(writer) && lstat(path.c_str(), &st) == 0 && st.st_uid == getuid()) unlink(path.c_str());
+            if (!pid_alive(writer) && fstatat(directory, n.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_uid == getuid())
+                unlinkat(directory, n.c_str(), 0);
             continue;
         }
-        if (n.size() < 6 || n.compare(n.size() - 5, 5, ".json") != 0) continue;
+#endif
+        if (!temporary && (n.size() < 6 || n.compare(n.size() - 5, 5, ".json") != 0)) continue;
         SessionEntry e;
-        bool reclaim = false;
-        if (read_stream_file(path, host, &e, &reclaim)) out->push_back(std::move(e));
-        else if (reclaim) unlink(path.c_str());
+        if (read_stream_file(directory, n, dir + "/" + n, host, temporary, &e)) out->push_back(std::move(e));
     }
+    closedir(d);
     std::sort(out->begin(), out->end(), [](const SessionEntry& a, const SessionEntry& b) {
         return a.start_unix_ms != b.start_unix_ms ? a.start_unix_ms > b.start_unix_ms : a.pid > b.pid;
     });

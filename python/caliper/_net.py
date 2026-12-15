@@ -1781,26 +1781,58 @@ def app_data_dir() -> str:
     return folder
 
 
-STREAM_FILE_VERSION = 1
+_LINUX_STREAMS = sys.platform == "linux"
+STREAM_FILE_VERSION = 2 if _LINUX_STREAMS else 1
+_stream_process = object()
+
+if _LINUX_STREAMS:
+    import fcntl
+
+    # The fork handlers and each open and close use the same lock. A child
+    # must not keep an open description that can keep a dead stream listed.
+    _stream_fds: set[int] = set()
+    _stream_fds_lock = threading.Lock()
+
+    def _stream_after_fork() -> None:
+        global _stream_process
+        for fd in _stream_fds:
+            os.close(fd)
+        _stream_fds.clear()
+        _stream_process = object()
+        _stream_fds_lock.release()
+
+    os.register_at_fork(before=_stream_fds_lock.acquire,
+                        after_in_parent=_stream_fds_lock.release,
+                        after_in_child=_stream_after_fork)
+
+    def _open_stream_fd(path, flags, mode=0o777, *, dir_fd=None) -> int:
+        with _stream_fds_lock:
+            fd = os.open(path, flags | os.O_CLOEXEC | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+            _stream_fds.add(fd)
+            return fd
+
+    def _close_stream_fd(fd: int) -> None:
+        with _stream_fds_lock:
+            _stream_fds.remove(fd)
+            os.close(fd)
 
 
 class StreamFile:
-    """``<app data>/streams/<pid>.json`` while serve()'s server listens: what
-    the Caliper app's session list (F4 Attach to process) reads to list this
-    stream beside the shared-memory sessions and attach to it without the
-    link being pasted. It holds the server's stream URL with its token, the
-    same token as the link serve() prints, so it is written with mode 0600 in
-    a folder of mode 0700 (the owner only, as the hub file and the API file
-    are), and the app lists it only for the same user on the same machine
-    (``host``), with a live ``pid`` and a stream URL on 127.0.0.1. It is
-    rewritten when the view list changes (the pump thread), and removed when
-    the server closes; a killed script's file is removed by the app's next
-    listing. Writing it is best effort: a failure leaves serve() working, and
-    the link still attaches."""
+    """Owner-only discovery record for a listening server on this host.
+
+    The record carries the loopback URL and its token. The pump replaces it
+    atomically when views change, and close removes it. On Linux the record
+    holds an owner lock, and its name includes the server's session ID. A
+    failure to publish leaves the server and its link working.
+    """
 
     def __init__(self, server):
         self.server = server
-        self.path = os.path.join(app_data_dir(), "streams", f"{os.getpid()}.json")
+        self._pid = os.getpid()
+        self._process = _stream_process
+        file_id = server.identity["id"] if _LINUX_STREAMS else str(self._pid)
+        self.path = os.path.join(app_data_dir(), "streams", f"{file_id}.json")
+        self._fd: int | None = None
         self._lock = threading.Lock()
         self._views: tuple | None = None
         self._closed = False
@@ -1812,14 +1844,20 @@ class StreamFile:
 
     def text(self, views: tuple) -> str:
         s = self.server
-        info = {"version": STREAM_FILE_VERSION, "pid": os.getpid(), "host": _host_name(),
+        info = {"version": STREAM_FILE_VERSION, "pid": self._pid, "host": _host_name(),
                 "session": s.identity["id"], "script": s.identity["script"],
                 "start_unix_ms": s.identity["start_unix_ms"], "port": s.port,
                 "stream_url": s.stream_url, "control": bool(s.control), "views": list(views)}
         return json.dumps(info, indent=2, sort_keys=True) + "\n"
 
+    def _in_owner(self) -> bool:
+        # A child can inherit a held instance mutex. Check before taking it.
+        return self._process is _stream_process and self._pid == os.getpid()
+
     def write(self, views: tuple | None = None) -> bool:
-        """(Re)writes the file atomically; True when it was written."""
+        """Replace the record atomically. Return True after publication."""
+        if not self._in_owner():
+            return False
         with self._lock:
             if self._closed or not self.server.stream_url:
                 return False
@@ -1827,41 +1865,95 @@ class StreamFile:
                 views = self._names()
             body = self.text(views).encode("utf-8")
             folder = os.path.dirname(self.path)
-            tmp = f"{self.path}.tmp.{os.getpid()}"
             try:
                 os.makedirs(folder, mode=0o700, exist_ok=True)
-                # The token goes only into a folder of this user's that no one
-                # else can enter: a shared or pre-made folder could hold a
-                # link at the file's name that leads elsewhere.
                 why = _private_folder(folder)
                 if why:
                     self._refuse(folder, why)
                     return False
-                try:
-                    os.unlink(tmp)                    # a leftover of this pid's; only this user writes here
-                except FileNotFoundError:
-                    pass
-                # Made new, never through a link, with its mode set at creation.
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-                fd = os.open(tmp, flags, 0o600)
-                try:
-                    os.write(fd, body)
-                finally:
-                    os.close(fd)
-                os.replace(tmp, self.path)
+                if _LINUX_STREAMS:
+                    if not self._write_linux(folder, body):
+                        return False
+                else:
+                    self._write_legacy(body)
             except OSError as e:
                 _log.debug("cannot write the stream file %s: %s", self.path, e)
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
                 return False
             self._views = views
             return True
 
+    def _write_legacy(self, body: bytes) -> None:
+        tmp = f"{self.path}.tmp.{self._pid}"
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                output.write(body)
+            os.replace(tmp, self.path)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _matches_record(directory: int, name: str, fd: int) -> bool:
+        try:
+            named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        return os.path.samestat(named, os.fstat(fd))
+
+    def _write_linux(self, folder: str, body: bytes) -> bool:
+        directory = _open_stream_fd(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            why = _private_folder(folder, fd=directory)
+            if why:
+                self._refuse(folder, why)
+                return False
+            name = os.path.basename(self.path)
+            tmp = f"{name}.tmp.{secrets.token_hex(8)}"
+            fd = _open_stream_fd(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+            try:
+                # Discovery tests only complete records. Take the lock before
+                # writing any bytes, and hold both locks during replacement.
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with os.fdopen(fd, "wb", closefd=False) as output:
+                    output.write(body)
+                previous = self._fd
+                if previous is None:
+                    # Link without replacement. A different producer can have
+                    # the same PID and a colliding session ID.
+                    try:
+                        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+                    except FileExistsError:
+                        name = f"{os.path.splitext(name)[0]}-{secrets.token_hex(8)}.json"
+                        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+                        self.path = os.path.join(folder, name)
+                else:
+                    if not self._matches_record(directory, name, previous):
+                        return False
+                    os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+                self._fd = fd
+                if previous is not None:
+                    _close_stream_fd(previous)
+                return True
+            finally:
+                try:
+                    os.unlink(tmp, dir_fd=directory)
+                except OSError:
+                    pass
+                if self._fd != fd:
+                    _close_stream_fd(fd)
+        finally:
+            _close_stream_fd(directory)
+
     def _refuse(self, folder: str, why: str) -> None:
-        """Says once, on the script's standard error and without the token, why
-        the Caliper app will not list this stream."""
+        """Report a publication failure once, without the token."""
         if getattr(self, "_refused", False):
             return
         self._refused = True
@@ -1869,30 +1961,50 @@ class StreamFile:
               f"stream; attach with its link instead: {folder} {why}", file=sys.stderr, flush=True)
 
     def views(self, names) -> None:
-        """The view list changed (the pump thread): rewrite when the names did."""
+        """Replace the record when view names change."""
         names = tuple(names)
         if names != self._views:
             self.write(names)
 
     def remove(self) -> None:
-        """Removes the file and writes no more (idempotent)."""
+        """Remove the record and stop all updates."""
+        if not self._in_owner():
+            return
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             try:
-                os.unlink(self.path)
+                if _LINUX_STREAMS:
+                    self._remove_linux()
+                else:
+                    os.unlink(self.path)
             except OSError:
                 pass
 
+    def _remove_linux(self) -> None:
+        fd = self._fd
+        if fd is None:
+            return
+        try:
+            folder, name = os.path.split(self.path)
+            directory = _open_stream_fd(folder, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                if self._matches_record(directory, name, fd):
+                    os.unlink(name, dir_fd=directory)
+            finally:
+                _close_stream_fd(directory)
+        finally:
+            _close_stream_fd(fd)
+            self._fd = None
 
-def _private_folder(folder: str) -> str:
-    """'' when `folder` is a folder of this user's that no one else may read or
-    write (POSIX); otherwise why it is not."""
+
+def _private_folder(folder: str, *, fd: int | None = None) -> str:
+    """Return why a POSIX folder is unsuitable for a private record."""
     if os.name == "nt":
         return ""
     import stat
-    st = os.lstat(folder)
+    st = os.fstat(fd) if fd is not None else os.lstat(folder)
     if not stat.S_ISDIR(st.st_mode):
         return "is not a folder"
     if st.st_uid != os.getuid():

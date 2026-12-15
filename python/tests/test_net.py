@@ -214,20 +214,19 @@ def _wait_for(pred, timeout=10.0):
 
 
 def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
-    """serve() writes <app data>/streams/<pid>.json, owner-only, with the stream
-    URL and its token, which the app's session list (F4) reads; the view list
-    follows the views; close() removes it."""
+    """serve() publishes a private discovery record and updates its views."""
     data = tmp_path / "data"
     monkeypatch.setenv("CALIPER_DATA_DIR", str(data))
     assert _net.app_data_dir() == str(data)
-    path = data / "streams" / f"{os.getpid()}.json"
     s = caliper.serve()
     try:
-        assert path.is_file()
+        name = s.session if sys.platform == "linux" else str(os.getpid())
+        path = data / "streams" / f"{name}.json"
+        assert list((data / "streams").glob("*.json")) == [path]
         assert path.stat().st_mode & 0o777 == 0o600
         assert (data / "streams").stat().st_mode & 0o777 == 0o700
         info = json.loads(path.read_text())
-        assert info["version"] == 1
+        assert info["version"] == (2 if sys.platform == "linux" else 1)
         assert info["pid"] == os.getpid()
         assert info["host"] == socket.gethostname()
         assert info["session"] == s.session
@@ -249,9 +248,11 @@ def test_serve_writes_its_stream_file_for_the_app(mode, tmp_path, monkeypatch):
     finally:
         s.close()
     assert not path.exists()
-    # A read-only server says so; a second serve() writes the file again.
     s = caliper.serve(control=False)
     try:
+        name = s.session if sys.platform == "linux" else str(os.getpid())
+        path = data / "streams" / f"{name}.json"
+        assert list((data / "streams").glob("*.json")) == [path]
         assert json.loads(path.read_text())["control"] is False
     finally:
         s.close()
@@ -273,7 +274,7 @@ def test_stream_file_is_never_written_through_a_shared_folder(mode, tmp_path, mo
     s = caliper.serve()
     try:
         assert target.read_text() == "untouched\n"
-        assert not (streams / f"{os.getpid()}.json").exists()
+        assert not list(streams.glob("*.json"))
         err = capfd.readouterr().err
         assert "the stream file is not written" in err and "0700" in err
         assert s.token not in err
@@ -281,6 +282,7 @@ def test_stream_file_is_never_written_through_a_shared_folder(mode, tmp_path, mo
         s.close()
 
 
+@pytest.mark.skipif(sys.platform == "linux", reason="fixed temporary name belongs to version 1")
 def test_stream_file_replaces_a_leftover_without_following_it(mode, tmp_path, monkeypatch):
     """In a folder of this user's alone, a leftover at the temporary name is
     removed and the file is made new, never written through."""
