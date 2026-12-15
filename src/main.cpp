@@ -2931,6 +2931,7 @@ private:
     // (restore_previous), and nothing is lost.
     struct Previous {
         bool attached = false;
+        bool stream_demo = false;
         std::string session, url, script, run;
         int32_t pid = 0;
     };
@@ -2946,6 +2947,8 @@ private:
         previous->script = live_script_;
         previous->pid = live_pid_;
 #if CALIPER_WITH_BUILDER
+        previous->stream_demo = stream_demo_;
+        stream_demo_ = false;
         if (session_->session()) previous->run = session_->session()->history().run();
 #endif
         live_.detach();
@@ -2981,6 +2984,9 @@ private:
         live_script_ = live_display_text(st.script, p.script);
         live_pid_ = st.pid ? st.pid : p.pid;
         live_url_ = p.url;
+#if CALIPER_WITH_BUILDER
+        stream_demo_ = p.stream_demo;
+#endif
         note_live_events();   // "attached"
     }
 

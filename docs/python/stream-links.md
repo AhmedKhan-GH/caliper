@@ -111,7 +111,7 @@ In another Mac terminal, enter this block in zsh or Bash. Paste the full HTTP li
 )
 ```
 
-On the Live page, select **Open MNIST Demo**. The button appears when the stream supplies the three Class Separation probes and permits evaluation and GPU programs. The app opens Class Separation without a local trainer. Use **Pause**, **Step**, and **Resume** to control the Spark.
+On the Live page, select **Open MNIST Demo**. The button appears when the stream supplies the three Class Separation probes and permits evaluation and GPU programs. The app opens Class Separation without a local trainer. Use **Pause** and **Resume** to control the Spark. For a single step, pause the run and return to Home. Press F5 to open Live, use **Step**, then select **Open MNIST Demo** again.
 
 Select **Decision Boundary** to inspect a transition between digits. Start a scan in **Digit Occlusion** and **Spatial Robustness**. In **Stroke Evidence**, draw a digit or select a sample. The Spark evaluates your input at the current model step.
 
