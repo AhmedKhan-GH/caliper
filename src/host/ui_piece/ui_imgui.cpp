@@ -2926,6 +2926,7 @@ UiPanelDrawOutput UiPanelHost::draw(
 
 #ifdef __EMSCRIPTEN__
     auto* browser = impl_->browser.get();
+    const bool viewer = browser && input.viewer_only;
     if (browser && (content_max.x <= content_min.x || content_max.y <= content_min.y)) {
         // A hidden canvas has no display frame. Keep the private frame open,
         // but retire its input and prevent a late popup from reopening.
@@ -2935,6 +2936,8 @@ UiPanelDrawOutput UiPanelHost::draw(
         browser->control_frame = -1;
         return out;
     }
+#else
+    constexpr bool viewer = false;
 #endif
     if (impl_->foreign_review.has_value()) {
         const bool clicked = draw_ui_foreign_review_card(
@@ -3280,7 +3283,8 @@ UiPanelDrawOutput UiPanelHost::draw(
                 out.cursor_writes,
                 out.commands,
                 out.commands_queued,
-                impl_->pending_mutated_mask_spaces);
+                impl_->pending_mutated_mask_spaces,
+                viewer && !out.hover_pick && out.hover_writes.empty());
             const bool commit_masks = !filter.dropped_effects && !filter.dropped_picks && !filter.key_space_conflict;
             if (commit_masks && impl_->scene_provider && !impl_->pending_mask_captures.empty()) {
                 impl_->scene_provider->set_key_spaces(&input.key_spaces);
@@ -3729,7 +3733,8 @@ UiPanelDrawOutput UiPanelHost::draw(
             dispatch_snapshot, current_snapshot, res.state_reads, res.param_reads, res.key_space_reads,
             impl_->active_scan.active() ? &impl_->active_scan : nullptr, res.state_writes, res.pick_writes,
             res.pick_write, res.cursor_writes, res.commands, res.commands_queued,
-            impl_->scene_provider ? impl_->scene_provider->mutated_key_mask_spaces() : std::set<std::string>{});
+            impl_->scene_provider ? impl_->scene_provider->mutated_key_mask_spaces() : std::set<std::string>{},
+            viewer && !res.hover_pick && res.hover_writes.empty());
         commit_masks = !filter.dropped_effects && !filter.dropped_picks && !filter.key_space_conflict;
         if (impl_->scene_provider) {
             if (!commit_masks) impl_->scene_provider->skip_key_mask_merge({""});
