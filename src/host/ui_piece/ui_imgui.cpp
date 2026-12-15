@@ -3014,7 +3014,9 @@ UiPanelDrawOutput UiPanelHost::draw(
 #else
     if (browser && impl_->has_piece) {
         control_press();
-        impl_->vm->slice_until(browser->deadline());
+        const double deadline = browser->deadline();
+        const double late_slice = input.browser_panels > 0 ? browser->cadence_ms / double(input.browser_panels) : 0;
+        impl_->vm->slice_until(deadline, late_slice);
         if (!impl_->vm->suspended()) browser->started_ms = emscripten_get_now();
         if (browser->load) {
             browser->load = false;

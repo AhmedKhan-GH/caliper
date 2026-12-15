@@ -4144,6 +4144,18 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return false;
     };
 
+#ifdef __EMSCRIPTEN__
+    const std::size_t browser_panels = ui_states_->live ? std::count_if(layout_.panels.begin(), layout_.panels.end(),
+        [&](const BlueprintLayoutPanel& lp) {
+            if (!is_ui_panel(lp) || lp.rect.w < 1.0f || lp.rect.h < 1.0f) return false;
+            const auto host = ui_states_->hosts.find(lp.id);
+            if (host != ui_states_->hosts.end() && host->second && host->second->stopped()) return false;
+            return std::any_of(shown.programs.begin(), shown.programs.end(), [&](const blueprint::Program& program) {
+                return program.piece && program.panel == lp.id;
+            });
+        }) : 0;
+#endif
+
     auto panel_uses_live_source = [&](const blueprint::Panel& p) -> bool {
         auto is_live = [&](const std::string& binding) -> bool {
             const std::string src_id = binding.substr(0, binding.find('.'));
@@ -4245,6 +4257,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         input.held_mark_in_chrome = title_strip;
 #ifdef __EMSCRIPTEN__
         input.snapshot_pending = ui_states_->live && source_ && source_->frame_held();
+        input.browser_panels = browser_panels;
 #else
         // Both kick and draw must see the same pinned pair, including on first load.
         if (pen && pen->bindings.programs.count(panel_id) && pen->bindings.programs.at(panel_id) == prog.id)

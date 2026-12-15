@@ -4765,7 +4765,18 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
 }
 
 #ifdef __EMSCRIPTEN__
-void UiVm::slice_until(double deadline_ms) { impl_->deadline_ms = deadline_ms; }
+void UiVm::slice_until(double deadline_ms, double late_slice_ms) {
+    impl_->deadline_ms = deadline_ms;
+    impl_->late_slice_ms = late_slice_ms;
+}
+
+void UiVm::begin_browser_slice() {
+    if (impl_->late_slice_ms <= 0) return;
+    // Module load and draw share the same deadline, even if both start on this tick.
+    const double now = emscripten_get_now();
+    if (now >= impl_->deadline_ms) impl_->deadline_ms = now + impl_->late_slice_ms;
+    impl_->late_slice_ms = 0;
+}
 
 bool UiVm::suspended() const {
     return impl_->T && lua_status(impl_->T) == LUA_BREAK;
@@ -4775,6 +4786,7 @@ bool UiVm::resume_module() {
     auto* thread = impl_->T; // The registry reference covers the module and every draw.
     impl_->resume_instruction = suspended();
     lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
+    begin_browser_slice();
     int rc = lua_resume(thread, nullptr, 0);
     lua_callbacks(impl_->L)->interrupt = nullptr;
     if (rc == LUA_BREAK) return false;
@@ -4979,6 +4991,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         if (rc == LUA_OK && !impl_->memory.exceeded) {
             impl_->resume_instruction = resume;
             lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
+            begin_browser_slice();
             rc = lua_resume(impl_->T, nullptr, resume ? 0 : 1);
             lua_callbacks(impl_->L)->interrupt = nullptr;
             if (rc == LUA_BREAK) {
