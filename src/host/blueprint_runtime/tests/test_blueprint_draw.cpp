@@ -977,7 +977,7 @@ return {
             input.bound_sources = {{"loss", "loss", src_state, {}}};
             const BlueprintPanelFrame launch_frame = draw_panel(view);
             const ImDrawData* dd = ImGui::GetDrawData();
-            CHECK(src_state == caliper::SourceState::unavailable ? last_out.empty_state : last_out.loading);
+            CHECK((src_state == caliper::SourceState::unavailable ? last_out.empty_state : last_out.loading));
             CHECK(count_loading_bars_in_rect(dd, launch_frame.content, ui.look) == 1);
             const std::string text = extract_text_in_rect(dd, launch_frame.content, ui.look);
             CHECK(text.find("View Loading") != std::string::npos);
