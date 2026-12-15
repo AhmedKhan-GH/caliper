@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 import {
-  applySnapshot, areaPixels, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats, regionsOf, sideBySide,
+  applySnapshot, capturePageFrame, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats, regionsOf, sideBySide,
   sizeArea, summarize, WASM, type Json,
 } from './session-page.js';
 
@@ -131,7 +131,7 @@ test("UI piece panels draw in Caliper Web with the app's own runtime as in the a
     if (k.act) await k.act();
     await page.mouse.move(1, 1);
     await moreFrames(page, 4);
-    const st = await pageStats(page);
+    const { web, stats: st } = await capturePageFrame(page, { panel }, W, H);
     if (k.states) expect(st.states, `${k.name}: local states match the app`).toEqual(k.states);
     const ui = st.uiPieces[panel];
     if (k.error) {
@@ -152,7 +152,6 @@ test("UI piece panels draw in Caliper Web with the app's own runtime as in the a
     const layoutApp = Object.fromEntries(k.layout.map((l) => [l.id, rect(l.rect)]));
     const layoutWeb = Object.fromEntries((st.layout as Json[]).map((l) => [l.id, rect(l.rect)]));
     expect(layoutWeb, `${k.name}: the layout`).toEqual(layoutApp);
-    const web = await areaPixels(page, W, H);
     const { names, kinds, region } = regionsOf(W, H, k.layout.map((l) => ({ name: l.id, kind: 'panel', rect: l.rect })));
     const cmp = comparePictures(W, H, appPx, web, region, names);
     const png = sideBySide(W, H, appPx, web, cmp.diff);
