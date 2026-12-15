@@ -434,6 +434,21 @@ CALIPER_REQUIRE_GPU=1 ctest --test-dir cmake-build-release \
   -R '^caliper_dashboard_viewer_acceptance$' --no-tests=error --output-on-failure -V
 ```
 
+### Browser Session Acceptance
+
+`caliper_browser_session_acceptance` uses the dashboard viewer driver with `--session`. It starts the hidden app and a live MNIST run on PyTorch MPS. It uses the app Open in Browser action for each Chromium project, `webgpu` and `swiftshader`. `CALIPER_TEST_OPEN_URL` supplies each link to the driver.
+
+The test checks one successful launch code exchange and removal of the token from the page address. It checks successful `page.snapshot` reads from origin `ui` and requires the page to send no other command. Each project must draw both programs and show at least 500 non-background pixels in each scene panel.
+
+The final project keeps the same browser tab open while the app opens another blueprint. The test checks the saved dashboard banner and panel states, then requires another successful snapshot in the same session. The driver and browser verifier are `tests/programmable_graphics/viewer_driver.py` and `tests/programmable_graphics/viewer_page.mjs`.
+
+The entry has the same prerequisites as [Dashboard Viewer Acceptance](#dashboard-viewer-acceptance). It has the labels `programmable_graphics` and `acceptance`, a 900-second timeout, and the `gpu` and `mnist` resource locks. Missing prerequisites return 77. Set `CALIPER_REQUIRE_GPU=1` to fail a skip on a GPU machine.
+
+```sh
+CALIPER_REQUIRE_GPU=1 ctest --test-dir cmake-build-release \
+  -R '^caliper_browser_session_acceptance$' --no-tests=error --output-on-failure -V
+```
+
 ## Instrument Building Acceptance
 
 The ctest entry `caliper_instrument_building_acceptance` (`tests/instrument_building/driver.py`) is the acceptance test of instrument building. It starts the hidden app with no script and `caliper-mcp` as a child, and it runs `python/caliper/examples/mnist.py` with `--watch-activations` as a managed run started by `run_start`. The driver builds an instrument on that run with Caliper MCP tools only. It approves the cards through `CALIPER_TEST_APPROVALS` and moves the learning rate slider through `CALIPER_TEST_BLUEPRINT_UI`, which waits for files that the driver writes.
