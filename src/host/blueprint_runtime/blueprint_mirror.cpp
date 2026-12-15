@@ -258,36 +258,35 @@ BlueprintMirror::Applied BlueprintMirror::apply(cb::PageSnapshot s) {
         out.why = "a frame came before its blueprint";
         return out;
     }
+    const bool scope_changed = instrument_ != s.instrument || open_in_app_ != s.open_in_app;
     instrument_ = s.instrument;
     open_in_app_ = s.open_in_app;
     // A saved instrument keeps its versions when both payloads are omitted.
     if (!s.open_in_app && !parsed && !s.frame && s.blueprint_version.empty() && s.frame_version.empty()) {
-        const bool had = blueprint_.has_value();
+        out.blueprint = blueprint_.has_value();
         blueprint_.reset();
         blueprint_version_.clear();
-        frame_version_.clear();
+        pieces_.clear();
+    } else if (parsed && (!blueprint_ || !(*blueprint_ == *parsed))) {
+        blueprint_ = std::move(*parsed);
+        out.blueprint = true;
+    }
+    if (scope_changed || out.blueprint) {
+        // An open instrument and its saved copy can have identical blueprint text.
+        // Give each a separate document so that omitted values start at their defaults.
+        if (blueprint_) values_.reset(*blueprint_, ++document_id_);
+        else values_.reset(blueprint::Blueprint{}, ++document_id_);
+        local_.clear();
+        applied_versions_ = values_.version_snapshot();
         parts_->panels.clear();
         parts_->history.clear();
         parts_->run.clear();
         notices_.clear();
         load_state_.clear();
         load_shaders_.reset();
-        local_.clear();
-        applied_versions_.clear();
-        out.blueprint = had;
-        return out;
+        frame_version_.clear();
     }
-    if (parsed) {
-        if (!blueprint_ || !(*blueprint_ == *parsed)) {
-            blueprint_ = std::move(*parsed);
-            values_.reset(*blueprint_);
-            local_.clear();
-            // The versions as the reset left them: only a later write by the person is the person's.
-            applied_versions_ = values_.version_snapshot();
-            parts_->panels.clear();
-            parts_->history.clear();
-            out.blueprint = true;
-        }
+    if (s.blueprint_text) {
         pieces_.clear();
         for (const cb::SnapshotPiece& p : s.pieces) {
             if (p.error) pieces_.put_error(p.name, p.version, p.error);

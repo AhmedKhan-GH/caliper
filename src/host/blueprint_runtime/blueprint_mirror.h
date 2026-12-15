@@ -89,6 +89,7 @@ private:
     std::string instrument_;
     bool open_in_app_ = false;
     std::string blueprint_version_, frame_version_;
+    std::uint64_t document_id_ = 0;
     caliper_builder::ValueStore values_;
     caliper_builder::MemoryWorkspacePieces pieces_;
     std::map<std::string, caliper_builder::SnapshotNotice> notices_;

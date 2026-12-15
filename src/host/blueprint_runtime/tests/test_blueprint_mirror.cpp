@@ -273,10 +273,43 @@ TEST_CASE("mirror: the pieces that the blueprint pins answer as the folder form,
     CHECK_FALSE(m.blueprint());
     CHECK_FALSE(m.open_in_app());
     CHECK(m.frame_version().empty());
+    CHECK(m.pieces().find("broken", 1).error.code == "piece.not_found");
     // A frame without its blueprint is refused.
     cb::PageSnapshot frame_only = snapshot(kInstrument, 60);
     frame_only.blueprint_text.reset();
     CHECK_FALSE(m.apply(std::move(frame_only)).why.empty());
+}
+
+TEST_CASE("mirror: the saved copy drops app values even when it uses the same blueprint") {
+    BlueprintMirror m;
+    auto live = snapshot(kInstrument, 50);
+    live.frame->states["mode"] = "b";
+    REQUIRE(m.apply(std::move(live)).why.empty());
+    REQUIRE(m.values().value(state_ref("digit")) == 4);
+    REQUIRE(m.values().value(state_ref("mode")) == "b");
+    cb::PickFields pick;
+    pick.index = 2;
+    m.values().record_pick("p", pick, cb::CommandOrigin::ui, nullptr);
+    REQUIRE(m.values().last_pick("p"));
+
+    cb::PageSnapshot saved;
+    saved.instrument = "run42";
+    saved.blueprint_version = m.blueprint_version();
+    saved.frame_version = "saved";
+    saved.frame.emplace();
+    REQUIRE(m.apply(std::move(saved)).why.empty());
+    CHECK(m.values().value(state_ref("digit")) == 0);
+    CHECK(m.values().value(state_ref("mode")) == "a");
+    CHECK_FALSE(m.values().last_pick("p"));
+    CHECK(m.history().run().empty());
+    CHECK(m.history().kept_steps().empty());
+    CHECK(m.local_keys().empty());
+
+    REQUIRE(m.values().set_state("digit", 7, "p", cb::CommandOrigin::ui, nullptr).ok());
+    auto reopened = snapshot(kInstrument, 60);
+    reopened.blueprint_text.reset();
+    REQUIRE(m.apply(std::move(reopened)).why.empty());
+    CHECK(m.values().value(state_ref("digit")) == 4);
 }
 
 TEST_CASE("mirror: an unchanged saved instrument keeps its blueprint and frame") {
