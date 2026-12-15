@@ -481,11 +481,17 @@ inline UiSnapshotFilterResult filter_published_outputs(
     std::vector<UiCursorWrite>& cursor_writes,
     std::vector<UiCommandCall>& commands,
     std::size_t& commands_queued,
-    const std::set<std::string>& mutated_mask_spaces = {}) {
+    const std::set<std::string>& mutated_mask_spaces = {},
+    bool merge_viewer_state_writes = false) {
     UiSnapshotFilterResult res;
     res.changed_spaces = changed_selection_spaces(before.key_spaces, now.key_spaces);
     res.skipped_mask_spaces = res.changed_spaces;
 
+    // Viewer-only state writes belong to the completed picture. The newer value of any
+    // edited destination wins, as it does in the standalone browser view.
+    const bool merge_states = merge_viewer_state_writes && !state_writes.empty() &&
+        !(staged_scan && staged_scan->active()) && pick_writes.empty() && !pick_write &&
+        cursor_writes.empty() && commands.empty() && commands_queued == 0 && mutated_mask_spaces.empty();
     const bool run_or_cursor_changed = (before.run != now.run || before.cursor_step != now.cursor_step);
     bool stale = run_or_cursor_changed;
     bool staged_scan_valid = false;
@@ -508,7 +514,7 @@ inline UiSnapshotFilterResult filter_published_outputs(
         }
         if (!staged_scan_valid) stale = true;
     }
-    if (!stale) {
+    if (!stale && !merge_states) {
         for (const auto& id : state_reads) {
             if (state_key_changed(before.states, now.states, id)) {
                 stale = true;
@@ -516,7 +522,7 @@ inline UiSnapshotFilterResult filter_published_outputs(
             }
         }
     }
-    if (!stale) {
+    if (!stale && !merge_states) {
         for (const auto& write : state_writes) {
             if (state_key_changed(before.states, now.states, write.id)) {
                 stale = true;
@@ -564,6 +570,12 @@ inline UiSnapshotFilterResult filter_published_outputs(
     }
 
     if (!stale) {
+        if (merge_states) {
+            const auto edited = [&](const UiStateWrite& write) {
+                return state_key_changed(before.states, now.states, write.id);
+            };
+            state_writes.erase(std::remove_if(state_writes.begin(), state_writes.end(), edited), state_writes.end());
+        }
         if (staged_scan_valid && staged_scan && staged_scan->has_writes()) {
             for (const auto& entry : staged_scan->writes.items()) {
                 const std::string& id = entry.key();
