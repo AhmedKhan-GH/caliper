@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # fdab9613b: the hidden-app tests take no gpu lock. 045c5b05f: they take it.
-        revision: [fdab9613b405e577c0be487d462ac5ef08e686fc, 045c5b05ffd4b7f4da5c973c1a370c974983e7c5]
+        # 94c5af4aa: main, before #426. fdab9613b: the renderer changes of #426, without the new locks.
+        revision: [94c5af4aaebaa9fcab1d13555cbe26823255354b, fdab9613b405e577c0be487d462ac5ef08e686fc]
     runs-on: macos-15
     timeout-minutes: 170
     env:
@@ -55,13 +55,13 @@ jobs:
       - name: Hidden App Rounds
         run: |
           git rev-parse HEAD
-          select=(-R '^caliper_app_' -E '^caliper_app_(route|session_hidden)$')
+          select=(-R '^caliper_app_' -E '^caliper_app_(route|session_hidden|session|bundle|live_controls)$')
           ctest --test-dir cmake-build-release -N "${select[@]}" | tail -2
           ctest --test-dir cmake-build-release --show-only=json-v1 "${select[@]}" > tests.json
           python3 -c 'import json; t=json.load(open("tests.json"))["tests"]; print(sum(any(p["name"]=="RESOURCE_LOCK" for p in x.get("properties",[])) for x in t), "of", len(t), "tests take the gpu lock")'
           failed_rounds=0
           gpu_errors=0
-          for round in 1 2 3 4 5 6; do
+          for round in $(seq 1 20); do
             echo "Round $round"
             if ! ctest --test-dir cmake-build-release "${select[@]}" --parallel 3 --timeout 600 --output-on-failure > round.log 2>&1; then
               failed_rounds=$((failed_rounds + 1))
@@ -71,4 +71,4 @@ jobs:
             n=$(grep -cE 'MTLCommandBufferErrorDomain|excessive GPU errors' round.log || true)
             gpu_errors=$((gpu_errors + n))
           done
-          echo "Rounds 6. Failed rounds $failed_rounds. GPU error lines $gpu_errors."
+          echo "Rounds 20. Failed rounds $failed_rounds. GPU error lines $gpu_errors."
