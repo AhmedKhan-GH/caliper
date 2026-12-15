@@ -470,6 +470,7 @@ test.describe('HTML Page States', () => {
     await openBlueprint(page, 'run42-dashboard');
     await expect(page.getByRole('heading', { name: 'WebGPU unavailable' })).toBeVisible();
     await expect(page.locator('#detail')).toContainText('Chrome or Edge');
+    await expect(page.locator('#status')).toBeHidden();
     await expect(page.locator(PAGE_CANVAS)).toHaveCount(0);
     expect(app.requests.map((r) => r.name)).toEqual(['page.snapshot']);
   });

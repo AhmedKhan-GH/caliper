@@ -337,7 +337,7 @@ export class BlueprintPage {
     parts.detail.textContent = detail;
     parts.detail.hidden = !detail;
     parts.reload.hidden = !reload;
-    parts.status.hidden = reload;
+    parts.status.hidden = this.reads.signal.aborted;
     parts.notice.hidden = false;
   }
 
