@@ -33,4 +33,20 @@ struct UiClock {
     }
 };
 
+// Optional test-only virtual clock for UiLivePanel::draw's display-frame wait loop.
+// Null by default in production and standard tests so UiClock::override_now() never
+// interferes with live-panel wait deadlines.
+struct UiLiveWaitClock {
+    using Clock = std::chrono::steady_clock;
+
+    std::function<Clock::time_point()> now;
+    Clock::duration await_grace = std::chrono::seconds(5);
+    std::function<bool(Clock::duration remaining_budget)> on_await;
+
+    static UiLiveWaitClock*& current() {
+        static thread_local UiLiveWaitClock* hook = nullptr;
+        return hook;
+    }
+};
+
 }  // namespace caliper_ui

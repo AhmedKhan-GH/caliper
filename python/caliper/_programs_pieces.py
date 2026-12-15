@@ -145,6 +145,9 @@ def _check_piece(p: _Program, values) -> None:
             elif not isinstance(src, str) or not src.startswith("live:") or len(src) == len("live:"):
                 raise _Refused(PIECE_BAD_BINDING,
                                f"The tensor input {x['name']} needs a binding live:<tensor>.")
+        if kind == "tensor":
+            low = whole(x.get("rank_min", 1), 0, 8, f"{x['name']}.rank_min")
+            whole(x.get("rank_max", 8), low, 8, f"{x['name']}.rank_max")
         p.inputs.append((x["name"], src))
         p.types[x["name"]] = (kind, dtype)
     declared = m.get("params") or []
@@ -227,12 +230,15 @@ def _check_piece(p: _Program, values) -> None:
     p.memory_mb = whole(d.get("memory_mb", _mod.MEMORY_MB_DEFAULT), 1, _mod.MEMORY_MB_MAX, "derive.memory_mb")
 
 
-def _compile_piece(p: _Program) -> None:
+def _compile_piece(p: _Program, tensors=None):
     """Import the tensor inputs and compile the derive half; raises _Refused or _Waiting."""
     from . import _programs as _mod
 
-    tensors = _mod._resolve_inputs([(name, src) for name, src in p.inputs
-                                    if p.types[name][0] == "tensor" and src])
+    if tensors is None:
+        tensors = _mod._resolve_inputs([(name, src) for name, src in p.inputs
+                                       if p.types[name][0] == "tensor" and src])
+    _mod._input_device(tensors)
+    _check_tensor_inputs(p, tensors)
     bound, inputs, unbound = {}, [], []
     for name, src in p.inputs:
         kind, dtype = p.types[name]
@@ -270,6 +276,27 @@ def _compile_piece(p: _Program) -> None:
         p.state = "compiled"
     if p.error is None or p.error.get("code") != PROGRAM_PASS_FAILED:
         p.error = None
+    return tensors
+
+
+def _check_tensor_inputs(p: _Program, tensors):
+    """Check the manifest's dtype and rank constraints for each current tensor view."""
+    dtype_names = {"float32": "f32", "int32": "i32", "uint32": "u32", "uint8": "u8", "uint16": "u16"}
+    for declaration in p.manifest.get("inputs") or []:
+        name = declaration["name"]
+        if name not in tensors:
+            continue
+        tensor = tensors[name]
+        dtype = dtype_names.get(str(tensor.dtype).removeprefix("torch."))
+        wanted = declaration.get("dtype", "f32")
+        if dtype not in wanted.split("|"):
+            raise _Refused(PIECE_BAD_BINDING,
+                           f"The input {name} reads {wanted}, and the bound tensor is {tensor.dtype}.")
+        low, high = declaration.get("rank_min", 1), declaration.get("rank_max", 8)
+        rank = len(tensor.shape)
+        if not low <= rank <= high:
+            raise _Refused(PIECE_BAD_BINDING,
+                           f"The input {name} takes {low} to {high} axes, and the bound tensor has {rank}.")
 
 
 def _resource_frames(rt, p: _Program) -> list:

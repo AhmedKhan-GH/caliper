@@ -202,7 +202,6 @@ def program_harness(monkeypatch):
         ):
             monkeypatch.setitem(P._STATE, k, v)
         monkeypatch.setattr(P, "_outputs", lambda _rt, prog: outputs_by_id[prog.id])
-        monkeypatch.setattr(_programs_step, "_refresh", lambda _prog: None)
 
         ring = _net_ring.NetRing()
         route = _FakeRoute(ring)
@@ -513,10 +512,13 @@ def test_waiting_input_during_early_pass_does_not_spin_or_wait_on_gpu(program_ha
     refresh_steps: list[int] = []
     wait_steps: list[int] = []
 
+    orig_refresh = _programs_step._refresh
+
     def fake_refresh(prog):
         refresh_steps.append(P._STATE["step"])
         if waiting[0]:
             raise P._Waiting()
+        return orig_refresh(prog)
 
     orig_wait = P._STATE["marks"].wait
 

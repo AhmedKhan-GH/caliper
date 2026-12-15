@@ -62,6 +62,12 @@ public:
     static const UiPieceInput* popup_owner(ImGuiContext& host);
     static bool popup_owns_pointer(ImGuiContext& host);
     static bool keyboard_captured(ImGuiContext& host);
+    bool can_kick(ImGuiContext& host, ImVec2 content_origin, ImVec2 clip_min, ImVec2 clip_max) const;
+    bool has_queued_action_batch() const;
+    static const UiPieceInput* wheel_owner(ImGuiContext& host);
+    static const UiPieceInput* keyboard_owner(ImGuiContext& host);
+    static bool has_pending_keyboard_input(ImGuiContext& host, bool include_queued_batches = true);
+    static bool has_pending_input(ImGuiContext& host, bool include_queued_batches = true);
 
 private:
     struct Host;

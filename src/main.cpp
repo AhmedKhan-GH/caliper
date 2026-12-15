@@ -1202,11 +1202,12 @@ public:
     // the pointer: whether it holds a drag, whether a pick waits for its readback, its scene
     // view's frame count, whether it redrew since the last line, its programs' frame count, the
     // newest step of the resources they drew, whether its last frame drew the camera it has now,
-    // and that camera. "-" stands for a value that does not apply.
+    // and that camera. The last column gives the scene height in window points.
+    // "-" stands for a value that does not apply.
     static constexpr const char* kFrameLogHeader =
         "frame\tt_ms\tframe_ms\twork_ms\twait_ms\twait\tpoll_ms\tdrawable_ms\tdrawable\tpage\tfocused\toccluded\t"
         "moves\tbuttons\twheel\tother\tmouse_x\tmouse_y\tmouse_down\tpopup\tpanel\tpanel_down\tpick_pending\t"
-        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera\tsources";
+        "scene_frames\tredrew\tprogram_frames\tstep\tdrawn_is_now\tcamera\tsources\tscene_height";
 
     void log_frame() {
         if (!frame_log_.on()) return;
@@ -1254,6 +1255,8 @@ public:
             log_panel_.clear();
         }
         line += "\t" + (page_ == AppPage::Blueprint ? blueprint_page_->source_frame_json() : "{}");
+        line += '\t';
+        line += p.rect[3] > 0.0f ? std::to_string(p.rect[3]) : "-";
         frame_log_.line(line);
     }
 

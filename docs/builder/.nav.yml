@@ -3,6 +3,7 @@ nav:
   - saved-instruments.md
   - Reference:
       - builder-pane.md
+      - node-editor.md
       - workspace.md
       - blueprint-format.md
       - scene-entities.md
