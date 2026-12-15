@@ -24,7 +24,7 @@ Local attachment uses shared memory on macOS Metal, while in-process windows and
 
 ## Session List
 
-Every local live session creates a file `live/<pid>.json` inside the Caliper data folder ([Folders and Environment](../reference/folders-and-environment.md)). The data folder defaults to the app-data folder and follows `$CALIPER_DATA_DIR` when set. Session tokens take the form `clp-41222-9f03ab`.
+A local producer writes a JSON file in the `live/` directory of the Caliper data folder ([Folders and Environment](../reference/folders-and-environment.md)). The data folder defaults to the app-data folder and follows `$CALIPER_DATA_DIR` when set. Session tokens take the form `clp-41222-9f03ab`.
 
 ```sh
 ls ~/Library/Application\ Support/Caliper/live/
@@ -39,7 +39,7 @@ for entry in live.list_sessions():
     print(entry["pid"], entry["script"], entry["session"], entry["view_count"])
 ```
 
-Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `viewer_pid`, and `path`. Listing sessions removes stale entries from exited scripts ([Live Sessions](live-streaming.md#session-end)).
+Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `viewer_pid`, and `path`. Use `path` to find the file. Two Linux sessions can report the same PID. The viewer skips records from a different `/dev/shm` mount and leaves them for a viewer that can check the owner.
 
 ## Caliper App Attachment
 

@@ -1658,7 +1658,7 @@ def serve(port: int = 0, *, control: bool = True):
     returns the same server. [`close`][caliper.close] stops it.
 
     The server listens on 127.0.0.1 only and makes a new random session token. While it listens,
-    it writes the stream file `streams/<pid>.json` in the app-data folder of Caliper
+    it writes a JSON file in the `streams/` subfolder of the Caliper data folder
     (`$CALIPER_DATA_DIR` when set, see [Environment](../reference/folders-and-environment.md)).
     The file has mode 0600 in a folder of mode 0700. It holds the pid, the machine name, the
     session id, the script name, the start time, the port, the stream link with its token,
