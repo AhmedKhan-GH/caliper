@@ -3654,3 +3654,539 @@ children = [
     CHECK(after.find_panel("keep_txt") != nullptr);
     CHECK(blueprint::validate(after).ok());
 }
+
+// ============================================================================
+// Step 4: Four-Phase Port-Aware Sugiyama Layered Auto-Layout
+// ============================================================================
+
+TEST_CASE("node_editor: Sugiyama crossing minimization untangles scrambled multi-pin panel and bipartite graphs") {
+    // 1. Multi-pin panel with 5 inputs declared in reverse order relative to alphabetical bind pins
+    //    (10 crossings in declaration order -> 0 crossings after port-aware Sugiyama sweeps).
+    {
+        const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Scrambled Multi-Pin Panel"
+
+[[source]]
+id = "s_e"
+catalog = "live:ce"
+
+[[source]]
+id = "s_d"
+catalog = "live:cd"
+
+[[source]]
+id = "s_c"
+catalog = "live:cc"
+
+[[source]]
+id = "s_b"
+catalog = "live:cb"
+
+[[source]]
+id = "s_a"
+catalog = "live:ca"
+
+[[panel]]
+id = "hub"
+primitive = "ui"
+title = "Hub"
+bind = { a = "s_a", b = "s_b", c = "s_c", d = "s_d", e = "s_e" }
+)toml";
+        const auto parsed = blueprint::parse_toml(toml);
+        REQUIRE(parsed.ok());
+        const NodeGraphModel g = build_node_graph(parsed.blueprint);
+        const NodeGraphLayout lay = compute_node_graph_layout(g, parsed.blueprint.x);
+        check_no_overlaps(lay, "sugiyama-scrambled-multi-pin");
+        CHECK(lay.edge_crossings == 0);
+
+        const NodePlacement* sa = lay.find("source:s_a");
+        const NodePlacement* sb = lay.find("source:s_b");
+        const NodePlacement* sc = lay.find("source:s_c");
+        const NodePlacement* sd = lay.find("source:s_d");
+        const NodePlacement* se = lay.find("source:s_e");
+        REQUIRE(sa != nullptr);
+        REQUIRE(sb != nullptr);
+        REQUIRE(sc != nullptr);
+        REQUIRE(sd != nullptr);
+        REQUIRE(se != nullptr);
+        CHECK(sa->y < sb->y);
+        CHECK(sb->y < sc->y);
+        CHECK(sc->y < sd->y);
+        CHECK(sd->y < se->y);
+
+        CHECK(lay.find("catalog:live:ca")->y < lay.find("catalog:live:cb")->y);
+        CHECK(lay.find("catalog:live:cb")->y < lay.find("catalog:live:cc")->y);
+        CHECK(lay.find("catalog:live:cc")->y < lay.find("catalog:live:cd")->y);
+        CHECK(lay.find("catalog:live:cd")->y < lay.find("catalog:live:ce")->y);
+    }
+
+    // 2. Single-component scrambled multi-panel staircase (s0->p0, s0->p1, s1->p1, s1->p2, s2->p2, s2->p3, s3->p3
+    //    with panels declared out of order p3, p1, p0, p2 -> Phase 3 untangles to 0 crossings and orders panels).
+    {
+        const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Scrambled Connected Multi-Panel Staircase"
+
+[[source]]
+id = "s0"
+catalog = "live:c0"
+
+[[source]]
+id = "s1"
+catalog = "live:c1"
+
+[[source]]
+id = "s2"
+catalog = "live:c2"
+
+[[source]]
+id = "s3"
+catalog = "live:c3"
+
+[[panel]]
+id = "p3"
+primitive = "series"
+bind = { x = "s2", y = "s3" }
+
+[[panel]]
+id = "p1"
+primitive = "series"
+bind = { x = "s0", y = "s1" }
+
+[[panel]]
+id = "p0"
+primitive = "series"
+bind = { y = "s0" }
+
+[[panel]]
+id = "p2"
+primitive = "series"
+bind = { x = "s1", y = "s2" }
+)toml";
+        const auto parsed = blueprint::parse_toml(toml);
+        REQUIRE(parsed.ok());
+        const NodeGraphModel g = build_node_graph(parsed.blueprint);
+        const NodeGraphLayout lay = compute_node_graph_layout(g, parsed.blueprint.x);
+        check_no_overlaps(lay, "sugiyama-scrambled-connected-panels");
+        CHECK(lay.edge_crossings == 0);
+        const float y0 = lay.find("panel:p0")->y;
+        const float y1 = lay.find("panel:p1")->y;
+        const float y2 = lay.find("panel:p2")->y;
+        const float y3 = lay.find("panel:p3")->y;
+        const bool ascending = (y0 < y1 && y1 < y2 && y2 < y3);
+        const bool descending = (y0 > y1 && y1 > y2 && y2 > y3);
+        CHECK((ascending || descending));
+
+        // Sub-pixel custom row_gap (< 0.333f) respects std::clamp preconditions safely.
+        NodeLayoutMetrics tiny_gap = NodeLayoutMetrics::for_text_scale(1.0f);
+        tiny_gap.row_gap = 0.2f;
+        const NodeGraphLayout lay_tiny = compute_node_graph_layout(g, parsed.blueprint.x, tiny_gap);
+        check_no_overlaps(lay_tiny, "sugiyama-subpixel-row-gap");
+        CHECK(lay_tiny.edge_crossings == 0);
+    }
+}
+
+TEST_CASE("node_editor: Sugiyama multi-span edges insert virtual dummy corridors with zero overlap") {
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Multi-Span Dummy Corridors"
+
+[[state]]
+id = "picked"
+type = "integer"
+default = 0
+
+[[source]]
+id = "s_a"
+catalog = "live:root"
+
+[[source]]
+id = "s_b"
+from = "s_a"
+  [[source.transform]]
+  op = "window"
+
+[[source]]
+id = "s_c"
+from = "s_b"
+  [[source.transform]]
+  op = "window"
+
+[[source]]
+id = "s_mid"
+from = "s_a"
+  [[source.transform]]
+  op = "slice"
+  axis = 0
+  index = { state = "picked" }
+
+[[panel]]
+id = "scene_view"
+primitive = "scene"
+bind = { scene = "live:root" }
+options = { select = { state = "picked", field = "index" } }
+  [[panel.entity]]
+  path = "pts"
+  draw = "points"
+  bind = { positions = "s_c" }
+
+[[panel]]
+id = "summary_ui"
+primitive = "ui"
+bind = { a = "s_a", c = "s_c", mid = "s_mid" }
+)toml";
+
+    const auto parsed = blueprint::parse_toml(toml);
+    std::string diags;
+    for (const auto& d : parsed.diagnostics) diags += d.code + ": " + d.message + "\n";
+    REQUIRE_MESSAGE(parsed.ok(), diags);
+
+    const NodeGraphModel g = build_node_graph(parsed.blueprint);
+    const NodeGraphLayout lay = compute_node_graph_layout(g, parsed.blueprint.x);
+    check_no_overlaps(lay, "sugiyama-multi-span-dummies");
+
+    // Direct catalog:live:root -> panel:scene_view and s_a -> panel:summary_ui span 3+ ranks.
+    CHECK(lay.dummy_nodes >= 3);
+    CHECK(lay.find("catalog:live:root")->column < lay.find("source:s_a")->column);
+    CHECK(lay.find("source:s_a")->column < lay.find("source:s_b")->column);
+    CHECK(lay.find("source:s_b")->column < lay.find("source:s_c")->column);
+    CHECK(lay.find("source:s_c")->column < lay.find("panel:scene_view")->column);
+    // Semantic feedback edge panel:scene_view.pick -> state:picked.write keeps state left of panel.
+    CHECK(lay.find("state:picked")->column < lay.find("panel:scene_view")->column);
+}
+
+TEST_CASE("node_editor: Brandes-Kopf aligns connected pins horizontally across tall and compact nodes") {
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Brandes-Kopf Pin Alignment"
+
+[[piece]]
+name = "tall_producer"
+version = 1
+description = "Publishes seven buffers so r6 sits at output pin index 6"
+[[piece.resources]]
+id = "r0"
+kind = "buffer"
+element = "vec4<f32>"
+count = 8
+publish = true
+[[piece.resources]]
+id = "r1"
+kind = "buffer"
+element = "vec4<f32>"
+count = 8
+publish = true
+[[piece.resources]]
+id = "r2"
+kind = "buffer"
+element = "vec4<f32>"
+count = 8
+publish = true
+[[piece.resources]]
+id = "r3"
+kind = "buffer"
+element = "vec4<f32>"
+count = 8
+publish = true
+[[piece.resources]]
+id = "r4"
+kind = "buffer"
+element = "vec4<f32>"
+count = 8
+publish = true
+[[piece.resources]]
+id = "r5"
+kind = "buffer"
+element = "vec4<f32>"
+count = 8
+publish = true
+[[piece.resources]]
+id = "r6"
+kind = "buffer"
+element = "vec4<f32>"
+count = 8
+publish = true
+[piece.derive]
+passes = [{ entry = "run", workgroups = [1, 1, 1], writes = ["r0", "r1", "r2", "r3", "r4", "r5", "r6"] }]
+
+[[piece]]
+name = "compact_consumer"
+version = 1
+description = "Single-input UI consumer"
+[[piece.inputs]]
+name = "mesh"
+kind = "buffer"
+element = "vec4<f32>"
+[piece.ui]
+frame_ms = 4.0
+
+[[program]]
+id = "tall"
+piece = { name = "tall_producer", version = 1, from = "inline", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+
+[[program]]
+id = "compact"
+piece = { name = "compact_consumer", version = 1, from = "inline", hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+bind = { mesh = "program:tall/r6" }
+panel = "view"
+
+[[panel]]
+id = "view"
+primitive = "ui"
+title = "Compact Output"
+)toml";
+
+    const auto parsed = blueprint::parse_toml(toml);
+    std::string diags;
+    for (const auto& d : parsed.diagnostics) diags += d.code + ": " + d.message + "\n";
+    REQUIRE_MESSAGE(parsed.ok(), diags);
+
+    const NodeLayoutMetrics m = NodeLayoutMetrics::for_text_scale(1.0f);
+    const NodeGraphModel g = build_node_graph(parsed.blueprint);
+    const NodeGraphLayout lay = compute_node_graph_layout(g, parsed.blueprint.x, m);
+    check_no_overlaps(lay, "brandes-kopf-pin-alignment");
+
+    const GraphNode* n_tall = g.find_node("program:tall");
+    const GraphNode* n_compact = g.find_node("program:compact");
+    const GraphNode* n_view = g.find_node("panel:view");
+    const NodePlacement* p_tall = lay.find("program:tall");
+    const NodePlacement* p_compact = lay.find("program:compact");
+    const NodePlacement* p_view = lay.find("panel:view");
+    REQUIRE(n_tall != nullptr);
+    REQUIRE(n_compact != nullptr);
+    REQUIRE(n_view != nullptr);
+    REQUIRE(p_tall != nullptr);
+    REQUIRE(p_compact != nullptr);
+    REQUIRE(p_view != nullptr);
+
+    auto pin_off = [&](const GraphNode& node, const NodePlacement& pl, std::string_view port, PinDirection dir) {
+        const auto& pins = (dir == PinDirection::input) ? node.inputs : node.outputs;
+        for (size_t k = 0; k < pins.size(); ++k) {
+            if (pins[k].port == port) {
+                return std::clamp(m.header_height + (static_cast<float>(k) + 0.5f) * m.pin_row_height, 0.0f,
+                                  pl.height);
+            }
+        }
+        FAIL("missing pin " << port);
+        return 0.0f;
+    };
+
+    const float tall_out_off = pin_off(*n_tall, *p_tall, "r6", PinDirection::output);
+    const float compact_in_off = pin_off(*n_compact, *p_compact, "mesh", PinDirection::input);
+    const float compact_out_off = pin_off(*n_compact, *p_compact, "ui", PinDirection::output);
+    const float view_in_off = pin_off(*n_view, *p_view, "program", PinDirection::input);
+
+    // Naive margin_y top-stacking would leave a >= 132 px vertical pin mismatch.
+    const float naive_delta = std::fabs(tall_out_off - compact_in_off);
+    REQUIRE(naive_delta > 100.0f);
+
+    const float aligned_delta = std::fabs((p_tall->y + tall_out_off) - (p_compact->y + compact_in_off));
+    const float panel_delta = std::fabs((p_compact->y + compact_out_off) - (p_view->y + view_in_off));
+    CHECK(aligned_delta < 2.0f);
+    CHECK(panel_delta < 2.0f);
+    CHECK(p_compact->y > m.margin_y + 80.0f);
+    CHECK(p_view->y > m.margin_y + 80.0f);
+}
+
+TEST_CASE("node_editor: Auto Layout button is always enabled, frames without commands when unsaved, and clears saved positions after drag") {
+    SessionGraphRig rig = open_session_rig("auto_layout_always_enabled", false, true);
+
+    const std::string toml = R"toml(
+caliper_blueprint = 4
+
+[instrument]
+title = "Always-On Auto Layout"
+
+[[source]]
+id = "metrics"
+catalog = "table:run42_metrics"
+
+[[panel]]
+id = "chart"
+primitive = "series"
+title = "Loss"
+bind = { x = "metrics.step", y = "metrics.loss" }
+
+[layout]
+panel = "chart"
+)toml";
+    rig.load_toml(toml, "auto_layout_test");
+    REQUIRE(rig.pane->open_blueprint().has_value());
+    REQUIRE_FALSE(rig.pane->open_blueprint()->dirty);
+    REQUIRE_FALSE(blueprint_has_node_editor_layout(rig.current_bp()));
+
+    HeadlessImGui ui(1440.0f, 900.0f);
+    ui.draw_frame(*rig.pane);
+    ui.draw_frame(*rig.pane);
+
+    BlueprintRect auto_rect, canvas_rect, chart_initial;
+    REQUIRE(rig.pane->item_rect("graph:auto_layout", &auto_rect));
+    REQUIRE(rig.pane->item_rect("graph:canvas", &canvas_rect));
+    REQUIRE(rig.pane->item_rect("graph:node:panel:chart", &chart_initial));
+
+    // 1. Pan the canvas using middle-button drag on empty space so the node moves on screen.
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        const float px0 = canvas_rect.x + 24.0f;
+        const float py0 = canvas_rect.bottom() - 24.0f;
+        io.AddMousePosEvent(px0, py0);
+        ui.draw_frame(*rig.pane);
+        io.AddMouseButtonEvent(2, true);
+        ui.draw_frame(*rig.pane);
+        io.AddMousePosEvent(px0 + 140.0f, py0 + 60.0f);
+        ui.draw_frame(*rig.pane);
+        io.AddMouseButtonEvent(2, false);
+        ui.draw_frame(*rig.pane);
+        ui.draw_frame(*rig.pane);
+    }
+    BlueprintRect chart_panned;
+    REQUIRE(rig.pane->item_rect("graph:node:panel:chart", &chart_panned));
+    CHECK(std::fabs(chart_panned.x - chart_initial.x) > 40.0f);
+
+    // 2. Clicking Auto Layout with NO saved x.node_editor succeeds, frames back to initial view,
+    //    emits 0 blueprint commands, and keeps Document::dirty() == false.
+    const size_t steps_before = rig.undo_steps();
+    ui.click_point(*rig.pane, auto_rect.x + auto_rect.w * 0.5f, auto_rect.y + auto_rect.h * 0.5f);
+    ui.draw_frame(*rig.pane);
+    CHECK(rig.undo_steps() == steps_before);
+    CHECK_FALSE(rig.pane->open_blueprint()->dirty);
+    CHECK_FALSE(blueprint_has_node_editor_layout(rig.current_bp()));
+    BlueprintRect chart_reframed;
+    REQUIRE(rig.pane->item_rect("graph:node:panel:chart", &chart_reframed));
+    CHECK(std::fabs(chart_reframed.x - chart_initial.x) < 2.0f);
+    CHECK(std::fabs(chart_reframed.y - chart_initial.y) < 2.0f);
+
+    // 3. Drag panel:chart to persist x.node_editor, then click Auto Layout to clear it in 1 undoable step.
+    const float dx0 = chart_reframed.x + chart_reframed.w * 0.5f;
+    const float dy0 = chart_reframed.y + 12.0f;
+    drag_mouse(ui, *rig.pane, dx0, dy0, dx0 + 95.0f, dy0 + 65.0f, 12);
+    REQUIRE(blueprint_has_node_editor_layout(rig.current_bp()));
+    CHECK(rig.undo_steps() == steps_before + 1);
+
+    REQUIRE(rig.pane->item_rect("graph:auto_layout", &auto_rect));
+    ui.click_point(*rig.pane, auto_rect.x + auto_rect.w * 0.5f, auto_rect.y + auto_rect.h * 0.5f);
+    ui.draw_frame(*rig.pane);
+    CHECK_FALSE(blueprint_has_node_editor_layout(rig.current_bp()));
+    CHECK(rig.undo_steps() == steps_before + 2);
+    REQUIRE(rig.pane->undo());
+    CHECK(blueprint_has_node_editor_layout(rig.current_bp()));
+}
+
+TEST_CASE("node_editor: Sugiyama determinism, non-overlap across full corpus, and Class Separation 1600x1100 framing") {
+    struct Entry {
+        std::string name;
+        std::string path;
+    };
+    const std::vector<Entry> corpus = {
+        {"mnist_class_separation", mnist_path("class_separation")},
+        {"mnist_decision_boundary", mnist_path("decision_boundary")},
+        {"mnist_digit_occlusion", mnist_path("digit_occlusion")},
+        {"mnist_spatial_robustness", mnist_path("spatial_robustness")},
+        {"mnist_stroke_evidence", mnist_path("stroke_evidence")},
+        {"fixture_attention_entropy", fixture_path("attention-entropy.blueprint.toml")},
+        {"fixture_dashboard", fixture_path("dashboard.blueprint.toml")},
+        {"fixture_every_primitive", fixture_path("every-primitive.blueprint.toml")},
+        {"fixture_instruments", fixture_path("instruments.blueprint.toml")},
+        {"fixture_minimal", fixture_path("minimal.blueprint.toml")},
+        {"fixture_programs", fixture_path("programs.blueprint.toml")},
+        {"fixture_ui_piece", fixture_path("ui-piece.blueprint.toml")},
+    };
+
+    for (const auto& entry : corpus) {
+        CAPTURE(entry.name);
+        const blueprint::Blueprint bp = parse_file(entry.path);
+        const NodeGraphModel g = build_node_graph(bp);
+        const NodeGraphLayout lay1 = compute_node_graph_layout(g, bp.x);
+        const NodeGraphLayout lay2 = compute_node_graph_layout(g, bp.x);
+
+        check_no_overlaps(lay1, entry.name);
+        CHECK(lay1.columns == lay2.columns);
+        CHECK(lay1.dummy_nodes == lay2.dummy_nodes);
+        CHECK(lay1.edge_crossings == lay2.edge_crossings);
+        CHECK(lay1.min_x == lay2.min_x);
+        CHECK(lay1.min_y == lay2.min_y);
+        CHECK(lay1.max_x == lay2.max_x);
+        CHECK(lay1.max_y == lay2.max_y);
+        REQUIRE(lay1.placements.size() == lay2.placements.size());
+        for (size_t i = 0; i < lay1.placements.size(); ++i) {
+            CHECK(lay1.placements[i].x == lay2.placements[i].x);
+            CHECK(lay1.placements[i].y == lay2.placements[i].y);
+            CHECK(lay1.placements[i].column == lay2.placements[i].column);
+        }
+        if (!g.nodes.empty()) {
+            CHECK(std::isfinite(lay1.min_x));
+            CHECK(std::isfinite(lay1.min_y));
+            CHECK(std::isfinite(lay1.max_x));
+            CHECK(std::isfinite(lay1.max_y));
+            CHECK(lay1.max_x > lay1.min_x);
+            CHECK(lay1.max_y > lay1.min_y);
+        }
+    }
+
+    // Class Separation with added live_curve panel must stay compact inside 1600x1100 without panning.
+    {
+        blueprint::Blueprint bp = parse_file(mnist_path("class_separation"));
+        blueprint::Panel live_curve;
+        live_curve.id = "live_curve";
+        live_curve.primitive = blueprint::Primitive::series;
+        live_curve.title = "Live Training Curve";
+        blueprint::SlotValue y_bind;
+        y_bind.bindings = {"loss_history"};
+        live_curve.bind["y"] = std::move(y_bind);
+        bp.panels.push_back(std::move(live_curve));
+
+        const NodeLayoutMetrics m = NodeLayoutMetrics::for_text_scale(1.0f);
+        const NodeGraphModel g = build_node_graph(bp);
+        const NodeGraphLayout lay = compute_node_graph_layout(g, bp.x, m);
+        check_no_overlaps(lay, "class_separation_plus_live_curve");
+        CHECK(lay.min_y == doctest::Approx(m.margin_y));
+
+        auto port = std::make_unique<ReadOnlyMemoryPort>(bp, "class_sep_live_curve");
+        BuilderPane::Options opts;
+        opts.node_editor = true;
+        BuilderPane pane(std::move(port), opts);
+        pane.set_build_mode(true);
+        pane.set_graph_mode(true);
+
+        HeadlessImGui ui(1600.0f, 1100.0f);
+        ui.draw_frame(pane);
+        ui.draw_frame(pane);
+
+        BlueprintRect canvas;
+        REQUIRE(pane.item_rect("graph:canvas", &canvas));
+        auto check_visible = [&](const char* item_key) {
+            BlueprintRect r;
+            const std::string key_str(item_key);
+            REQUIRE(pane.item_rect(item_key, &r));
+            INFO("item: " << key_str << " rect=[" << r.x << "," << r.y << ".." << r.right() << "," << r.bottom()
+                          << "] canvas=[" << canvas.x << "," << canvas.y << ".." << canvas.right() << ","
+                          << canvas.bottom() << "]");
+            CAPTURE(key_str);
+            CAPTURE(r.x);
+            CAPTURE(r.y);
+            CAPTURE(r.right());
+            CAPTURE(r.bottom());
+            CAPTURE(canvas.x);
+            CAPTURE(canvas.y);
+            CAPTURE(canvas.right());
+            CAPTURE(canvas.bottom());
+            CHECK(r.x >= canvas.x);
+            CHECK(r.y >= canvas.y);
+            CHECK(r.right() <= canvas.right());
+            CHECK(r.bottom() <= canvas.bottom());
+        };
+        check_visible("graph:node:catalog:live:loss");
+        check_visible("graph:pin:source:accuracy_history:out");
+        check_visible("graph:pin:panel:live_curve:y");
+        check_visible("graph:node:state:selected_digit");
+    }
+}
