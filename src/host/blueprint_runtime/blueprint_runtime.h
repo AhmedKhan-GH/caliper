@@ -344,6 +344,8 @@ public:
     void set_source(BlueprintPanelSource* source);
     // Resolve every panel again on the next draw.
     void invalidate();
+    // The same instrument now displays data from another scope. Keep its local layout and values.
+    void reset_data_scope();
 
     void set_limits(const PrepareLimits& limits) { limits_ = limits; invalidate(); }
 

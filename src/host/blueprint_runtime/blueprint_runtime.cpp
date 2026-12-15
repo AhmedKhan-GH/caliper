@@ -3510,6 +3510,24 @@ void BlueprintRuntime::sync_scope() {
     scope_ = now;
 }
 
+void BlueprintRuntime::reset_data_scope() {
+    ++instrument_;
+    sync_scope();
+    // The piece hosts return their borrowed views before the owned views release GPU resources.
+    ui_states_->scene_host.reset();
+    scenes_->entities.clear();
+    scenes_->by_panel.clear();
+    ui_states_->last_draw_links = {};
+
+    ProgramHost& programs = ui_states_->active_program_host();
+    programs.host.reconcile(blueprint::Blueprint{});
+    if (blueprint_) programs.host.reconcile(*blueprint_);
+    programs.seen_picks.clear();
+    programs.picked.clear();
+    programs.host.set_selection({});
+    set_instrument_state(values_, history_);
+}
+
 void BlueprintRuntime::note_panel(const std::string& panel_id, PanelAnswer answer) {
     drawn_.push_back(panel_id);
     BlueprintPanelPhase& phase = phases_.try_emplace(panel_id, BlueprintPanelPhase::loading).first->second;
