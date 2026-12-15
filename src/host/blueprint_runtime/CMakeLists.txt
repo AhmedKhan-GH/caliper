@@ -21,6 +21,7 @@ endif()
 add_library(caliper_blueprint_runtime STATIC
     blueprint_controls.cpp
     blueprint_layout.cpp
+    blueprint_mirror.cpp
     blueprint_prepare.cpp
     blueprint_runtime.cpp
     blueprint_session_source.cpp
@@ -30,6 +31,9 @@ add_library(caliper_blueprint_runtime STATIC
     blueprint_transport.cpp
     blueprint_annotations.cpp
     component_kit.cpp
+    # The loading surfaces of an instrument page (src/host/pages/project_loading.h) that the app's
+    # blueprint page, Caliper Web's page and the parity tools draw with.
+    ${CMAKE_SOURCE_DIR}/src/host/pages/project_loading_surfaces.cpp
     ${CMAKE_SOURCE_DIR}/src/host/live/ui_scene_host.cpp)
 target_include_directories(caliper_blueprint_runtime PUBLIC ${CMAKE_SOURCE_DIR}/src/host)
 target_link_libraries(caliper_blueprint_runtime
@@ -76,6 +80,8 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         tests/test_blueprint_controls.cpp
         tests/test_blueprint_layout.cpp
         tests/test_blueprint_prepare.cpp
+        tests/test_panel_snapshot_prepare.cpp
+        tests/test_blueprint_mirror.cpp
         tests/test_blueprint_scene.cpp
         tests/test_blueprint_generation.cpp
         tests/test_blueprint_draw.cpp

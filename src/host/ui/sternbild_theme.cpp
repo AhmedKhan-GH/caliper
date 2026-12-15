@@ -1141,6 +1141,14 @@ void command_bar_begin() {
 
 void command_bar_end() { ImGui::End(); }
 
+bool page_bar_begin() {
+    const float bar_pad_y = (metric::command_bar - ImGui::GetFontSize()) * 0.5f;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, bar_pad_y));
+    const bool open = ImGui::BeginMainMenuBar();
+    ImGui::PopStyleVar();
+    return open;
+}
+
 void status_bar_begin() {
     // Status bar (VS Code / JetBrains): small secondary text on the deep
     // ground. Its contents default to the small UI size.

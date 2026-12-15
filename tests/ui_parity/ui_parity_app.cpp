@@ -32,7 +32,8 @@
 //      settles, and captures vector_after.{rgba,png}.
 //
 // Writes <out>/app/report.json with the exact serialized blueprints and
-// panel.data payloads (produced via panel_data_result + viewer_ui_piece),
+// panel.data payloads (produced via panel_data_result + viewer_ui_piece), the page.snapshot answer of
+// each blueprint for Caliper Web's copy of the runtime,
 // layout rectangles, widget bounding boxes, states before/after, and error
 // metadata so web/test/ui_parity.spec.ts serves identical payloads.
 //
@@ -48,6 +49,7 @@
 #include <caliper_builder/blueprint/state.h>
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/history.h>
+#include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/values.h>
@@ -906,6 +908,33 @@ json build_panel_data_payload(const blueprint::Blueprint& bp, const std::string&
     return r;
 }
 
+// What the runtime draws the panel from, as page.snapshot answers Caliper Web's instrument page, whose
+// copy of the runtime draws it: the blueprint with its inline piece, the panel's data, the states and the
+// cursor (web/test/ui_parity.spec.ts).
+json page_snapshot_answer(const blueprint::Blueprint& bp, const PanelData& resolved, const caliper_builder::ValueStore& values,
+                          const caliper_builder::StepHistory& history) {
+    caliper_builder::PageSnapshot snap;
+    snap.instrument = "ui_parity";
+    snap.open_in_app = true;
+    snap.blueprint_version = "fixture";
+    snap.frame_version = "fixture";
+    snap.blueprint_text = blueprint::to_snapshot_text(bp);
+    caliper_builder::PageFrame frame;
+    for (const blueprint::Panel& p : bp.panels) {
+        PanelData d = p.id == resolved.panel ? resolved : PanelData();
+        d.panel = p.id;
+        d.primitive = p.primitive;
+        frame.panels.push_back(std::make_shared<const PanelData>(std::move(d)));
+    }
+    const json states = snapshot_states(bp, values);
+    for (auto it = states.begin(); it != states.end(); ++it) frame.states[it.key()] = it.value();
+    frame.run = history.run();
+    frame.cursor = history.cursor();
+    frame.kept_steps = history.kept_steps();
+    snap.frame = std::move(frame);
+    return {{"id", "fixture"}, {"ok", true}, {"result", caliper_builder::page_snapshot_json(snap)}};
+}
+
 json rect_json(const ImRect& r) {
     return {{"x", r.Min.x}, {"y", r.Min.y}, {"w", r.GetWidth()}, {"h", r.GetHeight()}};
 }
@@ -984,6 +1013,7 @@ int main(int argc, char** argv) {
     const json blueprint_healthy_json = blueprint::to_json(bp_healthy);
     const json panel_data_healthy_json =
         build_panel_data_payload(bp_healthy, "explorer", pd_healthy, values_healthy, history_healthy);
+    const json snapshot_healthy_json = page_snapshot_answer(bp_healthy, pd_healthy, values_healthy, history_healthy);
 
     StaticUiPanelSource source_healthy({{"explorer", pd_healthy}});
     caliper_host::BlueprintRuntime rt_healthy(c->textures());
@@ -1098,6 +1128,7 @@ int main(int argc, char** argv) {
     const json blueprint_error_json = blueprint::to_json(bp_error);
     const json panel_data_error_json =
         build_panel_data_payload(bp_error, "broken", pd_error, values_error, history_error);
+    const json snapshot_error_json = page_snapshot_answer(bp_error, pd_error, values_error, history_error);
 
     caliper_host::BlueprintRuntime rt_error(c->textures());
     rt_error.set_instrument_state(&values_error, &history_error);
@@ -1137,6 +1168,7 @@ int main(int argc, char** argv) {
     const json blueprint_interact_json = blueprint::to_json(bp_interact);
     const json panel_data_interact_json =
         build_panel_data_payload(bp_interact, "interact", pd_interact, values_interact, history_interact);
+    const json snapshot_interact_json = page_snapshot_answer(bp_interact, pd_interact, values_interact, history_interact);
 
     StaticUiPanelSource source_interact({{"interact", pd_interact}});
     caliper_host::BlueprintRuntime rt_interact(c->textures());
@@ -1350,6 +1382,7 @@ int main(int argc, char** argv) {
     const json blueprint_vector_json = blueprint::to_json(bp_vector);
     const json panel_data_vector_json =
         build_panel_data_payload(bp_vector, "vector", pd_vector, values_vector, history_vector);
+    const json snapshot_vector_json = page_snapshot_answer(bp_vector, pd_vector, values_vector, history_vector);
 
     caliper_host::BlueprintRuntime rt_vector(c->textures());
     rt_vector.set_instrument_state(&values_vector, &history_vector);
@@ -1486,8 +1519,10 @@ int main(int argc, char** argv) {
         {"panels_error", panels_error},
         {"blueprint_healthy", blueprint_healthy_json},
         {"panel_data_healthy", panel_data_healthy_json},
+        {"snapshot_healthy", snapshot_healthy_json},
         {"blueprint_error", blueprint_error_json},
         {"panel_data_error", panel_data_error_json},
+        {"snapshot_error", snapshot_error_json},
         {"widgets", widgets_before},
         {"widgets_after", widgets_json(out_after->widgets)},
         {"button_click", {{"label", "Boost +0.5"}, {"x", click_x}, {"y", click_y}}},
@@ -1505,6 +1540,7 @@ int main(int argc, char** argv) {
              {"panel_id", "interact"},
              {"blueprint", blueprint_interact_json},
              {"panel_data", panel_data_interact_json},
+             {"snapshot", snapshot_interact_json},
              {"layout", panels_interact},
              {"widgets_before", widgets_interact_before},
              {"widgets_after", widgets_json(out_interact_after->widgets)},
@@ -1528,6 +1564,7 @@ int main(int argc, char** argv) {
              {"panel_id", "vector"},
              {"blueprint", blueprint_vector_json},
              {"panel_data", panel_data_vector_json},
+             {"snapshot", snapshot_vector_json},
              {"layout", panels_vector},
              {"widgets_before", widgets_vector_before},
              {"widgets_after", widgets_json(out_vector_after->widgets)},

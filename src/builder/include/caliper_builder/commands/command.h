@@ -156,18 +156,33 @@ struct CommandInvocationParse {
 };
 CommandInvocationParse command_invocation_from_json(const nlohmann::json& value);
 
+// A result that its handler hands over as an immutable object, to be written as JSON later and off
+// the frame thread by whoever needs its text (page.snapshot, whose answer holds the whole state of
+// the browser's instrument page). write() may run on any thread, more than once, and touches only
+// the object itself, never the session.
+class DeferredResult {
+public:
+    virtual ~DeferredResult() = default;
+    virtual nlohmann::json write() const = 0;
+};
+
 struct CommandResult {
     std::string id;
     bool ok = false;
     nlohmann::json result = nlohmann::json::object();  // when ok
     Error error;                                       // when not ok
     std::string approval;                              // with command.needs_approval
+    // When ok: the result to write in place of `result` (command_result_to_json()), or null.
+    std::shared_ptr<const DeferredResult> deferred;
 
     static CommandResult success(std::string id, nlohmann::json result);
     static CommandResult failure(std::string id, Error error);
 };
 
+// {"id", "ok", "result"} or {"id", "ok", "error"}; a deferred result is written here.
 nlohmann::json command_result_to_json(const CommandResult& result);
+// The result's value: its deferred result written, else `result`.
+nlohmann::json command_result_value(const CommandResult& result);
 
 struct CommandResultParse {
     CommandResult result;

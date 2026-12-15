@@ -113,7 +113,7 @@ The HTTP interface serves no arbitrary file named by a request. It serves the bu
 
 Only `POST /v0/commands/{name}` accepts a body, and the HTTP interface refuses any other request with a body with 413. Launch accepts only an instrument id listed by the app loader. A command request takes only its path, body, token origin, and the `X-Caliper-Group`, `X-Caliper-Turn`, and `X-Caliper-Preview` headers. No other header reaches the command layer or journal. The server logs no token, and the start line shows your session token only when the app made it ([Token File](#token-file)). Every response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only the MCP connection stays open after its response.
 
-**Viewer token.** A request with the viewer token may only call `GET /v0/blueprint`, `GET` the three view files, and `POST /v0/commands/{name}` for the three read commands of the page: `blueprint.get`, `instrument.list`, and `panel.data`. The HTTP interface refuses every other route with 403, stream routes included. Its commands run from origin `viewer`, and the server refuses any `X-Caliper-Origin` other than `viewer` with 400. The command layer runs only read-only commands from that origin and refuses others with `command.not_allowed`.
+**Viewer token.** A request with the viewer token may only call `GET /v0/blueprint`, `GET` the three view files, and `POST /v0/commands/{name}` for the four read commands of the page: `blueprint.get`, `instrument.list`, `panel.data`, and `page.snapshot`. The HTTP interface refuses every other route with 403, stream routes included. Its commands run from origin `viewer`, and the server refuses any `X-Caliper-Origin` other than `viewer` with 400. The command layer runs only read-only commands from that origin and refuses others with `command.not_allowed`.
 
 ### Browser Session
 
@@ -139,7 +139,7 @@ The browser session token runs these commands, which match what the app's own UI
 | Transport and cursor | `cursor.get`, `cursor.set`, `cursor.step` |
 | Run controls | `run.state`, `run.pause`, `run.set_param`, `run.action` |
 | State, controls and picks | `state.get`, `state.set`, `control.set`, `selection.get`, `selection.set` |
-| Page data and piece evaluations | `blueprint.get`, `panel.data`, `run.eval` |
+| Page data and piece evaluations | `blueprint.get`, `panel.data`, `page.snapshot`, `run.eval` |
 | Run commands | `run.list`, `run.start`, `run.fork`, `run.stop` |
 | Project tabs | `instrument.list`, `instrument.open` |
 | Review cards | `approval.decide` |
@@ -377,6 +377,16 @@ Numeric arrays travel as `{"dtype": "f32" | "f64", "shape", "base64"}` using lit
 ```
 
 A panel with unreadable data answers with the resolver `error`, such as `resolve.unavailable` for an unattached live source. A panel with incompatible or empty data answers with `state` `mismatch` or `empty`.
+
+### Page Snapshot
+
+`page.snapshot` is the read of the instrument page whose drawing is the app's own blueprint runtime, compiled into the WebAssembly views. The browser session token and the viewer token run it, from origins `ui` and `viewer`. Agents do not see it, and the `agent` and `mcp` origins get `command.not_allowed`.
+
+The answer has two parts, and each part has a version. The blueprint part holds the open blueprint and the workspace pieces that its programs pin, with each piece's `piece.toml` and files. The frame part holds the resolved data of every panel, field by field, and the values of the states and controls. It also holds each panel's last pick, the cursor and the kept steps, the published resources at the cursor, and the run's state and progress. It also holds what the app page's loading surfaces read: the state of the run that the page waits for, and the compile progress of the attached script's programs. The page sends the versions that it has as `known_blueprint` and `known_frame`, and the answer leaves out each part that did not change. With `cursor_step`, the frame is read at that step of the page's own held cursor, and the app's cursor does not move.
+
+For a saved instrument that the app does not have open, `open_in_app` is false. The answer then has the same reach as `panel.data`: the saved blueprint, and the data of each panel from the saved blueprint without the session's values and kept steps. It has no values, picks, cursor, resources, run state or notices.
+
+The app's frame thread compares the versions and resolves only the panels whose data changed. One thread of the app writes the answer as JSON, away from the frame thread and the hub's thread, and that thread reads the workspace pieces. It keeps one write in progress and one write in waiting for each browser session. A newer request of the same session replaces the waiting one, and the replaced request gets the newer answer.
 
 ## Threads and Limits
 

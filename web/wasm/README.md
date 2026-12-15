@@ -45,6 +45,9 @@ The module compiles the native app's view code unchanged, so the views in the br
 | `src/host/gfx/core.cpp`, `src/host/renderer/webgpu_backend.cpp` | Compiled: the graphics layer's core (validation, the uniform arena, frames, serials and readback) and its WebGPU backend on the standard `webgpu.h` |
 | `metal_renderer.mm`, `vulkan_renderer.cpp` | Not compiled. `src/host/renderer/webgpu_renderer.cpp` draws instead |
 | Dear ImGui, ImPlot, `imgui_impl_wgpu` | Compiled unchanged with ImPlot3D. The text editor is not compiled |
+| `src/host/blueprint_runtime/*.cpp` but `blueprint_session_source.cpp` and `blueprint_offscreen.cpp` | Compiled unchanged into `caliper_page_runtime`: the app's blueprint runtime, which draws the instrument page of `src/page_runtime.cpp` (feed `session`), with its layout, controls, transport, annotations and the mirror of the session (`blueprint_mirror.cpp`) |
+| The builder sources that the runtime calls (`values.cpp`, `history.cpp`, `resolve_served.cpp`, `panel_snapshot.cpp`, `page_snapshot.cpp`, `piece_library.cpp` and others) | Compiled unchanged into the same static library, so that the linker takes only what the runtime reaches |
+| `blueprint_session_source.cpp`, `blueprint_offscreen.cpp` | Not compiled: the runtime's only uses of the builder session and of the workspace folder, and the Metal canvas. `src/page_runtime.cpp` gives the module's own workspace pieces, which the page's snapshots carry |
 
 The module has no GLFW: the renderer draws on the canvas's WebGPU surface, and `src/web_input.cpp` feeds ImGui from the canvas's own listeners.
 
@@ -172,15 +175,15 @@ A data view change that changes the payload's shape makes the heatmap a new text
 
 ## Size
 
-Release build, as `python/caliper/_web` ships it:
+Release build with Emscripten 6.0.13, as `python/caliper/_web` ships it, measured on 6 December 2026:
 
 | File | Raw | gzip -9 | Brotli 11 |
 |---|---|---|---|
-| `caliper-views.wasm` | 1,647,981 B | 706,006 B | 565,087 B |
-| `caliper-views.js` | 34,335 B | 13,189 B | 11,497 B |
-| `caliper-views-loader.js` | 7,616 B | 2,962 B | 2,486 B |
+| `caliper-views.wasm` | 9,274,990 B | 3,358,200 B | 2,364,751 B |
+| `caliper-views.js` | 37,831 B | 14,238 B | 12,489 B |
+| `caliper-views-loader.js` | 17,791 B | 5,482 B | 4,704 B |
 
-A page therefore transfers about 579 KB of the module with Brotli, once per page however many views it mounts. Drawing through the graphics layer added 130,764 bytes to the module (47,712 with gzip, 34,940 with Brotli) over the build of the commit before it, which was 1,488,484 bytes: the layer's core, with its validation and handle tables, and its WebGPU backend, and the self-test the browser tests start. The copy counters of the live views and the scene messages of Caliper Net wire protocol 3.2 in the codec add the other 28,733 bytes. The breakdown below was measured before that. The module holds about 0.97 MB of code and a 407 KB data segment, of which the two embedded faces take 321 KB (Source Code Pro 210 KB, IBM Plex Sans Condensed 111 KB). Attributed by origin in a relink at `-O1` that keeps function names, where little is inlined across origins, the code is:
+A page therefore transfers about 2.4 MB of the module with Brotli, once per page however many views it mounts. The app's blueprint runtime, the builder sources that it calls and the instrument page add 1,086,281 bytes (392,469 with gzip, 253,846 with Brotli) to the build without them, which was 8,188,709 bytes. The figures below this paragraph are from an earlier build of 1.65 MB and describe the view layer of that build. Drawing through the graphics layer added 130,764 bytes to the module (47,712 with gzip, 34,940 with Brotli) over the build of the commit before it, which was 1,488,484 bytes: the layer's core, with its validation and handle tables, and its WebGPU backend, and the self-test the browser tests start. The copy counters of the live views and the scene messages of Caliper Net wire protocol 3.2 in the codec add the other 28,733 bytes. The breakdown below was measured before that. The module holds about 0.97 MB of code and a 407 KB data segment, of which the two embedded faces take 321 KB (Source Code Pro 210 KB, IBM Plex Sans Condensed 111 KB). Attributed by origin in a relink at `-O1` that keeps function names, where little is inlined across origins, the code is:
 
 | Origin | Share of code |
 |---|---|

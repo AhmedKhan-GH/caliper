@@ -18,7 +18,9 @@
 //     onDataView,   // (dataView) => {}, every data view the producer resolved
 //     compat,       // true: a WebGPU device in compatibility mode; default globalThis.caliperViewsCompat
 //                   // pieces, for a comparison; default globalThis.caliperViewsShapes, else 'pieces'
-//     feed,         // 'page': scene programs; 'ui': Luau UI piece; 'frames': wire v3 frames from the page (no WebSocket)
+//     feed,         // 'page': scene programs; 'ui': Luau UI piece; 'frames': wire v3 frames from the page (no WebSocket);
+//                   // 'session': the app's own runtime draws the instrument page from page.snapshot answers
+//     instrument,   // feed 'session': the saved instrument of the page's address; '' for the one open in the app
 //     onFrame,      // feed 'frames': (bytes, handle) => {}, outgoing wire v3 frames from the viewer
 //     onUiState,    // feed 'ui': (id, value, panel) => {}, local state writes emitted by a UI piece
 //     onUiPick,     // feed 'ui': (pick, panel) => {}, local pick updates (object or null to clear) emitted by a UI piece
@@ -94,7 +96,8 @@ export function preloadCaliperViews(assetBase, assetQuery = '') {
 
 export async function mountCaliperViews(container, options = {}) {
   const { src = '', view = '', kind = '', height, header = true, assetBase, onSelect, onEvent, onInfo, onToggle, augment, onDataView,
-          onFrame, onUiState, onUiPick, onUiCursor, onUiAudio, audio = false, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '' } = options;
+          onFrame, onUiState, onUiPick, onUiCursor, onUiAudio, audio = false, compat = globalThis.caliperViewsCompat ?? false, feed = '', scene, assetQuery = '',
+          instrument = '' } = options;
   if (!container) throw new Error('caliper-views: no container element');
   if (!navigator.gpu) throw new Error('caliper-views: this browser has no WebGPU');
 
@@ -158,7 +161,7 @@ export async function mountCaliperViews(container, options = {}) {
     onUiAudio(panel, actionsJson);
   };
   const caliperConfig = { src, view, kind, header: header ? 'true' : 'false', compat: compat ? 'true' : 'false',
-                          feed, scene: scene ? JSON.stringify(scene) : '' };
+                          feed, scene: scene ? JSON.stringify(scene) : '', instrument };
   if (audio === true) caliperConfig['audio'] = true;
   let module;
   try {
@@ -306,6 +309,28 @@ export async function mountCaliperViews(container, options = {}) {
       if (destroyed || (feed !== 'page' && feed !== 'ui' && kind !== 'ui') ||
           typeof module._caliper_views_clear_resources !== 'function') return false;
       return module._caliper_views_clear_resources() === 1;
+    },
+    // feed 'session': the arguments of the page's next page.snapshot ({instrument, known_blueprint,
+    // known_frame, cursor_step}), as JSON text, which the page posts as they are.
+    snapshotRequest() {
+      if (destroyed || feed !== 'session') return '{}';
+      const at = module._caliper_views_page_request();
+      try {
+        return module.UTF8ToString(at);
+      } finally {
+        module._free(at);
+      }
+    },
+    // feed 'session': one answer of page.snapshot, the command's whole envelope as the app sent it, as JSON
+    // text, so that its 64-bit numbers reach the module as written. True when the page took it.
+    applySnapshot(text) {
+      if (destroyed || feed !== 'session' || typeof text !== 'string') return false;
+      const ptr = module.stringToNewUTF8(text);
+      try {
+        return module._caliper_views_page_apply(ptr) === 1;
+      } finally {
+        module._free(ptr);
+      }
     },
     // feed 'frames': one wire protocol v3 binary frame (Uint8Array) from the page.
     feedFrame(bytes) {

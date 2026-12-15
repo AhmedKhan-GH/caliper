@@ -191,6 +191,53 @@ add_library(caliper_wire STATIC
     ${CALIPER_ROOT}/src/host/net/json.cpp)
 target_include_directories(caliper_wire PUBLIC ${CALIPER_ROOT}/src/host ${CALIPER_ROOT}/include)
 
+# ---- the app's instrument page ---------------------------------------------------
+# The blueprint runtime of the app (src/host/blueprint_runtime), which draws an instrument page in
+# the app, draws it in the module too (design: Browser Session Control, PR 1). It comes without its
+# offscreen canvas (Metal) and without blueprint_session_source.cpp, the runtime's only uses of the
+# builder session and of the workspace folder: the module gives its own panel source, step history
+# and workspace pieces (src/page_runtime.cpp). The builder files that the runtime calls are in the same
+# static library, so that the linker takes only what the runtime reaches, and
+# -sERROR_ON_UNDEFINED_SYMBOLS names anything that is still missing. The runtime is compiled with the
+# draw defines of the app's caliper_draw_host, as the app compiles it.
+set(_runtime "${CALIPER_ROOT}/src/host/blueprint_runtime")
+set(_builder "${CALIPER_ROOT}/src/builder")
+add_library(caliper_page_runtime STATIC
+    ${_runtime}/blueprint_annotations.cpp
+    ${_runtime}/blueprint_controls.cpp
+    ${_runtime}/blueprint_entities.cpp
+    ${_runtime}/blueprint_layout.cpp
+    ${_runtime}/blueprint_mirror.cpp
+    ${_runtime}/blueprint_prepare.cpp
+    ${_runtime}/blueprint_runtime.cpp
+    ${_runtime}/blueprint_shortcuts.cpp
+    ${_runtime}/blueprint_transport.cpp
+    ${_runtime}/component_kit.cpp
+    ${_builder}/blueprint/layout.cpp
+    ${_builder}/catalog/catalog_entry.cpp
+    ${_builder}/catalog/text_util.cpp
+    ${_builder}/commands/command.cpp
+    ${_builder}/loaders/tensor.cpp
+    ${_builder}/loaders/tensor_ops.cpp
+    ${_builder}/programs/compose_derive.cpp
+    ${_builder}/programs/piece_reflection.cpp
+    ${_builder}/programs/sandbox.cpp
+    ${_builder}/session/event.cpp
+    ${_builder}/session/history.cpp
+    ${_builder}/session/page_snapshot.cpp
+    ${_builder}/session/panel_snapshot.cpp
+    ${_builder}/session/piece_library.cpp
+    ${_builder}/session/resolve_served.cpp
+    ${_builder}/session/run_control.cpp
+    ${_builder}/session/values.cpp
+    ${_builder}/text/bound_text.cpp
+    ${CALIPER_ROOT}/src/host/draw/draw_host.cpp
+    ${CALIPER_ROOT}/src/host/pages/project_loading_surfaces.cpp)
+target_include_directories(caliper_page_runtime PRIVATE ${_builder}/session ${CALIPER_ROOT}/src)
+target_compile_definitions(caliper_page_runtime PRIVATE
+    CALIPER_HAVE_DRAW=1 CALIPER_HAVE_SCENE_PIECES=1 CALIPER_HAVE_LIBRARY_PIECES=1)
+target_link_libraries(caliper_page_runtime PUBLIC caliper_view_layer PRIVATE tomlplusplus::tomlplusplus)
+
 # ---- the module ----------------------------------------------------------------
 add_executable(caliper-views
     src/main.cpp
@@ -207,13 +254,14 @@ add_executable(caliper-views
     src/web_ui_piece.cpp
     src/draw_parity.cpp
     src/scene_parity.cpp
+    src/page_runtime.cpp
 )
 # fonts.cpp embeds the native app's faces from the design token package (C23 #embed).
 set_source_files_properties(src/fonts.cpp PROPERTIES
     COMPILE_OPTIONS "--embed-dir=${_sternbild_fonts_dir};-Wno-c23-extensions"
     OBJECT_DEPENDS "${_sternbild_fonts_dir}/IBMPlexSansCondensed-Regular.ttf;${_sternbild_fonts_dir}/SourceCodePro-Regular.ttf")
 target_compile_options(caliper-views PRIVATE -fwasm-exceptions)
-target_link_libraries(caliper-views PRIVATE caliper_view_layer caliper_wire websocket.js)
+target_link_libraries(caliper-views PRIVATE caliper_page_runtime caliper_view_layer caliper_wire websocket.js)
 target_link_options(caliper-views PRIVATE
     --use-port=emdawnwebgpu
     -fwasm-exceptions
@@ -230,7 +278,7 @@ target_link_options(caliper-views PRIVATE
     -sMAXIMUM_MEMORY=2048MB
     -sERROR_ON_UNDEFINED_SYMBOLS=1
     "-sDEFAULT_LIBRARY_FUNCS_TO_INCLUDE=$UTF8ToString,$stringToNewUTF8,$stringToUTF8OnStack,$stackSave,$stackRestore,$specialHTMLTargets"
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_caliper_views_set_data_view,_caliper_views_set_toggle,_caliper_views_reset_view,_caliper_views_set_link,_caliper_views_gfx_selftest,_caliper_views_scene_selftest,_caliper_views_draw_parity,_caliper_views_scene_parity,_caliper_views_points_parity,_caliper_views_colormap_keys,_caliper_views_feed_program,_caliper_views_feed_resource,_caliper_views_set_cursor,_caliper_views_clear_resources,_caliper_views_feed_frame,_caliper_views_select,_caliper_views_set_starting,_caliper_views_feed_ui_piece,_caliper_views_feed_ui_data,_caliper_views_feed_ui_state,_caliper_views_feed_ui_audio,_caliper_views_destroy"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_caliper_views_set_data_view,_caliper_views_set_toggle,_caliper_views_reset_view,_caliper_views_set_link,_caliper_views_gfx_selftest,_caliper_views_scene_selftest,_caliper_views_draw_parity,_caliper_views_scene_parity,_caliper_views_points_parity,_caliper_views_colormap_keys,_caliper_views_feed_program,_caliper_views_feed_resource,_caliper_views_set_cursor,_caliper_views_clear_resources,_caliper_views_feed_frame,_caliper_views_select,_caliper_views_set_starting,_caliper_views_feed_ui_piece,_caliper_views_feed_ui_data,_caliper_views_feed_ui_state,_caliper_views_feed_ui_audio,_caliper_views_page_apply,_caliper_views_page_request,_caliper_views_destroy"
     "-sEXPORTED_RUNTIME_METHODS=ccall,UTF8ToString,stringToNewUTF8,HEAPU8"
 )
 if(CALIPER_WEB_CLOSURE AND CMAKE_BUILD_TYPE STREQUAL "Release")

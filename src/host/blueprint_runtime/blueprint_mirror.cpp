@@ -1,0 +1,317 @@
+// The browser's mirror of the app's session (blueprint_mirror.h).
+#include "blueprint_runtime/blueprint_mirror.h"
+
+#include "../../caliper_codes.gen.h"
+#include "names_gen.h"
+
+#include <caliper_builder/blueprint/format.h>
+
+#include <algorithm>
+#include <utility>
+
+namespace caliper_host {
+
+namespace cb = caliper_builder;
+namespace blueprint = caliper_builder::blueprint;
+using nlohmann::json;
+
+namespace {
+
+// Each panel's data from the last frame. A panel that no frame gave yet waits, as a session's panel
+// does before its first value.
+class MirrorPanels final : public BlueprintPanelSource {
+public:
+    cb::PanelData resolve(const blueprint::Blueprint& bp, std::string_view panel_id) override {
+        const auto it = data_.find(std::string(panel_id));
+        if (it != data_.end() && it->second) return *it->second;
+        cb::PanelData d;
+        d.panel = std::string(panel_id);
+        if (const blueprint::Panel* p = bp.find_panel(d.panel)) d.primitive = p->primitive;
+        d.error = cb::Error(caliper_codes::kResolveWaiting, "Waiting for the app's first snapshot of this panel.", "");
+        return d;
+    }
+    std::uint64_t revision() const override { return revision_; }
+    std::uint64_t generation(const blueprint::Blueprint& bp, std::string_view panel_id) override {
+        (void)bp;
+        const auto it = data_.find(std::string(panel_id));
+        return it != data_.end() && it->second ? it->second->generation : 0;
+    }
+
+    // The frame's panels. The runtime resolves every panel again when the catalog's revision moves,
+    // and a panel alone when its generation moves, as with the app's own source.
+    void set(const cb::PageFrame& f) {
+        data_.clear();
+        for (const auto& p : f.panels)
+            if (p) data_[p->panel] = p;
+        if (!has_revision_ || f.catalog_revision != catalog_revision_) {
+            has_revision_ = true;
+            catalog_revision_ = f.catalog_revision;
+            ++revision_;
+        }
+    }
+    void clear() {
+        data_.clear();
+        ++revision_;
+    }
+
+private:
+    std::map<std::string, std::shared_ptr<const cb::PanelData>> data_;
+    std::uint64_t revision_ = 1;
+    bool has_revision_ = false;
+    std::uint64_t catalog_revision_ = 0;
+};
+
+// The app's cursor, kept steps, resources at the cursor and the kept values that bound texts read.
+// The browser's own held cursor moves over the app's kept steps as the app's history moves its cursor
+// (cursor_set, cursor_step, cursor_tick of history.h).
+class MirrorHistory final : public cb::StepHistorySource {
+public:
+    std::string run() const override { return run_; }
+    std::optional<cb::ResourceVersion> resource_at(const std::string& key, std::int64_t step) const override {
+        for (const cb::SnapshotResource& r : resources_)
+            if (r.kept.key == key && r.at && r.at->step <= step) return r.at;
+        return std::nullopt;
+    }
+    std::vector<cb::ResourceVersion> resource_versions(const std::string& key) const override {
+        for (const cb::SnapshotResource& r : resources_)
+            if (r.kept.key == key && r.at) return {*r.at};
+        return {};
+    }
+    std::vector<cb::KeptResource> kept_resources() const override {
+        std::vector<cb::KeptResource> out;
+        for (const cb::SnapshotResource& r : resources_) out.push_back(r.kept);
+        return out;
+    }
+    std::optional<std::pair<std::int64_t, cb::TensorData>> at(const std::string& source, std::int64_t step) const override {
+        for (const cb::SnapshotKeptValue& k : kept_values_)
+            if (k.source == source && k.step <= step) return std::make_pair(k.step, k.value);
+        return std::nullopt;
+    }
+    std::vector<std::pair<std::int64_t, cb::TensorData>> window(const std::string&, std::int64_t, std::int64_t) const override {
+        return {};
+    }
+    std::vector<std::int64_t> kept_steps() const override { return kept_; }
+    cb::CursorState cursor() const override { return local_ ? bounded(*local_) : app_; }
+    cb::CursorState set_cursor(const cb::CursorState& wanted) override {
+        cb::CursorState c = cursor();
+        cb::cursor_set(kept_, wanted, &c, &play_);
+        hold(c);
+        return cursor();
+    }
+    cb::CursorState step_cursor(std::int64_t count) override {
+        cb::CursorState c = cursor();
+        if (kept_.empty() || count == 0) return c;
+        cb::cursor_step(kept_, count, &c, &play_);
+        hold(c);
+        return cursor();
+    }
+    // The app's playing cursor plays in the app, and the browser follows its snapshots; the browser's
+    // own held cursor plays here.
+    void tick(double seconds) override {
+        if (!local_) return;
+        cb::CursorState c = bounded(*local_);
+        cb::cursor_tick(seconds, &c, &play_);
+        hold(c);
+    }
+    std::unique_ptr<cb::StepHistorySource> copy() const override { return std::make_unique<MirrorHistory>(*this); }
+
+    void set(const cb::PageFrame& f) {
+        run_ = f.run;
+        app_ = f.cursor;
+        kept_ = f.kept_steps;
+        resources_ = f.resources;
+        kept_values_ = f.kept_values;
+    }
+    void clear() { *this = MirrorHistory(); }
+    std::optional<std::int64_t> page_step() const {
+        if (!local_) return std::nullopt;
+        return bounded(*local_).step;
+    }
+
+private:
+    // Within the app's first and latest steps, as the app's history keeps its cursor.
+    cb::CursorState bounded(cb::CursorState c) const {
+        c.first = app_.first;
+        c.latest = app_.latest;
+        if (c.live) c.step = c.latest;
+        else if (c.step < c.first) c.step = c.first;
+        return c;
+    }
+    // A live cursor follows the app's again; a held one is the browser's own.
+    void hold(const cb::CursorState& c) {
+        if (c.live) local_.reset();
+        else local_ = c;
+    }
+
+    std::string run_;
+    cb::CursorState app_;
+    std::optional<cb::CursorState> local_;
+    double play_ = 0;
+    std::vector<std::int64_t> kept_;
+    std::vector<cb::SnapshotResource> resources_;
+    std::vector<cb::SnapshotKeptValue> kept_values_;
+};
+
+// The app's run as the snapshot shows it. The page sends no command to the app, so every request is
+// refused, and the controls bound to the run show that they cannot act here, in the words of the page
+// that this one replaces.
+class MirrorRun final : public cb::RunControl {
+public:
+    cb::RunState state() override {
+        cb::RunState s = state_.value_or(cb::RunState{});
+        if (s.attached) {
+            s.control = false;
+            s.why_not = std::string(caliper_names::kProductWebTitle) + " only reads: use " +
+                        std::string(caliper_names::kProductAppTitle) + " to change this control.";
+        }
+        return s;
+    }
+    cb::Error set_param(const std::string&, const nlohmann::json&) override { return refused(); }
+    cb::Error run_action(const std::string&) override { return refused(); }
+    cb::Error pause(cb::RunPauseOp, std::int64_t) override { return refused(); }
+    nlohmann::json progress_state() override { return progress_; }
+
+    void set(const cb::PageFrame& f) {
+        state_ = f.run_state;
+        progress_ = f.progress;
+    }
+    void clear() {
+        state_.reset();
+        progress_ = nullptr;
+    }
+
+private:
+    static cb::Error refused() {
+        return cb::Error(caliper_codes::kCommandNotAvailable, "The browser page shows the run; the app controls it.", "");
+    }
+    std::optional<cb::RunState> state_;
+    nlohmann::json progress_;
+};
+
+// The runtime's picks, selections and control edits stay in the browser.
+class MirrorEvents final : public cb::EventSink {
+public:
+    std::uint64_t push(cb::Event) override { return ++seq_; }
+
+private:
+    std::uint64_t seq_ = 0;
+};
+
+}  // namespace
+
+struct BlueprintMirror::Parts {
+    MirrorPanels panels;
+    MirrorHistory history;
+    MirrorRun run;
+    MirrorEvents events;
+};
+
+BlueprintMirror::BlueprintMirror() : parts_(std::make_unique<Parts>()) {}
+BlueprintMirror::~BlueprintMirror() = default;
+
+BlueprintPanelSource& BlueprintMirror::panels() { return parts_->panels; }
+cb::StepHistorySource& BlueprintMirror::history() { return parts_->history; }
+cb::RunControl& BlueprintMirror::run() { return parts_->run; }
+cb::EventSink& BlueprintMirror::events() { return parts_->events; }
+std::optional<std::int64_t> BlueprintMirror::page_step() const { return parts_->history.page_step(); }
+
+void BlueprintMirror::note_local_changes() {
+    for (const auto& [key, version] : values_.version_snapshot()) {
+        if (key.kind == cb::InputKey::Kind::cursor) continue;   // the history's, not a value
+        const auto it = applied_versions_.find(key);
+        if (it == applied_versions_.end() || it->second != version) local_.insert(key);
+    }
+}
+
+BlueprintMirror::Applied BlueprintMirror::apply(cb::PageSnapshot s) {
+    Applied out;
+    std::optional<blueprint::Blueprint> parsed;
+    if (s.blueprint_text) {
+        blueprint::ParseResult r = blueprint::from_snapshot_text(*s.blueprint_text);
+        if (!r.ok()) {
+            out.why = "the blueprint does not decode: " + (r.diagnostics.empty() ? std::string() : r.diagnostics.front().message);
+            return out;
+        }
+        parsed = std::move(r.blueprint);
+    }
+    if (s.frame && !parsed && !blueprint_) {
+        out.why = "a frame came before its blueprint";
+        return out;
+    }
+    instrument_ = s.instrument;
+    open_in_app_ = s.open_in_app;
+    if (!s.open_in_app && !parsed && !s.frame) {
+        // No blueprint is open in the app and none was named: nothing shows here.
+        const bool had = blueprint_.has_value();
+        blueprint_.reset();
+        blueprint_version_.clear();
+        frame_version_.clear();
+        parts_->panels.clear();
+        parts_->history.clear();
+        parts_->run.clear();
+        notices_.clear();
+        load_state_.clear();
+        load_shaders_.reset();
+        local_.clear();
+        applied_versions_.clear();
+        out.blueprint = had;
+        return out;
+    }
+    if (parsed) {
+        if (!blueprint_ || !(*blueprint_ == *parsed)) {
+            blueprint_ = std::move(*parsed);
+            values_.reset(*blueprint_);
+            local_.clear();
+            // The versions as the reset left them: only a later write by the person is the person's.
+            applied_versions_ = values_.version_snapshot();
+            parts_->panels.clear();
+            parts_->history.clear();
+            out.blueprint = true;
+        }
+        pieces_.clear();
+        for (const cb::SnapshotPiece& p : s.pieces) {
+            if (p.error) pieces_.put_error(p.name, p.version, p.error);
+            else pieces_.put(p.name, p.version, p.manifest, p.files);
+        }
+        blueprint_version_ = s.blueprint_version;
+    }
+    if (!s.frame) return out;
+    const cb::PageFrame& f = *s.frame;
+    note_local_changes();
+    parts_->panels.set(f);
+    parts_->history.set(f);
+    parts_->run.set(f);
+    notices_ = f.notices;
+    load_state_ = f.load_state;
+    load_shaders_ = f.load_shaders;
+    // The app's values, except those the person changed here: a pick first, since its `select`
+    // writes a state, then the states and the controls, each only when it differs.
+    const auto local = [this](cb::InputKey::Kind kind, const std::string& id) { return local_.count({kind, id}) != 0; };
+    for (const blueprint::Panel& p : blueprint_->panels) {
+        if (local(cb::InputKey::Kind::selection, p.id)) continue;
+        const auto it = f.picks.find(p.id);
+        const std::optional<cb::PickFields> have = values_.last_pick(p.id);
+        if (it == f.picks.end()) {
+            if (have) values_.clear_pick(p.id);
+        } else if (!have || cb::pick_snapshot_json(*have) != cb::pick_snapshot_json(it->second)) {
+            values_.record_pick(p.id, it->second, cb::CommandOrigin::ui, nullptr);
+        }
+    }
+    for (const auto& [id, value] : f.states) {
+        if (value.is_null() || local(cb::InputKey::Kind::state, id)) continue;
+        blueprint::Reference ref;
+        ref.kind = blueprint::Reference::Kind::state;
+        ref.target = id;
+        if (values_.value(ref) != value) values_.set_state(id, value, "page.snapshot", cb::CommandOrigin::ui, nullptr);
+    }
+    for (const auto& [id, value] : f.controls)
+        if (!local(cb::InputKey::Kind::control, id) && values_.control_value(id) != value)
+            values_.set_control(id, value, cb::CommandOrigin::ui, nullptr);
+    values_.set_cursor(parts_->history.cursor());
+    applied_versions_ = values_.version_snapshot();
+    frame_version_ = s.frame_version;
+    out.frame = true;
+    return out;
+}
+
+}  // namespace caliper_host

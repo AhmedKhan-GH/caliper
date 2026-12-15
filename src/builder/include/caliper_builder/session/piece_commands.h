@@ -18,6 +18,7 @@
 // here throws, and every function is safe from any thread.
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/programs/pieces.h>
+#include <caliper_builder/session/page_snapshot.h>    // SnapshotPiece
 #include <caliper_builder/session/piece_library.h>   // PieceLibrary, FoundPiece, WorkspacePieces
 #include <caliper_builder/blueprint/blueprint.h>
 #include <caliper_builder/blueprint/validate.h>
@@ -51,6 +52,11 @@ FoundPiece resolve_pin(const PieceLibrary& library, const std::string& workspace
                        const blueprint::PieceRef& pin);
 FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,
                             const blueprint::PieceRef& pin);
+
+// A saved version of the workspace folder as the browser's instrument page receives it (page_snapshot.h):
+// its piece.toml and files as the folder holds them, or, when the folder form refuses the version, that
+// error alone, so that the page's memory form (MemoryWorkspacePieces) answers as the folder form does.
+SnapshotPiece workspace_snapshot_piece(const std::string& workspace, const std::string& name, std::uint32_t version);
 
 // Checks an instance against its piece and the catalog: each input bound
 // once with the form of its kind and, when the catalog knows the tensor, its

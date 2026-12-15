@@ -188,7 +188,9 @@ inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX
 inline constexpr char kBlueprintAssetHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint/";
 inline constexpr const char* kBlueprintAssets[] = {"caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm"};
 bool blueprint_asset(const std::string& name);
-inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data"};
+// page.snapshot is the instrument page's snapshot of the session, of the open instrument only
+// (caliper_builder/session/page_snapshot.h).
+inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data", "page.snapshot"};
 bool viewer_command(const std::string& name);
 
 // The browser session's route (THE BROWSER SESSION): POST exchanges the launch
@@ -215,6 +217,9 @@ inline constexpr const char* kSessionCommands[] = {
     // The page's data and the pieces' evaluation requests: the reads the
     // viewer token runs too, and run.eval, whose effect is read.
     "blueprint.get", "panel.data", "run.eval",
+    // The snapshot of the session that the browser's copy of the app's runtime draws the open
+    // instrument from (page_snapshot.h): a read of the open instrument only.
+    "page.snapshot",
     // The Runs panel (runs_panel.cpp): the list, a start, a fork and a stop.
     // A start and a fork still wait for a review card.
     "run.list", "run.start", "run.fork", "run.stop",
