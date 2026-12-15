@@ -639,8 +639,8 @@ public:
         std::deque<SceneItem> got;
         {
             std::lock_guard<std::mutex> g(mu_);
-            if (v->scene.items.empty()) return false;
-            got.swap(v->scene.items);
+            if (v->scene.items().empty()) return false;
+            v->scene.take_items(got);
         }
         for (auto& it : got) out->push_back(std::move(it));
         return true;
@@ -651,7 +651,7 @@ public:
         if (!v || v->kind != CALIPER_NET_KIND_SCENE) return;
         {
             std::lock_guard<std::mutex> g(mu_);
-            v->scene.items.clear();
+            v->scene.clear_items();
             v->scene.stopped = true;
         }
         Outgoing o;
