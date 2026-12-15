@@ -1916,7 +1916,9 @@ class StreamFile:
                 self._refuse(folder, why)
                 return False
             name = os.path.basename(self.path)
-            tmp = f"{name}.tmp.{secrets.token_hex(8)}"
+            stem = os.path.splitext(name)[0]
+            # Version 1 readers remove names that contain .json.tmp. by PID.
+            tmp = f"{stem}.tmp.v2.{secrets.token_hex(8)}"
             fd = _open_stream_fd(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
             try:
                 # Discovery tests only complete records. Take the lock before
@@ -1931,7 +1933,7 @@ class StreamFile:
                     try:
                         os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
                     except FileExistsError:
-                        name = f"{os.path.splitext(name)[0]}-{secrets.token_hex(8)}.json"
+                        name = f"{stem}-{secrets.token_hex(8)}.json"
                         os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
                         self.path = os.path.join(folder, name)
                 else:

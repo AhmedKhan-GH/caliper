@@ -1353,10 +1353,15 @@ bool list_streams(const std::string& root, std::vector<SessionEntry>* out, std::
     gethostname(host_buf, sizeof host_buf - 1);
     const std::string host = host_buf;
     for (const auto& n : names) {
+#ifdef __linux__
+        constexpr std::string_view kTempMarker = ".tmp.v2.";
+        const size_t tmp = n.rfind(kTempMarker);
+        const bool temporary = tmp != std::string::npos && tmp + kTempMarker.size() + 16 == n.size() &&
+            n.find_first_not_of("0123456789abcdef", tmp + kTempMarker.size()) == std::string::npos;
+#else
+        constexpr bool temporary = false;
         const size_t tmp = n.find(".json.tmp.");
-        const bool temporary = tmp != std::string::npos;
-#ifndef __linux__
-        if (temporary) {
+        if (tmp != std::string::npos) {
             const int32_t writer = (int32_t)std::atoi(n.c_str() + tmp + 10);
             struct stat st{};
             if (!pid_alive(writer) && fstatat(directory, n.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_uid == getuid())

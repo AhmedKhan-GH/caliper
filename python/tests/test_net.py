@@ -330,6 +330,9 @@ def test_stream_file_locks_both_inodes_before_replacement(linux_stream_record, m
 
     def check_replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
         if dst == path.name:
+            # The version 1 reader skips this name before it tests a PID.
+            assert src.startswith(f"{path.stem}.tmp.v2.")
+            assert ".json.tmp." not in src and not src.endswith(".json")
             for name, directory in ((src, src_dir_fd), (dst, dst_dir_fd)):
                 with os.fdopen(os.open(name, os.O_RDWR, dir_fd=directory), "rb") as current:
                     with pytest.raises(BlockingIOError):

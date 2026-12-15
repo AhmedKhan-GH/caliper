@@ -1665,14 +1665,16 @@ TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
     constexpr int invisible_pid = INT32_MAX;
     const std::string first = write_record("first.json", "first", host, 2, invisible_pid, &first_owner);
     const std::string second = write_record("second.json", "second", host, 2, invisible_pid, &second_owner);
-    const std::string replacement = write_record("second.json.tmp.update", "second", host, 2,
-                                                 invisible_pid, &replacement_owner);
+    const std::string replacement = write_record("second.tmp.v2.0000000000000001", "second", host,
+                                                 2, invisible_pid, &replacement_owner);
     const std::string dead = write_record("dead.json", "dead", host, 2, getpid());
-    const std::string interrupted = write_record("dead.json.tmp.stopped", "dead", host, 2, getpid());
+    const std::string interrupted = write_record("dead.tmp.v2.0000000000000002", "dead", host, 2, getpid());
     const std::string legacy = write_record("legacy.json", "legacy", host, 1, invisible_pid);
     const std::string legacy_temp = write_record("legacy.json.tmp.stopped", "legacy", host, 1, invisible_pid);
     const std::string other_host = std::string(host) + "-other";
     const std::string foreign = write_record("foreign.json", "foreign", other_host.c_str(), 2, getpid());
+    const std::string foreign_temp = write_record("foreign.tmp.v2.0000000000000003", "foreign",
+                                                  other_host.c_str(), 2, getpid());
     const std::string public_file = write_record("public.json", "public", host, 2, getpid(), nullptr, 0644);
     const std::string fifo = dir + "/fifo.json";
     REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
@@ -1690,7 +1692,7 @@ TEST_CASE("live/posix: stream discovery uses the record lock for ownership") {
     CHECK(entries[0].alive);
     CHECK_FALSE(std::filesystem::exists(dead));
     CHECK_FALSE(std::filesystem::exists(interrupted));
-    for (const auto& path : {legacy, legacy_temp, foreign, public_file, fifo, replacement})
+    for (const auto& path : {legacy, legacy_temp, foreign, foreign_temp, public_file, fifo, replacement})
         CHECK(std::filesystem::exists(path));
 
     REQUIRE(rename(replacement.c_str(), second.c_str()) == 0);
