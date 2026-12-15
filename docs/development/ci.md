@@ -1,6 +1,6 @@
 # CI
 
-Caliper builds and checks code on GitHub Actions. Eleven workflows validate native binaries, sanitizer builds, Caliper JS, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
+Caliper builds and checks code on GitHub Actions. Twelve workflows validate native binaries, sanitizer builds, Linux builds, Caliper JS, shaders, the WGSL library, interpretability fixtures, packaged releases, the landing site, and documentation.
 
 ## Workflows
 
@@ -8,6 +8,7 @@ Caliper builds and checks code on GitHub Actions. Eleven workflows validate nati
 |---|---|---|---|
 | Build | `.github/workflows/build.yml` | Every pull request, pushes to `main` outside docs-only paths, and manual runs | Builds and tests Caliper App, Caliper Py, builder, and Caliper SDK targets on macOS and Windows. |
 | Sanitizers | `.github/workflows/sanitizers.yml` | Every pull request, pushes to `main` outside docs-only paths, manual runs, and the nightly workflow | Runs `scope` on every pull request, runs no native job on draft or docs-only changes, and runs `asan` as one job and `tsan` as two shards on `macos-15` ([Sanitizer Workflow](#sanitizer-workflow)). |
+| Linux | `.github/workflows/linux.yml` | Every pull request with drafts, merge groups, pushes to `main` outside docs-only paths, and manual runs | Builds the app and the builder without Torch and CUDA on a hosted Linux aarch64 runner and runs the tests that need no GPU ([Linux Workflow](#linux-workflow)). |
 | `Browser views` | `.github/workflows/web.yml` | Pull requests and pushes to `main` that change `web/`, WebAssembly sources, or packaging scripts, plus manual runs | Builds WebAssembly views for Caliper JS at pinned Emscripten, runs Playwright suites in Chromium, uploads `caliper-views`, and builds the wheel on `main` or manual runs. |
 | Nightly Tests | `.github/workflows/nightly.yml` | Daily at 09:23 UTC and manual runs | Runs native tests with the `nightly` label on macOS and Windows, browser bounds, pixel parity, and packaged install on macOS, plus the TSan stress job. |
 | Shaders | `.github/workflows/shaders.yml` | Pull requests and pushes to `main` that change `src/host/gfx/shaders/`, `src/host/gfx/gfx.h`, or `tools/shaders/`, plus manual runs | Builds pinned Naga, runs `tools/shaders/generate.py --check`, tests the generator, validates SPIR-V, and checks C++17 headers ([Graphics and Pieces](graphics-and-pieces.md#translator)). |
@@ -70,7 +71,7 @@ The macOS merge lane adds Python, builder, and interpretability checks:
 - Runs the `python/tests/` CPU suite with `pytest -q -rs -p no:cacheprovider python/tests -m "not gpu and not window and not notebook and not timing" --strict-markers` and the canonical MNIST example check (`python -m caliper.examples.mnist --mode none --steps 20`).
 - Runs `tests/interp/test_native_capability.py` and `tests/interp/test_command_sidecar.py` against `caliper-interpret-command-host` and Caliper MCP (`caliper-mcp`).
 
-The `Dashboard Viewer Acceptance` step runs only `caliper_dashboard_viewer_acceptance` after the build, Python modules, and `Browser Fixtures and Module` steps succeed. It reuses the test Python, MNIST cache, web packages, and headless Chromium. It copies the WebAssembly views from the fixture build into `python/caliper/_web/`.
+On a pull request, `Browser Fixtures and Module` can use the three Release WebAssembly files from `Browser views`. Build requires a cache hit for the exact merge commit, runner OS and architecture, and Emscripten version. It verifies the files and their checksums. If the files are unavailable or invalid, Build uses the pinned Emscripten version to build them. The `Dashboard Viewer Acceptance` step runs only `caliper_dashboard_viewer_acceptance` after the build, Python modules, and browser fixtures succeed. It reuses the test Python, MNIST cache, web packages, and headless Chromium. It copies the WebAssembly files from the fixture output folder into `python/caliper/_web/`.
 
 The [Viewer test](testing.md#dashboard-viewer-acceptance) runs the MNIST example on PyTorch MPS. Hosted macOS runners expose no GPU for PyTorch MPS, thus this step emits a `notice` in the CI log on a GPU skip. `CTest summary` also lists the skipped test and its reason in the CI log and the job summary. Any non-GPU prerequisite skip, absent test, or nonzero CTest exit fails the step. Set `CALIPER_REQUIRE_GPU=1` on a GPU machine, such as the local Mac Studio gate, to turn a GPU skip into a failure.
 
@@ -79,6 +80,12 @@ The nightly `macos-package` job in `.github/workflows/build.yml` runs on `macos-
 Hosted runners do not guarantee a GPU. GPU suites (`gfx`, `embed`, `torch`, `live`) exit with code 77 and report as skipped without a Metal or Vulkan device. On Windows, Caliper has no fallback renderer, so `caliper_gfx_tests`, drawing cases of `caliper_embed_tests`, `caliper_cli_shot_temp`, `caliper_cli_shot_data_dir`, and the offscreen run of `caliper_embed_install` skip with explicit reasons. The refusal suites (`caliper_cli_app_no_renderer`, `caliper_cli_shot_no_renderer`, `caliper_cli_app_renderer_gl`, `caliper_cli_shot_renderer_gl`, and `embed/refusal`) need no GPU and pass on both lanes. Set `CALIPER_REQUIRE_GPU=1` on a dedicated GPU lane to make skips fail.
 
 To reproduce a lane locally, run the same configure, build, and test commands. [Setup and Build](setup-and-build.md) covers prerequisites and toolchains.
+
+## Linux Workflow
+
+`.github/workflows/linux.yml` builds Caliper on GitHub's hosted Linux aarch64 runner (`ubuntu-24.04-arm`). The job `linux-build` configures the `release-notorch` preset, builds the app `caliper` and four test binaries, and runs the Linux CPU gate tests. These tests cover the command-line parser and metrics cases, the builder subprocess cases, the Caliper C++ wire fixtures, the controls test, and 18 CLI checks. The hosted runner has no GPU, and thus the CUDA and Vulkan tests stay in the Spark gate on the GB10.
+
+The workflow runs on every pull request, drafts included, because the hosted Linux runners use a separate pool from the macOS runners. The job `linux` reports the result on every pull request, including documentation-only changes where `linux-scope` finds no native work. The check `linux` is not a required check in this first stage. The owner of the Linux track proposes each addition to the job, and the owner of the workflow files adds it.
 
 ## Sanitizer Workflow
 

@@ -1,10 +1,11 @@
 // The WebSocket implementation of StreamClient, and the registry that lets
 // every element on a page with the same src share one socket.
 
+import { hasAudioQueryFlag } from '../audio/player.js';
 import { decode, encode, MessageError, WireError } from '../protocol/codec.js';
 import {
-  CAP, CAP_SCENES, CLOSE, LIMITS, LIMITS_31, type ControlMsg, type ControlReplyMsg, type ControlsMsg, type DataView, type Message, type SelectionMsg,
-  type SessionIdentity, type ViewEntry, type ViewerEvent,
+  CAP, CAP_AUDIO, CAP_SCENES, CLOSE, KIND_AUDIO, LIMITS, LIMITS_31, type ControlMsg, type ControlReplyMsg, type ControlsMsg, type DataView, type Message, type SelectionMsg,
+  type SessionIdentity, type SnapshotMsg, type ViewEntry, type ViewerEvent,
 } from '../protocol/messages.js';
 import {
   emit, type ConnectionState, type ControlAccess, type StreamClient, type StreamListener,
@@ -36,6 +37,11 @@ const FINAL_CODES = new Set<number>([
   CLOSE.normal, CLOSE.goingAway, CLOSE.unsupportedMajor, CLOSE.roleRefused, CLOSE.protocolError,
 ]);
 
+export interface SocketClientOptions {
+  /** Explicitly opt in (true) or out (false) of wire capability "audio". */
+  audio?: boolean;
+}
+
 export class SocketClient implements StreamClient {
   state: ConnectionState = 'connecting';
   session: SessionIdentity | null = null;
@@ -44,6 +50,8 @@ export class SocketClient implements StreamClient {
   capabilities: readonly string[] = [];
   controls: ControlsMsg | null = null;
   readonly selections = new Map<string, SelectionMsg>();
+  /** 3.2 draft: latest decoded KIND_AUDIO = 9 snapshots (zero-copy Float32Array views) when audio is active. */
+  readonly audioSnapshots = new Map<string, SnapshotMsg>();
   private controlFlag = false;
   private readonly replies = new Map<number, (r: ControlReplyMsg) => void>();
   private readonly setTimes = new Map<string, number>();
@@ -71,8 +79,9 @@ export class SocketClient implements StreamClient {
   private timer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly wantSession: string | null;
+  private readonly wantAudio: boolean;
 
-  constructor(readonly src: string) {
+  constructor(readonly src: string, options?: SocketClientOptions) {
     let s: string | null = null;
     try {
       s = new URL(src).searchParams.get('session');
@@ -80,6 +89,15 @@ export class SocketClient implements StreamClient {
       /* a relative or malformed src fails in connect() */
     }
     this.wantSession = s;
+    const pageHasAudio = typeof window !== 'undefined' && typeof window.location?.search === 'string'
+      ? hasAudioQueryFlag(window.location.search)
+      : false;
+    this.wantAudio = options?.audio === true || (options?.audio !== false && pageHasAudio);
+  }
+
+  /** True when this socket negotiated wire audio (explicit audio: true or ?audio=1 on the page). */
+  get audioEnabled(): boolean {
+    return this.wantAudio;
   }
 
   get reconnecting(): boolean {
@@ -239,6 +257,7 @@ export class SocketClient implements StreamClient {
     const had = this.controls !== null || this.selections.size > 0;
     this.controls = null;
     this.selections.clear();
+    this.audioSnapshots.clear();
     if (had) emit(this.listeners, 'onControls', null);
   }
 
@@ -273,8 +292,10 @@ export class SocketClient implements StreamClient {
       this._nextRetryDelayMs = null;
       this.lastInput = performance.now();
       // 3.1: this viewer shows controls and draws linked selections.
-      // 3.2 draft: scenes, so that the producer lists its scene views; the WebAssembly views draw them.
-      this.send({ type: 'hello', role: 'viewer', capabilities: [CAP.controls, CAP.selection, CAP.textParams, CAP.interpretation, CAP.finishedRuns, CAP_SCENES], software: { name: 'caliper-view', version: VERSION } });
+      // 3.2 draft: scenes, so that the producer lists its scene views; audio only when explicitly opted in.
+      const caps = [CAP.controls, CAP.selection, CAP.textParams, CAP.interpretation, CAP.finishedRuns, CAP_SCENES];
+      if (this.wantAudio) caps.push(CAP_AUDIO);
+      this.send({ type: 'hello', role: 'viewer', capabilities: caps, software: { name: 'caliper-view', version: VERSION } });
       this.startTimers();
       if (wasReconnecting) emit(this.listeners, 'onStatus', this.state);
     };
@@ -431,6 +452,14 @@ export class SocketClient implements StreamClient {
         break;
       }
       case 'snapshot':
+        if (msg.kind === KIND_AUDIO) {
+          if (!this.wantAudio) break;
+          if (this.subs.has(msg.sub)) {
+            this.audioSnapshots.set(msg.view, msg);
+            emit(this.listeners, 'onSnapshot', msg);
+          }
+          break;
+        }
         if (this.subs.has(msg.sub)) emit(this.listeners, 'onSnapshot', msg);
         break;
       case 'series':
@@ -444,10 +473,18 @@ export class SocketClient implements StreamClient {
         emit(this.listeners, 'onReply', msg);
         break;
       }
-      case 'controls':
-        this.controls = msg;
-        emit(this.listeners, 'onControls', msg);
+      case 'controls': {
+        let next = msg;
+        if (msg.interventions && msg.interventions.points === undefined) {
+          next = {
+            ...msg,
+            interventions: { ...msg.interventions, points: this.controls?.interventions?.points ?? [] },
+          };
+        }
+        this.controls = next;
+        emit(this.listeners, 'onControls', next);
         break;
+      }
       case 'control_reply': {
         const cb = this.replies.get(msg.request_id);
         // A queued run is answered once more, with its result.

@@ -3,14 +3,14 @@
 This page specifies the built parts of Caliper Net wire protocol version 3.2. Producers, the hub and viewers build scenes: the capability `scenes`, the live view kind `scene`, the messages SCENE_UPDATE with every part, SCENE_TRANSFORMS, SCENE_CLEAR and SCENE_CLASSES, the VIEWS key `scene` with its starting camera, and the default data view of a scene. The codecs build the whole draft besides: timelines and stamps, the dtype `u16`, text logs, bar charts, split updates and the messages of recordings, which no producer or server sends yet, except the stamps of snapshots and series from `caliper.serve()`, C++ `Session`, and the hub ([Timelines, text logs, bar charts and recordings](#timelines-text-logs-bar-charts-and-recordings)). Everything else follows [Caliper Net](wire-protocol.md), whose frame layout, decode order, terms, and rules apply unchanged.
 
 !!! note "Status"
-    A draft. The minor version 2, the capabilities, the kinds 6 to 8, the message types `0x0070` to `0x0074`, `0x0078` to `0x007B` and `0x0080` to `0x0082`, the dtype 6 and the error codes are proposals that the owners of the protocol have not confirmed, so they may still be renumbered. They are one line each in a separate block at the end of `include/caliper/live_net.h` and of each codec. Senders keep writing minor 1 in their frames until 3.2 is confirmed; a peer decides by a capability, never by the minor version. Every 3.1 message keeps its meaning and its encoding.
+    A draft. The minor version 2, the capabilities, the kinds 6 to 9, the message types `0x0070` to `0x0074`, `0x0078` to `0x007B` and `0x0080` to `0x0082`, the dtype 6 and the error codes are proposals that the owners of the protocol have not confirmed, so they may still be renumbered. They are one line each in a separate block at the end of `include/caliper/live_net.h` and of each codec. Senders keep writing minor 1 in their frames until 3.2 is confirmed; a peer decides by a capability, never by the minor version. Every 3.1 message keeps its meaning and its encoding.
 
 ## Implementation Status
 
 | Piece | Built |
 |---|---|
-| Capability | `scenes`, `scene_pieces`, `timelines`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, and `finished_runs` |
-| Kind | `scene` (6), with the VIEWS key `scene` and its `view_camera` |
+| Capability | `scenes`, `scene_pieces`, `timelines`, `programs`, `interventions`, `resources`, `text_params`, `interpretation`, `finished_runs`, and `audio` |
+| Kind | `scene` (6), with the VIEWS key `scene` and its `view_camera`, and `audio` (9), with `sample_rate` and frames-first float32 PCM |
 | Messages | SCENE_UPDATE with the parts `points`, `lines` (segments, strips and index-pair edges), `arrows`, `boxes`, `mesh`, `image` (color, depth, segmentation and encoded) and `camera`. Also SCENE_TRANSFORMS, SCENE_CLEAR, SCENE_CLASSES, the section `stamp` of each, and `stamps` of SCENE_TRANSFORMS |
 | Dtype | `u16` (6) |
 | Data view | The default scene data view, resolved |
@@ -564,13 +564,57 @@ Three capabilities extend `CONTROLS`, `CONTROL`, and `CONTROL_REPLY` without add
 | `CALIPER_NET_INTERPRET_MAX_BYTES` | 262,144 | Serialized JSON byte limit for an `interpretation` request or `result` object |
 | `CALIPER_NET_INTERPRET_STRING_MAX` | 4,096 | UTF-8 bytes of any string inside an `interpretation` payload |
 
+## Audio Views
+
+The capability `audio` (`CALIPER_NET_CAP_AUDIO`) adds live view kind `9` (`CALIPER_NET_KIND_AUDIO`) for float32 PCM audio clips. Audio stays off by default across producers, hubs, and viewers unless `CALIPER_AUDIO=1` activates it. Live audio frames keep wire minor version `1` (`CALIPER_NET_PROTOCOL_MINOR`) and add no new message type IDs. Instead, audio clips travel through the `VIEWS` (`0x0020`) and `SNAPSHOT` (`0x0030`) messages.
+
+A producer announces `audio` in `HELLO` or `WELCOME` only when audio activation is on. A viewer announces `audio` in `HELLO` only when it supports audio reception. The producer and the hub list kind `9` entries in `VIEWS` only for peers that announced `audio`. If a peer without `audio` sends `SUBSCRIBE` for an audio view, the server answers with `ERROR` or `VIEW_REPLY` code `unknown_view`.
+
+### Audio Views Metadata
+
+Each `VIEWS` entry of kind `9` carries the clip sample rate, one float32 sample source, and an empty default data view. The source uses frames-first layout with two named dimensions, `frame` and `channel`. Valid sample rates lie between `8,000` Hz and `192,000` Hz as a JSON integer, never a boolean. Valid channel counts are `1` for mono and `2` for stereo. The frame count `F` is at least `1`. The byte count `F * C * 4` stays within `CALIPER_NET_RESOURCE_MAX_BYTES`.
+
+Audio views send full PCM data without reduction. Thus, `default` is the empty object `{}` or absent, and `SUBSCRIBE` or `VIEW_REQUEST` accepts only absent or empty `data_view`. Any non-empty `data_view` fails with `bad_data_view`. All subscribed audio viewers share one upstream subscription on a hub and receive bit-exact PCM data.
+
+| Key | Type | Rule |
+|---|---|---|
+| `kind` | integer | `9` (`CALIPER_NET_KIND_AUDIO`) |
+| `sample_rate` | integer | Required integer in `8,000` to `192,000` Hz |
+| `sources` | array | One object: `{"name": "samples", "dtype": "f32", "dims": [{"name": "frame", "size": F}, {"name": "channel", "size": C}]}` |
+| `default` | object | Empty object `{}` (non-empty `data_view` returns `bad_data_view`) |
+
+### Audio Snapshot Payload
+
+Each audio `SNAPSHOT` frame uses kind `9`, an empty `data_view`, a required integer `sample_rate`, and a raw `f32` section `data`. Section `data` stores little-endian interleaved frames-first samples with shape `[F, C]` and exact byte length `F * C * 4`. A decoder checks `sample_rate`, `Encoding.RAW`, dtype `f32`, rank `2`, frame and channel bounds, and the byte budget. It answers any violation with `bad_request`.
+
+A sender may include optional `stats` with three finite floats `[min, max, rms]` for peak and root-mean-square level display. If `stats` is present and non-empty, a decoder requires exactly three finite numbers and refuses null or non-finite entries. When both peers negotiate `timelines`, the snapshot also carries section `stamp` with `RAW` dtype `i64` and shape `[2]` for `[step, wall_ns]`.
+
+| Field or Section | Type | Rule |
+|---|---|---|
+| `sample_rate` | integer | Required integer in `8,000` to `192,000` Hz |
+| `data_view` | object | Empty object `{}` |
+| `stats` | array, optional | Three finite floats `[min, max, rms]` when present |
+| Section `data` | RAW `f32`, `[F, C]` | Little-endian interleaved PCM, `F >= 1`, `C` in `{1, 2}`, byte length `F * C * 4 <= 67,043,328` |
+| Section `stamp` | RAW `i64`, `[2]`, optional | `[step, wall_ns]` when peers negotiate `timelines` |
+
+### Audio Limits
+
+The four audio constants below live in the 3.2 draft block of `include/caliper/live_net.h`. Mono clips hold up to `16,760,832` frames, and stereo clips hold up to `8,380,416` frames. Both bounds keep the raw section within `CALIPER_NET_RESOURCE_MAX_BYTES` (`67,043,328` bytes), which leaves `64` KiB for frame headers and metadata.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `CALIPER_NET_AUDIO_MIN_RATE_HZ` | 8,000 | Minimum valid `sample_rate` in Hz |
+| `CALIPER_NET_AUDIO_MAX_RATE_HZ` | 192,000 | Maximum valid `sample_rate` in Hz |
+| `CALIPER_NET_AUDIO_MAX_CHANNELS` | 2 | Largest supported channel count (mono or stereo) |
+| `CALIPER_NET_AUDIO_MAX_FRAMES` | 16,760,832 | Largest mono frame count within `CALIPER_NET_RESOURCE_MAX_BYTES` |
+
 ## Wire Colormaps
 
 The Caliper Net wire protocol supports 16 shared colormaps (`0` through `15`), generated from `scripts/shared_colors.json` and listed in `include/caliper/live_net.h` ([Wire Colormaps](wire-protocol.md#wire-colormaps)). Indices `0` through `7` are `viridis`, `magma`, `rdbu`, `greys`, `cividis`, `inferno`, `plasma`, and `turbo`. Indices `8` through `15` are `twilight`, `coolwarm`, `batlow`, `vik`, `roma`, `oslo`, `lajolla`, and `berlin`.
 
 ## Golden Frames
 
-`tests/fixtures/wire_v3/v3_2` holds the frames of a 3.2 sender, with minor 2 in their header, which `gen_v3_2.py` writes for `generate.py`: HELLO and WELCOME with `scenes`, VIEWS with scenes and a starting camera, VIEWS with a scene whose keys are null (which mean the same as absent keys, so the scene takes the defaults), the resolved default scene data view, SCENE_UPDATE of each part and form, with and without stamps, the five pieces of a split update, SCENE_TRANSFORMS with one stamp, a stamp each and none, SCENE_CLEAR with and without `reset`, SCENE_CLASSES, VIEWS with timelines and recorded data views, SESSIONS with a recording, SNAPSHOT with a stamp, static, empty and of a bar chart, SERIES with a stamp per value (the draft's example frame), one stamp and decimated, CONTROLS with a stamp, TEXT, every recording message and CURSOR op, PROGRAM `set` of each output and `remove`, PROGRAM `set` of an instance of a piece with both halves and as a draw half alone, PROGRAM_STATE as an answer and on its own and of an instance, RESOURCE of a buffer, a struct buffer, a texture and an empty counted buffer, a texture of each other format (`resource_texture_r8`, `resource_texture_r32` and `resource_texture_wide`, an `r8unorm` texture 8,192 texels wide), a buffer of narrow elements (`resource_narrow_u8` and `resource_narrow_u16`), the three parts of a version in parts (`resource_split_0` to `_2`), and three parts that are valid frames but that a receiver drops or refuses in a sequence (`resource_split_orphan`, `resource_split_short` and `resource_split_differs`), a points update in the piece form (`scene_update_points_piece`) with the RESOURCE of its scene program (`resource_scene_points`), CONTROL `intervene` of each form, its CONTROL_REPLY, and CONTROLS with `interventions`. Each implementation decodes every frame to what its `.json` says and encodes it back to the same bytes, except `scene_update_points_future`, which carries a section no part has. `v3_2/invalid` holds frames every implementation refuses; its `expect.json` gives, for each, the reason and close code of a frame that is not well formed or the ERROR code of an invalid message.
+`tests/fixtures/wire_v3/v3_2` holds the frames of a 3.2 sender, with minor 2 in their header, which `gen_v3_2.py` writes for `generate.py`: HELLO and WELCOME with `scenes`, VIEWS with scenes and a starting camera, VIEWS with a scene whose keys are null (which mean the same as absent keys, so the scene takes the defaults), the resolved default scene data view, SCENE_UPDATE of each part and form, with and without stamps, the five pieces of a split update, SCENE_TRANSFORMS with one stamp, a stamp each and none, SCENE_CLEAR with and without `reset`, SCENE_CLASSES, VIEWS with timelines and recorded data views, SESSIONS with a recording, SNAPSHOT with a stamp, static, empty, of a bar chart, and of an audio clip (`audio_snapshot`), SERIES with a stamp per value (the draft's example frame), one stamp and decimated, CONTROLS with a stamp, TEXT, every recording message and CURSOR op, PROGRAM `set` of each output and `remove`, PROGRAM `set` of an instance of a piece with both halves and as a draw half alone, PROGRAM_STATE as an answer and on its own and of an instance, RESOURCE of a buffer, a struct buffer, a texture and an empty counted buffer, a texture of each other format (`resource_texture_r8`, `resource_texture_r32` and `resource_texture_wide`, an `r8unorm` texture 8,192 texels wide), a buffer of narrow elements (`resource_narrow_u8` and `resource_narrow_u16`), the three parts of a version in parts (`resource_split_0` to `_2`), and three parts that are valid frames but that a receiver drops or refuses in a sequence (`resource_split_orphan`, `resource_split_short` and `resource_split_differs`), a points update in the piece form (`scene_update_points_piece`) with the RESOURCE of its scene program (`resource_scene_points`), CONTROL `intervene` of each form, its CONTROL_REPLY, and CONTROLS with `interventions`. Each implementation decodes every frame to what its `.json` says and encodes it back to the same bytes, except `scene_update_points_future`, which carries a section no part has. `v3_2/invalid` holds frames every implementation refuses; its `expect.json` gives, for each, the reason and close code of a frame that is not well formed or the ERROR code of an invalid message.
 
 This is `v3_2/scene_update_mesh.bin`: the surface of two triangles over four vertices, colored by their values through viridis on the fixed range −4 to 2.
 

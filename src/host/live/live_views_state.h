@@ -37,6 +37,7 @@ namespace caliper_live_views {
 // The scene view (live_views_scene.h): kind 6 of the view registry, CALIPER_NET_KIND_SCENE of
 // wire protocol 3.2, fed with decoded scene messages instead of snapshots.
 constexpr int32_t kKindScene = 6;
+constexpr int32_t kKindAudio = 9;
 struct SceneHolder;
 
 // What a scene view keeps of itself across a close and a reopen, by its name (live_scene.h,
@@ -243,6 +244,12 @@ struct View {
     std::vector<double> xs, ys;               // draw cache (series decimation / bar centres)
     bool                draw_dirty = true;
 
+    // AUDIO: frames-first f32 PCM (frames * channels floats) and sample rate in Hz.
+    uint32_t           audio_sample_rate = 0;
+    int64_t            audio_frames = 0;
+    int32_t            audio_channels = 0;
+    std::vector<float> audio_samples;
+
     // Windowed layout (first placement tiles like the v1.2 views).
     bool  placed = false;
     float pos_x = 0.0f, pos_y = 0.0f, size_x = 0.0f, size_y = 0.0f;
@@ -385,6 +392,9 @@ bool set_link(CaliperCore* core, const char* name, const char* axis, std::vector
 // How the last applied snapshot of view `name` maps onto its source; the
 // host calls it right after caliper_core_live_apply. False: no such view.
 bool set_payload_map(CaliperCore* core, const char* name, const caliper_live::PayloadMap& map);
+// Host-internal audio snapshot apply (keeps v1.3 caliper_core_live_apply C ABI unchanged).
+bool audio_apply(CaliperCore* core, const std::string& name, const caliper_live::Snapshot& snap,
+                 std::string* why);
 // A copy of `len` host bytes as a renderer allocation of view v, as a CPU
 // payload is staged (released with drop_import).
 bool stage_host(CaliperCore* core, View& v, const void* bytes, uint64_t len, Import** out,

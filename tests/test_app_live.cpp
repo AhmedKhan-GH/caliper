@@ -452,6 +452,56 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     CHECK(producer.wait(10000) == 0);
 }
 
+TEST_CASE("app live: the stream stays attached while a second request waits and Detach cancels both") {
+    const Env env = test_env();
+    if (!env.ok) return;
+    TempDir t("detach-pending");
+    fs::create_directories(t.str("data"));
+    fs::create_directories(t.str("user-instruments"));
+    Proc first, second;
+    const std::string link = start_producer(first, env);
+    // Only the second stream has a row in F4. Enter queues its URL while
+    // the workspace is busy. F5 returns to the first stream for Detach.
+    start_producer(second, env, t.str("data"));
+    const std::string script =
+        "page live;key escape;page landing;key f4;wait 10;touch " + t.str("listed") +
+        ";wait-file " + t.str("queue") +
+        ";worker busy;key enter;page landing;key f5;page live;worker busy;key cmd+d;page landing;"
+        "worker busy;worker idle;page landing;touch " + t.str("idle");
+    Proc app;
+    REQUIRE(app.start(env.exe,
+                      {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0",
+                       "--workspace", t.str("ws")},
+                      app_env(env, t, script, t.str(""))));
+    REQUIRE(has_metal(app));
+    REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser", 60000), app.text);
+    const uint16_t port = json::parse(std::ifstream(t.str("data/api.json")), nullptr, false)["port"].get<uint16_t>();
+    const auto token = start_token(app);
+    script_touches(app, t.str("listed"), 60000);
+    REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn.entropy") == 1; }));
+    // Use the same bounded worker command as the close-during-save case.
+    auto query = std::async(std::launch::async, [&] {
+        return http(port, "POST", "/v0/commands/data.query", token,
+                    json{{"sql", "SELECT count(*) FROM range(100000000000) t(i) WHERE i % 7 = 3"},
+                         {"timeout_ms", 6000}}.dump());
+    });
+    std::ofstream(t.str("queue")).put('\n');
+    script_touches(app, t.str("idle"), 60000);
+    CHECK(query.get().status == 200);
+    CHECK(app_says(app, "[live] detached: attention_train.py"));
+    CHECK(live_entries(port, token).empty());
+    REQUIRE(script_ended(app, 30000));
+    CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
+    ::kill(app.pid, SIGTERM);
+    CHECK_MESSAGE(app.wait(30000) == 0, app.text);
+    CHECK(app.text.find("[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")") ==
+          std::string::npos);
+    for (Proc* producer : {&first, &second}) {
+        ::kill(producer->pid, SIGTERM);
+        CHECK(producer->wait(10000) == 0);
+    }
+}
+
 TEST_CASE("app live: a second stream replaces the first; a stream that ends while the person is elsewhere keeps its "
           "last data; quitting while attached detaches") {
     const Env env = test_env();

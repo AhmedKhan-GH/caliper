@@ -1,11 +1,14 @@
 #include <doctest/doctest.h>
 
 #include "caliper_codes.gen.h"
+#include "test_clock.h"
 #include "test_tooltip_output.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_piece_input.h"
+#include "ui_piece/ui_piece_render_owner.h"
 #include "ui_piece/ui_piece_replay.h"
+#include "ui_piece/ui_snapshot_filter.h"
 
 #include <imgui_internal.h>
 #include <implot.h>
@@ -13,11 +16,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -846,14 +854,12 @@ end }
 TEST_CASE("ui_piece: an empty private frame permits the same-frame guard retry") {
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
-    caliper_ui::UiFrameLimits limits;
-    limits.max_steps = 5000;
     host.set_piece("guard", "guard", R"luau(
 return { draw = function(ctx: UiContext)
     if ctx.frame == 1 then return end
-    while true do end
+    local _big = buffer.create(65 * 1024 * 1024)
 end }
-)luau", limits);
+)luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
     const auto draw = [&] {
@@ -868,52 +874,144 @@ end }
     CHECK_FALSE(empty.loading);
     CHECK_FALSE(empty.partial_frame);
     const auto failed = draw();
-    CHECK(failed.error.code == caliper_codes::kProgramUiOverSteps);
+    CHECK(failed.error.code == caliper_codes::kProgramUiOverMemory);
     CHECK(failed.retried_after_gc);
     CHECK_FALSE(failed.kept_last_good_frame);
     CHECK(failed.error_card);
 }
 
+static constexpr char kScrollSource[] = R"luau(
+local function rows()
+    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
+end
+return { draw = function(_ctx: UiContext)
+    if state.get("nested") then
+        if state.get("overlap") then
+            ui.area("behind", 0, 0, 0.5, 0.5, { interactive = false }, function() end)
+        end
+        ui.area("nested", 0.1, 0.1, 0.55, 0.65, { scroll = true }, function()
+            if state.get("clipped") then
+                canvas.reserve("clipped", 40, 40)
+                canvas.rect_filled(-60, -60, 10, 10, 0xFF228844)
+                canvas.finish()
+            elseif not state.get("empty") then
+                rows()
+            end
+        end)
+        if state.get("paint") then
+            canvas.reserve("paint", 220, 110)
+            canvas.rect_filled(state.get("x") :: number, state.get("y") :: number, 2, 2, 0xFF228844)
+            canvas.finish()
+        end
+        ui.dummy(1, 400)
+    elseif not state.get("empty") then
+        ui.button("Visible Content")
+        rows()
+    end
+end }
+)luau";
+
 TEST_CASE("ui_piece: a scrollbar cannot retain an empty frame for a new bound source") {
+    enum class Case { Outer, ParentList, ChildList, Clipped, Paint };
+    Case example = Case::Outer;
+    SUBCASE("the wheel scrolls the outer body") { example = Case::Outer; }
+    SUBCASE("the wheel scrolls an area with its bar on the parent list") { example = Case::ParentList; }
+    SUBCASE("an overlapping sibling keeps the wheel target's bar on the child list") { example = Case::ChildList; }
+    SUBCASE("the canvas clip excludes the entire rectangle") { example = Case::Clipped; }
+    SUBCASE("the parent paints inside the child track") { example = Case::Paint; }
+
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
-    host.set_piece("scroll source", "scroll source", R"luau(
-return { draw = function(_ctx: UiContext)
-    if state.get("empty") then return end
-    ui.button("Visible Content")
-    for i = 1, 40 do ui.text("Line " .. tostring(i)) end
-end }
-)luau");
+    host.set_piece("scroll source", "scroll source", kScrollSource);
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
+    const bool nested = example != Case::Outer;
+    const bool wheel = example != Case::Clipped && example != Case::Paint;
+    input.states["nested"] = nested;
+    input.states["overlap"] = example == Case::ChildList;
     const auto draw = [&] {
-        surface.begin({3, 3}, false);
+        surface.begin({80, 60}, false);
         ++input.frame;
         const auto result = host.draw({12, 12}, {280, 162}, input, {});
         surface.end();
         REQUIRE_MESSAGE(result.error.ok(), result.error.message);
         return result;
     };
-    const auto scrollbar_draws = [&] {
-        const caliper_ui::UiPieceContextScope scope(host);
-        for (const auto* window : ImGui::GetCurrentContext()->Windows) {
-            if (window->Active && std::string_view(window->Name).find("##ui_piece_body") != std::string_view::npos)
-                return window->ScrollbarY && !window->DrawList->IdxBuffer.empty();
-        }
-        return false;
-    };
 
     draw();
-    const auto shown = draw();
-    REQUIRE_FALSE(shown.widgets.empty());
-    REQUIRE(scrollbar_draws());
-    input.states["empty"] = true;
+    draw();
+    if (wheel) ImGui::GetIO().AddMouseWheelEvent(0, -1);
     input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
-    const auto empty = draw();
-    REQUIRE(scrollbar_draws());
-    CHECK(empty.partial_frame);
-    CHECK(empty.source_gate.unavailable);
-    CHECK(empty.source_gate.missing == "View Frame Cache Unavailable");
+    const auto shown = draw();
+    REQUIRE_FALSE(shown.partial_frame);
+    REQUIRE(shown.shown_step == 1);
+    REQUIRE_FALSE(shown.widgets.empty());
+
+    const auto check_bar = [&] {
+        const caliper_ui::UiPieceContextScope scope(host);
+        ImGuiWindow* target = nullptr;
+        for (auto* window : ImGui::GetCurrentContext()->Windows) {
+            const std::string_view name(window->Name);
+            if (window->Active && name.find(nested ? "##area_nested" : "##ui_piece_body") != name.npos)
+                target = window;
+        }
+        REQUIRE(target);
+        REQUIRE(target->ScrollbarY);
+        auto* outer = nested ? target->ParentWindow : target;
+        REQUIRE(outer->ScrollbarY);
+        const ImRect track = ImGui::GetWindowScrollbarRect(target, ImGuiAxis_Y);
+        const auto has_track = [&](const ImDrawList* list) {
+            for (const auto& v : list->VtxBuffer)
+                if (v.col == ImGui::GetColorU32(ImGuiCol_ScrollbarBg) && track.Contains(v.pos)) return true;
+            return false;
+        };
+        REQUIRE(has_track(example == Case::ChildList ? target->DrawList : outer->DrawList));
+        if (wheel) CHECK(target->Scroll.y > 0);
+        return track;
+    };
+    const auto track = check_bar();
+    input.states["empty"] = true;
+    input.states["clipped"] = example == Case::Clipped;
+    input.states["paint"] = example == Case::Paint;
+    input.states["x"] = track.GetCenter().x - 1;
+    input.states["y"] = track.GetCenter().y - 1;
+    input.bound_sources.front().step = 2;
+    const auto next = draw();
+    const auto current = check_bar();
+    if (!wheel) {
+        const caliper_ui::UiPieceContextScope scope(host);
+        bool found = false;
+        for (const auto* list : ImGui::GetDrawData()->CmdLists) {
+            for (const auto& cmd : list->CmdBuffer) {
+                const ImRect clip(cmd.ClipRect);
+                for (unsigned i = 0; i < cmd.ElemCount; ++i) {
+                    const auto& v = list->VtxBuffer[cmd.VtxOffset + list->IdxBuffer[cmd.IdxOffset + i]];
+                    if (v.col != 0xFF228844u) continue;
+                    found = true;
+                    REQUIRE(clip.GetWidth() > 0);
+                    REQUIRE(clip.GetHeight() > 0);
+                    if (example == Case::Paint) {
+                        CHECK(clip.Contains(v.pos));
+                        CHECK(current.Contains(v.pos));
+                    } else {
+                        CHECK(v.pos.x < clip.Min.x);
+                        CHECK(v.pos.y < clip.Min.y);
+                    }
+                }
+            }
+        }
+        REQUIRE(found);
+    }
+    if (example == Case::Paint) {
+        CHECK_FALSE(next.partial_frame);
+        CHECK(next.shown_step == 2);
+        CHECK(drew_color(0xFF228844u));
+    } else {
+        CHECK(next.partial_frame);
+        CHECK(next.source_gate.unavailable);
+        CHECK(next.source_gate.missing == "View Frame Cache Unavailable");
+        CHECK(next.shown_step != 2);
+    }
 }
 
 TEST_CASE("ui_piece: overlay-only output cannot retain a new bound source") {
@@ -978,8 +1076,6 @@ end }
 TEST_CASE("ui_piece: a same-frame guard retry drops the failed tooltip") {
     PanelSurface surface;
     caliper_ui::UiPanelHost host;
-    caliper_ui::UiFrameLimits limits;
-    limits.max_steps = 5000;
     host.set_piece("retry", "retry", R"luau(
 local attempts = 0
 return { draw = function(ctx: UiContext)
@@ -996,10 +1092,10 @@ return { draw = function(ctx: UiContext)
     ui.tooltip("Discard this tooltip")
     if ctx.frame == 4 then
         if plot.begin("Checkpoint", { width = 120, height = 80 }) then plot.finish() end
-        while true do end
+        local _big = buffer.create(65 * 1024 * 1024)
     end
 end }
-)luau", limits);
+)luau");
     REQUIRE_MESSAGE(host.diagnostic().ok(), host.diagnostic().message);
     caliper_ui::UiFrameInput input;
     bool failed_attempt_painted_tooltip = false;
@@ -1182,7 +1278,7 @@ TEST_CASE("ui_piece: separate 16-bit lists replay beyond the legacy retained bod
     CHECK(frame.cacheable());
 
     REQUIRE(capture_at_budget(retained_body_cap + vertices_per_rect, false) == 0);
-    CHECK_FALSE(frame.cacheable());
+    CHECK(frame.cacheable());
 }
 
 TEST_CASE("ui_piece: a first image upload preserves the host press") {
@@ -2394,4 +2490,2248 @@ end }
     CHECK(scroll->Scroll.y == 0.0f);
     CHECK_FALSE(wrote(draw(true, true), "clicked"));
     CHECK(wrote(draw(false, true), "clicked"));
+}
+
+TEST_CASE("ui_piece: simultaneous cold contexts draw text and plots") {
+    std::promise<void> start;
+    const auto go = start.get_future().share();
+    const auto draw = [&](std::promise<void>& ready) {
+        ready.set_value();
+        go.wait();
+        PanelSurface surface(false);
+        surface.begin({3, 3}, false);
+        ImGui::TextUnformatted("Cold fallback atlas");
+        constexpr double samples[] = {0.0, 1.0};
+        const bool plot = ImPlot::BeginPlot("Two axes", {180, 110});
+        if (plot) {
+            ImPlot::PlotScatter("Points", samples, samples, 2);
+            ImPlot::EndPlot();
+        }
+        const bool plot3d = ImPlot3D::BeginPlot("Three axes", {180, 110});
+        if (plot3d) {
+            ImPlot3D::PlotScatter("Points", samples, samples, samples, 2);
+            ImPlot3D::EndPlot();
+        }
+        surface.end();
+        return plot && plot3d && ImGui::GetDrawData()->TotalVtxCount > 0;
+    };
+
+    std::promise<void> first_ready, second_ready;
+    auto first = std::async(std::launch::async, [&] { return draw(first_ready); });
+    auto second = std::async(std::launch::async, [&] { return draw(second_ready); });
+    first_ready.get_future().wait();
+    second_ready.get_future().wait();
+    start.set_value();
+    CHECK(first.get());
+    CHECK(second.get());
+}
+
+// Use the GPU scene fixture's hang guard, independent of the frame clock.
+template<class Draw, class Ready>
+static auto draw_live_until(const Draw& draw, const Ready& ready) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    auto output = draw();
+    while (!ready(output) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        output = draw();
+    }
+    REQUIRE(ready(output));
+    return output;
+}
+
+TEST_CASE("ui_piece: live publication preserves newer state edits") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    // Without a quality budget the display does not wait for a draw, so an
+    // edit can arrive between the submission and the collection.
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 0;
+    host.set_piece("probe", "probe", R"luau(
+return { draw = function(_ctx: UiContext)
+    local x = state.get("probe_x") :: number
+    local y = state.get("probe_y") :: number
+    local w = state.get("cover_width") :: number
+    local h = state.get("cover_height") :: number
+    ui.text("Probe")
+    state.set("cover_width", w)
+    state.set("cover_height", h)
+    state.set("probe_x", x)
+    state.set("probe_y", y)
+    state.set("score_case", y * (29 - w) + x + 1)
+    state.set("positions", (29 - w) * (29 - h))
+end }
+)luau", limits);
+    UiFrameInput input;
+    input.states = {{"probe_x", 9}, {"probe_y", 21}, {"cover_width", 6}, {"cover_height", 6}};
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto publish = [&] {
+        auto out = draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        for (const auto& write : out.state_writes) input.states[write.id] = write.value;
+        return out;
+    };
+
+    publish();
+    REQUIRE(input.states["score_case"] == 493);
+    REQUIRE(input.states["positions"] == 529);
+    // The next draw takes the old coordinates. Edit only x before collection.
+    // All non-scan writes from the stale frame drop together so related keys cannot mix.
+    REQUIRE_FALSE(draw().published);
+    input.states["probe_x"] = 10;
+    const auto previous = publish();
+    CHECK_FALSE(wrote(previous, "probe_x"));
+    CHECK_FALSE(wrote(previous, "probe_y"));
+    CHECK_FALSE(wrote(previous, "score_case"));
+    CHECK(previous.state_writes.empty());
+    CHECK(input.states["probe_x"] == 10);
+    publish();
+    CHECK(input.states["score_case"] == 494);
+
+    REQUIRE_FALSE(draw().published);
+    input.states["cover_width"] = 9;
+    input.states["cover_height"] = 5;
+    publish();
+    CHECK(input.states["cover_width"] == 9);
+    CHECK(input.states["cover_height"] == 5);
+    publish();
+    CHECK(input.states["positions"] == 480);
+}
+
+TEST_CASE("ui_piece: a live nested scrollbar preserves the last complete bound body") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_piece("live scroll", "live scroll", kScrollSource);
+    UiFrameInput input;
+    input.states["nested"] = true;
+    UiLookColors look;
+    look.text = 0xFF12AB34u;
+    const auto collect = [&] {
+        return draw_live_until([&] {
+            surface.begin({80, 60}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {280, 162}, input, look);
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        }, [](const auto& out) { return out.published || out.partial_frame; });
+    };
+
+    REQUIRE(collect().published);
+    input.bound_sources = {{"slot", "input", caliper::SourceState::ready, 1}};
+    const auto shown = collect();
+    REQUIRE(shown.published);
+    REQUIRE(shown.shown_step == 1);
+    REQUIRE(drew_color(look.text));
+    REQUIRE(drew_color(ImGui::GetColorU32(ImGuiCol_ScrollbarBg)));
+    input.states["empty"] = true;
+    input.bound_sources.front().step = 2;
+    const auto refused = collect();
+    CHECK(refused.source_gate.missing == "View Frame Cache Unavailable");
+    CHECK_FALSE(refused.published);
+    CHECK(refused.kept_last_good_frame);
+    CHECK(refused.shown_step == 1);
+    CHECK(drew_color(look.text));
+}
+
+TEST_CASE("ui_piece: late collection preserves live frame quality") {
+    using namespace caliper_ui;
+    // CTest fixes the worker clock. Only the display clock advances after completion.
+    ScopedUiClock display_clock;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    // A budget below one tick of the wait clock keeps the collection late:
+    // the display does not wait for the draw inside its frame.
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 1e-7;
+    host.set_piece("quality", "quality", R"luau(
+return { draw = function(_ctx: UiContext) ui.text("Simple frame") end }
+)luau", limits);
+    UiFrameInput input;
+    UiLookColors look;
+    look.plate = 0xFF12AB34u;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, look);
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto check_frame = [&] {
+        const auto out = draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        CHECK(out.frame_ms == 0.0);
+        CHECK_FALSE(out.slow_frame);
+        CHECK_FALSE(drew_color(look.plate));
+    };
+    check_frame();
+    REQUIRE_FALSE(draw().published);
+    draw_live_until([&] { return host.busy(); }, [](bool busy) { return !busy; });
+    const auto budget = std::chrono::duration<double, std::milli>(limits.quality_frame_ms);
+    display_clock.time += std::chrono::duration_cast<UiClock::Clock::duration>(budget) + UiClock::Clock::duration{1};
+    check_frame();
+}
+
+TEST_CASE("ui_piece: live coordinate reads use the current viewport projection") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct Projection final : UiPieceProjection {
+        explicit Projection(float origin) : offset(origin) {}
+        float offset;
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override {
+            return {float(x) + offset, float(y)};
+        }
+        std::tuple<double, double, double> pixels_to_world(float x, float y, double z) const override {
+            return {x - offset, y, z};
+        }
+    };
+    struct Scene final : UiSceneProvider, UiPieceProjectionSource {
+        bool owned = false;
+        float offset = 0;
+        BeginResult begin_viewport(std::string_view, std::string_view id, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            owned = id == "owned";
+            offset = 10;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override { offset = 20; }
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::unique_ptr<const UiPieceProjection> piece_projection() const override {
+            if (!owned) return {};
+            return std::make_unique<Projection>(offset);
+        }
+        std::pair<float, float> world_to_pixels(double, double, double) const override {
+            CHECK_FALSE(owned);
+            return {31, 2};
+        }
+        std::tuple<double, double, double> pixels_to_world(float, float, double z) const override {
+            CHECK_FALSE(owned);
+            return {1, 2, z};
+        }
+        UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } scene;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    host.set_piece("projection", "projection", R"luau(
+return { draw = function(_ctx: UiContext)
+    if scene.begin("owned", 120, 60) then
+        local x = scene.world_to_pixels(1, 2)
+        scene.points("anchor", {xs = {1}, ys = {2}})
+        local px, py = scene.world_to_pixels(1, 2)
+        local wx, wy, wz = scene.pixels_to_world(px, py, 3)
+        scene.finish()
+        if x == 11 and px == 21 and wx == 1 and wy == 2 and wz == 3 then state.set("updated", true) end
+    end
+    if scene.begin("borrowed", 120, 60) then
+        local x, y = scene.world_to_pixels(1, 2)
+        local wx = scene.pixels_to_world(x, y, 3)
+        scene.finish()
+        if x == 31 and wx == 1 then state.set("direct", true) end
+    end
+end }
+)luau");
+    UiFrameInput input;
+    const auto out = draw_live_until([&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto output = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(output.error.ok(), output.error.message);
+        return output;
+    }, [](const auto& output) { return output.published; });
+    CHECK(wrote(out, "updated"));
+    CHECK(wrote(out, "direct"));
+}
+
+TEST_CASE("ui_piece: a quick live draw with scene requests publishes in its display frame") {
+    using namespace caliper_ui;
+    struct Scene final : UiSceneProvider {
+        int requests = 0;
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            ++requests;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override { ++requests; }
+        void stage_lines(std::string_view, const UiSceneLines&) override { ++requests; }
+        std::pair<float, float> world_to_pixels(double x, double y, double) const override { return {float(x), float(y)}; }
+        std::tuple<double, double, double> pixels_to_world(float x, float y, double z) const override { return {x, y, z}; }
+        UiSceneInput finish_viewport(ImDrawList*) override {
+            ++requests;
+            return {};
+        }
+        void abort_viewport() override {}
+    };
+    const char* source = R"luau(
+return { draw = function(_ctx: UiContext)
+    if scene.begin("axes", 120, 60) then
+        scene.lines("grid", {xs = {0, 1}, ys = {0, 1}})
+        scene.points("digits", {xs = {1}, ys = {2}})
+        scene.lines("trajectory", {xs = {0, 2}, ys = {0, 2}})
+        scene.finish()
+    end
+    state.set("echo", state.get("turn"))
+end }
+)luau";
+    // Each live draw posts five renderer requests.
+    const auto run = [&](double quality_frame_ms, const auto& check) {
+        PanelSurface surface;
+        Scene scene;
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = quality_frame_ms;
+        host.set_piece("axes", "axes", source, limits);
+        UiFrameInput input;
+        input.states = {{"turn", 0}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        check(scene, input, draw);
+    };
+
+    SUBCASE("the display serves all requests of a draw within the wait") {
+        // The wait is long so that a sanitizer or a busy machine cannot hold the draw.
+        run(10000, [](Scene& scene, UiFrameInput& input, const auto& draw) {
+            for (int turn = 1; turn <= 4; ++turn) {
+                input.states["turn"] = turn;
+                const int before = scene.requests;
+                const auto out = draw();
+                REQUIRE(out.published);
+                CHECK_FALSE(out.kept_last_good_frame);
+                CHECK(scene.requests == before + 5);
+                REQUIRE(wrote(out, "echo"));
+                for (const auto& write : out.state_writes)
+                    if (write.id == "echo") CHECK(write.value == turn);
+            }
+        });
+    }
+    SUBCASE("without a wait the display serves one request in each frame") {
+        run(0, [](Scene& scene, UiFrameInput&, const auto& draw) {
+            int draws = 0;
+            const int before = scene.requests;
+            draw_live_until([&] {
+                const int served = scene.requests;
+                auto out = draw();
+                ++draws;
+                CHECK(scene.requests <= served + 1);
+                return out;
+            }, [](const auto& frame) { return frame.published; });
+            CHECK(scene.requests == before + 5);
+            CHECK(draws >= 6);
+        });
+    }
+}
+
+TEST_CASE("ui_piece: native Stop retains output and Restart starts a new VM") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct LoopScene final : UiSceneProvider {
+        std::promise<std::thread::id> began;
+        std::atomic<unsigned> calls{0};
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            if (calls.fetch_add(1) == 0)
+                began.set_value(std::this_thread::get_id());
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+    } provider;
+    auto began = provider.began.get_future();
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&provider);
+    host.set_piece("live_stop", "live_stop", R"luau(
+local first = true
+return { draw = function(_ctx: UiContext)
+    ui.combo("Mode", 1, {"One", "Two", "Three"})
+    if ui.button("Loop", 120, 36) or state.get("loop_with_popup") then
+        state.set("uncommitted", true)
+        if scene.begin("attempt", 120, 60) then scene.finish() end
+        while true do end
+    end
+    if first then
+        state.set("fresh", true)
+        first = false
+    end
+    canvas.begin("mark", 60, 40)
+    canvas.rect_filled(0, 0, 50, 30, 0xFF228844)
+    canvas.finish()
+end }
+)luau");
+
+    UiFrameInput input;
+    ImVec2 pointer{3, 3};
+    const auto draw = [&](bool down = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        host.control_press();
+        auto output = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(output.error.ok(), output.error.message);
+        CHECK_FALSE(wrote(output, "uncommitted"));
+        return output;
+    };
+    const auto first = draw_live_until(draw, [](const auto& out) { return out.published; });
+    CHECK(wrote(first, "fresh"));
+    const auto widget_point = [](const auto& out, std::string_view label) {
+        const auto item = std::find_if(out.widgets.begin(), out.widgets.end(),
+            [&](const auto& widget) { return widget.label == label; });
+        REQUIRE(item != out.widgets.end());
+        const auto& rect = item->rect;
+        return ImVec2{rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    };
+    bool popup_open = false;
+    SUBCASE("a short press and release reaches the live widget in order") {
+        pointer = widget_point(first, "Loop");
+        draw();
+        draw(true);
+        draw();
+    }
+    SUBCASE("the held popup keeps its pixels and yields to Stop") {
+        pointer = widget_point(first, "Mode");
+        draw();
+        draw(true);
+        draw();
+        draw_live_until(draw, [](const auto&) { return popup_clip().GetHeight() > 0; });
+        popup_open = true;
+        input.states["loop_with_popup"] = true;
+    }
+
+    const auto held = draw_live_until(draw, [&](const auto& out) {
+        return out.running && began.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+    CHECK(began.get() == std::this_thread::get_id());
+    CHECK(held.kept_last_good_frame);
+    CHECK(drew_color(0xFF228844u));
+    if (popup_open)
+        CHECK(popup_clip().GetHeight() > 0);
+
+    pointer = widget_point(held, "Stop");
+    const auto stopped = draw(true);
+    REQUIRE(stopped.stopped);
+    CHECK(stopped.kept_last_good_frame);
+    CHECK(stopped.state_writes.empty());
+    CHECK(drew_color(0xFF228844u));
+    CHECK(popup_clip().GetHeight() == 0);
+    draw();
+
+    input.states.erase("loop_with_popup");
+    pointer = widget_point(stopped, "Restart");
+    CHECK_FALSE(draw(true).stopped);
+    draw();
+    const auto fresh = draw_live_until(draw, [](const auto& out) { return out.published; });
+    CHECK(wrote(fresh, "fresh"));
+    CHECK_FALSE(fresh.stopped);
+    CHECK(drew_color(0xFF228844u));
+    CHECK(provider.calls.load() == 1);
+}
+
+TEST_CASE("ui_piece: native Stop reaches the first-load cover") {
+    PanelSurface surface;
+    caliper_ui::UiPanelHost host{caliper_ui::UiPanelHost::Mode::Live};
+    host.set_piece("first_load", "first_load", R"luau(
+while true do end
+return { draw = function(_ctx: UiContext) ui.text("Unreachable") end }
+)luau");
+    caliper_ui::UiFrameInput input;
+    input.held_mark_in_chrome = false;
+    ImVec2 pointer{3, 3};
+    caliper_ui::UiLookColors look;
+    look.accent = 0xFF319462u;
+    ImDrawList* menu_list = nullptr;
+    ImRect row;
+    bool clicked = false;
+    const auto draw = [&](bool down = false, bool open_menu = false) {
+        surface.begin(pointer, down);
+        ++input.frame;
+        host.control_press();
+        const auto out = host.draw({12, 12}, {300, 250}, input, look);
+        // The page submits its panel menu after it draws all the panels.
+        if (open_menu) ImGui::OpenPopup("##panel.menu");
+        if (ImGui::IsPopupOpen("##panel.menu"))
+            ImGui::SetNextWindowPos({pointer.x - 12, pointer.y - 8});
+        if (ImGui::BeginPopup("##panel.menu")) {
+            menu_list = ImGui::GetWindowDrawList();
+            if (ImGui::InvisibleButton("Remove panel", {160, 26})) {
+                clicked = true;
+                ImGui::CloseCurrentPopup();
+            }
+            row = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            menu_list->AddText(row.Min, IM_COL32_WHITE, "Remove panel");
+            ImGui::EndPopup();
+        }
+        surface.end();
+        CHECK_MESSAGE(out.error.ok(), out.error.message);
+        CHECK_FALSE(out.published);
+        CHECK_FALSE(out.kept_last_good_frame);
+        return out;
+    };
+    draw();
+    const auto held = draw();
+    REQUIRE(held.running);
+    REQUIRE(held.loading);
+    const auto stop = std::find_if(held.widgets.begin(), held.widgets.end(),
+        [](const auto& widget) { return widget.label == "Stop"; });
+    REQUIRE(stop != held.widgets.end());
+    const auto& rect = stop->rect;
+    pointer = {rect[0] + rect[2] / 2, rect[1] + rect[3] / 2};
+    SUBCASE("Stop on the uncovered chip") {}
+    SUBCASE("the host menu paints above Stop and owns the overlapping press") {
+        draw(false, true);
+        const auto visible = draw();
+        REQUIRE(visible.running);
+        REQUIRE_FALSE(visible.widgets.empty());
+        REQUIRE(visible.widgets.back().label == "Stop");
+        const auto& button = visible.widgets.back().rect;
+        REQUIRE(ImRect(button[0], button[1], button[0] + button[2], button[1] + button[3]).Contains(pointer));
+        REQUIRE(row.Contains(pointer));
+        const auto& lists = ImGui::GetDrawData()->CmdLists;
+        const auto menu = std::find(lists.begin(), lists.end(), menu_list);
+        REQUIRE(menu != lists.end());
+        const auto chip = std::find_if(lists.begin(), lists.end(), [&](const ImDrawList* list) {
+            return std::any_of(list->VtxBuffer.begin(), list->VtxBuffer.end(),
+                [&](const ImDrawVert& vertex) { return vertex.col == look.accent; });
+        });
+        REQUIRE(chip != lists.end());
+        CHECK(chip < menu);
+        CHECK(draw(true).running);
+        CHECK(draw().running);
+        REQUIRE(clicked);
+        draw();
+    }
+    const auto stopped = draw(true);
+    CHECK(stopped.stopped);
+    CHECK_FALSE(stopped.running);
+    CHECK_FALSE(stopped.loading);
+}
+
+TEST_CASE("ui_piece: a renderer exception retires the live frame and permits restart") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    auto* const display = ImGui::GetCurrentContext();
+    auto* const plot = ImPlot::GetCurrentContext();
+    auto* const plot3d = ImPlot3D::GetCurrentContext();
+    struct Scene final : UiSceneProvider {
+        UiPanelHost* stop_on_exception = nullptr;
+        const std::map<std::string, UiKeySpaceSnapshot>* borrowed_spaces = nullptr;
+        bool open = false;
+        int finishes = 0;
+        int commits = 0;
+        int rollbacks = 0;
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            open = true;
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override {
+            if (++finishes == 1) {
+                if (stop_on_exception)
+                    stop_on_exception->stop();
+                throw std::runtime_error("Fixture renderer failure");
+            }
+            open = false;
+            return {};
+        }
+        void abort_viewport() override { open = false; }
+        void set_key_spaces(const std::map<std::string, UiKeySpaceSnapshot>* spaces) override {
+            borrowed_spaces = spaces;
+        }
+        void finish_key_mask_frame(bool commit) override {
+            if (commit) ++commits;
+            else ++rollbacks;
+        }
+    } scene;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    host.set_scene_provider(&scene);
+    SUBCASE("a renderer failure reports its diagnostic") {}
+    SUBCASE("Stop during the request takes priority over the renderer error") {
+        scene.stop_on_exception = &host;
+    }
+    host.set_piece("renderer_failure", "renderer_failure", R"luau(
+return { draw = function(_ctx: UiContext)
+    state.set("attempt", true)
+    if scene.begin("target", 120, 60) then
+        scene.finish()
+    end
+    state.set("complete", true)
+    ui.text("Render finished")
+end }
+)luau");
+
+    UiFrameInput input;
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        REQUIRE(ImGui::GetCurrentContext() == display);
+        REQUIRE(ImPlot::GetCurrentContext() == plot);
+        REQUIRE(ImPlot3D::GetCurrentContext() == plot3d);
+        CHECK(scene.borrowed_spaces == nullptr);
+        surface.end();
+        return out;
+    };
+    const auto next_result = [&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto out = draw();
+        while (out.error.ok() && !out.published && !out.stopped &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            out = draw();
+        }
+        REQUIRE((!out.error.ok() || out.published || out.stopped));
+        return out;
+    };
+
+    const auto failed = next_result();
+    if (scene.stop_on_exception) {
+        CHECK(failed.stopped);
+        CHECK(failed.error.ok());
+    } else {
+        CHECK(failed.error_card);
+        CHECK(failed.error.code == caliper_codes::kProgramUiError);
+        CHECK(failed.error.message.find("Fixture renderer failure") != std::string::npos);
+    }
+    CHECK_FALSE(host.busy());
+    CHECK_FALSE(failed.published);
+    CHECK(failed.state_writes.empty());
+    CHECK(scene.finishes == 1);
+    CHECK(scene.commits == 0);
+    CHECK(scene.rollbacks == 1);
+    CHECK_FALSE(scene.open);
+
+    host.restart();
+    const auto restarted = next_result();
+    REQUIRE_MESSAGE(restarted.error.ok(), restarted.error.message);
+    CHECK(restarted.published);
+    CHECK(wrote(restarted, "complete"));
+    CHECK(scene.finishes == 2);
+    CHECK(scene.commits == 1);
+    CHECK_FALSE(scene.open);
+}
+
+TEST_CASE("ui_piece: live pick writes compare against dispatch snapshot and guard key masks") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct MaskScene final : UiSceneProvider {
+        int commits = 0;
+        int rollbacks = 0;
+        std::set<std::string> skipped;
+        std::optional<UiPickData> emit_pick;
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override {
+            UiSceneInput out;
+            out.pick = emit_pick;
+            return out;
+        }
+        void abort_viewport() override {}
+        void finish_key_mask_frame(bool commit) override {
+            if (commit) ++commits;
+            else ++rollbacks;
+        }
+        void skip_key_mask_merge(const std::set<std::string>& spaces) override {
+            skipped.insert(spaces.begin(), spaces.end());
+        }
+    } scene;
+
+    auto make_pick = [](std::string space, std::int64_t key) {
+        UiPickData pk;
+        pk.space = std::move(space);
+        pk.key = UiPickKey::from_int(key);
+        pk.keys = {*pk.key};
+        pk.index = key;
+        return pk;
+    };
+
+    SUBCASE("explicit picks.select drops on external edit to target space and keeps uncontested writes") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_pick_select", "live_pick_select", R"luau(
+return { draw = function(_ctx: UiContext)
+    ui.text("Pick")
+    if state.get("do_select") then
+        picks.select({ space = "items", key = 2 })
+    end
+end }
+)luau", limits);
+        UiFrameInput input;
+        input.panel_id = "panel_a";
+        input.states = {{"do_select", false}};
+        input.key_spaces["items"].selection = make_pick("items", 0);
+        input.key_spaces["items"].selection_seq = 1;
+        input.key_spaces["other"].selection = make_pick("other", 10);
+        input.key_spaces["other"].selection_seq = 1;
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        // Dispatch a frame that writes picks.select("items", 2), then externally edit "items" to key 1.
+        input.states["do_select"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.key_spaces["items"].selection = make_pick("items", 1);
+        input.key_spaces["items"].selection_seq = 2;
+        scene.skipped.clear();
+        const int rollbacks_before = scene.rollbacks;
+        const auto contested = publish();
+        CHECK(contested.pick_writes.empty());
+        CHECK_FALSE(contested.pick_write.has_value());
+        CHECK(scene.rollbacks == rollbacks_before + 1);
+        CHECK(scene.skipped.count("items") == 1);
+
+        // An uncontested pick write survives even if an unrelated space changes and "items" is hovered.
+        REQUIRE_FALSE(draw().published);
+        input.key_spaces["other"].selection = make_pick("other", 11);
+        input.key_spaces["other"].selection_seq = 2;
+        input.key_spaces["items"].hovered = make_pick("items", 99);
+        input.key_spaces["items"].hover_seq = 5;
+        input.key_spaces["items"].version = 9;
+        scene.skipped.clear();
+        const int commits_before = scene.commits;
+        const auto uncontested = publish();
+        REQUIRE(uncontested.pick_writes.size() == 1);
+        REQUIRE(uncontested.pick_write.has_value());
+        CHECK(uncontested.pick_writes.front().space == "items");
+        CHECK(uncontested.pick_writes.front().fields["key"] == 2);
+        CHECK(uncontested.pick_write->space == "items");
+        CHECK(uncontested.pick_write->fields["key"] == 2);
+        CHECK(scene.commits == commits_before + 1);
+        CHECK(scene.skipped.count("other") == 1);
+        CHECK(scene.skipped.count("items") == 0);
+    }
+
+    SUBCASE("clear-all pick write drops when any space changes externally") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_pick_clear_all", "live_pick_clear_all", R"luau(
+return { draw = function(_ctx: UiContext)
+    ui.text("Clear")
+    if state.get("do_clear") then
+        picks.select(nil)
+    end
+end }
+)luau", limits);
+        UiFrameInput input;
+        input.panel_id = "panel_a";
+        input.states = {{"do_clear", false}};
+        input.key_spaces["other"].selection = make_pick("other", 10);
+        input.key_spaces["other"].selection_seq = 1;
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        input.states["do_clear"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.key_spaces["other"].selection = make_pick("other", 11);
+        input.key_spaces["other"].selection_seq = 2;
+        const auto dropped = publish();
+        CHECK(dropped.pick_writes.empty());
+        CHECK_FALSE(dropped.pick_write.has_value());
+
+        // Without an external selection edit, clear-all publishes normally.
+        REQUIRE_FALSE(draw().published);
+        const auto kept = publish();
+        REQUIRE(kept.pick_writes.size() == 1);
+        REQUIRE(kept.pick_write.has_value());
+        CHECK(kept.pick_writes.front().clear);
+        CHECK(kept.pick_writes.front().space.empty());
+        CHECK(kept.pick_write->clear);
+    }
+
+    SUBCASE("implicit mark pick from scene drops on external edit to target space") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_mark_pick", "live_mark_pick", R"luau(
+return { draw = function(_ctx: UiContext)
+    if scene.begin("vp", 120, 60) then
+        scene.finish()
+    end
+    ui.text("Scene")
+end }
+)luau", limits);
+        UiFrameInput input;
+        input.panel_id = "panel_a";
+        input.key_spaces["items"].selection = make_pick("items", 0);
+        input.key_spaces["items"].selection_seq = 1;
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        scene.emit_pick = make_pick("items", 7);
+        REQUIRE_FALSE(draw().published);
+        input.key_spaces["items"].selection = make_pick("items", 4);
+        input.key_spaces["items"].selection_seq = 2;
+        scene.skipped.clear();
+        const int rollbacks_before = scene.rollbacks;
+        const auto stale_mark = publish();
+        CHECK(stale_mark.pick_writes.empty());
+        CHECK_FALSE(stale_mark.pick_write.has_value());
+        CHECK(scene.rollbacks == rollbacks_before + 1);
+        CHECK(scene.skipped.count("items") == 1);
+
+        // Next frame with no external edit publishes the implicit mark pick.
+        REQUIRE_FALSE(draw().published);
+        const auto fresh_mark = publish();
+        REQUIRE(fresh_mark.pick_writes.size() == 1);
+        REQUIRE(fresh_mark.pick_write.has_value());
+        CHECK(fresh_mark.pick_writes.front().space == "items");
+        CHECK(fresh_mark.pick_writes.front().fields["key"] == 7);
+        CHECK(fresh_mark.pick_write->fields["key"] == 7);
+    }
+
+    SUBCASE("GPU mask selection edit drops stale pick write and paired state write atomically") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_mask_pick", "live_mask_pick", R"luau(
+return { draw = function(_ctx: UiContext)
+    local _c = picks.count("items")
+    ui.text("Mask")
+    if state.get("do_write") then
+        picks.select({ space = "items", key = 2 })
+        picks.select({ space = "extra", key = 3 })
+        state.set("derived_from_pick", 123)
+    end
+end }
+)luau", limits);
+        auto make_mask = [](std::uint32_t bit_mask, std::uint32_t count, std::uint64_t version) {
+            auto m = std::make_shared<caliper_pick::MaskSnapshot>();
+            m->count = count;
+            m->capacity = 32;
+            m->version = version;
+            m->bits = {bit_mask};
+            return m;
+        };
+        UiFrameInput input;
+        input.panel_id = "panel_a";
+        input.states = {{"do_write", false}};
+        input.key_spaces["items"].mask = make_mask(1u << 5, 1, 1);
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& frame) { return frame.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        // Mutate only the GPU mask selection bits mid-flight (key 5 -> keys 5 and 6).
+        input.states["do_write"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.key_spaces["items"].mask = make_mask((1u << 5) | (1u << 6), 2, 2);
+        scene.skipped.clear();
+        const int rollbacks_before = scene.rollbacks;
+        const auto dropped = publish();
+        CHECK(dropped.pick_writes.empty());
+        CHECK_FALSE(dropped.pick_write.has_value());
+        CHECK(dropped.state_writes.empty());
+        CHECK(scene.rollbacks == rollbacks_before + 1);
+        CHECK(scene.skipped.count("items") == 1);
+        CHECK(scene.skipped.count("extra") == 1);
+
+        // Hover-only change on the GPU mask does not drop writes.
+        REQUIRE_FALSE(draw().published);
+        auto hover_only = make_mask((1u << 5) | (1u << 6), 2, 3);
+        hover_only->hovered = 9;
+        input.key_spaces["items"].mask = hover_only;
+        const auto kept = publish();
+        REQUIRE(kept.pick_writes.size() == 2);
+        REQUIRE(kept.pick_write.has_value());
+        CHECK(kept.pick_write->space == "extra");
+        CHECK(kept.pick_write->fields["key"] == 3);
+        CHECK(wrote(kept, "derived_from_pick"));
+    }
+}
+
+TEST_CASE("ui_piece: live cmd.run commands respect dispatch snapshot") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    UiPanelHost host{UiPanelHost::Mode::Live};
+    UiFrameLimits limits;
+    limits.quality_frame_ms = 0;
+    host.set_piece("live_cmd_snapshot", "live_cmd_snapshot", R"luau(
+return { draw = function(_ctx: UiContext)
+    local x = state.get("probe_x") :: number
+    local sel = picks.selection("items")
+    ui.text("Cmd")
+    if state.get("emit") then
+        cmd.run("run.set_param", { x = x, sel = if sel and sel.key then sel.key else -1 })
+    end
+end }
+)luau", limits);
+
+    auto make_pick = [](std::string space, std::int64_t key) {
+        UiPickData pk;
+        pk.space = std::move(space);
+        pk.key = UiPickKey::from_int(key);
+        pk.keys = {*pk.key};
+        pk.index = key;
+        return pk;
+    };
+
+    UiFrameInput input;
+    input.panel_id = "cmd_panel";
+    input.states = {{"probe_x", 9}, {"emit", false}, {"other_k", 1}};
+    input.key_spaces["items"].selection = make_pick("items", 3);
+    input.key_spaces["items"].selection_seq = 1;
+    input.key_spaces["other_space"].selection = make_pick("other_space", 10);
+    input.key_spaces["other_space"].selection_seq = 1;
+
+    const auto draw = [&] {
+        surface.begin({3, 3}, false);
+        ++input.frame;
+        auto out = host.draw({12, 12}, {300, 250}, input, {});
+        surface.end();
+        REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+        return out;
+    };
+    const auto publish = [&] {
+        return draw_live_until(draw, [](const auto& frame) { return frame.published; });
+    };
+
+    REQUIRE(publish().published);
+
+    // Editing read state key probe_x mid-flight drops cmd.run.
+    input.states["emit"] = true;
+    REQUIRE_FALSE(draw().published);
+    input.states["probe_x"] = 10;
+    const auto stale_state = publish();
+    CHECK(stale_state.commands.empty());
+    CHECK(stale_state.commands_queued == 0);
+
+    // Editing read key space "items" mid-flight drops cmd.run.
+    REQUIRE_FALSE(draw().published);
+    input.key_spaces["items"].selection = make_pick("items", 4);
+    input.key_spaces["items"].selection_seq = 2;
+    const auto stale_pick = publish();
+    CHECK(stale_pick.commands.empty());
+    CHECK(stale_pick.commands_queued == 0);
+
+    // Editing an unrelated unread state key and unrelated key space preserves cmd.run.
+    REQUIRE_FALSE(draw().published);
+    input.states["other_k"] = 99;
+    input.key_spaces["other_space"].selection = make_pick("other_space", 20);
+    input.key_spaces["other_space"].selection_seq = 2;
+    const auto preserved = publish();
+    REQUIRE(preserved.commands.size() == 1);
+    CHECK(preserved.commands_queued == 1);
+    CHECK(preserved.commands.front().name == "run.set_param");
+    CHECK(preserved.commands.front().args["x"] == 10);
+    CHECK(preserved.commands.front().args["sel"] == 4);
+}
+
+TEST_CASE("ui_piece: live scan commands keep private progress on unrelated edits and drop stale evaluations") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    const char* kScanSource = R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("scan_active") :: boolean
+    local x = state.get("probe_x") :: number
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local stage = (state.get("scan_stage") :: number?) or 0
+    if stage < 2 then
+        state.set("scan_stage", stage + 1)
+        cmd.run("run.eval", { x = x, stage = stage })
+        ui.scan_progress(stage, 2)
+        return
+    end
+    state.set("scan_result", x * 10 + stage)
+    ui.text("Done")
+end }
+)luau";
+
+    auto setup = [&](UiPanelHost& host, UiFrameInput& input) {
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_scan_cmd", "live_scan_cmd", kScanSource, limits);
+        input.panel_id = "scan_panel";
+        input.run = "run_a";
+        input.cursor.live = false;
+        input.cursor.step = 5;
+        input.states = {{"scan_active", false}, {"probe_x", 9}, {"other_k", 0}};
+    };
+
+    SUBCASE("unrelated external edits preserve scan progress and run.eval commands") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameInput input;
+        setup(host, input);
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        // Stage 0: edit unrelated key mid-stage.
+        input.states["scan_active"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.states["other_k"] = 1;
+        const auto stage0 = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        });
+        REQUIRE(stage0.commands.size() == 1);
+        CHECK(stage0.commands_queued == 1);
+        CHECK(stage0.commands.front().name == "run.eval");
+        CHECK(stage0.commands.front().args["x"] == 9);
+        CHECK(stage0.commands.front().args["stage"] == 0);
+
+        // Stage 1 is already dispatched at the end of stage0's draw; edit unrelated key again.
+        input.states["other_k"] = 2;
+        const auto stage1 = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        });
+        REQUIRE(stage1.commands.size() == 1);
+        CHECK(stage1.commands.front().args["x"] == 9);
+        CHECK(stage1.commands.front().args["stage"] == 1);
+
+        // Final publish: edit unrelated key again; both private scan_stage and scan_result publish.
+        input.states["other_k"] = 3;
+        const auto done = draw_live_until(draw, [](const auto& f) { return f.published; });
+        CHECK(wrote(done, "scan_stage"));
+        CHECK(wrote(done, "scan_result"));
+        for (const auto& w : done.state_writes) {
+            if (w.id == "scan_stage") CHECK(w.value == 2);
+            if (w.id == "scan_result") CHECK(w.value == 92);
+        }
+    }
+
+    SUBCASE("editing a read non-scan key mid-scan drops stale run.eval") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameInput input;
+        setup(host, input);
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        input.states["scan_active"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.states["probe_x"] = 10;
+        const auto dropped = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        });
+        CHECK(dropped.commands.empty());
+        CHECK(dropped.commands_queued == 0);
+
+        // Next stage runs against probe_x == 10 and emits stage 0 with x == 10.
+        const auto fresh = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        });
+        REQUIRE(fresh.commands.size() == 1);
+        CHECK(fresh.commands.front().args["x"] == 10);
+        CHECK(fresh.commands.front().args["stage"] == 0);
+    }
+
+    SUBCASE("changing run or cursor step mid-scan drops stale run.eval") {
+        for (const bool change_run : {true, false}) {
+            CAPTURE(change_run);
+            UiPanelHost host{UiPanelHost::Mode::Live};
+            UiFrameInput input;
+            setup(host, input);
+            const auto draw = [&] {
+                surface.begin({3, 3}, false);
+                ++input.frame;
+                auto out = host.draw({12, 12}, {300, 250}, input, {});
+                surface.end();
+                REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+                return out;
+            };
+
+            REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+            input.states["scan_active"] = true;
+            REQUIRE_FALSE(draw().published);
+            if (change_run) input.run = "run_b";
+            else input.cursor.step = 6;
+            const auto dropped = draw_live_until(draw, [](const auto& f) {
+                return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+            });
+            CHECK(dropped.commands.empty());
+            CHECK(dropped.commands_queued == 0);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: live state writes drop atomically without mixing related keys and keep scan keys") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+
+    SUBCASE("paired writes (k1, k2) never mix when k1 changes externally") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_paired_writes", "live_paired_writes", R"luau(
+return { draw = function(_ctx: UiContext)
+    ui.text("Paired")
+    if state.get("write_pair") then
+        state.set("k1", 2)
+        state.set("k2", 20)
+    end
+end }
+)luau", limits);
+        UiFrameInput input;
+        input.states = {{"write_pair", false}, {"k1", 1}, {"k2", 10}, {"unrelated", 0}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& f) { return f.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        input.states["write_pair"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.states["k1"] = 3;
+        const auto mixed_attempt = publish();
+        CHECK(mixed_attempt.state_writes.empty());
+        CHECK(input.states["k1"] == 3);
+        CHECK(input.states["k2"] == 10);
+
+        // Editing only an unrelated unread/unwritten key preserves the paired writes.
+        REQUIRE_FALSE(draw().published);
+        input.states["unrelated"] = 42;
+        const auto clean = publish();
+        CHECK(wrote(clean, "k1"));
+        CHECK(wrote(clean, "k2"));
+    }
+
+    SUBCASE("read-then-write drops derived write and preserves private scan keys") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_derived_and_scan", "live_derived_and_scan", R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local acc = state.get("scan_acc") :: number?
+    if not acc then
+        state.set("scan_acc", 7)
+        ui.scan_progress(1, 2)
+        return
+    end
+    local k1 = state.get("k1") :: number
+    state.set("k2", k1 * 10 + acc)
+    ui.text("Published")
+end }
+)luau", limits);
+        UiFrameInput input;
+        input.states = {{"active", false}, {"k1", 1}, {"k2", 10}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        input.states["active"] = true;
+        REQUIRE_FALSE(draw().published);
+        // Wait for scan stage to complete; that draw dispatches the final frame with k1 = 1, scan_acc = 7.
+        REQUIRE(draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        }).held_mark);
+        // Edit k1 externally before the final frame publishes.
+        input.states["k1"] = 3;
+        const auto out = draw_live_until(draw, [](const auto& f) { return f.published; });
+        CHECK_FALSE(wrote(out, "k2"));
+        REQUIRE(wrote(out, "scan_acc"));
+        for (const auto& w : out.state_writes) {
+            if (w.id == "scan_acc") CHECK(w.value == 7);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: live stage-1 scan invalidation clears scan state and restarts cleanly (F1)") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+
+    auto make_pick = [](std::string space, std::int64_t key) {
+        UiPickData pk;
+        pk.space = std::move(space);
+        pk.key = UiPickKey::from_int(key);
+        pk.keys = {*pk.key};
+        pk.index = key;
+        return pk;
+    };
+
+    SUBCASE("editing probe_x, run, cursor step, param, or key space during stage 1 resets stage 0 scan keys") {
+        const char* kMultiStageScan = R"luau(
+return { draw = function(ctx: UiContext)
+    local active = state.get("scan_active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local stage = (state.get("scan_stage") :: number?) or 0
+    if stage == 0 then
+        local x = state.get("probe_x") :: number
+        local gain = params.get("gain") or 1
+        local sel = picks.selection("items")
+        local sel_key = if sel and sel.key then sel.key :: number else -1
+        state.set("scan_stage", 1)
+        state.set("scan_tag", x * 100 + gain * 10 + sel_key)
+        cmd.run("run.eval", { run = ctx.run, stage = 0, x = x, gain = gain, sel = sel_key })
+        ui.scan_progress(0, 2)
+        return
+    elseif stage == 1 then
+        -- Stage 1 deliberately reads only scan_stage and scan_tag (not probe_x/gain/items)
+        -- to verify accumulated scan read dependencies from stage 0 invalidate stage 1.
+        local tag = (state.get("scan_tag") :: number?) or -1
+        state.set("scan_stage", 2)
+        cmd.run("run.eval", { run = ctx.run, stage = 1, tag = tag })
+        ui.scan_progress(1, 2)
+        return
+    end
+    local tag = (state.get("scan_tag") :: number?) or -1
+    state.set("scan_final_tag", tag)
+    ui.text("Done")
+end }
+)luau";
+
+        // Modes: 0 = probe_x, 1 = run, 2 = cursor_step, 3 = param, 4 = key_space
+        for (const int mode : {0, 1, 2, 3, 4}) {
+            CAPTURE(mode);
+            UiPanelHost host{UiPanelHost::Mode::Live};
+            UiFrameLimits limits;
+            limits.quality_frame_ms = 0;
+            host.set_piece("live_stage1_inval", "live_stage1_inval", kMultiStageScan, limits);
+
+            UiFrameInput input;
+            input.panel_id = "scan_panel";
+            input.run = "run_a";
+            input.cursor.live = false;
+            input.cursor.step = 5;
+            input.states = {{"scan_active", false}, {"probe_x", 9}};
+            input.params = {{"gain", 2.0}};
+            input.key_spaces["items"].selection = make_pick("items", 3);
+            input.key_spaces["items"].selection_seq = 1;
+
+            const auto draw = [&] {
+                surface.begin({3, 3}, false);
+                ++input.frame;
+                auto out = host.draw({12, 12}, {300, 250}, input, {});
+                surface.end();
+                REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+                return out;
+            };
+
+            REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+            // Complete Stage 0 cleanly so scan_ holds scan_stage = 1 and scan_tag = 923.
+            input.states["scan_active"] = true;
+            REQUIRE_FALSE(draw().published);
+            const auto stage0 = draw_live_until(draw, [](const auto& f) {
+                return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+            });
+            REQUIRE(stage0.commands.size() == 1);
+            CHECK(stage0.commands.front().args["stage"] == 0);
+            CHECK(stage0.commands.front().args["x"] == 9);
+
+            // Stage 1 is now in flight with Stage 0's scan_ overlaid. Inject an external edit.
+            if (mode == 0) input.states["probe_x"] = 4;
+            else if (mode == 1) input.run = "run_b";
+            else if (mode == 2) input.cursor.step = 6;
+            else if (mode == 3) input.params["gain"] = 5.0;
+            else {
+                input.key_spaces["items"].selection = make_pick("items", 7);
+                input.key_spaces["items"].selection_seq = 2;
+            }
+
+            const auto dropped_stage1 = draw_live_until(draw, [](const auto& f) {
+                return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+            });
+            CHECK(dropped_stage1.commands.empty());
+            CHECK(dropped_stage1.commands_queued == 0);
+
+            // Next scan stage must restart cleanly from Stage 0 with the new inputs (not Stage 1 with old scan_tag).
+            const auto restarted_stage0 = draw_live_until(draw, [](const auto& f) {
+                return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+            });
+            REQUIRE(restarted_stage0.commands.size() == 1);
+            CHECK(restarted_stage0.commands.front().args["stage"] == 0);
+            if (mode == 0) CHECK(restarted_stage0.commands.front().args["x"] == 4);
+            else if (mode == 1) CHECK(restarted_stage0.commands.front().args["run"] == "run_b");
+            else if (mode == 3) CHECK(restarted_stage0.commands.front().args["gain"] == 5.0);
+            else if (mode == 4) CHECK(restarted_stage0.commands.front().args["sel"] == 7);
+
+            // Stage 1 and final frame must carry the recomputed tag, never Stage 0's stale 923.
+            const auto restarted_stage1 = draw_live_until(draw, [](const auto& f) {
+                return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+            });
+            REQUIRE(restarted_stage1.commands.size() == 1);
+            CHECK(restarted_stage1.commands.front().args["stage"] == 1);
+            const double expected_tag =
+                (mode == 0 ? 4 : 9) * 100 + (mode == 3 ? 5 : 2) * 10 + (mode == 4 ? 7 : 3);
+            CHECK(restarted_stage1.commands.front().args["tag"] == expected_tag);
+
+            const auto done = draw_live_until(draw, [](const auto& f) { return f.published; });
+            REQUIRE(wrote(done, "scan_final_tag"));
+            for (const auto& w : done.state_writes) {
+                if (w.id == "scan_final_tag") CHECK(w.value == expected_tag);
+            }
+        }
+    }
+
+    SUBCASE("discarding a post-scan candidate on run or cursor change clears scan state") {
+        struct UploadGateScene final : UiSceneProvider {
+            bool ready = true;
+            bool upload_requested = false;
+            std::function<bool()> end_panel_frame() override {
+                upload_requested = true;
+                return [this] { return ready; };
+            }
+            BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                       const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+                return {true, {}};
+            }
+            void stage_points(std::string_view, const UiScenePoints&) override {}
+            void stage_lines(std::string_view, const UiSceneLines&) override {}
+            std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+            std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+            UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+            void abort_viewport() override {}
+        } scene;
+
+        for (const bool change_run : {true, false}) {
+            CAPTURE(change_run);
+            scene.ready = true;
+            scene.upload_requested = false;
+            UiPanelHost host{UiPanelHost::Mode::Live};
+            host.set_scene_provider(&scene);
+            UiFrameLimits limits;
+            limits.quality_frame_ms = 0;
+            host.set_piece("live_postscan_stale", "live_postscan_stale", R"luau(
+return { draw = function(ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local tag = state.get("scan_tag") :: string?
+    if not tag then
+        state.set("scan_tag", (ctx.run or "") .. ":" .. tostring(cursor.get().step))
+        ui.scan_progress(1, 2)
+        return
+    end
+    state.set("published_tag", tag)
+    ui.text("Done " .. tag)
+end }
+)luau", limits);
+
+            UiFrameInput input;
+            input.panel_id = "postscan_panel";
+            input.run = "run_a";
+            input.cursor.live = false;
+            input.cursor.step = 5;
+            input.states = {{"active", false}};
+
+            const auto draw = [&] {
+                surface.begin({3, 3}, false);
+                ++input.frame;
+                auto out = host.draw({12, 12}, {300, 250}, input, {});
+                surface.end();
+                REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+                return out;
+            };
+
+            REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+            // Stage 0 completes with scan_tag = "run_a:5", and holds final frame upload.
+            scene.upload_requested = false;
+            input.states["active"] = true;
+            scene.ready = false;
+            REQUIRE_FALSE(draw().published);
+            REQUIRE(draw_live_until(draw, [](const auto& f) {
+                return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+            }).held_mark);
+
+            // Wait deterministically until candidate_ is captured and blocked on scene.ready == false.
+            const auto waiting = draw_live_until(draw, [&](const auto&) { return scene.upload_requested; });
+            REQUIRE_FALSE(waiting.published);
+
+            // Switch run or cursor step so candidate_ is discarded on the if (stale) path.
+            if (change_run) input.run = "run_b";
+            else input.cursor.step = 6;
+            scene.ready = true;
+
+            const auto done = draw_live_until(draw, [](const auto& f) { return f.published; });
+            const std::string expected = change_run ? "run_b:5" : "run_a:6";
+            REQUIRE(wrote(done, "published_tag"));
+            for (const auto& w : done.state_writes) {
+                if (w.id == "published_tag") CHECK(w.value == expected);
+                if (w.id == "scan_tag") CHECK(w.value == expected);
+            }
+        }
+    }
+}
+
+TEST_CASE("ui_piece: live mask rollback covers clear-all drops and GPU region gestures (F2, F3)") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+    struct RegionMaskScene final : UiSceneProvider {
+        int commits = 0;
+        int rollbacks = 0;
+        std::set<std::string> skipped;
+        std::set<std::string> mutated_spaces;
+
+        BeginResult begin_viewport(std::string_view, std::string_view, ImVec2, ImVec2,
+                                   const UiSceneOpts&, const UiCanvasInput&, const UiLookColors&) override {
+            return {true, {}};
+        }
+        void stage_points(std::string_view, const UiScenePoints&) override {}
+        void stage_lines(std::string_view, const UiSceneLines&) override {}
+        std::pair<float, float> world_to_pixels(double, double, double) const override { return {}; }
+        std::tuple<double, double, double> pixels_to_world(float, float, double) const override { return {}; }
+        UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
+        void abort_viewport() override {}
+        void finish_key_mask_frame(bool commit) override {
+            if (commit) ++commits;
+            else ++rollbacks;
+        }
+        void skip_key_mask_merge(const std::set<std::string>& spaces) override {
+            skipped.insert(spaces.begin(), spaces.end());
+        }
+        std::set<std::string> mutated_key_mask_spaces() const override { return mutated_spaces; }
+    } scene;
+
+    auto make_mask = [](std::uint32_t bits, std::uint32_t count, std::uint64_t version) {
+        auto m = std::make_shared<caliper_pick::MaskSnapshot>();
+        m->count = count;
+        m->capacity = 32;
+        m->version = version;
+        m->bits = {bits};
+        return m;
+    };
+
+    SUBCASE("dropped clear-all pick write triggers rollback and empty-string skip-all marker (F2)") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_clear_all_mask", "live_clear_all_mask", R"luau(
+return { draw = function(_ctx: UiContext)
+    local k1 = state.get("k1") :: number
+    ui.text("Clear " .. tostring(k1))
+    if state.get("do_clear") then
+        picks.select(nil)
+    end
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.panel_id = "clear_panel";
+        input.states = {{"do_clear", false}, {"k1", 1}};
+        input.key_spaces["items"].mask = make_mask(1u << 2, 1, 1);
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& f) { return f.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        // External edit hits only k1 (selection spaces unchanged) while frame emits picks.select(nil).
+        input.states["do_clear"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.states["k1"] = 2;
+        scene.skipped.clear();
+        const int rollbacks_before = scene.rollbacks;
+        const auto dropped = publish();
+        CHECK(dropped.pick_writes.empty());
+        CHECK_FALSE(dropped.pick_write.has_value());
+        CHECK(scene.rollbacks == rollbacks_before + 1);
+        CHECK(scene.skipped.count("") == 1);
+    }
+
+    SUBCASE("GPU region gesture rolls back on read state change and on external mask conflict (F3)") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        host.set_scene_provider(&scene);
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_region_mask", "live_region_mask", R"luau(
+return { draw = function(_ctx: UiContext)
+    local k1 = state.get("k1") :: number
+    if scene.begin("vp", 120, 60) then
+        scene.finish()
+    end
+    if state.get("emit_state") then
+        state.set("derived", k1 * 10)
+    end
+    ui.text("Region")
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.panel_id = "region_panel";
+        input.states = {{"k1", 1}, {"emit_state", false}};
+        input.key_spaces["items"].mask = make_mask(1u << 1, 1, 1);
+        input.key_spaces["other"].mask = make_mask(1u << 4, 1, 1);
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& f) { return f.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        // Case 1: GPU region gesture mutates "items" (pick_writes empty) and read k1 changes externally.
+        scene.mutated_spaces = {"items"};
+        input.states["emit_state"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.states["k1"] = 2;
+        scene.skipped.clear();
+        int rollbacks_before = scene.rollbacks;
+        const auto state_stale = publish();
+        CHECK(state_stale.state_writes.empty());
+        CHECK(scene.rollbacks == rollbacks_before + 1);
+        CHECK(scene.skipped.count("items") == 1);
+
+        // Case 2: GPU region gesture mutates "items" (pick_writes empty) and external GPU edit changes "items".
+        REQUIRE_FALSE(draw().published);
+        input.key_spaces["items"].mask = make_mask((1u << 1) | (1u << 2), 2, 2);
+        scene.skipped.clear();
+        rollbacks_before = scene.rollbacks;
+        const auto mask_conflict = publish();
+        CHECK(mask_conflict.state_writes.empty());
+        CHECK(scene.rollbacks == rollbacks_before + 1);
+        CHECK(scene.skipped.count("items") == 1);
+
+        // Case 3: External edit hits only unrelated space "other" -> gesture + state write commit,
+        // while "other" is skipped from mask merge.
+        REQUIRE_FALSE(draw().published);
+        input.key_spaces["other"].mask = make_mask(1u << 5, 1, 2);
+        scene.skipped.clear();
+        const int commits_before = scene.commits;
+        const auto uncontested = publish();
+        CHECK(wrote(uncontested, "derived"));
+        CHECK(scene.commits == commits_before + 1);
+        CHECK(scene.skipped.count("other") == 1);
+        CHECK(scene.skipped.count("items") == 0);
+    }
+}
+
+TEST_CASE("ui_piece: live scan keys separate final-frame overwrites, scan reads, and external edits (F4)") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+
+    SUBCASE("stale final-frame overwrite of a scan key drops while uncorrupted staged value survives") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_scan_overwrite", "live_scan_overwrite", R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local acc = state.get("scan_acc") :: number?
+    if not acc then
+        state.set("scan_acc", 7)
+        ui.scan_progress(1, 2)
+        return
+    end
+    local k1 = state.get("k1") :: number
+    state.set("scan_acc", k1 * 100)
+    state.set("k2", k1 * 10 + acc)
+    ui.text("Done")
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.states = {{"active", false}, {"k1", 1}, {"k2", 0}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        input.states["active"] = true;
+        REQUIRE_FALSE(draw().published);
+        REQUIRE(draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        }).held_mark);
+
+        // Edit k1 externally before the final frame publishes: final-frame writes (scan_acc=100, k2=17)
+        // must both drop, leaving only Stage 0's uncorrupted staged scan_acc=7.
+        input.states["k1"] = 3;
+        const auto out = draw_live_until(draw, [](const auto& f) { return f.published; });
+        CHECK_FALSE(wrote(out, "k2"));
+        REQUIRE(out.state_writes.size() == 1);
+        CHECK(out.state_writes.front().id == "scan_acc");
+        CHECK(out.state_writes.front().value == 7);
+    }
+
+    SUBCASE("external edit to a key read during the scan stage drops staged scan keys too") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_scan_read_dep", "live_scan_read_dep", R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local acc = state.get("scan_acc") :: number?
+    if not acc then
+        local k1 = state.get("k1") :: number
+        state.set("scan_acc", k1 * 7)
+        ui.scan_progress(1, 2)
+        return
+    end
+    state.set("k2", acc + 1)
+    ui.text("Done")
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.states = {{"active", false}, {"k1", 1}, {"k2", 0}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        input.states["active"] = true;
+        REQUIRE_FALSE(draw().published);
+        REQUIRE(draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        }).held_mark);
+
+        // k1 was read in Stage 0; editing k1 before final publication must drop both k2 and scan_acc.
+        input.states["k1"] = 3;
+        const auto out = draw_live_until(draw, [](const auto& f) { return f.published; });
+        CHECK(out.state_writes.empty());
+    }
+
+    SUBCASE("external display edit to a scan key wins over staged scan writes") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_scan_ext_edit", "live_scan_ext_edit", R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local acc = state.get("scan_acc") :: number?
+    if not acc then
+        state.set("scan_acc", 7)
+        ui.scan_progress(1, 2)
+        return
+    end
+    state.set("observed_acc", acc)
+    ui.text("Done " .. tostring(acc))
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.states = {{"active", false}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        input.states["active"] = true;
+        REQUIRE_FALSE(draw().published);
+        REQUIRE(draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        }).held_mark);
+
+        // External display edit sets scan_acc = 99 before publication.
+        input.states["scan_acc"] = 99;
+        const auto dropped = draw_live_until(draw, [](const auto& f) { return f.published; });
+        CHECK(dropped.state_writes.empty());
+
+        // Next draw must observe display's scan_acc = 99 with no stale scan_ overlay.
+        const auto fresh = draw_live_until(draw, [](const auto& f) { return f.published; });
+        REQUIRE(wrote(fresh, "observed_acc"));
+        for (const auto& w : fresh.state_writes) {
+            if (w.id == "observed_acc") CHECK(w.value == 99);
+        }
+    }
+}
+
+TEST_CASE("ui_piece: snapshot filter avoids legacy selection and string/duplicate mask false positives (F5)") {
+    using namespace caliper_ui;
+
+    auto make_int_pick = [](std::string space, std::vector<std::int64_t> keys, std::string panel = {}) {
+        UiPickData pk;
+        pk.space = std::move(space);
+        if (!panel.empty()) pk.panel = std::move(panel);
+        for (const std::int64_t k : keys) pk.keys.push_back(UiPickKey::from_int(k));
+        if (!keys.empty()) {
+            pk.key = UiPickKey::from_int(keys.front());
+            pk.index = keys.front();
+        }
+        return pk;
+    };
+
+    SUBCASE("panel switching last_pick from managed space 'other' to 'items' does not conflict on 'other'") {
+        UiFrameInput before;
+        before.key_spaces["other"].selection = make_int_pick("other", {10}, "panel_b");
+        before.key_spaces["other"].selection_seq = 1;
+        before.key_spaces["items"].selection = make_int_pick("items", {1}, "panel_a");
+        before.key_spaces["items"].selection_seq = 1;
+        before.selections = {
+            {"panel_b", {{"space", "other"}, {"key", 10}}},
+            {"panel_a", {{"space", "items"}, {"key", 1}}},
+        };
+
+        UiFrameInput now = before;
+        // Panel B now selects in "items"; "other" stays unchanged in key_spaces.
+        now.key_spaces["items"].selection = make_int_pick("items", {20}, "panel_b");
+        now.key_spaces["items"].selection_seq = 2;
+        now.selections["panel_b"] = {{"space", "items"}, {"key", 20}};
+
+        CHECK_FALSE(selection_space_changed(
+            before.key_spaces, before.selections, now.key_spaces, now.selections, "other"));
+        CHECK(selection_space_changed(
+            before.key_spaces, before.selections, now.key_spaces, now.selections, "items"));
+
+        // An uncontested pick write on "other" survives filter_published_outputs.
+        UiPickWrite pw;
+        pw.space = "other";
+        pw.fields = {{"key", 2}};
+        std::vector<UiStateWrite> state_writes{{"derived_other", 42}};
+        std::vector<UiPickWrite> pick_writes{pw};
+        std::optional<UiPickWrite> pick_write = pw;
+        std::vector<UiCursorWrite> cursor_writes;
+        std::vector<UiCommandCall> commands;
+        std::size_t commands_queued = 0;
+
+        const auto res = filter_published_outputs(
+            make_dispatch_snapshot(before),
+            make_dispatch_snapshot(now),
+            {}, {}, {"other"}, nullptr,
+            state_writes, pick_writes, pick_write, cursor_writes, commands, commands_queued);
+        CHECK_FALSE(res.dropped_effects);
+        CHECK_FALSE(res.dropped_picks);
+        CHECK_FALSE(res.key_space_conflict);
+        CHECK(pick_writes.size() == 1);
+        CHECK(state_writes.size() == 1);
+        CHECK(res.skipped_mask_spaces.count("items") == 1);
+        CHECK(res.skipped_mask_spaces.count("other") == 0);
+    }
+
+    SUBCASE("string-key CPU selection with hover-only GPU mask produces no false conflict") {
+        UiFrameInput before;
+        UiPickData str_pick;
+        str_pick.space = "items";
+        str_pick.key = UiPickKey::from_string("alpha");
+        str_pick.keys = {*str_pick.key};
+        before.key_spaces["items"].selection = str_pick;
+        before.key_spaces["items"].selection_seq = 1;
+
+        UiFrameInput now = before;
+        auto hover_mask = std::make_shared<caliper_pick::MaskSnapshot>();
+        hover_mask->version = 1;
+        hover_mask->count = 0;
+        hover_mask->hovered = 3;
+        hover_mask->capacity = 32;
+        hover_mask->bits = {0u};
+        now.key_spaces["items"].mask = hover_mask;
+
+        CHECK_FALSE(selection_space_changed(
+            before.key_spaces, before.selections, now.key_spaces, now.selections, "items"));
+    }
+
+    SUBCASE("string-key CPU selection detects non-empty GPU mask conflict and checks mixed int keys (R2-F3)") {
+        // String-only CPU selection conflicts with a later non-empty GPU region selection.
+        {
+            UiFrameInput before;
+            UiPickData str_pick;
+            str_pick.space = "items";
+            str_pick.key = UiPickKey::from_string("alpha");
+            str_pick.keys = {*str_pick.key};
+            before.key_spaces["items"].selection = str_pick;
+            before.key_spaces["items"].selection_seq = 1;
+
+            UiFrameInput now = before;
+            auto gpu_mask = std::make_shared<caliper_pick::MaskSnapshot>();
+            gpu_mask->version = 1;
+            gpu_mask->count = 1;
+            gpu_mask->capacity = 32;
+            gpu_mask->bits = {1u << 4};
+            now.key_spaces["items"].mask = gpu_mask;
+
+            CHECK(selection_space_changed(
+                before.key_spaces, before.selections, now.key_spaces, now.selections, "items"));
+        }
+
+        // Mixed string + integer CPU selection matches mirrored integer keys and rejects mismatches.
+        {
+            UiFrameInput before;
+            UiPickData mixed;
+            mixed.space = "items";
+            mixed.key = UiPickKey::from_string("alpha");
+            mixed.keys = {
+                UiPickKey::from_string("alpha"),
+                UiPickKey::from_int(2),
+                UiPickKey::from_int(5),
+                UiPickKey::from_int(-1),
+            };
+            before.key_spaces["items"].selection = mixed;
+            before.key_spaces["items"].selection_seq = 1;
+
+            UiFrameInput now_match = before;
+            auto mask_match = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask_match->version = 1;
+            mask_match->count = 2;
+            mask_match->capacity = 32;
+            mask_match->bits = {(1u << 2) | (1u << 5)};
+            now_match.key_spaces["items"].mask = mask_match;
+            CHECK_FALSE(selection_space_changed(
+                before.key_spaces, before.selections, now_match.key_spaces, now_match.selections, "items"));
+
+            UiFrameInput now_mismatch = before;
+            auto mask_mismatch = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask_mismatch->version = 1;
+            mask_mismatch->count = 2;
+            mask_mismatch->capacity = 32;
+            mask_mismatch->bits = {(1u << 2) | (1u << 6)};
+            now_mismatch.key_spaces["items"].mask = mask_mismatch;
+            CHECK(selection_space_changed(
+                before.key_spaces, before.selections, now_mismatch.key_spaces, now_mismatch.selections, "items"));
+
+            UiFrameInput now_count = before;
+            auto mask_count = std::make_shared<caliper_pick::MaskSnapshot>();
+            mask_count->version = 1;
+            mask_count->count = 1;
+            mask_count->capacity = 32;
+            mask_count->bits = {1u << 2};
+            now_count.key_spaces["items"].mask = mask_count;
+            CHECK(selection_space_changed(
+                before.key_spaces, before.selections, now_count.key_spaces, now_count.selections, "items"));
+        }
+    }
+
+    SUBCASE("duplicate integer keys in CPU selection match deduplicated GPU mask count") {
+        UiFrameInput before;
+        before.key_spaces["items"].selection = make_int_pick("items", {2, 2, 5, 2});
+        before.key_spaces["items"].selection_seq = 1;
+
+        UiFrameInput now = before;
+        auto mask = std::make_shared<caliper_pick::MaskSnapshot>();
+        mask->version = 1;
+        mask->count = 2;
+        mask->capacity = 32;
+        mask->bits = {(1u << 2) | (1u << 5)};
+        now.key_spaces["items"].mask = mask;
+
+        CHECK_FALSE(selection_space_changed(
+            before.key_spaces, before.selections, now.key_spaces, now.selections, "items"));
+    }
+}
+
+TEST_CASE("ui_piece: live params.get reads and cursor_writes drop atomically (F6, F7)") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+
+    SUBCASE("external edit to read param drops state_writes, cursor_writes, and commands atomically") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_param_cursor", "live_param_cursor", R"luau(
+return { draw = function(_ctx: UiContext)
+    local gain = params.get("gain") or 0
+    ui.text("Gain " .. tostring(gain))
+    if state.get("emit") then
+        state.set("scaled", gain * 10)
+        cursor.set({ step = 7 })
+        cmd.run("run.set_param", { gain = gain })
+    end
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.panel_id = "param_panel";
+        input.states = {{"emit", false}};
+        input.params = {{"gain", 2.0}, {"unused", 1.0}};
+        input.cursor.has_history = true;
+        input.cursor.steps = {1, 5, 7, 10};
+        input.cursor.step = 5;
+        input.cursor.live = false;
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+        const auto publish = [&] {
+            return draw_live_until(draw, [](const auto& f) { return f.published; });
+        };
+
+        REQUIRE(publish().published);
+
+        // Mutate read param "gain" mid-flight: state_writes, cursor_writes, and commands all drop.
+        input.states["emit"] = true;
+        REQUIRE_FALSE(draw().published);
+        input.params["gain"] = 3.0;
+        const auto dropped = publish();
+        CHECK(dropped.state_writes.empty());
+        CHECK(dropped.cursor_writes.empty());
+        CHECK(dropped.commands.empty());
+        CHECK(dropped.commands_queued == 0);
+
+        // Mutate only unread param "unused": all outputs survive.
+        REQUIRE_FALSE(draw().published);
+        input.params["unused"] = 99.0;
+        const auto kept = publish();
+        CHECK(wrote(kept, "scaled"));
+        REQUIRE(kept.cursor_writes.size() == 1);
+        CHECK(kept.cursor_writes.front().step == 7);
+        REQUIRE(kept.commands.size() == 1);
+        CHECK(kept.commands.front().args["gain"] == 3.0);
+    }
+
+    SUBCASE("stop and restart cancel active scan cleanly without leaking pending scan state (F7)") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_cancel_scan", "live_cancel_scan", R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local stage = (state.get("scan_stage") :: number?) or 0
+    if stage < 2 then
+        state.set("scan_stage", stage + 1)
+        cmd.run("run.eval", { stage = stage })
+        ui.scan_progress(stage, 2)
+        return
+    end
+    state.set("done_stage", stage)
+    ui.text("Done")
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.states = {{"active", false}};
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        // Complete Stage 0 (scan_stage = 1 staged) and start Stage 1.
+        input.states["active"] = true;
+        REQUIRE_FALSE(draw().published);
+        const auto s0 = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        });
+        REQUIRE(s0.commands.size() == 1);
+        CHECK(s0.commands.front().args["stage"] == 0);
+
+        // Stop and restart while Stage 1 is in flight; scan_ and pending_scan_ must clear cleanly.
+        host.stop();
+        host.restart();
+
+        const auto after_restart = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan;
+        });
+        REQUIRE(after_restart.commands.size() == 1);
+        CHECK(after_restart.commands.front().args["stage"] == 0);
+    }
+}
+
+TEST_CASE("ui_piece: live multi-stage scan records per-dependency first-touch baselines without false reset (R2-F2)") {
+    using namespace caliper_ui;
+    PanelSurface surface;
+
+    auto make_pick = [](std::string space, std::int64_t key) {
+        UiPickData pk;
+        pk.space = std::move(space);
+        pk.key = UiPickKey::from_int(key);
+        pk.keys = {*pk.key};
+        pk.index = key;
+        return pk;
+    };
+
+    SUBCASE("changes to untouched key, param, and key space between Stage 0 and Stage 1 complete without reset") {
+        UiPanelHost host{UiPanelHost::Mode::Live};
+        UiFrameLimits limits;
+        limits.quality_frame_ms = 0;
+        host.set_piece("live_multistage_baseline", "live_multistage_baseline", R"luau(
+return { draw = function(_ctx: UiContext)
+    local active = state.get("active") :: boolean
+    if not active then
+        ui.text("Idle")
+        return
+    end
+    local stage = (state.get("scan_stage") :: number?) or 0
+    if stage == 0 then
+        local ka = state.get("k_a") :: number
+        state.set("scan_stage", 1)
+        state.set("seen_a", ka)
+        cmd.run("run.eval", { stage = 0 })
+        ui.scan_progress(1, 3)
+        return
+    elseif stage == 1 then
+        local kb = state.get("k_b") :: number
+        local pb = params.get("p_b") or 0
+        local sel = picks.selection("ks_b")
+        local sel_key = if sel and sel.key then sel.key else -1
+        state.set("scan_stage", 2)
+        state.set("seen_b", kb)
+        state.set("seen_p", pb)
+        state.set("seen_ks", sel_key)
+        cmd.run("run.eval", { stage = 1 })
+        ui.scan_progress(2, 3)
+        return
+    end
+    local seen_a = state.get("seen_a") :: number
+    local seen_b = state.get("seen_b") :: number
+    local seen_p = state.get("seen_p") :: number
+    local seen_ks = state.get("seen_ks") :: number
+    state.set("summary", seen_a * 1000 + seen_b * 10 + seen_p + seen_ks)
+    ui.text("Done")
+end }
+)luau", limits);
+
+        UiFrameInput input;
+        input.panel_id = "live_scan_baseline_panel";
+        input.run = "run_a";
+        input.states = {{"active", false}, {"k_a", 1}, {"k_b", 10}};
+        input.params = {{"p_b", 1.0}};
+        input.key_spaces["ks_b"].selection = make_pick("ks_b", 1);
+        input.key_spaces["ks_b"].selection_seq = 1;
+
+        const auto draw = [&] {
+            surface.begin({3, 3}, false);
+            ++input.frame;
+            auto out = host.draw({12, 12}, {300, 250}, input, {});
+            surface.end();
+            REQUIRE_MESSAGE(out.error.ok(), out.error.message);
+            return out;
+        };
+
+        REQUIRE(draw_live_until(draw, [](const auto& f) { return f.published; }).published);
+
+        // Dispatch Stage 0 with k_b=10, p_b=1.0, ks_b=1.
+        input.states["active"] = true;
+        REQUIRE_FALSE(draw().published);
+
+        // Before Stage 0 finishes (so Stage 1 will be dispatched with the updated values),
+        // update k_b, p_b, and ks_b externally. Stage 0 never touched any of them.
+        input.states["k_b"] = 20;
+        input.params["p_b"] = 2.0;
+        input.key_spaces["ks_b"].selection = make_pick("ks_b", 3);
+        input.key_spaces["ks_b"].selection_seq = 2;
+
+        // Stage 0 completes and immediately dispatches Stage 1 with k_b=20, p_b=2.0, ks_b=3.
+        const auto s0 = draw_live_until(draw, [](const auto& f) {
+            return f.held_mark && f.held_stage.id == caliper::LoadStageId::scan && !f.commands.empty();
+        });
+        REQUIRE(s0.commands.size() == 1);
+        CHECK(s0.commands.front().args["stage"] == 0);
+
+        // Stage 1 completes, records first-touch baselines (20, 2.0, 3), and dispatches Final without resetting!
+        int stage0_count = 1;
+        int stage1_count = 0;
+        const auto done = draw_live_until(draw, [&](const auto& f) {
+            for (const auto& cmd : f.commands) {
+                if (cmd.name == "run.eval") {
+                    if (cmd.args["stage"] == 0) ++stage0_count;
+                    if (cmd.args["stage"] == 1) ++stage1_count;
+                }
+            }
+            return f.published;
+        });
+        CHECK(stage0_count == 1);
+        CHECK(stage1_count == 1);
+        REQUIRE(wrote(done, "summary"));
+        for (const auto& w : done.state_writes) {
+            if (w.id == "seen_b") CHECK(w.value == 20);
+            if (w.id == "seen_p") CHECK(w.value == 2.0);
+            if (w.id == "seen_ks") CHECK(w.value == 3);
+            if (w.id == "summary") CHECK(w.value == 1000 + 200 + 2 + 3);
+        }
+    }
+
+    SUBCASE("editing a Stage-1 first-touch dependency after Stage 1 invalidates the scan cleanly") {
+        UiStagedScan scan;
+        UiFrameInput stage0_in;
+        stage0_in.run = "run_a";
+        stage0_in.states = {{"k_a", 1}, {"k_b", 10}};
+        stage0_in.params = {{"p_b", 1.0}};
+        stage0_in.key_spaces["ks_b"].selection = make_pick("ks_b", 1);
+        stage0_in.key_spaces["ks_b"].selection_seq = 1;
+
+        scan.record_stage(make_dispatch_snapshot(stage0_in), {"k_a"}, {}, {}, {{"stage", 1}});
+
+        // Edit k_b, p_b, ks_b between Stage 0 and Stage 1 before Stage 1 touches them.
+        UiFrameInput stage1_in = stage0_in;
+        stage1_in.states["k_b"] = 20;
+        stage1_in.params["p_b"] = 2.0;
+        stage1_in.key_spaces["ks_b"].selection = make_pick("ks_b", 3);
+        stage1_in.key_spaces["ks_b"].selection_seq = 2;
+
+        CHECK_FALSE(staged_scan_stale(scan, make_dispatch_snapshot(stage1_in)));
+        scan.record_stage(make_dispatch_snapshot(stage1_in), {"k_b"}, {"p_b"}, {"ks_b"}, {{"stage", 2}, {"seen_b", 20}});
+        CHECK_FALSE(staged_scan_stale(scan, make_dispatch_snapshot(stage1_in)));
+
+        // Mutating k_b after Stage 1 read it must invalidate.
+        UiFrameInput after_kb = stage1_in;
+        after_kb.states["k_b"] = 30;
+        CHECK(staged_scan_stale(scan, make_dispatch_snapshot(after_kb)));
+
+        // Mutating p_b after Stage 1 read it must invalidate.
+        UiFrameInput after_pb = stage1_in;
+        after_pb.params["p_b"] = 3.0;
+        CHECK(staged_scan_stale(scan, make_dispatch_snapshot(after_pb)));
+
+        // Mutating ks_b after Stage 1 read it must invalidate with key_space_conflict.
+        UiFrameInput after_ks = stage1_in;
+        after_ks.key_spaces["ks_b"].selection = make_pick("ks_b", 4);
+        after_ks.key_spaces["ks_b"].selection_seq = 3;
+        bool ks_conflict = false;
+        std::set<std::string> changed;
+        CHECK(staged_scan_stale(scan, make_dispatch_snapshot(after_ks), &ks_conflict, &changed));
+        CHECK(ks_conflict);
+        CHECK(changed.count("ks_b") == 1);
+    }
 }

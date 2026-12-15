@@ -34,7 +34,7 @@ EXPECT = json.loads((V32 / "invalid" / "expect.json").read_text())
 
 
 def test_the_frames_are_there():
-    assert len(VALID) == 202                       # the golden frames of tests/fixtures/wire_v3/v3_2
+    assert len(VALID) == 203                       # the golden frames of tests/fixtures/wire_v3/v3_2
     types = {w.decode_frame((FIXTURES / f"{n}.bin").read_bytes()).type for n in VALID}
     assert {0x70, 0x71, 0x72, 0x73, 0x74, 0x78, 0x79, 0x7A, 0x7B, 0x80, 0x81, 0x82} <= types
     msgs = [w.decode((FIXTURES / f"{n}.bin").read_bytes()) for n in VALID]
@@ -1075,3 +1075,131 @@ def test_full_size_texture_parts_keep_the_storage_buffer_limit():
     metadata["split"]["parts"] = 33
     with pytest.raises(w.MessageError, match="from 2 to 32"):
         w.decode(w.encode_frame(w.MsgType.RESOURCE, metadata, sections))
+
+
+# ---------------------------------------------------------------------------
+# audio live view kind (Kind.AUDIO = 9, capability "audio")
+# ---------------------------------------------------------------------------
+def test_audio_golden_snapshot_and_live_minor():
+    snap = _d("audio_snapshot")
+    assert isinstance(snap, w.Snapshot)
+    assert snap.kind == w.Kind.AUDIO == 9
+    assert snap.view == "speech_audio"
+    assert snap.sample_rate == 16000
+    assert snap.data_view == {}
+    assert snap.data.dtype == w.DType.F32 and snap.data.shape == (4, 2)
+    assert snap.data.array().tolist() == [[0.5, -0.5], [0.5, -0.5], [-0.5, 0.5], [-0.5, 0.5]]
+    assert snap.stats == [-0.5, 0.5, 0.5]
+    assert snap.stamp.array().tolist() == [1200, 1763200000123456789]
+    # Live frames keep minor 1 (MINOR) while 3.2 stays draft.
+    live_buf = w.encode(snap)
+    live_frame = w.decode_frame(live_buf)
+    assert live_frame.minor == w.MINOR == 1
+    assert w.decode(live_buf).sample_rate == 16000
+
+
+def test_audio_views_and_snapshot_validation():
+    assert w.CAP_AUDIO == "audio"
+    assert (w.AUDIO_MIN_RATE_HZ, w.AUDIO_MAX_RATE_HZ) == (8000, 192000)
+    assert (w.AUDIO_MAX_CHANNELS, w.AUDIO_MAX_FRAMES) == (2, 16760832)
+    assert w.AUDIO_MAX_FRAMES * 4 == w.RESOURCE_MAX_BYTES
+
+    def audio_view(sample_rate=16000, frames=1600, channels=2, default=None,
+                   source_name="samples", dtype="f32", dim0="frame", dim1="channel"):
+        entry = {
+            "id": 1,
+            "name": "speech_audio",
+            "kind": int(w.Kind.AUDIO),
+            "sample_rate": sample_rate,
+            "sources": [{"name": source_name, "dtype": dtype, "dims": [
+                {"name": dim0, "size": frames},
+                {"name": dim1, "size": channels},
+            ]}],
+        }
+        if default is not None:
+            entry["default"] = default
+        return entry
+
+    # Valid mono/stereo entries at boundary rates and max frame budgets.
+    for entry in (
+        audio_view(8000, 1, 1, default={}),
+        audio_view(192000, w.AUDIO_MAX_FRAMES, 1, default={}),
+        audio_view(48000, w.AUDIO_MAX_FRAMES // 2, 2, default={}),
+        audio_view(16000, 320, 2, default=None),
+    ):
+        decoded = w.decode(w.encode(w.Views([entry], "clp-1-aaaaaa")))
+        assert decoded.views[0]["sample_rate"] == entry["sample_rate"]
+        assert w.resolve_data_view(entry, None) == {}
+        assert w.resolve_data_view(entry, {}) == {}
+        assert w.payload_layout(entry, {}) == {"extent": [], "axes": [], "tile": None}
+
+    # Any non-empty data_view on an audio view is refused with bad_data_view.
+    valid_v = audio_view(default={})
+    for bad_dv in ({"source": "samples"}, {"index": {"frame": [0, 10]}}, {"budget": {"max_extent": 128}}, []):
+        with pytest.raises(w.MessageError) as exc:
+            w.resolve_data_view(valid_v, bad_dv)
+        assert exc.value.code == w.ERR_BAD_DATA_VIEW
+
+    # Invalid VIEWS entries for kind 9 are refused with bad_request.
+    bad_views = [
+        audio_view(sample_rate=True, default={}),
+        audio_view(sample_rate=7999, default={}),
+        audio_view(sample_rate=192001, default={}),
+        audio_view(sample_rate=16000.0, default={}),
+        audio_view(frames=0, default={}),
+        audio_view(frames=w.AUDIO_MAX_FRAMES + 1, channels=1, default={}),
+        audio_view(frames=w.AUDIO_MAX_FRAMES // 2 + 1, channels=2, default={}),
+        audio_view(channels=0, default={}),
+        audio_view(channels=3, default={}),
+        audio_view(source_name="data", default={}),
+        audio_view(dtype="i16", default={}),
+        audio_view(dim0="time", default={}),
+        audio_view(dim1="ch", default={}),
+        audio_view(default={"source": "samples"}),
+    ]
+    missing_sr = audio_view(default={})
+    del missing_sr["sample_rate"]
+    bad_views.append(missing_sr)
+    for bad_entry in bad_views:
+        _refused(w.encode_frame(w.MsgType.VIEWS, {"views": [bad_entry]}))
+
+    # Invalid SNAPSHOT frames for kind 9 are refused with bad_request.
+    pcm = np.zeros((4, 2), dtype=np.float32)
+
+    def snap_frame(meta_override=None, arr=pcm, encoding=w.Encoding.RAW):
+        meta = {
+            "sub": 1, "view": "speech_audio", "seq": 1, "stamp_ns": 100,
+            "kind": int(w.Kind.AUDIO), "data_view": {}, "sample_rate": 16000,
+            "stats": [-0.5, 0.5, 0.25],
+        }
+        if meta_override:
+            for k, v in meta_override.items():
+                if v is None:
+                    meta.pop(k, None)
+                else:
+                    meta[k] = v
+        sec = w.Section.from_array("data", arr)
+        if encoding != w.Encoding.RAW:
+            sec = w.Section("data", sec.dtype, sec.shape, sec.data, encoding=encoding)
+        return w.encode_frame(w.MsgType.SNAPSHOT, meta, [sec])
+
+    # Optional stats omitted is valid.
+    assert w.decode(snap_frame({"stats": None})).stats == []
+    # Valid mono snapshot.
+    mono = w.decode(snap_frame(arr=np.zeros((8, 1), dtype=np.float32)))
+    assert mono.data.shape == (8, 1) and mono.sample_rate == 16000
+
+    for bad_frame in (
+        snap_frame({"sample_rate": None}),
+        snap_frame({"sample_rate": True}),
+        snap_frame({"sample_rate": 7999}),
+        snap_frame({"sample_rate": 192001}),
+        snap_frame({"stats": [0.0, 1.0]}),
+        snap_frame({"stats": [None, 1.0, 0.5]}),
+        snap_frame(arr=np.zeros((4, 2), dtype=np.int32)),
+        snap_frame(arr=np.zeros((4,), dtype=np.float32)),
+        snap_frame(arr=np.zeros((0, 1), dtype=np.float32)),
+        snap_frame(arr=np.zeros((4, 3), dtype=np.float32)),
+        snap_frame(encoding=w.Encoding.ARROW_IPC),
+    ):
+        _refused(bad_frame)

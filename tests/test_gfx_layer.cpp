@@ -387,6 +387,9 @@ TEST_CASE("gfx layer: a bad draw refuses the whole frame and leaves the target u
         f.render(std::move(list));
         CHECK_MESSAGE(s.gfx.submit(std::move(f)) == 0, why);
         CHECK_MESSAGE(has(s.gfx.last_error(), why), s.gfx.last_error());
+        CHECK(s.gfx.last_use(s.color) == 1);
+        CHECK(s.gfx.last_use(s.instances) == 1);
+        CHECK(s.gfx.last_use(s.pipeline) == 1);
         CHECK(s.gfx.submitted().size() == recorded);    // nothing reached the backend
         CHECK(s.gfx.texture_bytes(s.color) == before);   // the clear did not run
     };

@@ -84,7 +84,7 @@ DEMOS: tuple[dict[str, object], ...] = (
         "summary": "50-step Stable Diffusion 1.5 capture with 18 U-Net activation slabs, clean-image x0 previews, cross-attention maps, DAAM word attribution, and a LoRA fine-tune.",
         "bundled_path": "",
         "repository": "https://github.com/AhmedKhan-GH/caliper-stable-diffusion",
-        "commit": "424f29915e6b0a110e955c1e0fafe5385097c63b",
+        "commit": "9ed1b974f305408330ace30eeb30dd503495d9da",
         "caliper_min": "b8f42403b",
         "python_version": "3.12",
         "install_args": ["-e", "."],

@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=schema.json
+title: Node Editor plan page
+kind: page
+source: design/node-editor.md
+ref: main
+summary: The Milestone M19 plan page design/node-editor.md specifying the off-by-default Blueprint v4 node graph editor in Caliper App.
+not_features:
+- Library Comparison
+- Three-Step Build Plan
+entries:
+- heading: Purpose and Production Reference
+  item: View and edit an open Version 4 blueprint instrument as a left-to-right node graph sharing one Session document with the Builder Canvas and Side Chat.
+  ids:
+  - SPC-10
+- heading: Node Library and Build Integration
+  item: Integrate Nelarius/imnodes under third_party/imnodes as a private CMake target with thread-local context and Dear ImGui 1.92.9 support.
+  ids:
+  - SPC-10
+- heading: Vendored Source and CMake Target
+  item: Compile caliper_imnodes into caliper_builder_pane with frame-thread RAII context binding and 16-bit ImDrawIdx compatibility.
+  ids:
+  - SPC-10
+- heading: Feature Gate and Access
+  item: Gate the Graph view and Command-G shortcut behind CALIPER_NODE_EDITOR (off by default) inside Build mode.
+  ids:
+  - SPC-10
+- heading: Blueprint Nodes and Edges
+  item: Project Version 4 blueprint records into typed nodes and pins with screen rectangles exposed for offscreen UI testing.
+  ids:
+  - SPC-10
+- heading: Graph Nodes
+  item: Render catalog origins, blueprint sources and operator steps, state variables, controls, GPU programs, piece instances, panels, and scene entities as nodes.
+  ids:
+  - SPC-10
+- heading: Graph Edges
+  item: Map all eight Blueprint v4 connection mechanisms between typed output and input pins.
+  ids:
+  - SPC-10
+- heading: Lossless Blueprint Round-Trip
+  item: Persist user-dragged node coordinates in root Blueprint::x["node_editor"] while keeping untouched sections and read-only blueprints clean.
+  ids:
+  - SPC-10
+- heading: Undo, Redo, and Saved Instruments
+  item: Route every graph edit and coalesced drag gesture through BuilderPort onto the shared workspace Undo/Redo stack and saved-instrument save workflow.
+  ids:
+  - SPC-10
+  - SPC-41
+- heading: Live Instrument View
+  item: Display live catalog metadata, step cursor state, runtime state values, and GPU program status through public Session and BuilderPort views.
+  ids:
+  - SPC-10

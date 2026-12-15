@@ -112,6 +112,9 @@ struct HubOptions {
     // 3.1: forward viewers' CONTROL to the producer of their session. Off by
     // default: every CONTROL is then answered `forbidden` (--allow-control).
     bool allow_control = false;
+    // 3.2 draft: advertise "audio" and forward CALIPER_NET_KIND_AUDIO views and
+    // snapshots to peers that negotiate "audio". Off by default.
+    bool allow_audio = false;
 
     // Bounds. Each is documented in docs/python/hub-setup.md.
     size_t max_viewers = 256;          // viewer connections

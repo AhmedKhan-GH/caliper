@@ -1319,6 +1319,78 @@ Json resolve_data_view(const OfferDesc& offer, const Json& request, size_t serie
     return out;
 }
 
+#ifdef __linux__
+std::optional<CudaPlan> cuda_heatmap(const SourceDesc& src, int64_t kind, const Json& resolved,
+                                     int32_t colormap, std::optional<double> vmin,
+                                     std::optional<double> vmax, bool raw) {
+    if (kind != CALIPER_NET_KIND_HEATMAP) return {};
+    for (auto* key : {"index", "reduce"}) {
+        const auto* selection = resolved.find(key);
+        if (selection && selection->size()) return {};
+    }
+    const auto layout = compute_layout(src, kind, resolved);
+    for (size_t axis = 0; axis < layout.axes.size(); ++axis) {
+        const auto& a = layout.axes.at(axis);
+        int64_t count = 0, size = 0;
+        a.find("count")->get_i64(&count);
+        a.find("size")->get_i64(&size);
+        if (count != size) return {};  // Keep the host adaptive pooling rules.
+    }
+    CudaPlan plan;
+    auto& s = plan.meta;
+    s.shape = layout.extent;
+    s.colormap = colormap;
+    range_flags(vmin, vmax, &s.flags, &s.vmin, &s.vmax);
+    if (raw) s.flags |= CALIPER_NET_SNAP_RAW;
+    s.stats.resize(2);
+    if (layout.tile_cols) {
+        const auto& tile = resolved.find("tile")->as_string();
+        plan.slot.tile_axis = std::find(src.dims.begin(), src.dims.end(), tile) - src.dims.begin();
+        plan.slot.rows = layout.tile_rows;
+        plan.slot.cols = layout.tile_cols;
+    }
+    return plan;
+}
+
+CudaPlan cuda_points(const TensorView& xyz, const TensorView* aux, const PointsOptions& opts, int32_t cmap) {
+    const auto n = xyz.shape[0];
+    if (n <= 0) throw std::invalid_argument("points: empty point set");
+    const bool labels = aux && !aux->empty();
+    if (labels && aux->numel() != n) throw std::invalid_argument("points: aux count does not match point count");
+    if (opts.classes && (*opts.classes < 1 || !labels))
+        throw std::invalid_argument("points: classes requires labels and a positive class count");
+    CudaPlan plan;
+    plan.slot.kind = CudaSlot::Kind::Points;
+    auto& s = plan.meta;
+    s.kind = CALIPER_NET_KIND_POINTS;
+    s.shape = {n, 3};
+    s.points_dims = xyz.shape[1];
+    s.has_aux = labels;
+    s.label_count = opts.classes.value_or(0);
+    s.colormap = cmap;
+    if (labels && !opts.classes) range_flags(opts.vmin, opts.vmax, &s.flags, &s.vmin, &s.vmax);
+    s.stats.resize(8);
+    return plan;
+}
+
+CudaPlan cuda_histogram(const TensorView& tensor, const HistogramOptions& opts) {
+    if (opts.bins < 1 || opts.bins > static_cast<int>(CALIPER_NET_MAX_BINS))
+        throw std::invalid_argument("histogram: bins must be in [1, 65536]");
+    if (tensor.empty()) throw std::invalid_argument("histogram: empty tensor");
+    if ((opts.min && !std::isfinite(*opts.min)) || (opts.max && !std::isfinite(*opts.max)) ||
+        (opts.min && opts.max && *opts.min > *opts.max))
+        throw std::invalid_argument("histogram: invalid range");
+    CudaPlan plan;
+    plan.meta.kind = CALIPER_NET_KIND_HISTOGRAM;
+    plan.meta.shape = {opts.bins};
+    plan.meta.stats.resize(2);
+    plan.slot.kind = CudaSlot::Kind::Histogram;
+    plan.slot.minimum = opts.min;
+    plan.slot.maximum = opts.max;
+    return plan;
+}
+#endif
+
 PreparedSnapshot apply_data_view(const TensorView& cpu, const SourceDesc& src, int64_t kind,
                                  const Json& resolved, int32_t colormap, std::optional<double> vmin,
                                  std::optional<double> vmax, bool raw, const TensorView* aux_cpu,

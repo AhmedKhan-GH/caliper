@@ -954,11 +954,14 @@ int l_ui_avail_size(lua_State* state) {
 
 int l_ui_text_impl(lua_State* state, bool muted, bool mono) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
-    self->require_frame(state);
+    self->require_frame(state, /*reserve_text=*/false);
     self->before_ui_or_plot_call(state);
     self->consume_widget(state);
     std::size_t len = 0;
     const char* s = luaL_checklstring(state, 1, &len);
+    // A long text without wrapping draws only its visible lines, as Dear ImGui does, thus it reserves
+    // only those; a wrapped text reserves every byte.
+    self->reserve_host_bytes(state, self->active_backend->text_bytes(std::string_view(s, len), mono));
     self->active_backend->text(std::string_view(s, len), muted, mono);
     return 0;
 }

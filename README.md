@@ -37,6 +37,8 @@ Caliper connects to a PyTorch model while the model trains or generates. Its vie
 
 An instrument is a set of views and controls that Caliper App can open and connect to a live run. A build of current `main` includes the [MNIST demo and its instruments](#mnist). An agent can also build an instrument from a description while the model runs.
 
+New developers can start at [Getting Started](docs/introduction/getting-started.md) for installation, a first live run, a first instrument, and the documentation map.
+
 ## Capabilities
 
 - **Live GPU Views** can draw activations, weights, and gradients from GPU memory while the model runs. See [Zero-Copy Tensors](docs/python/zero-copy-tensors.md).
@@ -44,6 +46,8 @@ An instrument is a set of views and controls that Caliper App can open and conne
 - **GPU Programs:** Sandboxed GPU programs compute new views from live model tensors. Projections, filters and derived measures run on the GPU, next to the data. See [GPU Programs](docs/agents/gpu-programs.md).
 - **Steering and Intervention** lets you clamp features, patch activations, and trace attributions while the model runs. The script applies interventions at step boundaries. See [Interpretation](docs/agents/interpretation.md).
 - **Linked Views** update together when you select a digit or change the step in Class Separation. See [Interactive Views](docs/examples/mnist.md#interactive-views).
+
+The side chat governs agent edits with four approval modes: **Ask**, **Accept edits**, **Read only**, and **Allow all**. Caliper App stores those modes and per-command rules in `agent-permissions.json` inside the app-data folder and reloads edits from disk automatically. When an external edit changes that file, the side chat shows a `PERMISSIONS` change notice with **Dismiss**, **End**, and **Revoke**. See [Side Chat](docs/agents/side-chat.md#modes) for mode rules and file format.
 
 ## Data Path
 
@@ -60,18 +64,18 @@ On Apple Silicon, the script passes the PyTorch matrix directly to `caliper.show
 
 For the network route, start `caliper serve --assets` with the path to the installed `caliper/_web` directory. Open the viewer URL that the hub prints. Call `caliper.connect()` in the training script before you publish views. Caliper Py reduces the matrix on the GPU when the data view requires it. A full `float32` matrix within the view budget can pass through unchanged. Caliper Py copies the snapshot to host memory.
 
-The hub relays the snapshot over WebSocket with the Caliper Net protocol. Caliper Web connects to `/v3/stream` and uses WebGPU or Canvas 2D to draw views. Open the viewer in a browser on the same machine because the hub listens only on `127.0.0.1`. See [Caliper Net](docs/reference/wire-protocol.md), [Hub Streams](docs/web/hub-streaming.md), and [System Architecture](docs/development/system-architecture.md).
+The hub relays the snapshot over WebSocket with the Caliper Net protocol. Caliper Web connects to `/v3/stream` and uses WebGPU or Canvas 2D to draw views. The hub and `caliper.serve()` listen only on `127.0.0.1`, thus local browsers connect directly while remote hosts use `ssh -L`. A local SSH forward (`ssh -L`) connects a remote Linux or NVIDIA GB10 host with CUDA to Caliper App or Caliper Web. See [Caliper Net](docs/reference/wire-protocol.md), [Hub Streams](docs/web/hub-streaming.md), and [System Architecture](docs/development/system-architecture.md).
 
 ## Platforms
 
-Caliper runs on Apple Silicon Macs, and Caliper Web runs in a browser. The [platform registry](registry/offerings.toml) lists Windows with NVIDIA CUDA in preparation and Linux on arm64 as planned.
+Caliper App runs on Apple Silicon Macs, and Caliper Web runs in a browser. Linux `aarch64` supports headless CUDA streaming through `caliper._netio` and `libcaliper_cpp.so`, verified on NVIDIA GB10. On integrated Linux GPUs, context-free `libcuda.so.1` probes enforce shared-pool memory budgets after cgroup limits, while desktop views on Linux stay in preparation. The [platform registry](registry/offerings.toml) tracks Windows with NVIDIA CUDA and native desktop parity.
 
 | Platform | Graphics and Compute | Status |
 |---|---|---|
 | Apple Silicon Mac, macOS 14 Sonoma or later | Metal | Supported |
 | Web browser (Caliper Web) | WebGPU and Canvas 2D | Supported |
 | Windows with an NVIDIA GPU | Vulkan and CUDA | In preparation |
-| Linux on arm64 | — | Planned |
+| Linux on arm64 | CUDA (headless Python and C++ streams) | Supported (headless) |
 
 ## Installation
 
@@ -134,7 +138,7 @@ caliper setup examples
 
 Open Caliper App and go to Home. Press `F4`, select `quickstart.py` from the list, and press Enter to attach.
 
-The script allows two minutes to attach, the same wait as the [MNIST script in app mode](python/caliper/examples/mnist.py#L452). Training starts when you attach or when the wait ends. The views update when Caliper Py publishes new snapshots. See [Script Attachment](docs/python/script-attachment.md) and [Network Streaming](docs/python/network-streaming.md).
+The script allows two minutes to attach, the same wait as the [MNIST script in app mode](python/caliper/examples/mnist.py#L452). Training starts when you attach or when the wait ends. On Linux with CUDA or on a CPU-only machine, replace `"mps"` with `"cuda"` or `"cpu"` and call `caliper.serve()`. The views update when Caliper Py publishes new snapshots. See [Script Attachment](docs/python/script-attachment.md) and [Network Streaming](docs/python/network-streaming.md).
 
 ## Examples
 
@@ -156,7 +160,7 @@ The demo includes five instruments. Class Separation, Stroke Evidence, Spatial R
 
 Class Separation projects 512 test digits onto a 2-D orthonormal plane. The Grand Tour projection uses each digit's 10 softmax probabilities or centered logits. Drag a class axis to rotate the projection and inspect how the classes separate.
 
-Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail** to see the digit's path across steps. Select a cell in the confusion matrix to inspect digits with the corresponding true and predicted classes. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
+Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail** to see the path of the digit across steps. Select a cell in the confusion matrix to inspect digits with those true and predicted classes. Scalar charts backfill recorded series history from step 0 and append new values as steps advance. Use the step control to inspect retained steps alongside the batch accuracy and loss curves.
 
 <p align="center">
   <img src="docs/assets/readme/class-separation.webp" width="100%" alt="Class Separation at step 400 during a class 3 axis drag. The inspector shows test digit 259, a 6 that the model predicts as 0.">
@@ -164,7 +168,7 @@ Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail*
 
 #### Stroke Evidence
 
-Stroke Evidence uses the live model to evaluate digits that you draw or stamp on a 28 by 28 pixel pad. The pad queues new edits and can discard a reply if newer input is ready. Accepted replies update the linked panels with class probabilities and the responses of `conv1`, `conv2`, `pool1`, `fc1`, and `fc2`. The Stroke Evidence map shows the target class probability at each position of the gray square.
+Stroke Evidence evaluates live model inputs that you draw, erase, or stamp on a 28 by 28 pixel pad. Live evaluation uses `history = 0`, thus panels always show the newest reply while cached `run.eval` replies preserve their evaluated step. The pad queues new edits and discards an older reply if newer input arrives. Accepted replies update the linked panels with class probabilities and the responses of `conv1`, `conv2`, `pool1`, `fc1`, and `fc2`. The Stroke Evidence map shows the target class probability at each position of the gray square.
 
 <p align="center">
   <img src="docs/assets/readme/stroke-evidence.webp" width="100%" alt="Stroke Evidence at step 400. With the brush still on a partial 7, the model predicts 7 with 95.2 percent probability. The other panels show the layer activations and evidence map.">
@@ -208,18 +212,19 @@ For a source build, put `uv` on `PATH`. From the repository root, run this comma
 
 On Home, select **Demos**, then select **Stable Diffusion**. If **Update** appears, select it when you use the private Python environment. If a source build needs the update, run `./cmake-build-release/caliper demo update stable-diffusion --accept-license` from the repository root.
 
-Select **Launch** to open **Model 3D** in the demo workspace. Start inference separately in the demo environment. For the default macOS installation, run these commands.
+Select **Launch** to open **Model 3D** in the demo workspace. Caliper App starts only the shipped MNIST demo, thus it opens the workspace and shows the script path. Start the capture from the demo repository folder with its virtual environment:
 
 ```sh
 . "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh"
-caliper-diffusion --live --with-daam --no-export --wait-viewer 30 --hold-seconds 60
+cd "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/repo"
+python scripts/capture.py --with-daam --no-export
 ```
 
-Return to Home and press `F4`. Paste the printed stream URL into **Sessions** and select **Attach link** before the viewer wait ends. Return to Home and launch **Stable Diffusion** again. Use the workspace tabs to switch between **Model 3D** and **Word Attribution**.
+Attach to the live stream in **Sessions** (`F4`) without a demo relaunch. Open **Word Attribution** from **Instruments** during or after capture, because both instruments share one workspace capture.
 
 The 50-step Stable Diffusion 1.5 capture includes 51 U-Net evaluations. Model 3D shows 18 slabs for the input and U-Net activations, with a clean-image `x0` preview. Each slab shows its channel count and resolution. Use the scrub bar to select an evaluation. Word Attribution shows DAAM maps for the prompt words from the same capture.
 
-For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/424f29915e6b0a110e955c1e0fafe5385097c63b/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
+For a PNG capture, use the [pinned screenshot launcher](https://github.com/AhmedKhan-GH/caliper-stable-diffusion/blob/9ed1b974f305408330ace30eeb30dd503495d9da/README.md#live-inference-stream) with the current `main` executable as `--caliper-bin`.
 
 <p align="center">
   <img src="docs/assets/examples/stable-diffusion.jpg" width="100%" alt="Model 3D in Caliper App with the Stable Diffusion 1.5 U-Net. The view shows channel L2 norms on 18 slabs and shows 12 skip links. The scrub bar is at evaluation 51 of 51. The coral reef preview is at the lower left.">

@@ -1188,12 +1188,10 @@ UiRegionResult UiGestureStore::step_lasso(
                 } else {
                     const float dx = cx - entry.vertices.back().first;
                     const float dy = cy - entry.vertices.back().second;
-                    if (dx * dx + dy * dy >= kLassoDecimateSq) {
-                        res.lasso_vertices_attempted = entry.vertices.size() + 1;
-                        if (entry.vertices.size() < limits::kGestureLassoVerticesMax) {
-                            entry.vertices.emplace_back(cx, cy);
-                            appended = true;
-                        }
+                    if (dx * dx + dy * dy >= kLassoDecimateSq &&
+                        entry.vertices.size() < limits::kGestureLassoVerticesMax) {
+                        entry.vertices.emplace_back(cx, cy);
+                        appended = true;
                     }
                 }
             }
