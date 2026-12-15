@@ -12,8 +12,10 @@
 #include <caliper_builder/session/program_host.h>
 #include <caliper_builder/session/runner_commands.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -45,12 +47,10 @@ struct Mix {
     }
 };
 
-// The workspace pieces that the blueprint's programs pin, once each.
-std::vector<std::pair<std::string, std::uint32_t>> workspace_pins(const blueprint::Blueprint& bp) {
-    std::set<std::pair<std::string, std::uint32_t>> pins;
-    for (const blueprint::Program& p : bp.programs)
-        if (p.piece && p.piece->from == blueprint::PieceFrom::workspace) pins.insert({p.piece->name, p.piece->version});
-    return {pins.begin(), pins.end()};
+bool has_workspace_pins(const blueprint::Blueprint& bp) {
+    return std::any_of(bp.programs.begin(), bp.programs.end(), [](const blueprint::Program& p) {
+        return p.piece && p.piece->from == blueprint::PieceFrom::workspace;
+    });
 }
 
 // The sources whose kept value at the cursor a bound text reads (blueprint_annotations.cpp): the
@@ -74,23 +74,70 @@ std::vector<std::string> bound_text_sources(const blueprint::Blueprint& bp) {
 // app's folder form.
 class PageSnapshotWrite final : public DeferredResult {
 public:
-    PageSnapshotWrite(PageSnapshot snapshot, std::string workspace, std::vector<std::pair<std::string, std::uint32_t>> pins)
-        : snapshot_(std::move(snapshot)), workspace_(std::move(workspace)), pins_(std::move(pins)) {}
+    PageSnapshotWrite(PageSnapshot snapshot, std::string workspace, std::shared_ptr<const blueprint::Blueprint> pinned_blueprint,
+                      std::string known_blueprint)
+        : snapshot_(std::move(snapshot)), workspace_(std::move(workspace)), pinned_blueprint_(std::move(pinned_blueprint)),
+          known_blueprint_(std::move(known_blueprint)) {}
 
     json write() const override {
         json out = page_snapshot_json(snapshot_);
-        if (snapshot_.blueprint_text) {
-            std::vector<SnapshotPiece> pieces;
-            for (const auto& [name, version] : pins_) pieces.push_back(workspace_snapshot_piece(workspace_, name, version));
-            out["blueprint"]["pieces"] = snapshot_pieces_json(pieces);
+        if (!pinned_blueprint_) return out;
+
+        const PieceLibrary& library = PieceLibrary::builtin();
+        const blueprint::Blueprint& bp = *pinned_blueprint_;
+        std::map<std::pair<std::string, std::uint32_t>, FoundPiece> pins;
+        for (const blueprint::Program& program : bp.programs) {
+            if (!program.piece || program.piece->from != blueprint::PieceFrom::workspace) continue;
+            const blueprint::PieceRef& ref = *program.piece;
+            auto [it, inserted] = pins.try_emplace({ref.name, ref.version});
+            if (!inserted && !it->second.error) continue;
+            FoundPiece found = resolve_viewer_piece(library, workspace_, bp, program);
+            // A file set travels once when at least one program has permission to read it.
+            if (inserted || !found.error || found.error.code == caliper_codes::kProgramNeedsReview) it->second = std::move(found);
         }
+
+        Mix version;
+        version.str(snapshot_.blueprint_version);
+        std::vector<SnapshotPiece> pieces;
+        pieces.reserve(pins.size());
+        for (auto& [key, found] : pins) {
+            SnapshotPiece piece;
+            piece.name = key.first;
+            piece.version = key.second;
+            piece.error = std::move(found.error);
+            if (!piece.error) {
+                // Use the same parsed piece and files that passed the pin and review checks.
+                piece.manifest = blueprint::piece_to_toml(found.piece);
+                if (piece.manifest.empty())
+                    piece.error = Error(programs::kPieceBadManifest, "The verified piece manifest could not be written.");
+                else
+                    piece.files = std::move(found.piece.files);
+            }
+            version.str(piece.name);
+            version.u64(piece.version);
+            if (piece.error) {
+                version.str(piece.error.code);
+                version.str(piece.error.message);
+                version.str(piece.error.where);
+            } else {
+                version.str(found.piece.hash);
+            }
+            pieces.push_back(std::move(piece));
+        }
+        const std::string effective = version.hex();
+        out["blueprint_version"] = effective;
+        if (effective == known_blueprint_)
+            out.erase("blueprint");
+        else
+            out["blueprint"]["pieces"] = snapshot_pieces_json(pieces);
         return out;
     }
 
 private:
     const PageSnapshot snapshot_;
     const std::string workspace_;
-    const std::vector<std::pair<std::string, std::uint32_t>> pins_;
+    const std::shared_ptr<const blueprint::Blueprint> pinned_blueprint_;
+    const std::string known_blueprint_;
 };
 
 }  // namespace
@@ -103,7 +150,7 @@ struct PageSnapshotCache {
     bool staged = false;
     std::string text;
     std::string version;
-    std::vector<std::pair<std::string, std::uint32_t>> pins;
+    bool has_workspace_pins = false;
     std::vector<std::string> text_sources;
     std::map<std::string, std::pair<std::uint64_t, std::shared_ptr<const PanelData>>> panels;
     // The runner's last list: a frame never waits on the runner, thus while a start holds its lock the last
@@ -128,12 +175,13 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
         cursor.step = s->get<std::int64_t>();
     }
     const ChainContext chain{nullptr, nullptr, cursor.step, cursor.live};
-    const std::string text = blueprint::to_snapshot_text(saved);
+    std::string text = blueprint::to_snapshot_text(saved);
     Mix b;
     b.str(text);
     snap.blueprint_version = b.hex();
-    const bool send_blueprint = str_arg(args, "known_blueprint") != snap.blueprint_version;
-    if (send_blueprint) snap.blueprint_text = text;
+    const std::string known_blueprint = str_arg(args, "known_blueprint");
+    const bool pinned = has_workspace_pins(saved);
+    if (pinned || known_blueprint != snap.blueprint_version) snap.blueprint_text = std::move(text);
     const std::uint64_t revision = catalog->revision();
     Mix m;
     m.str(snap.blueprint_version);
@@ -149,13 +197,13 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
             f.panels.push_back(std::make_shared<const PanelData>(resolve_panel(saved, p.id, *store, options.resolve, &sources, &chain)));
         if (!cursor.live) f.page_step = cursor.step;
         snap.frame = std::move(f);
-    } else if (!send_blueprint) {
+    } else if (!snap.blueprint_text) {
         return CommandOutput::ok(page_snapshot_json(snap));
     }
+    std::shared_ptr<const blueprint::Blueprint> pinned_blueprint;
+    if (pinned) pinned_blueprint = std::make_shared<const blueprint::Blueprint>(std::move(saved));
     CommandOutput out = CommandOutput::ok(json::object());
-    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace,
-                                                       send_blueprint ? workspace_pins(saved)
-                                                                      : std::vector<std::pair<std::string, std::uint32_t>>{});
+    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace, std::move(pinned_blueprint), known_blueprint);
     return out;
 }
 
@@ -190,13 +238,13 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         Mix m;
         m.str(c.text);
         c.version = m.hex();
-        c.pins = workspace_pins(*bp);
+        c.has_workspace_pins = has_workspace_pins(*bp);
         c.text_sources = bound_text_sources(*bp);
         c.panels.clear();
     }
     snap.blueprint_version = c.version;
-    const bool send_blueprint = str_arg(args, "known_blueprint") != c.version;
-    if (send_blueprint) snap.blueprint_text = c.text;
+    const std::string known_blueprint = str_arg(args, "known_blueprint");
+    if (c.has_workspace_pins || known_blueprint != c.version) snap.blueprint_text = c.text;
 
     // The frame's version: everything that the frame holds, read without resolving anything.
     const CursorState cursor = history.cursor();
@@ -298,7 +346,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     }
     snap.frame_version = m.hex();
     if (str_arg(args, "known_frame") == snap.frame_version) {
-        if (!send_blueprint) return CommandOutput::ok(page_snapshot_json(snap));
+        if (!snap.blueprint_text) return CommandOutput::ok(page_snapshot_json(snap));
     } else {
         PageFrame f;
         f.catalog_revision = revision;
@@ -340,9 +388,10 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         f.notices = std::move(notices);
         snap.frame = std::move(f);
     }
+    std::shared_ptr<const blueprint::Blueprint> pinned_blueprint;
+    if (c.has_workspace_pins) pinned_blueprint = std::shared_ptr<const blueprint::Blueprint>(d, bp);
     CommandOutput out = CommandOutput::ok(json::object());
-    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace,
-                                                       send_blueprint ? c.pins : std::vector<std::pair<std::string, std::uint32_t>>{});
+    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace, std::move(pinned_blueprint), known_blueprint);
     return out;
 }
 

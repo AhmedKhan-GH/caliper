@@ -855,6 +855,22 @@ FoundPiece resolve_blueprint_pin(const PieceLibrary& library, const std::string&
     return resolve_blueprint_pin(library, WorkspaceFolderPieces(workspace), blueprint, pin);
 }
 
+FoundPiece resolve_viewer_piece(const PieceLibrary& library, const std::string& workspace,
+                                const blueprint::Blueprint& blueprint, const blueprint::Program& program) {
+    if (!program.piece)
+        return {fail(caliper_codes::kBlueprintMissingKey, "The program has no piece pin.", "piece"), {},
+                blueprint::PieceFrom::library, {}};
+
+    FoundPiece found = resolve_blueprint_pin(library, workspace, blueprint, *program.piece);
+    if (found.error) return {std::move(found.error), {}, program.piece->from, {}};
+
+    std::string_view hash = found.piece.hash;
+    if (hash.compare(0, 7, "sha256:") == 0) hash.remove_prefix(7);
+    const cp::Verdict review = cp::check_provenance(blueprint.provenance, blueprint::program_target(program), hash);
+    if (!review.ok()) return {fail(review.code, review.message, review.where), {}, found.from, {}};
+    return found;
+}
+
 namespace {
 
 FoundPiece resolve_for_edit(const PieceLibrary& library, const std::string& workspace, const blueprint::Blueprint& blueprint,

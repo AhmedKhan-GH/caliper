@@ -44,15 +44,14 @@
 
 namespace caliper_builder {
 
-// A saved version of a workspace piece as its folder holds it (piece_library.h,
-// workspace_piece_from_files()).
+// A workspace piece authorized for the viewer (piece_library.h, workspace_piece_from_files()).
 struct SnapshotPiece {
     std::string name;
     std::uint32_t version = 1;
     std::string manifest;
     std::map<std::string, std::string> files;
-    // Why the folder's version cannot be read, as the app's folder form answers; its texts are then
-    // empty, and the page's memory form answers the same error.
+    // The folder, pin or provenance refusal. The text fields are empty, and the page's memory form
+    // answers the same error.
     Error error;
 };
 

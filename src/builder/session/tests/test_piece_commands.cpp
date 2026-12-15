@@ -10,6 +10,7 @@
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/programs/sandbox.h>
 #include <caliper_builder/session/events.h>
+#include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/session.h>
 #include "caliper_codes.gen.h"
@@ -101,6 +102,23 @@ bool has_code(const json& messages, const std::string& code) {
     for (const json& m : messages)
         if (m.value("code", "") == code) return true;
     return false;
+}
+
+PageSnapshot read_page_snapshot(const json& reply) {
+    PageSnapshotDecode decoded = page_snapshot_from_json(reply);
+    REQUIRE_MESSAGE(decoded.ok(), decoded.why);
+    return std::move(decoded.snapshot);
+}
+
+void check_snapshot_refusal(const PageSnapshot& snapshot, const char* code) {
+    REQUIRE(snapshot.blueprint_text);
+    REQUIRE(snapshot.pieces.size() == 1);
+    const SnapshotPiece& piece = snapshot.pieces.front();
+    CHECK(piece.name == "uv_field");
+    CHECK(piece.version == 1);
+    CHECK(piece.error.code == code);
+    CHECK(piece.manifest.empty());
+    CHECK(piece.files.empty());
 }
 
 }  // namespace
@@ -776,6 +794,102 @@ TEST_CASE("pieces: a blueprint file whose pin has no hash opens, and its program
     CHECK(s->open_blueprint()->blueprint.programs[0].piece->hash.size() == 71);
     status = ok(*s, "program.status", {{"id", "field"}});
     CHECK(status["programs"][0]["state"] != "refused");
+}
+
+TEST_CASE("page.snapshot checks the workspace pin when the deferred reply is written") {
+    std::string ws;
+    auto s = piece_session("snapshot_piece_pin", &ws);
+    const std::string hash = ok(*s, "piece.update", {{"piece", uv_field()}})["hash"];
+    ok(*s, "program.create",
+       {{"id", "field"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}, {"panel", "world"}});
+
+    const std::string folder = ws + "/pieces/uv_field/1/";
+    const std::string manifest = read_text(folder + "piece.toml");
+    write_text(folder + "piece.toml", manifest + "\n# A comment outside the piece hash\n");
+    const PageSnapshot first = read_page_snapshot(ok(*s, "page.snapshot", json::object(), CommandOrigin::viewer));
+    REQUIRE(first.pieces.size() == 1);
+    const SnapshotPiece& piece = first.pieces.front();
+    CHECK_FALSE(piece.error);
+    CHECK(piece.files.at("draw.wgsl") == kFieldDraw);
+    CHECK(piece.manifest.find("outside the piece hash") == std::string::npos);
+    MemoryWorkspacePieces memory;
+    memory.put(piece.name, piece.version, piece.manifest, piece.files);
+    const FoundPiece decoded = memory.find(piece.name, piece.version);
+    REQUIRE_FALSE(decoded.error);
+    CHECK(decoded.piece.hash == hash);
+
+    const json known = {{"known_blueprint", first.blueprint_version}, {"known_frame", first.frame_version}};
+    const CommandResult deferred = invoke(*s, "page.snapshot", known, CommandOrigin::viewer);
+    REQUIRE(deferred.ok);
+    REQUIRE(deferred.deferred);
+    // Replace the stored piece with another valid file set at the same name and version.
+    blueprint::PieceParse replacement = blueprint::piece_from_toml(manifest);
+    REQUIRE(replacement.ok());
+    replacement.piece.hash.clear();
+    write_text(folder + "piece.toml", blueprint::piece_to_toml(replacement.piece));
+    write_text(folder + "draw.wgsl", std::string(kFieldDraw) + "// revised source\n");
+
+    const PageSnapshot refused = read_page_snapshot(command_result_value(deferred));
+    check_snapshot_refusal(refused, "piece.hash_mismatch");
+    CHECK(refused.blueprint_version != first.blueprint_version);
+    CHECK_FALSE(refused.frame);
+
+    write_text(folder + "piece.toml", manifest);
+    write_text(folder + "draw.wgsl", kFieldDraw);
+    const PageSnapshot repaired = read_page_snapshot(ok(*s, "page.snapshot", {{"known_blueprint", refused.blueprint_version}},
+                                                         CommandOrigin::viewer));
+    CHECK(repaired.blueprint_version == first.blueprint_version);
+    REQUIRE(repaired.pieces.size() == 1);
+    CHECK_FALSE(repaired.pieces.front().error);
+    const PageSnapshot same = read_page_snapshot(ok(*s, "page.snapshot", known, CommandOrigin::viewer));
+    CHECK_FALSE(same.blueprint_text);
+    CHECK_FALSE(same.frame);
+}
+
+TEST_CASE("page.snapshot refuses unreviewed or unpinned workspace files in both open and saved instruments") {
+    std::string ws;
+    auto s = piece_session("snapshot_piece_provenance", &ws);
+    const std::string hash = ok(*s, "piece.update", {{"piece", uv_field()}})["hash"];
+    ok(*s, "program.create",
+       {{"id", "field"}, {"piece", {{"name", "uv_field"}, {"from", "workspace"}}}, {"panel", "world"}});
+    const json saved = ok(*s, "instrument.save", {{"id", "field_view"}});
+    const std::string file = ws + "/" + saved.at("blueprint").get<std::string>();
+    blueprint::Blueprint bp = s->open_blueprint()->blueprint;
+    bp.provenance.foreign = true;
+    bp.provenance.from = "external";
+    const json named = {{"instrument", "field_view"}};
+
+    SUBCASE("Foreign workspace pin") {
+        write_text(file, blueprint::to_toml(bp));
+        ok(*s, "blueprint.new");
+        const PageSnapshot closed = read_page_snapshot(ok(*s, "page.snapshot", named, CommandOrigin::viewer));
+        CHECK_FALSE(closed.open_in_app);
+        check_snapshot_refusal(closed, "program.needs_review");
+
+        ok(*s, "instrument.open", {{"id", "field_view"}});
+        const CommandResult unreviewed = invoke(*s, "page.snapshot", named, CommandOrigin::viewer);
+        REQUIRE(unreviewed.ok);
+        REQUIRE(unreviewed.deferred);
+        REQUIRE(s->approve_foreign_piece("program:field", hash).ok());
+        const PageSnapshot prior = read_page_snapshot(command_result_value(unreviewed));
+        CHECK(prior.open_in_app);
+        check_snapshot_refusal(prior, "program.needs_review");
+        const PageSnapshot reviewed = read_page_snapshot(ok(*s, "page.snapshot", named, CommandOrigin::viewer));
+        REQUIRE(reviewed.pieces.size() == 1);
+        CHECK_FALSE(reviewed.pieces.front().error);
+        CHECK(reviewed.pieces.front().files.at("draw.wgsl") == kFieldDraw);
+    }
+
+    SUBCASE("Workspace pin with no hash") {
+        bp.provenance = {};
+        REQUIRE(bp.programs.front().piece);
+        bp.programs.front().piece->hash.clear();
+        write_text(file, blueprint::to_toml(bp));
+        ok(*s, "blueprint.new");
+        check_snapshot_refusal(read_page_snapshot(ok(*s, "page.snapshot", named, CommandOrigin::viewer)), "blueprint.missing_key");
+        ok(*s, "instrument.open", {{"id", "field_view"}});
+        check_snapshot_refusal(read_page_snapshot(ok(*s, "page.snapshot", named, CommandOrigin::viewer)), "blueprint.missing_key");
+    }
 }
 
 namespace {
