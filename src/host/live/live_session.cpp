@@ -278,28 +278,40 @@ public:
         return cuda_;
     }
 
-    std::unique_ptr<Claim> claim_cuda(uint64_t key, uint64_t after_seq, CudaSlot* out) {
+    std::unique_ptr<Claim> claim_cuda(uint64_t key, uint64_t after_seq, CudaSlot* out, std::string* error) {
+        auto fail = [&](const char* reason) -> std::unique_ptr<Claim> {
+            if (error) *error = reason;
+            return {};
+        };
         Mapped* m = find(key);
-        if (!cuda_ || !m || m->layout.slot_count == 1 || !admitted()) return {};
+        if (!cuda_ || !m || m->layout.slot_count == 1) return fail("This view cannot supply a CUDA slot.");
+        if (!admitted()) return fail("The CUDA source lost its reader lock.");
         auto* h = m->hdr;
         const uint32_t s = load_seqcst(&h->published_slot);
         const uint32_t old = load_seqcst(&h->viewer_reading_slot);
         const uint32_t prev = load_seqcst(&h->viewer_prev_slot);
-        if (s >= m->layout.slot_count || s == old || s == prev ||
-            (old != CALIPER_LIVE_SLOT_NONE && prev != CALIPER_LIVE_SLOT_NONE)) return {};
+        if (s == CALIPER_LIVE_SLOT_NONE) return {};
+        if (s >= m->layout.slot_count) return fail("Invalid published CUDA slot.");
+        if (old != CALIPER_LIVE_SLOT_NONE && prev != CALIPER_LIVE_SLOT_NONE)
+            return fail("Both CUDA slot claims are in use.");
+        if (s == old || s == prev) {
+            if (h->slot[s].seq <= after_seq) return {};
+            return fail("The published CUDA slot already has a reader claim.");
+        }
 
         std::unique_ptr<Claim> claim(new Claim{admission_, m->mapping, s});
         // Writers load reading before previous. Never reverse this transfer,
         // even when a concurrent publish invalidates the provisional claim.
         if (old != CALIPER_LIVE_SLOT_NONE) store_seqcst(&h->viewer_prev_slot, old);
         store_seqcst(&h->viewer_reading_slot, s);
-        if (load_seqcst(&h->published_slot) != s) return {};
+        if (load_seqcst(&h->published_slot) != s) return {};  // Lost the publication race. Retry next poll.
         const CaliperLiveSlotMeta meta = h->slot[s];
         if (m->kind == CALIPER_LIVE_KIND_POINTS &&
             ((meta.points_dims != 2 && meta.points_dims != 3) || meta.label_count < 0 ||
-             (meta.label_count && !m->aux_count))) return {};
-        if (meta.seq <= after_seq || meta.stats_count < 0 ||
-            (uint64_t)meta.stats_count > m->layout.stats_bytes / sizeof(float)) return {};
+             (meta.label_count && !m->aux_count))) return fail("Invalid CUDA point metadata.");
+        if (meta.stats_count < 0 || (uint64_t)meta.stats_count > m->layout.stats_bytes / sizeof(float))
+            return fail("Invalid CUDA slot statistics.");
+        if (meta.seq <= after_seq) return {};
 
         // header_ok checked all regions together against the backed mapping.
         // Only the claimed metadata can narrow the meaningful stats extent.
@@ -1097,18 +1109,28 @@ std::unique_ptr<Source> open_cuda_source(const std::string& session, const std::
 }
 
 std::unique_ptr<CudaRead> read_cuda(Source& source, uint64_t key, uint64_t after_seq,
-                                    void* stream, const CudaSubmit& submit) {
-    if (!stream || !submit) return {};
+                                    void* stream, const CudaSubmit& submit, std::string* error) {
+    if (error) error->clear();
+    auto fail = [&](const char* reason) -> std::unique_ptr<CudaRead> {
+        if (error) *error = reason;
+        return {};
+    };
+    if (!stream || !submit) return fail("A CUDA read needs a stream and a callback.");
     auto* shm = dynamic_cast<ShmSource*>(&source);
     static const Events cu;
     auto read = std::make_unique<PendingRead>(cu);
     CudaSlot slot;
-    if (!shm || !cu.supports(stream, &read->context, &slot.device)) return {};
+    if (!shm) return fail("A CUDA read needs a shared memory source.");
+    if (!cu.supports(stream, &read->context, &slot.device))
+        return fail("The CUDA stream, context or device cannot read shared slots.");
     slot.context = read->context;
-    read->claim = shm->claim_cuda(key, after_seq, &slot);
-    if (!read->claim || cu.create(&read->event, 0)) return {};
+    read->claim = shm->claim_cuda(key, after_seq, &slot, error);
+    if (!read->claim) return {};
+    if (cu.create(&read->event, 0)) return fail("CUDA could not create a completion event.");
     read->stream = stream;
-    if (!submit(slot, stream) || !read->current() || cu.record(read->event, stream)) return {};
+    if (!submit(slot, stream)) return fail("The CUDA read callback failed.");
+    if (!read->current() || cu.record(read->event, stream))
+        return fail("CUDA could not record completion for the claimed live slot.");
     read->recorded = true;
     return read;
 }

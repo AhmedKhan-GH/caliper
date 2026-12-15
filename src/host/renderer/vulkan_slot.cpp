@@ -164,9 +164,9 @@ struct VulkanSlotFrame::State {
             return false;
         }
 
-        // A5 validates the mapping and page-aligned slot starts. Import the claimed
-        // pages alone, never the mutable header or the next writer's slot. The
-        // descriptor excludes even the padding needed by the host import.
+        // A5 validates the mapping and page-aligned payload starts. Read-only
+        // import padding can include another slot's statistics. The storage
+        // descriptor exposes only the exact payload bytes to the shader.
         const size_t bytes = slot.payload.bytes;
         const auto padding = (d.host_alignment - bytes % d.host_alignment) % d.host_alignment;
         if (d.host_alignment > uint64_t(getpagesize()) || padding > slot.segment_bytes - s.byte_offset - bytes) {
@@ -437,18 +437,13 @@ std::unique_ptr<VulkanSlotFrame> VulkanSlotRenderer::read(
     const uint64_t seq = previous ? previous->slot().snapshot.seq : 0;
     // A5 owns the claim. The callback takes only metadata. No device touches
     // the payload here. Publication already awaited the producer's CUDA writes.
-    bool claimed = false;
     state->claim = caliper_live::read_cuda(*source, key, seq, stream,
         [&](const caliper_live::CudaSlot& slot, void*) {
-            claimed = true;
             state->slot = slot;
             state->slot.snapshot.map = nullptr;  // borrowed only until the next take
             return true;
-        });
-    if (!state->claim) {
-        if (claimed) error = "CUDA could not record completion for the claimed live slot.";
-        return {};
-    }
+        }, &error);
+    if (!state->claim) return {};
     return std::unique_ptr<VulkanSlotFrame>(new VulkanSlotFrame(std::move(state)));
 }
 
