@@ -104,10 +104,11 @@ struct NewShm {
     }
 };
 
-// Session-file paths held by open clients of THIS process: a second concurrent
-// client (tests) gets "<pid>-<token>.json" instead of clobbering "<pid>.json".
+#ifdef __APPLE__
+// A second client in the same process uses "<pid>-<token>.json".
 std::mutex& files_mu() { static std::mutex m; return m; }
 std::set<std::string>& files_open() { static std::set<std::string> s; return s; }
+#endif
 
 std::string default_token() {
 #ifdef __APPLE__
@@ -154,24 +155,32 @@ struct CaliperLiveClient {
     std::string          session;
     std::string          ctl_shm;
     std::string          file;               // session file path, "" without one
-    int                  file_fd = -1;       // last successful session file replacement
     SessionFile          meta;               // what the file says (views/segments refreshed)
     CaliperLiveControl*  ctl = nullptr;
     std::shared_ptr<void> control;
     std::shared_ptr<void> device;
 #ifdef __linux__
     LockFd                ctl_lock;         // producer lock, held until unlink
+    LockFd                file_lock;        // lock on the last published record
+    struct stat           pid_namespace{};
+    pid_t                 owner_pid = 0;
+#else
+    int                   file_fd = -1;      // last published record
 #endif
     CaliperLiveSegment*  rows[CALIPER_LIVE_MAX_VIEWS] = {};
     uint64_t             next_view_id = 1;
 
-    // A fork child keeps this object but does not own the session. On Linux
-    // the fork handler also takes the producer lock descriptor from the child.
+    // A fork child keeps this object. The fork handler closes its locks.
+    // A raw clone skips that handler and can give its child the same PID in
+    // another namespace, so compare the namespace when the PID matches.
     bool owner() const {
 #ifdef __linux__
-        if (ctl_lock.get() < 0) return false;
-#endif
+        struct stat current{};
+        return ctl_lock.get() >= 0 && owner_pid == getpid() &&
+               stat("/proc/self/ns/pid", &current) == 0 && same_file(pid_namespace, current);
+#else
         return ctl->client_pid == getpid();
+#endif
     }
 
     // Seqlock writer over ctl->views[] (the viewer retries a torn read).
@@ -196,7 +205,11 @@ struct CaliperLiveClient {
             meta.views.push_back(s->view_name);
             meta.segments.push_back(s->name);
         }
+#ifdef __linux__
+        write_owned_session_file(file, {}, meta, nullptr, file_lock);
+#else
         write_session_file(file, meta, nullptr, &file_fd);
+#endif
     }
 };
 
@@ -227,6 +240,10 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
     owner->session = session;
     owner->ctl_shm = ctl_shm;
 #ifdef __linux__
+    owner->owner_pid = getpid();
+    if (stat("/proc/self/ns/pid", &owner->pid_namespace) != 0)
+        return fail<CaliperLiveClient*>(nullptr, std::string("live_client_open: PID namespace: ") +
+                                                     std::strerror(errno));
     // Remove a dead session of this token before the new control reserves
     // pages. On a full volume the dead session can hold the only free pages.
     if (!reclaim_shm_session(session))
@@ -285,6 +302,7 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
             return fail<CaliperLiveClient*>(nullptr, why);
         }
         const std::string pid = std::to_string((int)getpid());
+#ifdef __APPLE__
         {
             std::lock_guard<std::mutex> lk(files_mu());
             std::string path = dir + "/" + pid + ".json";
@@ -292,19 +310,34 @@ CaliperLiveClient* caliper_live_client_open(const CaliperLiveClientDesc* desc) {
             files_open().insert(path);
             c->file = path;
         }
+#endif
         SessionFile& f = c->meta;
         f.protocol = (int32_t)CALIPER_LIVE_PROTOCOL_VERSION;
         f.pid = ctl->client_pid;
         f.proc_start_us = proc_start_us(f.pid);
 #ifdef __linux__
         f.boot = boot_id();
+        struct stat shm{}, ctl_identity{};
+        if (stat("/dev/shm", &shm) != 0 || fstat(c->ctl_lock.get(), &ctl_identity) != 0 ||
+            shm.st_dev != ctl_identity.st_dev) {
+            caliper_live_client_close(c);
+            return fail<CaliperLiveClient*>(nullptr, "live_client_open: cannot identify shared memory");
+        }
+        f.shm_dev = (uint64_t)shm.st_dev;
+        f.shm_dir_ino = (uint64_t)shm.st_ino;
+        f.control_ino = (uint64_t)ctl_identity.st_ino;
 #endif
         f.session = session;
         f.script = ctl->script;
         f.start_unix_ms = ctl->start_unix_ms;
         f.segments.assign(1, ctl_shm);
         std::string why;
-        if (!write_session_file(c->file, f, &why, &c->file_fd)) {
+#ifdef __linux__
+        const bool written = write_owned_session_file(c->file, dir + "/" + pid, f, &why, c->file_lock);
+#else
+        const bool written = write_session_file(c->file, f, &why, &c->file_fd);
+#endif
+        if (!written) {
             caliper_live_client_close(c);
             return fail<CaliperLiveClient*>(nullptr, "live_client_open: " + why);
         }
@@ -587,13 +620,19 @@ void caliper_live_client_close(CaliperLiveClient* c) {
         complete = complete && (shm_unlink(c->ctl_shm.c_str()) == 0 || errno == ENOENT);
 #endif
         if (!c->file.empty()) {
+#ifdef __linux__
+            if (complete) remove_session_file(c->file, c->meta, c->file_lock.get());
+#else
             if (complete && c->file_fd >= 0) remove_session_file(c->file, c->meta, c->file_fd);
             std::lock_guard<std::mutex> lk(files_mu());
             files_open().erase(c->file);
+#endif
         }
     }
     for (int i = 0; i < CALIPER_LIVE_MAX_VIEWS; ++i) release_row(c, i);
+#ifdef __APPLE__
     if (c->file_fd >= 0) close(c->file_fd);
+#endif
     delete c;
 }
 

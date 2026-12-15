@@ -641,34 +641,46 @@ struct CtlPeek {
     bool     ok = false;
     uint64_t magic = 0;
     int32_t  client_pid = 0;
-    int32_t  any_version_pid = 0;   // also set for a control of another protocol version; then
-                                    // segments has its rows, and the other fields are not valid
+    int32_t  any_version_pid = 0;   // identity for any version with the same table shape
+    uint32_t version = 0;
     uint64_t start_ms = 0;
     uint32_t state = 0;
     int32_t  views = 0;
     int32_t  viewer_pid = 0;
     uint64_t heartbeat_age_ns = UINT64_MAX;
-    bool     reader = false;            // Linux: a reader holds the reader lock
+#ifdef __linux__
+    bool     missing = false;
+    bool     reader = false;
+    uint64_t inode = 0;
+    LockState producer = LockState::Unknown;
+#endif
     std::vector<std::string> segments;
 };
 
 CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
     CtlPeek r;
     const uint64_t len = ctl_bytes();
-    if (!shm_size_ok(st, len)) return r;
-    void* p = mmap(nullptr, (size_t)len, PROT_READ, MAP_SHARED, fd, 0);
+    const bool full = shm_size_ok(st, len);
+#ifdef __linux__
+    if (!full) return r;
+#else
+    if (st.st_size < (off_t)sizeof(r.magic)) return r;
+#endif
+    const size_t map_len = full ? (size_t)len : sizeof(r.magic);
+    void* p = mmap(nullptr, map_len, PROT_READ, MAP_SHARED, fd, 0);
     if (p == MAP_FAILED) return r;
     const auto* c = static_cast<const CaliperLiveControl*>(p);
     r.inspected = true;
     r.magic = load_acquire(&c->magic);
     // Shared structs are append-only, so a control of another protocol version
     // with the same table shape has its PID and its rows in the same positions.
-    if (r.magic == CALIPER_LIVE_CTL_MAGIC &&
+    if (full && r.magic == CALIPER_LIVE_CTL_MAGIC &&
         c->struct_size >= sizeof(CaliperLiveControl) && c->struct_size <= len &&
         c->entry_size == sizeof(CaliperLiveViewEntry) &&
         c->max_views == CALIPER_LIVE_MAX_VIEWS && c->client_pid > 0 &&
         cstr(c->session, sizeof c->session) == session) {
         r.any_version_pid = c->client_pid;
+        r.version = c->version;
         r.ok = c->version == CALIPER_LIVE_PROTOCOL_VERSION;
         r.client_pid = r.ok ? c->client_pid : 0;
         r.start_ms = c->start_unix_ms;
@@ -689,32 +701,40 @@ CtlPeek peek_ctl(int fd, const struct stat& st, const std::string& session) {
             }
         }
     }
-    munmap(p, (size_t)len);
+    munmap(p, map_len);
     return r;
 }
 
 CtlPeek peek_ctl(const std::string& session) {
     const int fd = shm_open(ctl_name(session).c_str(), kPeekFlags, 0);
-    if (fd < 0) return {};
-    struct stat st{};
     CtlPeek result;
-    if (fstat(fd, &st) == 0) result = peek_ctl(fd, st, session);
+    if (fd < 0) {
 #ifdef __linux__
-    result.reader = result.ok && reader_lock_held(fd);
+        result.missing = errno == ENOENT;
 #endif
+        return result;
+    }
+    struct stat st{};
+    if (fstat(fd, &st) == 0 && st.st_uid == getuid()) {
+        result = peek_ctl(fd, st, session);
+#ifdef __linux__
+        result.inode = (uint64_t)st.st_ino;
+        if (result.any_version_pid > 0) result.producer = probe_owner_lock(fd);
+        result.reader = result.ok && reader_lock_held(fd);
+#endif
+    }
     close(fd);
     return result;
 }
 
+#ifdef __APPLE__
 bool same_process(const SessionFile& f) {
-#ifdef __linux__
-    if (!f.boot.empty() && !boot_id().empty() && f.boot != boot_id()) return false;
-#endif
     if (!pid_alive(f.pid)) return false;
     if (!f.proc_start_us) return true;
     const uint64_t now = proc_start_us(f.pid);
     return now == 0 || now == f.proc_start_us;
 }
+#endif
 
 void reclaim(const std::string& path, const SessionFile& f, const struct stat& identity) {
     const SessionDirectoryLock lock(path, /*wait=*/false);
@@ -728,7 +748,17 @@ void remove_stale_temp(const std::string& path, const std::string& name, size_t 
     const char* last = name.data() + name.size();
     int32_t writer = 0;
     const auto parsed = std::from_chars(first, last, writer);
-    if (parsed.ec != std::errc{} || parsed.ptr != last || writer <= 0) return;
+    if (parsed.ec != std::errc{} || writer <= 0) return;
+#ifdef __linux__
+    if (parsed.ptr != last) {
+        if (*parsed.ptr != '-') return;
+        uint64_t attempt = 0;
+        const auto extra = std::from_chars(parsed.ptr + 1, last, attempt);
+        if (extra.ec != std::errc{} || extra.ptr != last || attempt == 0) return;
+    }
+#else
+    if (parsed.ptr != last) return;
+#endif
     const SessionDirectoryLock lock(path, /*wait=*/false);
     struct stat st{};
 #ifdef __linux__
@@ -787,7 +817,8 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
 #ifdef __APPLE__
     // A dead Apple session of another protocol version stays reclaimable. Its
     // views carry that version, and the caller gives the PID of their writer.
-    const bool version_ok = h->version == CALIPER_LIVE_PROTOCOL_VERSION || pid != 0;
+    const bool version_ok = ctl && ctl->any_version_pid > 0 ? h->version == ctl->version :
+                            h->version == CALIPER_LIVE_PROTOCOL_VERSION || pid != 0;
 #else
     const bool version_ok = h->version == CALIPER_LIVE_PROTOCOL_VERSION;
 #endif
@@ -817,10 +848,6 @@ bool reclaim_view(const std::string& session, const std::string& name, int32_t p
 #endif
 }
 
-#ifdef __linux__
-enum class ControlOwner { Unknown, Alive, Dead };
-#endif
-
 bool control_is_current(const std::string& session, const struct stat& identity,
                         const CtlPeek& before) {
     const int fd = shm_open(ctl_name(session).c_str(), kPeekFlags, 0);
@@ -832,7 +859,8 @@ bool control_is_current(const std::string& session, const struct stat& identity,
     if (matches) {
         const CtlPeek now = peek_ctl(fd, current, session);
         matches = current.st_size == identity.st_size && now.inspected == before.inspected &&
-                  now.magic == before.magic && now.ok == before.ok && now.client_pid == before.client_pid && now.start_ms == before.start_ms;
+                  now.magic == before.magic && now.version == before.version &&
+                  now.any_version_pid == before.any_version_pid && now.start_ms == before.start_ms;
     }
 #else
     (void)before;
@@ -853,20 +881,6 @@ bool reclaim_orphan_view(const std::string& session, const std::string& name) {
 #endif
 
 #ifdef __linux__
-static ControlOwner control_owner(const SessionFile& record) {
-    const int fd = shm_open(ctl_name(record.session).c_str(), kPeekFlags, 0);
-    if (fd < 0) return ControlOwner::Unknown;
-    struct stat st{};
-    ControlOwner owner = ControlOwner::Unknown;
-    if (fstat(fd, &st) == 0 && st.st_uid == getuid()) {
-        const CtlPeek ctl = peek_ctl(fd, st, record.session);
-        if (ctl.ok && ctl.client_pid == record.pid && ctl.start_ms == record.start_unix_ms)
-            owner = producer_lock_held(fd) ? ControlOwner::Alive : ControlOwner::Dead;
-    }
-    close(fd);
-    return owner;
-}
-
 // The Linux rule has two parts. The object must be a complete control of this
 // session, and its producer lock must be free. No PID takes part: a PID from
 // another namespace can be absent here while its process runs.
@@ -903,7 +917,8 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     // The producer writes these identity fields once, before the name exists.
     const CtlPeek identity = peek();
     if (stale && identity.ok &&
-        (identity.client_pid != stale->pid || identity.start_ms != stale->start_unix_ms))
+        (identity.client_pid != stale->pid || identity.start_ms != stale->start_unix_ms ||
+         (stale->control_ino && stale->control_ino != (uint64_t)st.st_ino)))
         return true;   // Only the obsolete record belongs to this cleanup.
     // A name without a complete control has no proof of ownership.
     if (!identity.ok) return false;
@@ -942,19 +957,16 @@ bool reclaim_shm_session(const std::string& session, const SessionFile* stale) {
     struct stat st{};
     if (fstat(fd, &st) != 0 || st.st_uid != getuid()) { close(fd); return false; }
     const CtlPeek ctl = peek_ctl(fd, st, session);
-    if (stale && ctl.ok && (ctl.client_pid != stale->pid || ctl.start_ms != stale->start_unix_ms)) {
+    if (stale && ctl.any_version_pid > 0 &&
+        (ctl.any_version_pid != stale->pid || ctl.start_ms != stale->start_unix_ms ||
+         ctl.version != (uint32_t)stale->protocol)) {
         close(fd);
         return true;   // Only the obsolete record belongs to this cleanup.
     }
-    // A control with the Caliper magic and another protocol is still a Caliper
-    // control. Its dead producer leaves it reclaimable, as before the port.
-    const bool other_version = !ctl.ok && ctl.any_version_pid > 0 &&
-                               (stale ? ctl.any_version_pid == stale->pid : !pid_alive(ctl.any_version_pid));
-    const bool dead = other_version || (ctl.ok && (stale || !pid_alive(ctl.client_pid)));
-    const bool short_control = stale && st.st_size >= 0 &&
-                               (uint64_t)st.st_size < sizeof(CaliperLiveControl);
-    const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0) ||
-                             st.st_size == 0 || short_control;
+    // A control of another version needs the same table shape to identify its
+    // producer and views. An initialized control of unknown layout stays.
+    const bool dead = ctl.any_version_pid > 0 && (stale || !pid_alive(ctl.any_version_pid));
+    const bool reclaimable = dead || (ctl.inspected && ctl.magic == 0) || st.st_size == 0;
     if (!reclaimable || !control_is_current(session, st, ctl)) { close(fd); return false; }
 
     bool complete = true;
@@ -1126,28 +1138,41 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
     std::vector<std::string> names;
     while (dirent* de = readdir(d)) names.emplace_back(de->d_name);
     closedir(d);
+#ifdef __linux__
+    struct stat shm{};
+    const bool have_shm = stat("/dev/shm", &shm) == 0;
+#endif
     for (const auto& n : names) {
         const std::string path = dir + "/" + n;
-        const size_t tmp = n.find(".json.tmp.");
-        if (tmp != std::string::npos) {   // an interrupted atomic write
-            remove_stale_temp(path, n, tmp + 10);
+        if (n.size() < 6 || n.compare(n.size() - 5, 5, ".json") != 0) {
+            const size_t tmp = n.rfind(".json.tmp.");
+            if (tmp != std::string::npos) remove_stale_temp(path, n, tmp + 10);
             continue;
         }
-        if (n.size() < 6 || n.compare(n.size() - 5, 5, ".json") != 0) continue;
         SessionFile f;
         struct stat identity{};
         if (!read_session_file(path, &f, &identity)) continue;
-        bool live = same_process(f);
 #ifdef __linux__
-        // The producer lock overrules the PID in both directions. The PID
-        // decides only when no control of this record exists.
-        const ControlOwner owner = control_owner(f);
-        if (owner != ControlOwner::Unknown) live = owner == ControlOwner::Alive;
-#endif
+        // A lister with another /dev/shm cannot reclaim this record's views.
+        // Legacy records can prove ownership only through a matching control.
+        if (f.control_ino &&
+            (!have_shm || f.shm_dev != (uint64_t)shm.st_dev || f.shm_dir_ino != (uint64_t)shm.st_ino ||
+             (!f.boot.empty() && f.boot != boot_id()))) continue;
+        const CtlPeek c = peek_ctl(f.session);
+        const bool owned = c.any_version_pid == f.pid && c.start_ms == f.start_unix_ms &&
+                           c.version == (uint32_t)f.protocol && (!f.control_ino || c.inode == f.control_ino);
+        const LockState owner = owned ? c.producer :
+                                f.control_ino ? session_record_lock(path, identity) : LockState::Unknown;
+        if (owner == LockState::Free) reclaim(path, f, identity);
+        if (owner != LockState::Held || (!owned && !c.missing) ||
+            !session_file_matches(path, identity)) continue;
+#else
+        const bool live = same_process(f);
         if (!live) {
             reclaim(path, f, identity);
             continue;
         }
+#endif
         SessionEntry e;
         e.path = path;
         e.session = f.session;
@@ -1157,6 +1182,15 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
         e.start_unix_ms = f.start_unix_ms;
         e.view_count = (int32_t)f.views.size();
         e.views = f.views;
+#ifdef __linux__
+        e.alive = owned && c.state == CALIPER_LIVE_SESSION_OPEN;
+        e.starting = c.missing;
+        if (owned && c.ok) {
+            e.view_count = c.views;
+            e.viewed = c.reader;
+            if (e.viewed && c.viewer_pid > 0) e.viewer_pid = c.viewer_pid;
+        }
+#else
         if (f.protocol == (int32_t)CALIPER_LIVE_PROTOCOL_VERSION) {
             const CtlPeek c = peek_ctl(f.session);
             const bool owned = c.ok && c.client_pid == f.pid &&
@@ -1164,19 +1198,13 @@ bool list_sessions(const std::string& root, std::vector<SessionEntry>* out, std:
             e.alive = owned && c.state == CALIPER_LIVE_SESSION_OPEN;
             e.starting = !c.ok;   // absent or not initialised yet
             if (owned) e.view_count = c.views;
-#ifdef __linux__
-            // The reader lock decides, as it does for an attach. The PID only
-            // names the reader that holds the lock.
-            e.viewed = owned && c.reader;
-            if (e.viewed && c.viewer_pid > 0) e.viewer_pid = c.viewer_pid;
-#else
             if (owned && c.viewer_pid > 0 && c.heartbeat_age_ns < CALIPER_LIVE_ATTACH_WINDOW_NS &&
                 pid_alive(c.viewer_pid))
                 e.viewer_pid = c.viewer_pid;
-#endif
         } else {
             e.alive = true;   // its process runs; this viewer cannot attach (compatible = 0)
         }
+#endif
         out->push_back(std::move(e));
     }
     std::sort(out->begin(), out->end(), [](const SessionEntry& a, const SessionEntry& b) {
