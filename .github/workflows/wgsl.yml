@@ -4,12 +4,14 @@ on:
   push:
     branches: [main]
     paths: ['tools/shaders/caliper-wgsl/**', 'cmake/CaliperWgsl.cmake', 'tests/wgsl/**',
-            'src/host/gfx/shaders/generated/**', '.github/workflows/wgsl.yml']
+            'src/host/gfx/shaders/generated/**', 'src/host/producer/**', 'src/host/gfx/**',
+            '.github/workflows/wgsl.yml']
   pull_request:
     # A draft pull request starts no job (each job checks the draft flag), and marking it ready starts them.
     types: [opened, synchronize, reopened, ready_for_review]
     paths: ['tools/shaders/caliper-wgsl/**', 'cmake/CaliperWgsl.cmake', 'tests/wgsl/**',
-            'src/host/gfx/shaders/generated/**', '.github/workflows/wgsl.yml']
+            'src/host/gfx/shaders/generated/**', 'src/host/producer/**', 'src/host/gfx/**',
+            '.github/workflows/wgsl.yml']
   workflow_dispatch:
     inputs:
       publish:
@@ -35,8 +37,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows does not run on a pull request.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-15","platform":"macos-arm64"}]' || '[{"os":"macos-15","platform":"macos-arm64"},{"os":"windows-latest","platform":"windows-x64"}]') }}
+        # Both macOS and Windows validate caliper_wgsl on pull requests, pushes, and manual runs.
+        include:
+          - os: macos-15
+            platform: macos-arm64
+          - os: windows-latest
+            platform: windows-x64
     runs-on: ${{ matrix.os }}
     # timeout-minutes is a hang guard that stops a stuck job, not a speed bar.
     timeout-minutes: 60
@@ -77,9 +83,14 @@ jobs:
           mode: restore
       - run: ./init-submodules.sh
       - name: Configure with the library
-        run: >-
-          cmake --preset release-notorch -DCALIPER_WITH_BUILDER=OFF
-          -DCALIPER_WGSL_LIBRARY="$PWD/wgsl-out/lib/${{ runner.os == 'Windows' && 'caliper_wgsl.lib' || 'libcaliper_wgsl.a' }}"
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            wgsl_lib="$(cygpath -m "$PWD")/wgsl-out/lib/caliper_wgsl.lib"
+          else
+            wgsl_lib="$PWD/wgsl-out/lib/libcaliper_wgsl.a"
+          fi
+          cmake --preset release-notorch -DCALIPER_WITH_BUILDER=OFF \
+            -DCALIPER_WGSL_LIBRARY="$wgsl_lib"
       - name: Build and run the C test
         run: |
           cmake --build cmake-build-notorch --target caliper_wgsl_tests --parallel

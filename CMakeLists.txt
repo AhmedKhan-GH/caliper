@@ -872,6 +872,33 @@ set_target_properties(caliper PROPERTIES
 if(MSVC)
     target_compile_options(caliper PRIVATE /W3 /MP /wd4251 /wd4275)
 endif()
+if(WIN32 AND MSVC)
+    # Embed PerMonitorV2 DPI awareness, Windows 10/11 compatibility, and asInvoker UAC level.
+    # /MANIFESTUAC:NO stops link.exe from synthesizing a second <trustInfo> node during mt.exe merge.
+    target_sources(caliper PRIVATE src/host/app.manifest)
+    target_link_options(caliper PRIVATE "/MANIFESTUAC:NO")
+    set_target_properties(caliper PROPERTIES VS_GLOBAL_EnableUAC "false")
+endif()
+if(WIN32)
+    # Native console companion (`caliper.com`) beside `caliper.exe` so cmd.exe and PowerShell
+    # (PATHEXT=.COM;.EXE) run CLI commands synchronously with inherited stdio handles.
+    add_executable(caliper-cli src/host/win32_cli_launcher.cpp)
+    set_target_properties(caliper-cli PROPERTIES
+        OUTPUT_NAME caliper
+        SUFFIX ".com"
+        PDB_NAME caliper-cli
+        ARCHIVE_OUTPUT_NAME caliper-cli
+        RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:caliper>"
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+    )
+    if(MSVC)
+        target_sources(caliper-cli PRIVATE src/host/app.manifest)
+        target_compile_options(caliper-cli PRIVATE /W3 /wd4251 /wd4275)
+        target_link_options(caliper-cli PRIVATE "/MANIFESTUAC:NO" "/SUBSYSTEM:CONSOLE" "/INCREMENTAL:NO")
+        set_target_properties(caliper-cli PROPERTIES VS_GLOBAL_EnableUAC "false")
+    endif()
+endif()
 if(MSVC AND CALIPER_WITH_TORCH)
     # LIBTORCH_DIR is resolved by Dependencies.cmake (CALIPER_TORCH_DIR or the
     # shared cache entry, with separate Debug and Release entries on Windows).
