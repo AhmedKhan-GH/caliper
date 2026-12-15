@@ -49,4 +49,10 @@ inline constexpr int kLintHeapSamples = 4;
 inline constexpr std::size_t kLintHeapDriftBytes = 2048;
 
 }  // namespace limits
+
+// Shared remaining display-frame wait budget across live UI panels drawn in one frame.
+struct UiLiveFrameBudget {
+    double remaining_ms = limits::kQualityFrameMs;
+};
+
 }  // namespace caliper_ui

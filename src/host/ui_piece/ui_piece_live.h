@@ -21,7 +21,10 @@ public:
     void clear();
     bool pressed();
     bool busy() const;
-    UiPanelDrawOutput draw(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look);
+    bool ready_to_publish() const;
+    bool kick(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look);
+    UiPanelDrawOutput draw(ImVec2 min, ImVec2 max, const UiFrameInput& input, const UiLookColors& look,
+                           UiLiveFrameBudget* display_budget = nullptr);
 
     UiDiagnostic diagnostic;
     std::size_t current_memory_bytes = 0;
