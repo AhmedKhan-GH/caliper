@@ -11,7 +11,7 @@
 // Both sides draw text with ImGui and the same embedded faces, so nothing is masked. The rules, applied to each
 // panel, control and tab strip on its own (the app's rectangles) and to the rest of the area, with the one
 // color rule of color.ts (a CIELAB difference ΔE*ab of at most 2.3 and the same alpha):
-//   - the layout's rectangles of every panel and control are the app's;
+//   - the panel, control, tab and scene rectangles match the app, as do the tab and scene labels;
 //   - each program draws the recorded step with the app's numbers of draws and instances, exactly;
 //   - an interior pixel, whose 3 by 3 neighborhood is one color in both pictures, has the same color in both;
 //   - an edge pixel may differ; the edge pixels that differ and take neither side are counted and recorded
@@ -31,8 +31,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 import {
-  applySnapshot, areaPixels, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats, regionsOf, sideBySide,
-  sizeArea, summarize, WASM, type Json,
+  applySnapshot, areaPixels, captureProgramFrame, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats,
+  regionsOf, sideBySide, sizeArea, summarize, WASM, type Json,
 } from './session-page.js';
 
 const APP = process.env.CALIPER_DASHBOARD_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'draw_parity', 'dashboard_out');
@@ -57,7 +57,7 @@ test.beforeEach(({}, info) => {
     if (!fs.existsSync(path.join(APP, 'app', f))) appSideMissing(info, `needs ${f} of caliper_draw_parity_dashboard_app in ${APP}`);
 });
 
-test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in the app", async ({ page }, info) => {
+test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in the app", { tag: '@nightly' }, async ({ page }, info) => {
   test.setTimeout(240_000);
   metrics = {};
   const report = JSON.parse(fs.readFileSync(path.join(APP, 'app', 'report.json'), 'utf8')) as Json;
@@ -71,23 +71,27 @@ test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in 
   await sizeArea(page, W, H);
 
   // Every program draws the recorded step, with the app's draws and instances.
-  const appDraws: Record<string, Json> = {};
-  for (const p of report.programs as Json[]) if (p.draw) appDraws[p.id] = p.draw;
-  const wanted: { id: string; step: number }[] = Object.entries(appDraws).map(([id, d]) => ({ id, step: d.resource_step }));
+  const drawsApp: Record<string, { draws: number; instances: number; step: number }> = {};
+  const programIds = (JSON.parse(fs.readFileSync(path.join(REPO, 'tests/draw_parity/dashboard/blueprint.json'), 'utf8')).program as Json[])
+    .map((p) => p.id).sort();
+  expect((report.programs as Json[]).map((p) => p.id).sort(), 'native program IDs match the recording').toEqual(programIds);
+  for (const { id, draw } of report.programs as Json[]) {
+    expect(draw.state, `${id}: the app ran the program`).toBe('running');
+    expect(draw.resource_step, `${id}: the app drew the recorded step`).toBe(report.step);
+    expect(draw.draws, `${id}: the app drew the program`).toBeGreaterThan(0);
+    expect(Number.isInteger(draw.draws) && Number.isInteger(draw.instances)).toBe(true);
+    drawsApp[id] = { draws: draw.draws, instances: draw.instances, step: draw.resource_step };
+  }
+  const wanted = Object.entries(drawsApp).map(([id, d]) => ({ id, step: d.step }));
   await page.waitForFunction((ids) => {
     const s = JSON.parse(((globalThis as any).M.caliperStats ?? {}).page ?? '{}');
     const progs = (s.programs ?? []) as any[];
     return ids.every((w) => progs.some((p) => p.id === w.id && p.draw && p.draw.state === 'running' &&
       p.draw.resource_step === w.step && p.draw.draws > 0));
   }, wanted, { timeout: 120_000 });
-  await moreFrames(page, 3);
-  const st = await pageStats(page);
-  const drawsBrowser: Record<string, unknown> = {}, drawsApp: Record<string, unknown> = {};
-  for (const [id, d] of Object.entries(appDraws)) {
-    const mine = (st.programs as Json[]).find((p) => p.id === id)?.draw ?? {};
-    drawsApp[id] = { draws: d.draws, instances: d.instances, step: d.resource_step };
-    drawsBrowser[id] = { draws: mine.draws, instances: mine.instances, step: mine.resource_step };
-  }
+  const { web, stats: st } = await captureProgramFrame(page, drawsApp, W, H);
+  const drawsBrowser = Object.fromEntries((st.programs as Json[])
+    .map(({ id, draw }) => [id, { draws: draw.draws, instances: draw.instances, step: draw.resource_step }]));
   metrics.programs = { app: drawsApp, browser: drawsBrowser };
   expect(drawsBrowser, 'each program draws as in the app').toEqual(drawsApp);
 
@@ -98,8 +102,28 @@ test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in 
   metrics.layout = { app: layoutApp, browser: layoutWeb };
   expect(layoutWeb, 'the layout of the panels and controls').toEqual(layoutApp);
 
+  const [ax, ay] = st.area as number[];
+  const relative = (r: Json) => ({ x: r.x - ax, y: r.y - ay, w: r.w, h: r.h });
+  const tabs = (list: Json[], toArea: (r: Json) => Json) => list.map(({ path, labels, active, bar }) => ({
+    path, labels, active, bar: rect(toArea(bar)),
+  }));
+  expect(tabs(st.tabs, relative), 'the tabs and their labels').toEqual(tabs(report.tabs, (r) => r));
+  const scenePanels = Object.entries(st.panels as Record<string, Json>).filter(([, panel]) => panel.sceneRect);
+  const scenes = Object.fromEntries(scenePanels.map(([id, p]) => {
+    const { x, y, w, h } = relative(p.sceneRect);
+    return [id, [x, y, w, h]];
+  }));
+  metrics.scenes = { app: report.scenes, browser: scenes };
+  expect(scenes, 'the scenes use the app rectangles').toEqual(report.scenes);
+  const labels = (list: Json[], x: number, y: number) => list
+    .map((l) => [l.text, l.x0 - x, l.y0 - y, l.x1 - x, l.y1 - y])
+    .sort((a, b) => a.join().localeCompare(b.join()));
+  const pageLabels = Object.fromEntries(scenePanels.map(([id, p]) => [id, labels(p.labels, ax, ay)]));
+  const appLabels = Object.fromEntries(Object.entries(report.labels as Record<string, Json[]>)
+    .map(([id, list]) => [id, labels(list, 0, 0)]));
+  expect(pageLabels, 'the scene labels have the app text and boxes').toEqual(appLabels);
+
   // The pictures, region by region.
-  const web = await areaPixels(page, W, H);
   const { names, kinds, region } = regionsOf(W, H, [
     ...(report.layout as Json[]).map((l) => ({ name: l.id, kind: l.control ? 'control' : 'panel', rect: l.rect })),
     ...(report.tabs as Json[]).map((t) => ({ name: `tabs ${t.path}`, kind: 'tabs', rect: t.bar })),
@@ -114,11 +138,11 @@ test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in 
   const s = summarize(c, names, kinds, W, H);
   metrics.picture = s.picture;
   metrics.regions = s.regions;
-  console.log(`[${info.project.name}] session page: ${s.line}`);
+  console.log(`[${info.project.name}] dashboard: interior, ${s.line}`);
   expect(s.failed, 'every region within its rule').toEqual([]);
 });
 
-test("the MNIST dashboard shows a paused run in Caliper Web as in the app", async ({ page }, info) => {
+test("the MNIST dashboard shows a paused run in Caliper Web as in the app", { tag: '@nightly' }, async ({ page }, info) => {
   test.setTimeout(240_000);
   metrics = {};
   metricsName = 'session-page-paused';
@@ -165,7 +189,7 @@ test("the MNIST dashboard shows a paused run in Caliper Web as in the app", asyn
     }
     const sm = summarize(c, names, kinds, W, H);
     metrics[name] = { picture: sm.picture, regions: sm.regions, covered: st.covered };
-    console.log(`[${info.project.name}] session page ${name}: ${sm.line}`);
+    console.log(`[${info.project.name}] dashboard ${name}: interior, ${sm.line}`);
     failed.push(...sm.failed.map((f) => `${name} ${f}`));
   }
   expect(failed, 'every region of both pictures within its rule').toEqual([]);

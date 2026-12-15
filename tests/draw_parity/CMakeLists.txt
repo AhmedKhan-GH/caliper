@@ -63,7 +63,7 @@ function(caliper_draw_parity_targets)
     endif()
     # The whole dashboard: the recorded MNIST run in tests/draw_parity/dashboard,
     # drawn by the app's blueprint runtime offscreen on Metal into <build>/tests/draw_parity/dashboard_out,
-    # which web/test/draw_parity_dashboard.spec.ts compares with the browser's blueprint page
+    # which web/test/session_page_parity.spec.ts compares with the browser's blueprint page
     # (CALIPER_DASHBOARD_PARITY_DIR). Without a Metal device it exits 77, a skip.
     if(TARGET caliper_blueprint_runtime)
         add_executable(caliper_dashboard_parity_app "${_dir}/dashboard_parity_app.cpp")
@@ -79,7 +79,7 @@ function(caliper_draw_parity_targets)
 
         # UI piece parity (tests/ui_parity/ui_parity_app.cpp): renders a healthy UI piece
         # before/after interaction and a mid-plot faulting piece offscreen on Metal into
-        # <build>/tests/ui_parity/out for web/test/ui_parity.spec.ts.
+        # <build>/tests/ui_parity/out for web/test/session_ui_parity.spec.ts.
         add_executable(caliper_ui_parity_app "${CMAKE_SOURCE_DIR}/tests/ui_parity/ui_parity_app.cpp")
         target_include_directories(caliper_ui_parity_app PRIVATE "${CMAKE_SOURCE_DIR}/src/host")
         target_link_libraries(caliper_ui_parity_app PRIVATE caliper_blueprint_runtime)

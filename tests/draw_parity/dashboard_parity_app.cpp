@@ -1,5 +1,5 @@
 // caliper_dashboard_parity_app: the app's side of the pixel comparison of a whole dashboard
-// between the app and the browser's blueprint page (web/test/draw_parity_dashboard.spec.ts).
+// between the app and the browser's blueprint page (web/test/session_page_parity.spec.ts).
 //
 //   caliper_dashboard_parity_app <fixture> <pieces> <out> [--size WxH]
 //
