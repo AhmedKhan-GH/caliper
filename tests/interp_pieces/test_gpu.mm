@@ -142,6 +142,9 @@ void write_page_snapshot(const std::filesystem::path& out, const std::string& id
     cs::Panel panel;
     panel.id = id;
     panel.primitive = cs::Primitive::scene;
+    // The native reference draws only the programs. The panel's default walls add scene bounds
+    // and change the program camera from normalized coordinates to a world-space fit.
+    panel.options.scene.axes = false;
     panel.options.scene.labels = true;
     panel.options.scene.scale_bar = false;
     if (hover) panel.options.select = cs::StateWrite{"selected_node", "index", std::nullopt};
