@@ -1,0 +1,74 @@
+name: GPU Lock Probe
+on:
+  push:
+    branches: [probe/flake-415-gpu-lock]
+permissions:
+  contents: read
+jobs:
+  hidden-apps:
+    strategy:
+      fail-fast: false
+      matrix:
+        # fdab9613b: the hidden-app tests take no gpu lock. 045c5b05f: they take it.
+        revision: [fdab9613b405e577c0be487d462ac5ef08e686fc, 045c5b05ffd4b7f4da5c973c1a370c974983e7c5]
+    runs-on: macos-15
+    timeout-minutes: 170
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CALIPER_AGENT_OFFLINE: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/source-cache
+        with:
+          mode: restore
+      - run: brew install ninja uv
+      - uses: ./.github/actions/submodule-cache
+        with:
+          mode: restore
+      - run: ./init-submodules.sh
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/caliper/libtorch
+          key: libtorch-cache-macos-arm64-cpu-2.5.1
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            cmake-build-release/caliper-wgsl/source/cargo-target
+          key: caliper-wgsl-source-macos-arm64-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
+      - uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: v0.19.0
+      - run: >-
+          cmake --preset release
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+          -DCMAKE_OBJC_COMPILER_LAUNCHER=sccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=sccache
+          -DCALIPER_WGSL_FROM_SOURCE=ON
+      - run: cmake --build cmake-build-release --parallel --target caliper_app_live_tests
+      - name: Hidden App Rounds
+        run: |
+          git rev-parse HEAD
+          select=(-R '^caliper_app_' -E '^caliper_app_(route|session_hidden)$')
+          ctest --test-dir cmake-build-release -N "${select[@]}" | tail -2
+          ctest --test-dir cmake-build-release --show-only=json-v1 "${select[@]}" > tests.json
+          python3 -c 'import json; t=json.load(open("tests.json"))["tests"]; print(sum(any(p["name"]=="RESOURCE_LOCK" for p in x.get("properties",[])) for x in t), "of", len(t), "tests take the gpu lock")'
+          failed_rounds=0
+          gpu_errors=0
+          for round in 1 2 3 4 5 6; do
+            echo "Round $round"
+            if ! ctest --test-dir cmake-build-release "${select[@]}" --parallel 3 --timeout 600 --output-on-failure > round.log 2>&1; then
+              failed_rounds=$((failed_rounds + 1))
+              grep -E 'Failed|\*\*\*|MTLCommandBufferErrorDomain|excessive GPU errors' round.log | head -20
+            fi
+            grep -E 'tests passed|Total Test time' round.log
+            n=$(grep -cE 'MTLCommandBufferErrorDomain|excessive GPU errors' round.log || true)
+            gpu_errors=$((gpu_errors + n))
+          done
+          echo "Rounds 6. Failed rounds $failed_rounds. GPU error lines $gpu_errors."
