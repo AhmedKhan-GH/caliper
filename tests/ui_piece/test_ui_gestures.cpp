@@ -1744,9 +1744,14 @@ TEST_CASE("ui_gestures: both Class Separation pieces use the latest kept probe a
     CHECK(forward_cloud[4] == forward_cloud[5]);
 }
 
-TEST_CASE("ui_gestures: the Class-Axis Projection draws no trail by default") {
+TEST_CASE("ui_gestures: the Class-Axis Projection draws the trail when shared state is on") {
     ClassSeparationPiece piece(kCurrentClassAxesPiece);
     piece.frame();
+    CHECK(piece.scene.lines == 0);
+    piece.show_trail = true;
+    piece.frame();
+    CHECK(piece.scene.lines > 0);
+    piece.show_trail = false;
     piece.frame();
     CHECK(piece.scene.lines == 0);
 }

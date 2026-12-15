@@ -18,7 +18,7 @@ Linux) MNIST training run streams live tensors:
    graph in live_mnist_wired.png.
 4. Verifies via MCP while MNIST keeps advancing steps that live_curve hot-reloaded
    and streams live advancing points for both loss_history and accuracy_history,
-   Class Separation receives the Trail state, and both MNIST UI pieces stay ready.
+   the projected trail appears and disappears at a held step, and both MNIST UI pieces stay ready.
 5. Triggers Undo (Cmd+Z) and verifies live_curve reverts live, triggers Redo
    (Shift+Cmd+Z) and verifies accuracy_history returns live, triggers Save, and
    verifies the saved .blueprint.toml round-trips losslessly on disk.
@@ -31,6 +31,8 @@ CALIPER_REQUIRE_GPU=1.
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import os
 import shutil
@@ -303,13 +305,24 @@ def panel_y_bindings(bp_toml: str, panel_id: str) -> list[str]:
     raise Fail(f"panel {panel_id} not found in blueprint")
 
 
-def check_ui_panel_ready(s: AgentSession, panel_id: str) -> dict:
+def check_ui_panel_ready(s: AgentSession, panel_id: str) -> None:
     pd = s.call("panel_data", {"panel": panel_id})
     data = pd.get("data") or {}
     uip = data.get("ui_piece")
     if not isinstance(uip, dict) or uip.get("state") != "ready" or uip.get("error") is not None:
         raise Fail(f"panel {panel_id} not ready: {json.dumps(pd)[:500]}")
-    return data
+
+
+def projection_plot(s: AgentSession) -> bytes:
+    from PIL import Image
+
+    result = s.call_raw("panel_render", {"id": "class_projection", "width": 960, "height": 600})
+    image = next((item["data"] for item in result.get("content", []) if item["type"] == "image"), None)
+    if image is None:
+        raise Fail("Class-Axis Projection render did not return an image")
+    with Image.open(io.BytesIO(base64.b64decode(image))) as frame:
+        # Exclude the checkbox and controls above the plot.
+        return frame.crop((0, frame.height // 3, frame.width, frame.height)).convert("RGB").tobytes()
 
 
 def drive(args) -> dict:
@@ -398,6 +411,7 @@ def drive(args) -> dict:
         gate_enter_graph = work / "gate-enter-graph"
         gate_connect = work / "gate-connect"
         gate_wired_done = work / "gate-wired-done"
+        gate_clear_trail = work / "gate-clear-trail"
         gate_undo = work / "gate-undo"
         gate_undone = work / "gate-undone"
         gate_redo = work / "gate-redo"
@@ -423,6 +437,8 @@ def drive(args) -> dict:
             "wait 3",
             "shot live_mnist_wired",
             f"touch {gate_wired_done}",
+            f"wait-file {gate_clear_trail}",
+            "click graph:live:state:show_trail:toggle",
             f"wait-file {gate_undo}",
             "key cmd+z",
             "wait 2",
@@ -549,8 +565,13 @@ def drive(args) -> dict:
         # 3. Enable Trail in the live graph before rewiring the curve.
         if trail_enabled() is not False:
             raise Fail("Trail must start off")
+        s.call("cursor_set", {"step": initial_step})
+        check_ui_panel_ready(s, "class_projection")
+        plot_without_trail = projection_plot(s)
         gate_enter_graph.touch()
         s.until("inline Trail is on", lambda: trail_enabled() is True, 30.0)
+        if projection_plot(s) == plot_without_trail:
+            raise Fail("Enabling Trail did not change the projection plot")
         gate_connect.touch()
         s.until("Node Editor live pin drag, inline state click, and capture finished",
                 lambda: gate_wired_done.exists() or app.poll() is not None,
@@ -564,6 +585,14 @@ def drive(args) -> dict:
         y_wired = panel_y_bindings(bp_wired, "live_curve")
         if y_wired != ["loss_history", "accuracy_history"]:
             raise Fail(f"expected live_curve.bind.y == ['loss_history', 'accuracy_history'], got: {y_wired}")
+
+        if trail_enabled() is not True:
+            raise Fail("Class Separation lost the Trail state after rewiring")
+        gate_clear_trail.touch()
+        s.until("inline Trail is off", lambda: trail_enabled() is False, 30.0)
+        if projection_plot(s) != plot_without_trail:
+            raise Fail("Disabling Trail did not restore the projection plot")
+        s.call("cursor_set", {"live": True})
 
         # Verify live MNIST run stays responsive and advances >= 2 more steps after rewiring!
         step_after_wire = int((s.call("cursor_get", {}).get("cursor") or {}).get("latest") or 0)
@@ -585,9 +614,7 @@ def drive(args) -> dict:
             return by_bind
 
         wired_lines = s.until("live_curve hot-reloaded and advances both MNIST streams", advancing_dual_lines, 90.0)
-        projection = check_ui_panel_ready(s, "class_projection")
-        if (projection.get("states") or {}).get("show_trail") is not True:
-            raise Fail("Class-Axis Projection lost the Trail state after rewiring")
+        check_ui_panel_ready(s, "class_projection")
         check_ui_panel_ready(s, "digit_inspector")
 
         # 4. Trigger Undo (Cmd+Z) and verify the wire reverts live!
@@ -684,7 +711,7 @@ def drive(args) -> dict:
             "step_after_wire": step_after_wire,
             "accuracy_points": wired_lines["accuracy_history"]["count"],
             "loss_points": wired_lines["loss_history"]["count"],
-            "show_trail": True,
+            "trail_rendered": True,
             "screenshot": str(shot_dst),
             "screenshot_size": [w, h],
             "distinct_colors": distinct,
