@@ -103,7 +103,9 @@ After WELCOME, the producer sends VIEWS. On this connection the hub acts as the 
 
 ### Keepalive and Closing
 
-A peer that has received nothing for 10 seconds sends PING, and the other side answers with PONG that carries the same nonce. A peer that has received nothing for 30 seconds closes with code 4004. The protocol has its own ping because a browser cannot send WebSocket control pings.
+A peer sends PING after 10 seconds without input. The other peer answers each PING with a PONG that carries the same nonce. After 30 seconds without input, a peer closes with code 4004. The protocol has its own ping because a browser cannot send WebSocket control pings.
+
+Caliper App and Caliper Viewer also measure [round-trip time](../python/viewer.md#session-timing). They send PING after WELCOME and every 10 seconds, even when data arrives.
 
 To close, a peer sends BYE with a reason. It then closes the WebSocket with the [close code](#close-codes) that matches the reason. The code is 1000 for `normal` and `replaced`, 1001 for `shutdown`, and the code of the error for `error`.
 
@@ -188,7 +190,7 @@ A slow viewer cannot block a producer, and a connection never blocks training. T
 | `CALIPER_NET_LIMIT_RATE_HZ` | 240 | Largest `max_rate` |
 | `CALIPER_NET_MAX_QUEUED_EVENTS` | 256 | Unread events a producer keeps per connection |
 | `CALIPER_NET_HANDSHAKE_TIMEOUT_MS` | 10,000 | Wait for HELLO or WELCOME |
-| `CALIPER_NET_PING_INTERVAL_MS` | 10,000 | Silence before a PING |
+| `CALIPER_NET_PING_INTERVAL_MS` | 10,000 | Idle interval or viewer probe interval |
 | `CALIPER_NET_IDLE_TIMEOUT_MS` | 30,000 | Silence before closing |
 | `CALIPER_NET_MAX_PARAMS` | 64 | Parameters of a session (3.1) |
 | `CALIPER_NET_MAX_ACTIONS` | 64 | Actions of a session (3.1) |
