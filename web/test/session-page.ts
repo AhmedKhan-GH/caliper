@@ -98,9 +98,9 @@ export async function areaPixels(page: Page, w: number, h: number): Promise<Uint
 
 type Draws = Record<string, { step: number; draws: number; instances: number }>;
 
-/** Copies the whole instrument during a publish whose programs drew the recorded frame. */
-export async function captureProgramFrame(page: Page, draws: Draws, width: number, height: number) {
-  const shot = await page.evaluate(({ draws, width, height }) => new Promise<{ pixels: string; stats: Json }>((resolve, reject) => {
+/** Read the pixels and diagnostics from the same published draw. */
+export async function capturePageFrame(page: Page, target: { draws: Draws } | { panel: string }, width: number, height: number) {
+  const shot = await page.evaluate(({ target, width, height }) => new Promise<{ pixels: string; stats: Json }>((resolve, reject) => {
     const stats = (globalThis as any).M.caliperStats;
     const source = document.querySelector<HTMLCanvasElement>('#c')!;
     const copy = document.createElement('canvas');
@@ -112,7 +112,8 @@ export async function captureProgramFrame(page: Page, draws: Draws, width: numbe
     const restore = () => Object.defineProperty(stats, 'page', { configurable: true, enumerable: true, writable: true, value: raw });
     const timeout = window.setTimeout(() => {
       restore();
-      reject(new Error(`No frame with the app's program draws. Browser: ${JSON.stringify(last.programs)}. App: ${JSON.stringify(draws)}`));
+      const detail = 'panel' in target ? last.uiPieces?.[target.panel] : last.programs;
+      reject(new Error(`No published frame for ${JSON.stringify(target)}. Browser: ${JSON.stringify(detail)}`));
     }, 120_000);
 
     Object.defineProperty(stats, 'page', {
@@ -124,15 +125,22 @@ export async function captureProgramFrame(page: Page, draws: Draws, width: numbe
         last = JSON.parse(value);
         const frame = last.frames as number;
         if (frame === previousFrame) return;
-        const programs = new Map<string, Json>((last.programs as Json[]).map((p) => [p.id, p]));
-        const elapsed = frame - previousFrame;
-        const matched = previousFrame >= 0 && Object.entries(draws).every(([id, expected]) => {
-          const current = programs.get(id);
-          return current?.draw?.state === 'running' && current.draw.resource_step === expected.step &&
-            current.draw.draws === expected.draws && current.draw.instances === expected.instances &&
-            current.frames - (previous.get(id) ?? Infinity) === elapsed;
-        });
-        previous = new Map([...programs].map(([id, p]) => [id, p.frames]));
+        let matched: boolean;
+        if ('panel' in target) {
+          // A held draw reuses the picture but does not issue new widget or canvas calls.
+          const piece = last.uiPieces?.[target.panel];
+          matched = piece?.published || piece?.errorCard;
+        } else {
+          const programs = new Map<string, Json>((last.programs as Json[]).map((p) => [p.id, p]));
+          const elapsed = frame - previousFrame;
+          matched = previousFrame >= 0 && Object.entries(target.draws).every(([id, expected]) => {
+            const current = programs.get(id);
+            return current?.draw?.state === 'running' && current.draw.resource_step === expected.step &&
+              current.draw.draws === expected.draws && current.draw.instances === expected.instances &&
+              current.frames - (previous.get(id) ?? Infinity) === elapsed;
+          });
+          previous = new Map([...programs].map(([id, p]) => [id, p.frames]));
+        }
         previousFrame = frame;
         if (!matched) return;
 
@@ -148,7 +156,7 @@ export async function captureProgramFrame(page: Page, draws: Draws, width: numbe
         resolve({ pixels: btoa(chunks.join('')), stats: last });
       },
     });
-  }), { draws, width, height });
+  }), { target, width, height });
   return { web: new Uint8Array(Buffer.from(shot.pixels, 'base64')), stats: shot.stats };
 }
 

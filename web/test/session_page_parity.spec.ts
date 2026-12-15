@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { appSideMissing, recordParityMetrics, REPO, shotPath } from './util.js';
 import {
-  applySnapshot, areaPixels, captureProgramFrame, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats,
+  applySnapshot, areaPixels, capturePageFrame, comparePictures, MODULE_FILES, moreFrames, openSessionPage, pageStats,
   regionsOf, sideBySide, sizeArea, summarize, WASM, type Json,
 } from './session-page.js';
 
@@ -89,7 +89,7 @@ test("the MNIST dashboard draws in Caliper Web with the app's own runtime as in 
     return ids.every((w) => progs.some((p) => p.id === w.id && p.draw && p.draw.state === 'running' &&
       p.draw.resource_step === w.step && p.draw.draws > 0));
   }, wanted, { timeout: 120_000 });
-  const { web, stats: st } = await captureProgramFrame(page, drawsApp, W, H);
+  const { web, stats: st } = await capturePageFrame(page, { draws: drawsApp }, W, H);
   const drawsBrowser = Object.fromEntries((st.programs as Json[])
     .map(({ id, draw }) => [id, { draws: draw.draws, instances: draw.instances, step: draw.resource_step }]));
   metrics.programs = { app: drawsApp, browser: drawsBrowser };
