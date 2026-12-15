@@ -334,19 +334,31 @@ TEST_CASE("page.snapshot gives the open instrument and leaves out the parts that
 
 TEST_CASE("page.snapshot reads the live edge while the app cursor stays held") {
     Fixture f("page_snapshot_cursor_modes");
-    StepHistory& history = f.s->history();
+    blueprint::ParseResult parsed = blueprint::parse_toml(kInstrument);
+    REQUIRE(parsed.ok());
+    blueprint::Panel world;
+    world.id = "world";
+    world.primitive = blueprint::Primitive::scene;
+    parsed.blueprint.panels.push_back(std::move(world));
+
+    const blueprint::Piece* points = PieceLibrary::builtin().find("points", 1);
+    REQUIRE(points);
     blueprint::Program program;
     program.id = "draw";
-    program.piece.emplace();
-    program.piece->hash = "fixture";
-    history.retain_programs({program});
+    program.panel = "world";
+    program.piece = blueprint::PieceRef{points->name, points->version, points->hash, blueprint::PieceFrom::library};
+    program.bind = {{"positions", "live:emb.act"}, {"values", "live:emb.val"}};
+    parsed.blueprint.programs.push_back(program);
+    ok(*f.s, "blueprint.set_text", {{"text", blueprint::to_toml(parsed.blueprint)}});
+
+    StepHistory& history = f.s->history();
     for (const std::int64_t step : {2, 5, 9}) {
         ResourceVersion v;
         v.step = step;
         v.count = 1;
-        v.stride = 4;
-        v.bytes = std::make_shared<const std::vector<std::uint8_t>>(4, 0);
-        history.append_resource(program.id, "published", 3, {{"value", "u32", 0}}, std::move(v));
+        v.stride = 32;
+        v.bytes = std::make_shared<const std::vector<std::uint8_t>>(v.stride, 0);
+        history.append_resource(program.id, "points", 3, {}, std::move(v));
     }
     ok(*f.s, "cursor.set", {{"step", 2}});
 
@@ -551,7 +563,11 @@ TEST_CASE("page.snapshot carries only the published resources of approved draw a
     ui.name = "scores_ui";
     ui.ui = bp::Ui{4.0};
     ui.files["ui.luau"] =
-        "return { draw = function(_ctx: UiContext) ui.text(tostring(sources.resource('external'))) end }";
+        "return { draw = function(_ctx: UiContext)\n"
+        "    local name = 'dynamic_source' .. '/score'\n"
+        "    ui.text(tostring(sources.resource(name)))\n"
+        "    ui.text(tostring(sources.resource('external')))\n"
+        "end }";
     ui.hash = programs::piece_hash(ui);
 
     const auto& library = PieceLibrary::builtin();
@@ -585,7 +601,8 @@ TEST_CASE("page.snapshot carries only the published resources of approved draw a
     };
     add("ui_source", producer, bp::PieceFrom::workspace);
     add("scene_source", producer);
-    add("unrelated", producer);
+    add("dynamic_source", producer);
+    add("unreviewed", producer);
     bp::Program* inspector = add("inspector", ui);
     inspector->panel = "inspector";
     inspector->bind["external"] = "program:ui_source/score";
@@ -614,7 +631,8 @@ TEST_CASE("page.snapshot carries only the published resources of approved draw a
     publish("scene_source", "score", 3);
     publish("inspector", "score", 3);
     publish("ui_source", "score", 3);
-    publish("unrelated", "score", 3);
+    publish("dynamic_source", "score", 3);
+    publish("unreviewed", "score", 3);
     publish("inspector", "undeclared", 3);
     auto read = [&](json args) {
         return ok(*s, "page.snapshot", std::move(args), CommandOrigin::viewer);
@@ -626,20 +644,26 @@ TEST_CASE("page.snapshot carries only the published resources of approved draw a
     };
 
     CHECK(keys(read({{"cursor_step", 3}})).empty());
-    for (const bp::Program& program : blueprint.programs)
-        REQUIRE(s->approve_foreign_piece(bp::program_target(program), program.piece->hash).ok());
+    for (const bp::Program& program : blueprint.programs) {
+        if (program.id != "inspector" && program.id != "unreviewed")
+            REQUIRE(s->approve_foreign_piece(bp::program_target(program), program.piece->hash).ok());
+    }
+    CHECK(keys(read({{"cursor_step", 3}})) == std::vector<std::string>{"scene/points", "scene_source/score"});
+    REQUIRE(s->approve_foreign_piece("program:inspector", ui.hash).ok());
 
     const json approved = read({{"cursor_step", 3}});
-    CHECK(keys(approved) == std::vector<std::string>{"inspector/score", "scene/points", "scene_source/score", "ui_source/score"});
-    CHECK(approved.at("frame").at("resources").at(1).at("at").at("step") == 3);
+    REQUIRE(keys(approved) == std::vector<std::string>{"dynamic_source/score", "inspector/score", "scene/points",
+                                                       "scene_source/score", "ui_source/score"});
+    CHECK(approved.at("frame").at("resources").at(2).at("at").at("step") == 3);
     const json known = {{"cursor_step", 3}, {"known_frame", approved.at("frame_version")},
                         {"known_blueprint", approved.at("blueprint_version")}};
-    publish("unrelated", "score", 3);
+    publish("unreviewed", "score", 3);
     CHECK_FALSE(read(known).contains("frame"));
 
     // A workspace version can fail verification while the retained data and pin stay in place.
     write_text(piece_path + "/derive.wgsl", "// Changed after review.\n");
     const json refused = read(known);
     CHECK(refused.at("frame_version") != approved.at("frame_version"));
-    CHECK(keys(refused) == std::vector<std::string>{"inspector/score", "scene/points", "scene_source/score"});
+    CHECK(keys(refused) == std::vector<std::string>{"dynamic_source/score", "inspector/score", "scene/points",
+                                                   "scene_source/score"});
 }

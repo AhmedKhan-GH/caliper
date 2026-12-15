@@ -94,9 +94,14 @@ std::set<std::string> snapshot_resource_keys(const blueprint::Blueprint& bp,
         const bool first_ui = panel->primitive == blueprint::Primitive::ui && piece.ui && ui_panels.insert(panel->id).second;
         if (resolved.error) continue;
         const bool ui = first_ui && piece.files.count("ui.luau") && !piece.files.at("ui.luau").empty();
+        if (ui) {
+            // A UI script can compute a qualified resource name at draw time.
+            for (const auto& resource : published) keys.insert(resource.first);
+            return keys;
+        }
         const bool draw = piece.draw && programs::resolve_imports(piece).verdict.ok() &&
                           cameras.try_emplace(panel->id, piece.draw->camera).first->second == piece.draw->camera;
-        if (!ui && !draw) continue;
+        if (!draw) continue;
 
         for (const blueprint::Resource& resource : piece.resources)
             if (resource.publish) keys.insert(program.id + "/" + resource.id);
@@ -108,8 +113,8 @@ std::set<std::string> snapshot_resource_keys(const blueprint::Blueprint& bp,
             const auto input = std::find_if(piece.inputs.begin(), piece.inputs.end(), [&](const blueprint::PieceInput& i) {
                 return i.name == slot && i.kind == blueprint::InputKind::buffer;
             });
-            if (ui || (input != piece.inputs.end() && dependency->second->kind == blueprint::ResourceKind::buffer &&
-                       programs::check_buffer_binding(*input, dependency->second->layout).ok()))
+            if (input != piece.inputs.end() && dependency->second->kind == blueprint::ResourceKind::buffer &&
+                programs::check_buffer_binding(*input, dependency->second->layout).ok())
                 keys.insert(dependency->first);
         }
     }
