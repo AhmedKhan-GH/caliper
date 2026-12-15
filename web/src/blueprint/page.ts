@@ -4,7 +4,7 @@ import { MAX_ACTIONS_PER_FRAME, WebAudioPlayer, isBrowserAudioEnabled,
 import { CONTROL_NOT_FOUND, INSTRUMENT_NOT_FOUND, PANEL_NOT_FOUND } from '../codes.gen.js';
 import { PRODUCTS } from '../names.gen.js';
 import { HTTP_API_PREFIX } from '../versions.gen.js';
-import { LOADER_FILE } from '../wasm.js';
+import { hasAdapter, LOADER_FILE } from '../wasm.js';
 
 export interface PageCredentials { token: string; assetToken: string; origin: 'viewer' | 'ui'; audio: boolean }
 
@@ -233,8 +233,9 @@ export class BlueprintPage {
       this.showCommandError(`http.${response.status}`);
       return;
     }
-    if (!navigator.gpu) {
-      this.showWebGpuUnavailable();
+    if (!this.handle && !(await hasAdapter())) {
+      void response.body?.cancel().catch(() => {});
+      if (!this.reads.signal.aborted) this.showWebGpuUnavailable();
       return;
     }
     let text: string;
