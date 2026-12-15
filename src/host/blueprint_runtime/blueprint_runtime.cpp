@@ -597,7 +597,13 @@ caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResourc
     rd.width = rv.width;
     rd.height = rv.height;
     rd.fields.reserve(kr.fields.size());
-    for (const caliper_builder::ResourceField& rf : kr.fields) rd.fields.push_back(rf.name);
+    rd.field_components.reserve(kr.fields.size());
+    for (const caliper_builder::ResourceField& rf : kr.fields) {
+        rd.fields.push_back(rf.name);
+        const ResourceFieldShape shape = resource_field_shape(rf.type);
+        const std::uint64_t end = std::uint64_t(rf.offset) + std::uint64_t(shape.components) * 4;
+        rd.field_components.push_back(end <= rv.stride ? shape.components : 0);
+    }
 
     rd.values = nlohmann::json::array();
     if (!rv.bytes || rv.stride == 0) return rd;
@@ -620,11 +626,10 @@ caliper_ui::UiResourceData decode_ui_resource(const caliper_builder::KeptResourc
                 for (std::uint32_t w = 0; w + 4 <= stride; w += 4)
                     read_resource_scalar(bytes.data() + at + w, 'f', elem);
             } else {
-                for (const caliper_builder::ResourceField& rf : kr.fields) {
+                for (std::size_t field = 0; field < kr.fields.size(); ++field) {
+                    const caliper_builder::ResourceField& rf = kr.fields[field];
                     const ResourceFieldShape shape = resource_field_shape(rf.type);
-                    const std::uint64_t end = std::uint64_t(rf.offset) + std::uint64_t(shape.components) * 4;
-                    if (shape.components == 0 || end > stride) continue;
-                    for (std::uint32_t c = 0; c < shape.components; ++c)
+                    for (std::uint32_t c = 0; c < rd.field_components[field]; ++c)
                         read_resource_scalar(bytes.data() + at + rf.offset + 4 * c, shape.kind, elem);
                 }
             }

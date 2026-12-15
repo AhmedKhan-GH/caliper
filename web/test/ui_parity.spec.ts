@@ -1156,7 +1156,7 @@ local function draw(ctx: UiContext): ()
         error("unexpected table data")
     end
     local r = sources.resource("scores")
-    if r == nil or r.step ~= 12 or r.count ~= 2 or r.values[1].score ~= 0.75 then
+    if r == nil or r.step ~= 12 or r.count ~= 2 or r.values[1].score ~= 0.75 or r.values[1][2] ~= 0.75 then
         error("unexpected resource data")
     end
 
