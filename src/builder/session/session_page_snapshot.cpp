@@ -7,7 +7,9 @@
 #include "session_internal.h"
 
 #include <caliper_builder/blueprint/control.h>
+#include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/page_snapshot.h>
+#include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/session/program_host.h>
 #include <caliper_builder/session/runner_commands.h>
@@ -17,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <string_view>
 #include <utility>
 
 namespace caliper_builder {
@@ -69,68 +72,162 @@ std::vector<std::string> bound_text_sources(const blueprint::Blueprint& bp) {
     return {out.begin(), out.end()};
 }
 
+// Match the resources read by the draw host and the selected UI program of each panel.
+std::set<std::string> snapshot_resource_keys(const blueprint::Blueprint& bp,
+                                             const std::map<std::string, FoundPiece>& pieces) {
+    std::map<std::string, const blueprint::Resource*> published;
+    for (const auto& [id, resolved] : pieces)
+        if (!resolved.error)
+            for (const blueprint::Resource& resource : resolved.piece.resources)
+                if (resource.publish) published.emplace(id + "/" + resource.id, &resource);
+
+    std::set<std::string> keys;
+    std::map<std::string, blueprint::CameraMode> cameras;
+    std::set<std::string> ui_panels;
+    for (const blueprint::Program& program : bp.programs) {
+        if (!program.panel || !program.piece) continue;
+        const blueprint::Panel* panel = bp.find_panel(*program.panel);
+        if (!panel || (panel->primitive != blueprint::Primitive::scene && panel->primitive != blueprint::Primitive::ui))
+            continue;
+        const FoundPiece& resolved = pieces.at(program.id);
+        const blueprint::Piece& piece = resolved.piece;
+        const bool first_ui = panel->primitive == blueprint::Primitive::ui && piece.ui && ui_panels.insert(panel->id).second;
+        if (resolved.error) continue;
+        const bool ui = first_ui && piece.files.count("ui.luau") && !piece.files.at("ui.luau").empty();
+        const bool draw = piece.draw && programs::resolve_imports(piece).verdict.ok() &&
+                          cameras.try_emplace(panel->id, piece.draw->camera).first->second == piece.draw->camera;
+        if (!ui && !draw) continue;
+
+        for (const blueprint::Resource& resource : piece.resources)
+            if (resource.publish) keys.insert(program.id + "/" + resource.id);
+        for (const auto& [slot, binding] : program.bind) {
+            constexpr std::string_view prefix = "program:";
+            if (binding.compare(0, prefix.size(), prefix) != 0) continue;
+            const auto dependency = published.find(binding.substr(prefix.size()));
+            if (dependency == published.end()) continue;
+            const auto input = std::find_if(piece.inputs.begin(), piece.inputs.end(), [&](const blueprint::PieceInput& i) {
+                return i.name == slot && i.kind == blueprint::InputKind::buffer;
+            });
+            if (ui || (input != piece.inputs.end() && dependency->second->kind == blueprint::ResourceKind::buffer &&
+                       programs::check_buffer_binding(*input, dependency->second->layout).ok()))
+                keys.insert(dependency->first);
+        }
+    }
+    return keys;
+}
+
+void finish_snapshot_resources(PageSnapshot& snap, const blueprint::Blueprint& bp,
+                               const std::map<std::string, FoundPiece>& pieces) {
+    auto& resources = snap.frame->resources;
+    const auto keys = snapshot_resource_keys(bp, pieces);
+    std::uint64_t bytes = 0;
+    resources.erase(std::remove_if(resources.begin(), resources.end(), [&](const SnapshotResource& resource) {
+        if (!keys.count(resource.kept.key) || !resource.at || !resource.at->bytes ||
+            resource.at->nbytes() > kViewerResourceBytesMax - bytes)
+            return true;
+        bytes += resource.at->nbytes();
+        return false;
+    }), resources.end());
+
+    if (resources.empty()) return;
+    Mix m;
+    m.str(snap.frame_version);
+    for (const auto& [kept, at] : resources) {
+        m.str(kept.key);
+        m.i64(kept.first);
+        m.i64(kept.last);
+        m.i64(kept.versions);
+        m.u64(kept.keep);
+        m.i64(kept.stride);
+        m.u64(kept.bytes);
+        m.u64(kept.fields.size());
+        for (const ResourceField& field : kept.fields) {
+            m.str(field.name);
+            m.str(field.type);
+            m.u64(field.offset);
+        }
+        m.u64(at->serial);
+    }
+    snap.frame_version = m.hex();
+}
+
 // The snapshot as the handler hands it over, written when its text is needed. The pinned workspace
 // pieces are read from the workspace folder here, off the frame thread, through the same reads as the
 // app's folder form.
 class PageSnapshotWrite final : public DeferredResult {
 public:
     PageSnapshotWrite(PageSnapshot snapshot, std::string workspace, std::shared_ptr<const blueprint::Blueprint> pinned_blueprint,
-                      std::string known_blueprint)
+                      std::string known_blueprint, std::string known_frame)
         : snapshot_(std::move(snapshot)), workspace_(std::move(workspace)), pinned_blueprint_(std::move(pinned_blueprint)),
-          known_blueprint_(std::move(known_blueprint)) {}
+          known_blueprint_(std::move(known_blueprint)), known_frame_(std::move(known_frame)) {}
 
     json write() const override {
-        json out = page_snapshot_json(snapshot_);
-        if (!pinned_blueprint_) return out;
-
+        if (!pinned_blueprint_) return page_snapshot_json(snapshot_);
+        PageSnapshot snapshot = snapshot_;
+        const bool has_resources = snapshot.frame && !snapshot.frame->resources.empty();
         const PieceLibrary& library = PieceLibrary::builtin();
         const blueprint::Blueprint& bp = *pinned_blueprint_;
-        std::map<std::pair<std::string, std::uint32_t>, FoundPiece> pins;
+        std::map<std::string, FoundPiece> programs;
+        std::map<std::pair<std::string, std::uint32_t>, const FoundPiece*> pins;
         for (const blueprint::Program& program : bp.programs) {
-            if (!program.piece || program.piece->from != blueprint::PieceFrom::workspace) continue;
+            if (!program.piece) continue;
             const blueprint::PieceRef& ref = *program.piece;
-            auto [it, inserted] = pins.try_emplace({ref.name, ref.version});
-            if (!inserted && !it->second.error) continue;
-            FoundPiece found = resolve_viewer_piece(library, workspace_, bp, program);
+            const bool workspace_piece = ref.from == blueprint::PieceFrom::workspace;
+            if (!workspace_piece && !has_resources) continue;
+            const auto key = std::make_pair(ref.name, ref.version);
+            if (workspace_piece && !has_resources) {
+                const auto pin = pins.find(key);
+                if (pin != pins.end() && !pin->second->error) continue;
+            }
+            const auto& found = programs.emplace(program.id, resolve_viewer_piece(library, workspace_, bp, program)).first->second;
+            if (!workspace_piece) continue;
+            auto [it, inserted] = pins.try_emplace(key, &found);
             // A file set travels once when at least one program has permission to read it.
-            if (inserted || !found.error || found.error.code == caliper_codes::kProgramNeedsReview) it->second = std::move(found);
+            if (!inserted && it->second->error &&
+                (!found.error || found.error.code == caliper_codes::kProgramNeedsReview)) it->second = &found;
         }
 
-        Mix version;
-        version.str(snapshot_.blueprint_version);
-        std::vector<SnapshotPiece> pieces;
-        pieces.reserve(pins.size());
-        for (auto& [key, found] : pins) {
-            SnapshotPiece piece;
-            piece.name = key.first;
-            piece.version = key.second;
-            piece.error = std::move(found.error);
-            if (!piece.error) {
-                // Use the same parsed piece and files that passed the pin and review checks.
-                piece.manifest = blueprint::piece_to_toml(found.piece);
-                if (piece.manifest.empty())
-                    piece.error = Error(programs::kPieceBadManifest, "The verified piece manifest could not be written.");
-                else
-                    piece.files = std::move(found.piece.files);
+        if (!pins.empty()) {
+            Mix version;
+            version.str(snapshot.blueprint_version);
+            for (const auto& [key, found] : pins) {
+                const auto& [name, revision] = key;
+                SnapshotPiece piece;
+                piece.name = name;
+                piece.version = revision;
+                piece.error = found->error;
+                if (!piece.error) {
+                    piece.manifest = blueprint::piece_to_toml(found->piece);
+                    if (piece.manifest.empty()) {
+                        piece.error = Error(programs::kPieceBadManifest, "The verified piece manifest could not be written.");
+                        for (auto& [id, candidate] : programs)
+                            if (candidate.from == blueprint::PieceFrom::workspace &&
+                                candidate.piece.name == name && candidate.piece.version == revision)
+                                candidate.error = piece.error;
+                    }
+                }
+                version.str(piece.name);
+                version.u64(piece.version);
+                if (piece.error) {
+                    version.str(piece.error.code);
+                    version.str(piece.error.message);
+                    version.str(piece.error.where);
+                } else {
+                    version.str(found->piece.hash);
+                }
+                snapshot.pieces.push_back(std::move(piece));
             }
-            version.str(piece.name);
-            version.u64(piece.version);
-            if (piece.error) {
-                version.str(piece.error.code);
-                version.str(piece.error.message);
-                version.str(piece.error.where);
+            snapshot.blueprint_version = version.hex();
+            if (snapshot.blueprint_version == known_blueprint_) {
+                snapshot.blueprint_text.reset();
             } else {
-                version.str(found.piece.hash);
+                for (SnapshotPiece& piece : snapshot.pieces)
+                    if (!piece.error) piece.files = pins.at({piece.name, piece.version})->piece.files;
             }
-            pieces.push_back(std::move(piece));
         }
-        const std::string effective = version.hex();
-        out["blueprint_version"] = effective;
-        if (effective == known_blueprint_)
-            out.erase("blueprint");
-        else
-            out["blueprint"]["pieces"] = snapshot_pieces_json(pieces);
-        return out;
+        if (has_resources) finish_snapshot_resources(snapshot, bp, programs);
+        if (snapshot.frame_version == known_frame_) snapshot.frame.reset();
+        return page_snapshot_json(snapshot);
     }
 
 private:
@@ -138,6 +235,7 @@ private:
     const std::string workspace_;
     const std::shared_ptr<const blueprint::Blueprint> pinned_blueprint_;
     const std::string known_blueprint_;
+    const std::string known_frame_;
 };
 
 }  // namespace
@@ -151,6 +249,7 @@ struct PageSnapshotCache {
     std::string text;
     std::string version;
     bool has_workspace_pins = false;
+    std::map<std::string, std::string> program_pins;
     std::vector<std::string> text_sources;
     std::map<std::string, std::pair<std::uint64_t, std::shared_ptr<const PanelData>>> panels;
     // The runner's last list: a frame never waits on the runner, thus while a start holds its lock the last
@@ -187,6 +286,7 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     // Resolve each panel against the same publication as its generation.
     const DataSources::Frame frame(sources);
     const std::uint64_t revision = catalog->revision();
+    const std::string known_frame = str_arg(args, "known_frame");
     Mix m;
     m.str(snap.blueprint_version);
     m.u64(revision);
@@ -195,7 +295,7 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     m.u64(page_live);
     for (const blueprint::Panel& p : saved.panels) m.u64(panel_generation(saved, p.id, sources, &chain));
     snap.frame_version = m.hex();
-    if (str_arg(args, "known_frame") != snap.frame_version) {
+    if (known_frame != snap.frame_version) {
         PageFrame f;
         f.catalog_revision = revision;
         for (const blueprint::Panel& p : saved.panels)
@@ -209,7 +309,8 @@ CommandOutput Session::Impl::saved_page_snapshot(const CommandContext& ctx) {
     std::shared_ptr<const blueprint::Blueprint> pinned_blueprint;
     if (pinned) pinned_blueprint = std::make_shared<const blueprint::Blueprint>(std::move(saved));
     CommandOutput out = CommandOutput::ok(json::object());
-    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace, std::move(pinned_blueprint), known_blueprint);
+    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace, std::move(pinned_blueprint),
+                                                       known_blueprint, known_frame);
     return out;
 }
 
@@ -245,6 +346,9 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         m.str(c.text);
         c.version = m.hex();
         c.has_workspace_pins = has_workspace_pins(*bp);
+        c.program_pins.clear();
+        for (const blueprint::Program& program : bp->programs)
+            if (program.piece && !program.piece->hash.empty()) c.program_pins.emplace(program.id, program.piece->hash);
         c.text_sources = bound_text_sources(*bp);
         c.panels.clear();
     }
@@ -295,14 +399,9 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     const std::string run = history.run();
     m.str(run);
     std::vector<SnapshotResource> resources;
-    for (KeptResource& kr : history.kept_resources()) {
-        SnapshotResource r;
-        r.at = history.resource_at(kr.key, at_step);
-        m.str(kr.key);
-        m.u64(r.at ? r.at->serial : 0);
-        r.kept = std::move(kr);
-        resources.push_back(std::move(r));
-    }
+    for (auto& [kept, version] : history.resources_at(c.program_pins, at_step))
+        resources.push_back({std::move(kept), std::move(version)});
+    const bool has_resources = !resources.empty();
     RunControl* control = run_control.load();
     std::optional<RunState> run_state;
     json progress;
@@ -357,7 +456,8 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         m.str(n.error.message);
     }
     snap.frame_version = m.hex();
-    if (str_arg(args, "known_frame") == snap.frame_version) {
+    const std::string known_frame = str_arg(args, "known_frame");
+    if (!has_resources && known_frame == snap.frame_version) {
         if (!snap.blueprint_text) return CommandOutput::ok(page_snapshot_json(snap));
     } else {
         PageFrame f;
@@ -402,9 +502,10 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         snap.frame = std::move(f);
     }
     std::shared_ptr<const blueprint::Blueprint> pinned_blueprint;
-    if (c.has_workspace_pins) pinned_blueprint = std::shared_ptr<const blueprint::Blueprint>(d, bp);
+    if (c.has_workspace_pins || has_resources) pinned_blueprint = std::shared_ptr<const blueprint::Blueprint>(d, bp);
     CommandOutput out = CommandOutput::ok(json::object());
-    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace, std::move(pinned_blueprint), known_blueprint);
+    out.deferred = std::make_shared<PageSnapshotWrite>(std::move(snap), workspace, std::move(pinned_blueprint),
+                                                       known_blueprint, known_frame);
     return out;
 }
 

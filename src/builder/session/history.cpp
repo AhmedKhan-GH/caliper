@@ -417,6 +417,20 @@ struct StepHistory::Impl {
         std::map<std::int64_t, ResourceVersion> versions;
         std::uint64_t bytes = 0;
         std::size_t committed() const { return versions.size() - (provisional && !versions.empty() ? 1 : 0); }
+        KeptResource summary(const std::string& key) const {
+            KeptResource kept;
+            kept.key = key;
+            if (!versions.empty()) {
+                kept.first = versions.begin()->first;
+                kept.last = versions.rbegin()->first;
+            }
+            kept.versions = static_cast<std::int64_t>(versions.size());
+            kept.keep = keep;
+            kept.stride = stride;
+            kept.bytes = bytes;
+            kept.fields = fields;
+            return kept;
+        }
     };
 
     mutable std::mutex mutex;
@@ -1736,19 +1750,19 @@ std::vector<ResourceVersion> StepHistory::resource_versions(const std::string& k
 std::vector<KeptResource> StepHistory::kept_resources() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<KeptResource> out;
-    for (const auto& [key, r] : impl_->resources) {
-        KeptResource k;
-        k.key = key;
-        if (!r.versions.empty()) {
-            k.first = r.versions.begin()->first;
-            k.last = r.versions.rbegin()->first;
-        }
-        k.versions = (std::int64_t)r.versions.size();
-        k.keep = r.keep;
-        k.stride = r.stride;
-        k.bytes = r.bytes;
-        k.fields = r.fields;
-        out.push_back(std::move(k));
+    for (const auto& [key, ring] : impl_->resources) out.push_back(ring.summary(key));
+    return out;
+}
+
+std::vector<std::pair<KeptResource, ResourceVersion>> StepHistory::resources_at(
+    const std::map<std::string, std::string>& pins, std::int64_t step) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<std::pair<KeptResource, ResourceVersion>> out;
+    for (const auto& [key, ring] : impl_->resources) {
+        const auto pin = pins.find(ring.program);
+        if (pin == pins.end() || pin->second != ring.pin) continue;
+        const auto version = ring.versions.upper_bound(step);
+        if (version != ring.versions.begin()) out.emplace_back(ring.summary(key), std::prev(version)->second);
     }
     return out;
 }

@@ -2,6 +2,7 @@
 // page draws from: every part reads back to the same values, the command gives the open instrument's
 // blueprint part and frame part, leaves out a part whose version the page has, reads at the page's own
 // held cursor, and reads a saved instrument that is not open as panel.data does, with nothing beyond it.
+#include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/panel_data.h>
 #include <caliper_builder/session/panel_snapshot.h>
@@ -206,7 +207,13 @@ TEST_CASE("page snapshot: every part of a snapshot reads back to the same values
     f.notices = {{"digits", {"run.eval", Error("run.not_attached", "No script is attached.", "")}}};
     s.frame = f;
 
-    const PageSnapshotDecode d = page_snapshot_from_json(json::parse(page_snapshot_json(s).dump()));
+    json encoded = page_snapshot_json(s);
+    CHECK_FALSE(encoded["frame"]["run_state"].contains("script"));
+    CHECK_FALSE(encoded["frame"]["run_state"].contains("why_not"));
+    // A response from an older host can still contain these fields.
+    encoded["frame"]["run_state"]["script"] = rs.script;
+    encoded["frame"]["run_state"]["why_not"] = rs.why_not;
+    const PageSnapshotDecode d = page_snapshot_from_json(json::parse(encoded.dump()));
     REQUIRE_MESSAGE(d.ok(), d.why);
     const PageSnapshot& b = d.snapshot;
     CHECK(b.instrument == s.instrument);
@@ -251,7 +258,8 @@ TEST_CASE("page snapshot: every part of a snapshot reads back to the same values
     REQUIRE(g.run_state);
     CHECK(run_state_snapshot_json(*g.run_state) == run_state_snapshot_json(rs));
     CHECK(g.run_state->params[0].min == std::optional<double>(0.0));
-    CHECK(g.run_state->why_not == rs.why_not);
+    CHECK(g.run_state->script.empty());
+    CHECK(g.run_state->why_not.empty());
     CHECK(g.progress == f.progress);
     CHECK(g.load_state == "paused");
     REQUIRE(g.load_shaders);
@@ -523,4 +531,115 @@ bind = "action:save"
     CHECK(st.params[0].name == "lr");
     REQUIRE(st.actions.size() == 1);
     CHECK(st.actions[0].name == "save");
+}
+
+TEST_CASE("page.snapshot carries only the published resources of approved draw and UI programs") {
+    namespace bp = caliper_builder::blueprint;
+    bp::Piece producer;
+    producer.name = "scores";
+    bp::Resource score;
+    score.id = "score";
+    score.layout.element = "f32";
+    score.count = 1;
+    producer.resources = {score};
+    producer.derive.emplace();
+    producer.derive->passes.push_back({"run", {1, 1, 1}, {"score"}});
+    producer.files["derive.wgsl"] = "@compute @workgroup_size(1) fn run() { score[0] = 0.5; }";
+    producer.hash = programs::piece_hash(producer);
+
+    bp::Piece ui = producer;
+    ui.name = "scores_ui";
+    ui.ui = bp::Ui{4.0};
+    ui.files["ui.luau"] =
+        "return { draw = function(_ctx: UiContext) ui.text(tostring(sources.resource('external'))) end }";
+    ui.hash = programs::piece_hash(ui);
+
+    const auto& library = PieceLibrary::builtin();
+    const bp::Piece* points = library.find("points", 1);
+    REQUIRE(points);
+    bp::Piece draw = *points;
+    draw.name = "linked_points";
+    bp::PieceInput input;
+    input.name = "external";
+    input.kind = bp::InputKind::buffer;
+    input.layout = score.layout;
+    draw.inputs.push_back(input);
+    draw.hash = programs::piece_hash(draw);
+
+    bp::Blueprint blueprint;
+    blueprint.version = 4;
+    blueprint.provenance.foreign = true;
+    blueprint.pieces = {ui, draw, producer};
+    for (const auto& [id, primitive] : {std::pair{"inspector", bp::Primitive::ui}, std::pair{"world", bp::Primitive::scene}}) {
+        bp::Panel panel;
+        panel.id = id;
+        panel.primitive = primitive;
+        blueprint.panels.push_back(std::move(panel));
+    }
+    auto add = [&](const std::string& id, const bp::Piece& piece, bp::PieceFrom from = bp::PieceFrom::inline_piece) {
+        bp::Program program;
+        program.id = id;
+        program.piece = bp::PieceRef{piece.name, piece.version, piece.hash, from};
+        blueprint.programs.push_back(std::move(program));
+        return &blueprint.programs.back();
+    };
+    add("ui_source", producer, bp::PieceFrom::workspace);
+    add("scene_source", producer);
+    add("unrelated", producer);
+    bp::Program* inspector = add("inspector", ui);
+    inspector->panel = "inspector";
+    inspector->bind["external"] = "program:ui_source/score";
+    bp::Program* scene = add("scene", draw);
+    scene->panel = "world";
+    scene->bind = {{"positions", "live:emb.act"}, {"values", "live:emb.val"}, {"external", "program:scene_source/score"}};
+
+    const std::string ws = fresh_dir("page-snapshot-resource-reach") + "/workspace";
+    auto s = open_session(ws);
+    const std::string piece_path = ws + "/pieces/scores/1";
+    write_text(piece_path + "/piece.toml", bp::piece_to_toml(producer));
+    write_text(piece_path + "/derive.wgsl", producer.files.at("derive.wgsl"));
+    write_text(ws + "/foreign.blueprint.toml", bp::to_toml(blueprint));
+    ok(*s, "blueprint.open", {{"path", "foreign.blueprint.toml"}});
+
+    auto publish = [&](const char* program, const char* resource, std::int64_t step, std::uint32_t stride = 4) {
+        ResourceVersion v;
+        v.step = step;
+        v.count = 1;
+        v.stride = stride;
+        v.bytes = std::make_shared<const std::vector<std::uint8_t>>(stride, 1);
+        s->history().append_resource(program, resource, 0, {}, std::move(v));
+    };
+    publish("scene", "points", 3, 32);
+    publish("scene", "points", 5, 32);
+    publish("scene_source", "score", 3);
+    publish("inspector", "score", 3);
+    publish("ui_source", "score", 3);
+    publish("unrelated", "score", 3);
+    publish("inspector", "undeclared", 3);
+    auto read = [&](json args) {
+        return ok(*s, "page.snapshot", std::move(args), CommandOrigin::viewer);
+    };
+    auto keys = [](const json& snapshot) {
+        std::vector<std::string> out;
+        for (const json& resource : snapshot.at("frame").at("resources")) out.push_back(resource.at("key").get<std::string>());
+        return out;
+    };
+
+    CHECK(keys(read({{"cursor_step", 3}})).empty());
+    for (const bp::Program& program : blueprint.programs)
+        REQUIRE(s->approve_foreign_piece(bp::program_target(program), program.piece->hash).ok());
+
+    const json approved = read({{"cursor_step", 3}});
+    CHECK(keys(approved) == std::vector<std::string>{"inspector/score", "scene/points", "scene_source/score", "ui_source/score"});
+    CHECK(approved.at("frame").at("resources").at(1).at("at").at("step") == 3);
+    const json known = {{"cursor_step", 3}, {"known_frame", approved.at("frame_version")},
+                        {"known_blueprint", approved.at("blueprint_version")}};
+    publish("unrelated", "score", 3);
+    CHECK_FALSE(read(known).contains("frame"));
+
+    // A workspace version can fail verification while the retained data and pin stay in place.
+    write_text(piece_path + "/derive.wgsl", "// Changed after review.\n");
+    const json refused = read(known);
+    CHECK(refused.at("frame_version") != approved.at("frame_version"));
+    CHECK(keys(refused) == std::vector<std::string>{"inspector/score", "scene/points", "scene_source/score"});
 }

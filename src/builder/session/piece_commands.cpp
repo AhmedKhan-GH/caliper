@@ -862,13 +862,18 @@ FoundPiece resolve_viewer_piece(const PieceLibrary& library, const std::string& 
                 blueprint::PieceFrom::library, {}};
 
     FoundPiece found = resolve_blueprint_pin(library, workspace, blueprint, *program.piece);
-    if (found.error) return {std::move(found.error), {}, program.piece->from, {}};
-
-    std::string_view hash = found.piece.hash;
-    if (hash.compare(0, 7, "sha256:") == 0) hash.remove_prefix(7);
-    const cp::Verdict review = cp::check_provenance(blueprint.provenance, blueprint::program_target(program), hash);
-    if (!review.ok()) return {fail(review.code, review.message, review.where), {}, found.from, {}};
-    return found;
+    if (!found.error) {
+        std::string_view hash = found.piece.hash;
+        if (hash.compare(0, 7, "sha256:") == 0) hash.remove_prefix(7);
+        const cp::Verdict review = cp::check_provenance(blueprint.provenance, blueprint::program_target(program), hash);
+        if (review.ok()) return found;
+        found.error = fail(review.code, review.message, review.where);
+    }
+    // The panel selects its first UI program before review. A refusal must not
+    // give a later UI program access to resources for that panel.
+    FoundPiece refused{std::move(found.error), {}, program.piece->from, {}};
+    if (found.piece.ui) refused.piece.ui.emplace();
+    return refused;
 }
 
 namespace {

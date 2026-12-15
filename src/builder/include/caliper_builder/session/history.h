@@ -348,6 +348,9 @@ public:
     std::vector<ResourceVersion> resource_versions(const std::string& key) const override;
     // What each resource keeps, by key.
     std::vector<KeptResource> kept_resources() const override;
+    // Capture the metadata and version at the cursor together for the given program pins.
+    std::vector<std::pair<KeptResource, ResourceVersion>> resources_at(
+        const std::map<std::string, std::string>& pins, std::int64_t step) const;
 
     // The newest kept value of `source` at or before `step`.
     std::optional<std::pair<std::int64_t, TensorData>> at(const std::string& source, std::int64_t step) const override;
