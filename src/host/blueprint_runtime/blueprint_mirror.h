@@ -46,6 +46,7 @@ public:
 
     struct Applied {
         bool blueprint = false;   // a new blueprint: the runtime gets it with set_blueprint()
+        bool reload_pieces = false;  // drop cached programs before the next draw
         bool frame = false;       // a new frame
         std::string why;          // why the snapshot was not applied; empty when it was
     };

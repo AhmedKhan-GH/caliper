@@ -287,6 +287,8 @@ BlueprintMirror::Applied BlueprintMirror::apply(cb::PageSnapshot s) {
         frame_version_.clear();
     }
     if (s.blueprint_text) {
+        // A refusal or a repaired folder can replace the files without a blueprint edit.
+        out.reload_pieces = !s.pieces.empty() && !blueprint_version_.empty() && blueprint_version_ != s.blueprint_version;
         pieces_.clear();
         for (const cb::SnapshotPiece& p : s.pieces) {
             if (p.error) pieces_.put_error(p.name, p.version, p.error);

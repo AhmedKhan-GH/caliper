@@ -265,6 +265,16 @@ TEST_CASE("mirror: the pieces that the blueprint pins answer as the folder form,
     CHECK(m.pieces().find("broken", 1).error.code == "piece.bad_manifest");
     CHECK(m.pieces().find("absent", 1).error.code == "piece.not_found");
 
+    auto replaced = snapshot(kInstrument, 50);
+    replaced.blueprint_version = "b2";
+    replaced.frame.reset();
+    replaced.pieces = {{"broken", 1, "", {}, cb::Error("piece.hash_mismatch", "The files changed.", "")}};
+    const auto change = m.apply(std::move(replaced));
+    REQUIRE(change.why.empty());
+    CHECK_FALSE(change.blueprint);
+    CHECK(change.reload_pieces);
+    CHECK(m.pieces().find("broken", 1).error.code == "piece.hash_mismatch");
+
     cb::PageSnapshot gone;
     gone.instrument = "run42";
     gone.open_in_app = false;
