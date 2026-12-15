@@ -6,7 +6,10 @@ target_compile_features(caliper_vulkan_slot PUBLIC cxx_std_17)
 set_target_properties(caliper_vulkan_slot PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(BUILD_TESTS AND USE_CUDA AND TARGET CUDA::cudart AND CALIPER_TEST_VULKAN_CUDA)
-    add_executable(caliper_vulkan_slot_tests ${CMAKE_SOURCE_DIR}/tests/gfx/vulkan_slot.cpp)
+    add_executable(caliper_vulkan_slot_tests
+        ${CMAKE_SOURCE_DIR}/tests/gfx/vulkan_slot.cpp
+        ${CMAKE_SOURCE_DIR}/src/host/sha256.cpp
+    )
     target_link_libraries(caliper_vulkan_slot_tests PRIVATE caliper_vulkan_slot CUDA::cudart)
     if(CALIPER_ACCEPTANCE_PYTHON)
         add_test(NAME caliper_vulkan_slot_acceptance

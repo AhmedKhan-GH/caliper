@@ -2,6 +2,7 @@
 #include "renderer/vulkan_slot.h"
 #include "gfx/colormap_ref.h"
 #include "producer/cuda_storage.h"
+#include "sha256.h"
 
 #include <cuda_runtime_api.h>
 
@@ -52,7 +53,14 @@ void check_frame(const VulkanSlotFrame& frame) {
     require(slot.payload.bytes == size_t(width) * height * 4, "unexpected binding size");
 
     if (s.kind == CALIPER_LIVE_KIND_IMAGE) {
-        require(!std::memcmp(frame.pixels(), address, slot.payload.bytes), "RGBA bytes differ");
+        // tests/test_embed.cpp Metal RGBA8 blit case.
+        require(width == 40 && height == 24 && s.shape[2] == 4, "unexpected RGBA fixture dimensions");
+        std::vector<uint8_t> reference(slot.payload.bytes);
+        for (size_t i = 0; i < reference.size(); ++i) reference[i] = uint8_t((i * 7 + 3) & 0xff);
+        require(!std::memcmp(address, reference.data(), reference.size()),
+                "shared RGBA bytes differ from fixture");
+        require(!std::memcmp(frame.pixels(), reference.data(), reference.size()),
+                "RGBA readback differs from fixture");
         return;
     }
     // Use the same independent CPU oracle as the Metal live and RAW canvas tests.
@@ -66,6 +74,23 @@ void check_frame(const VulkanSlotFrame& frame) {
     std::vector<uint8_t> reference(slot.payload.bytes);
     caliper_host::map_f32_to_rgba8(values, width, height, lut, lo, hi, reference.data());
     require(!std::memcmp(frame.pixels(), reference.data(), reference.size()), "heatmap bytes differ");
+}
+
+// Refuse the replacement's host import. The caller must still be able to
+// display the previous frame and claim this same publication again.
+void check_import_failure(caliper_gfx::VulkanDevice& device, std::unique_ptr<VulkanSlotFrame> frame) {
+    const auto query = device.vk.vkGetMemoryHostPointerPropertiesEXT;
+    static bool queried = false;
+    device.vk.vkGetMemoryHostPointerPropertiesEXT = [](
+        VkDevice, VkExternalMemoryHandleTypeFlagBits, const void*, VkMemoryHostPointerPropertiesEXT*) {
+        queried = true;
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    };
+    std::string error;
+    const bool failed = !frame->wait(error);
+    device.vk.vkGetMemoryHostPointerPropertiesEXT = query;
+    require(queried && failed && !error.empty() && !frame->texture() && !frame->payload() && !frame->pixels(),
+            "failed import exposed a frame or lost its error");
 }
 
 // Use the per-device table as in test_producer_vulkan.cpp. Report loss
@@ -105,6 +130,8 @@ void run(const char* session, const char* file, int ordinal, cudaStream_t stream
     require(bool(renderer), error);
     std::shared_ptr<caliper_live::Source> source = caliper_live::open_cuda_source(session, file, &error);
     require(bool(source), "could not open the producer session");
+    std::string mnist_digest;
+    require(std::getline(std::cin, mnist_digest) && mnist_digest.size() == 64, "invalid MNIST digest");
     source->heartbeat();
     std::cout << "ready" << std::endl;
 
@@ -132,16 +159,32 @@ void run(const char* session, const char* file, int ordinal, cudaStream_t stream
             std::cout << "pending" << std::endl;
             continue;
         }
+        if (previous) {
+            check_import_failure(*device, std::move(frame));
+            check_frame(*previous);
+            frame = renderer->read(source, view->key, stream, previous.get(), true, error);
+            require(frame && error.empty(), "failed import did not release its claim for retry");
+            std::cerr << "Rejected host import preserved the prior frame and allowed retry\n";
+        }
         const auto first = frame->poll(error);
         require(first != caliper_live::ReadStatus::Failed && frame->wait(error), error);
         require(frame->poll(error) == caliper_live::ReadStatus::Complete, "lost the completed frame");
         check_frame(*frame);
         if (name == "ramp") check_ramp(*frame);
         const auto& slot = frame->slot();
+        if (name == "mnist") {
+            require(caliper_host::sha256_hex(frame->payload(), slot.payload.bytes) == mnist_digest,
+                    "shared MNIST payload differs from producer output");
+            require(!renderer->read(source, view->key, stream, frame.get(), false, error) && error.empty(),
+                    "an unchanged publication should return no frame and no error");
+            std::cerr << "MNIST payload matched the producer SHA-256\n";
+        }
         const auto& s = slot.snapshot;
         if (previous) {
             require(s.seq > previous->slot().snapshot.seq && s.slot != previous->slot().snapshot.slot,
                     "the frame did not rotate to a new publication");
+            require(!renderer->read(source, view->key, stream, previous.get(), false, error) && !error.empty(),
+                    "two occupied claims should report an error");
             check_frame(*previous);
             std::cout << "held" << std::endl;
             std::string release;
@@ -164,6 +207,15 @@ void run(const char* session, const char* file, int ordinal, cudaStream_t stream
     // Reopen the real session and exercise a submit error without image readback.
     source = caliper_live::open_cuda_source(session, file, &error);
     require(source && source->sync(&views) && !views.empty(), "cannot reopen the live session");
+    // As in test_cpp_torch.cpp, use real graph capture to reject setup before a claim.
+    require(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess,
+            "could not start CUDA stream capture");
+    auto captured = renderer->read(source, views.front().key, stream, nullptr, false, error);
+    cudaGraph_t graph = nullptr;
+    require(cudaStreamEndCapture(stream, &graph) == cudaSuccess && cudaGraphDestroy(graph) == cudaSuccess,
+            "could not end CUDA stream capture");
+    require(!captured && !error.empty(), "a capturing stream should report a CUDA setup error");
+    std::cerr << "CUDA capture and occupied claims reported errors. An unchanged publication did not.\n";
     auto last = renderer->read(source, views.front().key, stream, nullptr, false, error);
     require(bool(last), "no slot for the submit error test");
     check_submit_loss(*device, std::move(last));

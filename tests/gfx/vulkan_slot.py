@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import suppress
+import hashlib
 import os
 from pathlib import Path
 import select
@@ -20,9 +21,8 @@ def require(condition, message):
         raise AssertionError(message)
 
 
-def request(reader, name=None):
-    if name is not None:
-        reader.stdin.write(name.encode("ascii") + b"\n")
+def request(reader, message):
+    reader.stdin.write(message.encode("ascii") + b"\n")
     require(select.select([reader.stdout], [], [], READER_GUARD_S)[0],
             "Vulkan reader did not reply")
     line = reader.stdout.readline()
@@ -96,12 +96,12 @@ def trained_output(device):
         return model(images)
 
 
-def exercise_reader(executable, caliper, session, device, frames):
+def exercise_reader(executable, caliper, session, device, frames, mnist_digest):
     command = [executable, session.session, session.session_file, str(device.index)]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0) as reader:
         try:
-            require(request(reader) == [b"ready"], "Vulkan reader did not attach")
+            require(request(reader, mnist_digest) == [b"ready"], "Vulkan reader did not attach")
             held = {}
             for name, tensor, options in frames:
                 held[name] = publish_frame(caliper, session, reader, name, tensor, options)
@@ -137,6 +137,7 @@ def run(executable):
     device = torch.device("cuda", torch.cuda.current_device())
     require(SessionTransport._supports_cuda(device), "CUDA device does not support shared slots")
     output = trained_output(device)
+    mnist_digest = hashlib.sha256(output.cpu().numpy().tobytes()).hexdigest()
 
     # tests/test_live.cpp ramp_f32 and the offscreen in-place update case.
     width, height = 64, 48
@@ -157,7 +158,7 @@ def run(executable):
     )
     session = caliper.session(auto_launch=False)
     try:
-        exercise_reader(executable, caliper, session, device, frames)
+        exercise_reader(executable, caliper, session, device, frames, mnist_digest)
     except BaseException:
         with suppress(Exception):
             caliper.close()
