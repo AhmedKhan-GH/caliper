@@ -76,8 +76,10 @@ struct SceneQueue {
 private:
     std::deque<SceneItem> items_;
 
-    // The first non-reset clear in a batch indexes the paths it might cover.
-    // Update-only batches need no index.
+    // The number of queued updates and non-reset clears at each path. An empty
+    // index is not built yet: the next non-reset clear builds it from the queue,
+    // and after that every push, removal and emptying keeps it complete. A queue
+    // of updates alone needs no index.
     std::map<std::string, size_t> path_counts_;
 
     bool has_clear_target(const caliper_net::wire::SceneClear& clear) {
