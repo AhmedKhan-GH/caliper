@@ -217,7 +217,7 @@ Select **Launch** to open **Model 3D** in the demo workspace. Caliper App starts
 ```sh
 . "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/env.sh"
 cd "$HOME/Library/Application Support/Caliper/demos/stable-diffusion/repo"
-python scripts/capture.py --with-daam --no-export
+python scripts/capture.py --live --with-daam --no-export
 ```
 
 Attach to the live stream in **Sessions** (`F4`) without a demo relaunch. Open **Word Attribution** from **Instruments** during or after capture, because both instruments share one workspace capture.
