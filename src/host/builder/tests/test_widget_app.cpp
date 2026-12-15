@@ -46,8 +46,9 @@ std::string ui_startup() {
 
 // Wait for a state that the caliper.agent sidecar's turn brings. The driver bounds such a wait in
 // wall seconds (a real model's turn) rather than in frames, which a hidden window draws faster
-// than 60 Hz. The wait ends at the state, or at once at a state that does not change by itself,
-// and only the run's own guard bounds it.
+// than 60 Hz. The wait ends at the state, or at once at a state that does not change by itself.
+// The driver has no wait without a bound, so the bound is the run's own guard: the run ends
+// first (CALIPER_EXIT_AFTER, or the 90 s pump deadline of the quit cases), never this wait.
 std::string ui_until(const char* state) {
     return std::string("until ") + state + " " + std::to_string(kRunSeconds);
 }
