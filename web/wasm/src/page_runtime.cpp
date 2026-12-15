@@ -375,6 +375,8 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         *why = decoded.why;
         return false;
     }
+    const bool had_blueprint = p.mirror.blueprint().has_value();
+    const bool was_open = p.mirror.open_in_app();
     const caliper_host::BlueprintMirror::Applied applied = p.mirror.apply(std::move(decoded.snapshot));
     if (!applied.why.empty()) {
         *why = applied.why;
@@ -396,6 +398,10 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         p.runtime.clear_layout_override();
         if (blueprint) p.runtime.set_blueprint(*blueprint);
         else p.runtime.clear_blueprint();
+    }
+    if (had_blueprint && was_open != p.mirror.open_in_app()) {
+        p.load = caliper_host::ProjectLoading{};
+        p.runtime.reset_data_scope();
     }
     if (applied.frame) {
         ++p.frames_applied;

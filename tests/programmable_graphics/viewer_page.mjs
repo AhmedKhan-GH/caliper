@@ -98,6 +98,10 @@ async function readNotOpen(page, out) {
     return s?.notOpen && panels.length > 0 && panels.every((p) => p.state != null);
   }, null, { timeout: 60000, polling: 200 });
   const s = await page.evaluate(() => window.caliperBlueprint.debugState());
+  if (Object.values(s.page.panels).some((p) => p.sceneRect != null) ||
+      s.page.programs.some((p) => p.draw?.state === 'running')) {
+    throw new Error('An offline dashboard still holds live scene output');
+  }
   out.banner = s.banner;
   out.panels = Object.entries(s.page.panels).map(([id, p]) => ({ id, state: p.state }));
 }
