@@ -185,7 +185,7 @@ for name in sys.argv[1:]:
             result[project] = {k: got.get(k) for k in ("counts", "programs", "error")}
             if got.get("error"):
                 raise Fail(f"{project}: {got['error']}; console {got.get('console')}")
-            states = {p["id"]: p["module"] for m in got["programs"].values() for p in m["programs"]}
+            states = {p["id"]: p.get("module") for p in got["programs"]}
             if states != {"digit_bars": "running", "confusion_view": "running"}:
                 raise Fail(f"{project}: the page's programs are {got['programs']}, not both running; console {got.get('console')}")
             for panel in ("digits", "matrix"):
