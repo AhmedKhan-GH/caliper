@@ -2,7 +2,9 @@
 // draws the open instrument from the mirror of the app's session (blueprint_mirror.h), which the
 // snapshots of page.snapshot fill.
 #include "page_runtime.h"
+#include "web_ui_piece.h"
 
+#include "audio/audio_gate.h"
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_live_host.h"
 #include "blueprint_runtime/blueprint_mirror.h"
@@ -54,11 +56,80 @@ constexpr char kInstrumentNotOpen[] = "Instrument not open in the app";
 
 enum class Connection { connecting, connected, offline };
 
+// Each piece names its own slots. Only the page player needs a page-wide name.
+struct PageAudio {
+    struct Clip {
+        std::string name;
+        std::string identity;
+        std::optional<std::int64_t> step;
+        json description;
+    };
+    std::map<std::string, std::map<std::string, Clip>> panels;
+    caliper_ui::UiAudioInfo player;
+    std::vector<std::pair<std::string, std::vector<caliper_ui::UiAudioAction>>> pending;
+
+    void bind(const std::map<std::string, cb::PanelAudioSources>& sources) {
+        panels.clear();
+        for (const auto& [panel, slots] : sources) {
+            for (const auto& [slot, source] : slots) {
+                auto& clip = panels[panel][slot];
+                clip.name = json::array({panel, slot}).dump();
+                clip.step = source.step;
+                clip.description = cb::panel_audio_source_json(source);
+                clip.description["slot"] = clip.name;
+                clip.identity = json::array({source.source, clip.description.at("step"), source.generation}).dump();
+            }
+        }
+    }
+
+    caliper_ui::UiAudioInfo read(const std::string& panel) const {
+        caliper_ui::UiAudioInfo info;
+        info.enabled = player.enabled;
+        auto it = panels.find(panel);
+        if (!info.enabled || it == panels.end()) return info;
+        for (const auto& [slot, clip] : it->second) {
+            const auto bound = player.clips.find(clip.name);
+            if (bound == player.clips.end()) continue;
+            auto& meta = info.clips[slot];
+            meta = bound->second;
+            meta.key = clip.identity;
+            if (player.active_source == clip.name) {
+                info.active_source = slot;
+                info.playing = player.playing;
+                info.position_s = player.position_s;
+            }
+        }
+        return info;
+    }
+
+    std::optional<std::int64_t> submit(const std::string& panel, std::vector<caliper_ui::UiAudioAction> actions,
+                                       std::int64_t displayed_step) {
+        const auto it = panels.find(panel);
+        if (!player.enabled || it == panels.end()) return std::nullopt;
+        std::optional<std::int64_t> hold;
+        std::string active = player.active_source;
+        for (auto& action : actions) {
+            auto clip = it->second.find(action.source);
+            if (clip == it->second.end()) return std::nullopt;
+            action.source = clip->second.name;
+            if (action.kind == caliper_ui::UiAudioAction::Kind::play) {
+                active = action.source;
+                hold = clip->second.step.value_or(displayed_step);
+            } else if (active != action.source) {
+                return std::nullopt;
+            }
+        }
+        pending.emplace_back(panel, std::move(actions));
+        return hold;
+    }
+};
+
 struct Page {
     explicit Page(std::string id) : instrument(std::move(id)) {}
     std::string instrument;   // the instrument that the page's address names; empty: the open one
     caliper_host::BlueprintTextures textures;
     caliper_host::BlueprintMirror mirror;
+    PageAudio audio;
     caliper_host::BlueprintRuntime runtime{textures, true};
     // The loading surfaces of the app's blueprint page, over the mirror's run: the run's status strip, the
     // cover of the whole instrument while it loads, and the stage that the cover reports.
@@ -104,10 +175,24 @@ std::size_t panel_count(const Page& p) {
 
 json page_info(Page& p) {
     const auto& blueprint = p.mirror.blueprint();
-    return {{"answer", p.answer}, {"hasBlueprint", blueprint.has_value()}, {"instrument", p.mirror.instrument()},
+    json info{{"answer", p.answer}, {"hasBlueprint", blueprint.has_value()}, {"instrument", p.mirror.instrument()},
             {"title", page_title(p)}, {"openInApp", p.mirror.open_in_app()}, {"layoutLocked", p.layout_locked},
             {"panelCount", panel_count(p)}, {"sourceCount", blueprint ? blueprint->sources.size() : 0},
             {"progress", p.mirror.open_in_app() ? p.mirror.run().progress_state() : json()}};
+    if (caliper_audio::enabled()) {
+        const auto cur = p.mirror.history().cursor();
+        info["audioStep"] = cur.live ? cur.latest : cur.step;
+        info["audioRun"] = p.mirror.history().run();
+        auto& sources = info["audioSources"] = json::object();
+        if (p.mirror.open_in_app() && blueprint) {
+            for (const auto& panel : blueprint->panels) {
+                auto it = p.audio.panels.find(panel.id);
+                if (it == p.audio.panels.end() || p.closed.count(panel.id)) continue;
+                for (const auto& entry : it->second) sources[entry.second.name] = entry.second.description;
+            }
+        }
+    }
+    return info;
 }
 
 // Keep the app layout tree intact. A local close only changes which leaves the browser draws.
@@ -337,6 +422,14 @@ void page_runtime_start(CaliperCore* core, const std::string& instrument) {
     p.runtime.set_source(&p.mirror.panels());
     p.runtime.set_instruments(&p.mirror.events(), &p.mirror.run());
     p.runtime.set_instrument_state(&p.mirror.values(), &p.mirror.history());
+    if (caliper_audio::enabled()) {
+        p.runtime.set_browser_audio({
+            [&p](const std::string& panel) { return p.audio.read(panel); },
+            [&p](const std::string& panel, const auto& actions) {
+                const auto cur = p.mirror.history().frame_cursor();
+                return p.audio.submit(panel, actions, cur.live ? cur.latest : cur.step);
+            }});
+    }
     p.runtime.set_overlay([&p](const caliper_host::BlueprintPanelFrame& frame) { draw_close_button(p, frame); });
     // The scenes of scene panels draw on the module's WebGPU renderer, as its own scene views do.
     p.runtime.set_scene_layer([core](std::unique_ptr<caliper_gfx::Backend>* owned, caliper_gfx::Backend** gfx,
@@ -346,6 +439,10 @@ void page_runtime_start(CaliperCore* core, const std::string& instrument) {
 }
 
 bool page_runtime_active() { return g_page != nullptr; }
+
+bool page_runtime_feed_audio(const char* audio_json) {
+    return g_page && caliper_audio::enabled() && parse_ui_audio(audio_json, &g_page->audio.player);
+}
 
 void page_runtime_stop() { g_page.reset(); }
 
@@ -390,6 +487,8 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
     }
     const bool had_blueprint = p.mirror.blueprint().has_value();
     const bool was_open = p.mirror.open_in_app();
+    auto audio = decoded.snapshot.frame ? std::move(decoded.snapshot.frame->audio_sources)
+                                        : std::map<std::string, cb::PanelAudioSources>{};
     const caliper_host::BlueprintMirror::Applied applied = p.mirror.apply(std::move(decoded.snapshot));
     if (!applied.why.empty()) {
         *why = applied.why;
@@ -420,6 +519,8 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         ++p.frames_applied;
         sync_notices(p);
     }
+    if (caliper_audio::enabled() && (applied.frame || was_open != p.mirror.open_in_app()))
+        p.audio.bind(audio);
     p.last_decode_ms = t1 - t0;
     p.last_apply_ms = emscripten_get_now() - t1;
     return true;
@@ -509,6 +610,8 @@ void page_runtime_draw() {
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
+    for (const auto& [panel, actions] : p.audio.pending) emit_ui_audio(panel, actions);
+    p.audio.pending.clear();
     if (!p.close_request.empty()) {
         close_leaf(p, p.close_request, false);
         p.close_request.clear();

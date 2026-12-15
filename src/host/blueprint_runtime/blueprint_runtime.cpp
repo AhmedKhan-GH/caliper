@@ -4263,6 +4263,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
 #ifdef __EMSCRIPTEN__
         input.snapshot_pending = ui_states_->live && source_ && source_->frame_held();
         input.browser_panels = browser_panels;
+        if (ui_states_->live && browser_audio_.read) input.audio = browser_audio_.read(panel_id);
 #else
         // Both kick and draw must see the same pinned pair, including on first load.
         if (pen && pen->bindings.programs.count(panel_id) && pen->bindings.programs.at(panel_id) == prog.id)
@@ -4271,7 +4272,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
         return input;
     };
     auto apply_panel_output = [&](const std::string& panel_id, const std::string& program_id,
-                                  const PreparedUi& ui_data, const caliper_ui::UiFrameInput& input,
+                                  [[maybe_unused]] const PreparedUi& ui_data, const caliper_ui::UiFrameInput& input,
                                   caliper_ui::UiPanelDrawOutput& out, bool panel_preview,
                                   bool* out_changed, bool* out_cursor_changed) {
         const bool live = ui_states_->live;
@@ -4343,6 +4344,23 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                 for (const auto& cw : out.cursor_writes) ui_states_->pending_cursor_writes.push_back(cw);
             }
             if (caliper_audio::enabled() && !out.audio_actions.empty()) {
+#ifdef __EMSCRIPTEN__
+                if (live && browser_audio_.submit && !out.error_card && !out.partial_frame) {
+                    const auto step = browser_audio_.submit(panel_id, out.audio_actions);
+                    if (step && history_) {
+                        auto cursor = history_->cursor();
+                        if (cursor.live || cursor.playing) {
+                            cursor.live = cursor.playing = false;
+                            cursor.step = *step;
+                            const auto after = history_->set_cursor(cursor);
+                            if (values_) values_->set_cursor(after);
+                            give_program_cursor(ui_states_->active_program_host(), history_);
+                            if (out_changed) *out_changed = true;
+                            if (out_cursor_changed) *out_cursor_changed = true;
+                        }
+                    }
+                }
+#else
                 auto resolve_audio_slot = [&](const std::string& requested) -> std::string {
                     if (!requested.empty()) return requested;
                     if (ui_states_->audio_sync.loaded.has_value() &&
@@ -4415,6 +4433,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
                         audio_engine_.seek(act.seconds);
                     }
                 }
+#endif
             }
         }
         // A scan can request evaluation before it publishes its completed frame.

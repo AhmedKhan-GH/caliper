@@ -405,6 +405,16 @@ public:
     // which the controls, the shortcuts, the transport and the annotations
     // read. Either may be null; neither is owned.
     void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history);
+#ifdef __EMSCRIPTEN__
+    // The browser owns one player. A piece sees only the clips of its panel.
+    struct BrowserAudio {
+        std::function<caliper_ui::UiAudioInfo(const std::string&)> read;
+        // A Play that starts from live returns the step to hold in the local history.
+        std::function<std::optional<std::int64_t>(const std::string&,
+                                                 const std::vector<caliper_ui::UiAudioAction>&)> submit;
+    };
+    void set_browser_audio(BrowserAudio audio) { browser_audio_ = std::move(audio); }
+#endif
     // What references and kept steps read now (resolve.h): the values, the
     // kept steps and the cursor of set_instrument_state(); the defaults and
     // the newest values without them.
@@ -647,6 +657,9 @@ private:
     std::unique_ptr<SceneStates> scenes_;
     std::unique_ptr<UiPanelStates> ui_states_;
     caliper_audio::AudioEngine audio_engine_;
+#ifdef __EMSCRIPTEN__
+    BrowserAudio browser_audio_;
+#endif
     std::optional<Scope> scope_;          // the scope of phases_; unset before the first draw
     std::uint64_t instrument_ = 0;        // raised by clear_blueprint
     std::map<std::string, BlueprintPanelPhase> phases_;   // by panel id; a panel not here is Loading

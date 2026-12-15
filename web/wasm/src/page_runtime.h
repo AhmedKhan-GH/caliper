@@ -14,6 +14,7 @@ namespace caliper_web {
 // names (empty: the one open in the app); its scenes draw on the hosted core's renderer.
 void page_runtime_start(CaliperCore* core, const std::string& instrument);
 bool page_runtime_active();
+bool page_runtime_feed_audio(const char* audio_json);
 // The arguments of the next page.snapshot, as JSON text.
 std::string page_runtime_request();
 // Applies one answer of page.snapshot (the command's envelope, as JSON text). False and `why` when it
