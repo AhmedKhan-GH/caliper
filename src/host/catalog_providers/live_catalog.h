@@ -57,6 +57,9 @@
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/resolve.h>
 
+#include "live/probe_history_series.h"
+
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -112,6 +115,13 @@ public:
                 std::set<std::string> stopped_programs = {});
     // Receive thread: retain a stamped payload before the next arrival replaces it.
     void retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot);
+    // The receive thread joins the stamped columns of one advertised probe
+    // group. The frame thread closes the callbacks before it switches runs.
+    void reset_probe();
+    void set_probe_offer(const std::string& session, std::optional<std::size_t> rows,
+                         const std::map<std::string, std::uint64_t>& series_ids);
+    void retain_column(const std::string& session, const std::string& name, std::uint64_t id,
+                       std::uint64_t start, const std::vector<float>& values, const std::vector<std::int64_t>& steps);
     // Frame thread: restore the active run from its bounded raw history.
     void restore();
     // The same for any core whose live views to read (null: detached), with
@@ -295,6 +305,23 @@ private:
         const std::vector<std::pair<const ViewFrame*, std::shared_ptr<SeriesTrack>>>& series);
     bool find_copy(const std::string& id, View* out, std::string* why);
 
+    // Partial frames are private to this offer. StepHistory owns the only
+    // archive of complete frames, shared with the direct source windows.
+    struct PartialFrame {
+        std::int64_t step;
+        caliper_builder::TensorData logits;
+        std::array<std::size_t, caliper_live::kProbeClasses> filled{};
+    };
+    struct Probe {
+        std::string session;
+        std::map<std::string, std::uint64_t> ids;
+        std::map<std::uint64_t, PartialFrame> pending;
+        std::uint64_t first = 0;
+        std::uint64_t epoch = 0;
+        bool rejected = false;
+    };
+    Probe probe_;
+    void refresh_probe();  // Caller holds mutex_.
     Options options_;
     mutable std::mutex mutex_;
     std::map<std::string, View> views_;   // by name

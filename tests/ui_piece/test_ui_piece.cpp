@@ -5919,6 +5919,176 @@ TEST_CASE("ui_piece: examples/mnist Class Separation, Stroke Evidence, Decision 
         const caliper_ui::UiFrameResult pop_res = vm.frame(pop_input, backend);
         CHECK_MESSAGE(pop_res.ok(), pop_res.error.code << ": " << pop_res.error.message);
 
+        if (piece_name == "mnist_digit_inspector") {
+            struct InspectorPlots final : RecordingBackend {
+                int tab = 1;
+                bool refreshing = false;
+                std::optional<std::uint32_t> first_pixel;
+                caliper_ui::UiCanvasInput image(std::string_view id, int, int, const std::uint32_t* pixels,
+                                                float, float, bool) override {
+                    if (id == "selected_digit_img" && pixels) first_pixel = pixels[0];
+                    return {};
+                }
+                caliper_ui::UiCanvasRect canvas_reserve(std::string_view id, float w, float h) override {
+                    if (id == "chart_refresh" && w > 0 && h > 0) refreshing = true;
+                    return RecordingBackend::canvas_reserve(id, w, h);
+                }
+                std::pair<int, bool> tabs(std::string_view id, const std::vector<std::string>& items,
+                                         std::optional<int> current) override {
+                    if (id == "train_tabs") return {tab, true};
+                    return RecordingBackend::tabs(id, items, current);
+                }
+            } recorder;
+            // The default MNIST run uses 14 epochs and batches of 64 over 60,000 examples.
+            constexpr std::int64_t batch_count = 14 * ((60000 + 63) / 64);
+            auto input = pop_input;
+            const auto resolve_digit = [&](std::int64_t digit) {
+                const auto& labels = input.tensors.at("labels").values;
+                input.tensors["selected_labels"] = make_tensor(
+                    {static_cast<std::int64_t>(labels.size()) - digit},
+                    std::vector<double>(labels.begin() + digit, labels.end()));
+            };
+            resolve_digit(25);
+            input.tensors.at("trajectory").steps = {0, 1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+            input.frame = 3;
+            input.cursor.step = input.cursor.latest = batch_count;
+            input.cursor.live = true;
+            for (const auto* slot : {"accuracy", "loss"}) {
+                auto curve = make_tensor({batch_count}, std::vector<double>(batch_count, 0.5));
+                curve.generation = 1;
+                curve.steps.resize(batch_count);
+                for (std::int64_t step = 0; step < batch_count; ++step) curve.steps[step] = static_cast<double>(step);
+                input.tensors[slot] = std::move(curve);
+            }
+            for (const auto* slot : {"accuracy", "loss"}) {
+                recorder.calls.clear();
+                const auto frame = vm.frame(input, recorder);
+                REQUIRE_MESSAGE(frame.ok(), frame.error.message);
+                const auto line = std::find_if(recorder.calls.begin(), recorder.calls.end(), [&](const auto& call) {
+                    return call.kind == "plot_line" && call.label == slot;
+                });
+                REQUIRE(line != recorder.calls.end());
+                CHECK(line->xs == input.tensors[slot].steps);
+                CHECK(line->ys == input.tensors[slot].values);
+                CHECK_FALSE(recorder.refreshing);
+                ++recorder.tab;
+                ++input.frame;
+            }
+            auto draw_chart = [&](bool refreshing) {
+                ++input.frame;
+                recorder.calls.clear();
+                recorder.refreshing = false;
+                recorder.first_pixel.reset();
+                const auto frame = vm.frame(input, recorder);
+                REQUIRE_MESSAGE(frame.ok(), frame.error.message);
+                CHECK(recorder.refreshing == refreshing);
+                REQUIRE(recorder.first_pixel.has_value());
+            };
+            auto find_line = [&](std::string_view label) {
+                return std::find_if(recorder.calls.begin(), recorder.calls.end(), [&](const auto& call) {
+                    return call.kind == "plot_line" && call.label == label;
+                });
+            };
+            recorder.tab = 1;
+            for (const auto* slot : {"accuracy", "loss"}) {
+                auto curve = input.tensors.at(slot);
+                input.tensors.erase(slot);
+                draw_chart(true);
+                const auto held = find_line(slot);
+                REQUIRE(held != recorder.calls.end());
+                CHECK(held->xs == curve.steps);
+                CHECK(held->ys == curve.values);
+                curve.values.back() = 0.75;
+                input.tensors[slot] = curve;
+                draw_chart(false);
+                const auto replacement = find_line(slot);
+                REQUIRE(replacement != recorder.calls.end());
+                CHECK(replacement->xs == curve.steps);
+                CHECK(replacement->ys == curve.values);
+                ++recorder.tab;
+            }
+            // The first stored probe can be nonzero after the producer drops step zero.
+            auto& trajectory = input.tensors.at("trajectory");
+            trajectory.generation = 1;
+            trajectory.steps = {1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110};
+            recorder.calls.clear();
+            const auto rolled = vm.frame(input, recorder);
+            REQUIRE_MESSAGE(rolled.ok(), rolled.error.message);
+            CHECK(std::any_of(recorder.calls.begin(), recorder.calls.end(), [](const auto& call) {
+                return call.kind == "plot_begin" && call.label.find("Retained From Step 1)") != std::string::npos;
+            }));
+            const auto trace = std::find_if(recorder.calls.begin(), recorder.calls.end(), [](const auto& call) {
+                return call.kind == "plot_line" && call.label == "True 5";
+            });
+            REQUIRE(trace != recorder.calls.end());
+            CHECK(trace->xs == trajectory.steps);
+            REQUIRE(trace->ys.size() == trajectory.steps.size());
+            for (std::size_t row = 0; row < trajectory.steps.size(); ++row) {
+                const auto start = trajectory.values.begin() + row * 10;
+                double total = 0.0;
+                for (auto value = start; value != start + 10; ++value) total += std::exp(*value);
+                CHECK(trace->ys[row] == doctest::Approx(std::exp(start[5]) / total));
+            }
+            const auto kept_xs = trace->xs;
+            const auto kept_ys = trace->ys;
+            const auto kept_pixel = recorder.first_pixel;
+            auto check_title = [&](const std::string& title) {
+                CHECK(std::any_of(recorder.calls.begin(), recorder.calls.end(), [&](const auto& call) {
+                    return call.kind == "plot_begin" && call.label.find(title) != std::string::npos;
+                }));
+            };
+            auto check_held = [&] {
+                draw_chart(true);
+                check_title("Digit #25 Probability (Retained From Step 1)");
+                CHECK(recorder.first_pixel == kept_pixel);
+                CHECK(std::any_of(recorder.calls.begin(), recorder.calls.end(), [](const auto& call) {
+                    return call.kind == "text" && call.label == "Digit #25";
+                }));
+                const auto held = find_line("True 5");
+                REQUIRE(held != recorder.calls.end());
+                CHECK(held->xs == kept_xs);
+                CHECK(held->ys == kept_ys);
+                CHECK(find_line("Pred 6") != recorder.calls.end());
+            };
+            input.states["selected_digit"] = 26;
+            check_held();  // The resolver still serves digit 25.
+            auto next = trajectory;
+            ++trajectory.generation;
+            trajectory.values[5] += 1;  // A newer result for the previous digit.
+            input.tensors.at("image_top").values.front() = 1.0;
+            check_held();
+            input.tensors.erase("trajectory");
+            check_held();
+            resolve_digit(26);
+            next.generation++;
+            next.steps.front() = 0;
+            next.values[6] = 5;
+            next.truncated = true;
+            input.tensors["trajectory"] = next;
+            check_held();
+            input.tensors["trajectory"].truncated = false;
+            input.tensors["image_bot"].truncated = true;
+            check_held();
+            input.tensors["image_bot"].truncated = false;
+            draw_chart(false);
+            check_title("Digit #26 Probability###trace_plot");
+            const auto updated = find_line("True 6");
+            REQUIRE(updated != recorder.calls.end());
+            CHECK(updated->xs == next.steps);
+            REQUIRE(updated->ys.size() == next.steps.size());
+            CHECK(updated->ys.front() != kept_ys.front());
+            CHECK(find_line("True 5") == recorder.calls.end());
+            CHECK(recorder.first_pixel != kept_pixel);
+            // The next digit can have identical pixels, logits and source generation.
+            input.states["selected_digit"] = 27;
+            resolve_digit(27);
+            draw_chart(false);
+            check_title("Digit #27 Probability###trace_plot");
+            const auto identical = find_line("True 7");
+            REQUIRE(identical != recorder.calls.end());
+            CHECK(identical->xs == next.steps);
+        }
+
         HeadlessImGui ui;
         ImGuiErrorCounter errors;
         caliper_ui::UiPanelHost host;

@@ -27,6 +27,7 @@
 #include "host/names_gen.h"
 #include "host/background_process.h"
 #include "host/app/shot.h"
+#include "host/app/stream_attach.h"
 #include "host/host_services.h"
 #include "host/core_lifecycle.h"
 #include "host/job_system.h"
@@ -616,6 +617,12 @@ public:
             if (api_.running()) serve_api();
             session_->frame();
 #if CALIPER_WITH_BUILDER
+            if (pending_stream_ && !pending_stream_->link.empty() &&
+                !session_->opening() && !session_->worker_busy()) {
+                auto request = std::move(*pending_stream_);
+                pending_stream_.reset();
+                attach_stream(std::move(request));
+            }
             for (auto& [_, probe] : demo_feature_probes_) probe.frame();
             if (!builtin_demos_.empty() && agent_settings_.revision() != demo_agent_revision_) {
                 refresh_demo_python_state();
@@ -2131,7 +2138,11 @@ private:
     // only way the person ends an attachment, apart from attaching another
     // session. The live page goes Home; the blueprint's live sources go offline.
     void detach_live() {
+#if CALIPER_WITH_BUILDER
+        pending_stream_.reset();
+#endif
         live_.detach();
+        providers_.detach(live_);
         note_live_events();   // "detached"
         if (page_ == AppPage::Live) {
             page_ = AppPage::Landing;
@@ -2669,10 +2680,10 @@ private:
         std::string session, url, script, run;
         int32_t pid = 0;
     };
-    bool make_room_for(const std::string& session, Previous* previous) {
+    bool make_room_for(const std::string& session, Previous* previous, bool keep_page = false) {
         if (!live_.attached()) return true;
         if (!session.empty() && session == live_.status().session) {
-            show_live_page();
+            if (!keep_page) show_live_page();
             return false;
         }
         previous->attached = true;
@@ -2768,23 +2779,7 @@ private:
         }
         const std::string next = providers_.next_run(*runner_, live_, live_url_);
         if (next.empty()) return;
-        // The blueprint page stays: its panels draw the runs. When a blueprint
-        // open is already in flight (such as launching a built-in demo), keep
-        // the current page instead of flashing the live page before the
-        // blueprint opens. From another page the app shows the run's live page.
-        const bool on_blueprint = page_ == AppPage::Blueprint;
-        const bool opening_blueprint = !pending_blueprint_open_.empty() || demo_open_inflight_;
-        const AppPage prev_page = page_;
-        attach_stream(next);
-        if ((on_blueprint || opening_blueprint) && page_ == AppPage::Live) {
-            page_ = on_blueprint ? AppPage::Blueprint : prev_page;
-            std::string title;
-            if (page_ == AppPage::Blueprint) title = app_window_title(blueprint_page_->title());
-            else if (page_ == AppPage::Instrument && active_instrument_ >= 0 && active_instrument_ < loader_->count())
-                title = app_window_title(loader_->at(active_instrument_).manifest.name);
-            else title = app_window_title();
-            glfwSetWindowTitle(window_, title.c_str());
-        }
+        attach_stream(caliper_host::StreamAttachRequest{next, caliper_host::StreamAttachIntent::Managed});
     }
 
     // Before the session closes: the session lets go of the runner, and the
@@ -2810,6 +2805,23 @@ private:
     // listens, a wrong token) stays on the landing and says why in Activity.
     // The link holds the session token, so only the part before '?' is shown.
     void attach_stream(const std::string& link) {
+        attach_stream(caliper_host::StreamAttachRequest{link});
+    }
+
+    void attach_stream(caliper_host::StreamAttachRequest request) {
+#if CALIPER_WITH_BUILDER
+        // Set Retention before the network source subscribes to its views.
+        if (session_->opening() || session_->worker_busy() ||
+            (!session_->session() && session_->open_error().empty())) {
+            pending_stream_ = std::move(request);
+            session_->ensure_open();
+            return;
+        }
+#endif
+        // Managed runs supply the blueprint panels without taking over their page.
+        const bool keep_page = request.keeps_page(page_ == AppPage::Blueprint,
+                                                   !pending_blueprint_open_.empty() || demo_open_inflight_);
+        const auto& link = request.link;
         const std::string shown = link.substr(0, link.find('?'));
         // A listed stream's row is matched by its session id; a pasted link
         // to the attached stream itself shows its page too.
@@ -2819,11 +2831,12 @@ private:
             return -1;
         }();
         if (live_.attached() && link == live_url_) {
-            show_live_page();
+            if (!keep_page) show_live_page();
             return;
         }
         Previous previous;
-        if (!make_room_for(i >= 0 ? sessions_.sessions()[(size_t)i].session : std::string(), &previous)) return;
+        if (!make_room_for(i >= 0 ? sessions_.sessions()[(size_t)i].session : std::string(), &previous, keep_page))
+            return;
         std::string err;
 #if CALIPER_WITH_BUILDER
         const auto managed = runner_ ? runner_->run_for_stream(link) : std::string();
@@ -2841,8 +2854,8 @@ private:
         live_pid_ = st.pid;
         live_url_ = link;
         live_frame_t_ = 0.0;
-        page_ = AppPage::Live;
-        set_live_title();
+        if (!keep_page) page_ = AppPage::Live;
+        if (page_ == AppPage::Live) set_live_title();
         note_live_events();   // "attached"
     }
 
@@ -3364,6 +3377,9 @@ private:
     caliper_host::LaunchChoice launch_;            // the workspace at launch (choose_launch_workspace)
     bool demo_without_run_ = false;                // a demo reopened at launch: its run does not start
     std::string recorded_project_;      // the workspace last put on the list (or found to be a demo's)
+#if CALIPER_WITH_BUILDER
+    std::optional<caliper_host::StreamAttachRequest> pending_stream_;
+#endif
     std::string pending_project_;
     std::string pending_project_from_;
     bool demo_open_inflight_ = false;                       // demo instrument.open is queued or awaiting take_open()

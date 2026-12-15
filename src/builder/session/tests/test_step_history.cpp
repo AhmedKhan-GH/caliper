@@ -1019,3 +1019,43 @@ TEST_CASE("an epoch of another view at any point of a series update keeps the ap
         }
     }
 }
+
+TEST_CASE("a complete archive shares its exact byte budget with a late direct window") {
+    const auto source = parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 3\n");
+    auto a = filled({2, 10}, 1), b = filled({2, 10}, 2);
+    StepHistory h(a.nbytes() + b.nbytes());
+    REQUIRE(h.reserve_frames("live:act", h.budget_bytes()));
+    CHECK_FALSE(h.reserve_frames("live:act", h.budget_bytes() + 1));
+    h.refill_view("live:act", 1, {{0, a}, {4, b}}, 0);
+    h.configure(source);
+    const auto window = h.window("act", 0, 4);
+    REQUIRE(window.size() == 2);
+    CHECK(window.front().second.data() == a.data());
+    CHECK(window.back().second.data() == b.data());
+    CHECK(h.retained_bytes() == h.budget_bytes());
+    h.shrink_for_pressure();
+    CHECK(h.window("act", 0, 4).size() == 1);
+    h.resume_after_pressure();
+    CHECK(h.window("act", 0, 4).size() == 2);
+    h.configure(parse(std::string(kHead) + "[[source]]\nid = \"act\"\ncatalog = \"live:act\"\nhistory = 1\n"));
+    CHECK(h.window("act", 0, 4).size() == 1);
+    h.configure(source);
+    CHECK(h.window("act", 0, 4).size() == 2);
+    h.forget_view("live:act");
+    CHECK(h.window("act", 0, 4).empty());
+    CHECK(h.retained_bytes() == 0);
+}
+
+TEST_CASE("backfill after a live snapshot does not restart the run") {
+    StepHistory h;
+    h.append_view("live:act", 8, filled({2, 10}, 8));
+    h.append_view("live:other", 9, filled({1}, 9));
+    const auto epoch = h.epoch();
+    h.refill_view("live:act", 1, {{0, filled({2, 10}, 0)}, {4, filled({2, 10}, 4)}}, 0);
+    CHECK(h.window("live:act", 0, 8).size() == 3);
+    CHECK(h.window("live:other", 9, 9).size() == 1);
+    CHECK(h.epoch() == epoch);
+    h.append_view("live:act", 2, filled({2, 10}, 2));
+    CHECK(h.epoch() != epoch);
+    CHECK(h.window("live:act", 4, 8).empty());
+}
