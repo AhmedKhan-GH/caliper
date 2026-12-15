@@ -69,7 +69,6 @@
 
 #include <imgui.h>
 #include <implot.h>
-#include <nlohmann/json.hpp>
 
 #include <emscripten/emscripten.h>
 #include <emscripten/heap.h>
@@ -953,24 +952,7 @@ void draw_page_ui(float w, float h, float scale) {
             if (cb) cb(UTF8ToString($0), UTF8ToString($1));
         }, g.cfg.view.c_str(), cur_json.c_str());
     }
-    if (!audio_actions.empty()) {
-        nlohmann::json arr = nlohmann::json::array();
-        for (const caliper_ui::UiAudioAction& act : audio_actions) {
-            const char* kind = "play";
-            if (act.kind == caliper_ui::UiAudioAction::Kind::pause) kind = "pause";
-            else if (act.kind == caliper_ui::UiAudioAction::Kind::seek) kind = "seek";
-            arr.push_back({
-                {"kind", kind},
-                {"source", act.source},
-                {"seconds", std::isfinite(act.seconds) ? act.seconds : 0.0},
-            });
-        }
-        const std::string audio_json = arr.dump();
-        EM_ASM({
-            var cb = Module["onUiAudio"];
-            if (cb) cb(UTF8ToString($0), UTF8ToString($1));
-        }, g.cfg.view.c_str(), audio_json.c_str());
-    }
+    caliper_web::emit_ui_audio(g.cfg.view, audio_actions);
 }
 
 void frame() {
