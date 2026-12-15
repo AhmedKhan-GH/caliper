@@ -39,7 +39,7 @@ for entry in live.list_sessions():
     print(entry["pid"], entry["script"], entry["session"], entry["view_count"])
 ```
 
-Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `viewer_pid`, and `path`. Use `path` to find the file. Two Linux sessions can report the same PID. The viewer skips records from a different `/dev/shm` mount and leaves them for a viewer that can check the owner.
+Each entry also includes `alive`, `protocol`, `compatible`, `start_unix_ms`, `viewer_pid`, and `path`. Use `path` to find the file. Two Linux sessions can report the same PID. When the PID matches more than one session, select a row or use the session token. The viewer skips records from a different `/dev/shm` mount and leaves them for a viewer that can check the owner.
 
 ## Caliper App Attachment
 

@@ -163,7 +163,7 @@ flowchart TB
 
 ### Session File
 
-The client writes one JSON file per session in `<data_root>/live/`. It uses `<pid>.json` when that name is available. On Linux, a name conflict adds the session token and, if necessary, a number to the file name. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper C++ view part `data_dir`).
+The client writes one JSON file per session in `<data_root>/live/`. Linux uses `session-<pid>-<token>.json` and adds a number before the extension if the name is in use. macOS uses `<pid>.json` and adds the session token for another session in the same process. The root resolves from client `data_dir` first, then `CALIPER_DATA_DIR`, and finally the Caliper App data directory (`~/Library/Application Support/Caliper` on macOS, or the Caliper C++ view part `data_dir`).
 
 The client writes the file atomically on open and on each view change, and removes it on close. The file records the PID, start time, session token, script name, views, and segment names. The list uses the Unix timestamp to sort records. Linux uses the locks to check ownership.
 
@@ -186,6 +186,8 @@ A view has no lock. The control outlives its views, and the client links only co
 The reader takes an `F_OFD_SETLK` lock on byte 1 of the control segment for as long as it is attached. This lock admits one reader, and the heartbeat reports only demand. The session list tests the lock with `F_OFD_GETLK`, which takes no lock, and it reports a viewer while the lock has a holder. A pending CUDA read keeps the lock until it releases its slot claim, also after its source detaches. Thus a second reader cannot clear that claim while a kernel still reads the slot.
 
 One cleanup at a time holds an `F_OFD_SETLK` lock on byte 0. The client and the viewer use `<data_root>/live/.lock` to coordinate file names, updates, and cleanup. The client waits for this lock, but the session list does not wait.
+
+Linux records include `"record_lock": true`. Older viewers skip these records, and older producers use a different file name. To attach an older viewer, use the session token.
 
 The producer locks each new record before publication. It keeps the old record locked until the replacement takes its name. The record identifies the shared memory directory and the control segment by device and inode. A viewer that cannot see the same directory leaves the record in place. The control lock establishes ownership when the control matches. If the control is absent, the record lock protects the file. A legacy record without a matching control supplies no proof of death.
 

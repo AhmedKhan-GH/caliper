@@ -911,6 +911,14 @@ extern "C" int caliper_core_live_attach_pid(CaliperCore* core, int32_t pid, cons
         core->fail("live_attach_pid: " + err);
         return 0;
     }
+#ifdef __linux__
+    // A PID is local to its namespace. Two records can name different producers.
+    if (std::count_if(all.begin(), all.end(), [pid](const SessionEntry& e) { return e.pid == pid; }) > 1) {
+        core->fail("live_attach_pid: more than one session has pid " + std::to_string(pid) +
+                   ". Select a session by its token.");
+        return 0;
+    }
+#endif
     for (const auto& e : all)
         if (e.pid == pid) return attach_impl(core, e.session, data_root);
     core->fail("live_attach_pid: no live session of pid " + std::to_string(pid) + " under " +
