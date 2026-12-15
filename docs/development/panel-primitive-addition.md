@@ -18,16 +18,18 @@ Caliper separates five visual taxonomies across its headers and runtimes. Mixed 
 
 `blueprint::kFrozenPanelPrimitives` in `src/builder/include/caliper_builder/blueprint/blueprint.h` locks the eight declarative panel primitives. In `src/host/blueprint_runtime/blueprint_runtime.cpp`, `draw_blueprint_panel()` lowers each frozen primitive to its built-in stock Luau piece under `src/builder/programs/library/pieces/panel_<primitive>/1/`. No hard-coded ImGui or ImPlot3D panel draw paths remain in `blueprint_runtime.cpp`.
 
-| Frozen Primitive | Stock Piece | Browser Mirror |
-|---|---|---|
-| `series` | `panel_series@1` | `web/src/blueprint/draw.ts` |
-| `heatmap` | `panel_heatmap@1` | `web/src/blueprint/draw.ts` |
-| `points` | `panel_points@1` | `web/src/blueprint/draw.ts` |
-| `histogram` | `panel_histogram@1` | `web/src/blueprint/draw.ts` |
-| `table` | `panel_table@1` | `web/src/blueprint/draw.ts` |
-| `image` | `panel_image@1` | `web/src/blueprint/draw.ts` |
-| `text` | `panel_text@1` | `web/src/blueprint/draw.ts` |
-| `scene` | `panel_scene@1` | `web/src/blueprint/programs.ts` |
+The browser compiles the same blueprint runtime and stock pieces to WebAssembly.
+
+| Frozen Primitive | Stock Piece |
+|---|---|
+| `series` | `panel_series@1` |
+| `heatmap` | `panel_heatmap@1` |
+| `points` | `panel_points@1` |
+| `histogram` | `panel_histogram@1` |
+| `table` | `panel_table@1` |
+| `image` | `panel_image@1` |
+| `text` | `panel_text@1` |
+| `scene` | `panel_scene@1` |
 
 ## Custom Visuals in UI Pieces
 
@@ -35,4 +37,4 @@ To add a new visual panel, author a versioned piece with `piece.toml` and `ui.lu
 
 ## Primitive Parity Tests
 
-Changes to the eight frozen stock pieces or their preparation code require coverage across native and browser parity suites. Run schema and codec tests in `src/builder/blueprint/tests/`, native draw and stock-piece checks in `src/host/blueprint_runtime/tests/test_blueprint_draw.cpp` and `src/host/blueprint_runtime/tests/test_component_kit.cpp`, and browser parity in `web/test/draw_parity_dashboard.spec.ts`.
+Changes to the eight frozen stock pieces or their preparation code require coverage across native and browser parity suites. Run schema and codec tests in `src/builder/blueprint/tests/`, native draw and stock-piece checks in `src/host/blueprint_runtime/tests/test_blueprint_draw.cpp` and `src/host/blueprint_runtime/tests/test_component_kit.cpp`, and browser parity in `web/test/session_page_parity.spec.ts`.

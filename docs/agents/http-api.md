@@ -334,33 +334,25 @@ A code that is used, older than 60 seconds or replaced by a newer link answers 4
 
 ### `GET /v0/blueprint`
 
-Serves the Caliper JS page for blueprint-based instruments. This single HTML page renders a saved instrument of the open workspace with the layout and appearance of the app blueprint page. It reads the token and instrument workspace id from `/v0/blueprint?token=<token>&instrument=<id>`. When the token is a launch code, the page exchanges it at `POST /v0/session` before it reads, and it reads with the browser session token. Without `instrument`, it lists saved instruments as links under `Instruments`. The response sets a `Content-Security-Policy` locked to its own origin with WebAssembly execution (`'self' 'unsafe-inline' 'wasm-unsafe-eval'`) and `Referrer-Policy: no-referrer`, thus the token never leaks.
+Serves the Caliper Web instrument page. The page reads `token` and `instrument` from `/v0/blueprint?token=<token>&instrument=<id>`. A launch code is exchanged at `POST /v0/session` before the page reads data. Without an instrument id, the page uses `instrument.list` to show links to saved instruments. The response restricts its content security policy to the server origin and permits WebAssembly execution. It also sets `Referrer-Policy: no-referrer`.
 
-The page matches the layout rules of [Blueprint Format](../builder/blueprint-format.md). A layout leaf that names a control takes one 30 px row in a vertical split while other children share the rest. Split `shares` and leaf `min` values match the app. The page labels each series line and legend from `panel.data` and colors lines with the app color key and palette order. The web build generates that palette from C++ constants into `web/src/render/palette.gen.ts`, thus no second list exists.
+The page uses the app blueprint runtime compiled to WebAssembly. One WebGPU canvas draws the instrument, including its layout and pieces. The page reads its instrument through `page.snapshot`. It uses a local mirror of the session, and local picks and other local changes do not change the app session. The [Page Snapshot](#page-snapshot) section describes the response.
 
-Each control displays its current state as a disabled widget. Origin `viewer` cannot run `control.set`, `state.set`, `cursor.*`, `intervene.*`, or `run.*`, because those commands modify app state or act on a run. Hover text explains why: `The browser viewer only reads: use the app to change this control.` or `No script is attached.` Readouts show their text, and no control hides.
-
-The page renders scene panel programs with the WebAssembly views of Caliper JS, one module instance per scene panel. The page feeds the module without a stream, thus the viewer token still opens no stream. Each instance validates the pin hash over the files, manifest, imports, and WebGPU compile (`program.browser_refused`). The app serves the three module files beside the page with your session token, the viewer token or the asset token of the browser session in the query:
+The app serves three module files beside the page. Their requests use the viewer token or the browser session asset token in the query. Your session token can also read them.
 
 - `GET /v0/blueprint/caliper-views-loader.js`
 - `GET /v0/blueprint/caliper-views.js`
 - `GET /v0/blueprint/caliper-views.wasm`
 
-The HTTP interface serves only these three names from one folder, never an arbitrary request path. Each file is at most 64 MiB. The folder comes from `CALIPER_WEB_DIR` if set, otherwise `web/` in app Resources or beside the executable, or `python/caliper/_web` in the source tree where `scripts/build_wasm.py` writes outputs. Without these files, the routes answer 404, and scene panels with programs display "No program views" with the reason.
+The HTTP interface serves only these three names from one folder. Each file is at most 64 MiB. The folder comes from `CALIPER_WEB_DIR` if set. Otherwise, the app uses `web/` in app Resources or beside the executable. A source tree can use `python/caliper/_web`, where `scripts/build_wasm.py` writes the files. Missing files return 404, and the instrument renderer cannot start.
 
-The WebAssembly module draws each scene panel with the same code as the app. It frames program bounds with the panel starting camera from `view_camera` and `views`. A blueprint change to the starting camera moves a camera that the user has not moved manually. Text labels from program text tables, such as digit columns and confusion grid rows, follow the overlap rules and leader lines of the app.
+The page shows `WebGPU unavailable` when the browser cannot use WebGPU. A renderer startup failure shows `No blueprint`. A graphics error that stops the page shows `View Stopped` and a `Reload` button. An expired link or session shows `Access refused`. A missing instrument shows `Missing instrument`.
 
-A click on a program item in the browser produces a local pick with the same fields as the app pick event (`program`, `item`, `step`, `fields`, `index`). The page applies the panel `select` option and pick to its own local copy of state and selection. As a result, any program parameter bound to that state or selection updates locally, and pieces highlight linked selections. Because origin `viewer` cannot run `state.set` or `selection.set`, local picks stay inside the browser page and never modify the app session.
+The app supplies live instrument data while the instrument is open. For a saved instrument that is not open, the page shows a banner. The snapshot then excludes the open session data, as described in [Page Snapshot](#page-snapshot).
 
-Three features stay app-only. A live scene bound to a scene panel arrives over the stream, which the viewer token cannot open, thus the panel shows "Live scene" and "<name> shows in the app". Plot tooltips and plot zoom also stay app-only.
+### Panel Data
 
-Live instrument data reaches the browser page only while the app keeps that instrument open: live sources, state and control values, and program resources. Origin `viewer` cannot open an instrument, because it runs no mutating command. When the instrument is closed in the app, a banner says: "The app does not have this instrument open. It shows data when the instrument is open in the app." Panels with offline sources and scene panels with programs show "Instrument not open in the app". While the instrument is open, offline sources show "Source offline".
-
-The browser page reads through three commands from origin `viewer`:
-
-- `blueprint.get` with `instrument` returns canonical saved blueprint JSON without opening it, plus `open_in_app`, which is true when open in the app. The page polls once per second.
-- `panel.data` with `instrument` and `panel` returns resolved panel data after source transforms within the bounds below.
-- `instrument.list` returns the list of saved instruments.
+`panel.data` remains available to API clients and viewer tokens. It reads one resolved panel or layout control and can read a saved instrument without opening it.
 
 `panel.data` returns programs for a scene panel and control state when given a layout control id. `panel.data` bounds its payload sizes. A line above 8,192 points reduces to a min/max envelope of 2,048 buckets. Grids and images sample to at most 2,048 per side and 100,000 points. Histograms return bin counts, tables return at most 1,000 rows with text cells cut at 256 characters, and text panels return one value.
 
@@ -370,7 +362,7 @@ A control answers `primitive: "control"` with `data` containing `id`, `kind`, `t
 
 A scene panel also includes `programs`, one entry per piece instance targeting that panel. Each entry holds `id`, `title`, `piece` (`name`, `version`, `from`), `state`, `error`, `instance`, `params`, and `resources`. In state `ready`, `instance` holds the wire `PROGRAM` fields: pin hash, manifest, `bind`, current `params`, panel, segments, `common`, `derive`, and `draw`. `resources` holds the newest kept version of each published resource at the session cursor as `{resource, step, count, stride, width, height, base64}`. Closed saved instruments receive no resources. Library, workspace, and inline pieces travel identically without exposing file paths. Foreign blueprint programs without a reviewed hash keep state `review` and error `program.needs_review` with no files, while missing or hash-mismatched pieces report `refused` with no files. One response holds at most 64 programs and 32 MiB of resources. The panel `version` tracks programs and resource updates, thus `known` still returns `unchanged` while idle.
 
-Numeric arrays travel as `{"dtype": "f32" | "f64", "shape", "base64"}` using little-endian bytes in base64, while tables, cells, and counts travel as JSON. Passing a previous `version` as `known` returns `unchanged` with no payload until sources, blueprint, or catalog change. Thus the page polls once per second while the app resolves only changed panels.
+Numeric arrays travel as `{"dtype": "f32" | "f64", "shape", "base64"}` using little-endian bytes in base64, while tables, cells, and counts travel as JSON. Passing a previous `version` as `known` returns `unchanged` with no payload until sources, blueprint, or catalog change. The app resolves panel data again when its inputs change.
 
 ```json
 {"id":"api-12","ok":true,"result":{"bounds":[],"data":{"lines":[{"binding":"metrics.loss","count":200,"name":"loss","last":0.12,"row":null,"x":{"base64":"...","dtype":"f64","shape":[200]},"y":{"base64":"...","dtype":"f64","shape":[200]}}],"steps":200,"x_index":false,"x_name":"step"},"error":null,"panel":"curves","primitive":"series","state":null,"unchanged":false,"version":"3f2a9c0b5d17e640"}}
