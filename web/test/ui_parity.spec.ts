@@ -1,91 +1,19 @@
-// UI piece tests and app-versus-browser pixel parity (tests/ui_parity/ui_parity_app.cpp).
-//
-// Group 1 (Standalone Browser UI Piece Tests):
-//   Runs in web.yml without needing native Metal fixtures.
-//   - canvas2d: verifies clean fallback state ("WebGPU unavailable"), zero page errors,
-//     and zero WASM asset fetches.
-//   - swiftshader / webgpu: mounts healthy Luau UI pieces in blueprint.html via mockApp(),
-//     verifies clicks, Shift modifiers, canvas scroll-wheel ownership inside ui.scroll,
-//     outside-canvas drag termination via pointer capture, 2-D vector surface hit-testing
-//     and transformed local_pointer drag, ui.image, plot.heatmap /
-//     plot.clicked / plot.drag_line_x / plot.plot_to_pixels / plot.draw_rect, local
-//     state updates with zero outbound write commands, sliced execution with Stop and Restart,
-//     and refusal cards (type error, memory-cap, invalid vector option, and canvas.reserve inside plot.begin).
-//
-// Group 2 (App-versus-Browser UI Piece Parity Check):
-//   Reads CALIPER_UI_PARITY_DIR (default cmake-build-release/tests/ui_parity/out) produced by
-//   caliper_ui_parity_app on Metal. Skips on canvas2d; calls appSideMissing() when the native
-//   report is absent (failing under CALIPER_REQUIRE_PARITY_APP=1 in CI). Serves the exact
-//   serialized blueprints and panel.data payloads from report.json, captures healthy_before,
-//   healthy_after, error_card, interaction_before, interaction_after, vector_before, and
-//   vector_after, and verifies layout, state transitions, error metadata, and 100% interior
-//   pixel agreement (ΔE*ab <= 2.3 and equal alpha) with Canvas 2D header text boxes masked.
+// Browser UI pieces through the production session page. Native pixel parity runs in session_ui_parity.spec.ts.
 
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
+import { PIECE_UI_TYPE_ERROR, PROGRAM_UI_ERROR, PROGRAM_UI_OVER_MEMORY } from '../src/codes.gen.js';
 import {
-  PIECE_UI_TYPE_ERROR,
-  PROGRAM_UI_ERROR,
-  PROGRAM_UI_OVER_MEMORY,
-} from '../src/codes.gen.js';
-import { f64, mockApp, openBlueprint, ready, settled, VIEWS_FILES, type Json, type MockApp } from './blueprint-mock.js';
-import { ColorStats, DELTA_E_JND, pixelDeltaE, sameColor } from './color.js';
-import { appSideMissing, decodePng, recordParityMetrics, REPO, shotPath } from './util.js';
+  f32, f64, mockApp, openBlueprint, pageState, panelData, PAGE_CANVAS, snapshot, tensorSlot,
+  VIEWS_FILES, WASM, type Json, type MockApp, type Rect,
+} from './blueprint-mock.js';
+import { attachUiPiece, stateDeclarations } from './ui-snapshot.js';
+import { appSideMissing, decodePng, REPO } from './util.js';
 
-const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
-const APP = process.env.CALIPER_UI_PARITY_DIR ?? path.join(REPO, 'cmake-build-release', 'tests', 'ui_parity', 'out');
-const CAPTURES = process.env.CALIPER_DRAW_PARITY_CAPTURES ?? '';
 const WAIT_MS = 90_000;
-const PAGE_BAR_H = 50;
-const PAGE_TEXT_MASK_PAD = 1;
 
-let parityMetrics: Record<string, unknown> | null = null;
-test.afterEach(async ({}, info) => {
-  if (parityMetrics) await recordParityMetrics(info, 'ui', parityMetrics);
-  parityMetrics = null;
-});
-
-function encodePng(width: number, height: number, rgba: Uint8Array): Buffer {
-  const table = Array.from({ length: 256 }, (_, n) => {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    return c >>> 0;
-  });
-  const crc = (b: Buffer) => {
-    let c = 0xffffffff;
-    for (const x of b) c = table[(c ^ x) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const chunk = (type: string, data: Buffer) => {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length);
-    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
-    const sum = Buffer.alloc(4);
-    sum.writeUInt32BE(crc(body));
-    return Buffer.concat([len, body, sum]);
-  };
-  const head = Buffer.alloc(13);
-  head.writeUInt32BE(width, 0);
-  head.writeUInt32BE(height, 4);
-  head[8] = 8;
-  head[9] = 6;
-  const raw = Buffer.alloc((width * 4 + 1) * height);
-  for (let y = 0; y < height; y++) {
-    Buffer.from(rgba.buffer, rgba.byteOffset + y * width * 4, width * 4).copy(raw, y * (width * 4 + 1) + 1);
-  }
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk('IHDR', head),
-    chunk('IDAT', zlib.deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
-interface TextBox { s: string; x: number; y: number; w: number; h: number }
 interface UiStats {
-  id: string;
   state: string;
   code: string;
   message: string;
@@ -103,19 +31,10 @@ interface UiStats {
   errorCard: boolean;
   partialFrame?: boolean;
   heldMark?: boolean;
-  stateValues: Record<string, unknown>;
-  pickValue?: Record<string, unknown> | null;
-  selections?: Record<string, Record<string, unknown>>;
+  states: Record<string, unknown>;
+  keptLastGoodFrame: boolean;
+  shownStep: number | null;
   widgets: { kind: string; label: string; rect: [number, number, number, number] }[];
-}
-interface UiComposite {
-  rgba: string;
-  width: number;
-  height: number;
-  texts: TextBox[];
-  state: Json;
-  uiStats: Record<string, UiStats>;
-  frame: number;
 }
 
 const STANDALONE_HEALTHY_SCRIPT = `--!strict
@@ -196,227 +115,126 @@ return {
 }
 `;
 
-function standaloneUiMock(
-  instrumentId: string,
-  panelId: string,
-  title: string,
-  source: string,
-  states: Record<string, unknown> = { gain: 1.5, show_baseline: true, boost_clicks: 0 },
-  withSeries = true,
-): MockApp {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (let i = 0; i < 64; i++) {
-    const t = i * 0.25;
-    xs.push(i);
-    ys.push(Math.sin(t) + 0.3 * Math.cos(t * 2.8));
-  }
-  const blueprint: Json = {
-    caliper_blueprint: 4,
-    instrument: { title },
-    panel: [{ id: panelId, primitive: 'ui', title }],
-    layout: panelId,
-  };
-  const series = withSeries ? { raw: { x: f64(xs), y: f64(ys) } } : {};
-  const panelData = ready(panelId, 'ui', {
-    series,
-    states,
-    step: null,
-    ui_piece: {
-      id: `${panelId}_prog`,
-      title,
-      piece: {
-        name: `${panelId}_piece`,
-        version: 1,
-        from: 'inline',
-        hash: 'sha256:' + '0'.repeat(64),
-      },
-      state: 'ready',
-      error: null,
-      frame_ms: 16.0,
-      params: {},
-      source,
-    },
-  });
-  return {
-    blueprints: { [instrumentId]: blueprint },
-    data: { [instrumentId]: { [panelId]: panelData } },
-    requests: [],
-  };
+
+type States = Record<string, boolean | number | string>;
+
+interface PieceFixture {
+  source: string;
+  tensors?: Record<string, Json>;
+  series?: Record<string, { x: Json; y: Json }>;
+  tables?: Record<string, Json>;
+  boundSources?: Json[];
+  generation?: number;
 }
 
-/** Installs the synchronous requestAnimationFrame WebGPU canvas capture hook on `page`. */
-async function installCaptureHook(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const w = window as any;
-    w.caliperTextLog = [];
-    w.__uiParity = {
-      armed: false,
-      minFrames: 1,
-      expectErrorCard: null as boolean | null,
-      expectClicks: null as number | null,
-      snaps: new Map<string, HTMLCanvasElement>(),
-      accepted: new Map<string, any>(),
-      seenFrames: new Map<string, number>(),
-      result: null as any,
-      arm: null as any,
-      compose: null as any,
-    };
+interface InstrumentFixture {
+  id: string;
+  blueprint: Json;
+  panels: Record<string, PieceFixture>;
+  states: States;
+  cursor?: Json;
+  keptSteps?: number[];
+  resources?: Json[];
+  runState?: Json | null;
+  blueprintVersion?: number;
+  frameVersion?: number;
+}
 
-    const parseUiStats = (stats: any): any | null => {
-      const raw = stats?.ui;
-      try {
-        if (typeof raw === 'string' && raw) return JSON.parse(raw);
-        if (raw && typeof raw === 'object') return raw;
-        return null;
-      } catch {
-        return null;
+function uiFixture(id: string, panel: string, title: string, source: string, states: States,
+                   series?: PieceFixture['series']): InstrumentFixture {
+  const blueprint = { caliper_blueprint: 4, instrument: { title }, layout: panel,
+    panel: [{ id: panel, primitive: 'ui', title }] };
+  return { id, blueprint, panels: { [panel]: { source, series } }, states };
+}
+
+function signalFixture(id: string): InstrumentFixture {
+  const steps = Array.from({ length: 64 }, (_, i) => i);
+  const raw = { x: f64(steps), y: f64(steps.map((i) => Math.sin(i * 0.25) + 0.3 * Math.cos(i * 0.7))) };
+  return uiFixture(id, 'explorer', 'Signal Explorer', STANDALONE_HEALTHY_SCRIPT,
+    { gain: 1.5, show_baseline: true, boost_clicks: 0 }, { raw });
+}
+
+function fixtureTensor(value: Json): Json {
+  if (typeof value.base64 === 'string') {
+    return { dtype: value.dtype, shape: value.shape, base64: value.base64 };
+  }
+  if (value.dtype === 'f32') return f32(value.values, value.shape);
+  if (value.dtype === 'f64') return f64(value.values, value.shape);
+  throw new Error(`No encoded tensor for ${value.dtype}`);
+}
+
+function fixturePanel(id: string, piece: PieceFixture): Json {
+  const slots: Json[] = [];
+  for (const [name, tensor] of Object.entries(piece.tensors ?? {})) {
+    const bound = piece.boundSources?.find((source) => source.slot === name);
+    slots.push(tensorSlot(name, bound?.source ?? name, fixtureTensor(tensor), {
+      steps: tensor.steps,
+      step: bound?.step,
+      generation: tensor.generation ?? 1,
+      truncated: tensor.truncated ?? false,
+    }));
+  }
+  for (const [name, series] of Object.entries(piece.series ?? {})) {
+    slots.push(tensorSlot(name, name, series.y, { steps: series.x }));
+  }
+  for (const [name, table] of Object.entries(piece.tables ?? {})) {
+    slots.push({ slot: name, binding: name, source: name, column: '', index: 0, kind: 'table',
+      generation: 1, truncated: false, live_only: false, columns: table.columns, values: table.rows });
+  }
+  const sources = piece.boundSources?.map((bound) => ({ on_demand: false, ...bound }));
+  return panelData(id, 'ui', slots, { generation: piece.generation ?? 1, ...(sources ? { sources } : {}) });
+}
+
+function uiApp(...fixtures: InstrumentFixture[]): MockApp {
+  const app: MockApp = { snapshots: {}, requests: [] };
+  for (const fixture of fixtures) {
+    app.snapshots[fixture.id] = (args: Json) => {
+      const blueprintVersion = `b${fixture.blueprintVersion ?? 1}`;
+      const panelRevisions = Object.values(fixture.panels).map((panel) => panel.generation ?? 1);
+      const frameVersion = [blueprintVersion, fixture.frameVersion ?? 1, args.cursor_step ?? 'live', ...panelRevisions].join(':');
+      const answer = snapshot(fixture.id, fixture.blueprint, { blueprint_version: blueprintVersion, frame_version: frameVersion,
+        blueprint: undefined, frame: undefined });
+      if (args.known_blueprint !== blueprintVersion) {
+        const blueprint = structuredClone(fixture.blueprint);
+        blueprint.state = stateDeclarations(fixture.states);
+        for (const [panel, piece] of Object.entries(fixture.panels)) attachUiPiece(blueprint, panel, piece.source, { frameMs: 16 });
+        answer.result.blueprint = { text: JSON.stringify(blueprint), pieces: [] };
       }
-    };
-
-    w.__uiParity.arm = (opts: { minFrames: number; expectErrorCard: boolean | null; expectClicks: number | null }) => {
-      const p = w.__uiParity;
-      p.snaps.clear();
-      p.accepted.clear();
-      p.seenFrames.clear();
-      p.result = null;
-      p.minFrames = opts.minFrames;
-      p.expectErrorCard = opts.expectErrorCard;
-      p.expectClicks = opts.expectClicks;
-      const mounts = w.caliperBlueprint?.uiPieces?.mounts as Map<string, any> | undefined;
-      if (mounts) {
-        for (const m of mounts.values()) {
-          const ui = parseUiStats(m.handle?.stats);
-          p.seenFrames.set(m.panel, Number(ui?.frames ?? 0));
-        }
+      if (args.known_frame !== frameVersion) {
+        const { result } = snapshot(fixture.id, fixture.blueprint, { frame: {
+          panels: Object.entries(fixture.panels).map(([panel, piece]) => fixturePanel(panel, piece)),
+          states: fixture.states,
+          ...(fixture.cursor ? { cursor: fixture.cursor } : {}),
+          kept_steps: fixture.keptSteps?.map((step) => [step, 0, 1]) ?? [],
+          resources: fixture.resources ?? [],
+          run_state: fixture.runState ?? null,
+          page_step: args.cursor_step,
+        } });
+        answer.result.frame = result.frame;
       }
-      p.armed = true;
+      return answer;
     };
+  }
+  return app;
+}
 
-    const original = window.requestAnimationFrame.bind(window);
-    const cancel = window.cancelAnimationFrame.bind(window);
-    let last = 0;
-    let lastBatch = -1;
-    let frame = 0;
-    let check: HTMLCanvasElement | null = null;
-    let cg: CanvasRenderingContext2D | null = null;
+function assertReadOnly(app: MockApp): void {
+  const commands = app.requests.filter(({ name }) => !name.startsWith('GET ')).map(({ name }) => name);
+  expect(commands).toContain('page.snapshot');
+  expect(commands.filter((name) => name !== 'page.snapshot' && name !== 'instrument.list')).toEqual([]);
+}
 
-    const snapshotMounts = () => {
-      const p = w.__uiParity;
-      const mounts = w.caliperBlueprint?.uiPieces?.mounts as Map<string, any> | undefined;
-      if (!mounts) return;
-      if (!check) {
-        check = document.createElement('canvas');
-        check.width = 1;
-        check.height = 1;
-        cg = check.getContext('2d', { willReadFrequently: true });
-      }
-      if (!cg) return;
-      for (const m of mounts.values()) {
-        const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
-        if (!mc || m.box.style.display === 'none' || mc.width < 1 || mc.height < 1) continue;
-        const ui = parseUiStats(m.handle?.stats);
-        if (!ui) continue;
-        const prevFrames = p.seenFrames.get(m.panel) ?? 0;
-        const curFrames = Number(ui.frames ?? 0);
-        if (curFrames <= prevFrames || curFrames < p.minFrames) continue;
-        if (p.expectErrorCard !== null && Boolean(ui.errorCard) !== p.expectErrorCard) continue;
-        if (p.expectClicks !== null && Number(ui.stateValues?.boost_clicks) !== p.expectClicks) continue;
-        // Verify WebGPU swapchain surface texture is present in this rAF task.
-        cg.clearRect(0, 0, 1, 1);
-        cg.drawImage(mc, 0, 0, 1, 1, 0, 0, 1, 1);
-        if (cg.getImageData(0, 0, 1, 1).data[3] !== 255) continue;
+async function canvasOrigin(page: Page) {
+  const box = await page.locator(PAGE_CANVAS).boundingBox();
+  if (!box) throw new Error('Missing session canvas');
+  return { left: box.x, top: box.y, right: box.x + box.width, bottom: box.y + box.height };
+}
 
-        let snap = p.snaps.get(m.panel) as HTMLCanvasElement | undefined;
-        if (!snap) snap = document.createElement('canvas');
-        if (snap.width !== mc.width || snap.height !== mc.height) {
-          snap.width = mc.width;
-          snap.height = mc.height;
-        }
-        const pg = snap.getContext('2d', { willReadFrequently: true })!;
-        pg.clearRect(0, 0, snap.width, snap.height);
-        pg.drawImage(mc, 0, 0);
-        p.snaps.set(m.panel, snap);
-        p.accepted.set(m.panel, ui);
-      }
-    };
-
-    const allReady = () => {
-      const p = w.__uiParity;
-      const mounts = w.caliperBlueprint?.uiPieces?.mounts as Map<string, any> | undefined;
-      if (!mounts || mounts.size === 0) return false;
-      for (const m of mounts.values()) {
-        const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
-        if (!mc || m.box.style.display === 'none') continue;
-        if (!p.snaps.has(m.panel)) return false;
-      }
-      return w.caliperTextLog.length > 0;
-    };
-
-    w.__uiParity.compose = () => {
-      const p = w.__uiParity;
-      const area = document.getElementById('area')!.getBoundingClientRect();
-      const d = window.devicePixelRatio || 1;
-      const c = document.createElement('canvas');
-      c.width = Math.round(area.width * d);
-      c.height = Math.round(area.height * d);
-      const g = c.getContext('2d', { willReadFrequently: true })!;
-      g.drawImage(document.getElementById('canvas') as HTMLCanvasElement, 0, 0);
-      const mounts = w.caliperBlueprint?.uiPieces?.mounts as Map<string, any> | undefined;
-      if (mounts) {
-        for (const m of mounts.values()) {
-          const mc = m.handle?.canvas as HTMLCanvasElement | undefined;
-          if (!mc || m.box.style.display === 'none') continue;
-          const snap = p.snaps.get(m.panel) as HTMLCanvasElement | undefined;
-          const r = mc.getBoundingClientRect();
-          g.drawImage(
-            snap ?? mc,
-            Math.round((r.left - area.left) * d),
-            Math.round((r.top - area.top) * d),
-            Math.round(r.width * d),
-            Math.round(r.height * d),
-          );
-        }
-      }
-      const px = g.getImageData(0, 0, c.width, c.height).data;
-      let bin = '';
-      for (let i = 0; i < px.length; i += 0x8000) bin += String.fromCharCode(...px.subarray(i, i + 0x8000));
-      return {
-        rgba: btoa(bin),
-        width: c.width,
-        height: c.height,
-        texts: [...w.caliperTextLog],
-        state: w.caliperBlueprint.debugState(),
-        uiStats: Object.fromEntries(p.accepted),
-        frame,
-      };
-    };
-
-    const finish = (t: number) => {
-      last = 0;
-      frame++;
-      const p = w.__uiParity;
-      if (!p.armed) return;
-      snapshotMounts();
-      if (!allReady()) {
-        last = original(finish);
-        lastBatch = t;
-        return;
-      }
-      p.armed = false;
-      p.result = p.compose();
-    };
-
-    window.requestAnimationFrame = (cb: FrameRequestCallback) => original((t) => {
-      cb(t);
-      if (!w.__uiParity.armed) return;
-      snapshotMounts();
-      if (last && lastBatch === t) cancel(last);
-      else if (last) return;
-      last = original(finish);
-      lastBatch = t;
-    });
-  });
+async function clipPanel(page: Page, panel: string) {
+  const { left, top } = await canvasOrigin(page);
+  const { page: facts } = await pageState(page);
+  const rect: Rect = facts.panels[panel].contentRect;
+  return { x: Math.ceil(left + rect.x), y: Math.ceil(top + rect.y), width: Math.floor(rect.w) - 1, height: Math.floor(rect.h) - 1 };
 }
 
 async function waitUiStats(
@@ -437,8 +255,8 @@ async function waitUiStats(
   try {
     const match = await page.waitForFunction(
       ([panelId, opts]) => {
-        const s = (window as any).caliperBlueprint?.debugState();
-        const ui: UiStats | undefined = s?.uiPieces?.[panelId as string]?.stats;
+        const facts = (window as any).caliperBlueprint?.debugState().page;
+        const ui: UiStats | undefined = facts?.uiPieces?.[panelId as string];
         if (!ui) return false;
         const o = opts as {
           minFrames: number;
@@ -452,13 +270,13 @@ async function waitUiStats(
         if (o.expectState !== undefined && ui.state !== o.expectState) return false;
         if (o.expectErrorCard !== undefined && Boolean(ui.errorCard) !== o.expectErrorCard) return false;
         if (o.expectCodes !== undefined && !o.expectCodes.includes(ui.code)) return false;
-        if (o.expectClicks !== undefined && Number(ui.stateValues?.boost_clicks) !== o.expectClicks) return false;
+        if (o.expectClicks !== undefined && Number(facts.states?.boost_clicks) !== o.expectClicks) return false;
         if (o.expectStates !== undefined) {
           for (const [k, v] of Object.entries(o.expectStates)) {
-            if (ui.stateValues?.[k] !== v) return false;
+            if (facts.states?.[k] !== v) return false;
           }
         }
-        return ui;
+        return { ...ui, states: facts.states };
       },
       [panelId, { ...opts, expectState }] as const,
       // The next animation frame can already show Held for a new draw.
@@ -498,97 +316,7 @@ async function pacedClick(
   return released;
 }
 
-async function captureComposite(
-  page: Page,
-  opts: { minFrames: number; expectErrorCard: boolean | null; expectClicks: number | null },
-  consoleLines: string[],
-): Promise<UiComposite> {
-  await page.evaluate((opts) => {
-    const w = window as any;
-    w.caliperBlueprint.stop();
-    w.__uiParity.result = null;
-    w.caliperTextLog.length = 0;
-    w.caliperBlueprint.redraw();
-    requestAnimationFrame(() => w.__uiParity.arm(opts));
-  }, opts);
-  try {
-    await page.waitForFunction(() => (window as any).__uiParity.result !== null, null, { timeout: WAIT_MS, polling: 100 });
-  } catch (e) {
-    const diag = await page.evaluate(() => (window as any).caliperBlueprint?.debugState?.() ?? null).catch(() => null);
-    throw new Error(`${e}; state=${JSON.stringify(diag)?.slice(0, 3000)}; console=${consoleLines.slice(-20).join(' | ')}`);
-  }
-  return page.evaluate(() => (window as any).__uiParity.result as UiComposite);
-}
-
-interface Counts { area: number; interior: number; edge: number; edgeDiffer: number; masked: number; color: ColorStats }
-interface Comparison extends Counts { differShare: number; diff: Uint8Array }
-
-function comparePictures(w: number, h: number, app: Uint8Array, web: Uint8Array, mask: Uint8Array): Comparison {
-  const c: Comparison = {
-    area: 0, interior: 0, edge: 0, edgeDiffer: 0, masked: 0,
-    color: new ColorStats(), differShare: 0, diff: new Uint8Array(w * h * 4),
-  };
-  const flat = (a: Uint8Array, x: number, y: number) => {
-    const p = 4 * (y * w + x);
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        if (!sameColor(a, p, a, 4 * (ny * w + nx))) return false;
-      }
-    }
-    return true;
-  };
-  const tookSide = (a: Uint8Array, b: Uint8Array, x: number, y: number) => {
-    const p = 4 * (y * w + x);
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-        if (sameColor(a, p, b, 4 * (ny * w + nx))) return true;
-      }
-    }
-    return false;
-  };
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const p = y * w + x, o = 4 * p;
-      c.diff[o + 3] = 255;
-      c.area++;
-      if (mask[p]) {
-        c.masked++;
-        c.diff[o + 2] = 90;
-        continue;
-      }
-      const e = pixelDeltaE(app, o, web, o);
-      const same = e <= DELTA_E_JND && app[o + 3] === web[o + 3];
-      if (!(flat(app, x, y) && flat(web, x, y))) {
-        c.edge++;
-        const differs = !same && !(tookSide(web, app, x, y) || tookSide(app, web, x, y));
-        if (differs) {
-          c.edgeDiffer++;
-          c.diff[o] = 255;
-          c.diff[o + 1] = 220;
-        } else {
-          c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = same ? 40 : 110;
-        }
-        continue;
-      }
-      c.interior++;
-      c.color.add(app, web, o, x, y, e);
-      if (!same) c.diff[o] = 255;
-      else c.diff[o] = c.diff[o + 1] = c.diff[o + 2] = Math.min(255, Math.round(e * 40));
-    }
-  }
-  c.differShare = c.edgeDiffer / (w * h);
-  return c;
-}
-
-// ============================================================================
-// Group 1: Standalone Browser UI Piece Tests
-// ============================================================================
-
-test.describe('standalone browser UI pieces', () => {
+test.describe('Session UI Pieces', () => {
   // The probe panels draw the data their sources already hold. These browser fixtures send no evaluation commands.
   const probePages = (): Json => {
     const tensors: Json = {
@@ -648,22 +376,32 @@ test.describe('standalone browser UI pieces', () => {
       test.setTimeout(120_000);
       const source = fs.readFileSync(path.join(REPO, `examples/mnist/pieces/${c.piece}/ui.luau`), 'utf8');
       const fixtureDir = process.env.CALIPER_EXEMPLAR_LIVE_DIR;
-      let mock: MockApp;
+      const expected = Object.fromEntries(Object.entries(c.expectStates).map(([id]) => [id, -1]));
+      const fixture = uiFixture(name, c.panel, name, source, { ...expected, ...c.states } as States);
+      const piece = fixture.panels[c.panel];
       if (fixtureDir && name === 'digit_occlusion') {
-        mock = JSON.parse(fs.readFileSync(path.join(fixtureDir, `fix-pr9-${name}-web.json`), 'utf8'));
+        const recording = JSON.parse(fs.readFileSync(path.join(fixtureDir, `fix-pr9-${name}-web.json`), 'utf8'));
+        const input = recording.data[name][c.panel].data;
+        piece.tensors = Object.fromEntries(Object.entries(input.tensors as Record<string, Json>).map(([id, tensor]) => [id,
+          typeof tensor.values?.base64 === 'string' ? { ...tensor, ...tensor.values, dtype: tensor.values.dtype } : tensor,
+        ]));
+        piece.series = input.series;
+        piece.boundSources = input.bound_sources;
+        for (const [id, value] of Object.entries(input.states))
+          if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') fixture.states[id] = value;
       } else {
-        mock = standaloneUiMock(name, c.panel, name, source, c.states, false);
-        mock.data[name][c.panel].data.tensors = { ...probePages(), ...c.extra };
+        piece.tensors = { ...probePages(), ...c.extra };
         if (name === 'digit_occlusion') {
-          mock.data[name][c.panel].data.series = { loss: { x: f64([99]), y: f64([0.12]) } };
+          piece.series = { loss: { x: f64([99]), y: f64([0.12]) } };
         } else if (c.series) {
           const steps = Array.from({ length: 64 }, (_, i) => 2 * (i + 1));
           const line = (level: number) => ({ x: f64(steps), y: f64(steps.map((_, i) => level + 0.001 * i)) });
-          mock.data[name][c.panel].data.series = {
+          piece.series = {
             natural: line(0.9), random: line(0.8), worst: line(0.5),
           };
         }
       }
+      const mock = uiApp(fixture);
       const errors: string[] = [];
       page.on('pageerror', (e) => errors.push(e.message));
       await mockApp(page, mock, WASM);
@@ -677,15 +415,13 @@ test.describe('standalone browser UI pieces', () => {
       if (c.primitives) expect(stats.canvasPrimitivesDrawn).toBeGreaterThan(0);
       if (c.series) expect(stats.plotPointsDrawn).toBeGreaterThan(0);
       expect(stats.commandsQueued).toBe(0);
-      expect(mock.requests.every((r) => r.name.startsWith('GET ') ||
-        ['instrument.list', 'blueprint.get', 'panel.data'].includes(r.name))).toBe(true);
+      assertReadOnly(mock);
       expect(errors).toEqual([]);
     });
   }
 
   test('source gate accepts mixed cadences and a cold evaluation binding', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
-    // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
     test.setTimeout(120_000);
     const script = `--!strict
 return { draw = function(ctx: UiContext): ()
@@ -699,24 +435,30 @@ return { draw = function(ctx: UiContext): ()
     ui.text("Step " .. tostring(ctx.step or 0))
     state.set("drawn_step", ctx.step or 0)
     if ui.button("Resume") then state.set("resume_step", ctx.step or 0) end
+    state.set("can_evaluate", ctx.can_evaluate)
+    state.set("current_run", ctx.run_state or "")
 end }`;
-    const mock = standaloneUiMock('loading_gate', 'pair', 'Source Pair', script, {}, false);
-    const panel = mock.data.loading_gate.pair;
-    panel.data.tensors = { left: { dtype: 'f32', shape: [1], values: [1] } };
-    panel.data.cursor_info = { step: 30, first: 10, latest: 30, live: true, playing: false,
-      speed: 10, has_history: true, steps: [10, 30] };
-    panel.data.bound_sources = [
+    const fixture = uiFixture('loading_gate', 'pair', 'Source Pair', script, { has_evaluation: false,
+      evaluation_value: -1, left_value: -1, drawn_step: -1, resume_step: -1, can_evaluate: true, current_run: '' });
+    const mock = uiApp(fixture);
+    const panel = fixture.panels.pair;
+    const tensors = panel.tensors = { left: { dtype: 'f32', shape: [1], values: [1] } } as Record<string, Json>;
+    fixture.cursor = { step: 30, first: 10, latest: 30, live: true, playing: false, speed: 10 };
+    fixture.keptSteps = [10, 30];
+    const sources: Json[] = panel.boundSources = [
       { source: 'left', slot: 'left', state: 'ready', step: 1 },
       { source: 'right', slot: 'right', state: 'pending', step: null },
       { source: 'eval_probs', slot: 'probs', state: 'unavailable', step: null, on_demand: true },
     ];
+    panel.generation = 1;
     await mockApp(page, mock, WASM);
     await openBlueprint(page, 'loading_gate');
     const waitGate = async (state: string, ready: number, shown: number | null, leftValue?: number) => {
       const match = await page.waitForFunction(([state, ready, shown, leftValue]) => {
-        const s = (window as any).caliperBlueprint?.debugState()?.uiPieces?.pair?.stats;
+        const facts = (window as any).caliperBlueprint?.debugState().page;
+        const s = facts?.uiPieces?.pair;
         return s?.state === state && s.sourcesReady === ready && s.shownStep === shown &&
-          (leftValue === undefined || s.stateValues?.left_value === leftValue) ? s : null;
+          (leftValue === undefined || facts.states.left_value === leftValue) ? { ...s, states: facts.states } : null;
       }, [state, ready, shown, leftValue], { timeout: WAIT_MS });
       try {
         return await match.jsonValue();
@@ -726,124 +468,103 @@ end }`;
     };
     const loading = await waitGate('loading', 2, null);
     expect(loading.sourcesBound).toBe(3);
-    expect(loading.stateValues.drawn_step).toBeUndefined();
+    expect(loading.states.drawn_step).toBe(-1);
     expect(loading.widgetsDrawn).toBe(0);
     expect(loading.partialFrame).toBe(false);
-    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
-    panel.version = 'v2';
+    sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
+    ++panel.generation;
     const first = await waitGate('ready', 3, 1);
-    expect(first.stateValues.drawn_step).toBe(1);
-    panel.data.bound_sources[0].step = 2;
-    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'pending', step: null };
-    panel.version = 'v3';
+    expect(first.states.drawn_step).toBe(1);
+    sources[0].step = 2;
+    sources[1] = { source: 'right', slot: 'right', state: 'pending', step: null };
+    ++panel.generation;
     const held = await waitGate('loading', 2, 1);
     expect(held.keptLastGoodFrame).toBe(true);
     // A newer live step that is still arriving is the normal flow: its frame carries no held mark.
     expect(held.heldMark).toBe(false);
-    expect(held.stateValues.drawn_step).toBe(1);
+    expect(held.states.drawn_step).toBe(1);
     expect(held.partialFrame).toBe(false);
     const resume = held.widgets.find((w: any) => w.kind === 'button' && w.label === 'Resume');
     expect(resume).toBeDefined();
-    const box = await page.evaluate(() => {
-      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('pair') as HTMLCanvasElement;
-      const r = canvas.getBoundingClientRect();
-      return { left: r.left, top: r.top };
-    });
+    const box = await canvasOrigin(page);
     await page.mouse.click(box.left + resume.rect[0] + resume.rect[2] / 2,
       box.top + resume.rect[1] + resume.rect[3] / 2, { delay: 40 });
     await page.waitForFunction(() =>
-      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.stateValues.resume_step === 1);
-    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
-    panel.version = 'v4';
+      (window as any).caliperBlueprint.debugState().page.states.resume_step === 1);
+    sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
+    ++panel.generation;
     const swapped = await waitGate('ready', 3, 2);
-    expect(swapped.stateValues.drawn_step).toBe(2);
+    expect(swapped.states.drawn_step).toBe(2);
     expect(swapped.partialFrame).toBe(false);
-    panel.data.bound_sources[1].step = 2;
-    panel.version = 'v5';
+    sources[1].step = 2;
+    ++panel.generation;
     const aligned = await waitGate('ready', 3, 2);
-    expect(aligned.stateValues.drawn_step).toBe(2);
-    panel.data.bound_sources[1].state = 'unavailable';
-    panel.version = 'v6';
+    expect(aligned.states.drawn_step).toBe(2);
+    sources[1].state = 'unavailable';
+    ++panel.generation;
     const empty = await waitGate('empty', 2, 2);
     expect(empty.keptLastGoodFrame).toBe(false);
     expect(empty.partialFrame).toBe(false);
 
     // Scrub using the piece while the server still has the latest payload in flight.
-    panel.data.bound_sources[0].step = 30;
-    panel.data.bound_sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
+    sources[0].step = 30;
+    sources[1] = { source: 'right', slot: 'right', state: 'ready', step: 1 };
     // The server gives an evaluation source without a stated history no step, live or held: the reply
     // has no time axis (its data holds the model step).
-    panel.data.bound_sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: null, on_demand: true };
-    panel.data.tensors.left.values = [30];
-    panel.data.tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
-    panel.version = 'live-30';
+    sources[2] = { source: 'eval_probs', slot: 'probs', state: 'ready', step: null, on_demand: true };
+    tensors.left.values = [30];
+    tensors.probs = { dtype: 'f32', shape: [1], values: [1] };
+    ++panel.generation;
     const latest = await waitGate('ready', 3, 30);
-    expect(latest.stateValues.left_value).toBe(30);
+    expect(latest.states.left_value).toBe(30);
     const scrub = latest.widgets.find((w: any) => w.label === 'Review step 10');
     await page.mouse.click(box.left + scrub.rect[0] + scrub.rect[2] / 2,
       box.top + scrub.rect[1] + scrub.rect[3] / 2, { delay: 40 });
     const scrubbed = await waitGate('loading', 2, 30);
     expect(scrubbed.keptLastGoodFrame).toBe(true);
     // While the scrub is in flight, the kept frame still holds the reply.
-    expect(scrubbed.stateValues.evaluation_value).toBe(1);
+    expect(scrubbed.states.evaluation_value).toBe(1);
     // The kept step 30 frame is marked from the first held frame because the cursor asks for step 10.
     expect(scrubbed.heldMark).toBe(true);
-    await expect.poll(() => mock.requests.some((r) => r.name === 'panel.data' && r.args.cursor_step === 10)).toBe(true);
+    await expect.poll(() => mock.requests.some((r) => r.name === 'page.snapshot' && r.args.cursor_step === 10)).toBe(true);
 
     // An evaluation answers the present model, so at the held cursor of step 10 the piece still reads
     // the newest reply, 1, as in the app. The server sends that reply with no step, so this case is a
     // guard: the controller's exemption for on-demand sources matters for a source with a stated
     // history, which the next test checks.
     const evaluationAtHeldCursor = 1;
-    panel.data.bound_sources[0].step = 10;
-    panel.data.tensors.left.values = [10];
-    panel.version = 'held-10';
+    sources[0].step = 10;
+    tensors.left.values = [10];
+    ++panel.generation;
     const retained = await waitGate('ready', 3, 10);
-    expect(retained.stateValues.left_value).toBe(10);
-    expect(retained.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
-    expect(retained.stateValues.has_evaluation).toBe(true);
+    expect(retained.states.left_value).toBe(10);
+    expect(retained.states.evaluation_value).toBe(evaluationAtHeldCursor);
+    expect(retained.states.has_evaluation).toBe(true);
     expect(retained.heldMark).toBe(false);
 
-    panel.data.bound_sources[0] = { source: 'left', slot: 'left', state: 'ready', step: 30, no_history: true };
-    panel.data.bound_sources[1].step = 10;
-    panel.data.bound_sources[2].no_history = true;
-    panel.data.tensors.left.values = [30];
-    panel.version = 'newest-only-at-held-10';
-    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
+    sources[0] = { source: 'left', slot: 'left', state: 'ready', step: 30, no_history: true };
+    sources[1].step = 10;
+    sources[2].no_history = true;
+    tensors.left.values = [30];
+    ++panel.generation;
     const newestOnly = await waitGate('ready', 3, 10, 30);
-    expect(newestOnly.stateValues.left_value).toBe(30);
-    expect(newestOnly.stateValues.evaluation_value).toBe(evaluationAtHeldCursor);
+    expect(newestOnly.states.left_value).toBe(30);
+    expect(newestOnly.states.evaluation_value).toBe(evaluationAtHeldCursor);
     expect(newestOnly.heldMark).toBe(false);
 
-    panel.data.programs = [{ run_attached: true }];
-    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'running' }; });
-    panel.version = 'run-can-evaluate';
-    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
-    await expect.poll(() => page.evaluate(() =>
-      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(true);
-    await page.evaluate(() => { (window as any).caliperBlueprint.runProgress = { state: 'disconnected' }; });
-    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
-    await expect.poll(() => page.evaluate(() =>
-      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.canEvaluate)).toBe(false);
-
-    // The run state reaches the piece as ctx.run_state: each word, then nil when no script is attached.
-    for (const word of ['none', 'running', 'pausing', 'paused', 'stepping', 'finished']) {
-      panel.data.run_state = word;
-      panel.version = `run-state-${word}`;
-      await page.evaluate(() => (window as any).caliperBlueprint.refresh());
-      await expect.poll(() => page.evaluate(() =>
-        (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.runState)).toBe(word);
+    // The viewer receives the run state and the served evaluation reply in both attached and detached states.
+    for (const word of ['none', 'running', 'pausing', 'paused', 'stepping', 'finished', '']) {
+      fixture.runState = word ? { state: word, attached: true, script: 'fixture', control: true, why_not: '', params: [], actions: [] } : null;
+      ++panel.generation;
+      await waitUiStats(page, 'pair', { minFrames: 1, expectState: 'ready', expectStates: {
+        current_run: word, can_evaluate: false, evaluation_value: evaluationAtHeldCursor,
+      } }, []);
     }
-    delete panel.data.run_state;
-    panel.version = 'run-state-none';
-    await page.evaluate(() => (window as any).caliperBlueprint.refresh());
-    await expect.poll(() => page.evaluate(() =>
-      (window as any).caliperBlueprint.debugState().uiPieces.pair.stats.runState)).toBe(null);
+    assertReadOnly(mock);
   });
 
   test('a recorded evaluation keeps its reply while a scrub is in flight', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
-    // The project test policy permits this two-minute hang guard. WAIT_MS is the shared WebGPU startup guard.
     test.setTimeout(120_000);
     const script = `--!strict
 return { draw = function(ctx: UiContext): ()
@@ -854,17 +575,19 @@ return { draw = function(ctx: UiContext): ()
     state.set("drawn_step", ctx.step or 0)
     if ui.button("Review step 10") then cursor.set(10) end
 end }`;
-    const mock = standaloneUiMock('recorded_eval', 'pair', 'Recorded Evaluation', script, {}, false);
-    const panel = mock.data.recorded_eval.pair;
-    panel.data.cursor_info = { step: 30, first: 10, latest: 30, live: true, playing: false,
-      speed: 10, has_history: true, steps: [10, 30] };
+    const fixture = uiFixture('recorded_eval', 'pair', 'Recorded Evaluation', script,
+      { recorded_value: -1, newest_value: -1, drawn_step: -1 });
+    const mock = uiApp(fixture);
+    const panel = fixture.panels.pair;
+    fixture.cursor = { step: 30, first: 10, latest: 30, live: true, playing: false, speed: 10 };
+    fixture.keptSteps = [10, 30];
     // As the server sends them at a live cursor: the evaluation source with a stated history carries the
     // step of its reply, and the one without a stated history carries no step.
-    panel.data.bound_sources = [
+    const sources = panel.boundSources = [
       { source: 'eval_recorded', slot: 'recorded', state: 'ready', step: 30, on_demand: true },
       { source: 'eval_reply', slot: 'newest', state: 'ready', step: null, on_demand: true },
     ];
-    panel.data.tensors = {
+    const tensors = panel.tensors = {
       recorded: { dtype: 'f32', shape: [1], values: [30] },
       newest: { dtype: 'f32', shape: [1], values: [1] },
     };
@@ -873,12 +596,8 @@ end }`;
     const live = await waitUiStats(page, 'pair', {
       minFrames: 1, expectState: 'ready', expectStates: { recorded_value: 30 },
     }, []);
-    expect(live.stateValues.newest_value).toBe(1);
-    const box = await page.evaluate(() => {
-      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('pair') as HTMLCanvasElement;
-      const r = canvas.getBoundingClientRect();
-      return { left: r.left, top: r.top };
-    });
+    expect(live.states.newest_value).toBe(1);
+    const box = await canvasOrigin(page);
     const review = live.widgets.find((w) => w.label === 'Review step 10');
     expect(review).toBeDefined();
     const [x, y, width, height] = review!.rect;
@@ -889,15 +608,16 @@ end }`;
     const inFlight = await waitUiStats(page, 'pair', {
       minFrames: 1, expectStates: { drawn_step: 10 },
     }, []);
-    expect(inFlight.stateValues.recorded_value).toBe(30);
-    expect(inFlight.stateValues.newest_value).toBe(1);
-    panel.data.bound_sources[0].step = 10;
-    panel.data.tensors.recorded.values = [10];
-    panel.version = 'held-10';
+    expect(inFlight.states.recorded_value).toBe(30);
+    expect(inFlight.states.newest_value).toBe(1);
+    sources[0].step = 10;
+    tensors.recorded.values = [10];
+    panel.generation = 2;
     const retained = await waitUiStats(page, 'pair', {
       minFrames: 1, expectStates: { recorded_value: 10 },
     }, []);
-    expect(retained.stateValues.newest_value).toBe(1);
+    expect(retained.states.newest_value).toBe(1);
+    assertReadOnly(mock);
   });
 
   test('canvas2d fallback renders WebGPU unavailable notice without errors or WASM fetches', async ({ page }, info) => {
@@ -906,23 +626,21 @@ end }`;
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 
-    const mock = standaloneUiMock('ui_canvas2d', 'explorer', 'Signal Explorer', STANDALONE_HEALTHY_SCRIPT);
+    const mock = uiApp(signalFixture('ui_canvas2d'));
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 800, height: 600 });
     await openBlueprint(page, 'ui_canvas2d');
 
     await page.waitForFunction(() => {
       const s = (window as any).caliperBlueprint?.debugState();
-      return s?.panels?.[0]?.state === 'WebGPU unavailable';
+      return s?.state === 'WebGPU unavailable';
     }, null, { timeout: 15_000 });
-    const state = await settled(page, 1);
-
-    expect(state.panels[0].state).toBe('WebGPU unavailable');
+    expect((await pageState(page)).state).toBe('WebGPU unavailable');
     expect(mock.requests.some((r) => r.name.startsWith('GET caliper-views'))).toBe(false);
     expect(errors).toEqual([]);
   });
 
-  test('healthy UI piece mounts, handles click locally, and issues zero write commands', async ({ page }, info) => {
+  test('healthy UI piece draws and handles clicks locally without write commands', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
       appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
@@ -934,7 +652,7 @@ end }`;
     page.on('pageerror', (e) => pageErrors.push(e.message));
     page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
 
-    const mock = standaloneUiMock('ui_standalone', 'explorer', 'Signal Explorer', STANDALONE_HEALTHY_SCRIPT);
+    const mock = uiApp(signalFixture('ui_standalone'));
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 800, height: 600 });
     await openBlueprint(page, 'ui_standalone');
@@ -943,17 +661,13 @@ end }`;
     expect(before.state).toBe('ready');
     expect(before.errorCard).toBe(false);
     expect(before.canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(before.stateValues.gain).toBe(1.5);
-    expect(before.stateValues.boost_clicks).toBe(0);
+    expect(before.states.gain).toBe(1.5);
+    expect(before.states.boost_clicks).toBe(0);
 
     const btn = before.widgets.find((w) => w.kind === 'button' && w.label === 'Boost +0.5');
     expect(btn, 'Boost +0.5 button widget reported').toBeDefined();
 
-    const box = await page.evaluate(() => {
-      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('explorer') as HTMLCanvasElement;
-      const r = canvas.getBoundingClientRect();
-      return { left: r.left, top: r.top };
-    });
+    const box = await canvasOrigin(page);
     const clickX = box.left + btn!.rect[0] + btn!.rect[2] * 0.5;
     const clickY = box.top + btn!.rect[1] + btn!.rect[3] * 0.5;
     await page.mouse.click(clickX, clickY, { delay: 40 });
@@ -961,13 +675,10 @@ end }`;
 
     const after = await waitUiStats(page, 'explorer', { minFrames: before.frames + 1, expectErrorCard: false, expectClicks: 1 }, consoleLines);
     expect(after.canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(after.stateValues.boost_clicks).toBe(1);
-    expect(after.stateValues.gain).toBe(2);
+    expect(after.states.boost_clicks).toBe(1);
+    expect(after.states.gain).toBe(2);
 
-    const allowed = mock.requests.every((r) =>
-      r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
-    );
-    expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
+    assertReadOnly(mock);
     expect(pageErrors).toEqual([]);
   });
 
@@ -994,7 +705,7 @@ end }
       page.on('pageerror', (error) => pageErrors.push(error.message));
 
       const panel = 'editor';
-      const mock = standaloneUiMock('ui_text_resize', panel, 'Text Editor', script);
+      const mock = uiApp(uiFixture('ui_text_resize', panel, 'Text Editor', script, { filter: '' }));
       await mockApp(page, mock, WASM);
       await page.setViewportSize({ width: 800, height: 600 });
       await openBlueprint(page, 'ui_text_resize');
@@ -1002,11 +713,10 @@ end }
       const input = before.widgets.find((widget) => widget.kind === 'input_text' && widget.label === 'Filter');
       expect(input).toBeDefined();
 
-      const canvasSize = () => page.evaluate((id) => {
-        const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf(id) as HTMLCanvasElement;
+      const canvasSize = () => page.locator(PAGE_CANVAS).evaluate((canvas: HTMLCanvasElement) => {
         const rect = canvas.getBoundingClientRect();
         return { left: rect.left, top: rect.top, width: rect.width, pixels: canvas.width };
-      }, panel);
+      });
       const size = await canvasSize();
       expect(size.pixels).toBeGreaterThan(size.width);
       await page.mouse.click(size.left + input!.rect[0] + input!.rect[2] / 4,
@@ -1043,7 +753,8 @@ end }
         expectErrorCard: false,
         expectStates: { filter: 'abab' },
       }, consoleLines);
-      expect(pasted.stateValues.filter).toBe('abab');
+      expect(pasted.states.filter).toBe('abab');
+      assertReadOnly(mock);
       expect(pageErrors).toEqual([]);
     });
   });
@@ -1055,7 +766,6 @@ end }
     }
     test.setTimeout(180_000);
 
-    await installCaptureHook(page);
     const pageErrors: string[] = [];
     const consoleLines: string[] = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
@@ -1089,26 +799,19 @@ end }
       },
     ];
 
-    const blueprints: Record<string, Json> = {};
-    const data: Record<string, Record<string, Json>> = {};
-    for (const c of cases) {
-      const m = standaloneUiMock(c.id, 'panel', `Error ${c.id}`, c.source, {}, false);
-      blueprints[c.id] = m.blueprints[c.id];
-      data[c.id] = m.data[c.id];
-    }
-    const mock: MockApp = { blueprints, data, requests: [] };
+    const mock = uiApp(...cases.map((c) => uiFixture(c.id, 'panel', `Error ${c.id}`, c.source, {})));
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 800, height: 600 });
 
     for (const c of cases) {
       await openBlueprint(page, c.id);
-      const stats = await waitUiStats(page, 'panel', { minFrames: 1, expectErrorCard: true, expectCodes: c.codes }, consoleLines);
+      const stats = await waitUiStats(page, 'panel', { minFrames: 0, expectErrorCard: true, expectCodes: c.codes }, consoleLines);
       expect(stats.errorCard, `${c.id}: errorCard`).toBe(true);
       expect(c.codes, `${c.id}: error code`).toContain(stats.code);
       if (c.message) expect(stats.message, `${c.id}: error message`).toContain(c.message);
 
-      const shot = await captureComposite(page, { minFrames: stats.frames + 1, expectErrorCard: true, expectClicks: null }, consoleLines);
-      const px = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
+      const clip = await clipPanel(page, 'panel');
+      const px = decodePng(await page.screenshot({ clip })).data;
       // Sternbild statusError is #ff664d = (255, 102, 77).
       let errorPixels = 0;
       for (let i = 0; i < px.length; i += 4) {
@@ -1141,13 +844,20 @@ end`;
       await page.setViewportSize({ width: 800, height: 600 });
     });
 
-    async function openPiece(page: Page, source: string, configureData?: (data: Json) => void) {
+    async function openPiece(page: Page, fixture: InstrumentFixture, beforeSnapshot?: (args: Json) => Promise<void>) {
       const pageErrors: string[] = [];
       const consoleLines: string[] = [];
       page.on('pageerror', (e) => pageErrors.push(e.message));
       page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
-      const mock = standaloneUiMock(instrument, panel, 'Sliced Luau', source, {}, false);
-      configureData?.(mock.data[instrument][panel].data);
+      const mock = uiApp(fixture);
+      if (beforeSnapshot) {
+        const answer = mock.snapshots[instrument];
+        if (typeof answer !== 'function') throw new Error('Missing slice snapshot handler');
+        mock.snapshots[instrument] = async (args) => {
+          await beforeSnapshot(args);
+          return answer(args);
+        };
+      }
       await mockApp(page, mock, WASM);
       await openBlueprint(page, instrument);
       return { mock, consoleLines, pageErrors };
@@ -1156,10 +866,9 @@ end`;
     async function widgetCenter(page: Page, stats: UiStats, kind: string, label: string) {
       const widget = stats.widgets.find((w) => w.kind === kind && w.label === label);
       expect(widget, `${label} widget reported`).toBeDefined();
-      const box = await page.locator(`[data-panel="${panel}"] canvas`).boundingBox();
-      expect(box, 'UI piece canvas is visible').not.toBeNull();
+      const box = await canvasOrigin(page);
       const [x, y, w, h] = widget!.rect;
-      return { x: box!.x + x + w / 2, y: box!.y + y + h / 2 };
+      return { x: box.left + x + w / 2, y: box.top + y + h / 2 };
     }
 
     async function clickControl(page: Page, stats: UiStats, label: string) {
@@ -1187,7 +896,7 @@ end }
       await page.addInitScript((id) => {
         const w = window as any;
         const observe = () => {
-          const stats: UiStats | undefined = w.caliperBlueprint?.debugState().uiPieces?.[id]?.stats;
+          const stats: UiStats | undefined = w.caliperBlueprint?.debugState().page.uiPieces?.[id];
           if (stats?.state === 'held' && stats.heldMark && stats.frames === 0) {
             w.__heldBeforeFirstDraw = true;
           } else if (!stats?.frames) {
@@ -1197,12 +906,14 @@ end }
         requestAnimationFrame(observe);
       }, panel);
 
-      const { consoleLines, pageErrors } = await openPiece(page, source);
+      const fixture = uiFixture(instrument, panel, 'Sliced Luau', source, { slice_total: -1 });
+      const { mock, consoleLines, pageErrors } = await openPiece(page, fixture);
       const complete = await waitUiStats(page, panel, {
         minFrames: 1, expectState: 'ready', expectErrorCard: false, expectStates: { slice_total: finiteTotal },
       }, consoleLines);
       expect(await page.evaluate(() => (window as any).__heldBeforeFirstDraw), 'Held before the first result').toBe(true);
       expect(complete.widgets.some((w) => w.label === `Result ${finiteTotal}`)).toBe(true);
+      assertReadOnly(mock);
       expect(pageErrors).toEqual([]);
     });
 
@@ -1223,7 +934,7 @@ return { draw = function(_ctx: UiContext): ()
         ui.button("Bound input " .. tostring(value))
     end)
     -- The accumulator runs at the top level of draw after the child callback returns.
-    if state.get("bound_draw_total") == nil then
+    if state.get("bound_draw_total") == -1 then
         if type(probe_x) ~= "number" then error("expected numeric probe_x") end
         state.set("probe_x", probe_x)
         state.set("bound_draw_probe_x", probe_x)
@@ -1237,88 +948,59 @@ end }
       type DrawObservation = {
         held: boolean;
         premature: UiStats | null;
-        edit: { previous: unknown; shared: unknown; accepted: boolean } | null;
+        edit: boolean;
         first: UiStats | null;
-        shared: Record<string, unknown> | null;
       };
       await page.addInitScript(({ id, label, editedProbeX }) => {
         const w = window as any;
-        const observed: DrawObservation = { held: false, premature: null, edit: null, first: null, shared: null };
+        const observed: DrawObservation = { held: false, premature: null, edit: false, first: null };
         w.__boundDrawObservation = observed;
         const observe = () => {
-          const blueprint = w.caliperBlueprint;
-          const pageState = blueprint?.debugState();
-          const stats: (UiStats & { shownStep: number | null }) | undefined = pageState?.uiPieces?.[id]?.stats;
+          const facts = w.caliperBlueprint?.debugState().page;
+          const stats: UiStats | undefined = facts?.uiPieces?.[id];
           if (stats?.partialFrame) observed.premature = stats;
           if (stats?.state === 'held' && stats.heldMark) {
             observed.held = true;
-            if (stats.frames !== 0 || stats.shownStep !== null ||
-                stats.stateValues.bound_draw_probe_x !== undefined ||
-                stats.stateValues.bound_draw_value !== undefined || stats.stateValues.bound_draw_total !== undefined ||
+            observed.edit ||= facts.states.probe_x === editedProbeX;
+            if (stats.frames !== 0 || stats.shownStep !== null || facts.states.bound_draw_probe_x !== -1 ||
+                facts.states.bound_draw_value !== -1 || facts.states.bound_draw_total !== -1 ||
                 stats.widgets.some((widget) => widget.label === label)) {
               observed.premature = stats;
             }
-            if (stats.frames === 0 && !observed.edit) {
-              const views = blueprint.uiPieces;
-              const handle = views.mounts.get(id).handle;
-              const feed = handle.feedUiState;
-              let accepted = false;
-              // The feed accepts state now. The next browser frame publishes statistics.
-              handle.feedUiState = (states: Record<string, unknown>) => {
-                const ok: boolean = feed.call(handle, states);
-                accepted = ok && states.probe_x === editedProbeX;
-                return ok;
-              };
-              try {
-                views.localState.probe_x = editedProbeX;
-                views.syncStates();
-              } finally {
-                handle.feedUiState = feed;
-              }
-              observed.edit = {
-                previous: stats.stateValues.probe_x,
-                shared: blueprint.debugState().localState.probe_x,
-                accepted,
-              };
-            }
           }
-          if (stats?.frames) {
-            observed.first = stats;
-            observed.shared = pageState.localState;
-          } else {
-            requestAnimationFrame(observe);
-          }
+          if (stats?.frames) observed.first = { ...stats, states: facts.states };
+          else requestAnimationFrame(observe);
         };
         requestAnimationFrame(observe);
       }, { id: panel, label, editedProbeX });
 
-      const { pageErrors } = await openPiece(page, source, (data) => {
-        data.states = { probe_x: initialProbeX };
-        data.tensors = { input: { dtype: 'f32', shape: [1], values: [value] } };
-        data.bound_sources = [{ source: 'input', slot: 'input', state: 'ready', step }];
+      const fixture = uiFixture(instrument, panel, 'Sliced Luau', source, {
+        probe_x: initialProbeX, bound_draw_probe_x: -1, bound_draw_value: -1, bound_draw_total: -1,
+      });
+      fixture.panels[panel].tensors = { input: { dtype: 'f32', shape: [1], values: [value] } };
+      fixture.panels[panel].boundSources = [{ source: 'input', slot: 'input', state: 'ready', step }];
+      const { mock, pageErrors } = await openPiece(page, fixture, async (args) => {
+        if (args.known_blueprint !== 'b1' || fixture.frameVersion) return;
+        await page.waitForFunction(() => (window as any).__boundDrawObservation?.held, null, { timeout: WAIT_MS });
+        fixture.states.probe_x = editedProbeX;
+        fixture.frameVersion = 2;
       });
       const match = await page.waitForFunction(() => {
         const observed = (window as any).__boundDrawObservation;
         return observed?.first ? observed : false;
       }, undefined, { timeout: WAIT_MS });
-      const { held, premature, edit, first, shared } = await match.jsonValue() as DrawObservation;
+      const { held, premature, edit, first } = await match.jsonValue() as DrawObservation;
       await match.dispose();
       expect(held, 'Held before the first bound frame').toBe(true);
       expect(premature).toBeNull();
-      expect(edit, 'The page edit reached the state feed during Held').toEqual({
-        previous: initialProbeX, shared: editedProbeX, accepted: true,
-      });
+      expect(edit, 'The new snapshot moved the page state during Held').toBe(true);
       expect(first).toMatchObject({
         state: 'ready', sourcesBound: 1, sourcesReady: 1, shownStep: step, partialFrame: false, errorCard: false,
-        stateValues: { bound_draw_value: value, bound_draw_total: finiteTotal, bound_draw_probe_x: initialProbeX },
+        states: { probe_x: editedProbeX, bound_draw_value: value, bound_draw_total: finiteTotal, bound_draw_probe_x: initialProbeX },
       });
       expect(first?.widgets.some((widget) => widget.kind === 'button' && widget.label === label)).toBe(true);
+      assertReadOnly(mock);
       expect(pageErrors).toEqual([]);
-      expect(shared, 'The draw still publishes unrelated writes to the page').toMatchObject({
-        bound_draw_probe_x: initialProbeX, bound_draw_value: value, bound_draw_total: finiteTotal,
-      });
-      expect({ panel: first?.stateValues.probe_x, page: shared?.probe_x }, 'The first publication preserves the page edit')
-        .toEqual({ panel: editedProbeX, page: editedProbeX });
     });
 
     test('Held Draw Output, Stop, and Fresh Restart', async ({ page }) => {
@@ -1339,7 +1021,8 @@ return { draw = function(_ctx: UiContext): ()
     state.set("slice_marker", marker)
 end }
 `;
-      const { consoleLines, pageErrors } = await openPiece(page, source);
+      const fixture = uiFixture(instrument, panel, 'Sliced Luau', source, { slice_marker: -1, unfinished_write: false });
+      const { mock, consoleLines, pageErrors } = await openPiece(page, fixture);
       const waitState = (state: string, expectStates?: Record<string, unknown>) =>
         waitUiStats(page, panel, { minFrames: 1, expectState: state, expectErrorCard: false, expectStates }, consoleLines);
       const initial = await waitState('ready', { slice_marker: 0 });
@@ -1356,30 +1039,31 @@ end }
       await clickControl(page, complete, 'Start Loop');
       const held = await waitState('held');
       expect(held.heldMark).toBe(true);
-      expect(held.stateValues.slice_marker).toBe(1);
-      expect(held.stateValues.unfinished_write).toBeUndefined();
+      expect(held.states.slice_marker).toBe(1);
+      expect(held.states.unfinished_write).toBe(false);
       expect(await swatch()).toEqual(completeColor);
 
-      const lock = page.getByRole('button', { name: 'Lock Layout' });
-      await expect(lock).toHaveAttribute('aria-pressed', 'false');
-      await lock.click();
-      await expect(lock).toHaveAttribute('aria-pressed', 'true');
+      const state = await pageState(page);
+      expect(state.layoutLocked).toBe(false);
+      const lock: Rect = state.page.layoutLockButton;
+      const origin = await canvasOrigin(page);
+      await page.mouse.click(origin.left + lock.x + lock.w / 2, origin.top + lock.y + lock.h / 2, { delay: 40 });
+      await expect.poll(async () => (await pageState(page)).layoutLocked).toBe(true);
       const stillHeld = await waitState('held');
       expect(stillHeld.frames).toBe(held.frames);
 
       await clickControl(page, stillHeld, 'Stop');
       const stopped = await waitState('stopped');
       expect(stopped.frames).toBe(held.frames);
-      expect(stopped.stateValues.slice_marker).toBe(1);
-      expect(stopped.stateValues.unfinished_write).toBeUndefined();
+      expect(stopped.states.slice_marker).toBe(1);
+      expect(stopped.states.unfinished_write).toBe(false);
       expect(await swatch()).toEqual(completeColor);
 
       await clickControl(page, stopped, 'Restart');
       const restarted = await waitState('ready', { slice_marker: 0 });
-      expect(restarted.stateValues.unfinished_write).toBeUndefined();
+      expect(restarted.states.unfinished_write).toBe(false);
       expect(await swatch()).toEqual(initialColor);
-      const localState = await page.evaluate(() => (window as any).caliperBlueprint.debugState().localState);
-      expect(localState.unfinished_write).toBeUndefined();
+      assertReadOnly(mock);
       expect(pageErrors).toEqual([]);
     });
 
@@ -1393,28 +1077,27 @@ return { draw = function(_ctx: UiContext): ()
     state.set("first_output", "old module")
 end }
 `;
-      const { mock, consoleLines, pageErrors } = await openPiece(page, source);
+      const fixture = uiFixture(instrument, panel, 'Sliced Luau', source, { first_output: '' });
+      const { mock, consoleLines, pageErrors } = await openPiece(page, fixture);
       const waitState = (state: string) =>
         waitUiStats(page, panel, { minFrames: 0, expectState: state, expectErrorCard: false }, consoleLines);
       const held = await waitState('held');
       expect(held.heldMark).toBe(true);
       expect(held.frames).toBe(0);
-      expect(held.stateValues.first_output).toBeUndefined();
+      expect(held.states.first_output).toBe('');
 
       await clickControl(page, held, 'Stop');
       const stopped = await waitState('stopped');
       expect(stopped.frames).toBe(0);
-      expect(stopped.stateValues.first_output).toBeUndefined();
+      expect(stopped.states.first_output).toBe('');
 
       await clickControl(page, stopped, 'Restart');
       const heldAgain = await waitState('held');
       expect(heldAgain.frames).toBe(0);
 
-      // The page's normal panel.data refresh supplies a different piece to the same mount.
-      const replacement = mock.data[instrument][panel];
-      replacement.version = 'v2';
-      replacement.data.ui_piece.piece.hash = 'sha256:' + '1'.repeat(64);
-      replacement.data.ui_piece.source = `--!strict
+      // The next blueprint snapshot pins a different piece in the same panel.
+      fixture.blueprintVersion = 2;
+      fixture.panels[panel].source = `--!strict
 return { draw = function(_ctx: UiContext): ()
     ui.button("Replacement")
     state.set("first_output", "replacement")
@@ -1424,11 +1107,12 @@ end }
         minFrames: 1, expectState: 'ready', expectErrorCard: false, expectStates: { first_output: 'replacement' },
       }, consoleLines);
       expect(complete.widgets.some((w) => w.label === 'Replacement')).toBe(true);
+      assertReadOnly(mock);
       expect(pageErrors).toEqual([]);
     });
   });
 
-  test('sources.tensor/table/resource, cross-panel picks.select, and cmd.run stay local with zero write commands', async ({ page }, info) => {
+  test('piece sources and cross-panel picks work without write commands', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
       appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
@@ -1478,6 +1162,7 @@ local function draw(_ctx: UiContext): ()
     local score_state = state.get("selected_score")
     local score_num = if type(score_state) == "number" then tonumber(score_state) else nil
     if idx ~= nil and idx == 5 and score_num ~= nil then
+        state.set("follower_pick", idx)
         ui.text_mono(string.format("picked=%d score=%.2f", idx, score_num))
     else
         ui.text_muted("waiting for pick")
@@ -1501,67 +1186,31 @@ return { draw = draw }
       layout: { split: 'horizontal', ratio: 0.5, children: ['inspector', 'follower'] },
     };
 
-    const inspectorData = ready('inspector', 'ui', {
-      series: {},
-      tensors: {
-        weights: { shape: [2, 2], dtype: 'f32', values: f64([1.0, 2.0, 3.0, 4.0]),
-          steps: f64([0, 12]), truncated: false },
+    const scoreBytes = Buffer.alloc(16);
+    scoreBytes.writeInt32LE(5, 0);
+    scoreBytes.writeFloatLE(0.75, 4);
+    scoreBytes.writeInt32LE(8, 8);
+    scoreBytes.writeFloatLE(0.25, 12);
+    const fixture: InstrumentFixture = {
+      id: 'ui_sources_picks', blueprint, states: { selected_score: 0, follower_pick: -1 },
+      cursor: { step: 12, first: 12, latest: 12, live: true, playing: false, speed: 1 },
+      keptSteps: [12],
+      panels: {
+        inspector: { source: inspectorScript, tensors: { weights: {
+          ...f32([1.0, 2.0, 3.0, 4.0], [2, 2]), steps: f64([0, 12]),
+        } }, tables: { metrics: {
+          columns: [{ name: 'split', type: 'VARCHAR' }, { name: 'loss', type: 'DOUBLE' }],
+          rows: [['train', 1.25], ['val', 0.5]],
+        } } },
+        follower: { source: followerScript },
       },
-      tables: {
-        metrics: { columns: ['split', 'loss'], rows: [['train', 1.25], ['val', 0.5]], total_rows: 2, truncated: false },
-      },
-      states: { selected_score: 0 },
-      step: 12,
-      ui_piece: {
-        id: 'inspector_prog',
-        title: 'Inspector',
-        piece: { name: 'inspector_piece', version: 1, from: 'inline', hash: 'sha256:' + '1'.repeat(64) },
-        state: 'ready',
-        error: null,
-        frame_ms: 16.0,
-        params: {},
-        source: inspectorScript,
-        resources: {
-          scores: {
-            step: 12,
-            count: 2,
-            stride: 8,
-            width: 0,
-            height: 0,
-            fields: ['id', 'score'],
-            values: [{ id: 5, score: 0.75 }, { id: 8, score: 0.25 }],
-            truncated: false,
-          },
-        },
-        selections: {},
-      },
-    });
-
-    const followerData = ready('follower', 'ui', {
-      series: {},
-      tensors: {},
-      tables: {},
-      states: { selected_score: 0 },
-      step: 12,
-      ui_piece: {
-        id: 'follower_prog',
-        title: 'Follower',
-        piece: { name: 'follower_piece', version: 1, from: 'inline', hash: 'sha256:' + '2'.repeat(64) },
-        state: 'ready',
-        error: null,
-        frame_ms: 16.0,
-        params: {},
-        source: followerScript,
-        resources: {},
-        selections: {},
-      },
-    });
-
-    const mock: MockApp = {
-      blueprints: { ui_sources_picks: blueprint },
-      data: { ui_sources_picks: { inspector: inspectorData, follower: followerData } },
-      requests: [],
+      resources: [{
+        key: 'inspector_prog/scores', first: 12, last: 12, versions: 1, keep: 1, stride: 8, bytes: 16,
+        fields: [{ name: 'id', type: 'i32', offset: 0 }, { name: 'score', type: 'f32', offset: 4 }],
+        at: { step: 12, count: 2, stride: 8, width: 0, height: 0, format: '', serial: 1, base64: scoreBytes.toString('base64') },
+      }],
     };
+    const mock = uiApp(fixture);
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 900, height: 500 });
     await openBlueprint(page, 'ui_sources_picks');
@@ -1575,32 +1224,20 @@ return { draw = draw }
     const btn = inspBefore.widgets.find((w) => w.kind === 'button' && w.label === 'Pick and Run');
     expect(btn, 'Pick and Run button reported').toBeDefined();
 
-    const box = await page.evaluate(() => {
-      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('inspector') as HTMLCanvasElement;
-      const r = canvas.getBoundingClientRect();
-      return { left: r.left, top: r.top };
-    });
+    const box = await canvasOrigin(page);
     await page.mouse.click(box.left + btn!.rect[0] + btn!.rect[2] * 0.5, box.top + btn!.rect[1] + btn!.rect[3] * 0.5, { delay: 40 });
     await page.mouse.move(1, 1);
 
-    await page.waitForFunction(() => {
-      const s = (window as any).caliperBlueprint?.debugState();
-      return s?.localState?.selected_score === 0.75 &&
-        s?.uiPieces?.inspector?.stats?.pickValue?.index === 5 &&
-        s?.uiPieces?.follower?.stats?.selections?.inspector?.index === 5;
-    }, null, { timeout: WAIT_MS, polling: 100 });
-
-    const finalState = await page.evaluate(() => (window as any).caliperBlueprint.debugState());
-    expect(finalState.localState.selected_score).toBe(0.75);
-    expect(finalState.uiPieces.inspector.stats.errorCard).toBe(false);
-    expect(finalState.uiPieces.inspector.stats.commandsQueued).toBe(0);
-    expect(finalState.uiPieces.inspector.stats.pickValue.index).toBe(5);
-    expect(finalState.uiPieces.follower.stats.errorCard).toBe(false);
-    expect(finalState.uiPieces.follower.stats.selections.inspector.index).toBe(5);
+    await expect.poll(async () => (await pageState(page)).page.states.follower_pick, { timeout: WAIT_MS }).toBe(5);
+    const { page: finalState } = await pageState(page);
+    expect(finalState.states.selected_score).toBe(0.75);
+    expect(finalState.uiPieces.inspector.errorCard).toBe(false);
+    expect(finalState.uiPieces.inspector.commandsQueued).toBe(0);
+    expect(finalState.picks.inspector.index).toBe(5);
+    expect(finalState.uiPieces.follower.errorCard).toBe(false);
 
     const traceRows = 8_192;
     const traceClasses = 10;
-    const traceWireLimit = 65_536;
     const traceShape = [traceRows, traceClasses];
     const traceValues = Float32Array.from({ length: traceRows * traceClasses }, (_, i) => i / 8 - 32);
     const traceSteps = Array.from({ length: traceRows }, (_, i) => 23 + 3 * i + Math.floor(i / 2));
@@ -1638,22 +1275,14 @@ local function draw(_ctx: UiContext): ()
 end
 return { draw = draw }
 `;
-    const traceMock = standaloneUiMock('ui_full_trace', 'trace', 'Retained Digit Trace', traceScript, {}, false);
-    const tracePanel = traceMock.data.ui_full_trace.trace;
-    tracePanel.data.step = traceSteps[traceRows - 1];
-    tracePanel.data.bound_sources = [
-      { source: 'digit_trajectory', slot: 'trajectory', state: 'ready', step: tracePanel.data.step },
+    const trace = uiFixture('ui_full_trace', 'trace', 'Retained Digit Trace', traceScript, { trace_checked: false });
+    trace.panels.trace.boundSources = [
+      { source: 'digit_trajectory', slot: 'trajectory', state: 'ready', step: traceSteps[traceRows - 1] },
     ];
-    tracePanel.data.tensors = {
-      trajectory: { shape: traceShape, dtype: 'f32', generation: 7,
-        values: f64(traceValues.subarray(0, traceWireLimit)), steps: f64(traceSteps), truncated: true },
+    trace.panels.trace.tensors = {
+      trajectory: { ...f32(traceValues, traceShape), generation: 7, steps: f64(traceSteps) },
     };
-    tracePanel.data.raw_sources = {
-      trajectory: { source: 'digit_trajectory', shape: traceShape, dtype: 'f32',
-        base64: Buffer.from(traceValues.buffer).toString('base64') },
-    };
-    mock.blueprints.ui_full_trace = traceMock.blueprints.ui_full_trace;
-    mock.data.ui_full_trace = traceMock.data.ui_full_trace;
+    Object.assign(mock.snapshots, uiApp(trace).snapshots);
     await openBlueprint(page, 'ui_full_trace');
     const traceStats = await waitUiStats(page, 'trace', {
       minFrames: 1, expectErrorCard: false, expectStates: { trace_checked: true },
@@ -1663,10 +1292,7 @@ return { draw = draw }
     expect(traceStats.sourcesReady).toBe(1);
     expect(traceStats.widgetsDrawn).toBeGreaterThan(0);
 
-    const allowed = mock.requests.every((r) =>
-      r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
-    );
-    expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
+    assertReadOnly(mock);
     expect(pageErrors).toEqual([]);
   });
 
@@ -1883,20 +1509,7 @@ return { draw = draw }
       1.0, 0.5, 3.0, 12.5,
     ];
 
-    const interactBlueprint: Json = {
-      caliper_blueprint: 4,
-      instrument: { title: 'UI Standalone Interaction' },
-      panel: [{ id: 'interact', primitive: 'ui', title: 'Interaction Surface' }],
-      layout: 'interact',
-    };
-    const interactData = ready('interact', 'ui', {
-      series: {},
-      tensors: {
-        digit: { shape: [28, 28], dtype: 'f64', values: f64(digitVals), truncated: false },
-        matrix: { shape: [4, 4], dtype: 'f64', values: f64(matrixVals), truncated: false },
-      },
-      tables: {},
-      states: {
+    const interaction = uiFixture('ui_interact_standalone', 'interact', 'Interaction Surface', interactScript, {
         pad_x: 60,
         pad_y: 48,
         pad_clicks: 0,
@@ -1913,42 +1526,24 @@ return { draw = draw }
         thresh_px: -1,
         thresh_py: -1,
         thresh_target_px: -1,
-      },
-      step: null,
-      ui_piece: {
-        id: 'interact_prog',
-        title: 'Interaction Surface',
-        piece: { name: 'interact_piece', version: 1, from: 'inline', hash: 'sha256:' + '3'.repeat(64) },
-        state: 'ready',
-        error: null,
-        frame_ms: 16.0,
-        params: {},
-        source: interactScript,
-      },
-    });
-
-    const refusalMock = standaloneUiMock('ui_canvas_in_plot', 'panel', 'Canvas In Plot', canvasInPlotScript, {}, false);
-    const mock: MockApp = {
-      blueprints: {
-        ui_interact_standalone: interactBlueprint,
-        ui_canvas_in_plot: refusalMock.blueprints.ui_canvas_in_plot,
-      },
-      data: {
-        ui_interact_standalone: { interact: interactData },
-        ui_canvas_in_plot: refusalMock.data.ui_canvas_in_plot,
-      },
-      requests: [],
-    };
+      });
+    interaction.panels.interact.tensors = { digit: f64(digitVals, [28, 28]), matrix: f64(matrixVals, [4, 4]) };
+    const refusalFixture = uiFixture('ui_canvas_in_plot', 'panel', 'Canvas In Plot', canvasInPlotScript, {});
+    const mock = uiApp(interaction, refusalFixture);
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 900, height: 640 });
     await openBlueprint(page, 'ui_interact_standalone');
+    // Keep a strip outside the canvas but inside the browser for the captured drag.
+    await page.locator(PAGE_CANVAS).evaluate((canvas: HTMLCanvasElement) => {
+      canvas.style.marginTop = '42px';
+      canvas.style.height = 'calc(100% - 42px)';
+    });
 
     await page.waitForFunction(() => {
-      const ui = (window as any).caliperBlueprint?.debugState()?.uiPieces?.interact?.stats;
-      return Boolean(ui) && !ui.errorCard && Number(ui.frames ?? 0) >= 4 &&
-        Number(ui.stateValues?.cell_px ?? -1) > 0 &&
-        Number(ui.stateValues?.thresh_px ?? -1) > 0 &&
-        Number(ui.stateValues?.thresh_target_px ?? -1) > Number(ui.stateValues?.thresh_px ?? -1);
+      const facts = (window as any).caliperBlueprint?.debugState()?.page;
+      const ui = facts?.uiPieces?.interact;
+      return Boolean(ui) && !ui.errorCard && ui.frames >= 4 && facts.states.cell_px > 0 &&
+        facts.states.thresh_px > 0 && facts.states.thresh_target_px > facts.states.thresh_px;
     }, null, { timeout: WAIT_MS, polling: 100 });
 
     const initial = await waitUiStats(page, 'interact', { minFrames: 4, expectErrorCard: false }, consoleLines);
@@ -1962,11 +1557,7 @@ return { draw = draw }
     expect(digitW, 'digit_img widget reported').toBeDefined();
     expect(plotW, 'Confusion plot widget reported').toBeDefined();
 
-    const canvasBox = await page.evaluate(() => {
-      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('interact') as HTMLCanvasElement;
-      const r = canvas.getBoundingClientRect();
-      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-    });
+    const canvasBox = await canvasOrigin(page);
     expect(canvasBox.top).toBeGreaterThan(30);
 
     // 1. Drag starting inside pad canvas, moving completely outside <canvas>, and releasing outside.
@@ -1984,7 +1575,7 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { drag_active: true },
     }, consoleLines);
-    expect(whileActive.stateValues.drag_active).toBe(true);
+    expect(whileActive.states.drag_active).toBe(true);
 
     await page.mouse.move(outsideX, outsideY, { steps: 4 });
     const whileOutside = await waitUiStats(page, 'interact', {
@@ -1992,7 +1583,7 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { drag_active: true, outside_seen: true },
     }, consoleLines);
-    expect(whileOutside.stateValues.outside_seen).toBe(true);
+    expect(whileOutside.states.outside_seen).toBe(true);
 
     await page.mouse.up();
     const afterOutsideDrag = await waitUiStats(page, 'interact', {
@@ -2000,9 +1591,9 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { drag_active: false, release_count: 1 },
     }, consoleLines);
-    expect(afterOutsideDrag.stateValues.drag_active).toBe(false);
-    expect(afterOutsideDrag.stateValues.release_count).toBe(1);
-    expect(afterOutsideDrag.stateValues.pad_clicks).toBe(0);
+    expect(afterOutsideDrag.states.drag_active).toBe(false);
+    expect(afterOutsideDrag.states.release_count).toBe(1);
+    expect(afterOutsideDrag.states.pad_clicks).toBe(0);
 
     // 2. Shift-click inside pad canvas.
     const padClickX = canvasBox.left + padW!.rect[0] + 150;
@@ -2013,7 +1604,7 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { pad_clicks: 1, pad_shift: true, pad_x: 150, pad_y: 60 },
     }, consoleLines);
-    expect(afterShiftClick.stateValues.pad_shift).toBe(true);
+    expect(afterShiftClick.states.pad_shift).toBe(true);
 
     // 3. Wheel scroll over pad inside ui.scroll: pad captures wheel, outer ui.scroll does NOT scroll.
     const padTopBeforeWheel = afterShiftClick.widgets.find((w) => w.kind === 'canvas' && w.label === 'pad')!.rect[1];
@@ -2035,23 +1626,23 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { selected_tex: 294 },
     }, consoleLines);
-    expect(afterDigit.stateValues.selected_tex).toBe(294);
+    expect(afterDigit.states.selected_tex).toBe(294);
 
     // 5. Click cell (row = 1, col = 2) in Confusion plot -> picked_cell = 6.
-    const cellPx = Number(initial.stateValues.cell_px);
-    const cellPy = Number(initial.stateValues.cell_py);
+    const cellPx = Number(initial.states.cell_px);
+    const cellPy = Number(initial.states.cell_py);
     await pacedClick(page, 'interact', canvasBox.left + cellPx, canvasBox.top + cellPy, consoleLines);
     const afterPlotClick = await waitUiStats(page, 'interact', {
       minFrames: afterDigit.frames + 2,
       expectErrorCard: false,
       expectStates: { picked_cell: 6 },
     }, consoleLines);
-    expect(afterPlotClick.stateValues.picked_cell).toBe(6);
+    expect(afterPlotClick.states.picked_cell).toBe(6);
 
     // 6. Drag plot.drag_line_x("thresh") from x = 1.5 toward x = 2.8.
-    const threshPx = Number(initial.stateValues.thresh_px);
-    const threshPy = Number(initial.stateValues.thresh_py);
-    const threshTargetPx = Number(initial.stateValues.thresh_target_px);
+    const threshPx = Number(initial.states.thresh_px);
+    const threshPy = Number(initial.states.thresh_py);
+    const threshTargetPx = Number(initial.states.thresh_target_px);
     await page.mouse.move(canvasBox.left + threshPx, canvasBox.top + threshPy);
     const beforeThreshDrag = await waitUiStats(page, 'interact', { minFrames: afterPlotClick.frames + 1, expectErrorCard: false }, consoleLines);
     await page.mouse.down();
@@ -2061,27 +1652,25 @@ return { draw = draw }
     await page.mouse.up();
 
     await page.waitForFunction(() => {
-      const ui = (window as any).caliperBlueprint?.debugState()?.uiPieces?.interact?.stats;
-      return Boolean(ui) && !ui.errorCard && Number(ui.stateValues?.thresh ?? 0) > 2.2;
+      const facts = (window as any).caliperBlueprint?.debugState()?.page;
+      const ui = facts?.uiPieces?.interact;
+      return Boolean(ui) && !ui.errorCard && facts.states.thresh > 2.2;
     }, null, { timeout: WAIT_MS, polling: 100 });
     const afterThreshDrag = await waitUiStats(page, 'interact', { minFrames: 1, expectErrorCard: false }, consoleLines);
-    expect(Number(afterThreshDrag.stateValues.thresh)).toBeGreaterThan(2.2);
+    expect(Number(afterThreshDrag.states.thresh)).toBeGreaterThan(2.2);
     expect(afterThreshDrag.errorCard).toBe(false);
 
     // 7. Refusal card (program.ui_error) when canvas.reserve is called inside plot.begin.
     await openBlueprint(page, 'ui_canvas_in_plot');
     const refusal = await waitUiStats(page, 'panel', {
-      minFrames: 1,
+      minFrames: 0,
       expectErrorCard: true,
       expectCodes: [PROGRAM_UI_ERROR],
     }, consoleLines);
     expect(refusal.errorCard).toBe(true);
     expect(refusal.code).toBe(PROGRAM_UI_ERROR);
 
-    const allowed = mock.requests.every((r) =>
-      r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
-    );
-    expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
+    assertReadOnly(mock);
     expect(pageErrors).toEqual([]);
   });
 
@@ -2196,26 +1785,16 @@ end
 return { draw = draw }
 `;
 
-    const vecMock = standaloneUiMock('ui_vector_standalone', 'vec', 'Vector Surface', vectorScript, {
+    const vector = uiFixture('ui_vector_standalone', 'vec', 'Vector Surface', vectorScript, {
       knob_x: 60,
       knob_y: 40,
       picked_shape: 'none',
       drag_done: 0,
       drag_dx: 0,
       drag_dy: 0,
-    }, false);
-    const badMock = standaloneUiMock('ui_vector_bad_join', 'panel', 'Bad Vector Opts', badJoinScript, {}, false);
-    const mock: MockApp = {
-      blueprints: {
-        ui_vector_standalone: vecMock.blueprints.ui_vector_standalone,
-        ui_vector_bad_join: badMock.blueprints.ui_vector_bad_join,
-      },
-      data: {
-        ui_vector_standalone: vecMock.data.ui_vector_standalone,
-        ui_vector_bad_join: badMock.data.ui_vector_bad_join,
-      },
-      requests: [],
-    };
+    });
+    const refusal = uiFixture('ui_vector_bad_join', 'panel', 'Bad Vector Opts', badJoinScript, {});
+    const mock = uiApp(vector, refusal);
 
     await mockApp(page, mock, WASM);
     await page.setViewportSize({ width: 800, height: 600 });
@@ -2228,11 +1807,7 @@ return { draw = draw }
     const vecW = init.widgets.find((w) => w.kind === 'canvas' && w.label === 'vec_box');
     expect(vecW, 'vec_box canvas widget reported').toBeDefined();
 
-    const cbox = await page.evaluate(() => {
-      const canvas = (window as any).caliperBlueprint.uiPieces.canvasOf('vec') as HTMLCanvasElement;
-      const r = canvas.getBoundingClientRect();
-      return { left: r.left, top: r.top };
-    });
+    const cbox = await canvasOrigin(page);
 
     // 1. Click center of evenodd hole (70, 70): misses donut_ring and hits back_plate underneath.
     await pacedClick(page, 'vec', cbox.left + vecW!.rect[0] + 70, cbox.top + vecW!.rect[1] + 70, consoleLines);
@@ -2241,7 +1816,7 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { picked_shape: 'back_plate' },
     }, consoleLines);
-    expect(afterHole.stateValues.picked_shape).toBe('back_plate');
+    expect(afterHole.states.picked_shape).toBe('back_plate');
 
     // 2. Click on filled rim of donut_ring (30, 30): hits donut_ring.
     await pacedClick(page, 'vec', cbox.left + vecW!.rect[0] + 30, cbox.top + vecW!.rect[1] + 30, consoleLines);
@@ -2250,7 +1825,7 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { picked_shape: 'donut_ring' },
     }, consoleLines);
-    expect(afterRim.stateValues.picked_shape).toBe('donut_ring');
+    expect(afterRim.states.picked_shape).toBe('donut_ring');
 
     // 3. Drag knob inside translate(140, 20) + scale(2.0): canvas (260, 100) -> (310, 130) (+50, +30 px = +25, +15 local).
     const startX = cbox.left + vecW!.rect[0] + 260;
@@ -2274,477 +1849,21 @@ return { draw = draw }
       expectErrorCard: false,
       expectStates: { knob_x: 85, knob_y: 55, drag_done: 1, drag_dx: 25, drag_dy: 15 },
     }, consoleLines);
-    expect(afterKnob.stateValues.drag_done).toBe(1);
-    expect(afterKnob.stateValues.drag_dx).toBe(25);
-    expect(afterKnob.stateValues.drag_dy).toBe(15);
+    expect(afterKnob.states.drag_done).toBe(1);
+    expect(afterKnob.states.drag_dx).toBe(25);
+    expect(afterKnob.states.drag_dy).toBe(15);
 
     // 4. Unknown StrokeOpts.join triggers Sternbild program.ui_error refusal card cleanly.
     await openBlueprint(page, 'ui_vector_bad_join');
     const badStats = await waitUiStats(page, 'panel', {
-      minFrames: 1,
+      minFrames: 0,
       expectErrorCard: true,
       expectCodes: [PROGRAM_UI_ERROR],
     }, consoleLines);
     expect(badStats.errorCard).toBe(true);
     expect(badStats.code).toBe(PROGRAM_UI_ERROR);
 
-    const allowed = mock.requests.every((r) =>
-      r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views'),
-    );
-    expect(allowed, `unexpected write commands: ${JSON.stringify(mock.requests.map((r) => r.name))}`).toBe(true);
-    expect(pageErrors).toEqual([]);
-  });
-});
-
-// ============================================================================
-// Group 2: App-versus-Browser UI Piece Parity Check
-// ============================================================================
-
-test.describe('app-versus-browser UI piece parity', () => {
-  test('healthy before/after click and error card match native Metal app pixels', { tag: '@nightly' }, async ({ page }, info) => {
-    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU, which the canvas2d project disables');
-    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
-      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
-    }
-    const skippedPath = path.join(APP, 'skipped.txt');
-    const reportPath = path.join(APP, 'app', 'report.json');
-    if (fs.existsSync(skippedPath) || !fs.existsSync(reportPath)) {
-      const why = fs.existsSync(skippedPath)
-        ? fs.readFileSync(skippedPath, 'utf8').trim()
-        : `no app side in ${APP}`;
-      appSideMissing(info, why);
-    }
-
-    test.setTimeout(300_000);
-    const rep = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as Json;
-    const W = Number(rep.width);
-    const H = Number(rep.height);
-    parityMetrics = { width: W, height: H, stages: {} };
-
-    const appBefore = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'healthy_before.rgba')));
-    const appAfter = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'healthy_after.rgba')));
-    const appError = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'error_card.rgba')));
-    expect(appBefore.length).toBe(W * H * 4);
-    expect(appAfter.length).toBe(W * H * 4);
-    expect(appError.length).toBe(W * H * 4);
-
-    const repInteract = rep.interaction as Json;
-    expect(repInteract, 'report.interaction present').toBeDefined();
-    const interactPanelId = String(repInteract.panel_id ?? 'interact');
-    const appInteractBefore = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'interaction_before.rgba')));
-    const appInteractAfter = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'interaction_after.rgba')));
-    expect(appInteractBefore.length).toBe(W * H * 4);
-    expect(appInteractAfter.length).toBe(W * H * 4);
-
-    const repVector = rep.vector as Json;
-    expect(repVector, 'report.vector present').toBeDefined();
-    const vectorPanelId = String(repVector.panel_id ?? 'vector');
-    const appVectorBefore = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'vector_before.rgba')));
-    const appVectorAfter = new Uint8Array(fs.readFileSync(path.join(APP, 'app', 'vector_after.rgba')));
-    expect(appVectorBefore.length).toBe(W * H * 4);
-    expect(appVectorAfter.length).toBe(W * H * 4);
-
-    const mock: MockApp = {
-      blueprints: {
-        ui_parity_healthy: rep.blueprint_healthy,
-        ui_parity_error: rep.blueprint_error,
-        ui_parity_interaction: repInteract.blueprint,
-        ui_parity_vector: repVector.blueprint,
-      },
-      data: {
-        ui_parity_healthy: { explorer: rep.panel_data_healthy },
-        ui_parity_error: { broken: rep.panel_data_error },
-        ui_parity_interaction: { [interactPanelId]: repInteract.panel_data },
-        ui_parity_vector: { [vectorPanelId]: repVector.panel_data },
-      },
-      requests: [],
-    };
-
-    await installCaptureHook(page);
-    const pageErrors: string[] = [];
-    const consoleLines: string[] = [];
-    page.on('pageerror', (e) => pageErrors.push(e.message));
-    page.on('console', (m) => consoleLines.push(`[${m.type()}] ${m.text()}`));
-
-    await mockApp(page, mock, WASM);
-    await page.setViewportSize({ width: W, height: H + PAGE_BAR_H });
-
-    const writeShot = (name: string, png: Buffer) => {
-      fs.writeFileSync(shotPath(info, name), png);
-      if (CAPTURES) {
-        fs.mkdirSync(CAPTURES, { recursive: true });
-        fs.writeFileSync(path.join(CAPTURES, `${name}.png`), png);
-      }
-    };
-
-    const runStageComparison = (
-      stageName: string,
-      shotName: string,
-      appPx: Uint8Array,
-      shot: UiComposite,
-    ) => {
-      const webPx = new Uint8Array(Buffer.from(shot.rgba, 'base64'));
-      expect([shot.width, shot.height]).toEqual([W, H]);
-      expect(webPx.length).toBe(W * H * 4);
-
-      const mask = new Uint8Array(W * H);
-      for (const t of shot.texts) {
-        for (let y = Math.max(0, Math.floor(t.y) - PAGE_TEXT_MASK_PAD); y < Math.min(H, Math.ceil(t.y + t.h) + PAGE_TEXT_MASK_PAD); y++) {
-          for (let x = Math.max(0, Math.floor(t.x) - PAGE_TEXT_MASK_PAD); x < Math.min(W, Math.ceil(t.x + t.w) + PAGE_TEXT_MASK_PAD); x++) {
-            mask[y * W + x] = 1;
-          }
-        }
-      }
-
-      const c = comparePictures(W, H, appPx, webPx, mask);
-      const side = new Uint8Array(W * 3 * H * 4);
-      for (let y = 0; y < H; y++) {
-        side.set(appPx.subarray(y * W * 4, (y + 1) * W * 4), y * 3 * W * 4);
-        side.set(webPx.subarray(y * W * 4, (y + 1) * W * 4), (y * 3 * W + W) * 4);
-        side.set(c.diff.subarray(y * W * 4, (y + 1) * W * 4), (y * 3 * W + 2 * W) * 4);
-      }
-      writeShot(shotName, encodePng(3 * W, H, side));
-
-      const share = (v: number) => Math.round(v * 1e6) / 1e6;
-      (parityMetrics!.stages as Record<string, unknown>)[stageName] = {
-        interior: c.interior,
-        edge: c.edge,
-        edgeDiffer: c.edgeDiffer,
-        differShare: share(c.differShare),
-        masked: c.masked,
-        strings: shot.texts.length,
-        frame: shot.frame,
-        color: c.color.summary(),
-      };
-      console.log(
-        `[${info.project.name}] ui parity: interior ${stageName} ${c.interior} px, over ΔE*ab ${DELTA_E_JND} ${c.color.over} ` +
-        `(largest ${c.color.maxDeltaE.toFixed(3)}), another alpha ${c.color.alphaUnequal}; edge ${c.edge} px, ` +
-        `neither side ${c.edgeDiffer} (${(100 * c.differShare).toFixed(3)} %); text masked ${c.masked} px`,
-      );
-      expect(c.color.over, `${stageName}: ${c.color.describe()}`).toBe(0);
-      expect(c.color.alphaUnequal, `${stageName}: ${c.color.describe()}`).toBe(0);
-    };
-
-    // ---- Stage 1: healthy_before ----
-    await openBlueprint(page, 'ui_parity_healthy');
-    const uiBefore = await waitUiStats(page, 'explorer', { minFrames: 3, expectErrorCard: false }, consoleLines);
-    const shotBefore = await captureComposite(page, {
-      minFrames: Math.max(4, uiBefore.frames + 1),
-      expectErrorCard: false,
-      expectClicks: Number(rep.states_before.boost_clicks),
-    }, consoleLines);
-
-    // Verify exact panel layout rectangles and before-click state values.
-    const repPanel = (rep.panels as Json[])[0];
-    const pagePanel = shotBefore.state.panels.find((p: Json) => p.id === repPanel.id);
-    expect(pagePanel, `panel ${repPanel.id} present`).toBeDefined();
-    expect(pagePanel.rect).toEqual(repPanel.rect);
-    expect(shotBefore.uiStats.explorer.canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(shotBefore.uiStats.explorer.stateValues).toEqual(rep.states_before);
-
-    // Verify widget bounding boxes (browser content-local shifted by panel content origin == native area coords).
-    const contentOrigin = repPanel.content as { x: number; y: number };
-    const browserWidgets = shotBefore.uiStats.explorer.widgets.map((w) => ({
-      kind: w.kind,
-      label: w.label,
-      rect: [
-        Math.round(w.rect[0] + contentOrigin.x),
-        Math.round(w.rect[1] + contentOrigin.y),
-        Math.round(w.rect[2]),
-        Math.round(w.rect[3]),
-      ],
-    }));
-    const appWidgets = (rep.widgets as Json[]).map((w) => ({
-      kind: w.kind,
-      label: w.label,
-      rect: (w.rect as number[]).map((v) => Math.round(v)),
-    }));
-    expect(browserWidgets).toEqual(appWidgets);
-
-    runStageComparison('healthy_before', 'parity-ui-healthy-before', appBefore, shotBefore);
-
-    // ---- Stage 2: click "Boost +0.5" -> healthy_after ----
-    const areaBox = await page.evaluate(() => {
-      const r = document.getElementById('area')!.getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height };
-    });
-    expect([Math.round(areaBox.width), Math.round(areaBox.height)]).toEqual([W, H]);
-
-    const clickX = areaBox.left + Number(rep.button_click.x);
-    const clickY = areaBox.top + Number(rep.button_click.y);
-    await page.mouse.click(clickX, clickY, { delay: 40 });
-    await page.mouse.move(1, 1);
-
-    const uiAfter = await waitUiStats(page, 'explorer', {
-      minFrames: shotBefore.uiStats.explorer.frames + 2,
-      expectErrorCard: false,
-      expectClicks: Number(rep.states_after.boost_clicks),
-    }, consoleLines);
-    const shotAfter = await captureComposite(page, {
-      minFrames: uiAfter.frames + 2,
-      expectErrorCard: false,
-      expectClicks: Number(rep.states_after.boost_clicks),
-    }, consoleLines);
-
-    expect(shotAfter.uiStats.explorer.canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(shotAfter.uiStats.explorer.stateValues).toEqual(rep.states_after);
-    runStageComparison('healthy_after', 'parity-ui-healthy-after', appAfter, shotAfter);
-
-    // ---- Stage 3: faulting piece -> error_card ----
-    await openBlueprint(page, 'ui_parity_error');
-    const uiErr = await waitUiStats(page, 'broken', {
-      minFrames: 2,
-      expectErrorCard: true,
-      expectCodes: [String(rep.error.code)],
-    }, consoleLines);
-    const shotErr = await captureComposite(page, {
-      minFrames: uiErr.frames + 1,
-      expectErrorCard: true,
-      expectClicks: null,
-    }, consoleLines);
-
-    const repErrPanel = (rep.panels_error as Json[])[0];
-    const pageErrPanel = shotErr.state.panels.find((p: Json) => p.id === repErrPanel.id);
-    expect(pageErrPanel, `panel ${repErrPanel.id} present`).toBeDefined();
-    expect(pageErrPanel.rect).toEqual(repErrPanel.rect);
-    expect(shotErr.uiStats.broken.errorCard).toBe(true);
-    expect(shotErr.uiStats.broken.code).toBe(rep.error.code);
-    expect(shotErr.uiStats.broken.line).toBe(rep.error.line);
-
-    runStageComparison('error_card', 'parity-ui-error-card', appError, shotErr);
-
-    // ---- Stage 4: interaction_before ----
-    await openBlueprint(page, 'ui_parity_interaction');
-    await page.mouse.move(1, 1);
-    const uiInteractBefore = await waitUiStats(page, interactPanelId, { minFrames: 3, expectErrorCard: false }, consoleLines);
-    const shotInteractBefore = await captureComposite(page, {
-      minFrames: Math.max(4, uiInteractBefore.frames + 1),
-      expectErrorCard: false,
-      expectClicks: null,
-    }, consoleLines);
-
-    const repInteractPanel = (repInteract.layout as Json[])[0];
-    const pageInteractPanel = shotInteractBefore.state.panels.find((p: Json) => p.id === repInteractPanel.id);
-    expect(pageInteractPanel, `panel ${repInteractPanel.id} present`).toBeDefined();
-    expect(pageInteractPanel.rect).toEqual(repInteractPanel.rect);
-    expect(shotInteractBefore.uiStats[interactPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(shotInteractBefore.uiStats[interactPanelId].stateValues).toEqual(repInteract.before_states);
-
-    const interactOrigin = repInteractPanel.content as { x: number; y: number };
-    const browserInteractWidgets = shotInteractBefore.uiStats[interactPanelId].widgets.map((w) => ({
-      kind: w.kind,
-      label: w.label,
-      rect: [
-        Math.round(w.rect[0] + interactOrigin.x),
-        Math.round(w.rect[1] + interactOrigin.y),
-        Math.round(w.rect[2]),
-        Math.round(w.rect[3]),
-      ],
-    }));
-    const appInteractWidgets = (repInteract.widgets_before as Json[]).map((w) => ({
-      kind: w.kind,
-      label: w.label,
-      rect: (w.rect as number[]).map((v) => Math.round(v)),
-    }));
-    expect(browserInteractWidgets).toEqual(appInteractWidgets);
-
-    runStageComparison('interaction_before', 'parity-ui-interaction-before', appInteractBefore, shotInteractBefore);
-
-    // ---- Stage 5: synthetic input replay -> interaction_after ----
-    const interactAreaBox = await page.evaluate(() => {
-      const r = document.getElementById('area')!.getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height };
-    });
-    expect([Math.round(interactAreaBox.width), Math.round(interactAreaBox.height)]).toEqual([W, H]);
-
-    const actions = repInteract.actions as Json;
-    const expectedAfter = repInteract.after_states as Json;
-
-    // 1a. Shift-click inside pad canvas.
-    const afterPadClick = await pacedClick(
-      page,
-      interactPanelId,
-      interactAreaBox.left + Number(actions.pad_click.x),
-      interactAreaBox.top + Number(actions.pad_click.y),
-      consoleLines,
-      { shift: Boolean(actions.pad_click.shift) },
-    );
-    const settledPadClick = await waitUiStats(page, interactPanelId, {
-      minFrames: afterPadClick.frames + 1,
-      expectErrorCard: false,
-      expectStates: {
-        pad_x: expectedAfter.pad_x,
-        pad_y: expectedAfter.pad_y,
-        pad_clicks: expectedAfter.pad_clicks,
-        pad_shift: expectedAfter.pad_shift,
-      },
-    }, consoleLines);
-
-    // 1b. Wheel scroll (+2.0 -> DOM deltaY = -200) over pad canvas.
-    await page.mouse.move(
-      interactAreaBox.left + Number(actions.pad_wheel.x),
-      interactAreaBox.top + Number(actions.pad_wheel.y),
-    );
-    await page.mouse.wheel(0, -Math.round(Number(actions.pad_wheel.delta) * 100));
-    const settledWheel = await waitUiStats(page, interactPanelId, {
-      minFrames: settledPadClick.frames + 1,
-      expectErrorCard: false,
-      expectStates: { pad_wheel: expectedAfter.pad_wheel },
-    }, consoleLines);
-
-    // 2. Click digit_img at center of texel (14, 10).
-    await pacedClick(
-      page,
-      interactPanelId,
-      interactAreaBox.left + Number(actions.digit_click.x),
-      interactAreaBox.top + Number(actions.digit_click.y),
-      consoleLines,
-    );
-    const settledDigit = await waitUiStats(page, interactPanelId, {
-      minFrames: settledWheel.frames + 1,
-      expectErrorCard: false,
-      expectStates: { selected_tex: expectedAfter.selected_tex },
-    }, consoleLines);
-
-    // 3. Click cell (row = 1, col = 2) in Confusion plot.
-    await pacedClick(
-      page,
-      interactPanelId,
-      interactAreaBox.left + Number(actions.plot_click.x),
-      interactAreaBox.top + Number(actions.plot_click.y),
-      consoleLines,
-    );
-    await page.mouse.move(1, 1);
-
-    const uiInteractAfter = await waitUiStats(page, interactPanelId, {
-      minFrames: settledDigit.frames + 2,
-      expectErrorCard: false,
-      expectStates: expectedAfter,
-    }, consoleLines);
-    const shotInteractAfter = await captureComposite(page, {
-      minFrames: uiInteractAfter.frames + 2,
-      expectErrorCard: false,
-      expectClicks: null,
-    }, consoleLines);
-
-    expect(shotInteractAfter.uiStats[interactPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(shotInteractAfter.uiStats[interactPanelId].stateValues).toEqual(expectedAfter);
-    runStageComparison('interaction_after', 'parity-ui-interaction-after', appInteractAfter, shotInteractAfter);
-
-    // ---- Stage 6: vector_before ----
-    await openBlueprint(page, 'ui_parity_vector');
-    await page.mouse.move(1, 1);
-    const uiVectorBefore = await waitUiStats(page, vectorPanelId, { minFrames: 3, expectErrorCard: false }, consoleLines);
-    const shotVectorBefore = await captureComposite(page, {
-      minFrames: Math.max(4, uiVectorBefore.frames + 1),
-      expectErrorCard: false,
-      expectClicks: null,
-    }, consoleLines);
-
-    const repVectorPanel = (repVector.layout as Json[])[0];
-    const pageVectorPanel = shotVectorBefore.state.panels.find((p: Json) => p.id === repVectorPanel.id);
-    expect(pageVectorPanel, `panel ${repVectorPanel.id} present`).toBeDefined();
-    expect(pageVectorPanel.rect).toEqual(repVectorPanel.rect);
-    expect(shotVectorBefore.uiStats[vectorPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(shotVectorBefore.uiStats[vectorPanelId].stateValues).toEqual(repVector.before_states);
-
-    const vectorOrigin = repVectorPanel.content as { x: number; y: number };
-    const browserVectorWidgets = shotVectorBefore.uiStats[vectorPanelId].widgets.map((w) => ({
-      kind: w.kind,
-      label: w.label,
-      rect: [
-        Math.round(w.rect[0] + vectorOrigin.x),
-        Math.round(w.rect[1] + vectorOrigin.y),
-        Math.round(w.rect[2]),
-        Math.round(w.rect[3]),
-      ],
-    }));
-    const appVectorWidgets = (repVector.widgets_before as Json[]).map((w) => ({
-      kind: w.kind,
-      label: w.label,
-      rect: (w.rect as number[]).map((v) => Math.round(v)),
-    }));
-    expect(browserVectorWidgets).toEqual(appVectorWidgets);
-
-    runStageComparison('vector_before', 'parity-ui-vector-before', appVectorBefore, shotVectorBefore);
-
-    // ---- Stage 7: vector hit-test click + transformed local_pointer drag -> vector_after ----
-    const vectorAreaBox = await page.evaluate(() => {
-      const r = document.getElementById('area')!.getBoundingClientRect();
-      return { left: r.left, top: r.top, width: r.width, height: r.height };
-    });
-    expect([Math.round(vectorAreaBox.width), Math.round(vectorAreaBox.height)]).toEqual([W, H]);
-
-    const vecActions = repVector.actions as Json;
-    const expectedVecAfter = repVector.after_states as Json;
-
-    // 1. Click oval_b.
-    const afterOvalClick = await pacedClick(
-      page,
-      vectorPanelId,
-      vectorAreaBox.left + Number(vecActions.oval_click.x),
-      vectorAreaBox.top + Number(vecActions.oval_click.y),
-      consoleLines,
-    );
-    const settledOval = await waitUiStats(page, vectorPanelId, {
-      minFrames: afterOvalClick.frames + 1,
-      expectErrorCard: false,
-      expectStates: { selected_id: expectedVecAfter.selected_id },
-    }, consoleLines);
-
-    // 2. Hover drag_handle so inp.hit caches "drag_handle", press, drag (+60, +30 px = +30, +15 local), release.
-    const hStartX = vectorAreaBox.left + Number(vecActions.handle_drag.start_x);
-    const hStartY = vectorAreaBox.top + Number(vecActions.handle_drag.start_y);
-    const hEndX = vectorAreaBox.left + Number(vecActions.handle_drag.end_x);
-    const hEndY = vectorAreaBox.top + Number(vecActions.handle_drag.end_y);
-
-    await page.mouse.move(hStartX, hStartY);
-    const hoveredHandle = await waitUiStats(page, vectorPanelId, {
-      minFrames: settledOval.frames + 2,
-      expectErrorCard: false,
-    }, consoleLines);
-    await page.mouse.down();
-    const pressedHandle = await waitUiStats(page, vectorPanelId, {
-      minFrames: hoveredHandle.frames + 2,
-      expectErrorCard: false,
-    }, consoleLines);
-    await page.mouse.move(hEndX, hEndY, { steps: 5 });
-    const draggedHandle = await waitUiStats(page, vectorPanelId, {
-      minFrames: pressedHandle.frames + 2,
-      expectErrorCard: false,
-      expectStates: {
-        handle_x: expectedVecAfter.handle_x,
-        handle_y: expectedVecAfter.handle_y,
-      },
-    }, consoleLines);
-    await page.mouse.up();
-    const releasedHandle = await waitUiStats(page, vectorPanelId, {
-      minFrames: draggedHandle.frames + 2,
-      expectErrorCard: false,
-      expectStates: expectedVecAfter,
-    }, consoleLines);
-    await page.mouse.move(1, 1);
-
-    const uiVectorAfter = await waitUiStats(page, vectorPanelId, {
-      minFrames: releasedHandle.frames + 2,
-      expectErrorCard: false,
-      expectStates: expectedVecAfter,
-    }, consoleLines);
-    const shotVectorAfter = await captureComposite(page, {
-      minFrames: uiVectorAfter.frames + 2,
-      expectErrorCard: false,
-      expectClicks: null,
-    }, consoleLines);
-
-    expect(shotVectorAfter.uiStats[vectorPanelId].canvasPrimitivesDrawn).toBeGreaterThan(0);
-    expect(shotVectorAfter.uiStats[vectorPanelId].stateValues).toEqual(expectedVecAfter);
-    runStageComparison('vector_after', 'parity-ui-vector-after', appVectorAfter, shotVectorAfter);
-
-    // Viewer isolation: zero write commands sent to the mock server.
-    expect(
-      mock.requests.every((r) => r.name === 'blueprint.get' || r.name === 'panel.data' || r.name.startsWith('GET caliper-views')),
-      `unexpected requests: ${JSON.stringify(mock.requests.map((r) => r.name))}`,
-    ).toBe(true);
+    assertReadOnly(mock);
     expect(pageErrors).toEqual([]);
   });
 });

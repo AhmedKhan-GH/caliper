@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { f32, mockApp, openBlueprint, ready, VIEWS_FILES, type MockApp } from './blueprint-mock.js';
+import { f32, mockApp, openBlueprint, panelData, PAGE_CANVAS, snapshot, tensorSlot, VIEWS_FILES, type MockApp } from './blueprint-mock.js';
+import { attachUiPiece, stateDeclarations } from './ui-snapshot.js';
 import { REPO } from './util.js';
 
 const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
@@ -73,10 +74,11 @@ return {
                     color = theme.series_color(1), size = 2})
 
                 local _, region = canvas.lasso("select_cloud", {key_space = "manifold", draw = false})
-                state.set("region", {#(region.points or {}), region.active and 1 or 0})
+                state.set("region_points", #(region.points or {}))
+                state.set("region_active", region.active == true)
                 local expected: {boolean} = {false, false, false}
                 ${reference}
-                state.set("expected", expected)
+                for i = 1, 3 do state.set("expected_" .. tostring(i), expected[i]) end
 
                 scene.points("probes", {xs = {0.45, 0.65, 0.85}, ys = {0.55, 0.55, 0.55}, zs = {1, 1, 1},
                     keys = {0, 5050, 9999}, key_space = "manifold", selectable = false,
@@ -88,7 +90,8 @@ return {
                     table.insert(coordinates, r.x + x)
                     table.insert(coordinates, r.y + y)
                 end
-                state.set(probe_view, coordinates)
+                state.set(probe_view, string.format("%.5f,%.5f,%.5f,%.5f,%.5f,%.5f",
+                    coordinates[1], coordinates[2], coordinates[3], coordinates[4], coordinates[5], coordinates[6]))
                 scene.finish()
             end
         end)
@@ -112,7 +115,8 @@ return {
                     table.insert(coordinates, r.x + x)
                     table.insert(coordinates, r.y + y)
                 end
-                state.set(probe_view, coordinates)
+                state.set(probe_view, string.format("%.5f,%.5f,%.5f,%.5f,%.5f,%.5f",
+                    coordinates[1], coordinates[2], coordinates[3], coordinates[4], coordinates[5], coordinates[6]))
                 scene.finish()
             end
         end)
@@ -121,11 +125,10 @@ return {
             local mask, mask_version = picks.mask("manifold")
             assert(mask == nil or mask_version == version)
 
-            local copy: {number} = {version}
-            for _, key in ipairs({0, 5050, 9999}) do
-                table.insert(copy, picks.is_selected(key, "manifold") and 1 or 0)
+            state.set("copy_version", version)
+            for i, key in ipairs({0, 5050, 9999}) do
+                state.set("copy_" .. tostring(i), picks.is_selected(key, "manifold"))
             end
-            state.set("copy", copy)
             ui.text("Selection Readout")
             ui.text(string.format("Selected: %d", count))
             ui.text(string.format("CPU reference: %d", state.get("reference_count") or 0))
@@ -134,13 +137,18 @@ return {
     end,
 }`;
   const id = 'gpu_marks';
+  const states = { reference_count: 0, front: '', side: '', region_points: 0, region_active: false,
+    copy_version: 0, copy_1: false, copy_2: false, copy_3: false, expected_1: false, expected_2: false, expected_3: false };
   const blueprint = { caliper_blueprint: 4, instrument: { title: 'GPU Mark Selection' },
-    panel: [{ id, primitive: 'ui', title: 'Million Point Selection' }], layout: id };
-  const panel = ready(id, 'ui', { series: {}, tensors: {}, tables: {},
-    raw_sources: { manifold: { ...f32(points, [count, 3]), source: 'manifold' } }, states: { reference_count: 0 }, step: 0,
-    ui_piece: { id: 'gpu_marks_ui', piece: { name: 'gpu_lasso', version: 1, from: 'inline', hash: `sha256:${'a'.repeat(64)}` },
-      state: 'ready', error: null, frame_ms: 16, source, params: {}, resources: {}, selections: {} } });
-  const app: MockApp = { blueprints: { [id]: blueprint }, data: { [id]: { [id]: panel } }, requests: [] };
+    panel: [{ id, primitive: 'ui', title: 'Million Point Selection' }], layout: id,
+    state: stateDeclarations(states) };
+  attachUiPiece(blueprint, id, source, { program: 'gpu_marks_ui', name: 'gpu_lasso', frameMs: 16 });
+  const panel = panelData(id, 'ui', [tensorSlot('manifold', 'manifold', f32(points, [count, 3]))]);
+  const full = snapshot(id, blueprint, { frame: { panels: [panel], states } });
+  const unchanged = snapshot(id, blueprint, { blueprint: undefined, frame: undefined });
+  const app: MockApp = { snapshots: { [id]: (args) =>
+    args.known_frame === full.result.frame_version && args.known_blueprint === full.result.blueprint_version ? unchanged : full,
+  }, requests: [] };
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   // Capture in the render task before WebGPU expires its surface texture.
@@ -155,56 +163,63 @@ return {
   await page.setViewportSize({ width: 960, height: 650 });
   await openBlueprint(page, id);
   // The next draw can expose only Stop. Read the scene from the ready frame.
-  const scene = await page.waitForFunction(() => {
-    const bp = (window as any).caliperBlueprint;
-    const ui = bp?.debugState()?.uiPieces?.gpu_marks?.stats;
-    if (ui?.state !== 'ready' || ui.sceneViewsDrawn !== 2 || ui.message !== '') return null;
-    const c = bp.uiPieces.canvasOf('gpu_marks') as HTMLCanvasElement;
+  const scene = await page.waitForFunction((selector) => {
+    const facts = (window as any).caliperBlueprint?.debugState().page;
+    const ui = facts?.uiPieces?.gpu_marks;
+    if (!ui || ui.running || ui.stopped || ui.sceneViewsDrawn !== 2 || ui.errorCard) return null;
+    const c = document.querySelector<HTMLCanvasElement>(selector)!;
     const b = c.getBoundingClientRect();
     const widget = ui.widgets.find((w: any) => w.kind === 'scene');
     return { x: b.left + widget.rect[0], y: b.top + widget.rect[1], w: widget.rect[2], h: widget.rect[3] };
-  }, null, { timeout: 90_000 });
+  }, PAGE_CANVAS, { timeout: 90_000 });
   const rect = (await scene.jsonValue())!;
   await scene.dispose();
   // Pair every rendered frame with its CPU expectations from the gesture vertices.
-  await page.evaluate(() => {
+  await page.evaluate((selector) => {
     const w = window as any;
     w.gpuMarkFrames = [];
     w.gpuMarkRecord = true;
     const probe = document.createElement('canvas');
     const g = probe.getContext('2d', { willReadFrequently: true })!;
-    let previousFrame = w.caliperBlueprint.debugState().uiPieces.gpu_marks.stats.frames;
+    let previousFrame = w.caliperBlueprint.debugState().page.uiPieces.gpu_marks.frames;
     w.gpuMarkSample = () => {
       if (!w.gpuMarkRecord) return;
-      const bp = w.caliperBlueprint;
-      const c = bp.uiPieces.canvasOf('gpu_marks') as HTMLCanvasElement;
-      const ui = bp.debugState().uiPieces.gpu_marks.stats;
-      const mask = ui.pickMasks?.manifold;
-      if (mask && c.width && c.height && ui.frames > previousFrame) {
+      const c = document.querySelector<HTMLCanvasElement>(selector)!;
+      const facts = w.caliperBlueprint.debugState().page;
+      const ui = facts.uiPieces.gpu_marks;
+      const mask = facts.pickMasks?.manifold;
+      const content = facts.panels.gpu_marks.contentRect;
+      const state = facts.states;
+      if (mask && content && c.width && c.height && ui.frames > previousFrame && state.front && state.side) {
         previousFrame = ui.frames;
         probe.width = c.width; probe.height = c.height;
         g.drawImage(c, 0, 0);
         const px = g.getImageData(0, 0, c.width, c.height).data;
         // Sternbild accent is #B38B59. These channel gaps separate it from series blue
         // and the neutral background, including the antialiased outline.
+        const box = c.getBoundingClientRect();
+        const sx = c.width / box.width, sy = c.height / box.height;
         const goldAt = (x: number, y: number) => {
-          const at = 4 * (Math.round(y) * c.width + Math.round(x));
+          const at = 4 * (Math.round(y * sy) * c.width + Math.round(x * sx));
           return px[at] > px[at + 1] + 10 && px[at + 1] > px[at + 2] + 20;
         };
-        const state = ui.stateValues;
-        const gpu = ['front', 'side'].map(view => [0, 1, 2].map(i => goldAt(state[view][2 * i], state[view][2 * i + 1])));
+        const gpu = [state.front, state.side].map((encoded: string) => {
+          const coordinates = encoded.split(',').map(Number);
+          return [0, 1, 2].map(i => goldAt(coordinates[2 * i], coordinates[2 * i + 1]));
+        });
         const cpu = [false, false];
         // Both CPU views precede the scenes. Their highlights must match the published copy.
-        for (let y = Math.ceil(c.height * 0.81); y < c.height - 10; ++y)
-          for (let x = 8; x < c.width * 0.60; ++x)
-            if (goldAt(x, y)) cpu[x < c.width * 0.25 ? 0 : 1] = true;
-        w.gpuMarkFrames.push({ frame: ui.frames, ...mask, gpu, cpu, surfaceAlpha: px[3],
-          expected: state.expected ?? [false, false, false],
-          copy: [1, 2, 3].map(i => state.copy?.[i] === 1), copyVersion: state.copy?.[0],
-          points: state.region?.[0], active: state.region?.[1] === 1 });
+        for (let y = Math.ceil(content.h * 0.81); y < content.h - 10; ++y)
+          for (let x = 8; x < content.w * 0.60; ++x)
+            if (goldAt(content.x + x, content.y + y)) cpu[x < content.w * 0.25 ? 0 : 1] = true;
+        const surface = 4 * (Math.round(content.y * sy) * c.width + Math.round(content.x * sx));
+        w.gpuMarkFrames.push({ frame: ui.frames, ...mask, gpu, cpu, surfaceAlpha: px[surface + 3],
+          expected: [state.expected_1, state.expected_2, state.expected_3],
+          copy: [state.copy_1, state.copy_2, state.copy_3], copyVersion: state.copy_version,
+          points: state.region_points, active: state.region_active });
       }
     };
-  });
+  }, PAGE_CANVAS);
   const polygon = [[0.04, 0.04], [0.96, 0.04], [0.96, 0.96], [0.04, 0.96], [0.04, 0.04]];
   await page.mouse.move(rect.x + polygon[0][0] * rect.w, rect.y + polygon[0][1] * rect.h);
   await page.mouse.down();
@@ -215,12 +230,13 @@ return {
   await page.mouse.up();
   const waitForCopy = async (selectedCount: number) => {
     await expect.poll(() => page.evaluate(expectedCount => {
-      const ui = (window as any).caliperBlueprint.debugState().uiPieces.gpu_marks.stats;
-      const mask = ui.pickMasks?.manifold;
-      const state = ui.stateValues;
+      const facts = (window as any).caliperBlueprint.debugState().page;
+      const mask = facts.pickMasks?.manifold;
+      const { states: state } = facts;
       return mask && mask.count === expectedCount && mask.version === mask.snapshotVersion &&
-        state.copy?.[0] >= mask.selectionVersion &&
-        state.expected.every((selected: boolean, i: number) => selected === (state.copy?.[i + 1] === 1));
+        state.copy_version >= mask.selectionVersion &&
+        [state.expected_1, state.expected_2, state.expected_3].every((selected: boolean, i: number) =>
+          selected === state[`copy_${i + 1}`]);
     }, selectedCount), { timeout: 60_000 }).toBe(true);
   };
   await waitForCopy(count);
@@ -243,7 +259,7 @@ return {
       frames: w.gpuMarkFrames as { frame: number; version: number; snapshotVersion: number; count: number;
         convergenceFrames: number; selectionVersion: number; gpu: boolean[][]; cpu: boolean[];
         expected: boolean[]; copy: boolean[]; copyVersion: number; points: number; active: boolean; surfaceAlpha: number }[],
-      finalMask: w.caliperBlueprint.debugState().uiPieces.gpu_marks.stats.pickMasks.manifold,
+      finalMask: w.caliperBlueprint.debugState().page.pickMasks.manifold,
     };
   });
   expect(frames.length).toBeGreaterThan(0);
@@ -266,5 +282,6 @@ return {
   }
   expect(finalMask.version).toBe(finalMask.snapshotVersion);
   console.log(`GPU mask browser convergence: ${finalMask.convergenceFrames} frames; rows=${count}; samples=${frames.length}`);
+  expect(app.requests.every(({ name }) => name === 'page.snapshot' || name.startsWith('GET caliper-views'))).toBe(true);
   expect(errors).toEqual([]);
 });
