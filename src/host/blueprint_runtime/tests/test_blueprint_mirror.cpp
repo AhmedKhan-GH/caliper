@@ -230,6 +230,39 @@ TEST_CASE("mirror: the pieces that the blueprint pins answer as the folder form,
     CHECK_FALSE(m.apply(std::move(frame_only)).why.empty());
 }
 
+TEST_CASE("mirror: an unchanged saved instrument keeps its blueprint and frame") {
+    BlueprintMirror m;
+    cb::PageSnapshot saved = snapshot(kInstrument, 50);
+    saved.open_in_app = false;
+    cb::PageFrame saved_frame;
+    saved_frame.catalog_revision = saved.frame->catalog_revision;
+    saved_frame.panels = std::move(saved.frame->panels);
+    saved.frame = std::move(saved_frame);
+
+    cb::PageSnapshot unchanged;
+    unchanged.instrument = saved.instrument;
+    unchanged.blueprint_version = saved.blueprint_version;
+    unchanged.frame_version = saved.frame_version;
+    REQUIRE(m.apply(std::move(saved)).why.empty());
+
+    const BlueprintMirror::Applied same = m.apply(std::move(unchanged));
+    REQUIRE(same.why.empty());
+    CHECK_FALSE(same.blueprint);
+    CHECK_FALSE(same.frame);
+    CHECK_FALSE(m.open_in_app());
+    CHECK(m.blueprint_version() == "b1");
+    CHECK(m.frame_version() == "f50");
+    REQUIRE(m.blueprint());
+    CHECK(m.panels().generation(*m.blueprint(), "p") == 77);
+
+    const BlueprintMirror::Applied gone = m.apply(cb::PageSnapshot{});
+    REQUIRE(gone.why.empty());
+    CHECK(gone.blueprint);
+    CHECK_FALSE(m.blueprint());
+    CHECK(m.blueprint_version().empty());
+    CHECK(m.frame_version().empty());
+}
+
 TEST_CASE("mirror: the app's runtime keeps the refusals behind its notices, which page.snapshot carries") {
     BlueprintTextures textures;
     BlueprintRuntime rt(textures);
