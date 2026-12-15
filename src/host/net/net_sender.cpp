@@ -819,6 +819,25 @@ std::string NetSender::coalesce_key(const caliper_net::Bytes& b) {
     return {};
 }
 
+static SharedBytes merge_controls_points(const SharedBytes& older, const SharedBytes& newer) {
+    if (!older || !newer || newer->size() < 24) return newer;
+    wire::Message nm;
+    if (wire::decode(newer->data(), newer->size(), &nm).status != wire::DecodeResult::Status::Ok) return newer;
+    auto* nc = std::get_if<wire::Controls>(&nm);
+    if (!nc || !nc->interventions.is_object() || nc->interventions.find("points") != nullptr) return newer;
+    wire::Message om;
+    if (wire::decode(older->data(), older->size(), &om).status != wire::DecodeResult::Status::Ok) return newer;
+    auto* oc = std::get_if<wire::Controls>(&om);
+    if (!oc || !oc->interventions.is_object()) return newer;
+    const Json* pts = oc->interventions.find("points");
+    if (!pts) return newer;
+    nc->interventions.set("points", *pts);
+    const uint16_t minor = uint16_t((*newer)[6] | ((*newer)[7] << 8));
+    Bytes out;
+    if (!wire::encode(nm, &out, nullptr, minor)) return newer;
+    return std::make_shared<const Bytes>(std::move(out));
+}
+
 bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scene_hint) {
     if (l.overflow || l.closing) return false;
     const bool scene = scene_hint || scene_frame(*b);
@@ -826,6 +845,7 @@ bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scen
     if (!key.empty()) {
         auto it = l.coalesced.find(key);
         if (it != l.coalesced.end()) {
+            if (key == "C") b = merge_controls_points(it->second, b);
             l.control_bytes = l.control_bytes - std::min(l.control_bytes, it->second->size()) + b->size();
             it->second = std::move(b);
             return true;

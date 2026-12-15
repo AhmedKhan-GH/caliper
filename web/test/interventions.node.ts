@@ -186,6 +186,21 @@ test('Intervention Metadata Collection Limits', () => {
   accepts(MSG.controls, controls(Array(MAX_INTERVENTIONS).fill(active), Array(MAX_POINTS_LISTED).fill(point)));
   refuses(MSG.controls, controls(Array(MAX_INTERVENTIONS + 1).fill(active)));
   refuses(MSG.controls, controls([], Array(MAX_POINTS_LISTED + 1).fill(point)));
-  for (const interventions of [[], {}, { points: [], active: null }, { points: null, active: [] }])
+  for (const interventions of [[], {}, { points: [], active: null }, { points: null, active: [] }, { points: 'bad', active: [] }])
     refuses(MSG.controls, { ...controls([]), interventions });
+
+  // Omitted points is valid and round-trips without the points key.
+  accepts(MSG.controls, { run: { state: 'running' }, params: [], actions: [], interventions: { active: [active] } });
+  const compactBytes = encode(message(MSG.controls, {
+    run: { state: 'running' }, params: [], actions: [], interventions: { active: [active] },
+  }));
+  const decodedCompact = decode(compactBytes);
+  assert.equal(decodedCompact.type, 'controls');
+  if (decodedCompact.type === 'controls') {
+    assert.ok(decodedCompact.interventions);
+    assert.equal('points' in decodedCompact.interventions, false);
+    assert.equal(decodedCompact.interventions.points, undefined);
+  }
+  // Explicit empty points array stays present.
+  accepts(MSG.controls, controls([], []));
 });

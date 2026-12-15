@@ -559,6 +559,10 @@ if(TARGET caliper)
     caliper_cli_test(demo_bad_action ARGS "demo|bogus" EXIT 2
         ERROR "unknown demo action: bogus")
     if(NOT WIN32)
+        add_test(NAME caliper_cli_url_stdin
+                 COMMAND caliper_tests "--test-case=cli: --url stdin keeps the input out of startup errors")
+        set_tests_properties(caliper_cli_url_stdin PROPERTIES LABELS cli
+            ENVIRONMENT "CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>;CALIPER_AGENT_OFFLINE=1")
         add_test(NAME caliper_cli_serve
                  COMMAND caliper_tests "--test-case=cli: caliper serve runs as a process*")
         set_tests_properties(caliper_cli_serve PROPERTIES LABELS cli
