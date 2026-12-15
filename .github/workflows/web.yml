@@ -67,7 +67,7 @@ jobs:
       # The emsdk checkout at the tag of the pinned release, with that release
       # installed. The cache keeps the toolchain and the emdawnwebgpu port that
       # the first build downloads into upstream/emscripten/cache.
-      - uses: actions/cache@v6
+      - uses: ./.github/actions/main-cache
         with:
           path: ~/emsdk
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}
@@ -132,13 +132,14 @@ jobs:
           checksums = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
           (stage / "sha256.json").write_text(json.dumps(checksums), encoding="utf-8")
           PY
-      - name: Save the PR views
+      - name: Upload the PR views
         if: ${{ github.event_name == 'pull_request' && !inputs.nightly && steps.stage-pr-views.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/caliper-pr-views
-          key: caliper-pr-views-release-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
+          retention-days: 1
+          name: caliper-pr-views-release-${{ github.event.pull_request.number }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.emscripten }}-${{ github.sha }}
       # The colormap's boundary cases from the C++ (tests/shaders/colormap_cases_tool.cpp),
       # which the browser rows of the colormap by keys and the Canvas 2D colormap compare with.
       - name: Write the colormap's cases
@@ -233,9 +234,7 @@ jobs:
         with:
           mode: restore
       - run: ./init-submodules.sh
-      - uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: v0.19.0
+      - uses: ./.github/actions/compiler-cache
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -246,7 +245,6 @@ jobs:
       - name: Build the wheel
         env:
           MACOSX_DEPLOYMENT_TARGET: '14.0'
-          SCCACHE_GHA_ENABLED: 'true'
           # scikit-build-core passes CMAKE_ARGS to the configure.
           CMAKE_ARGS: >-
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
