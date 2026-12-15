@@ -1,5 +1,6 @@
 #include "caliper_codes.gen.h"
 #include "ui/sternbild_theme.h"
+#include "ui_piece/ui_bytecode_cache.h"
 #include "ui_piece/ui_imgui.h"
 #include "ui_piece/ui_imgui_internal.h"
 #include "ui_piece/ui_limits.h"
@@ -20,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include "test_clock.h"
 #include <vector>
@@ -186,6 +188,65 @@ VisibleColorOrder draw_data_visible_color_order(const ImDrawData* dd, ImU32 colo
 }
 
 }  // namespace
+
+TEST_CASE("ui_piece: cache reuses bytecode for exact source text across piece IDs") {
+    constexpr std::string_view source = "--!strict\nreturn { draw = function(_ctx: UiContext): () end }\n";
+    const std::string other_source = std::string(source) + "-- Another piece.\n";
+    constexpr auto limit = caliper_ui::limits::kSourceBytesMax;
+    caliper_ui::UiBytecodeCache cache;
+    caliper_ui::UiDiagnostic diagnostic;
+
+    const auto first = cache.load(std::string(source), limit, "first", diagnostic);
+    REQUIRE_MESSAGE(first, diagnostic.message);
+    CHECK_FALSE(first->empty());
+    const auto other = cache.load(other_source, limit, "other", diagnostic);
+    REQUIRE_MESSAGE(other, diagnostic.message);
+    CHECK(other != first);
+    CHECK(cache.load(source, limit, "renamed", diagnostic) == first);
+
+    constexpr std::string_view edited_source =
+        "--!strict\nreturn { draw = function(_ctx: UiContext): () ui.nonexistent() end }\n";
+    const auto expected = caliper_ui::check_and_compile_ui_piece(edited_source, limit, "first");
+    REQUIRE(expected.diagnostic.code == caliper_codes::kPieceUiTypeError);
+    CHECK_FALSE(cache.load(edited_source, limit, "first", diagnostic));
+    CHECK(diagnostic.code == expected.diagnostic.code);
+    CHECK(diagnostic.message == expected.diagnostic.message);
+    CHECK(diagnostic.line == expected.diagnostic.line);
+    CHECK(diagnostic.column == expected.diagnostic.column);
+
+    CHECK(cache.load(source, limit, "first", diagnostic) == first);
+    CHECK(diagnostic.ok());
+}
+
+TEST_CASE("ui_piece: cache applies caller limits and bypasses oversized source") {
+    constexpr std::string_view source = "--!strict\nreturn { draw = function(_ctx: UiContext): () end }\n";
+    caliper_ui::UiBytecodeCache cache;
+    caliper_ui::UiDiagnostic diagnostic;
+
+    const auto cached = cache.load(source, source.size(), "piece", diagnostic);
+    REQUIRE_MESSAGE(cached, diagnostic.message);
+    const auto smaller_limit = source.size() - 1;
+    const auto expected = caliper_ui::check_and_compile_ui_piece(source, smaller_limit, "piece");
+    REQUIRE(expected.diagnostic.code == caliper_codes::kPieceUiParseError);
+    CHECK_FALSE(cache.load(source, smaller_limit, "piece", diagnostic));
+    CHECK(diagnostic.code == expected.diagnostic.code);
+    CHECK(diagnostic.message == expected.diagnostic.message);
+    CHECK(diagnostic.line == expected.diagnostic.line);
+    CHECK(diagnostic.column == expected.diagnostic.column);
+    CHECK(cache.load(source, 0, "piece", diagnostic) == cached);
+    CHECK(diagnostic.ok());
+
+    std::string oversized(source);
+    oversized.resize(caliper_ui::limits::kSourceBytesMax + 1, ' ');
+    CHECK_FALSE(cache.load(oversized, caliper_ui::limits::kSourceBytesMax, "piece", diagnostic));
+    CHECK(diagnostic.code == caliper_codes::kPieceUiParseError);
+    const auto unlimited = cache.load(oversized, 0, "piece", diagnostic);
+    REQUIRE_MESSAGE(unlimited, diagnostic.message);
+    const auto raised_limit = cache.load(oversized, oversized.size(), "piece", diagnostic);
+    REQUIRE_MESSAGE(raised_limit, diagnostic.message);
+    CHECK(unlimited != raised_limit);
+    CHECK(diagnostic.ok());
+}
 
 TEST_CASE("ui_piece: runaway guard unwinds partial draw, keeps last good frame, retries after GC, and shows error card on persistent fault") {
     HeadlessImGui ui;
