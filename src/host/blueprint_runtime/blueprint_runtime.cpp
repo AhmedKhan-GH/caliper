@@ -19,6 +19,7 @@
 #include "scene/label_layout.h"   // fit_with_ellipsis
 #include "draw/draw_host.h"
 #include "pages/load_frame.h"
+#include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "draw/key_mask.h"                 // the programs of the scene panels
 #include "scene/scene.h"   // kPalette
@@ -1702,7 +1703,11 @@ BlueprintPanelFrame draw_blueprint_panel(BlueprintPanelView& view, const ImRect&
         panel_run_stage = to_panel_run_stage(*view.progress);
     ViewLoading::PanelScope panel_scope(panel_run_stage ? &*panel_run_stage : nullptr);
 
-    if (view.data.state.kind == PanelStateKind::waiting) {
+    if (const auto* surface = state == PanelStateKind::offline ? LoadingRun::instead() : nullptr) {
+        caliper_ui::draw_load_surface(f.content.Min, f.content.Max, *surface, to_ui_look(L));
+        return f;
+    }
+    if (state == PanelStateKind::waiting) {
         const caliper::LoadStage stage{caliper::LoadStageId::frame, view.data.state.label};
         caliper_ui::draw_ui_loading_state(f.content.Min, f.content.Max, {}, to_ui_look(L), &stage);
         return f;
