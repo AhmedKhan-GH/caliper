@@ -720,9 +720,7 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         params.set("reply", "scores");
         params.set("key", "lane123");
         params.set("eval_id", "0123456789abcdef0123456789abcdef");
-        caliper_net::Json values = caliper_net::Json::array();
-        values.push(1.0);
-        params.set("values", values);
+        params.set("data_b64", "AAAAAA==");
         caliper_net::Json shape = caliper_net::Json::array();
         shape.push(1);
         params.set("shape", shape);
@@ -744,9 +742,26 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
                 "[workspace]\n"
                 "title = \"MNIST Freshness Cases\"\n");
 
+    auto write_saved_instrument = [&](const std::string& id,
+                                      const std::string& manifest_slug,
+                                      const std::string& title,
+                                      const std::string& blueprint_toml) {
+        write_bytes(ws / "instruments" / id / (id + ".caliper.toml"),
+                    "[instrument]\n"
+                    "id = \"ai.caliperapp." + manifest_slug + "\"\n"
+                    "name = \"" + title + "\"\n"
+                    "version = \"0.1.0\"\n"
+                    "summary = \"Freshness test instrument.\"\n"
+                    "kind = \"blueprint\"\n"
+                    "blueprint = \"" + id + ".blueprint.toml\"\n");
+        write_bytes(ws / "instruments" / id / (id + ".blueprint.toml"), blueprint_toml);
+    };
+
     // Case 1 blueprint: Decision Boundary (WGSL program probe_digit_meta with limits.every = 5).
-    write_bytes(
-        ws / "instruments/decision_boundary/decision_boundary.blueprint.toml",
+    write_saved_instrument(
+        "decision_boundary",
+        "decision-boundary",
+        "Decision Boundary",
         "caliper_blueprint = 4\n"
         "[instrument]\n"
         "title = \"Decision Boundary\"\n"
@@ -798,8 +813,10 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         "wgsl = \"@group(0) @binding(0) var<storage, read> logits: array<f32>; @group(0) @binding(1) var<storage, read_write> out: array<f32>; @compute @workgroup_size(8) fn m(@builtin(global_invocation_id) g: vec3<u32>) { out[g.x] = logits[g.x]; }\"\n");
 
     // Case 2 blueprint: Digit Occlusion (active sweep on probe_stage + state-only probe_scores with no bind).
-    write_bytes(
-        ws / "instruments/digit_occlusion/digit_occlusion.blueprint.toml",
+    write_saved_instrument(
+        "digit_occlusion",
+        "digit-occlusion",
+        "Digit Occlusion",
         "caliper_blueprint = 4\n"
         "[instrument]\n"
         "title = \"Digit Occlusion\"\n"
@@ -829,8 +846,10 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         "title = \"Scores And Measures\"\n");
 
     // Case 3 blueprint: Spatial Robustness (eval.reply.landscape/scan/grid + 2-step robust.* series).
-    write_bytes(
-        ws / "instruments/spatial_robustness/spatial_robustness.blueprint.toml",
+    write_saved_instrument(
+        "spatial_robustness",
+        "spatial-robustness",
+        "Spatial Robustness",
         "caliper_blueprint = 4\n"
         "[instrument]\n"
         "title = \"Spatial Robustness\"\n"
@@ -880,8 +899,10 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         "bind = { y = [\"robust_natural\", \"robust_random\", \"robust_worst\"] }\n");
 
     // Case 4 blueprint: Stroke Evidence (on-demand eval.single.* across 5 panels + conv1.filters on pool_inspector).
-    write_bytes(
-        ws / "instruments/stroke_evidence/stroke_evidence.blueprint.toml",
+    write_saved_instrument(
+        "stroke_evidence",
+        "stroke-evidence",
+        "Stroke Evidence",
         "caliper_blueprint = 4\n"
         "[instrument]\n"
         "title = \"Stroke Evidence\"\n"
