@@ -57,9 +57,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          # The pinned docs packages come from the cache, so an unchanged pyproject.toml installs in seconds.
-          cache: pip
-          cache-dependency-path: pyproject.toml
+      - uses: ./.github/actions/pip-cache
       # The versions are pinned in [project.optional-dependencies].docs in pyproject.toml, which a
       # local build reads too. The design build also depends on MkDocs accepting design/mkdocs.yml
       # inside its own docs folder when the file is named by a relative path, as here.

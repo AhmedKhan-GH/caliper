@@ -10,6 +10,9 @@
 #include <imgui_internal.h>
 #include <imnodes.h>
 
+#include <caliper_builder/blueprint/control.h>
+#include <caliper_builder/blueprint/state.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -248,6 +251,120 @@ void pop_popup_style() {
     ImGui::PopStyleVar(3);
 }
 
+struct ResolvedSourceCatalog {
+    std::string catalog_id;
+    bool direct_no_transforms = false;
+};
+
+ResolvedSourceCatalog resolve_source_root_catalog(const caliper_builder::blueprint::Blueprint& bp,
+                                                  const std::string& source_id) {
+    const caliper_builder::blueprint::Source* cur = bp.find_source(source_id);
+    std::set<std::string> visited;
+    int hops = 0;
+    while (cur && hops < 16) {
+        if (!visited.insert(cur->id).second) break;
+        if (cur->catalog && !cur->catalog->empty()) {
+            return {*cur->catalog, hops == 0 && cur->transforms.empty()};
+        }
+        if (!cur->from || cur->from->empty()) break;
+        cur = bp.find_source(*cur->from);
+        ++hops;
+    }
+    return {};
+}
+
+// Draws a compact square-cornered inline badge row inside a node's static
+// attribute using ImGui::Dummy so cursor tracking stays compliant with ImGui 1.92.
+bool draw_node_live_badge(ImDrawList* dl, const BlueprintLook& look, ImFont* font, float font_size, float width,
+                          float height, ImU32 dot_col, bool dot_filled, ImU32 text_col, ImU32 outline_col,
+                          ImU32 fill_col, const std::string& text, ImRect* out_rect = nullptr) {
+    const float w = std::max(1.0f, std::round(width));
+    const float h = std::max(1.0f, std::round(height));
+    ImGui::Dummy(v2(w, h));
+    const ImRect r(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    const bool hovered = ImGui::IsItemHovered();
+    if (out_rect) *out_rect = r;
+
+    if (fill_col != 0) dl->AddRectFilled(r.Min, r.Max, fill_col);
+    if (outline_col != 0) dl->AddRect(r.Min, r.Max, outline_col, 0.0f, 0, 1.0f);
+
+    const float s = safe_text_scale(look.text_scale);
+    float tx = r.Min.x + std::round(5.0f * s);
+    if (dot_col != 0) {
+        const float half = std::max(2.0f, std::round(3.0f * s));
+        const ImVec2 c(tx + half, r.Min.y + r.GetHeight() * 0.5f);
+        if (dot_filled) {
+            dl->AddRectFilled(v2(std::round(c.x - half), std::round(c.y - half)),
+                              v2(std::round(c.x + half), std::round(c.y + half)), dot_col);
+        } else {
+            dl->AddRect(v2(std::round(c.x - half), std::round(c.y - half)),
+                        v2(std::round(c.x + half), std::round(c.y + half)), dot_col, 0.0f, 0, 1.0f);
+        }
+        tx += half * 2.0f + std::round(5.0f * s);
+    }
+    const float max_tw = std::max(1.0f, r.Max.x - tx - std::round(4.0f * s));
+    const std::string shown = fit_text(font, font_size, text, max_tw);
+    const ImVec2 ts = measure_text(font, font_size, shown);
+    draw_text(dl, font, font_size, v2(tx, r.Min.y + (r.GetHeight() - ts.y) * 0.5f), text_col, shown);
+    return hovered;
+}
+
+struct InlineButtonState {
+    bool clicked = false;
+    bool hovered = false;
+    bool active = false;
+    ImRect rect;
+};
+
+// Draws a compact square-cornered inline interactive button using ImGui::InvisibleButton
+// in normal cursor flow (zero SetCursorPos calls -> zero ImGui 1.92 cursor warnings).
+InlineButtonState draw_node_live_button(ImDrawList* dl, const BlueprintLook& look, ImFont* font, float font_size,
+                                        const char* id, float width, float height, const std::string& label,
+                                        bool active_state, bool enabled, bool center_text = true,
+                                        const std::string& right_hint = {}) {
+    InlineButtonState st;
+    const float w = std::max(1.0f, std::round(width));
+    const float h = std::max(1.0f, std::round(height));
+    const bool raw_click = ImGui::InvisibleButton(id, v2(w, h));
+    st.rect = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    st.hovered = ImGui::IsItemHovered();
+    st.active = ImGui::IsItemActive();
+    st.clicked = enabled && raw_click;
+
+    ImU32 fill = active_state ? sternbild::col::selection_surface : look.ground;
+    ImU32 outline = !enabled ? look.rule_faint : active_state ? sternbild::col::live_mark : look.rule;
+    ImU32 ink = !enabled ? look.faint : active_state ? look.text : look.secondary;
+    if (enabled && st.active && st.hovered) {
+        fill = look.text;
+        ink = look.deep;
+        outline = look.text;
+    } else if (enabled && st.hovered) {
+        fill = look.plate_hover;
+        ink = look.text;
+        outline = active_state ? sternbild::col::caliper_teal_light : look.accent;
+    }
+
+    dl->AddRectFilled(st.rect.Min, st.rect.Max, fill);
+    dl->AddRect(st.rect.Min, st.rect.Max, outline, 0.0f, 0, 1.0f);
+
+    const float s = safe_text_scale(look.text_scale);
+    const float pad = std::round(5.0f * s);
+    float right_w = 0.0f;
+    if (!right_hint.empty()) {
+        const ImVec2 hts = measure_text(font, font_size, right_hint);
+        right_w = hts.x + std::round(4.0f * s);
+        draw_text(dl, font, font_size,
+                  v2(st.rect.Max.x - pad - hts.x, st.rect.Min.y + (st.rect.GetHeight() - hts.y) * 0.5f),
+                  enabled ? look.secondary : look.faint, right_hint);
+    }
+    const float avail_w = std::max(1.0f, st.rect.GetWidth() - 2.0f * pad - right_w);
+    const std::string shown = fit_text(font, font_size, label, avail_w);
+    const ImVec2 ts = measure_text(font, font_size, shown);
+    const float tx = center_text ? (st.rect.Min.x + (st.rect.GetWidth() - ts.x) * 0.5f) : (st.rect.Min.x + pad);
+    draw_text(dl, font, font_size, v2(tx, st.rect.Min.y + (st.rect.GetHeight() - ts.y) * 0.5f), ink, shown);
+    return st;
+}
+
 void draw_add_node_popup(const caliper_builder::blueprint::Blueprint& bp, const nlohmann::json* piece_list_result,
                          const NodeEditorCallbacks& callbacks, const BlueprintLook& look) {
     push_popup_style(look);
@@ -457,7 +574,8 @@ void NodeEditorState::ensure_projected(const caliper_builder::blueprint::Bluepri
 
 NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, const BlueprintLook& look,
                                               bool graph_mode, size_t node_count, size_t edge_count,
-                                              std::map<std::string, BlueprintRect>& items, bool has_saved_layout) {
+                                              std::map<std::string, BlueprintRect>& items, bool has_saved_layout,
+                                              const NodeEditorLiveSnapshot* live) {
     NodeEditorBarResult res;
     const float s = safe_text_scale(look.text_scale);
     const float bar_h = std::round(28.0f * s);
@@ -514,10 +632,11 @@ NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, 
         const float alw = mode_button_width(look, "Auto Layout");
         const ImRect alr(v2(x, btn_top), v2(x + alw, btn_bot));
         if (mode_button(look, "##node_editor.auto_layout", alr, "Auto Layout", false,
-                        has_saved_layout ? "Clear saved node positions and restore column layout"
-                                         : "Graph already uses automatic column layout",
-                        has_saved_layout)) {
-            res.auto_layout = true;
+                        has_saved_layout ? "Arrange graph with Sugiyama layered layout and clear saved positions"
+                                         : "Arrange and frame graph with Sugiyama layered layout",
+                        true)) {
+            if (has_saved_layout) res.auto_layout = true;
+            else res.reset_view = true;
         }
         items["graph:auto_layout"] = sr(alr);
         x += alw + gap;
@@ -530,6 +649,37 @@ NodeEditorBarResult draw_node_editor_mode_bar(const BlueprintRect& canvas_rect, 
             res.reset_view = true;
         }
         items["graph:reset_view"] = sr(rr_btn);
+
+        if (live && live->has_live_activity()) {
+            const std::string live_text = format_live_cursor_badge(live->cursor, live->active_stream_count());
+            if (!live_text.empty()) {
+                const bool is_live_cursor = !live->cursor.has_steps || live->cursor.live;
+                const ImU32 live_col = is_live_cursor ? sternbild::col::live_mark : sternbild::col::warning;
+                const float dia_half = std::max(3.0f, std::round(3.5f * s));
+                const float badge_pad = std::round(7.0f * s);
+                const float text_w = measure_text(look.mono, look.small_size, live_text).x;
+                const float max_badge_w = rr_btn.Min.x - x - gap;
+                const float want_w = std::round(badge_pad * 2.0f + dia_half * 2.0f + std::round(6.0f * s) + text_w);
+                if (max_badge_w >= std::round(64.0f * s)) {
+                    const float bw = std::min(want_w, max_badge_w);
+                    const ImRect lr(v2(x, btn_top), v2(x + bw, btn_bot));
+                    dl->AddRectFilled(lr.Min, lr.Max,
+                                      is_live_cursor ? sternbild::col::selection_surface : look.plate);
+                    dl->AddRect(lr.Min, lr.Max, live_col, 0.0f, 0, 1.0f);
+                    const ImVec2 dc(lr.Min.x + badge_pad + dia_half, lr.Min.y + lr.GetHeight() * 0.5f);
+                    sternbild::diamond(dl, dc, dia_half, live_col, is_live_cursor);
+                    const float tx = dc.x + dia_half + std::round(6.0f * s);
+                    const std::string fit_live =
+                        fit_text(look.mono, look.small_size, live_text, std::max(1.0f, lr.Max.x - tx - badge_pad));
+                    const ImVec2 lts = measure_text(look.mono, look.small_size, fit_live);
+                    draw_text(dl, look.mono, look.small_size,
+                              v2(tx, lr.Min.y + (lr.GetHeight() - lts.y) * 0.5f),
+                              is_live_cursor ? look.text : sternbild::col::warning, fit_live);
+                    items["graph:live:status"] = sr(lr);
+                    x = lr.Max.x + gap;
+                }
+            }
+        }
 
         char summary[128];
         std::snprintf(summary, sizeof summary, "%zu %s \xC2\xB7 %zu %s", node_count,
@@ -552,7 +702,8 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                             std::uint64_t pieces_revision, const BlueprintRect& body_rect, const BlueprintLook& look,
                             const std::string& current_focus_panel, const std::string& current_focus_source,
                             const NodeEditorCallbacks& callbacks, std::map<std::string, BlueprintRect>& items,
-                            std::uint64_t document_id, const std::string& open_id) {
+                            std::uint64_t document_id, const std::string& open_id,
+                            const NodeEditorLiveSnapshot* live) {
     if (body_rect.w <= 2.0f || body_rect.h <= 2.0f) return;
 
     items["graph:canvas"] = body_rect;
@@ -618,7 +769,7 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
 
     // Apply layout positions before BeginNodeEditor() when the model, Undo/Redo,
     // Auto Layout, or Reset View requests it.
-    if (!state.layout_applied) {
+    if (!state.layout_applied || state.needs_fit) {
         state.baseline_grid_pos.clear();
         for (size_t i = 0; i < state.model.nodes.size(); ++i) {
             const GraphNode& node = state.model.nodes[i];
@@ -672,6 +823,54 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
 
     ImFont* ui_font = look.ui ? look.ui : ImGui::GetFont();
     ImFont* mono_font = look.mono ? look.mono : ImGui::GetFont();
+
+    const bool has_live = live != nullptr && live->attached;
+    std::set<std::string> live_active_nodes;
+    if (has_live) {
+        for (const auto& node : state.model.nodes) {
+            if (node.category == NodeCategory::catalog) {
+                const auto it = live->catalog.find(node.blueprint_id);
+                if (it != live->catalog.end() && it->second.present && it->second.active) {
+                    live_active_nodes.insert(node.key);
+                }
+            } else if (node.category == NodeCategory::source) {
+                const auto resolved = resolve_source_root_catalog(*blueprint, node.blueprint_id);
+                bool active = false;
+                if (!resolved.catalog_id.empty()) {
+                    const auto cit = live->catalog.find(resolved.catalog_id);
+                    if (cit != live->catalog.end() && cit->second.present && cit->second.active) active = true;
+                    constexpr const char* kProgPrefix = "live:program.";
+                    if (!active && resolved.catalog_id.rfind(kProgPrefix, 0) == 0) {
+                        const std::string pid = resolved.catalog_id.substr(std::char_traits<char>::length(kProgPrefix));
+                        const auto pit = live->programs.find(pid);
+                        if (pit != live->programs.end() && pit->second.is_running()) active = true;
+                    }
+                }
+                if (!active) {
+                    const auto hit = live->source_history.find(node.blueprint_id);
+                    if (hit != live->source_history.end() && hit->second.steps > 0) active = true;
+                }
+                if (active) live_active_nodes.insert(node.key);
+            } else if (node.category == NodeCategory::program || node.category == NodeCategory::piece) {
+                const auto pit = live->programs.find(node.blueprint_id);
+                if (pit != live->programs.end() && pit->second.is_running()) {
+                    live_active_nodes.insert(node.key);
+                }
+            }
+        }
+    }
+
+    struct PendingLiveAction {
+        enum class Kind { none, set_state, set_control, trigger_control };
+        Kind kind = Kind::none;
+        std::string id;
+        nlohmann::json value;
+    };
+    PendingLiveAction pending_live_action;
+    bool live_control_interacted = false;
+    std::string live_badge_tooltip;
+    std::map<std::string, std::string> live_node_tooltips;
+    state.live_active_wire_count = 0;
 
     ImGui::SetCursorScreenPos(v2(body_rect.x, body_rect.y));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, v2(0.0f, 0.0f));
@@ -734,24 +933,492 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             }
             ImNodes::EndNodeTitleBar();
 
-            // ---- Compact static notes (history, transforms, SQL, target)
-            if (!node.notes.empty()) {
+            // ---- Live telemetry overlay, inline controls, and static notes
+            const float live_badge_h = std::round(16.0f * s);
+            const float live_ctrl_h = std::round(19.0f * s);
+            bool has_live_body = false;
+            const LiveCatalogInfo* cat_live = nullptr;
+            const LiveSourceHistoryInfo* hist_live = nullptr;
+            const LiveProgramInfo* prog_live = nullptr;
+            const LiveProgramInfo* op_live = nullptr;
+            const caliper_builder::blueprint::StateVar* bp_state = nullptr;
+            const caliper_builder::blueprint::Control* bp_control = nullptr;
+            bool is_cursor_node = false;
+            ResolvedSourceCatalog src_root;
+
+            if (has_live) {
+                if (node.category == NodeCategory::catalog) {
+                    const auto it = live->catalog.find(node.blueprint_id);
+                    if (it != live->catalog.end() && it->second.present) {
+                        cat_live = &it->second;
+                        has_live_body = true;
+                        live_node_tooltips[node.key] = format_live_catalog_tooltip(*cat_live);
+                    }
+                } else if (node.category == NodeCategory::source) {
+                    src_root = resolve_source_root_catalog(*blueprint, node.blueprint_id);
+                    if (!src_root.catalog_id.empty()) {
+                        const auto cit = live->catalog.find(src_root.catalog_id);
+                        if (cit != live->catalog.end() && cit->second.present) cat_live = &cit->second;
+                    }
+                    if (const auto hit = live->source_history.find(node.blueprint_id); hit != live->source_history.end()) {
+                        hist_live = &hit->second;
+                    }
+                    if (const auto oit = live->programs.find("operator." + node.blueprint_id + ".0");
+                        oit != live->programs.end()) {
+                        op_live = &oit->second;
+                    }
+                    if (cat_live || (hist_live && (hist_live->steps > 0 || !hist_live->note.empty())) || op_live) {
+                        has_live_body = true;
+                        std::string tip;
+                        if (cat_live) tip += format_live_catalog_tooltip(*cat_live);
+                        if (hist_live && (hist_live->steps > 0 || !hist_live->note.empty())) {
+                            if (!tip.empty()) tip += "\n";
+                            tip += "History: " + std::to_string(hist_live->steps) + " kept [" +
+                                   std::to_string(hist_live->first) + ".." + std::to_string(hist_live->last) + "]";
+                            if (!hist_live->note.empty()) tip += "\nWarning: " + hist_live->note;
+                        }
+                        if (op_live) {
+                            if (!tip.empty()) tip += "\n";
+                            tip += format_live_program_tooltip(*op_live);
+                        }
+                        if (!tip.empty()) live_node_tooltips[node.key] = std::move(tip);
+                    }
+                } else if (node.category == NodeCategory::state) {
+                    if (node.blueprint_id == caliper_builder::blueprint::kCursorState) {
+                        is_cursor_node = true;
+                        if (live->has_live_activity()) {
+                            has_live_body = true;
+                            std::string tip = format_live_cursor_badge(live->cursor, live->active_stream_count());
+                            if (live->cursor.has_steps) {
+                                tip += "\nRange: [" + std::to_string(live->cursor.first) + ".." +
+                                       std::to_string(live->cursor.latest) + "]";
+                            }
+                            live_node_tooltips[node.key] = std::move(tip);
+                        }
+                    } else {
+                        bp_state = blueprint->find_state(node.blueprint_id);
+                        if (bp_state) has_live_body = true;
+                    }
+                } else if (node.category == NodeCategory::control) {
+                    bp_control = blueprint->find_control(node.blueprint_id);
+                    if (bp_control) {
+                        const auto tgt = caliper_builder::blueprint::parse_control_target(bp_control->bind);
+                        if (bp_control->kind == caliper_builder::blueprint::ControlKind::slider && tgt &&
+                            (tgt->kind == caliper_builder::blueprint::ControlTarget::Kind::value ||
+                             tgt->kind == caliper_builder::blueprint::ControlTarget::Kind::state)) {
+                            has_live_body = true;
+                        } else if (bp_control->kind == caliper_builder::blueprint::ControlKind::button) {
+                            has_live_body = true;
+                        } else if (bp_control->kind == caliper_builder::blueprint::ControlKind::transport &&
+                                   live->has_live_activity()) {
+                            has_live_body = true;
+                        }
+                    }
+                } else if (node.category == NodeCategory::program || node.category == NodeCategory::piece) {
+                    const auto pit = live->programs.find(node.blueprint_id);
+                    if (pit != live->programs.end()) {
+                        prog_live = &pit->second;
+                        has_live_body = true;
+                        live_node_tooltips[node.key] = format_live_program_tooltip(*prog_live);
+                    }
+                }
+            }
+
+            bool drew_body = false;
+            if (has_live_body || !node.notes.empty()) {
                 ImNodes::BeginStaticAttribute(node.static_attr_id);
-                ImGui::PushFont(mono_font, look.small_size);
-                ImGui::PushStyleColor(ImGuiCol_Text, look.faint);
-                const size_t shown = std::min<size_t>(node.notes.size(), 4);
-                for (size_t k = 0; k < shown; ++k) {
-                    const std::string line = fit_text(mono_font, look.small_size, node.notes[k], inner_w);
-                    ImGui::TextUnformatted(line.c_str());
+                ImGui::PushID(node.key.c_str());
+                ImDrawList* ndl = ImGui::GetWindowDrawList();
+
+                if (has_live_body) {
+                    // 1. Catalog live metadata + warnings
+                    if (node.category == NodeCategory::catalog && cat_live) {
+                        const std::string badge = format_live_catalog_badge(*cat_live);
+                        ImRect br;
+                        const bool hov = draw_node_live_badge(
+                            ndl, look, mono_font, look.small_size, inner_w, live_badge_h,
+                            cat_live->active ? sternbild::col::live_mark : look.secondary, cat_live->active,
+                            cat_live->active ? look.text : look.secondary,
+                            cat_live->active ? sternbild::with_alpha(sternbild::col::live_mark, 170) : look.rule,
+                            cat_live->active ? sternbild::col::selection_surface : look.ground, badge, &br);
+                        items["graph:live:" + node.key + ":badge"] = sr(br);
+                        if (hov) live_badge_tooltip = format_live_catalog_tooltip(*cat_live);
+                        if (!cat_live->warnings.empty()) {
+                            const std::string wtxt =
+                                cat_live->warnings.size() == 1
+                                    ? ("! " + cat_live->warnings.front())
+                                    : ("! " + std::to_string(cat_live->warnings.size()) + " warnings");
+                            ImRect wr;
+                            const bool whov = draw_node_live_badge(
+                                ndl, look, mono_font, look.small_size, inner_w, live_badge_h,
+                                sternbild::col::warning, true, sternbild::col::warning, sternbild::col::warning,
+                                look.ground, wtxt, &wr);
+                            items["graph:live:" + node.key + ":warning"] = sr(wr);
+                            if (whov) live_badge_tooltip = format_live_catalog_tooltip(*cat_live);
+                        }
+                    }
+
+                    // 2. Source live metadata, step history, warnings, and GPU operator status
+                    if (node.category == NodeCategory::source) {
+                        std::string badge;
+                        bool active = false;
+                        if (cat_live && src_root.direct_no_transforms) {
+                            badge = format_live_catalog_badge(*cat_live);
+                            active = cat_live->active;
+                        } else if (hist_live && hist_live->steps > 0) {
+                            badge = (live->cursor.live ? "step " : "held ") +
+                                    std::to_string(live->cursor.has_steps ? live->cursor.step : hist_live->last) +
+                                    " \xC2\xB7 " + std::to_string(hist_live->steps) + " kept";
+                            active = true;
+                        } else if (cat_live) {
+                            active = cat_live->active;
+                            if (cat_live->active) {
+                                if (cat_live->rate_hz && *cat_live->rate_hz > 0.0) {
+                                    char rbuf[48];
+                                    const double hz = *cat_live->rate_hz;
+                                    if (hz >= 10.0) std::snprintf(rbuf, sizeof rbuf, "LIVE \xC2\xB7 %.0f Hz", std::round(hz));
+                                    else std::snprintf(rbuf, sizeof rbuf, "LIVE \xC2\xB7 %.1f Hz", hz);
+                                    badge = rbuf;
+                                } else {
+                                    badge = "LIVE";
+                                }
+                            } else {
+                                badge = format_live_catalog_badge(*cat_live);
+                            }
+                        }
+                        if (!badge.empty()) {
+                            ImRect br;
+                            const bool hov = draw_node_live_badge(
+                                ndl, look, mono_font, look.small_size, inner_w, live_badge_h,
+                                active ? sternbild::col::live_mark : look.secondary, active,
+                                active ? look.text : look.secondary,
+                                active ? sternbild::with_alpha(sternbild::col::live_mark, 170) : look.rule,
+                                active ? sternbild::col::selection_surface : look.ground, badge, &br);
+                            items["graph:live:" + node.key + ":badge"] = sr(br);
+                            if (hov && live_node_tooltips.count(node.key)) live_badge_tooltip = live_node_tooltips[node.key];
+                        }
+                        if (cat_live && src_root.direct_no_transforms && hist_live && hist_live->steps > 0) {
+                            const std::string htxt =
+                                (live->cursor.live ? "step " : "held ") +
+                                std::to_string(live->cursor.has_steps ? live->cursor.step : hist_live->last) +
+                                " \xC2\xB7 " + std::to_string(hist_live->steps) + " kept";
+                            ImRect hr;
+                            draw_node_live_badge(ndl, look, mono_font, look.small_size, inner_w, live_badge_h,
+                                                 live->cursor.live ? sternbild::col::live_mark : sternbild::col::warning,
+                                                 live->cursor.live, look.secondary, look.rule, look.ground, htxt, &hr);
+                            items["graph:live:" + node.key + ":history"] = sr(hr);
+                        }
+                        std::vector<std::string> src_warns;
+                        if (cat_live) src_warns.insert(src_warns.end(), cat_live->warnings.begin(), cat_live->warnings.end());
+                        if (hist_live && !hist_live->note.empty()) src_warns.push_back(hist_live->note);
+                        if (!src_warns.empty()) {
+                            const std::string wtxt =
+                                src_warns.size() == 1 ? ("! " + src_warns.front())
+                                                      : ("! " + std::to_string(src_warns.size()) + " warnings");
+                            ImRect wr;
+                            const bool whov = draw_node_live_badge(
+                                ndl, look, mono_font, look.small_size, inner_w, live_badge_h,
+                                sternbild::col::warning, true, sternbild::col::warning, sternbild::col::warning,
+                                look.ground, wtxt, &wr);
+                            items["graph:live:" + node.key + ":warning"] = sr(wr);
+                            if (whov && live_node_tooltips.count(node.key)) live_badge_tooltip = live_node_tooltips[node.key];
+                        }
+                        if (op_live) {
+                            const ImU32 st_col = op_live->has_error()     ? sternbild::col::status_error
+                                                 : op_live->has_warning() ? sternbild::col::warning
+                                                 : op_live->is_running()  ? sternbild::col::status_run
+                                                                          : look.secondary;
+                            ImRect or_rect;
+                            const bool ohov = draw_node_live_badge(
+                                ndl, look, mono_font, look.small_size, inner_w, live_badge_h, st_col,
+                                op_live->is_running() || op_live->has_error() || op_live->has_warning(),
+                                op_live->has_error() || op_live->has_warning() ? st_col : look.text, st_col,
+                                look.ground, "GPU " + format_live_program_badge(*op_live), &or_rect);
+                            items["graph:live:" + node.key + ":operator"] = sr(or_rect);
+                            if (ohov) live_badge_tooltip = format_live_program_tooltip(*op_live);
+                        }
+                    }
+
+                    // 3. Built-in cursor state badge
+                    if (is_cursor_node) {
+                        const std::string ctxt = format_live_cursor_badge(live->cursor, live->active_stream_count());
+                        const bool is_live_c = !live->cursor.has_steps || live->cursor.live;
+                        const ImU32 ccol = is_live_c ? sternbild::col::live_mark : sternbild::col::warning;
+                        ImRect cr;
+                        const bool chov = draw_node_live_badge(
+                            ndl, look, mono_font, look.small_size, inner_w, live_badge_h, ccol, is_live_c,
+                            is_live_c ? look.text : sternbild::col::warning, ccol,
+                            is_live_c ? sternbild::col::selection_surface : look.ground, ctxt, &cr);
+                        items["graph:live:" + node.key + ":status"] = sr(cr);
+                        if (chov && live_node_tooltips.count(node.key)) live_badge_tooltip = live_node_tooltips[node.key];
+                    }
+
+                    // 4. Interactive live state values & inline controls (state.set -> no dirty/undo)
+                    if (bp_state) {
+                        const auto sv_it = live->state_values.find(bp_state->id);
+                        const nlohmann::json cur_val =
+                            (sv_it != live->state_values.end() && !sv_it->second.is_null())
+                                ? sv_it->second
+                                : caliper_builder::blueprint::state_initial_value(*bp_state);
+                        const std::string val_str = format_live_state_value(cur_val);
+                        live_node_tooltips[node.key] = "Live value: " + val_str;
+
+                        if (bp_state->type == caliper_builder::blueprint::StateType::boolean) {
+                            const bool cur_b = cur_val.is_boolean() ? cur_val.get<bool>() : false;
+                            const auto btn = draw_node_live_button(
+                                ndl, look, mono_font, look.small_size, "##live.toggle", inner_w, live_ctrl_h,
+                                cur_b ? "true" : "false", cur_b, true, false, cur_b ? "ON" : "OFF");
+                            items["graph:live:" + node.key + ":toggle"] = sr(btn.rect);
+                            if (btn.hovered || btn.active || btn.clicked) live_control_interacted = true;
+                            if (btn.clicked) {
+                                pending_live_action = {PendingLiveAction::Kind::set_state, bp_state->id,
+                                                       nlohmann::json(!cur_b)};
+                            }
+                        } else if (bp_state->type == caliper_builder::blueprint::StateType::text &&
+                                   !bp_state->choices.empty()) {
+                            std::size_t idx = 0;
+                            for (std::size_t ci = 0; ci < bp_state->choices.size(); ++ci) {
+                                if (bp_state->choices[ci] == cur_val) {
+                                    idx = ci;
+                                    break;
+                                }
+                            }
+                            const std::size_t next_idx = (idx + 1) % bp_state->choices.size();
+                            const auto btn = draw_node_live_button(
+                                ndl, look, mono_font, look.small_size, "##live.cycle", inner_w, live_ctrl_h, val_str,
+                                false, bp_state->choices.size() > 1, false, ">");
+                            items["graph:live:" + node.key + ":cycle"] = sr(btn.rect);
+                            if (btn.hovered || btn.active || btn.clicked) live_control_interacted = true;
+                            if (btn.clicked) {
+                                pending_live_action = {PendingLiveAction::Kind::set_state, bp_state->id,
+                                                       bp_state->choices[next_idx]};
+                            }
+                        } else if (bp_state->type == caliper_builder::blueprint::StateType::integer &&
+                                   !bp_state->choices.empty()) {
+                            std::size_t idx = 0;
+                            for (std::size_t ci = 0; ci < bp_state->choices.size(); ++ci) {
+                                if (bp_state->choices[ci] == cur_val) {
+                                    idx = ci;
+                                    break;
+                                }
+                            }
+                            const float gap_btn = std::round(4.0f * s);
+                            const float step_w = std::round(22.0f * s);
+                            const float val_w = std::max(24.0f * s, inner_w - 2.0f * step_w - 2.0f * gap_btn);
+                            const bool multi = bp_state->choices.size() > 1;
+                            const auto prev_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
+                                                                      "##live.prev", step_w, live_ctrl_h, "<", false,
+                                                                      multi);
+                            items["graph:live:" + node.key + ":prev"] = sr(prev_b.rect);
+                            ImGui::SameLine(0.0f, gap_btn);
+                            ImRect vr;
+                            draw_node_live_badge(ndl, look, mono_font, look.small_size, val_w, live_ctrl_h, 0, false,
+                                                 look.text, look.rule, look.deep, val_str, &vr);
+                            ImGui::SameLine(0.0f, gap_btn);
+                            const auto next_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
+                                                                      "##live.next", step_w, live_ctrl_h, ">", false,
+                                                                      multi);
+                            items["graph:live:" + node.key + ":next"] = sr(next_b.rect);
+                            if (prev_b.hovered || prev_b.active || prev_b.clicked || next_b.hovered || next_b.active ||
+                                next_b.clicked) {
+                                live_control_interacted = true;
+                            }
+                            if (prev_b.clicked) {
+                                const std::size_t pi = (idx + bp_state->choices.size() - 1) % bp_state->choices.size();
+                                pending_live_action = {PendingLiveAction::Kind::set_state, bp_state->id,
+                                                       bp_state->choices[pi]};
+                            } else if (next_b.clicked) {
+                                const std::size_t ni = (idx + 1) % bp_state->choices.size();
+                                pending_live_action = {PendingLiveAction::Kind::set_state, bp_state->id,
+                                                       bp_state->choices[ni]};
+                            }
+                        } else if (bp_state->type == caliper_builder::blueprint::StateType::integer ||
+                                   bp_state->type == caliper_builder::blueprint::StateType::number) {
+                            const bool is_int = bp_state->type == caliper_builder::blueprint::StateType::integer;
+                            const LiveNumericStepInfo step_info =
+                                inspect_live_numeric_step(is_int, cur_val, bp_state->min, bp_state->max);
+                            const float gap_btn = std::round(4.0f * s);
+                            const float step_w = std::round(22.0f * s);
+                            const float val_w = std::max(24.0f * s, inner_w - 2.0f * step_w - 2.0f * gap_btn);
+
+                            const auto dec_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
+                                                                     "##live.dec", step_w, live_ctrl_h, "-", false,
+                                                                     step_info.can_dec);
+                            items["graph:live:" + node.key + ":dec"] = sr(dec_b.rect);
+                            ImGui::SameLine(0.0f, gap_btn);
+                            ImRect vr;
+                            draw_node_live_badge(ndl, look, mono_font, look.small_size, val_w, live_ctrl_h, 0, false,
+                                                 look.text, look.rule, look.deep, val_str, &vr);
+                            ImGui::SameLine(0.0f, gap_btn);
+                            const auto inc_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
+                                                                     "##live.inc", step_w, live_ctrl_h, "+", false,
+                                                                     step_info.can_inc);
+                            items["graph:live:" + node.key + ":inc"] = sr(inc_b.rect);
+                            if (dec_b.hovered || dec_b.active || dec_b.clicked || inc_b.hovered || inc_b.active ||
+                                inc_b.clicked) {
+                                live_control_interacted = true;
+                            }
+                            if (dec_b.clicked || inc_b.clicked) {
+                                if (auto next_j = step_live_numeric_value(is_int, cur_val, bp_state->min, bp_state->max,
+                                                                          std::nullopt, inc_b.clicked ? +1 : -1)) {
+                                    pending_live_action = {PendingLiveAction::Kind::set_state, bp_state->id,
+                                                           std::move(*next_j)};
+                                }
+                            }
+                        } else {
+                            ImRect vr;
+                            draw_node_live_badge(ndl, look, mono_font, look.small_size, inner_w, live_badge_h, 0, false,
+                                                 look.text, look.rule, look.deep, val_str, &vr);
+                            items["graph:live:" + node.key + ":value"] = sr(vr);
+                        }
+                    }
+
+                    // 5. Control live values & inline interactive controls (control.set / run trigger)
+                    if (bp_control) {
+                        const auto tgt = caliper_builder::blueprint::parse_control_target(bp_control->bind);
+                        if (bp_control->kind == caliper_builder::blueprint::ControlKind::slider && tgt &&
+                            (tgt->kind == caliper_builder::blueprint::ControlTarget::Kind::value ||
+                             tgt->kind == caliper_builder::blueprint::ControlTarget::Kind::state)) {
+                            const auto cv_it = live->control_values.find(bp_control->id);
+                            nlohmann::json cur_val =
+                                cv_it != live->control_values.end() ? cv_it->second : nlohmann::json();
+                            const caliper_builder::blueprint::StateVar* bound_st =
+                                tgt->kind == caliper_builder::blueprint::ControlTarget::Kind::state
+                                    ? blueprint->find_state(tgt->name)
+                                    : nullptr;
+                            if (cur_val.is_null() && bound_st) {
+                                cur_val = caliper_builder::blueprint::state_initial_value(*bound_st);
+                            } else if (cur_val.is_null() && bp_control->options.value) {
+                                cur_val = *bp_control->options.value;
+                            } else if (cur_val.is_null()) {
+                                cur_val = bp_control->options.min.value_or(0.0);
+                            }
+                            auto tighten_min = [](std::optional<double> a,
+                                                  std::optional<double> b) -> std::optional<double> {
+                                if (!a) return b;
+                                if (!b) return a;
+                                if (!std::isfinite(*a)) return a;
+                                if (!std::isfinite(*b)) return b;
+                                return std::max(*a, *b);
+                            };
+                            auto tighten_max = [](std::optional<double> a,
+                                                  std::optional<double> b) -> std::optional<double> {
+                                if (!a) return b;
+                                if (!b) return a;
+                                if (!std::isfinite(*a)) return a;
+                                if (!std::isfinite(*b)) return b;
+                                return std::min(*a, *b);
+                            };
+                            const std::optional<double> min_v =
+                                tighten_min(bp_control->options.min, bound_st ? bound_st->min : std::nullopt);
+                            const std::optional<double> max_v =
+                                tighten_max(bp_control->options.max, bound_st ? bound_st->max : std::nullopt);
+                            const bool is_int =
+                                bound_st && bound_st->type == caliper_builder::blueprint::StateType::integer;
+                            const LiveNumericStepInfo step_info =
+                                inspect_live_numeric_step(is_int, cur_val, min_v, max_v, bp_control->options.step);
+                            const std::string val_str = format_live_state_value(cur_val);
+                            live_node_tooltips[node.key] = "Live control value: " + val_str;
+
+                            const float gap_btn = std::round(4.0f * s);
+                            const float step_w = std::round(22.0f * s);
+                            const float val_w = std::max(24.0f * s, inner_w - 2.0f * step_w - 2.0f * gap_btn);
+                            const auto dec_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
+                                                                     "##live.cdec", step_w, live_ctrl_h, "-", false,
+                                                                     step_info.can_dec);
+                            items["graph:live:" + node.key + ":dec"] = sr(dec_b.rect);
+                            ImGui::SameLine(0.0f, gap_btn);
+                            ImRect vr;
+                            draw_node_live_badge(ndl, look, mono_font, look.small_size, val_w, live_ctrl_h, 0, false,
+                                                 look.text, look.rule, look.deep, val_str, &vr);
+                            ImGui::SameLine(0.0f, gap_btn);
+                            const auto inc_b = draw_node_live_button(ndl, look, mono_font, look.small_size,
+                                                                     "##live.cinc", step_w, live_ctrl_h, "+", false,
+                                                                     step_info.can_inc);
+                            items["graph:live:" + node.key + ":inc"] = sr(inc_b.rect);
+                            if (dec_b.hovered || dec_b.active || dec_b.clicked || inc_b.hovered || inc_b.active ||
+                                inc_b.clicked) {
+                                live_control_interacted = true;
+                            }
+                            if (dec_b.clicked || inc_b.clicked) {
+                                if (auto next_j = step_live_numeric_value(is_int, cur_val, min_v, max_v,
+                                                                          bp_control->options.step,
+                                                                          inc_b.clicked ? +1 : -1)) {
+                                    pending_live_action = {PendingLiveAction::Kind::set_control, bp_control->id,
+                                                           std::move(*next_j)};
+                                }
+                            }
+                        } else if (bp_control->kind == caliper_builder::blueprint::ControlKind::button) {
+                            std::string btn_label = bp_control->bind;
+                            bool active_btn = false;
+                            if (bp_control->bind == "run:pause" && live->run_attached) {
+                                active_btn = live->run_state == "paused";
+                                btn_label = active_btn ? "Resume" : "Pause";
+                            }
+                            const auto btn = draw_node_live_button(
+                                ndl, look, mono_font, look.small_size, "##live.trigger", inner_w, live_ctrl_h,
+                                btn_label, active_btn, live->run_attached, true);
+                            items["graph:live:" + node.key + ":trigger"] = sr(btn.rect);
+                            if (btn.hovered || btn.active || btn.clicked) live_control_interacted = true;
+                            if (btn.clicked) {
+                                pending_live_action = {PendingLiveAction::Kind::trigger_control, bp_control->id,
+                                                       nlohmann::json()};
+                            }
+                        } else if (bp_control->kind == caliper_builder::blueprint::ControlKind::transport &&
+                                   live->has_live_activity()) {
+                            const std::string ctxt =
+                                format_live_cursor_badge(live->cursor, live->active_stream_count());
+                            const bool is_live_c = !live->cursor.has_steps || live->cursor.live;
+                            const ImU32 ccol = is_live_c ? sternbild::col::live_mark : sternbild::col::warning;
+                            ImRect cr;
+                            draw_node_live_badge(ndl, look, mono_font, look.small_size, inner_w, live_badge_h, ccol,
+                                                 is_live_c, is_live_c ? look.text : sternbild::col::warning, ccol,
+                                                 is_live_c ? sternbild::col::selection_surface : look.ground, ctxt,
+                                                 &cr);
+                            items["graph:live:" + node.key + ":status"] = sr(cr);
+                        }
+                    }
+
+                    // 6. GPU Program / Piece live status badge + diagnostic tooltip
+                    if ((node.category == NodeCategory::program || node.category == NodeCategory::piece) && prog_live) {
+                        const ImU32 st_col = prog_live->has_error()     ? sternbild::col::status_error
+                                             : prog_live->has_warning() ? sternbild::col::warning
+                                             : prog_live->is_running()  ? sternbild::col::status_run
+                                             : prog_live->effective_state() == "review" ? sternbild::col::status_wait
+                                                                                        : look.secondary;
+                        const bool filled =
+                            prog_live->is_running() || prog_live->has_error() || prog_live->has_warning();
+                        ImRect pr;
+                        const bool phov = draw_node_live_badge(
+                            ndl, look, mono_font, look.small_size, inner_w, live_badge_h, st_col, filled,
+                            (prog_live->has_error() || prog_live->has_warning()) ? st_col : look.text, st_col,
+                            prog_live->is_running() ? sternbild::col::selection_surface : look.ground,
+                            format_live_program_badge(*prog_live), &pr);
+                        items["graph:live:" + node.key + ":status"] = sr(pr);
+                        if (phov) live_badge_tooltip = format_live_program_tooltip(*prog_live);
+                    }
                 }
-                if (node.notes.size() > shown) {
-                    char more[32];
-                    std::snprintf(more, sizeof more, "+%zu more", node.notes.size() - shown);
-                    ImGui::TextUnformatted(more);
+
+                if (!node.notes.empty()) {
+                    ImGui::PushFont(mono_font, look.small_size);
+                    ImGui::PushStyleColor(ImGuiCol_Text, look.faint);
+                    const size_t shown = std::min<size_t>(node.notes.size(), 4);
+                    for (size_t k = 0; k < shown; ++k) {
+                        const std::string line = fit_text(mono_font, look.small_size, node.notes[k], inner_w);
+                        ImGui::TextUnformatted(line.c_str());
+                    }
+                    if (node.notes.size() > shown) {
+                        char more[32];
+                        std::snprintf(more, sizeof more, "+%zu more", node.notes.size() - shown);
+                        ImGui::TextUnformatted(more);
+                    }
+                    ImGui::PopStyleColor();
+                    ImGui::PopFont();
                 }
-                ImGui::PopStyleColor();
-                ImGui::PopFont();
+
+                ImGui::PopID();
                 ImNodes::EndStaticAttribute();
+                drew_body = true;
             }
 
             // ---- Paired input (left) and output (right) pins
@@ -816,7 +1483,7 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                 }
             }
 
-            if (node.notes.empty() && rows == 0) {
+            if (!drew_body && rows == 0) {
                 ImGui::Dummy(v2(0.0f, 0.0f));
             }
 
@@ -827,9 +1494,21 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             ImNodes::PopColorStyle();  // TitleBar
         }
 
-        // ---- Typed Bezier wires
+        // ---- Typed Bezier wires (highlighted with higher-luminance Sternbild accent when live)
+        const float live_link_thickness = std::max(2.25f, std::round(2.75f * s));
         for (const auto& edge : state.model.edges) {
-            const ImU32 col = edge_color(edge.kind, look);
+            const bool is_data_edge =
+                edge.kind == EdgeKind::catalog_origin || edge.kind == EdgeKind::source_chain ||
+                edge.kind == EdgeKind::program_input || edge.kind == EdgeKind::live_bridge ||
+                edge.kind == EdgeKind::program_panel || edge.kind == EdgeKind::panel_bind;
+            const bool is_live_edge = is_data_edge && live_active_nodes.count(edge.from_node) != 0;
+            const ImU32 base_col = edge_color(edge.kind, look);
+            const ImU32 col =
+                is_live_edge ? mix_color(base_col, sternbild::col::caliper_teal_light, 0.52f) : base_col;
+            if (is_live_edge) {
+                ++state.live_active_wire_count;
+                ImNodes::PushStyleVar(ImNodesStyleVar_LinkThickness, live_link_thickness);
+            }
             ImNodes::PushColorStyle(ImNodesCol_Link, col);
             ImNodes::PushColorStyle(ImNodesCol_LinkHovered, look.text);
             ImNodes::PushColorStyle(ImNodesCol_LinkSelected, look.accent);
@@ -837,6 +1516,9 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             ImNodes::PopColorStyle();
             ImNodes::PopColorStyle();
             ImNodes::PopColorStyle();
+            if (is_live_edge) {
+                ImNodes::PopStyleVar();
+            }
         }
 
         // ---- Minimap when the graph canvas is roomy
@@ -845,6 +1527,16 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
         }
 
         ImNodes::EndNodeEditor();
+
+        // ---- Execute deferred inline live state / control adjustments (no dirty flag / no Undo)
+        if (pending_live_action.kind == PendingLiveAction::Kind::set_state && callbacks.set_live_state) {
+            callbacks.set_live_state(pending_live_action.id, pending_live_action.value);
+        } else if (pending_live_action.kind == PendingLiveAction::Kind::set_control && callbacks.set_live_control) {
+            callbacks.set_live_control(pending_live_action.id, pending_live_action.value);
+        } else if (pending_live_action.kind == PendingLiveAction::Kind::trigger_control &&
+                   callbacks.trigger_live_control) {
+            callbacks.trigger_live_control(pending_live_action.id);
+        }
 
         // ---- Interactive wire creation (output pin -> input pin)
         int start_pin_id = 0;
@@ -943,15 +1635,64 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             if (pr.GetHeight() < 1.0f) pr.Max.y = pr.Min.y + 1.0f;
             items[rp.item_key] = sr(pr);
         }
-        for (const auto& edge : state.model.edges) {
+        // Compute exact imnodes cubic Bezier curve for each edge so `graph:edge:...`
+        // registers a point directly on the curve and clear of any crossing wire.
+        struct EdgeCurve {
+            ImVec2 p0, p1, p2, p3;
+            bool valid = false;
+        };
+        auto eval_cubic = [](const EdgeCurve& c, float t) -> ImVec2 {
+            const float u = 1.0f - t;
+            const float b0 = u * u * u;
+            const float b1 = 3.0f * u * u * t;
+            const float b2 = 3.0f * u * t * t;
+            const float b3 = t * t * t;
+            return v2(b0 * c.p0.x + b1 * c.p1.x + b2 * c.p2.x + b3 * c.p3.x,
+                      b0 * c.p0.y + b1 * c.p1.y + b2 * c.p2.y + b3 * c.p3.y);
+        };
+        std::vector<EdgeCurve> curves(state.model.edges.size());
+        for (size_t ei = 0; ei < state.model.edges.size(); ++ei) {
+            const auto& edge = state.model.edges[ei];
             const auto fi = pin_centers.find(edge.from_pin_id);
             const auto ti = pin_centers.find(edge.to_pin_id);
-            if (fi != pin_centers.end() && ti != pin_centers.end()) {
-                const ImVec2 mid = v2(0.5f * (fi->second.x + ti->second.x), 0.5f * (fi->second.y + ti->second.y));
-                const float r = std::max(6.0f, nst.LinkHoverDistance);
-                items["graph:edge:" + edge.from_node + ":" + edge.from_port + "->" + edge.to_node + ":" + edge.to_port] =
-                    sr(ImRect(v2(mid.x - r, mid.y - r), v2(mid.x + r, mid.y + r)));
+            if (fi == pin_centers.end() || ti == pin_centers.end()) continue;
+            const ImVec2 start = fi->second;
+            const ImVec2 end = ti->second;
+            const float dx = end.x - start.x;
+            const float dy = end.y - start.y;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            const ImVec2 off = v2(0.25f * len, 0.0f);
+            curves[ei] = {start, v2(start.x + off.x, start.y + off.y), v2(end.x - off.x, end.y - off.y), end, true};
+        }
+        const float pin_guard = nst.PinHoverRadius + 2.0f;
+        const float cand_ts[] = {0.5f, 0.30f, 0.70f, 0.22f, 0.78f};
+        for (size_t ei = 0; ei < state.model.edges.size(); ++ei) {
+            if (!curves[ei].valid) continue;
+            const auto& edge = state.model.edges[ei];
+            const EdgeCurve& c = curves[ei];
+            ImVec2 best_pt = eval_cubic(c, 0.5f);
+            float best_clearance = -1.0f;
+            for (float t : cand_ts) {
+                const ImVec2 pt = eval_cubic(c, t);
+                const float d0 = std::hypot(pt.x - c.p0.x, pt.y - c.p0.y);
+                const float d3 = std::hypot(pt.x - c.p3.x, pt.y - c.p3.y);
+                if (t != 0.5f && (d0 <= pin_guard || d3 <= pin_guard)) continue;
+                float clearance = 1.0e6f;
+                for (size_t oj = 0; oj < curves.size(); ++oj) {
+                    if (oj == ei || !curves[oj].valid) continue;
+                    for (int k = 1; k <= 9; ++k) {
+                        const ImVec2 op = eval_cubic(curves[oj], static_cast<float>(k) * 0.1f);
+                        clearance = std::min(clearance, std::hypot(pt.x - op.x, pt.y - op.y));
+                    }
+                }
+                if (clearance > best_clearance) {
+                    best_clearance = clearance;
+                    best_pt = pt;
+                }
             }
+            const float r = std::max(6.0f, nst.LinkHoverDistance);
+            items["graph:edge:" + edge.from_node + ":" + edge.from_port + "->" + edge.to_node + ":" + edge.to_port] =
+                sr(ImRect(v2(best_pt.x - r, best_pt.y - r), v2(best_pt.x + r, best_pt.y + r)));
         }
 
         // ---- Hover tooltips for nodes, pins, and links
@@ -964,7 +1705,9 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
         const bool any_popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 
         if (!any_popup) {
-            if (pin_hovered) {
+            if (!live_badge_tooltip.empty()) {
+                ImGui::SetTooltip("%s", live_badge_tooltip.c_str());
+            } else if (pin_hovered) {
                 const GraphNode* hn = nullptr;
                 const NodePin* hp = nullptr;
                 if (state.model.find_pin_by_id(hovered_pin_id, &hn, &hp) && !hp->detail.empty()) {
@@ -978,7 +1721,13 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                 }
             } else if (node_hovered) {
                 if (const GraphNode* node = state.model.find_node_by_id(hovered_node_id)) {
-                    if (!node->tooltip.empty()) ImGui::SetTooltip("%s", node->tooltip.c_str());
+                    std::string tip = node->tooltip;
+                    if (const auto lit = live_node_tooltips.find(node->key);
+                        lit != live_node_tooltips.end() && !lit->second.empty()) {
+                        if (!tip.empty()) tip += "\n\n";
+                        tip += lit->second;
+                    }
+                    if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
                 }
             }
         }
@@ -1074,7 +1823,8 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
             ImNodes::GetSelectedNodes(&sel_id);
         }
 
-        const bool clicked_node = !any_popup && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && node_hovered;
+        const bool clicked_node =
+            !any_popup && !live_control_interacted && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && node_hovered;
         if (clicked_node) sel_id = hovered_node_id;
 
         if (sel_id != 0 && (sel_id != state.last_selected_node_id || clicked_node)) {
@@ -1099,8 +1849,9 @@ void draw_node_editor_graph(NodeEditorState& state, const caliper_builder::bluep
                     state.synced_pane_focus.clear();
                 }
             }
-        } else if (!any_popup && sel_count == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
-                   ImNodes::IsEditorHovered() && !node_hovered && !link_hovered && !pin_hovered) {
+        } else if (!any_popup && !live_control_interacted && sel_count == 0 &&
+                   ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImNodes::IsEditorHovered() && !node_hovered &&
+                   !link_hovered && !pin_hovered) {
             state.last_selected_node_id = 0;
             state.selected_node_key.clear();
             state.synced_pane_focus.clear();

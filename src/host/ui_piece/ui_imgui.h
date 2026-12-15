@@ -301,12 +301,22 @@ public:
 
     void set_foreign_review(UiForeignReviewInfo info);
 
+#ifndef __EMSCRIPTEN__
+    bool has_ready_live_frame() const;
+    bool kick_live(
+        ImVec2 content_min,
+        ImVec2 content_max,
+        const UiFrameInput& input,
+        const UiLookColors& look);
+#endif
+
     UiPanelDrawOutput draw(
         ImVec2 content_min,
         ImVec2 content_max,
         const UiFrameInput& input,
         const UiLookColors& look,
-        bool stock_plot_selection = false);
+        bool stock_plot_selection = false,
+        UiLiveFrameBudget* display_budget = nullptr);
 
     // Forgets every kept and candidate frame: the input of the panel was replaced, for example by
     // another run. The next frame starts from the loading surface.
