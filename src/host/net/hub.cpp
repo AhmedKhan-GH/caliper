@@ -241,7 +241,7 @@ wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls) {
                       CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_INTERVENTIONS, CALIPER_NET_CAP_INTERPRETATION, CALIPER_NET_CAP_TEXT_PARAMS,
                       CALIPER_NET_CAP_RESOURCES,       // 3.2 draft: forwarded
                       CALIPER_NET_CAP_SCENE_PIECES,    // 3.2 draft: bundled per entity part
-                      CALIPER_NET_CAP_FINISHED_RUNS,
+                      CALIPER_NET_CAP_FINISHED_RUNS, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE,
                       CALIPER_NET_CAP_TIMELINES};
     if (opt.allow_audio) w.capabilities.push_back(CALIPER_NET_CAP_AUDIO);
     Json sw = Json::object();
@@ -274,6 +274,8 @@ void Hub::Impl::on_hello(Peer& p, const wire::Hello& h) {
     p.cap_programs = has_cap(h.capabilities, CALIPER_NET_CAP_PROGRAMS);
     p.cap_interventions = has_cap(h.capabilities, CALIPER_NET_CAP_INTERVENTIONS);
     p.cap_interpretation = has_cap(h.capabilities, CALIPER_NET_CAP_INTERPRETATION);
+    p.cap_eval_full_occlude = p.cap_controls && p.cap_interpretation &&
+        has_cap(h.capabilities, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
     p.cap_text_params = has_cap(h.capabilities, CALIPER_NET_CAP_TEXT_PARAMS);
     p.cap_resources = has_cap(h.capabilities, CALIPER_NET_CAP_RESOURCES);
     p.cap_scene_pieces = p.cap_scenes && has_cap(h.capabilities, CALIPER_NET_CAP_SCENE_PIECES);
@@ -308,6 +310,23 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
         if (p.role == Peer::Role::None) {
             fatal(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, r.error_code, r.message);
             return;
+        }
+        if (p.cap_eval_full_occlude && r.type == CALIPER_NET_MSG_CONTROL) {
+            const auto* request = r.frame.meta.find("interpretation");
+            if (request && wire::is_full_occlusion_request(*request)) {
+                const auto id = wire::control_request_id(r.frame);
+                if (!id) {
+                    close(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "full occlusion control has no request ID");
+                    return;
+                }
+                wire::Error e;
+                e.code = r.error_code;
+                e.message = r.message;
+                e.in_reply_to = r.type;
+                e.request_id = id;
+                send(conn, e);
+                return;
+            }
         }
         error(conn, r.error_code, r.message, r.type);
         return;

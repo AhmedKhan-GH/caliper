@@ -10,6 +10,25 @@
 
 namespace caliper_net {
 namespace wire {
+
+bool is_full_occlusion_request(const Json& interpretation) {
+    const auto* method = interpretation.find("method");
+    if (!method || !method->is_string() || method->as_string() != "run.eval") return false;
+    const auto* params = interpretation.find("params");
+    if (!params || !params->is_object()) return false;
+    const auto* reply = params->find("reply");
+    const auto* expand = params->find("expand");
+    return reply && reply->is_string() && reply->as_string() == "full" &&
+           expand && expand->has("occlude");
+}
+
+std::optional<uint32_t> control_request_id(const Frame& frame) {
+    if (frame.type != CALIPER_NET_MSG_CONTROL) return std::nullopt;
+    const auto* id = frame.meta.find("request_id");
+    if (!id || !detail::is_u32(*id) || detail::u32(*id) == 0) return std::nullopt;
+    return detail::u32(*id);
+}
+
 namespace detail {
 
 namespace {

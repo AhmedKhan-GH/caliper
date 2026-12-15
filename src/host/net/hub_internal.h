@@ -191,6 +191,7 @@ struct ControlRoute {
     std::string op;
     std::optional<std::string> name;
     uint64_t deadline_ms = 0;        // dropped with `timeout` after this
+    bool full_occlusion = false;
 };
 
 // A PROGRAM forwarded to a producer, waiting for its PROGRAM_STATE (3.2 draft).
@@ -217,6 +218,7 @@ struct Session {
     bool programs_cap = false;       // 3.2 draft: the producer announced "programs"
     bool audio_cap = false;          // 3.2 draft: the producer announced "audio"
     bool interpretation_cap = false;
+    bool eval_full_occlude_cap = false;
     bool text_params_cap = false;
     bool interventions_cap = false;  // 3.2 draft: the producer announced "interventions"
     ConnId producer = 0;
@@ -348,6 +350,7 @@ struct Peer {
     bool cap_programs = false;       // 3.2 draft: the viewer announced "programs"
     bool cap_text_params = false;
     bool cap_interpretation = false;
+    bool cap_eval_full_occlude = false;
     bool cap_interventions = false;  // 3.2 draft: the viewer announced "interventions"
     bool cap_resources = false;      // 3.2 draft: the viewer announced "resources"
     bool cap_scene_pieces = false;   // 3.2 draft: the viewer announced "scene_pieces"

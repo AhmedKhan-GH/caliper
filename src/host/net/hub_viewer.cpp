@@ -40,7 +40,10 @@ wire::Sessions Hub::Impl::sessions_msg() {
         e.set("state", s->live ? CALIPER_NET_SESSION_LIVE : CALIPER_NET_SESSION_ENDED);
         e.set("views", (uint64_t)s->views.size());
         Json caps = Json::array();
-        for (const auto& x : s->capabilities) caps.push(x);
+        for (const auto& x : s->capabilities) {
+            if (x != CALIPER_NET_CAP_EVAL_FULL_OCCLUDE || (s->live && s->eval_full_occlude_cap))
+                caps.push(x);
+        }
         e.set("capabilities", caps);
         list.push(e);
     }
@@ -680,6 +683,11 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         refuse(caliper_codes::kInterpretUnsupported, "Both peers must announce interpretation.");
         return;
     }
+    const bool full_occlusion = wire::is_full_occlusion_request(ctl.interpretation);
+    if (full_occlusion && !(p.cap_eval_full_occlude && s->eval_full_occlude_cap)) {
+        refuse(caliper_codes::kInterpretUnsupported, "Both peers must announce eval_full_occlude.");
+        return;
+    }
     if (!s->controls_cap) {
         refuse(CALIPER_NET_ERR_UNSUPPORTED, "the producer of session " + s->id + " does not take controls");
         return;
@@ -713,6 +721,7 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
     route.op = ctl.op;
     route.name = ctl.name;
     route.deadline_ms = monotonic_ms() + kReplyWaitMs;
+    route.full_occlusion = full_occlusion;
     wire::Control fwd = ctl;   // only the keys of its op; never `args`
     fwd.request_id = up;
     std::vector<uint8_t> b;

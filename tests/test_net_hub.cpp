@@ -2553,6 +2553,101 @@ TEST_CASE("net/hub: interpretation refuses a producer without the capability") {
     CHECK(producer_link->controls_in.empty());
 }
 
+TEST_CASE("net/hub: full occlusion follows the selected producer's capability") {
+    HubRunner hub;
+    World world;
+    auto legacy_caps = kProducer31;
+    legacy_caps.push_back(CALIPER_NET_CAP_INTERPRETATION);
+    auto current_caps = legacy_caps;
+    current_caps.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
+
+    Peer current;
+    REQUIRE(current.connect(hub.url()));
+    world.add(&current);
+    REQUIRE(world.until([&] { return current.open; }));
+    wire::Identity identity{"current-eval", "fake_train.py", 1, 1};
+    current.send(wire::Hello{CALIPER_NET_ROLE_PRODUCER, current_caps, Json(), identity.to_json()});
+    REQUIRE(world.until([&] { return current.last<wire::Welcome>(); }));
+    const auto& upstream_caps = current.last<wire::Welcome>()->capabilities;
+    CHECK(std::count(upstream_caps.begin(), upstream_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 1);
+    auto legacy = producer(world, hub, "legacy-eval", 2, 1, legacy_caps, true);
+    auto reader = viewer(world, hub, current_caps);
+    auto legacy_reader = viewer(world, hub, legacy_caps);
+    const auto& hub_caps = reader->last<wire::Welcome>()->capabilities;
+    CHECK(std::count(hub_caps.begin(), hub_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 1);
+
+    auto session_supports = [&](const char* session) {
+        for (const auto& entry : reader->sessions()->sessions.items()) {
+            if (*entry.find("id") != Json(session)) continue;
+            for (const auto& cap : entry.find("capabilities")->items())
+                if (cap == Json(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE)) return true;
+        }
+        return false;
+    };
+    CHECK(session_supports("current-eval"));
+    CHECK_FALSE(session_supports("legacy-eval"));
+
+    auto attach = [&](Peer& peer, const char* name) {
+        peer.attach(name);
+        REQUIRE(world.until([&] { return peer.views() && peer.views()->session == std::string(name); }));
+    };
+    Json shape = Json::array();
+    for (int axis = 0; axis < 4; ++axis) shape.push(1);
+    Json chunks = Json::array();
+    chunks.push("AACAPw==");
+    const auto ordinary = obj({{"shape", shape}, {"data_b64", chunks}, {"reply", "full"}});
+    auto paired = ordinary;
+    paired.set("key", "stroke");
+    paired.set("eval_id", std::string(32, 'a'));
+    paired.set("expand", obj({{"occlude", obj({{"size", 1}, {"stride", 1}, {"fill", 0}})}}));
+    wire::Control request;
+    request.request_id = 21;
+    request.op = CALIPER_NET_OP_INTERPRET;
+    request.interpretation = obj({{"version", 1}, {"method", "run.eval"}, {"params", paired}});
+
+    attach(*reader, "legacy-eval");
+    reader->send(request);
+    REQUIRE(world.until([&] { return reader->control_replies(21).size() == 1; }));
+    CHECK(reader->control_replies(21)[0]->error.find("code")->as_string() == "interpret.unsupported");
+    CHECK(legacy->controls_in.empty());
+
+    attach(*legacy_reader, "current-eval");
+    legacy_reader->send(request);
+    REQUIRE(world.until([&] { return legacy_reader->control_replies(21).size() == 1; }));
+    CHECK(legacy_reader->control_replies(21)[0]->error.find("code")->as_string() == "interpret.unsupported");
+    CHECK(current.count<wire::Control>() == 0);
+
+    attach(*reader, "current-eval");
+    request.request_id = 22;
+    reader->send(request);
+    REQUIRE(world.until([&] { return current.last<wire::Control>(); }));
+    const auto* forwarded = current.last<wire::Control>();
+    CHECK(forwarded->interpretation == request.interpretation);
+    wire::Error error;
+    error.code = CALIPER_NET_ERR_BAD_REQUEST;
+    error.message = "Invalid interpretation request.";
+    error.in_reply_to = CALIPER_NET_MSG_CONTROL;
+    error.request_id = forwarded->request_id;
+    current.send(error);
+    REQUIRE(world.until([&] { return reader->control_replies(22).size() == 1; }));
+    CHECK(reader->control_replies(22)[0]->error.find("code")->as_string() == CALIPER_NET_ERR_BAD_REQUEST);
+
+    auto replacement = producer(world, hub, identity.id, identity.pid, identity.start_unix_ms, legacy_caps, true);
+    REQUIRE(world.until([&] { return !session_supports("current-eval"); }));
+    request.request_id = 23;
+    reader->send(request);
+    REQUIRE(world.until([&] { return reader->control_replies(23).size() == 1; }));
+    CHECK(reader->control_replies(23)[0]->error.find("code")->as_string() == "interpret.unsupported");
+    CHECK(replacement->controls_in.empty());
+
+    request.request_id = 24;
+    request.interpretation.set("params", ordinary);
+    reader->send(request);
+    REQUIRE(world.until([&] { return reader->control_replies(24).size() == 1; }));
+    CHECK(reader->control_replies(24)[0]->status == CALIPER_NET_STATUS_OK);
+    CHECK(replacement->controls_in.size() == 1);
+}
+
 TEST_CASE("net/hub: a slow viewer under a tight send queue backpressures and coalesces without 1008") {
     HubOptions o;
     o.max_queued_bytes = 64 * 1024;

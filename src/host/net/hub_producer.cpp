@@ -54,6 +54,7 @@ void Hub::Impl::on_producer_hello(Peer& p, const wire::Hello& h) {
     }
     if (s) {
         const bool was_live = s->live;
+        const bool had_full_occlusion = s->eval_full_occlude_cap;
         if (s->producer) {
             auto old = peers.find(s->producer);
             if (old != peers.end()) {
@@ -79,10 +80,8 @@ void Hub::Impl::on_producer_hello(Peer& p, const wire::Hello& h) {
         p.session = s->id;
         welcome_producer(p, *s);
         log("session " + s->id + " resumed (" + s->identity.script + ", pid " + std::to_string(id.pid) + ")");
-        if (!was_live) {
-            broadcast_sessions();
-            reconsider_defaults();
-        }
+        if (!was_live || had_full_occlusion != s->eval_full_occlude_cap) broadcast_sessions();
+        if (!was_live) reconsider_defaults();
         return;
     }
     if (live_count() >= opt.max_producers) {
@@ -134,6 +133,8 @@ void Hub::Impl::set_producer_caps(Session& s, const std::vector<std::string>& ca
     s.audio_cap = has_cap(caps, CALIPER_NET_CAP_AUDIO);
     s.interventions_cap = has_cap(caps, CALIPER_NET_CAP_INTERVENTIONS);
     s.interpretation_cap = has_cap(caps, CALIPER_NET_CAP_INTERPRETATION);
+    s.eval_full_occlude_cap = s.controls_cap && s.interpretation_cap &&
+        has_cap(caps, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
     s.text_params_cap = has_cap(caps, CALIPER_NET_CAP_TEXT_PARAMS);
     s.resources_cap = has_cap(caps, CALIPER_NET_CAP_RESOURCES);
     s.resource_parts = wire::SplitResources(false);   // a new producer connection starts no version
@@ -939,7 +940,16 @@ void Hub::Impl::on_producer_message(Peer& p, wire::DecodeResult& r, wire::Messag
     } else if (std::holds_alternative<wire::Bye>(m)) {
         close(p.conn, CALIPER_NET_CLOSE_NORMAL, "bye");
     } else if (auto* er = std::get_if<wire::Error>(&m)) {
-        if (er->fatal) close(p.conn, CALIPER_NET_CLOSE_NORMAL, "peer error");
+        if (er->fatal) {
+            close(p.conn, CALIPER_NET_CLOSE_NORMAL, "peer error");
+        } else if (er->in_reply_to == CALIPER_NET_MSG_CONTROL && er->request_id) {
+            const auto it = s.routes.find(*er->request_id);
+            if (it != s.routes.end() && it->second.full_occlusion) {
+                const auto route = it->second;
+                s.routes.erase(it);
+                answer_route(route, er->code.c_str(), er->message);
+            }
+        }
     } else if (std::holds_alternative<wire::Unknown>(m)) {
     } else {
         fatal(p.conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, CALIPER_NET_ERR_BAD_REQUEST,
