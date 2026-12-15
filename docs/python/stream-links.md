@@ -73,6 +73,50 @@ On macOS, use a private pipe with `--url -` to keep the app's link out of proces
 
 The viewer subscribes to every view with its default data view. If the script stops or the connection drops, views keep their last rendered pixels and display a session-ended status.
 
+## Desktop MNIST Demo Over SSH
+
+The Mac displays the bundled MNIST project. The Spark trains the model on CUDA and uses Vulkan for the instrument programs. The instruments send evaluation requests to the same model, even after the last step.
+
+Use the same Caliper version on both computers. Install [the Linux CUDA producer](../introduction/installation.md#linux-cuda-producer) without `--demos mnist`. The wheel must include `caliper._producer`. CUDA and Vulkan must use the same GPU.
+
+In a private terminal on the Spark, start the producer with the desktop demo settings. The private run directory holds the checkpoints and stream link. The pace gives you time to use the controls during the run.
+
+```sh
+(
+  umask 077
+  run=$(mktemp -d) || exit
+  printf 'Run directory %s\n' "$run"
+  export CALIPER_RUN_DIR="$run" CALIPER_RUN_ID=mnist CALIPER_RUN_LINK_FILE="$run/link.txt"
+  "$HOME/.local/caliper-producer/share/caliper/venv/bin/python" -I -m caliper.examples.mnist \
+    --mode app --device cuda --lr 0.1 --probe-every 2 --steps 400 --seed 1 --pace 0.12
+)
+```
+
+Keep the producer terminal open. Find the port in the private HTTP link after `or open`. On the Mac, replace both instances of `8765` with that port. Replace `ssh.example.invalid` with your SSH host. Keep the tunnel open.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 ssh.example.invalid
+```
+
+In another Mac terminal, enter this block in zsh or Bash. Paste the full HTTP link at the hidden prompt.
+
+```sh
+(
+  set +ax
+  unset stream_link
+  printf 'Stream link: '
+  IFS= read -rs stream_link || exit
+  printf '\n'
+  builtin printf '%s\n' "$stream_link" | caliper --url -
+)
+```
+
+On the Live page, select **Open MNIST Demo**. The button appears when the stream supplies the three Class Separation probes and permits evaluation and GPU programs. The app opens Class Separation without a local trainer. Use **Pause**, **Step**, and **Resume** to control the Spark.
+
+Select **Decision Boundary** to inspect a transition between digits. Start a scan in **Digit Occlusion** and **Spatial Robustness**. In **Stroke Evidence**, draw a digit or select a sample. The Spark evaluates your input at the current model step.
+
+The producer holds the model at step 400 for further evaluation. Close the app, then press Control-C in the producer and tunnel terminals. Remove the private run directory when you no longer need its checkpoints.
+
 ## Hub Setup
 
 The `caliper serve` command runs a standalone hub that holds sessions for multiple scripts at one address and outlives individual training runs ([Shot and Serve Commands](../reference/shot-and-serve-commands.md#caliper-serve)). Use a hub when several scripts stream concurrently, when a notebook kernel restarts often, or when you inspect runs after scripts exit.
