@@ -222,6 +222,7 @@ add_library(caliper_page_runtime STATIC
     ${_builder}/programs/compose_derive.cpp
     ${_builder}/programs/piece_reflection.cpp
     ${_builder}/programs/sandbox.cpp
+    ${_builder}/session/evaluation_scope.cpp
     ${_builder}/session/event.cpp
     ${_builder}/session/history.cpp
     ${_builder}/session/page_snapshot.cpp
