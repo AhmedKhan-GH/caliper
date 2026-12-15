@@ -49,7 +49,7 @@ import time
 import warnings
 from dataclasses import dataclass, replace
 from http import HTTPStatus
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs
 
 from . import _wire
@@ -64,6 +64,9 @@ from ._machine_budget import control_queue_bytes
 from ._names_gen import PRODUCT_TITLES
 from ._net_ring import Group, NetRing, Pending, Retained, ViewState, canonical
 from ._ring import KIND_HEATMAP, KIND_POINTS, KIND_SERIES, SnapshotMeta, Slot
+
+if TYPE_CHECKING:
+    from ._audio import _AudioPending
 
 __all__ = ["serve", "current_server", "NetServer", "NetTransport", "Link"]
 
@@ -155,6 +158,11 @@ def host_ok(host: str | None, port: int) -> bool:
     return h in ok
 
 
+def _audio_enabled() -> bool:
+    from . import _env_gen
+    return os.environ.get(getattr(_env_gen, "CALIPER_AUDIO", "CALIPER_AUDIO")) == "1"
+
+
 def _script_name() -> str:
     a = sys.argv[0] if sys.argv and sys.argv[0] else ""
     if not a or a == "-c":
@@ -181,6 +189,7 @@ class SnapData:
     red: Any                  # reduction metadata (colormap, flags, range, axes, points fields)
     stamp_steps: tuple | None = None   # (run step or None, wall ns) for the "timelines" stamp
     cadence: dict | None = None        # the shared cadence of its pass, for "programs" peers
+    sample_rate: int | None = None     # 3.2 draft, capability "audio": PCM sample rate in Hz
 
 
 class _History:
@@ -537,7 +546,7 @@ class Link:
                               f"subscription {msg.sub} is to view {s.view!r}")
             return
         try:
-            v, resolved = self.p.resolve(s.view, msg.data_view)
+            v, resolved = self.p.resolve(s.view, msg.data_view, self.caps)
         except _wire.MessageError as e:
             self._reply_error(msg, e.code, e.message)
             return
@@ -663,7 +672,8 @@ class Link:
             aux=snap.aux, colormap=r.colormap, flags=r.flags, vmin=r.vmin, vmax=r.vmax,
             stats=snap.stats, axes=r.axes, tile=r.tile, points_dims=r.points_dims,
             label_count=r.label_count, stamp=stamp,
-            cadence=snap.cadence if cadence and snap.cadence else None))
+            cadence=snap.cadence if cadence and snap.cadence else None,
+            sample_rate=snap.sample_rate))
 
     def close(self) -> None:
         if self.closed:
@@ -707,6 +717,8 @@ class _Producer:
                                                            _wire.CAP_TIMELINES]
         if _wire.CAP_PROGRAMS in caps:               # pieces: RESOURCE and the relayed draw halves
             caps.append(_wire.CAP_RESOURCES)
+        if _audio_enabled():
+            caps.append(_wire.CAP_AUDIO)
         return sorted(caps)
 
     def views_msg(self, link: Link | None = None) -> _wire.Views:
@@ -716,6 +728,8 @@ class _Producer:
             entries = self.controls.annotate(entries)
         if link is None or _wire.CAP_SCENES not in link.caps:          # 3.2 draft
             entries = [e for e in entries if e["kind"] != _wire.Kind.SCENE]
+        if not _audio_enabled() or link is None or _wire.CAP_AUDIO not in link.caps:
+            entries = [e for e in entries if e["kind"] != _wire.Kind.AUDIO]
         timelines = None
         if link is not None and _wire.CAP_TIMELINES in link.caps:
             timelines = [{"name": "step", "kind": "sequence"},
@@ -734,13 +748,18 @@ class _Producer:
         with self.ring.lock:
             v = self.ring.views.get(name)
             entry = v.entry() if v is not None else None
-        if v is None or (caps is not None and v.kind == _wire.Kind.SCENE and _wire.CAP_SCENES not in caps):
+        if (v is None
+                or (caps is not None and v.kind == _wire.Kind.SCENE and _wire.CAP_SCENES not in caps)
+                or (v.kind == _wire.Kind.AUDIO
+                    and (not _audio_enabled() or (caps is not None and _wire.CAP_AUDIO not in caps)))):
             raise _wire.MessageError(_wire.ERR_UNKNOWN_VIEW, f"no view {name!r}")
         try:
             if v.kind == KIND_SERIES:
                 return v, _wire.resolve_data_view(entry, request, retain=SERIES_RETAIN)
             if v.kind == _wire.Kind.SCENE:                          # 3.2 draft
                 return v, _wire.resolve_scene_data_view(entry, request)
+            if v.kind == _wire.Kind.AUDIO:                          # 3.2 draft
+                return v, _wire.resolve_data_view(entry, request)
             return v, self.ring.engine.resolve(entry, request)
         except _wire.MessageError:
             raise
@@ -782,11 +801,16 @@ class _Producer:
             g.subs[(link, s.sub)] = s
             g.update_rate()
             s.group = g
-            saved = v.retained.get(key)
-            if saved is not None and saved.source_epoch is not v.source_epoch(s.resolved.get("source")):
-                del v.retained[key]
-                saved = None
-            self._open_snapshot_sub(link, s, g, saved.payload if saved is not None else None)
+            if s.kind == _wire.Kind.AUDIO:
+                latest = v.latest
+                snap = self._copy_snapshot(latest.pending(v, g)) if latest is not None else None
+            else:
+                saved = v.retained.get(key)
+                if saved is not None and saved.source_epoch is not v.source_epoch(s.resolved.get("source")):
+                    del v.retained[key]
+                    saved = None
+                snap = saved.payload if saved is not None else None
+            self._open_snapshot_sub(link, s, g, snap)
         self.ring.changed()
 
     def _open_snapshot_sub(self, link: Link, s: Sub, group: Group, snap) -> None:
@@ -914,18 +938,20 @@ class _Producer:
             self.history(st).append(floats, stamp, stamps or None)
         return got, busy
 
-    def _snapshot_view(self, p: Pending) -> ViewState | None:
+    def _snapshot_view(self, p: Pending | _AudioPending) -> ViewState | None:
         """The current owner of a completed stage, with the ring lock held."""
         v = self.ring.views.get(p.view)
         if self.ring.closed or v is None or v.id != p.view_id:
             return None
+        if p.kind == _wire.Kind.AUDIO:
+            return v                 # audio already coalesces pending clips and keeps its own latest value
         epoch = v.source_epoch(p.group.resolved.get("source"))
         if epoch is None or epoch is not p.source_epoch:
             return None
         current = v.retained.get(p.group.key)
         return v if current is None or p.seq > current.seq else None
 
-    def deliver(self, p: Pending) -> None:
+    def deliver(self, p: Pending | _AudioPending) -> None:
         """Keep the latest completed host snapshot, even if its group went away."""
         try:
             with self.ring.lock:
@@ -939,15 +965,19 @@ class _Producer:
             if v is None:
                 return
             key = p.group.key
-            if not p.retain:
+            if p.kind == _wire.Kind.AUDIO or not p.retain:
                 self._publish_snapshot(p.group, snap)
             else:
                 v.retained[key] = Retained(p.seq, p.source_epoch, snap)
                 self._publish_snapshot(v.groups.get(key), snap)
         self.counters["published"] += 1
 
-    def _copy_snapshot(self, p: Pending) -> SnapData:
+    def _copy_snapshot(self, p: Pending | _AudioPending) -> SnapData:
         stage, red = p.stage, p.red
+        if p.kind == _wire.Kind.AUDIO:
+            # Caliper.audio already owns the host PCM buffer and never reuses it.
+            return SnapData(p.view, p.view_id, p.seq, p.stamp_ns, p.kind, p.group.resolved,
+                            stage.data, None, p.stats_list, red, p.stamp_steps, sample_rate=p.sample_rate)
         data = stage.data.numpy().copy()
         aux = stage.aux.numpy().copy() if stage.aux is not None else None
         if red.stats is None:
@@ -1211,6 +1241,8 @@ class _Listener:
                     link.caps = link.caps | {_wire.CAP_SCENE_PIECES}
             if _wire.CAP_TIMELINES in hello.capabilities:
                 link.caps = link.caps | {_wire.CAP_TIMELINES}
+            if _audio_enabled() and _wire.CAP_AUDIO in hello.capabilities:
+                link.caps = link.caps | {_wire.CAP_AUDIO}
             await ws.send(_wire.encode(_wire.Welcome(
                 _wire.ROLE_PRODUCER, s.producer.capabilities(), s.software, s.identity,
                 control=control)))

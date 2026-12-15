@@ -32,12 +32,16 @@ import os
 import threading
 import time
 import weakref
+from typing import TYPE_CHECKING
 
 from . import _wire
 from ._net import (MAX_CONNECTIONS, SERIES_RETAIN, Link, NetServer, NetTransport, Sub, _Producer,
-                   _script_name)
+                   _audio_enabled, _script_name)
 from ._net_ring import Group, NetRing, Pending
 from ._ring import KIND_SERIES
+
+if TYPE_CHECKING:
+    from ._audio import _AudioPending
 
 __all__ = ["NativeServer"]
 
@@ -57,7 +61,26 @@ def refresh_interpretation() -> None:
 
 PUMP_END_S = 2.0        # the longest close() waits for the pump thread to hand over and end
 _DTYPE = {"torch.float32": _wire.DType.F32, "torch.uint8": _wire.DType.U8,
-          "float32": _wire.DType.F32, "uint8": _wire.DType.U8}
+          "float32": _wire.DType.F32, "uint8": _wire.DType.U8,
+          "<f4": _wire.DType.F32}
+
+
+def _ptr(arr) -> int:
+    if arr is None:
+        return 0
+    return int(arr.data_ptr()) if hasattr(arr, "data_ptr") else int(arr.ctypes.data)
+
+
+def _nbytes(arr) -> int:
+    if hasattr(arr, "numel"):
+        return int(arr.numel() * arr.element_size())
+    return int(arr.nbytes)
+
+
+def _numel(arr) -> int:
+    if arr is None:
+        return 0
+    return int(arr.numel()) if hasattr(arr, "numel") else int(arr.size)
 
 
 def _asset_table() -> list:
@@ -264,7 +287,7 @@ class _NativeProducer(_Producer):
         self.nio.series_append(name, a.buffer_info()[0], len(a), stamp,
                                s.buffer_info()[0] if s is not None else 0)
 
-    def _copy_snapshot(self, p: Pending):
+    def _copy_snapshot(self, p: Pending | _AudioPending):
         stage, red, g = p.stage, p.red, p.group
         steps = p.stamp_steps
         step = _wire.STAMP_ABSENT if steps is None or steps[0] is None else int(steps[0])
@@ -278,13 +301,13 @@ class _NativeProducer(_Producer):
             p.view, p.seq, p.stamp_ns, int(p.kind), axes,
             json.dumps(red.tile, sort_keys=True) if red.tile is not None else "",
             int(red.colormap), int(red.flags), float(red.vmin), float(red.vmax),
-            stage.stats.data_ptr() if red.stats is not None else 0, int(red.stats_count),
+            _ptr(stage.stats) if red.stats is not None else 0, int(red.stats_count),
             int(red.points_dims or 0), int(red.label_count if red.label_count is not None else -1),
-            int(_DTYPE[str(data.dtype)]), list(data.shape), data.data_ptr(),
-            data.numel() * data.element_size(),
-            aux.data_ptr() if aux is not None else 0, aux.numel() if aux is not None else 0,
+            int(_DTYPE[str(data.dtype)]), list(data.shape), _ptr(data), _nbytes(data),
+            _ptr(aux), _numel(aux),
             json.dumps(p.cadence, sort_keys=True) if p.cadence else "",
-            steps is not None, step, int(steps[1]) if steps is not None else 0)
+            steps is not None, step, int(steps[1]) if steps is not None else 0,
+            getattr(p, "sample_rate", 0))
 
     def _publish_snapshot(self, group: Group | None, snap) -> None:
         self.nio._publish_snapshot(group.__dict__["gid"] if group is not None else -1, snap)
@@ -327,6 +350,8 @@ class NativeServer(NetServer):
         self.transport.producer = self.producer
         from ._net_controls import ControlsPort
         self.nio.enable_controls(bool(control))
+        if hasattr(self.nio, "enable_audio"):
+            self.nio.enable_audio(_audio_enabled())
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
             _SERVERS.add(self)
@@ -356,6 +381,8 @@ class NativeServer(NetServer):
         """Start listening for viewers (a producer that connect() started)."""
         self.producer.controls.allow = bool(control)
         self.nio.enable_controls(bool(control))
+        if hasattr(self.nio, "enable_audio"):
+            self.nio.enable_audio(_audio_enabled())
         from ._controls import CONTROLS
         with CONTROLS.interpretation_registration_lock:
             self.nio.enable_interpretation(
@@ -416,7 +443,7 @@ class NativeServer(NetServer):
                 link.caps = frozenset(c for c in (_wire.CAP_CONTROLS, _wire.CAP_SELECTION,
                                                   _wire.CAP_SCENES, _wire.CAP_PROGRAMS,
                                                   _wire.CAP_INTERVENTIONS, _wire.CAP_INTERPRETATION, _wire.CAP_TEXT_PARAMS, _wire.CAP_RESOURCES,
-                                                  _wire.CAP_SCENE_PIECES, _wire.CAP_FINISHED_RUNS)
+                                                  _wire.CAP_SCENE_PIECES, _wire.CAP_FINISHED_RUNS, _wire.CAP_AUDIO)
                                       if info.get(c))
                 link.may_control = bool(info.get("control"))
             p.by_conn[conn] = link

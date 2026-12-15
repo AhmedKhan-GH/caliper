@@ -321,6 +321,13 @@ def test_snapshot_payload_checked():
                          aux=np.zeros(3, np.float32))
     with pytest.raises(w.MessageError):
         w.decode(w.encode(bad_aux))
+    ok_audio = w.Snapshot(1, "a", 1, 1, w.Kind.AUDIO, {}, np.zeros((4, 2), np.float32),
+                          stats=[0.0, 0.0, 0.0], sample_rate=16000)
+    got_audio = w.decode(w.encode(ok_audio))
+    assert got_audio.sample_rate == 16000 and got_audio.data.array().shape == (4, 2)
+    with pytest.raises(w.MessageError):
+        w.decode(w.encode(w.Snapshot(1, "a", 1, 1, w.Kind.AUDIO, {}, np.zeros((4, 3), np.float32),
+                                     sample_rate=16000)))
 
 
 def test_stats_non_finite_are_null():

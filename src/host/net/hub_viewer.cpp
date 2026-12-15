@@ -59,19 +59,26 @@ void Hub::Impl::broadcast_sessions() {
 
 // VIEWS for one viewer: the item spaces of 3.1 only to a viewer that
 // announced `selection`.
-// 3.2 draft: the scenes only to a viewer that announced `scenes`, and
-// `timelines` only to a viewer that announced `timelines`.
-wire::Views Hub::Impl::views_msg(const Session* s, bool with_items, bool with_scenes, bool with_timelines) {
+// 3.2 draft: the scenes only to a viewer that announced `scenes`,
+// `timelines` only to a viewer that announced `timelines`, and audio only
+// when `allow_audio` is enabled and the viewer announced `audio`.
+wire::Views Hub::Impl::views_msg(const Session* s, bool with_items, bool with_scenes, bool with_timelines,
+                                 bool with_audio) {
     wire::Views v;
     if (s) {
         v.session = s->id;
         v.views = with_items ? s->views : s->views_plain;
-        if (!with_scenes) {
+        const bool keep_audio = with_audio && opt.allow_audio;
+        if (!with_scenes || !keep_audio) {
             Json out = Json::array();
             for (const Json& e : v.views.items()) {
                 const Json* k = e.find("kind");
                 int64_t kind = 0;
-                if (!(k && k->get_i64(&kind) && kind == CALIPER_NET_KIND_SCENE)) out.push(e);
+                if (k && k->get_i64(&kind)) {
+                    if (!with_scenes && kind == CALIPER_NET_KIND_SCENE) continue;
+                    if (!keep_audio && kind == CALIPER_NET_KIND_AUDIO) continue;
+                }
+                out.push(e);
             }
             v.views = out;
         }
@@ -532,6 +539,19 @@ void Hub::Impl::viewer_subscribe(Peer& p, const wire::Subscribe& m) {
                     "no view '" + m.view + "' in session " + s->id);
         return;
     }
+    if (auto vi = s->view_index.find(m.view);   // 3.2 draft: audio capability and empty data_view
+        vi != s->view_index.end() && vi->second.kind == CALIPER_NET_KIND_AUDIO) {
+        if (!opt.allow_audio || !p.cap_audio) {
+            reply_error(p.conn, m.request_id, m.sub, m.view, CALIPER_NET_ERR_UNKNOWN_VIEW,
+                        "no view '" + m.view + "' in session " + s->id);
+            return;
+        }
+        if (m.data_view.is_object() && m.data_view.size() > 0) {
+            reply_error(p.conn, m.request_id, m.sub, m.view, CALIPER_NET_ERR_BAD_DATA_VIEW,
+                        "audio views do not accept data_view parameters");
+            return;
+        }
+    }
     end_vsub(p, m.sub);
     Waiter w;
     w.conn = p.conn;
@@ -555,6 +575,13 @@ void Hub::Impl::viewer_view_request(Peer& p, const wire::ViewRequest& m) {
     if (it->second.view != m.view) {
         reply_error(p.conn, m.request_id, m.sub, m.view, CALIPER_NET_ERR_BAD_REQUEST,
                     "subscription " + std::to_string(m.sub) + " is to view '" + it->second.view + "'");
+        return;
+    }
+    if (auto vi = s->view_index.find(m.view);
+        vi != s->view_index.end() && vi->second.kind == CALIPER_NET_KIND_AUDIO &&
+        m.data_view.is_object() && m.data_view.size() > 0) {
+        reply_error(p.conn, m.request_id, m.sub, m.view, CALIPER_NET_ERR_BAD_DATA_VIEW,
+                    "audio views do not accept data_view parameters");
         return;
     }
     Waiter w;

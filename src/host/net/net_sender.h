@@ -78,6 +78,7 @@ public:
         Json cadence;
         bool has_stamp = false;
         int64_t stamp[2] = {CALIPER_NET_STAMP_ABSENT, 0};
+        uint32_t sample_rate = 0;
     };
     using Snapshot = std::shared_ptr<const Snap>;
 
@@ -107,6 +108,7 @@ public:
     static SharedBytes encode_message(const wire::Message& m);
     static void host_stats(Snap& s);
     static Json without_scenes(const Json& views);
+    static Json without_audio(const Json& views);
 
     NetSender(int port, std::string token, std::string identity_json, std::string software_json,
               std::vector<std::tuple<std::string, std::string, std::string>> assets, int max_connections,
@@ -155,6 +157,7 @@ public:
     void enable_controls(bool allow);
     void enable_programs(bool enabled);
     void enable_interventions(bool enabled);
+    void enable_audio(bool enabled);
 
     bool sub_open(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
                   std::string data_view_json, double max_rate, int64_t backfill, const Snapshot* initial = nullptr);
@@ -169,13 +172,19 @@ public:
                  int64_t dtype, std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
                  uint64_t aux_ptr, size_t aux_n, std::string cadence_json, bool has_stamp, int64_t stamp_step,
                  int64_t stamp_wall_ns);
+    void publish(int64_t group, std::string view, uint64_t seq, uint64_t stamp_ns, int64_t kind,
+                 std::string axes_json, std::string tile_json, int64_t colormap, uint64_t flags, double vmin,
+                 double vmax, uint64_t stats_ptr, size_t stats_n, int64_t points_dims, int64_t label_count,
+                 int64_t dtype, std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
+                 uint64_t aux_ptr, size_t aux_n, std::string cadence_json, bool has_stamp, int64_t stamp_step,
+                 int64_t stamp_wall_ns, uint32_t sample_rate);
     static Snapshot copy_snapshot(std::string view, uint64_t seq, uint64_t stamp_ns, int64_t kind,
                                   std::string axes_json, std::string tile_json, int64_t colormap, uint64_t flags,
                                   double vmin, double vmax, uint64_t stats_ptr, size_t stats_n,
                                   int64_t points_dims, int64_t label_count, int64_t dtype,
                                   std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
                                   uint64_t aux_ptr, size_t aux_n, std::string cadence_json,
-                                  bool has_stamp, int64_t stamp_step, int64_t stamp_wall_ns);
+                                  bool has_stamp, int64_t stamp_step, int64_t stamp_wall_ns, uint32_t sample_rate);
     void publish_snap(int64_t group, Snapshot snap);
 
     void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns, uint64_t stamps_ptr = 0);
@@ -242,6 +251,7 @@ private:
         bool cap_text_params = false;
         bool cap_interpretation = false;
         bool cap_interventions = false;
+        bool cap_audio = false;
         bool may_control = false;
         std::deque<QueuedFrame> after_views;
         std::map<std::string, SharedBytes> coalesced;
@@ -337,6 +347,7 @@ private:
     bool allow_control_ = false;
     bool programs_ = false;
     bool interventions_ = false;
+    bool audio_ = false;
     std::vector<float> scratch_;
     std::vector<int64_t> stamps_scratch_;
     uint64_t published_ = 0, http_requests_ = 0, refused_ = 0, series_values_ = 0;

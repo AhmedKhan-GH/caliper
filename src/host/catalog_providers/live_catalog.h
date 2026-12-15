@@ -204,6 +204,8 @@ public:
         // Why the view updates less often than it asks: the script's shared
         // cadence of its snapshots thinned it (cadence_note()); empty otherwise.
         std::string note;
+        // Sample rate in Hz for CALIPER_LIVE_KIND_AUDIO, or 0 for non-audio views.
+        std::uint32_t sample_rate_hz = 0;
     };
     // The frame-thread step that update() ends with: `views` is the full list,
     // `attached` false means detached.

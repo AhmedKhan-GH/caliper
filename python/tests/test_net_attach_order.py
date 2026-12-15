@@ -520,8 +520,9 @@ def test_retained_snapshot_per_data_view_after_disconnect(sender, monkeypatch):
 
 
 @pytest.mark.parametrize("sender", SENDERS)
-def test_retained_snapshot_completes_after_subscription_replacement(sender, monkeypatch):
-    """The last subscriber leaves while a copy is in flight. A new group needs its result."""
+@pytest.mark.parametrize("replace_source", [False, True])
+def test_retained_snapshot_completes_after_subscription_replacement(sender, monkeypatch, replace_source):
+    """A copy in flight belongs to the same source, even if all its subscribers change."""
     from caliper._net_ring import Pending
 
     server = serve(monkeypatch, sender)
@@ -541,12 +542,19 @@ def test_retained_snapshot_completes_after_subscription_replacement(sender, monk
                 assert caliper.update(name)
             await v.send(w.Unsubscribe(1))
             await wait_for_subs(server, name, set())
+            if replace_source:
+                caliper.offer(name, torch.full((1, 2), 2.0))
+                await v.next(w.Views, lists(name, with_sources=True))
             await v.send(w.Subscribe(2, name, request_id=2))
             await v.next(w.ViewReply)
             await wait_for_subs(server, name, {2})
+            if replace_source:
+                with server.ring.immediate_publish(step=1):
+                    assert caliper.update(name)
             release.set()
             snap = await v.next(w.Snapshot)
-            assert snap.sub == 2 and (snap.data.array() == 1).all()
+            expected = 2 if replace_source else 1
+            assert snap.sub == 2 and (snap.data.array() == expected).all()
 
     try:
         asyncio.run(go())

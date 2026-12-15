@@ -129,6 +129,7 @@ NB_MODULE(_netio, m) {
              })
         .def("enable_interpretation", &NetSender::enable_interpretation, nb::arg("enabled"), R())
         .def("enable_controls", &NetSender::enable_controls, nb::arg("allow"), R())
+        .def("enable_audio", &NetSender::enable_audio, nb::arg("enabled"), R())
         .def("data_pending", &NetSender::data_pending, R())
         .def("queued", &NetSender::queued, R())
         .def("control_bytes", &NetSender::control_bytes, nb::arg("conn"), R())
@@ -137,7 +138,25 @@ NB_MODULE(_netio, m) {
              nb::arg("initial").none() = nb::none(), R())
         .def("sub_close", &NetSender::sub_close, R())
         .def("series_drop", &NetSender::series_drop, R())
-        .def("publish", &NetSender::publish, R())
+        .def("publish",
+             [](NetSender& self, int64_t group, std::string view, uint64_t seq, uint64_t stamp_ns, int64_t kind,
+                std::string axes_json, std::string tile_json, int64_t colormap, uint64_t flags, double vmin,
+                double vmax, uint64_t stats_ptr, size_t stats_n, int64_t points_dims, int64_t label_count,
+                int64_t dtype, std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
+                uint64_t aux_ptr, size_t aux_n, std::string cadence_json, bool has_stamp, int64_t stamp_step,
+                int64_t stamp_wall_ns, uint32_t sample_rate) {
+                 self.publish(group, std::move(view), seq, stamp_ns, kind, std::move(axes_json),
+                              std::move(tile_json), colormap, flags, vmin, vmax, stats_ptr, stats_n, points_dims,
+                              label_count, dtype, std::move(shape), data_ptr, data_nbytes, aux_ptr, aux_n,
+                              std::move(cadence_json), has_stamp, stamp_step, stamp_wall_ns, sample_rate);
+             },
+             nb::arg("group"), nb::arg("view"), nb::arg("seq"), nb::arg("stamp_ns"), nb::arg("kind"),
+             nb::arg("axes_json"), nb::arg("tile_json"), nb::arg("colormap"), nb::arg("flags"), nb::arg("vmin"),
+             nb::arg("vmax"), nb::arg("stats_ptr"), nb::arg("stats_n"), nb::arg("points_dims"),
+             nb::arg("label_count"), nb::arg("dtype"), nb::arg("shape"), nb::arg("data_ptr"),
+             nb::arg("data_nbytes"), nb::arg("aux_ptr"), nb::arg("aux_n"), nb::arg("cadence_json"),
+             nb::arg("has_stamp"), nb::arg("stamp_step"), nb::arg("stamp_wall_ns"), nb::arg("sample_rate") = 0u,
+             R())
         .def_static("_copy_snapshot", &NetSender::copy_snapshot, R())
         .def("_publish_snapshot", &NetSender::publish_snap, R())
         .def("series_append", &NetSender::series_append, nb::arg("view"), nb::arg("ptr"), nb::arg("n"),
