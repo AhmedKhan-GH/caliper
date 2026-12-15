@@ -203,6 +203,7 @@ void Attachment::refresh_status(bool reset_window) {
     status_.start_unix_ms = st.start_unix_ms;
     status_.views = st.views;
     status_.updates = st.updates;
+    status_.rtt_ms = caliper_live_rtt_ms(core_);
     // The window statistics are read just before each reset, so the shown
     // values always cover the last full second.
     if (reset_window) {

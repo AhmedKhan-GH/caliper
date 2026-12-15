@@ -177,7 +177,7 @@ typedef struct CaliperLiveViewInfo {
     uint64_t    dropped;
     /** The `seq` of the last applied snapshot. */
     uint64_t    seq;
-    /** The `stamp_ns` of the last applied snapshot. */
+    /** The `stamp_ns` of the last applied snapshot, or 0 when the stamp in the viewer clock is unknown. */
     uint64_t    stamp_ns;
     /** The CPU wall time of the last apply in milliseconds. */
     double      last_apply_ms;

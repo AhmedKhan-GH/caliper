@@ -3217,7 +3217,10 @@ private:
                 std::snprintf(text, sizeof text, "%.0f fps", st.fps);
                 sternbild::status_item(text);
             }
-            if (st.latency_ms > 0.0) {
+            if (st.rtt_ms) {
+                std::snprintf(text, sizeof text, "%.2f ms RTT", *st.rtt_ms);
+                sternbild::status_item(text);
+            } else if (st.latency_ms > 0.0) {
                 std::snprintf(text, sizeof text, "%.0f ms to screen", st.latency_ms);
                 sternbild::status_item(text);
             }
