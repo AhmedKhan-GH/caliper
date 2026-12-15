@@ -8,7 +8,7 @@
 #include "blueprint_runtime/blueprint_mirror.h"
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "caliper_codes.gen.h"
-#include "draw/draw_runtime.h"
+#include "draw/draw_runtime_impl.h"   // the parameter bytes of the last encoded frame
 #include "live/live_scene.h"
 #include "live/live_views_scene.h"
 #include "pages/loading_run.h"
@@ -33,11 +33,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace caliper_web {
@@ -239,7 +241,32 @@ json ui_stats(const caliper_ui::UiPanelDrawOutput& out) {
             {"sourcesBound", out.source_gate.total}, {"guardUsage", std::move(guard)}, {"widgets", std::move(widgets)}};
 }
 
-void add_scene_stats(Page& p, const std::string& id, json& item) {
+template <class T>
+T read_scalar(const std::uint8_t* bytes) {
+    T value;
+    std::memcpy(&value, bytes, sizeof value);
+    return value;
+}
+
+json drawn_params(const caliper_draw::DrawRuntime& draw) {
+    const auto& runtime = draw.internals();
+    const auto& params = runtime.piece.params;
+    const auto& bytes = runtime.params_shown;
+    json values = json::object();
+    const std::size_t count = std::min(params.size(), bytes.size() / 4);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint8_t* at = bytes.data() + 4 * i;
+        const auto& param = params[i];
+        switch (param.type) {
+            case bp::ParamType::f32: values[param.name] = read_scalar<float>(at); break;
+            case bp::ParamType::i32: values[param.name] = read_scalar<std::int32_t>(at); break;
+            case bp::ParamType::u32: values[param.name] = read_scalar<std::uint32_t>(at); break;
+        }
+    }
+    return values;
+}
+
+void add_scene_stats(Page& p, const std::string& id, json& item, std::map<std::string, json>& drawn_programs) {
     float rect[4];
     if (!p.runtime.scene_rect(id, rect)) return;
     item["sceneRect"] = rect_json(rect[0], rect[1], rect[2], rect[3]);
@@ -247,17 +274,22 @@ void add_scene_stats(Page& p, const std::string& id, json& item) {
     for (const auto& label : p.runtime.scene_labels(id))
         labels.push_back({{"text", label.text}, {"x0", label.x0}, {"y0", label.y0}, {"x1", label.x1}, {"y1", label.y1}});
     item["labels"] = std::move(labels);
-    if (auto* scene = p.runtime.scene_view_of(id)) {
+    if (const auto* scene = p.runtime.scene_view_of(id)) {
         const auto camera = scene->effective_camera();
         item["cameraMode"] = std::holds_alternative<caliper_scene::PanZoom>(camera) ? "panzoom" :
                              std::holds_alternative<caliper_scene::Orbit>(camera) ? "orbit" : "pinhole";
         item["camera"] = scene->drawn_camera_text();
+        if (const auto* orbit = std::get_if<caliper_scene::Orbit>(&camera))
+            item["sceneOrbit"] = {orbit->target[0], orbit->target[1], orbit->target[2],
+                                  orbit->distance, orbit->azimuth, orbit->elevation};
         item["sceneGeneration"] = scene->generation();
         item["sceneFrames"] = scene->program_frames();
+        for (const auto* draw : scene->draw_runtimes())
+            drawn_programs[draw->instance().program] = {{"frames", draw->status().frames}, {"params", drawn_params(*draw)}};
     }
 }
 
-json program_stats(const Page& p, const std::map<std::string, std::uint64_t>& frames) {
+json program_stats(const Page& p, const std::map<std::string, json>& drawn) {
     json programs = json::array();
     const auto& blueprint = p.mirror.blueprint();
     if (!blueprint) return programs;
@@ -265,7 +297,7 @@ json program_stats(const Page& p, const std::map<std::string, std::uint64_t>& fr
         const auto* program = blueprint->find_program(st.id);
         if (!program || !program->panel || p.closed.count(*program->panel)) continue;
         json item = {{"id", st.id}, {"panel", *program->panel}, {"state", st.state}};
-        if (const auto f = frames.find(st.id); f != frames.end()) item["frames"] = f->second;
+        if (const auto presented = drawn.find(st.id); presented != drawn.end()) item.update(presented->second);
         if (st.draw) {
             item["draw"] = {{"state", st.draw->state}, {"draws", st.draw->draws}, {"instances", st.draw->instances},
                             {"resource_step", st.draw->resource_step ? json(*st.draw->resource_step) : json()}};
@@ -468,7 +500,7 @@ std::string page_runtime_stats() {
     json stats = page_info(p);
     json panels = json::object(), controls = json::object(), ui_pieces = json::object();
     json picks = json::object(), states = json::object();
-    std::map<std::string, std::uint64_t> program_frames;
+    std::map<std::string, json> drawn_programs;
     const auto& links = p.runtime.last_draw_links();
     if (const auto& blueprint = p.mirror.blueprint()) {
         caliper_host::BlueprintLiveHost instruments{&p.mirror.events(), &p.mirror.run(), &p.mirror.values(),
@@ -499,14 +531,12 @@ std::string page_runtime_stats() {
             if (const auto rect = p.close_buttons.find(panel.id); rect != p.close_buttons.end() && !p.layout_locked)
                 item["closeButton"] = rect_json(rect->second);
             if (const auto pick = p.mirror.values().last_pick(panel.id)) picks[panel.id] = cb::pick_snapshot_json(*pick);
-            if (panel.primitive == bp::Primitive::scene && item.contains("contentRect")) {
-                add_scene_stats(p, panel.id, item);
-                if (!p.mirror.open_in_app() && !item.contains("sceneRect")) item["state"] = kInstrumentNotOpen;
-                if (item.contains("sceneRect")) {
-                    if (const auto* scene = p.runtime.scene_view_of(panel.id))
-                        for (const auto* draw : scene->draw_runtimes())
-                            program_frames[draw->instance().program] = draw->status().frames;
-                }
+            if (item.contains("contentRect")) {
+                const bool scene = panel.primitive == bp::Primitive::scene;
+                if (scene) add_scene_stats(p, panel.id, item, drawn_programs);
+                const bool offline = prepared && prepared->state.kind == caliper_host::PanelStateKind::offline;
+                if (!p.mirror.open_in_app() && (offline || (scene && !item.contains("sceneRect"))))
+                    item["state"] = kInstrumentNotOpen;
             }
             if (panel.primitive == bp::Primitive::ui)
                 if (const auto out = p.runtime.ui_panel_output(panel.id)) ui_pieces[panel.id] = ui_stats(*out);
@@ -554,7 +584,7 @@ std::string page_runtime_stats() {
     json cursor = cb::cursor_json(p.mirror.history().cursor());
     cursor["keptSteps"] = p.mirror.history().kept_steps();
     stats.update({{"states", std::move(states)}, {"picks", std::move(picks)}, {"pickMasks", std::move(pick_masks)},
-                  {"cursor", std::move(cursor)}, {"programs", program_stats(p, program_frames)},
+                  {"cursor", std::move(cursor)}, {"programs", program_stats(p, drawn_programs)},
                   {"layout", std::move(layout)}, {"tabs", std::move(tabs)},
                   {"blueprintVersion", p.mirror.blueprint_version()}, {"frameVersion", p.mirror.frame_version()},
                   {"snapshots", p.snapshots}, {"framesApplied", p.frames_applied}, {"blueprints", p.blueprints},
