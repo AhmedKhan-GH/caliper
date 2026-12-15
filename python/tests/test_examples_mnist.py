@@ -306,7 +306,7 @@ def test_managed_cuda_mnist_releases_probes_when_watch_fails(monkeypatch, manage
     monkeypatch.setattr(caliper, "offer", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(caliper, "watch", start_watch)
 
-    with pytest.raises(ValueError, match="pace must be finite and >= 0"):
+    with pytest.raises(ValueError, match="pace must be a finite number of seconds >= 0"):
         managed_cuda_mnist.main(["--mode", "app", "--device", "cuda", "--pace", "-1"])
 
     assert collected == [True]
