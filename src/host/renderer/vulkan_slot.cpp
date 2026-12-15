@@ -115,6 +115,9 @@ struct VulkanSlotRenderer::Programs {
 
 struct VulkanSlotFrame::State {
     std::shared_ptr<VulkanSlotRenderer::Programs> programs;
+    // View IDs restart for every session. A frame retains the claim but must
+    // not keep a detached reader alive or supply a sequence to a new reader.
+    std::weak_ptr<caliper_live::Source> source;
     std::shared_ptr<caliper_live::CudaRead> claim;
     caliper_live::CudaSlot slot;
     gfx::cmap::Range range;
@@ -360,8 +363,10 @@ struct VulkanSlotFrame::State {
         work.pCommandBuffers = &command;
         const auto result = d.vk.vkQueueSubmit(d.queue, 1, &work, fence);
         if (result == VK_ERROR_DEVICE_LOST) programs->stopped = true;
-        submitted = check(result, "vkQueueSubmit", failure);
-        return submitted;
+        // Vulkan's Lost Device rule treats a lost submit as pending for
+        // object lifetime, even though its result cannot be displayed.
+        submitted = result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST;
+        return check(result, "vkQueueSubmit", failure);
     }
 
     ReadStatus advance(bool block) {
@@ -410,28 +415,40 @@ std::unique_ptr<VulkanSlotRenderer> VulkanSlotRenderer::create(
     return std::unique_ptr<VulkanSlotRenderer>(new VulkanSlotRenderer(std::move(programs)));
 }
 
-std::unique_ptr<VulkanSlotFrame> VulkanSlotRenderer::read(caliper_live::Source& source,
+std::unique_ptr<VulkanSlotFrame> VulkanSlotRenderer::read(
+    const std::shared_ptr<caliper_live::Source>& source,
     uint64_t key, void* stream, const VulkanSlotFrame* previous, bool readback, std::string& error) {
     error.clear();
-    if (programs_->stopped || (previous && (previous->state_->programs != programs_ ||
-        previous->state_->status != ReadStatus::Complete || previous->slot().key != key))) {
-        error = "The Vulkan renderer stopped or the previous frame belongs to a different view.";
+    if (!source || !stream || programs_->stopped) {
+        error = "The Vulkan slot renderer needs an active source, CUDA stream and device.";
+        return {};
+    }
+    if (previous && (previous->state_->programs != programs_ ||
+        previous->state_->source.lock() != source || previous->state_->status != ReadStatus::Complete ||
+        previous->slot().key != key)) {
+        error = "The previous frame does not belong to this live view.";
         return {};
     }
     auto state = std::make_unique<VulkanSlotFrame::State>();
     state->programs = programs_;
+    state->source = source;
     state->readback = readback;
     if (previous) state->range = previous->state_->range;
     const uint64_t seq = previous ? previous->slot().snapshot.seq : 0;
     // A5 owns the claim. The callback takes only metadata. No device touches
     // the payload here. Publication already awaited the producer's CUDA writes.
-    state->claim = caliper_live::read_cuda(source, key, seq, stream,
+    bool claimed = false;
+    state->claim = caliper_live::read_cuda(*source, key, seq, stream,
         [&](const caliper_live::CudaSlot& slot, void*) {
+            claimed = true;
             state->slot = slot;
             state->slot.snapshot.map = nullptr;  // borrowed only until the next take
             return true;
         });
-    if (!state->claim) return {};
+    if (!state->claim) {
+        if (claimed) error = "CUDA could not record completion for the claimed live slot.";
+        return {};
+    }
     return std::unique_ptr<VulkanSlotFrame>(new VulkanSlotFrame(std::move(state)));
 }
 
@@ -440,10 +457,12 @@ VulkanSlotFrame::VulkanSlotFrame(std::unique_ptr<State> state) : state_(std::mov
 VulkanSlotFrame::~VulkanSlotFrame() {
     if (!state_->submitted) return;
     const auto& d = *state_->programs->device;
-    auto result = d.vk.vkWaitForFences(d.device, 1, &state_->fence, VK_TRUE, UINT64_MAX);
-    if (result == VK_SUCCESS) return;
+    // A failed submit can leave the fence unsignaled. Drain the device in
+    // that case, as well as when an ordinary fence wait fails.
+    if (!state_->programs->stopped &&
+        d.vk.vkWaitForFences(d.device, 1, &state_->fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS) return;
     state_->programs->stopped = true;
-    if (result != VK_ERROR_DEVICE_LOST) result = d.vk.vkDeviceWaitIdle(d.device);
+    const auto result = d.vk.vkDeviceWaitIdle(d.device);
     if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
         // As in the Programs backend, an unconfirmed read must pin the entire
         // submission, including the A5 claim and the device, until process exit.

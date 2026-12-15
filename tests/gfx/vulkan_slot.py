@@ -47,6 +47,10 @@ def publish_frame(caliper, session, reader, name, tensor, options):
         require(time.monotonic() < deadline, f"{name}: no new Vulkan frame")
         time.sleep(POLL_INTERVAL_S)
         reply = request(reader, name)
+    if previous is not None:
+        require(reply == [b"held"] and segment.claims() == (segment.published()[0], old_slot),
+                f"{name}: both frames must keep their claims through replacement")
+        reply = request(reader, "release")
     require(len(reply) == 7 and reply[0] == b"frame" and all(field.isdigit() for field in reply[1:]),
             f"{name}: invalid Vulkan frame reply")
     seq, slot, width, height, offset, payload_bytes = map(int, reply[1:])
@@ -94,7 +98,6 @@ def trained_output(device):
 
 def exercise_reader(executable, caliper, session, device, frames):
     command = [executable, session.session, session.session_file, str(device.index)]
-    # Keep session details from child diagnostics out of the CTest log.
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0) as reader:
         try:
@@ -102,8 +105,10 @@ def exercise_reader(executable, caliper, session, device, frames):
             held = {}
             for name, tensor, options in frames:
                 held[name] = publish_frame(caliper, session, reader, name, tensor, options)
+            require(request(reader, "detach") == [b"detached"] and not session.attached(),
+                    "Vulkan source did not detach")
             for name, (segment, slot) in held.items():
-                require(segment.claims() == (slot, -1), f"{name}: claim lost before detach")
+                require(segment.claims() == (slot, -1), f"{name}: claim lost with the source")
 
             # communicate sends EOF and collects the reader after its teardown checks.
             try:

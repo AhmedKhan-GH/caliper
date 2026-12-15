@@ -21,7 +21,8 @@ public:
 
     // One outstanding request per view. The previous frame remains usable until
     // its replacement completes. No newer publication returns null with no error.
-    std::unique_ptr<VulkanSlotFrame> read(caliper_live::Source& source, uint64_t key,
+    std::unique_ptr<VulkanSlotFrame> read(const std::shared_ptr<caliper_live::Source>& source,
+        uint64_t key,
         void* stream, const VulkanSlotFrame* previous, bool readback, std::string& error);
 
 private:
