@@ -39,7 +39,7 @@ The server writes one JSON file with mode `0600` in `streams/` under the [Calipe
 The Caliper App `F4` session list reads `streams/` and displays each active stream with state `stream`. Caliper Viewer (`caliper-viewer`) does not list stream files. The app accepts a stream file only when all four checks pass:
 
 - The file belongs to the same user with no group or world read bits.
-- The host name matches. On Linux, the boot ID and the network namespace must also match.
+- The hostname matches the name of this computer. On Linux, the boot ID and the network namespace must also match.
 - On Linux, the server holds the file lock. On macOS, the process ID and start time identify a live process.
 - The link targets `127.0.0.1` on the recorded port.
 
