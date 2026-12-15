@@ -118,15 +118,17 @@ TEST_CASE("snapshot encoder: shutdown during a write ends it, and what waits ans
     auto a = request(encoder, "session:one", "api-1", std::make_shared<HeldResult>(gate, 1));
     gate.wait_started(1);
     auto b = request(encoder, "session:one", "api-2", std::make_shared<HeldResult>(gate, 2));
-    // The join waits for the write that runs, which ends when the gate opens.
+    // Shutdown takes the thread before it joins. Keep the first write blocked until
+    // then, or the writer can finish both jobs before shutdown starts.
     std::future<void> stopped = std::async(std::launch::async, [&] { encoder.shutdown(); });
+    while (encoder.running()) std::this_thread::yield();
     gate.release();
     stopped.get();
     CHECK_FALSE(encoder.running());
     CHECK(answer(*a)["result"]["n"] == 1);
     const json jb = answer(*b);
-    CHECK(jb["ok"] == false);
-    CHECK(jb["error"]["code"] == "command.shutdown");
+    REQUIRE(jb.at("ok") == false);
+    CHECK(jb.at("error").at("code") == "command.shutdown");
     // After the shutdown, a new request is answered at once without a thread.
     auto c = request(encoder, "session:one", "api-3", std::make_shared<HeldResult>(gate, 3));
     CHECK(answer(*c)["error"]["code"] == "command.shutdown");
