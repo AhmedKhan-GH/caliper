@@ -3,6 +3,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
+from weakref import ref
 
 
 _BLOCK_TRANSFORMER_LENS = """
@@ -174,15 +175,15 @@ def test_mnist_offers_the_untrained_probe_before_the_first_update(monkeypatch):
     assert not torch.equal(snapshots["probe.class_separation.logits"][0], snapshots["probe.class_separation.logits"][1])
 
 
-@pytest.mark.gpu
-def test_managed_cuda_mnist_refreshes_importable_probes(monkeypatch, tmp_path):
+@pytest.fixture
+def managed_cuda_mnist(monkeypatch, tmp_path):
     import torch
 
     if sys.platform != "linux" or not torch.cuda.is_available():
         pytest.skip("requires Linux CUDA")
 
     import caliper
-    from caliper import _producer, _publish
+    from caliper import _publish
     from caliper.examples import mnist
 
     inputs = torch.linspace(-0.4, 1.2, 2 * 28 * 28, device="cuda").reshape(2, 1, 28, 28)
@@ -195,7 +196,20 @@ def test_managed_cuda_mnist_refreshes_importable_probes(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CALIPER_RUN_DIR", str(tmp_path))
     monkeypatch.setattr(caliper._CTL, "n", 0)
+    monkeypatch.setattr(_publish, "_TENSORS", {})
+    monkeypatch.setattr(_publish, "_VERSIONS", {})
+    monkeypatch.setattr(_publish, "_VERSION", 0)
+    return mnist
 
+
+@pytest.mark.gpu
+def test_managed_cuda_mnist_refreshes_importable_probes(monkeypatch, managed_cuda_mnist):
+    import torch
+
+    import caliper
+    from caliper import _producer, _publish
+
+    mnist = managed_cuda_mnist
     publications = {}
     publish_many = _publish._publish_many
 
@@ -205,9 +219,6 @@ def test_managed_cuda_mnist_refreshes_importable_probes(monkeypatch, tmp_path):
             publications.setdefault(name, []).append((_producer.cuda_generation(tensor), tensor.cpu()))
 
     monkeypatch.setattr(_publish, "_publish_many", capture_publications)
-    monkeypatch.setattr(_publish, "_TENSORS", {})
-    monkeypatch.setattr(_publish, "_VERSIONS", {})
-    monkeypatch.setattr(_publish, "_VERSION", 0)
 
     offered = {}
     snapshots = []
@@ -256,3 +267,49 @@ def test_managed_cuda_mnist_refreshes_importable_probes(monkeypatch, tmp_path):
     assert torch.isnan(draws[0]).all()
     for step, tensor in enumerate(draws[1:]):
         assert torch.all(tensor[:, -1] == step)
+
+
+@pytest.mark.gpu
+def test_managed_cuda_mnist_releases_probes_when_watch_fails(monkeypatch, managed_cuda_mnist):
+    import torch
+
+    import caliper
+    from caliper import _programs, _publish
+
+    unrelated = torch.zeros(1)
+    replacement = torch.ones(1)
+    _publish.publish("unrelated", unrelated)
+    holders = []
+    allocate = _programs._cuda_empty
+    collect = _programs._collect_cuda
+    watch = caliper.watch
+    collected = []
+
+    def allocate_probe(*args, **kwargs):
+        holder = allocate(*args, **kwargs)
+        holders.append(ref(holder))
+        return holder
+
+    def start_watch(*args, **kwargs):
+        assert "probe.logits" in _publish._TENSORS
+        _publish.publish("probe.logits", replacement)
+        return watch(*args, **kwargs)
+
+    def collect_probes():
+        assert len(holders) == 4 and all(holder() is None for holder in holders)
+        assert set(_publish._TENSORS) == {"unrelated", "probe.logits"}
+        collect()
+        collected.append(True)
+
+    monkeypatch.setattr(_programs, "_cuda_empty", allocate_probe)
+    monkeypatch.setattr(_programs, "_collect_cuda", collect_probes)
+    monkeypatch.setattr(caliper, "offer", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(caliper, "watch", start_watch)
+
+    with pytest.raises(ValueError, match="pace must be finite and >= 0"):
+        managed_cuda_mnist.main(["--mode", "app", "--device", "cuda", "--pace", "-1"])
+
+    assert collected == [True]
+    assert set(_publish._VERSIONS) == {"unrelated", "probe.logits"}
+    torch.testing.assert_close(_publish._resolve("unrelated"), unrelated)
+    torch.testing.assert_close(_publish._resolve("probe.logits"), replacement)

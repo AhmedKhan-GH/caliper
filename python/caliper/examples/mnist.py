@@ -342,22 +342,23 @@ def _cuda_probe_copies(tensors: dict[str, torch.Tensor]) -> dict[str, torch.Tens
     """Give the desktop programs persistent, importable storage for their inputs."""
     from caliper import _programs
 
+    buffers = {}
     try:
         if not hasattr(_programs._producer_module(), "cuda_empty"):
             print("Caliper's producer does not support CUDA probe storage.", file=sys.stderr, flush=True)
             return None
-        buffers = {
-            name: _programs._cuda_empty(value.shape, dtype=value.dtype, device=value.device)
-            for name, value in tensors.items()
-        }
-    except _programs._Refused as exc:
+        for name, value in tensors.items():
+            buffers[name] = _programs._cuda_empty(value.shape, dtype=value.dtype, device=value.device)
+            buffers[name].copy_(value)
+    except BaseException as exc:
+        buffers.clear()
         _programs._collect_cuda()
+        if not isinstance(exc, _programs._Refused):
+            raise
         if exc.error["code"] != _programs.PROGRAM_UNAVAILABLE:
             raise RuntimeError(f"Caliper could not allocate CUDA probe storage. {exc}") from exc
         print(f"Caliper CUDA probe storage is unavailable. {exc}", file=sys.stderr, flush=True)
         return None
-    for name, value in tensors.items():
-        buffers[name].copy_(value)
     return buffers
 
 
@@ -606,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
         args.data_dir, args.batch_size, args.test_batch_size
     )
     probe_x, probe_y, proj = make_probe(test_set, args.probe_size, device)
-    from caliper._publish import _publish_many
+    from caliper._publish import _publish_many, _remove_versions
 
     # --8<-- [start:setup]
     model = Net().to(device)
@@ -633,25 +634,35 @@ def main(argv: list[str] | None = None) -> int:
         "probe.logits": probe_logits,
     }
     probe_buffers = None
-    if sys.platform == "linux" and device.type == "cuda" and args.mode == "app" and managed is not None:
-        # The offered Class Separation logits keep their initial values until the first subscriber.
-        probe_buffers = _cuda_probe_copies(publications)
-    _publish_many(probe_buffers if probe_buffers is not None else publications)
-    # Limit the number of offered digits without pooling across their identities.
-    pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
-    caliper.offer(_CLASS_PROBE_IMAGES_VIEW, pixels, dims=("digit", "pixel"),
-                  data_view={"budget": {"max_extent": max(pixels.shape)}})
-    labels = probe_labels[:LIMIT_MAX_EXTENT].unsqueeze(0)
-    caliper.offer(_CLASS_PROBE_LABELS_VIEW, labels, dims=("row", "digit"),
-                  data_view={"budget": {"max_extent": max(labels.shape)}})
-    logits = probe_logits[:LIMIT_MAX_EXTENT]
-    caliper.offer(_CLASS_PROBE_LOGITS_VIEW, logits, dims=("digit", "class"),
-                  data_view={"budget": {"max_extent": max(logits.shape)}})
+    startup_versions = {}
+    try:
+        if sys.platform == "linux" and device.type == "cuda" and args.mode == "app" and managed is not None:
+            # The offered Class Separation logits keep their initial values until the first subscriber.
+            probe_buffers = _cuda_probe_copies(publications)
+        _publish_many(probe_buffers if probe_buffers is not None else publications, versions=startup_versions)
+        # Limit the number of offered digits without pooling across their identities.
+        pixels = probe_images[:LIMIT_MAX_EXTENT].flatten(1)
+        caliper.offer(_CLASS_PROBE_IMAGES_VIEW, pixels, dims=("digit", "pixel"),
+                      data_view={"budget": {"max_extent": max(pixels.shape)}})
+        labels = probe_labels[:LIMIT_MAX_EXTENT].unsqueeze(0)
+        caliper.offer(_CLASS_PROBE_LABELS_VIEW, labels, dims=("row", "digit"),
+                      data_view={"budget": {"max_extent": max(labels.shape)}})
+        logits = probe_logits[:LIMIT_MAX_EXTENT]
+        caliper.offer(_CLASS_PROBE_LOGITS_VIEW, logits, dims=("digit", "class"),
+                      data_view={"budget": {"max_extent": max(logits.shape)}})
 
-    # --8<-- [start:watch]
-    watch = caliper.watch(model, optimizer, activations=args.watch_activations, groups=False,
-                          pace=args.pace)
-    # --8<-- [end:watch]
+        # --8<-- [start:watch]
+        watch = caliper.watch(model, optimizer, activations=args.watch_activations, groups=False,
+                              pace=args.pace)
+        # --8<-- [end:watch]
+    except BaseException:
+        _remove_versions(startup_versions)
+        if probe_buffers is not None:
+            from caliper import _programs
+
+            probe_buffers.clear()
+            _programs._collect_cuda()
+        raise
     # --8<-- [end:setup]
 
     run_kwargs = dict(
