@@ -133,6 +133,21 @@ caliper_ui::UiFrameInput make_audio_input(const std::string& slot = "speech_audi
 
 TEST_SUITE("ui_audio") {
 
+TEST_CASE("ui_audio: cached bytecode respects the current audio definitions") {
+    EnvGuard audio_env(caliper_env::kAudio);
+    const std::string source = "return { draw = function(_ctx: UiContext) audio.play() end }";
+    caliper_ui::UiVm vm;
+    audio_env.set("1");
+    REQUIRE_MESSAGE(vm.load(source), vm.diagnostic().message);
+
+    audio_env.unset();
+    CHECK_FALSE(vm.load(source));
+    CHECK(vm.diagnostic().code == caliper_codes::kPieceUiTypeError);
+
+    audio_env.set("1");
+    CHECK_MESSAGE(vm.load(source), vm.diagnostic().message);
+}
+
 TEST_CASE("off-by-default: audio global is nil at runtime and rejected by --!strict") {
     EnvGuard audio_env(caliper_env::kAudio);
     for (const char* mode : {static_cast<const char*>(nullptr), "0"}) {
