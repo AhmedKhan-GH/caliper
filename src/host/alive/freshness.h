@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -108,6 +109,7 @@ private:
         std::int64_t paused_shift_ns = 0;
         SourceRhythm rhythm;
         std::deque<std::int64_t> recent_steps;
+        std::int64_t empirical_every = 0;
     };
 
     ViewFreshness evaluate_record(const Record& rec,

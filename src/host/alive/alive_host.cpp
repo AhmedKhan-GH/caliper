@@ -682,10 +682,14 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
 
         ObservedViewStamp& rec = view_stamps_[key];
         const std::uint64_t prev_updates = rec.updates;
-        const bool step_changed = obs.step != kStampAbsent && obs.step != rec.step;
         const bool updates_changed = obs.updates > 0 && obs.updates != rec.updates;
-        std::uint64_t updates_delta = 1;
-        if (updates_changed || step_changed) {
+        const bool step_advanced =
+            obs.step != kStampAbsent && (rec.step == kStampAbsent || obs.step > rec.step);
+        const bool step_reset_on_update =
+            updates_changed && obs.step != kStampAbsent && rec.step != kStampAbsent && obs.step < rec.step;
+        if (updates_changed || step_advanced || step_reset_on_update ||
+            (rec.step == kStampAbsent && rec.wall_ns == kStampAbsent && has_step)) {
+            std::uint64_t updates_delta = 1;
             if (obs.updates > 0) {
                 if (prev_updates > 0 && obs.updates > prev_updates) {
                     updates_delta = obs.updates - prev_updates;
@@ -693,14 +697,16 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                 rec.updates = obs.updates;
             }
             if (obs.step != kStampAbsent) {
-                rec.step = obs.step;
-            } else if (has_step) {
+                if (rec.step == kStampAbsent || obs.step >= rec.step || step_reset_on_update) {
+                    rec.step = obs.step;
+                }
+            } else if (rec.step == kStampAbsent && has_step) {
                 rec.step = step;
             }
             rec.wall_ns = wall_now;
-        }
-        if (rec.step != kStampAbsent || rec.wall_ns != kStampAbsent) {
-            freshness_.observe_stamp(key, ViewStamp{rec.step, rec.wall_ns}, wall_now, updates_delta);
+            if (rec.step != kStampAbsent || rec.wall_ns != kStampAbsent) {
+                freshness_.observe_stamp(key, ViewStamp{rec.step, rec.wall_ns}, wall_now, updates_delta);
+            }
         }
 
         if (obs.updates > 0) {
@@ -771,6 +777,13 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         const std::string pkey = "live:program." + ps.id;
         program_every_map[pkey] = std::max<std::int64_t>(program_every_map[pkey], ev);
     }
+
+    auto clear_bound_panels = [&]() {
+        for (const std::string& old_panel_id : last_bound_panel_ids_) {
+            freshness_.bind_panel_sources(old_panel_id, {});
+        }
+        last_bound_panel_ids_.clear();
+    };
 
     const bool freshness_active = attached || (has_step && !eff_managed_id.empty());
     if (freshness_active && in.session) {
@@ -849,8 +862,11 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                     }
                     freshness_.set_source_rhythm(source_key, rhythm);
 
-                    ViewStamp vs;
-                    bool stamped_from_history = false;
+                    // Merge StepHistory and Catalog stamps directly into the single canonical
+                    // view_stamps_[source_key] entry so wire observations and blueprint queries
+                    // never ping-pong or overwrite paused wall-clock shifts across frames.
+                    ObservedViewStamp& srec = view_stamps_[source_key];
+                    bool canonical_changed = false;
                     if (history_matches_current_run) {
                         std::optional<std::int64_t> hist_step;
                         for (const std::string& sid : rs.source_ids) {
@@ -873,69 +889,54 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
                                 hist_step = ev->step;
                             }
                         }
-                        if (hist_step.has_value()) {
-                            ObservedViewStamp& srec = view_stamps_["hist:" + source_key];
-                            if (srec.step != *hist_step || srec.wall_ns == kStampAbsent) {
-                                srec.step = *hist_step;
-                                const auto wvit = view_stamps_.find(source_key);
-                                if (wvit != view_stamps_.end() && wvit->second.step == *hist_step &&
-                                    wvit->second.wall_ns != kStampAbsent) {
-                                    srec.wall_ns = wvit->second.wall_ns;
-                                } else {
-                                    srec.wall_ns = wall_now;
-                                }
-                            }
-                            vs.step = srec.step;
-                            vs.wall_ns = srec.wall_ns;
-                            stamped_from_history = true;
+                        if (hist_step.has_value() &&
+                            (srec.step == kStampAbsent || *hist_step > srec.step)) {
+                            srec.step = *hist_step;
+                            srec.wall_ns = wall_now;
+                            canonical_changed = true;
                         }
                     }
-                    const auto vit = view_stamps_.find(source_key);
-                    if (vit != view_stamps_.end()) {
-                        if (!vs.has_step() ||
-                            (vit->second.step != kStampAbsent && vit->second.step > vs.step)) {
-                            vs.step = vit->second.step;
-                            vs.wall_ns = vit->second.wall_ns;
-                            stamped_from_history = false;
-                        } else if (!vs.has_wall() && vit->second.wall_ns != kStampAbsent) {
-                            vs.wall_ns = vit->second.wall_ns;
-                        }
-                    }
-                    if (!vs.has_step() && rs.catalog_id != source_key) {
+                    if (srec.step == kStampAbsent && rs.catalog_id != source_key) {
                         const auto cvit = view_stamps_.find(rs.catalog_id);
-                        if (cvit != view_stamps_.end()) {
-                            vs.step = cvit->second.step;
-                            vs.wall_ns = cvit->second.wall_ns;
+                        if (cvit != view_stamps_.end() && cvit->second.step != kStampAbsent) {
+                            srec.step = cvit->second.step;
+                            srec.wall_ns = cvit->second.wall_ns;
+                            canonical_changed = true;
                         }
                     }
-
-                    auto desc = catalog.describe(source_key);
-                    if (!desc.entry && rs.catalog_id != source_key) {
-                        desc = catalog.describe(rs.catalog_id);
-                    }
-                    if (desc.entry && desc.entry->updated_at && !desc.entry->updated_at->empty()) {
-                        if (const auto parsed_ns = parse_utc_iso8601_ns(*desc.entry->updated_at)) {
-                            if (!vs.has_wall() || (!stamped_from_history && *parsed_ns > vs.wall_ns)) {
-                                vs.wall_ns = *parsed_ns;
+                    if (srec.wall_ns == kStampAbsent) {
+                        auto desc = catalog.describe(source_key);
+                        if (!desc.entry && rs.catalog_id != source_key) {
+                            desc = catalog.describe(rs.catalog_id);
+                        }
+                        if (desc.entry && desc.entry->updated_at && !desc.entry->updated_at->empty()) {
+                            if (const auto parsed_ns = parse_utc_iso8601_ns(*desc.entry->updated_at)) {
+                                srec.wall_ns = *parsed_ns;
+                                canonical_changed = true;
                             }
                         }
+                        if (srec.step != kStampAbsent && srec.wall_ns == kStampAbsent) {
+                            srec.wall_ns = wall_now;
+                            canonical_changed = true;
+                        }
                     }
-                    if (vs.has_step() && !vs.has_wall()) {
-                        vs.wall_ns = wall_now;
-                    }
-                    if (vs.has_step() || vs.has_wall()) {
-                        freshness_.observe_stamp(source_key, vs, wall_now);
+                    if (canonical_changed && (srec.step != kStampAbsent || srec.wall_ns != kStampAbsent)) {
+                        freshness_.observe_stamp(source_key, ViewStamp{srec.step, srec.wall_ns}, wall_now, 1);
                     }
                     panel_source_keys.push_back(source_key);
                 }
 
                 freshness_.bind_panel_sources(panel.id, panel_source_keys);
             }
+        } else {
+            clear_bound_panels();
         }
         set_panel_header_freshness_fn(&AliveHost::query_singleton_panel_freshness);
     } else if (freshness_active) {
+        clear_bound_panels();
         set_panel_header_freshness_fn(&AliveHost::query_singleton_panel_freshness);
     } else {
+        clear_bound_panels();
         set_panel_header_freshness_fn(nullptr);
     }
 

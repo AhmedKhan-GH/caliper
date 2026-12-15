@@ -150,7 +150,7 @@ public:
     // Active or pending run.eval wire/alias request ID on `eval_key`
     // ("owned:<52-hex>", "<key>", or ""), or 0 when the evaluation lane is idle.
     uint32_t eval_in_flight_request(std::string_view eval_key) const {
-        const auto it = eval_lanes_.find(std::string(eval_key));
+        const auto it = eval_lanes_.find(eval_key);
         if (it == eval_lanes_.end()) return 0;
         if (it->second.in_flight != 0) return it->second.in_flight;
         if (it->second.pending.has_value()) {
@@ -204,7 +204,7 @@ private:
     uint32_t text_epoch_ = 0;
     std::map<uint32_t, std::string> runs_;     // run request -> action
     std::map<uint32_t, std::pair<std::string, ControlReply>> interpretations_;
-    std::map<std::string, EvalLane> eval_lanes_;   // by key; a key with nothing in flight has no lane
+    std::map<std::string, EvalLane, std::less<>> eval_lanes_;   // by key; a key with nothing in flight has no lane
     uint32_t next_eval_alias_id_ = 0x80000000u;
     std::map<uint32_t, uint32_t> eval_aliases_;
     std::deque<uint32_t> eval_alias_order_;

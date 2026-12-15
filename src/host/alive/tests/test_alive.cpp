@@ -5,6 +5,7 @@
 #include "pages/view_loading.h"
 
 #include "device_query.h"
+#include "live/live_controls.h"
 #include "live/live_source.h"
 #include "metrics_store.h"
 #include "ui/sternbild_fonts.h"
@@ -25,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -642,7 +644,7 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
     }
     CHECK(estimate_step_interval(shifted_rhythm, 1) == 3);
 
-    // Coalesced wire updates subdivide step span across updates_delta.
+    // Coalesced wire updates subdivide step span across updates_delta, including bursts > 20 updates.
     {
         FreshnessTracker coalesced;
         const std::int64_t t0 = 1'765'000'200LL * kNsPerSec;
@@ -654,6 +656,76 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         CHECK_FALSE(cf.is_behind);  // 13 - 10 = 3 <= 2 * 2 = 4
         CHECK(coalesced.evaluate("live:robust.natural", t0 + 2 * kNsPerSec, FreshnessRunContext{true, false, 15})
                   .is_behind);  // 15 - 10 = 5 > 4
+
+        // Burst of 77 per-step updates in one UI frame (step 213 -> 290, updates_delta = 77) must keep cadence 1.
+        coalesced.observe_stamp("live:conv1.filters", ViewStamp{213, t0}, t0, 1);
+        coalesced.observe_stamp("live:conv1.filters", ViewStamp{290, t0 + kNsPerSec}, t0 + kNsPerSec, 77);
+        const ViewFreshness burst_f =
+            coalesced.evaluate("live:conv1.filters", t0 + kNsPerSec, FreshnessRunContext{true, false, 290});
+        CHECK(burst_f.expected_cadence == 1);
+        CHECK_FALSE(coalesced.evaluate("live:conv1.filters", t0 + kNsPerSec, FreshnessRunContext{true, false, 292})
+                        .is_behind);
+        CHECK(coalesced.evaluate("live:conv1.filters", t0 + 2 * kNsPerSec, FreshnessRunContext{true, false, 293})
+                  .is_behind);
+
+        // observe_step_history preserves all 20 loaded intervals even if stamp.step lags steps.back() by 1.
+        coalesced.observe_stamp("live:series_lag", ViewStamp{39, t0}, t0, 1);
+        std::vector<std::int64_t> hist_steps;
+        for (std::int64_t s = 0; s <= 40; s += 2) hist_steps.push_back(s);
+        coalesced.observe_step_history("live:series_lag", hist_steps);
+        const ViewFreshness lag_f =
+            coalesced.evaluate("live:series_lag", t0, FreshnessRunContext{true, false, 42});
+        CHECK(lag_f.expected_cadence == 2);
+        CHECK_FALSE(lag_f.is_behind);
+
+        // Extreme INT64_MIN + 1 .. INT64_MAX boundaries never overflow under UBSan.
+        coalesced.observe_stamp(
+            "live:extreme", ViewStamp{std::numeric_limits<std::int64_t>::min() + 1, t0}, t0, 1);
+        coalesced.observe_stamp(
+            "live:extreme", ViewStamp{std::numeric_limits<std::int64_t>::max(), t0 + kNsPerSec}, t0 + kNsPerSec, 4);
+        const ViewFreshness ext_f = coalesced.evaluate(
+            "live:extreme", t0 + kNsPerSec, FreshnessRunContext{true, false, std::numeric_limits<std::int64_t>::max()});
+        CHECK(ext_f.has_data);
+        CHECK_FALSE(ext_f.is_behind);
+    }
+
+    // Direct RunControls::eval_in_flight_request check on live_controls.h.
+    {
+        struct FakeEvalSource final : caliper_live::Source {
+            uint32_t next_id = 41;
+            const char* label() const override { return "fake"; }
+            bool producer_alive() const override { return true; }
+            bool supports_interpretation() const override { return true; }
+            std::vector<caliper_live::ViewInfo> views() override { return {}; }
+            bool take_snapshot(uint64_t, caliper_live::TakenSnapshot*) override { return false; }
+            bool take_series(uint64_t, caliper_live::TakenSeries*) override { return false; }
+            uint32_t send_control(const char*, const std::string&, const caliper_net::Json&, uint32_t,
+                                  std::string*) override {
+                return next_id++;
+            }
+        };
+        FakeEvalSource fake_src;
+        caliper_live::RunControls rc;
+        rc.update(&fake_src, 1'000'000ULL);
+        CHECK(rc.eval_in_flight_request("owned:lane123") == 0u);
+
+        caliper_net::Json params = caliper_net::Json::object();
+        params.set("reply", "scores");
+        params.set("key", "lane123");
+        params.set("eval_id", "0123456789abcdef0123456789abcdef");
+        caliper_net::Json values = caliper_net::Json::array();
+        values.push(1.0);
+        params.set("values", values);
+        caliper_net::Json shape = caliper_net::Json::array();
+        shape.push(1);
+        params.set("shape", shape);
+
+        const caliper_net::Json sent = rc.interpret("run.eval", params, 0);
+        CHECK(sent.find("error") == nullptr);
+        CHECK(rc.eval_in_flight_request("owned:lane123") == 41u);
+        CHECK(rc.eval_in_flight_request("owned:other") == 0u);
+        rc.reset();
+        CHECK(rc.eval_in_flight_request("owned:lane123") == 0u);
     }
 
     // Part B: End-to-end Session + AliveHost verification of all four STATUS.md cases.
@@ -964,6 +1036,48 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
         host.sync(in);
         CHECK_FALSE(query_panel_header_freshness("digit_selector")->is_behind);
         CHECK_FALSE(query_panel_header_freshness("morph_stage")->is_behind);
+
+        // Runtime ProgramStatus::every override (e.g. script scaled cadence to every = 8):
+        // trailing by 15 steps (111 - 96 <= 2 * 8 = 16) stays healthy; +17 steps turns gold.
+        caliper_builder::ProgramStatus ps_meta;
+        ps_meta.id = "probe_digit_meta";
+        ps_meta.state = "running";
+        ps_meta.every_min = 5;
+        ps_meta.every = 8;
+        in.program_statuses = {ps_meta};
+        in.live_step = 111;
+        in.live_views[0].step = 111;
+        in.live_views[0].updates = 111;
+        in.live_views[1].step = 111;
+        in.live_views[1].updates = 111;
+        host.sync(in);
+        CHECK_FALSE(query_panel_header_freshness("digit_selector")->is_behind);
+
+        in.wall_now_ns += 2 * kNsPerSec;
+        in.live_step = 113;  // 113 - 96 = 17 > 16
+        in.live_views[0].step = 113;
+        in.live_views[0].updates = 113;
+        in.live_views[1].step = 113;
+        in.live_views[1].updates = 113;
+        host.sync(in);
+        CHECK(query_panel_header_freshness("digit_selector")->is_behind);
+
+        // Pause and resume across AliveHost::sync must preserve frozen age without dual-stamp reset.
+        const std::int64_t t_before_pause = in.wall_now_ns;
+        const auto pre_pause_age = query_panel_header_freshness("digit_selector")->age_text;
+        in.live_run_state = "paused";
+        host.sync(in);
+        in.wall_now_ns = t_before_pause + 45 * kNsPerSec;
+        host.sync(in);
+        CHECK_FALSE(query_panel_header_freshness("digit_selector")->is_behind);
+        CHECK(query_panel_header_freshness("digit_selector")->age_text.empty());
+
+        in.live_run_state = "running";
+        host.sync(in);
+        host.sync(in);  // Second consecutive frame verifies zero dual-stamp ping-pong!
+        CHECK(query_panel_header_freshness("digit_selector")->is_behind);
+        CHECK(query_panel_header_freshness("digit_selector")->age_text == pre_pause_age);
+        in.program_statuses.clear();
     }
 
     // ---- Case 3 first, then Case 2: also proves switching from Spatial Robustness (bound probe_scores)
@@ -1149,6 +1263,20 @@ TEST_CASE("alive freshness: VictoriaMetrics update-rhythm rule and all four STAT
             CHECK(pool_f->step_text == "step 290");
             CHECK(pool_f->age_text.empty());
         }
+
+        // Verify conv1.filters kept cadence 1 across the 77-update burst: if conv1.filters stalls at 290
+        // while run_step reaches 293 (gap 3 > 2), pool_inspector turns behind immediately!
+        in.wall_now_ns = t_stroke + 6 * kNsPerSec;
+        in.live_step = 293;
+        host.sync(in);
+        CHECK(query_panel_header_freshness("pool_inspector")->is_behind);
+        CHECK(query_panel_header_freshness("pool_inspector")->step_text == "step 290");
+
+        // Restore conv1.filters to caught-up step 290 before testing stalled on-demand run.eval.
+        in.wall_now_ns = t_stroke + 5 * kNsPerSec;
+        in.live_step = 290;
+        host.sync(in);
+        CHECK_FALSE(query_panel_header_freshness("pool_inspector")->is_behind);
 
         // Now user submits a new stroke run.eval (request 77) at step 290 that stalls unanswered past step 293.
         in.in_flight_eval_requests = {{single_lane, 77u}};

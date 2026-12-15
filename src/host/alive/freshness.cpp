@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <limits>
 
 namespace caliper_alive {
@@ -135,21 +136,62 @@ void record_step_observation(std::deque<std::int64_t>& recent,
                              std::uint64_t updates_delta) {
     if (new_step == kStampAbsent) return;
     if (prev_step != kStampAbsent && new_step > prev_step && updates_delta > 1) {
-        const std::int64_t step_span = safe_nonneg_diff(new_step, prev_step);
-        const std::uint64_t capped_updates =
-            std::min<std::uint64_t>(updates_delta, kVictoriaMetricsIntervalWindow);
-        const std::int64_t sub_count =
-            std::min<std::int64_t>(static_cast<std::int64_t>(capped_updates), step_span);
-        if (sub_count > 1 && prev_step <= std::numeric_limits<std::int64_t>::max() - step_span) {
-            for (std::int64_t k = 1; k <= sub_count; ++k) {
-                const std::int64_t interp_step = prev_step + (step_span / sub_count) * k +
-                                                 ((step_span % sub_count) * k) / sub_count;
-                append_step_sample(recent, interp_step);
+        const std::uint64_t u_span =
+            static_cast<std::uint64_t>(new_step) - static_cast<std::uint64_t>(prev_step);
+        const std::uint64_t total_sub = std::min<std::uint64_t>(updates_delta, u_span);
+        if (total_sub > 1) {
+            const std::size_t emit_intervals =
+                static_cast<std::size_t>(std::min<std::uint64_t>(total_sub, kVictoriaMetricsIntervalWindow));
+            const std::uint64_t q = u_span / total_sub;
+            const std::uint64_t r = u_span % total_sub;
+            std::int64_t tail_points[kMaxRecentSteps];
+            tail_points[emit_intervals] = new_step;
+            std::uint64_t u_cur = static_cast<std::uint64_t>(new_step);
+            std::uint64_t rem_acc = 0;
+            for (std::size_t j = emit_intervals; j > 0; --j) {
+                std::uint64_t step_back = q;
+                if (r > 0) {
+                    if (rem_acc >= total_sub - r) {
+                        rem_acc -= (total_sub - r);
+                        ++step_back;
+                    } else {
+                        rem_acc += r;
+                    }
+                }
+                u_cur -= step_back;
+                std::int64_t pt = 0;
+                std::memcpy(&pt, &u_cur, sizeof(pt));
+                tail_points[j - 1] = pt;
+            }
+            for (std::size_t j = 0; j <= emit_intervals; ++j) {
+                append_step_sample(recent, tail_points[j]);
             }
             return;
         }
     }
     append_step_sample(recent, new_step);
+}
+
+std::int64_t compute_empirical_interval_from_deque(const std::deque<std::int64_t>& recent) {
+    if (recent.size() < 2) return 0;
+    std::int64_t deltas[kVictoriaMetricsIntervalWindow];
+    std::size_t count = 0;
+    std::int64_t prev = kStampAbsent;
+    for (std::int64_t s : recent) {
+        if (s == kStampAbsent) continue;
+        if (prev != kStampAbsent && s > prev && count < kVictoriaMetricsIntervalWindow) {
+            deltas[count++] = safe_nonneg_diff(s, prev);
+        }
+        if (prev == kStampAbsent || s > prev) {
+            prev = s;
+        }
+    }
+    if (count == 0) return 0;
+    std::sort(deltas, deltas + count);
+    const std::size_t idx = std::min(
+        count - 1,
+        static_cast<std::size_t>(static_cast<double>(count) * kVictoriaMetricsIntervalQuantile));
+    return std::max<std::int64_t>(1, deltas[idx]);
 }
 
 }  // namespace
@@ -294,6 +336,7 @@ void FreshnessTracker::observe_stamp(std::string_view view_id,
         }
         rec.paused_shift_ns = 0;
         append_step_sample(rec.recent_steps, stamp.step);
+        rec.empirical_every = compute_empirical_interval_from_deque(rec.recent_steps);
         records_.emplace(std::string(view_id), std::move(rec));
         return;
     }
@@ -312,6 +355,7 @@ void FreshnessTracker::observe_stamp(std::string_view view_id,
         }
         rec.paused_shift_ns = 0;
         record_step_observation(rec.recent_steps, prev_step, stamp.step, updates_delta);
+        rec.empirical_every = compute_empirical_interval_from_deque(rec.recent_steps);
     }
 }
 
@@ -340,12 +384,14 @@ void FreshnessTracker::observe_step_history(std::string_view view_id,
         for (std::size_t i = first_idx; i < increasing.size(); ++i) {
             rec.recent_steps.push_back(increasing[i]);
         }
-        if (rec.has_data && rec.stamp.has_step()) {
+        if (rec.has_data && rec.stamp.has_step() &&
+            (rec.recent_steps.empty() || rec.stamp.step > rec.recent_steps.back())) {
             append_step_sample(rec.recent_steps, rec.stamp.step);
         }
     } else {
         append_step_sample(rec.recent_steps, increasing.front());
     }
+    rec.empirical_every = compute_empirical_interval_from_deque(rec.recent_steps);
 }
 
 void FreshnessTracker::observe_utc(std::string_view view_id,
@@ -490,8 +536,7 @@ ViewFreshness FreshnessTracker::evaluate_record(const Record& rec,
             }
         }
     } else {
-        const std::vector<std::int64_t> steps_vec(rec.recent_steps.begin(), rec.recent_steps.end());
-        const std::int64_t empirical = estimate_step_interval(steps_vec, declared);
+        const std::int64_t empirical = rec.empirical_every > 0 ? rec.empirical_every : declared;
         out.expected_cadence = std::max(declared, empirical);
         if (run.run_running && !is_paused && run.run_step.has_value() &&
             out.step != kStampAbsent && *run.run_step > out.step) {
