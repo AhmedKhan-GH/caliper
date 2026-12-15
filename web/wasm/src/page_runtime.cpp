@@ -500,7 +500,6 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
     if (applied.reload_pieces) p.runtime.clear_blueprint();
     if (applied.blueprint) {
         ++p.blueprints;
-        p.notices.clear();
         // Another instrument starts its own load, as the app's page selects one when its instrument changes.
         if (p.mirror.instrument() != p.load_instrument) {
             p.load = caliper_host::ProjectLoading{};
@@ -512,6 +511,7 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         p.runtime.clear_layout_override();
     }
     if (applied.blueprint || applied.reload_pieces) {
+        p.notices.clear();
         const auto& blueprint = p.mirror.blueprint();
         if (blueprint) p.runtime.set_blueprint(*blueprint);
         else p.runtime.clear_blueprint();
@@ -520,10 +520,8 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         p.load = caliper_host::ProjectLoading{};
         p.runtime.reset_data_scope();
     }
-    if (applied.frame) {
-        ++p.frames_applied;
-        sync_notices(p);
-    }
+    if (applied.frame) ++p.frames_applied;
+    if (applied.frame || applied.reload_pieces) sync_notices(p);
     if (caliper_audio::enabled() && (applied.frame || was_open != p.mirror.open_in_app()))
         p.audio.bind(audio);
     p.last_decode_ms = t1 - t0;

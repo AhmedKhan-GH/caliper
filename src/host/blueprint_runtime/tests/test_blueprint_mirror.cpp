@@ -314,6 +314,7 @@ TEST_CASE("mirror: the pieces that the blueprint pins answer as the folder form,
     BlueprintMirror m;
     cb::PageSnapshot s = snapshot(kInstrument, 50);
     s.pieces = {{"broken", 1, "", {}, cb::Error("piece.bad_manifest", "The piece's folder has no piece.toml.", "")}};
+    s.frame->notices["p"] = {"run.start", cb::Error("run.busy", "A run is active.", "")};
     REQUIRE(m.apply(std::move(s)).why.empty());
     CHECK(m.pieces().find("broken", 1).error.code == "piece.bad_manifest");
     CHECK(m.pieces().find("absent", 1).error.code == "piece.not_found");
@@ -326,6 +327,8 @@ TEST_CASE("mirror: the pieces that the blueprint pins answer as the folder form,
     REQUIRE(change.why.empty());
     CHECK_FALSE(change.blueprint);
     CHECK(change.reload_pieces);
+    CHECK_FALSE(change.frame);
+    CHECK(m.notices().at("p").error.code == "run.busy");
     CHECK(m.pieces().find("broken", 1).error.code == "piece.hash_mismatch");
 
     cb::PageSnapshot gone;
@@ -336,6 +339,7 @@ TEST_CASE("mirror: the pieces that the blueprint pins answer as the folder form,
     CHECK_FALSE(m.blueprint());
     CHECK_FALSE(m.open_in_app());
     CHECK(m.frame_version().empty());
+    CHECK(m.notices().empty());
     CHECK(m.pieces().find("broken", 1).error.code == "piece.not_found");
     // A frame without its blueprint is refused.
     cb::PageSnapshot frame_only = snapshot(kInstrument, 60);
