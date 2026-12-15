@@ -162,15 +162,17 @@ return {
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width: 960, height: 650 });
   await openBlueprint(page, id);
-  // The next draw can expose only Stop. Read the scene from the ready frame.
+  // A frame that waits for GPU uploads can count scenes before it publishes their input rectangles.
   const scene = await page.waitForFunction((selector) => {
     const facts = (window as any).caliperBlueprint?.debugState().page;
     const ui = facts?.uiPieces?.gpu_marks;
-    if (!ui || ui.running || ui.stopped || ui.sceneViewsDrawn !== 2 || ui.errorCard) return null;
-    const c = document.querySelector<HTMLCanvasElement>(selector)!;
-    const b = c.getBoundingClientRect();
-    const widget = ui.widgets.find((w: any) => w.kind === 'scene');
-    return { x: b.left + widget.rect[0], y: b.top + widget.rect[1], w: widget.rect[2], h: widget.rect[3] };
+    if (ui?.state !== 'ready' || !ui.published || ui.sceneViewsDrawn !== 2) return null;
+    const front = ui.widgets.find((w: any) => w.kind === 'scene' && w.label === 'front');
+    const canvas = document.querySelector<HTMLCanvasElement>(selector);
+    if (!front || !canvas) return null;
+    const box = canvas.getBoundingClientRect();
+    const [x, y, w, h] = front.rect;
+    return { x: box.left + x, y: box.top + y, w, h };
   }, PAGE_CANVAS, { timeout: 90_000 });
   const rect = (await scene.jsonValue())!;
   await scene.dispose();
