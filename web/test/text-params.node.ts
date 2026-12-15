@@ -7,6 +7,7 @@ import './interpretation.node.js';
 import './interventions.node.js';
 import './socket.node.js';
 import './controls-text.node.js';
+import './audio-codec.node.js';
 
 test('Free-text values preserve exact UTF-8 bytes through metadata and controls', () => {
   for (const value of ['', 'x'.repeat(1025), 'x'.repeat(4096), 'é'.repeat(2048), '😀'.repeat(1024), '\ufefftext\n']) {

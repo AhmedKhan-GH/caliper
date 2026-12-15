@@ -657,6 +657,14 @@ static inline uint32_t caliper_net_align(uint32_t n) {
 #define CALIPER_NET_INTERPRET_MAX_BYTES 262144u
 #define CALIPER_NET_INTERPRET_STRING_MAX 4096u
 
+/* 3.2 draft, audio live view kind (frames-first little-endian float32 PCM). */
+#define CALIPER_NET_CAP_AUDIO            "audio"
+#define CALIPER_NET_KIND_AUDIO           9
+#define CALIPER_NET_AUDIO_MIN_RATE_HZ    8000u
+#define CALIPER_NET_AUDIO_MAX_RATE_HZ    192000u
+#define CALIPER_NET_AUDIO_MAX_CHANNELS   2u
+#define CALIPER_NET_AUDIO_MAX_FRAMES     16760832u
+
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif

@@ -45,6 +45,7 @@ public:
     void close(AppSession& session);
     void connect(AppSession& session, caliper_live::Attachment& live,
                  caliper_live::AppProgramHost& programs, const std::string& run);
+    void detach(caliper_live::Attachment& live);
     void refresh_retention(caliper_live::AppProgramHost& programs);
     void restore(const std::string& run);
     // The names of a live view's dims ("live:attn": layer, query, key), one

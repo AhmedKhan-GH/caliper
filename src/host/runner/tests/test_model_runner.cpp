@@ -19,6 +19,7 @@
 #include "../../../app_paths.h"
 #include "../../../caliper_codes.gen.h"
 #include "../../env_gen.h"
+#include "live/probe_history_series.h"
 #include "runner/child_process.h"
 #include "runner/model_runner.h"
 #include "runner/run_connection.h"
@@ -1515,12 +1516,47 @@ TEST_CASE("runner: RunConnection subscribes to heatmap and image views and keeps
     caliper_net::ConnId peer = 0;
     bool hello_has_timelines = false;
     std::map<std::string, wire::Subscribe> subs;
+    std::vector<std::uint32_t> unsubscribed;
     std::uint32_t pong = 0;
+    const std::string prefix = "probe.class_separation.logits_history.";
+    const std::vector<std::string> ordinary{prefix + "summary", prefix + "512.0", prefix + "64.0", prefix + "64.1"};
+    std::vector<std::string> probe_columns;
+    for (std::size_t col = 0; col < caliper_live::kProbeClasses; ++col)
+        probe_columns.push_back(prefix + "128." + std::to_string(col));
 
     const auto send = [&](const wire::Message& message) {
         std::vector<std::uint8_t> bytes;
         REQUIRE(wire::encode(message, &bytes));
         REQUIRE(server.send(peer, bytes.data(), bytes.size()));
+    };
+    const auto send_views = [&](bool step_listed) {
+        wire::Views views;
+        views.session = "snap-fixture";
+        const auto add_view = [&](const std::string& name, int64_t kind) {
+            caliper_net::Json v = caliper_net::Json::object();
+            v.set("id", views.views.size() + 1);
+            v.set("name", name);
+            v.set("kind", kind);
+            v.set("sources", caliper_net::Json::array());
+            views.views.push(std::move(v));
+        };
+        add_view("loss", CALIPER_NET_KIND_SERIES);
+        add_view("lora_norms", CALIPER_NET_KIND_HEATMAP);
+        add_view("sample", CALIPER_NET_KIND_IMAGE);
+        for (const auto& name : ordinary) add_view(name, CALIPER_NET_KIND_SERIES);
+        for (const auto& name : probe_columns) add_view(name, CALIPER_NET_KIND_SERIES);
+        if (step_listed) {
+            views.timelines = caliper_net::Json::array();
+            caliper_net::Json step = caliper_net::Json::object();
+            step.set("name", "step");
+            step.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
+            caliper_net::Json time = caliper_net::Json::object();
+            time.set("name", "time");
+            time.set("kind", CALIPER_NET_TIMELINE_TIME);
+            views.timelines.push(std::move(step));
+            views.timelines.push(std::move(time));
+        }
+        send(views);
     };
     const auto pump = [&] {
         connection.poll(0);
@@ -1540,36 +1576,11 @@ TEST_CASE("runner: RunConnection subscribes to heatmap and image views and keeps
                 welcome.control = true;
                 send(welcome);
 
-                caliper_net::Json views_json = caliper_net::Json::array();
-                auto add_view = [&](std::uint64_t id, const char* name, int64_t kind) {
-                    caliper_net::Json v = caliper_net::Json::object();
-                    v.set("id", id);
-                    v.set("name", name);
-                    v.set("kind", kind);
-                    v.set("sources", caliper_net::Json::array());
-                    views_json.push(std::move(v));
-                };
-                add_view(1, "loss", CALIPER_NET_KIND_SERIES);
-                add_view(2, "lora_norms", CALIPER_NET_KIND_HEATMAP);
-                add_view(3, "sample", CALIPER_NET_KIND_IMAGE);
-
-                caliper_net::Json timelines = caliper_net::Json::array();
-                caliper_net::Json t0 = caliper_net::Json::object();
-                t0.set("name", "step");
-                t0.set("kind", CALIPER_NET_TIMELINE_SEQUENCE);
-                caliper_net::Json t1 = caliper_net::Json::object();
-                t1.set("name", "time");
-                t1.set("kind", CALIPER_NET_TIMELINE_TIME);
-                timelines.push(std::move(t0));
-                timelines.push(std::move(t1));
-
-                wire::Views views;
-                views.session = "snap-fixture";
-                views.views = std::move(views_json);
-                views.timelines = std::move(timelines);
-                send(views);
+                send_views(true);
             } else if (const auto* sub = std::get_if<wire::Subscribe>(&message)) {
                 subs[sub->view] = *sub;
+            } else if (const auto* unsub = std::get_if<wire::Unsubscribe>(&message)) {
+                unsubscribed.push_back(unsub->sub);
             } else if (const auto* reply = std::get_if<wire::Pong>(&message)) {
                 pong = reply->nonce;
             }
@@ -1586,7 +1597,11 @@ TEST_CASE("runner: RunConnection subscribes to heatmap and image views and keeps
         until([&] { return pong == nonce; });
     };
 
-    until([&] { return subs.size() == 3; });
+    until([&] { return subs.count("loss") != 0; });
+    sync_wire(7);
+    CHECK(subs.size() == 3 + ordinary.size());
+    for (const auto& name : ordinary) REQUIRE(subs.count(name) == 1);
+    for (const auto& name : probe_columns) CHECK(subs.count(name) == 0);
     CHECK(hello_has_timelines);
     REQUIRE(subs.count("loss") == 1);
     REQUIRE(subs.count("lora_norms") == 1);
@@ -1709,6 +1724,39 @@ TEST_CASE("runner: RunConnection subscribes to heatmap and image views and keeps
         CHECK(hm.history[1].step == 60);
         CHECK(connection.snapshot_history_bytes() == 64);
     }
+    const auto send_series = [&](const std::string& name) {
+        const float value = 3.5f;
+        wire::Series s;
+        s.sub = subs.at(name).sub;
+        s.view = name;
+        s.total = 1;
+        s.stamp_ns = 1000;
+        s.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, &value, sizeof value);
+        send(s);
+    };
+    for (const auto& name : ordinary) send_series(name);
+    sync_wire(8);
+    for (const auto& name : ordinary) {
+        REQUIRE(connection.series().count(name) == 1);
+        CHECK(connection.series().at(name).values == std::vector<float>{3.5f});
+    }
+
+    send_views(false);
+    sync_wire(9);
+    for (const auto& name : probe_columns) REQUIRE(subs.count(name) == 1);
+    send_series(probe_columns.front());
+    sync_wire(10);
+    REQUIRE(connection.series().count(probe_columns.front()) == 1);
+
+    send_views(true);
+    send_series(probe_columns.front());  // A sample for the previous subscription can still arrive.
+    sync_wire(11);
+    CHECK(unsubscribed.size() == probe_columns.size());
+    for (const auto& name : probe_columns) {
+        CHECK(std::find(unsubscribed.begin(), unsubscribed.end(), subs.at(name).sub) != unsubscribed.end());
+        CHECK(connection.series().count(name) == 0);
+    }
+    for (const auto& name : ordinary) CHECK(connection.series().count(name) == 1);
     connection.close();
 }
 

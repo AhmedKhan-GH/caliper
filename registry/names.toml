@@ -293,6 +293,7 @@ allowed_exceptions = [
     "CALIPER_WORKSPACE",
     "CALIPER_CHROMELESS",
     "CALIPER_API",
+    "CALIPER_AUDIO",
     "CALIPER_CMAKE",
     "CALIPER_RENDERER",
     "CALIPER_SESSION",

@@ -388,6 +388,7 @@ std::vector<std::string> kept_catalog_ids(const StepHistory& history) {
 struct StepHistory::Impl {
     struct Ring {
         bool raw_view = false;
+        bool archive = false;   // complete frames retained for late bindings
         bool series = false;
         std::uint32_t kind = 0;
         std::vector<std::string> dims;
@@ -418,6 +419,7 @@ struct StepHistory::Impl {
 
     mutable std::mutex mutex;
     std::uint64_t budget_bytes = kHistoryBudgetFloorBytes;
+    std::uint64_t pending_bytes = 0;   // incomplete frames of the active attachment
     std::map<std::string, Ring> rings;        // by source id
     std::map<std::string, ResourceRing> resources;   // by "<program>/<resource>"
     std::map<std::string, std::string> pins;  // the open blueprint's instances of pieces: id to piece hash
@@ -447,9 +449,18 @@ struct StepHistory::Impl {
     std::deque<std::pair<std::string, std::map<std::string, Ring>>> saved_instruments;
     std::deque<std::pair<std::string, std::unique_ptr<Impl>>> inactive;
 
+    // Direct source rings are indexes into the archive. Only transformed
+    // sources allocate another payload.
+    const Ring* archive_of(const Ring& r) const {
+        if (r.raw_view || !r.steps.empty()) return nullptr;
+        const auto raw = rings.find(r.plan.catalog);
+        return raw != rings.end() && raw->second.archive ? &raw->second : nullptr;
+    }
+
     std::uint64_t bytes() const {
-        std::uint64_t total = resource_bytes;
-        for (const auto& [_, ring] : rings) total += ring.bytes;
+        std::uint64_t total = resource_bytes + pending_bytes;
+        for (const auto& [_, ring] : rings)
+            if (!archive_of(ring)) total += ring.bytes;
         return total;
     }
 
@@ -457,6 +468,8 @@ struct StepHistory::Impl {
     // keeps only its newest reply (append_to), else 64, or more when an instrument
     // of the project or a source ring of the open blueprint asks for more.
     std::int64_t raw_request(const std::string& catalog) const {
+        const auto raw = rings.find(catalog);
+        if (raw != rings.end() && raw->second.archive) return blueprint::limits::kHistorySteps;
         const bool evaluation = caliper::is_on_demand_catalog(catalog);
         std::int64_t want = evaluation ? 1 : kDefaultLiveDepth;
         if (is_owned_evaluation_catalog(catalog)) {
@@ -537,15 +550,18 @@ struct StepHistory::Impl {
             if (r.step_bytes > 0)
                 want = std::min<std::int64_t>(want, std::int64_t(kHistorySourceBytes / r.step_bytes));
             requested.push_back(want);
-            step_bytes.push_back(r.step_bytes);
+            step_bytes.push_back(archive_of(r) ? 0 : r.step_bytes);
         }
         const std::uint64_t resource_limit = std::min(kHistoryResourceBytes, budget_bytes);
-        const std::uint64_t used_resources = std::min(resource_bytes, resource_limit);
+        const std::uint64_t used_resources = std::min(resource_bytes, resource_limit) + pending_bytes;
         const std::uint64_t budget = budget_bytes > used_resources ? budget_bytes - used_resources : 0;
         const std::vector<std::int64_t> depth = budget_depths(requested, step_bytes, budget);
         std::size_t i = 0;
         for (auto& [id, r] : rings) {
             r.depth = depth[i++];
+        }
+        for (auto& [id, r] : rings) {
+            if (const auto* archive = archive_of(r)) r.depth = std::min(r.depth, archive->depth);
             r.note = r.depth < r.plan.requested ? budget_note(id, r.depth, r.plan.requested, r.step_bytes, budget_bytes)
                                                 : "";
             trim(r);
@@ -594,6 +610,22 @@ struct StepHistory::Impl {
     static auto first_of(const Ring& ring, std::int64_t depth) {
         if (ring.values.size() <= static_cast<std::size_t>(depth)) return ring.values.begin();
         return std::prev(ring.values.end(), depth);
+    }
+
+    void restore_direct_windows() {
+        if (pressure) return;
+        for (auto& [_, ring] : rings) {
+            const auto* archive = archive_of(ring);
+            if (!archive) continue;
+            ring.values.clear();
+            ring.bytes = 0;
+            for (auto it = first_of(*archive, ring.depth); it != archive->values.end(); ++it) {
+                ring.shape = it->second.shape();
+                ring.dtype = it->second.dtype();
+                ring.values.emplace(*it);
+                ring.bytes += it->second.nbytes();
+            }
+        }
     }
 
     auto first_visible(const std::string& id, const Ring& ring, std::int64_t floor) const {
@@ -758,6 +790,7 @@ struct StepHistory::Impl {
     // Clears the kept steps of every source and makes the cursor live, for a
     // new attachment or a new epoch.
     void reset() {
+        pending_bytes = 0;
         for (auto& [id, r] : rings) {
             r.values.clear();
             r.bytes = 0;
@@ -868,7 +901,9 @@ void StepHistory::shrink_for_pressure() {
     const std::int64_t held_step = impl_->cursor.step;
 
     for (auto& [id, r] : impl_->rings) {
-        if (r.values.size() <= 1) continue;
+        // The archive is the sole copy of the received columns. Drop the
+        // derived windows and rebuild them from it when pressure ends.
+        if (r.archive || r.values.size() <= 1) continue;
         const std::int64_t latest_step = r.values.rbegin()->first;
         std::optional<std::int64_t> keep_cursor;
         if (held) {
@@ -913,6 +948,8 @@ void StepHistory::shrink_for_pressure() {
 void StepHistory::resume_after_pressure() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->pressure = false;
+    impl_->restore_direct_windows();
+    impl_->bounds();
 }
 
 void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::string& instrument_id,
@@ -1014,6 +1051,7 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
         it = next;
     }
     impl_->apply_budget();
+    impl_->restore_direct_windows();
     // The transport's speed applies when the blueprint opens or the option changes.
     std::optional<double> speed;
     for (const blueprint::Control& c : blueprint.controls)
@@ -1137,6 +1175,78 @@ void StepHistory::append_view(const std::string& catalog_id, std::int64_t step,
     if (one.error) return;
     *reinterpret_cast<float*>(one.tensor.mutable_data()) = static_cast<float>(value.element(value.numel() - 1));
     append_to(catalog_id, step, one.tensor, true, true, kind, {});
+}
+
+bool StepHistory::reserve_frames(const std::string& catalog_id, std::uint64_t bytes) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (bytes > kHistorySourceBytes || bytes > impl_->budget_bytes - std::min(impl_->resource_bytes, impl_->budget_bytes))
+        return false;
+    if (bytes == impl_->pending_bytes) return true;
+    // A snapshot may precede the first column. Charge its direct bindings
+    // once before the reservation can evict that snapshot.
+    if (auto raw = impl_->rings.find(catalog_id); bytes && raw != impl_->rings.end() && raw->second.raw_view) {
+        raw->second.archive = true;
+        raw->second.plan.requested = blueprint::limits::kHistorySteps;
+    }
+    impl_->pending_bytes = bytes;
+    if (bytes == 0 || impl_->bytes() > impl_->budget_bytes) {
+        impl_->apply_budget();
+        impl_->bounds();
+    }
+    impl_->fit_inactive();
+    return true;
+}
+
+void StepHistory::forget_view(const std::string& catalog_id) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->newest.erase(catalog_id);
+    impl_->rings.erase(catalog_id);
+    for (auto& [_, ring] : impl_->rings) {
+        if (ring.plan.catalog != catalog_id) continue;
+        ring.values.clear();
+        ring.bytes = 0;
+    }
+    impl_->apply_budget();
+    impl_->bounds();
+    impl_->publish_ids();
+}
+
+void StepHistory::refill_view(const std::string& catalog_id, std::uint32_t kind,
+                              const std::map<std::int64_t, TensorData>& frames, std::uint64_t pending_bytes) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->pending_bytes = pending_bytes;
+    if (frames.empty()) return;
+    auto& raw = impl_->rings[catalog_id];
+    const bool first = !raw.archive;
+    raw.raw_view = raw.archive = raw.plan.declared = true;
+    raw.plan.catalog = catalog_id;
+    raw.plan.requested = blueprint::limits::kHistorySteps;
+    raw.kind = kind;
+    if (first) raw.depth = raw.plan.requested;
+    // Merge whole matrices by stamp. Every direct binding shares the same
+    // immutable allocation. A late column never rewinds other sources.
+    for (auto& [id, ring] : impl_->rings) {
+        if (ring.plan.catalog != catalog_id || (impl_->pressure && !ring.raw_view)) continue;
+        for (const auto& [step, value] : frames) {
+            TensorData kept = value;
+            if (!ring.steps.empty()) {
+                auto result = apply_transforms(value, ring.steps);
+                if (result.error) continue;
+                kept = std::move(result.tensor);
+            }
+            auto& at = ring.values[step];
+            if (at.valid()) ring.bytes -= at.nbytes();
+            ring.bytes += kept.nbytes();
+            ring.shape = kept.shape();
+            ring.dtype = kept.dtype();
+            at = std::move(kept);
+        }
+    }
+    impl_->apply_budget();
+    impl_->fit_inactive();
+    if (!raw.values.empty()) impl_->cursor.latest = std::max(impl_->cursor.latest, raw.values.rbegin()->first);
+    impl_->bounds();
+    if (first) impl_->publish_ids();
 }
 
 std::uint64_t StepHistory::epoch() const {
@@ -1413,7 +1523,7 @@ void StepHistory::append_to(const std::string& catalog_id, std::int64_t step, co
         r.values[step] = std::move(kept);
         impl_->trim(r);
     }
-    if (resized) impl_->apply_budget();
+    if (resized || (impl_->pending_bytes && impl_->bytes() > impl_->budget_bytes)) impl_->apply_budget();
     impl_->fit_inactive();
     impl_->cursor.latest = std::max(impl_->cursor.latest, step);
     impl_->bounds();

@@ -218,7 +218,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `wire_max_speed` | `64` | None | Maximum playback speed multiplier for recording cursor playback. | Caliper Net wire protocol 3.2 playback bound in include/caliper/live_net.h. |
 | `program_max_programs` | `16` | None | Maximum GPU programs installed concurrently on one producer or in one blueprint. | Caliper Net wire protocol 3.2 program bound shared by live_net.h and blueprint/program.h. |
 | `program_id_max` | `55` | None | Maximum byte length of a GPU program identifier. | Derived from 63-byte wire_name_max minus the 8-byte program. view prefix. |
-| `program_source_max` | `65536` | None | Maximum byte size of one WGSL shader file or program source section. | 64 KiB WGSL source bound shared by live_net.h, blueprint/program.h, piece.h, and producer.mm. |
+| `program_source_max` | `65536` | None | Maximum byte size of one WGSL shader file or program source section. | 64 KiB WGSL source bound shared by live_net.h, blueprint/program.h, piece.h, and producer_runtime.inc. |
 | `program_state_rate_hz` | `2` | None | Maximum unrequested PROGRAM_STATE messages per second from a producer. | Caliper Net wire protocol 3.2 status cadence in include/caliper/live_net.h. |
 | `program_point_max` | `255` | None | Maximum byte length of a model intervention point name. | Caliper Net wire protocol 3.2 intervention bound in include/caliper/live_net.h. |
 | `program_max_points_listed` | `4096` | None | Maximum intervention points listed in CONTROLS interventions. | Caliper Net wire protocol 3.2 intervention bound in include/caliper/live_net.h. |
@@ -228,7 +228,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `program_side_max` | `2048` | None | Maximum pixel width or height declared for a one-pass pixels GPU program. | Caliper Net wire protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
 | `program_time_ms_min` | `0.01` | None | Least stated per-pass GPU time in milliseconds of a GPU program or a derive half. | The bound that the app's sandbox and the command table's schema of limits.time_ms and derive.time_ms accept in src/builder/programs/sandbox.cpp. |
 | `program_time_ms_max` | `50` | None | Maximum configurable per-pass GPU time budget in milliseconds for a derive program. | Caliper Net wire protocol 3.2 program bound in include/caliper/live_net.h and program.h. |
-| `program_memory_mb_max` | `512` | None | Maximum configurable memory limit in megabytes for one GPU program or draw half. | 512 MB cap shared by include/caliper/live_net.h, blueprint/program.h, piece.h, and producer.mm. |
+| `program_memory_mb_max` | `512` | None | Maximum configurable memory limit in megabytes for one GPU program or draw half. | 512 MB cap shared by include/caliper/live_net.h, blueprint/program.h, piece.h, and producer_runtime.inc. |
 | `program_every_max` | `10000` | None | Maximum step cadence interval declared in limits.every for a GPU program. | Caliper Net wire protocol 3.2 cadence ceiling in include/caliper/live_net.h and program.h. |
 | `program_workgroups_max` | `65535` | None | Maximum compute workgroups dispatched along each axis by a GPU program. | Matches the WebGPU standard default maxComputeWorkgroupsPerDimension of 65,535. |
 | `program_params_max` | `16` | None | Maximum named uniform parameters on one GPU program or piece. | Caliper Net wire protocol 3.2 program parameter cap across wire_programs.cpp, Python, and TypeScript. |
@@ -240,7 +240,7 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `wire_resource_texture_version_max_bytes` | `268435456` | None | Maximum byte size of one published texture resource version across parts. | Equals 8,192 by 8,192 four-byte texels (256 MiB) for a maximum WebGPU 2D texture. |
 | `wire_resource_max_parts` | `32` | None | Maximum chunks into which one multi-part RESOURCE version may split. | 32 parts of 8 MiB cover a full 256 MiB published texture version. |
 | `wire_resource_part_wait` | `256` | None | Maximum subsequent RESOURCE frames waited before discard of an incomplete multi-part resource. | Caliper Net wire protocol 3.2 reassembly timeout in include/caliper/live_net.h. |
-| `wire_resource_stride_max` | `256` | None | Maximum element byte stride of one published piece buffer resource. | Caliper Net wire protocol 3.2 resource bound shared by live_net.h, piece.h, and producer.mm. |
+| `wire_resource_stride_max` | `256` | None | Maximum element byte stride of one published piece buffer resource. | Caliper Net wire protocol 3.2 resource bound shared by live_net.h, piece.h, and producer_runtime.inc. |
 | `wire_resource_side_max` | `8192` | None | Maximum texel width or height of one published texture resource. | Matches the WebGPU standard default maxTextureDimension2D of 8,192 texels. |
 | `wire_piece_name_max` | `32` | None | Maximum byte length of a piece manifest name. | 32-byte snake_case identifier limit shared by live_net.h and blueprint/piece.h. |
 | `wire_piece_version_max` | `1000000` | None | Maximum integer version number of a piece pin. | Caliper Net wire protocol 3.2 piece version cap shared by live_net.h and blueprint/piece.h. |
@@ -324,10 +324,10 @@ Input safety bounds reject malformed files, oversized frames, and abusive reques
 | `blueprint_bound_text_max_chars` | `1024` | None | Maximum template and formatted output character count for bound text panels. | Bound text formatter caps in src/builder/text/bound_text.cpp. |
 | `blueprint_bound_text_max_fields` | `16` | None | Maximum bound fields referenced inside one bound text format string. | Bound text formatter cap in src/builder/text/bound_text.cpp. |
 | `blueprint_bound_text_max_precision` | `20` | None | Maximum decimal precision digits allowed in a bound text format specifier. | Bound text formatter cap in src/builder/text/bound_text.cpp. |
-| `piece_max_fields` | `16` | None | Maximum fields declared inside one piece resource struct layout. | Piece manifest cap shared by blueprint/piece.h and producer.mm. |
+| `piece_max_fields` | `16` | None | Maximum fields declared inside one piece resource struct layout. | Piece manifest cap shared by blueprint/piece.h and producer_runtime.inc. |
 | `piece_buffer_count_max` | `33554432` | None | Maximum elements declared in one piece buffer resource. | 128 MiB WebGPU storage binding divided by 4-byte elements equals 33,554,432. |
-| `piece_private_resource_bytes` | `67108864` | None | Maximum byte size of one private derive resource or draw-half buffer. | 64 MiB cap shared by blueprint/piece.h and producer.mm. |
-| `piece_max_derive_passes` | `8` | None | Maximum compute passes declared in one piece derive half. | Piece manifest cap shared by blueprint/piece.h and producer.mm. |
+| `piece_private_resource_bytes` | `67108864` | None | Maximum byte size of one private derive resource or draw-half buffer. | 64 MiB cap shared by blueprint/piece.h and producer_runtime.inc. |
+| `piece_max_derive_passes` | `8` | None | Maximum compute passes declared in one piece derive half. | Piece manifest cap shared by blueprint/piece.h and producer_runtime.inc. |
 | `piece_max_draw_passes` | `16` | None | Maximum compute and render passes declared in one piece draw half. | Piece manifest cap in src/builder/include/caliper_builder/blueprint/piece.h. |
 | `piece_max_draw_buffers` | `4` | None | Maximum persistent buffers kept between frames by one piece draw half. | Piece manifest cap in src/builder/include/caliper_builder/blueprint/piece.h. |
 | `piece_max_targets` | `4` | None | Maximum offscreen color targets declared by one piece draw half. | Piece manifest cap in src/builder/include/caliper_builder/blueprint/piece.h. |

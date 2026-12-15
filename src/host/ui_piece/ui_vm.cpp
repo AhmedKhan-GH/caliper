@@ -1,9 +1,12 @@
 #include "../../builder/load_log.h"
 #include "ui_piece/ui_clock.h"
 #include "ui_piece/ui_vm_internal.h"
+#include "ui_piece/ui_audio_defs.h"
+#include "ui_piece/ui_audio_vm.h"
 #include "ui_piece/ui_defs.h"
 #include "ui_piece/ui_host_modules.h"
 
+#include "audio/audio_gate.h"
 #include "caliper_codes.gen.h"
 #include "gfx/colormap_coeffs.h"
 #include "gfx/colormap_tables.h"
@@ -743,6 +746,15 @@ int l_sources_tensor_step(lua_State* state) {
     return 1;
 }
 
+int l_sources_tensor_generation(lua_State* state) {
+    UiVm::Impl* self = UiVm::Impl::from_state(state);
+    self->require_frame(state);
+    const auto it = self->active_input->tensors.find(luaL_checkstring(state, 1));
+    if (it == self->active_input->tensors.end()) lua_pushnil(state);
+    else lua_pushnumber(state, static_cast<double>(it->second.generation));
+    return 1;
+}
+
 int l_sources_evaluation_id(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     self->require_frame(state);
@@ -833,7 +845,7 @@ int l_sources_tensor(lua_State* state) {
     if (nvals == 0)
         self->record_empty_source("sources.tensor(" + slot_name + ")");
 
-    self->reclaim_if_pressured(state, (nvals + nshape) * 32 + 256);
+    self->reclaim_if_pressured(state, (nvals + nshape + entry.steps.size()) * 32 + 256);
 
     bool found_nan = false;
     lua_createtable(state, 0, 4);
@@ -861,6 +873,16 @@ int l_sources_tensor(lua_State* state) {
     }
     lua_setreadonly(state, -1, 1);
     lua_setfield(state, -2, "values");
+
+    if (!entry.steps.empty()) {
+        lua_createtable(state, static_cast<int>(entry.steps.size()), 0);
+        for (std::size_t i = 0; i < entry.steps.size(); ++i) {
+            lua_pushnumber(state, entry.steps[i]);
+            lua_rawseti(state, -2, static_cast<int>(i) + 1);
+        }
+        lua_setreadonly(state, -1, 1);
+        lua_setfield(state, -2, "steps");
+    }
 
     if (found_nan)
         self->record_nan_source("sources.tensor(" + slot_name + ")");
@@ -2060,6 +2082,7 @@ int setup_vm_protected(lua_State* state) {
         {"series_nearest", &l_sources_series_nearest},
         {"tensor", &l_sources_tensor},
         {"tensor_step", &l_sources_tensor_step},
+        {"tensor_generation", &l_sources_tensor_generation},
         {"evaluation_id", &l_sources_evaluation_id},
         {"table", &l_sources_table},
         {"resource", &l_sources_resource},
@@ -2099,6 +2122,9 @@ int setup_vm_protected(lua_State* state) {
     register_table_funcs(state, "cmd", kCmdFuncs);
 
     install_host_modules(state);
+    if (caliper_audio::enabled()) {
+        register_ui_audio_library(state);
+    }
 
     luaL_sandbox(state);
     lua_gc(state, LUA_GCSETGOAL, 125);
@@ -3685,9 +3711,19 @@ UiCheckResult check_and_compile_ui_piece(
             kUiPieceDefinitions,
             "@caliper",
             /*captureComments=*/false);
+        bool audio_defs_ok = true;
+        if (caliper_audio::enabled()) {
+            const Luau::LoadDefinitionFileResult audio_def_res = frontend.loadDefinitionFile(
+                frontend.globals,
+                frontend.globals.globalScope,
+                kUiAudioDefinitions,
+                "@caliper_audio",
+                /*captureComments=*/false);
+            audio_defs_ok = audio_def_res.success;
+        }
         Luau::freeze(frontend.globals.globalTypes);
 
-        if (!def_res.success) {
+        if (!def_res.success || !audio_defs_ok) {
             out.diagnostic.code = caliper_codes::kPieceUiParseError;
             out.diagnostic.message = "Internal error loading built-in UI piece type definitions.";
             return out;
@@ -3821,6 +3857,9 @@ UiVm::Impl::~Impl() {
 }
 
 void UiVm::Impl::close() {
+#ifdef __EMSCRIPTEN__
+    audio = {};
+#endif
     if (L) {
         lua_callbacks(L)->interrupt = nullptr;
         lua_callbacks(L)->userdata = nullptr;
@@ -4858,9 +4897,11 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 #ifdef __EMSCRIPTEN__
     const bool resume = suspended();
     auto& cursor_frame = impl_->cursor;
+    auto& audio_state = impl_->audio;
 #else
     constexpr bool resume = false;
     CursorFrameState cursor_frame;
+    ScopedUiAudioFrame::State audio_state;
 #endif
     if (!resume && !backend.begin_key_mask_frame()) {
         out.error.code = caliper_codes::kProgramUiError;
@@ -4885,6 +4926,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
 
     if (!resume) {
         begin_frame(input, backend);
+        audio_state = {impl_.get(), input.audio, {}};
         cursor_frame = {};
         cursor_frame.owner = impl_.get();
         cursor_frame.working_cursor = input.cursor;
@@ -4922,6 +4964,8 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             impl->active_backend = nullptr;
         }
     } cleanup{impl_.get(), base_top, prev_cursor_frame};
+
+    ScopedUiAudioFrame audio_frame(audio_state);
 
     int rc = LUA_OK;
 #ifdef __EMSCRIPTEN__
@@ -5161,6 +5205,7 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     out.cursor_writes.clear();
     if (cursor_frame.folded_write.has_value())
         out.cursor_writes.push_back(std::move(*cursor_frame.folded_write));
+    out.audio_actions = audio_frame.take_actions();
     out.scan = std::move(impl_->pending_scan);
     out.commands = std::move(impl_->pending_commands);
     out.commands_queued = out.commands.size();

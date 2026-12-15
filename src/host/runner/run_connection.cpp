@@ -2,6 +2,7 @@
 #include "run_connection.h"
 
 #include "../../caliper_codes.gen.h"
+#include "live/probe_history_series.h"
 #include "net/wire.h"
 #include "net/ws.h"
 
@@ -102,6 +103,7 @@ bool RunConnection::open(const std::string& link, std::string* error) {
     interpretation_replies_.clear();
     subscribed_.clear();
     sub_views_.clear();
+    probe_offer_rows_.reset();
     snapshots_.clear();
     snapshot_history_bytes_ = 0;
     next_history_order_ = 0;
@@ -229,9 +231,20 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
         const Json* name = first && first->is_object() ? first->find("name") : nullptr;
         timelines_listed_ = kind && kind->is_string() && kind->as_string() == CALIPER_NET_TIMELINE_SEQUENCE &&
                             name && name->is_string() && name->as_string() == "step";
+        probe_offer_rows_ = caliper_live::probe_history_offer_rows(*v, timelines_listed_);
         for (const wire::ViewInfo& info : v->list) {
             const bool is_series = info.kind == CALIPER_NET_KIND_SERIES;
             const bool is_snapshot = info.kind == CALIPER_NET_KIND_HEATMAP || info.kind == CALIPER_NET_KIND_IMAGE;
+            if (is_series && caliper_live::is_probe_history_series(info.name, probe_offer_rows_)) {
+                series_.erase(info.name);
+                if (const auto sub = subscribed_.find(info.name); sub != subscribed_.end()) {
+                    std::vector<std::uint8_t> out;
+                    if (wire::encode(wire::Unsubscribe{sub->second}, &out)) send_bytes(out);
+                    sub_views_.erase(sub->second);
+                    subscribed_.erase(sub);
+                }
+                continue;
+            }
             if ((!is_series && !is_snapshot) || subscribed_.count(info.name)) continue;
             wire::Subscribe sub;
             sub.sub = next_sub_++;
@@ -322,6 +335,7 @@ void RunConnection::on_message(const std::vector<std::uint8_t>& bytes) {
     } else if (const auto* s = std::get_if<wire::Series>(&msg)) {
         const auto it = sub_views_.find(s->sub);
         const std::string name = it != sub_views_.end() ? it->second : s->view;
+        if (caliper_live::is_probe_history_series(name, probe_offer_rows_)) return;
         if (name.empty() || !s->values.data || s->values.size % sizeof(float) != 0) return;
         const std::size_t m = s->values.size / sizeof(float);
         std::vector<float> vals(m);

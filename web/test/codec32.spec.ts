@@ -78,8 +78,8 @@ function catchError(fn: () => unknown): unknown {
 }
 
 test('the 3.2 golden frames are there', () => {
-  // The fixture is fixed: tests/fixtures/wire_v3/v3_2 holds 202 frames.
-  expect(names.length).toBe(202);
+  // The fixture is fixed: tests/fixtures/wire_v3/v3_2 holds 203 frames.
+  expect(names.length).toBe(203);
   expect(names).toContain('scene_update_mesh');
   expect(names).toContain('scene_transforms_stamps');
   expect(typeName(0x70)).toBe('scene_update');
@@ -745,6 +745,9 @@ test('golden values of timelines, text, bars and recordings', () => {
   const b = frame32('snapshot_bars') as SnapshotMsg;
   expect([b.kind, b.labels, b.horizontal, b.colors!.length]).toEqual([8, ['cat', 'dog', 'fish'], true, 12]);
   expect(Array.from(b.data)).toEqual([0.125, 0.75, -0.25]);
+  const au = frame32('audio_snapshot') as SnapshotMsg;
+  expect([au.kind, au.sample_rate, au.shape, au.stats]).toEqual([9, 16000, [4, 2], [-0.5, 0.5, 0.5]]);
+  expect(Array.from(au.data)).toEqual([0.5, -0.5, 0.5, -0.5, -0.5, 0.5, -0.5, 0.5]);
   const cs = frame32('controls_stamped');
   expect(cs.type === 'controls' && Array.from(cs.stamp!)).toEqual([1200n, 1763200000123456789n]);
   const t = frame32('text') as TextMsg;

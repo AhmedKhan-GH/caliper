@@ -68,6 +68,7 @@
 
 #include <imgui.h>
 #include <implot.h>
+#include <nlohmann/json.hpp>
 
 #include <emscripten/emscripten.h>
 #include <emscripten/heap.h>
@@ -902,18 +903,20 @@ void draw_page_ui(float w, float h, float scale) {
     std::vector<caliper_ui::UiStateWrite> writes;
     std::optional<caliper_ui::UiPickWrite> pick_write;
     std::vector<caliper_ui::UiCursorWrite> cursor_writes;
+    std::vector<caliper_ui::UiAudioAction> audio_actions;
     bool changed = false;
     if (ImGui::Begin("##caliper_web_ui_piece", nullptr, flags)) {
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
         changed = g.ui_piece->draw(
-            ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, scale, &writes, &pick_write, &cursor_writes);
+            ImVec2(0.0f, 0.0f), ImVec2(w, h), ImGui::GetIO().DeltaTime, scale,
+            &writes, &pick_write, &cursor_writes, &audio_actions);
         ImGui::SetCursorScreenPos(ImVec2(0.0f, 0.0f));
         ImGui::Dummy(ImVec2(0.0f, 0.0f));
     }
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
-    if (changed || !writes.empty() || pick_write.has_value() || !cursor_writes.empty()) {
+    if (changed || !writes.empty() || pick_write.has_value() || !cursor_writes.empty() || !audio_actions.empty()) {
         g.publish_soon = true;
     }
     for (const caliper_ui::UiStateWrite& sw : writes) {
@@ -936,6 +939,24 @@ void draw_page_ui(float w, float h, float scale) {
             var cb = Module["onUiCursor"];
             if (cb) cb(UTF8ToString($0), UTF8ToString($1));
         }, g.cfg.view.c_str(), cur_json.c_str());
+    }
+    if (!audio_actions.empty()) {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const caliper_ui::UiAudioAction& act : audio_actions) {
+            const char* kind = "play";
+            if (act.kind == caliper_ui::UiAudioAction::Kind::pause) kind = "pause";
+            else if (act.kind == caliper_ui::UiAudioAction::Kind::seek) kind = "seek";
+            arr.push_back({
+                {"kind", kind},
+                {"source", act.source},
+                {"seconds", std::isfinite(act.seconds) ? act.seconds : 0.0},
+            });
+        }
+        const std::string audio_json = arr.dump();
+        EM_ASM({
+            var cb = Module["onUiAudio"];
+            if (cb) cb(UTF8ToString($0), UTF8ToString($1));
+        }, g.cfg.view.c_str(), audio_json.c_str());
     }
 }
 
@@ -1561,6 +1582,13 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_state(const char* state_json) {
     if (!g.cfg.ui_feed || !g.ui_piece || !state_json) return 0;
     if (!g.ui_piece->feed_state(state_json)) return 0;
     g.publish_soon = true;
+    return 1;
+}
+
+// feed "ui": browser WebAudio state snapshot JSON {enabled, playing, position_s, active_source, clips}.
+EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_audio(const char* audio_json) {
+    if (!g.cfg.ui_feed || !g.ui_piece || !audio_json) return 0;
+    if (!g.ui_piece->feed_audio(audio_json)) return 0;
     return 1;
 }
 
