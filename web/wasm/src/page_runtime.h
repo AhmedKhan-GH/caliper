@@ -19,8 +19,8 @@ std::string page_runtime_request();
 // Applies one answer of page.snapshot (the command's envelope, as JSON text). False and `why` when it
 // is refused or does not decode; the page then keeps the last snapshot it applied.
 bool page_runtime_apply(const std::string& envelope_json, std::string* why);
-// Draws the page into the whole canvas (CSS pixels), inside the frame's ImGui frame.
-void page_runtime_draw(float w, float h, float scale);
+// Draws the page into the whole canvas inside the current ImGui frame.
+void page_runtime_draw();
 // The page's facts for Module.caliperStats.page, as JSON.
 std::string page_runtime_stats();
 void page_runtime_stop();

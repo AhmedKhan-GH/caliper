@@ -447,10 +447,20 @@ void publish() {
     put("error", g.error.c_str());
 }
 
-void fail(const std::string& why) {
+void fail(const std::string& why, bool unavailable = false) {
+    if (g.destroyed || (g.cfg.session_feed && !g.error.empty())) return;
     g.error = why;
     std::fprintf(stderr, "[caliper-views] %s\n", why.c_str());
-    publish();
+    if (g.cfg.session_feed) {
+        put("error", g.error.c_str());
+        emscripten_cancel_main_loop();
+        EM_ASM({
+            var f = Module["onPageFailure"];
+            if (f) f(UTF8ToString($0), !!$1);
+        }, why.c_str(), static_cast<int>(unavailable));
+    } else {
+        publish();
+    }
 }
 
 void finish_check(Page::Check c) {
@@ -1030,7 +1040,7 @@ void frame() {
     g.renderer->new_frame();
     ImGui::NewFrame();
     if (caliper_web::page_runtime_active()) {
-        caliper_web::page_runtime_draw(fs.css_w, fs.css_h, scale);
+        caliper_web::page_runtime_draw();
     } else if (g.ui_piece) {
         draw_page_ui(fs.css_w, fs.css_h, scale);
     } else if (g.page_view) {
@@ -1199,20 +1209,33 @@ void start() {
     }
 
     publish();
-    emscripten_set_main_loop(frame, 0, false);
+    if (!g.cfg.session_feed || g.error.empty()) emscripten_set_main_loop(frame, 0, false);
+}
+
+std::string gpu_message(WGPUStringView msg) {
+    if (!msg.data) return {};
+    return std::string(msg.data, msg.length == WGPU_STRLEN ? std::strlen(msg.data) : msg.length);
 }
 
 void on_device(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView msg, void*, void*) {
+    if (g.destroyed) {
+        if (device) wgpuDeviceRelease(device);
+        return;
+    }
     if (status != WGPURequestDeviceStatus_Success)
-        return fail(std::string("requestDevice failed: ") + (msg.data ? msg.data : ""));
+        return fail("requestDevice failed: " + gpu_message(msg), true);
     g.device = device;
     start();
 }
 
 void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView msg, void*,
                 void*) {
+    if (g.destroyed) {
+        if (adapter) wgpuAdapterRelease(adapter);
+        return;
+    }
     if (status != WGPURequestAdapterStatus_Success)
-        return fail(std::string("requestAdapter failed: ") + (msg.data ? msg.data : ""));
+        return fail("requestAdapter failed: " + gpu_message(msg), true);
     g.adapter = adapter;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
     WGPULimits required = WGPU_LIMITS_INIT;
@@ -1220,6 +1243,8 @@ void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUString
         dd.requiredLimits = &required;
     dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type,
                                                  WGPUStringView m, void*, void*) {
+        if (g.destroyed) return;
+        if (g.cfg.session_feed) return fail("WebGPU error " + std::to_string(type) + ": " + gpu_message(m));
         std::fprintf(stderr, "[webgpu] uncaptured error %d: %.*s\n", (int)type,
                      (int)(m.length == WGPU_STRLEN ? std::strlen(m.data) : m.length), m.data);
         g.error = "WebGPU validation error (see the console)";
@@ -1228,6 +1253,8 @@ void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUString
     dd.deviceLostCallbackInfo.callback = [](WGPUDevice const*, WGPUDeviceLostReason reason,
                                             WGPUStringView m, void*, void*) {
         if (g.destroyed) return;   // caliper_views_destroy() destroyed it
+        if (g.cfg.session_feed)
+            return fail("WebGPU device lost (" + std::to_string(reason) + "): " + gpu_message(m), !g.ready);
         std::fprintf(stderr, "[webgpu] device lost (%d): %.*s\n", (int)reason,
                      (int)(m.length == WGPU_STRLEN ? std::strlen(m.data) : m.length), m.data);
     };
@@ -1610,6 +1637,7 @@ EMSCRIPTEN_KEEPALIVE void caliper_views_destroy() {
     emscripten_cancel_main_loop();
     if (g.net) g.net->close(CALIPER_NET_BYE_NORMAL);
     caliper_web::input_uninstall();
+    caliper_web::page_runtime_stop();               // release the instrument before its renderer and ImGui context
     g.ui_piece.reset();                            // recover the private frame before its feeds and backend
     g.page_view.reset();                            // the page's scene, before its backend and the feeds
     g.page_gfx.reset();
@@ -1661,7 +1689,7 @@ int main() {
 
     g.instance = wgpuCreateInstance(nullptr);
     if (!g.instance) {
-        fail("wgpuCreateInstance failed (no navigator.gpu?)");
+        fail("wgpuCreateInstance failed (no navigator.gpu?)", true);
         return 0;
     }
     WGPURequestAdapterOptions opts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;

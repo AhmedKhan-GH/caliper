@@ -99,4 +99,25 @@ std::string format_elapsed_seconds(double seconds) {
     return buf;
 }
 
+std::string format_progress_status(const nlohmann::json& progress, double now_epoch_s) {
+    if (!progress.is_object()) return {};
+    const std::string state = progress.value("state", std::string());
+    if (state.empty() || state == "ready" || state == "idle") return {};
+    if (state == "error") {
+        if (progress.contains("error") && progress["error"].is_string()) {
+            const std::string err = progress["error"].get<std::string>();
+            if (!err.empty()) return err;
+        }
+        return progress.value("label", std::string("Error"));
+    }
+    std::string label = progress.value("label", std::string());
+    if (label.empty()) label = state;
+    const double elapsed = progress_elapsed_seconds(progress, now_epoch_s);
+    if (elapsed >= 0.0) {
+        const std::string dur = format_elapsed_seconds(elapsed);
+        if (!dur.empty()) label += "  \xC2\xB7  " + dur;
+    }
+    return label;
+}
+
 }  // namespace caliper_builder
