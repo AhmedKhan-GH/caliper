@@ -1570,7 +1570,9 @@ TEST_CASE("live/posix: proc stat identity and allocation refusal") {
     const auto stat = "32 (train ) ( test\n) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 253 24";
     CHECK(proc_stat_start_ticks(stat) == 253);
     CHECK(proc_start_us(getpid()) != 0);
-    CHECK(proc_start_unix_us(getpid()) / 1000 <= unix_ms());
+    timespec boot{};
+    REQUIRE(clock_gettime(CLOCK_BOOTTIME, &boot) == 0);
+    CHECK(proc_start_us(getpid()) <= (uint64_t)boot.tv_sec * 1000000ull + boot.tv_nsec / 1000);
 
     Session test;
     fail_reservation = true;

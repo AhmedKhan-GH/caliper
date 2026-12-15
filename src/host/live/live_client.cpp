@@ -2,7 +2,7 @@
 // by the training process through python/src/_live.mm.
 //
 // A client owns one session: the control segment "/<session>-ctl", one segment
-// per view and the session file <data_root>/live/<pid>.json that lets a viewer
+// per view and a JSON record in <data_root>/live/ that lets a viewer
 // find it. It creates and unlinks every name; a viewer only maps. Each segment
 // mapping is also wrapped as an MTLBuffer on the producer's device
 // (newBufferWithBytesNoCopy, shared storage), which the Python glue hands to

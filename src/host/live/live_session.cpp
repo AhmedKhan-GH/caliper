@@ -12,13 +12,9 @@
 // view removed while a GPU pass still reads it stays mapped until that command
 // buffer retires.
 //
-// DISCOVERY reads <root>/live/*.json (written by live_client.cpp). A file whose
-// producer is gone is stale. On Linux the producer lock on the control decides
-// that (live_shm.h). On Apple, and for a file without a control, the pid and
-// its start time decide (pid reuse). For a stale file, the
-// names it lists under its own "/<token>-" prefix (plus the active rows of its
-// control table) are unlinked and the file is removed. A token another live
-// client has since re-opened is left alone (only the stale file goes).
+// Discovery reads <root>/live/*.json. Linux checks locks on a matching
+// control or the record itself. macOS uses the PID and process start time.
+// Cleanup checks the identity of each object before it removes a name.
 #include "audio/audio_gate.h"
 #include "caliper/live.h"
 #include "caliper/live_net.h"
@@ -1315,7 +1311,7 @@ bool read_stream_file(int directory, const std::string& name, const std::string&
     if (!live || temporary) return false;
 #else
     // A process on this host must have started before it wrote the record.
-    const uint64_t proc_us = proc_start_unix_us((int32_t)pid);
+    const uint64_t proc_us = proc_start_us((int32_t)pid);
     if (!pid_alive((int32_t)pid) || (proc_us && start_ms && proc_us > start_ms * 1000ull + 1000000ull)) {
         if (fstatat(directory, name.c_str(), &current, AT_SYMLINK_NOFOLLOW) == 0 && same_file(st, current))
             unlinkat(directory, name.c_str(), 0);

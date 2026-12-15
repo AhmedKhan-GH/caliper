@@ -2,7 +2,7 @@
 // the viewer-side shm source + session lister (live_session.cpp) and the core
 // glue (live_core.cpp): segment layout, shm names, the atomic accessors for the
 // shared sync words, header validation, process identity, the session files
-// (<data_root>/live/<pid>.json) and the small JSON reader/writer they need.
+// (<data_root>/live/*.json) and the small JSON reader/writer they need.
 // Plain C++ (no ObjC), header-only; nothing here crosses the C seam.
 #pragma once
 
@@ -156,15 +156,6 @@ inline const std::string& boot_id() {
     return id;
 }
 
-// Stream records contain Unix time. The boot-relative identity above does not.
-inline uint64_t proc_start_unix_us(int32_t pid) {
-    const uint64_t start = proc_start_us(pid);
-    timespec boot{}, wall{};
-    if (!start || clock_gettime(CLOCK_BOOTTIME, &boot) || clock_gettime(CLOCK_REALTIME, &wall)) return 0;
-    const int64_t boot_us = (int64_t)boot.tv_sec * 1000000 + boot.tv_nsec / 1000;
-    const int64_t wall_us = (int64_t)wall.tv_sec * 1000000 + wall.tv_nsec / 1000;
-    return wall_us > boot_us ? (uint64_t)(wall_us - boot_us) + start : 0;
-}
 #else
 // Darwin discovery records use the original epoch-based process start time.
 inline uint64_t proc_start_us(int32_t pid) {
@@ -173,8 +164,6 @@ inline uint64_t proc_start_us(int32_t pid) {
         return 0;
     return (uint64_t)bi.pbi_start_tvsec * 1000000ull + (uint64_t)bi.pbi_start_tvusec;
 }
-
-inline uint64_t proc_start_unix_us(int32_t pid) { return proc_start_us(pid); }
 #endif
 
 // --- names ------------------------------------------------------------------
@@ -303,7 +292,7 @@ inline bool header_ok(const CaliperLiveSegmentHeader* h, uint64_t map_len, std::
 }
 
 // --- data root / session files -------------------------------------------------
-// <root>/live/<pid>.json. root: explicit, else $CALIPER_DATA_DIR, else the app
+// <root>/live/*.json. root: explicit, else $CALIPER_DATA_DIR, else the app
 // data dir (caliper::app_data_dir, which an embed core's data_dir overrides).
 inline std::string data_root(const char* explicit_root) {
     if (explicit_root && explicit_root[0]) return explicit_root;
