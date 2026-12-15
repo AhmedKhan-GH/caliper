@@ -104,8 +104,8 @@ jobs:
     if: &shard-check ${{ !cancelled() && inputs.stress != true && needs.scope.result == 'success' && needs.scope.outputs.native == 'true' }}
     # The native suites need Apple Silicon because the libtorch archive is arm64.
     runs-on: macos-15
-    # Same job limit as macos-build in build.yml.
-    timeout-minutes: 120
+    # Cold ASan took 119m25s in job 152460855263. Allow 25% extra until the main cache is warm.
+    timeout-minutes: 150
     env:
       SANITIZER: asan
       SHARD: all
@@ -169,8 +169,7 @@ jobs:
             cmake-build-${{ env.SANITIZER }}/caliper-wgsl/source/cargo-target
           key: caliper-wgsl-source-macos-arm64-${{ env.SANITIZER }}-${{ hashFiles('tools/shaders/caliper-wgsl/Cargo.lock') }}
       # The machine's part of the configure passes the compiler launcher and test Python, as the local
-      # gate does. The Build step uses the 120-minute job timeout from build.yml with no separate step
-      # cap, and every other step keeps the 45-minute timeout of build.yml.
+      # gate does. The Build step uses the job timeout. Other steps keep the 45-minute limit.
       - id: build
         name: Build
         run: >-
