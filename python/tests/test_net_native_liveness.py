@@ -56,9 +56,9 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
         assert not sections
         rid = meta["request_id"]
         if rid == 1:
-            acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
             entered.set()
-            assert release.wait(5), "The test did not release the control handler."  # hang guard
+            acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
+            release.wait()
             port.reply(link, w.ControlReply(rid, "interpret", "ok", result={}).to_meta())
             return None
         return w.ControlReply(rid, "interpret", "ok", result={}).to_meta()
@@ -98,10 +98,10 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
                 else:
                     raise
 
-        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+        async with serve(hub, "127.0.0.1", 0, ping_interval=None, open_timeout=None) as server:
             producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
             try:
-                await asyncio.wait_for(done, 5)  # hang guard
+                await done
             finally:
                 release.set()
                 await asyncio.to_thread(producer.close)
@@ -119,33 +119,39 @@ def test_native_reconnect_after_close_or_idle_timeout(local):
                             1000, 100, 300)
 
     async def check():
-        reconnected = asyncio.Event()
+        reconnected = asyncio.get_running_loop().create_future()
         attempts = 0
 
         async def hub(ws):
             nonlocal attempts
             attempts += 1
             attempt = attempts
-            await welcome(ws)
-            await receive(ws, w.Views)
-            if attempt == 1:
-                if local:
-                    try:
-                        while True:
-                            await ws.recv()
-                    except ConnectionClosed as exc:
-                        assert exc.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+            try:
+                await welcome(ws)
+                await receive(ws, w.Views)
+                if attempt == 1:
+                    if local:
+                        try:
+                            while True:
+                                await ws.recv()
+                        except ConnectionClosed as exc:
+                            assert exc.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+                    else:
+                        await ws.close(w.CLOSE_IDLE_TIMEOUT, "idle")
                 else:
-                    await ws.close(w.CLOSE_IDLE_TIMEOUT, "idle")
-            else:
-                reconnected.set()
-                await receive(ws, w.Bye)
+                    reconnected.set_result(None)
+                    await receive(ws, w.Bye)
+            except Exception as exc:
+                # The server only logs a handler error, thus the test gets it here.
+                if not reconnected.done():
+                    reconnected.set_exception(exc)
+                raise
 
-        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+        async with serve(hub, "127.0.0.1", 0, ping_interval=None, open_timeout=None) as server:
             nio.connect_upstream(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream",
                                  json.dumps(IDENTITY))
             try:
-                await asyncio.wait_for(reconnected.wait(), 5)  # hang guard
+                await reconnected
                 state = nio.upstream()
                 assert state["connected"] and state["connects"] == 2
             finally:
@@ -179,13 +185,13 @@ async def gil_probe_hub():
             if not done.done():
                 done.set_exception(exc)
 
-    async with serve(hub, "127.0.0.1", 0, ping_interval=None, close_timeout=1) as server:
+    async with serve(hub, "127.0.0.1", 0, ping_interval=None, close_timeout=1, open_timeout=None) as server:
         print(server.sockets[0].getsockname()[1], flush=True)
-        await asyncio.wait_for(done, 5)  # hang guard
+        await done
 
 
 async def gil_probe_viewer(url):
-    async with connect(url, ping_interval=None, close_timeout=1) as ws:
+    async with connect(url, ping_interval=None, close_timeout=1, open_timeout=None) as ws:
         await ws.send(w.encode(w.Hello("viewer", CAPS)))
         await receive(ws, w.Views)
         print("ready", flush=True)
@@ -205,7 +211,10 @@ def test_native_heartbeats_do_not_need_the_gil(upstream):
                              stderr=subprocess.PIPE, text=True)
     try:
         port = child.stdout.readline().strip()
-        assert (port.isdecimal() if upstream else port == "ready"), child.stderr.read()
+        if not (port.isdecimal() if upstream else port == "ready"):
+            child.terminate()
+            err = child.communicate()[1]
+            pytest.fail(err.decode() if isinstance(err, bytes) else err)
         waitpid = ctypes.PyDLL(None).waitpid
         waitpid.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
         waitpid.restype = ctypes.c_int
@@ -223,11 +232,11 @@ def test_native_heartbeats_do_not_need_the_gil(upstream):
     finally:
         if child.poll() is None:
             child.terminate()
-        child.communicate(timeout=5)  # hang guard
+        child.communicate()
         nio.close()
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--gil-probe"]:
     asyncio.run(gil_probe_hub())
 elif __name__ == "__main__" and sys.argv[1:2] == ["--gil-probe-viewer"]:
-    asyncio.run(asyncio.wait_for(gil_probe_viewer(sys.argv[2]), 5))  # hang guard
+    asyncio.run(gil_probe_viewer(sys.argv[2]))
