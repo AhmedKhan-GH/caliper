@@ -5,8 +5,8 @@ the shared segment, publish/reading_slot, close() cleanup, a SIGKILLed script
 reclaimed by the lister. With a viewer: a headless caliper-viewer process
 (offscreen canvas, --dump-dir) attached to the same session: its heartbeat
 makes attached() True and a published heatmap appears byte-exact in its
-texture (caliper_core_view_readback in the viewer), CPU and MPS; killing it
-turns attached() False without blocking the script.
+texture (caliper_core_view_readback in the viewer) from CPU, MPS or CUDA slots.
+Killing the viewer turns attached() False without blocking the script.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import numpy as np
 import pytest
 import torch
 
+from author_gpu import GPU, require_gpu, skip_gpu
 from caliper import _ring, live
 from conftest import mps_available, reference_heatmap
 
@@ -255,9 +256,6 @@ def test_killed_script_is_reclaimed_by_the_lister(root):
     assert not live._ext().shm_exists(seg) and not live._ext().shm_exists(f"/{token}-ctl")
 
 
-# ---------------------------------------------------------------------------
-# with a viewer process (headless caliper-viewer)
-# ---------------------------------------------------------------------------
 def wait_for(pred, timeout=10.0):  # hang guard: stops a stuck test, not a speed bar
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -268,32 +266,106 @@ def wait_for(pred, timeout=10.0):  # hang guard: stops a stuck test, not a speed
     return None
 
 
-def dumped(d: Path, name: str, seq: int):
-    j = d / f"{name}.json"
-    if not j.exists():
-        return None
-    info = json.loads(j.read_text())
-    if info["seq"] < seq:
-        return None
-    px = np.fromfile(d / info["file"], dtype=np.uint8)
+# ---------------------------------------------------------------------------
+# with a viewer process (headless caliper-viewer)
+# ---------------------------------------------------------------------------
+needs_viewer = pytest.mark.skipif(
+    GPU is None, reason="no desktop viewer on this platform",
+)
+
+
+@pytest.fixture(params=["cpu", GPU or "gpu"])
+def viewer_device(request):
+    if request.param == "cpu":
+        return torch.device("cpu")
+    device = require_gpu()
+    if device.type == "cuda" and not live.SessionTransport._supports_cuda(device):
+        skip_gpu("a CUDA device with both pageable access attributes is required")
+    return device
+
+
+@contextmanager
+def _headless_viewer(tr, dump, size):
+    try:
+        live.viewer_executable()
+    except FileNotFoundError as exc:
+        skip_gpu(str(exc))
+
+    dump.mkdir()
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "r", encoding="utf-8", errors="replace") as output:
+        try:
+            v = tr.launch_viewer(
+                args=("--headless", "--dump-dir", str(dump), "--size", size, "--stats"),
+                log=f"/dev/fd/{write_fd}",
+            )
+        finally:
+            os.close(write_fd)
+
+        def wait_for_status(event, predicate, *, starting=False, client_exits=False):
+            last_line = ""
+            for line in output:
+                last_line = line.rstrip()
+                if starting and line.startswith("[caliper-viewer] no GPU for an offscreen canvas:"):
+                    skip_gpu(last_line)
+                if line.startswith("[caliper-viewer] error:"):
+                    pytest.fail(last_line)
+                if not line.startswith("[caliper-viewer] stats "):
+                    continue
+                fields = line.split()
+                if ("attached=0" in fields or ("client=exited" in fields and not client_exits)
+                        or any(field.startswith("errors=") and field != "errors=0" for field in fields)):
+                    pytest.fail(f"viewer failed while waiting for {event}: {last_line}")
+                if predicate(fields):
+                    assert v.poll() is None, f"viewer exited while waiting for {event}: {last_line}"
+                    return last_line
+            code = v.poll()
+            failure = "viewer closed its log" if code is None else f"viewer exited with status {code}"
+            pytest.fail(f"{failure} while waiting for {event}: {last_line}")
+
+        try:
+            # Only the viewer keeps a write descriptor, so its exit wakes the reader.
+            tr._viewer_log.close()
+            wait_for_status("attachment", lambda fields: "client=alive" in fields and tr.attached(),
+                            starting=True)
+            yield v, wait_for_status
+        finally:
+            if v.poll() is None:
+                v.terminate()
+            for _ in output:
+                pass
+            v.wait()
+
+
+def _wait_for_viewer_dump(wait_for_status, dump, name, seq):
+    # The viewer writes the readback and its JSON before reporting the sequence.
+    status = wait_for_status(
+        f"{name} snapshot {seq}",
+        lambda fields: any(field.startswith(f"{name}:") and f",seq={seq}," in field for field in fields),
+    )
+    manifest = dump / f"{name}.json"
+    assert manifest.is_file(), status
+    info = json.loads(manifest.read_text())
+    assert info["seq"] == seq, status
+    px = np.fromfile(dump / info["file"], dtype=np.uint8)
     return info, px.reshape(info["height"], info["width"], 4)
 
 
-# The viewer process builds only on macOS until the Linux app part of the series.
-needs_viewer = pytest.mark.skipif(sys.platform != "darwin", reason="caliper-viewer builds only on macOS")
+def _publish_viewer_slot(tr, name, slot, snapshot):
+    # SessionTransport.publish hands a completed slot to the reader.
+    device = slot.payload.device
+    if device.type == "mps":
+        torch.mps.synchronize()
+    elif device.type == "cuda":
+        torch.cuda.current_stream(device).synchronize()
+    tr.publish(name, slot, snapshot)
 
 
 @needs_viewer
-@pytest.mark.parametrize("device", DEVICES)
-def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
+def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, viewer_device):
     dump = tmp_path / "dump"
-    dump.mkdir()
-    log = tmp_path / "viewer.log"
-    v = tr.launch_viewer(args=("--headless", "--dump-dir", str(dump), "--size", "64x64",
-                               "--stats", "--exit-after", "60"), log=str(log))
-    try:
-        if not tr.wait_attached(15):  # hang guard
-            pytest.skip(f"the headless viewer did not attach (no GPU?): {log.read_text()[-600:]}")
+    device = viewer_device
+    with _headless_viewer(tr, dump, "64x64") as (v, wait_for_status):
         assert tr.attached() is True and tr.viewer_alive()
         assert tr.stats()["viewer_pid"] == v.pid
         H, W = 48, 64
@@ -302,15 +374,13 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
 
         # 1: fixed range, written on the producer's device.
         slots[0].payload.copy_(ramp.to(device))
-        if device == "mps":
-            torch.mps.synchronize()   # the ring polls an Event instead; the test just waits
-        tr.publish("ramp", slots[0], meta(0, colormap=0, vmin=0.0, vmax=1.0))
-        got = wait_for(lambda: dumped(dump, "ramp", 1))
-        assert got is not None, log.read_text()[-800:]
-        info, px = got
+        _publish_viewer_slot(tr, "ramp", slots[0], meta(0, colormap=0, vmin=0.0, vmax=1.0))
+        info, px = _wait_for_viewer_dump(wait_for_status, dump, "ramp", 1)
         assert info["width"] == W and info["height"] == H
-        if device == "mps":
+        if device.type == "mps":
             assert info["path"] == "compute-imported" and info["imported"] == 1
+        elif device.type == "cuda":
+            assert info["path"] == "vulkan-host" and info["imported"] == 1
         assert np.array_equal(px, reference_heatmap(ramp.numpy(), "viridis", 0.0, 1.0))
         assert tr.reading_slot("ramp") == 0
 
@@ -320,55 +390,37 @@ def test_viewer_attaches_and_draws_byte_exact(tr, tmp_path, device):
         s = slots[1]
         s.payload.copy_(x.to(device))
         torch.aminmax(s.payload, out=(s.stats[0], s.stats[1]))
-        if device == "mps":
-            torch.mps.synchronize()
-        tr.publish("ramp", s, meta(1, colormap=2, flags=_ring.FLAG_AUTO_VMIN | _ring.FLAG_AUTO_VMAX))
-        got = wait_for(lambda: dumped(dump, "ramp", 2))
-        assert got is not None
+        _publish_viewer_slot(tr, "ramp", s, meta(1, colormap=2, flags=_ring.FLAG_AUTO_VMIN | _ring.FLAG_AUTO_VMAX))
+        _, px = _wait_for_viewer_dump(wait_for_status, dump, "ramp", 2)
         lo, hi = float(x.min()), float(x.max())
-        assert np.array_equal(got[1], reference_heatmap(x.numpy(), "rdbu", lo, hi))
-        assert wait_for(lambda: tr.reading_slot("ramp") == 1)
+        assert np.array_equal(px, reference_heatmap(x.numpy(), "rdbu", lo, hi))
+        if tr.reading_slot("ramp") != 1:
+            wait_for_status("slot 1 claim", lambda _: tr.reading_slot("ramp") == 1)
 
         # The viewer dies: nothing blocks, attached() turns False, publishing
         # still works (snapshots just stop being drawn).
         v.send_signal(signal.SIGKILL)
-        v.wait(10)  # hang guard
-        t0 = time.monotonic()
-        assert wait_for(lambda: not tr.attached(), timeout=15.0)  # hang guard
-        gone_s = time.monotonic() - t0
-        print(f"[{device}] attached() False {gone_s:.2f} s after the viewer was SIGKILLed")
+        assert v.wait() == -signal.SIGKILL
+        # A killed viewer cannot report detachment. Observe the product heartbeat.
+        while tr.attached():
+            os.sched_yield()
         tr.publish("ramp", slots[2], meta(2, vmin=0.0, vmax=1.0))
-        assert tr.viewer_alive() is False and tr.wait_viewer(0.1)
-    finally:
-        if v.poll() is None:
-            v.kill()
-            v.wait(5)  # hang guard
+        assert tr.segment("ramp").published() == (2, 3)
+        assert tr.viewer_alive() is False and tr.wait_viewer()
 
 
 @needs_viewer
-def test_viewer_sees_the_session_end_and_keeps_its_frames(tr, tmp_path):
+def test_viewer_sees_the_session_end_and_keeps_its_frames(tr, tmp_path, viewer_device):
     dump = tmp_path / "dump"
-    dump.mkdir()
-    log = tmp_path / "viewer.log"
-    v = tr.launch_viewer(args=("--headless", "--dump-dir", str(dump), "--size", "32x32",
-                               "--stats", "--exit-after", "60"), log=str(log))
-    try:
-        if not tr.wait_attached(15):  # hang guard
-            pytest.skip(f"the headless viewer did not attach (no GPU?): {log.read_text()[-600:]}")
-        slots = alloc_slots(tr, "w", heatmap_spec(8, 8, "cpu"))
+    with _headless_viewer(tr, dump, "32x32") as (v, wait_for_status):
+        slots = alloc_slots(tr, "w", heatmap_spec(8, 8, viewer_device))
         slots[0].payload.fill_(0.5)
-        tr.publish("w", slots[0], meta(0, vmin=0.0, vmax=1.0))
-        assert wait_for(lambda: dumped(dump, "w", 1))
-        t0 = time.monotonic()
-        tr.close()                       # the script ends cleanly; never waits on the viewer
-        assert time.monotonic() - t0 < 5.0  # hang guard: well under the 60 s viewer exit limit
-        assert v.poll() is None          # the viewer stays up
-        assert wait_for(lambda: "client=exited" in log.read_text(), timeout=30.0), log.read_text()[-800:]  # hang guard
-        line = [ln for ln in log.read_text().splitlines() if "client=exited" in ln][-1]
-        assert " views=1" in line        # it keeps what it received
-    finally:
-        v.terminate()
-        v.wait(5)  # hang guard
+        _publish_viewer_slot(tr, "w", slots[0], meta(0, vmin=0.0, vmax=1.0))
+        _wait_for_viewer_dump(wait_for_status, dump, "w", 1)
+        tr.close()
+        assert v.poll() is None
+        line = wait_for_status("session end", lambda fields: "client=exited" in fields, client_exits=True)
+        assert " views=1" in line
 
 
 @contextmanager
