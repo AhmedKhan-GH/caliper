@@ -621,9 +621,8 @@ bool NetSource::data_view_of(uint64_t key, Json* resolved, Json* offer) {
 bool NetSource::take_scene(uint64_t key, std::vector<caliper_live::SceneItem>* out) {
     View* v = by_id(key);
     if (!v || v->kind != CALIPER_NET_KIND_SCENE || v->scene.items().empty()) return false;
-    std::deque<caliper_live::SceneItem> got;
-    v->scene.take_items(got);
-    for (auto& it : got) out->push_back(std::move(it));
+    auto got = v->scene.take_items();
+    for (auto& it : got.items) out->push_back(std::move(it));
     return true;
 }
 

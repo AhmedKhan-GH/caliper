@@ -265,7 +265,8 @@ TEST_CASE("gesture_replay: Class Separation replayed drag updates linked panels 
     //  step 1: step back via LeftArrow transport key -> updates cursor -> both class_projection and digit_inspector change on same frame
     //  step 2: drag step timeline / step back again -> updates both panels on same frame
     const json gestures = json::array({
-        {{"op", "drag"}, {"panel", "class_projection"}, {"fx", 0.627}, {"fy", 0.531}, {"fx2", 0.66}, {"fy2", 0.56}, {"frames", 4}},   // the handle of class 2 at 1440x900
+        {{"op", "drag"}, {"panel", "class_projection"}, {"fx", 0.7943925234}, {"fy", 0.4669867947},
+         {"fx2", 0.8273925234}, {"fy2", 0.4959867947}, {"frames", 4}},
         {{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}},
         {{"op", "key"}, {"key", "LeftArrow"}, {"expect_linked_change", true}},
     });

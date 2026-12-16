@@ -1695,13 +1695,7 @@ int l_picks_version(lua_State* state) {
     return 1;
 }
 
-struct CursorFrameState {
-    UiVm::Impl* owner = nullptr;
-    UiCursorInfo working_cursor;
-    std::optional<UiCursorWrite> folded_write;
-    UiCursorWrite area_cursor;
-    std::size_t write_count = 0;
-};
+using CursorFrameState = UiVm::Impl::CursorFrameState;
 
 UiCursorWrite fold_working_cursor(const UiCursorInfo& cur) {
     UiCursorWrite out;
@@ -2143,11 +2137,14 @@ int create_sandboxed_thread_protected(lua_State* state) {
     self->T = lua_newthread(state);
     self->thread_ref = lua_ref(state, -1);
     lua_pop(state, 1);
+#ifdef __EMSCRIPTEN__
+    if (self->deadline_ms > 0) return 0; // Sandbox on T under its own protected call.
+#endif
     luaL_sandboxthread(self->T);
     return 0;
 }
 
-int call_draw_protected(lua_State* state) {
+int prepare_draw(lua_State* state) {
     UiVm::Impl* self = UiVm::Impl::from_state(state);
     const UiFrameInput& in = *self->active_input;
 
@@ -2189,10 +2186,41 @@ int call_draw_protected(lua_State* state) {
     }
     lua_setfield(state, -2, "props");
     lua_setreadonly(state, -1, 1);
+    return 2;
+}
 
+int call_draw_protected(lua_State* state) {
+    prepare_draw(state);
     lua_call(state, 1, 0);
     return 0;
 }
+
+#ifdef __EMSCRIPTEN__
+int resolve_draw(lua_State* state) {
+    if (lua_istable(state, 1)) {
+        lua_pushstring(state, "draw");
+        lua_rawget(state, 1);
+        if (!lua_isfunction(state, -1)) lua_getglobal(state, "draw");
+    } else {
+        lua_getglobal(state, "draw");
+    }
+    if (lua_isfunction(state, -1))
+        UiVm::Impl::from_state(state)->draw_ref = lua_ref(state, -1);
+    return 0;
+}
+
+// Allocate the C closures once under protection, including the one that
+// prepares the frozen draw argument when the heap is close to its limit.
+int setup_slice_thread(lua_State* state) {
+    auto* self = UiVm::Impl::from_state(state);
+    luaL_sandboxthread(state);
+    lua_pushcfunction(state, &prepare_draw, "caliper_prepare_draw");
+    self->prepare_ref = lua_ref(state, -1);
+    lua_pushcfunction(state, &resolve_draw, "caliper_resolve_draw");
+    self->export_ref = lua_ref(state, -1);
+    return 0;
+}
+#endif
 
 }  // namespace
 
@@ -3829,6 +3857,9 @@ UiVm::Impl::~Impl() {
 }
 
 void UiVm::Impl::close() {
+#ifdef __EMSCRIPTEN__
+    audio = {};
+#endif
     if (L) {
         lua_callbacks(L)->interrupt = nullptr;
         lua_callbacks(L)->userdata = nullptr;
@@ -4542,14 +4573,31 @@ void UiVm::Impl::guard_interrupt(lua_State* state, int gc) {
         luaL_error(state, "%s", self->limits_error_msg.c_str());
     if (self->host_memory_exceeded)
         luaL_error(state, "UI piece frame exceeded its native memory limit");
-    // Keep the pre-Stop instruction bound on tools, controls and unsliced Web.
+    // Synchronous tools and controls have no opportunity to service Stop.
     constexpr std::uint64_t synchronous_limit = 16000000;
-    if (!self->stop && ++self->synchronous_steps > synchronous_limit)
+    bool synchronous = !self->stop;
+#ifdef __EMSCRIPTEN__
+    if (self->deadline_ms > 0) {
+        synchronous = false;
+        if (self->memory.exceeded) luaL_error(state, "UI piece exceeded its memory limit.");
+    }
+#endif
+    if (synchronous && ++self->synchronous_steps > synchronous_limit)
         self->fail_guard(state, "Synchronous UI piece exceeded its step limit.");
     if (self->host_check_pending) {
         self->host_check_pending = false;
         self->check_host_memory(state);
     }
+#ifdef __EMSCRIPTEN__
+    if (self->deadline_ms > 0 && state == self->T && lua_isyieldable(state)) {
+        // Luau retries the interrupted instruction. Let it execute even if
+        // the page entered this animation frame after the deadline.
+        if (self->resume_instruction)
+            self->resume_instruction = false;
+        else if (emscripten_get_now() >= self->deadline_ms)
+            lua_break(state);
+    }
+#endif
 }
 
 UiDiagnostic UiVm::Impl::classify_runtime_error(int rc, lua_State* err_state) {
@@ -4619,22 +4667,37 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
 
     lua_callbacks(impl_->L)->userdata = impl_.get();
 
-    lua_pushcfunction(impl_->L, &setup_vm_protected, "caliper_vm_setup");
-    int rc = lua_pcall(impl_->L, 0, 0, 0);
+    const auto setup = [&](lua_CFunction fn, const char* name) {
+#ifdef __EMSCRIPTEN__
+        if (impl_->deadline_ms > 0) return lua_cpcall(impl_->L, fn, nullptr);
+#endif
+        lua_pushcfunction(impl_->L, fn, name);
+        return lua_pcall(impl_->L, 0, 0, 0);
+    };
+    int rc = setup(&setup_vm_protected, "caliper_vm_setup");
     if (rc != LUA_OK || impl_->memory.exceeded) {
         impl_->diagnostic = impl_->classify_runtime_error(rc, impl_->L);
         impl_->close();
         return false;
     }
 
-    lua_pushcfunction(impl_->L, &create_sandboxed_thread_protected, "caliper_thread_setup");
-    rc = lua_pcall(impl_->L, 0, 0, 0);
+    rc = setup(&create_sandboxed_thread_protected, "caliper_thread_setup");
     if (rc != LUA_OK || !impl_->T || impl_->memory.exceeded) {
         impl_->diagnostic = impl_->classify_runtime_error(rc, impl_->L);
         impl_->close();
         return false;
     }
 
+#ifdef __EMSCRIPTEN__
+    if (impl_->deadline_ms > 0) {
+        rc = lua_cpcall(impl_->T, &setup_slice_thread, nullptr);
+        if (rc != LUA_OK || impl_->memory.exceeded) {
+            impl_->diagnostic = impl_->classify_runtime_error(rc, impl_->T);
+            impl_->close();
+            return false;
+        }
+    }
+#endif
     const int load_rc = luau_load(
         impl_->T,
         kUiChunkName,
@@ -4654,6 +4717,9 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     impl_->state_bytes_used = 0;
     impl_->frame_start = caliper_ui::UiClock::now();
     impl_->synchronous_steps = 0;
+#ifdef __EMSCRIPTEN__
+    if (impl_->deadline_ms > 0) return resume_module();
+#endif
     lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
 
     rc = lua_pcall(impl_->T, 0, 1, 0);
@@ -4698,41 +4764,44 @@ bool UiVm::load(std::string_view source, const UiFrameLimits& lim, std::string_v
     return true;
 }
 
-UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
-    UiFrameResult out;
-    out.memory_bytes = impl_->memory.current_bytes;
-    out.peak_memory_bytes = impl_->memory.peak_bytes;
+#ifdef __EMSCRIPTEN__
+void UiVm::slice_until(double deadline_ms) { impl_->deadline_ms = deadline_ms; }
 
-    if (!impl_->diagnostic.ok()) {
-        out.error = impl_->diagnostic;
-        return out;
-    }
-    if (!impl_->ready || !impl_->L || !impl_->T || impl_->draw_ref == LUA_NOREF) {
-        out.error.code = caliper_codes::kProgramUiError;
-        out.error.message = "UI piece VM is not loaded.";
-        return out;
-    }
+bool UiVm::suspended() const {
+    return impl_->T && lua_status(impl_->T) == LUA_BREAK;
+}
 
-    if (!backend.begin_key_mask_frame()) {
-        out.error.code = caliper_codes::kProgramUiError;
-        out.error.message = "Cannot preserve GPU masks for this frame.";
-        return out;
+bool UiVm::resume_module() {
+    auto* thread = impl_->T; // The registry reference covers the module and every draw.
+    impl_->resume_instruction = suspended();
+    lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
+    int rc = lua_resume(thread, nullptr, 0);
+    lua_callbacks(impl_->L)->interrupt = nullptr;
+    if (rc == LUA_BREAK) return false;
+    if (rc == LUA_OK && !impl_->memory.exceeded && !impl_->limits_exceeded) {
+        // Match the single result of the synchronous call, including no return.
+        lua_settop(thread, 1);
+        lua_getref(thread, impl_->export_ref);
+        lua_insert(thread, 1);
+        rc = lua_pcall(thread, 1, 0, 0);
     }
-    struct MaskFrame {
-        UiBackend& backend;
-        bool commit = false;
-        ~MaskFrame() { backend.finish_key_mask_frame(commit); }
-    } mask_frame{backend};
+    if (rc != LUA_OK || impl_->memory.exceeded || impl_->limits_exceeded) {
+        impl_->diagnostic = impl_->classify_runtime_error(rc, thread);
+    } else if (impl_->draw_ref == LUA_NOREF) {
+        impl_->diagnostic.code = caliper_codes::kProgramUiError;
+        impl_->diagnostic.message =
+            "UI piece must return a table with a draw(ctx) function or define a draw(ctx) function.";
+    } else {
+        impl_->ready = true;
+        return true;
+    }
+    impl_->close();
+    return false;
+}
+#endif
+
+void UiVm::begin_frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->pick_mask_readback_start = backend.key_mask_readback_bytes();
-    const auto mask_bytes = [&] {
-        return impl_->pick_mask_bytes_used + backend.key_mask_readback_bytes() - impl_->pick_mask_readback_start;
-    };
-    const auto check_mask_bytes = [&] {
-        if (mask_bytes() <= impl_->limits.max_pick_mask_bytes) return;
-        impl_->limits_exceeded = true;
-        impl_->limits_error_msg = "Pick mask bytes exceeded the per-frame limit.";
-    };
-
     impl_->limits_exceeded = false;
     impl_->limits_error_msg.clear();
     impl_->host_check_pending = false;
@@ -4808,21 +4877,71 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
     impl_->anim.begin_frame(static_cast<double>(input.dt));
     backend.set_key_space_view(&impl_->working_key_spaces);
     impl_->frame_start = caliper_ui::UiClock::now();
+}
 
+UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
+    UiFrameResult out;
+    out.memory_bytes = impl_->memory.current_bytes;
+    out.peak_memory_bytes = impl_->memory.peak_bytes;
+
+    if (!impl_->diagnostic.ok()) {
+        out.error = impl_->diagnostic;
+        return out;
+    }
+    if (!impl_->ready || !impl_->L || !impl_->T || impl_->draw_ref == LUA_NOREF) {
+        out.error.code = caliper_codes::kProgramUiError;
+        out.error.message = "UI piece VM is not loaded.";
+        return out;
+    }
+
+#ifdef __EMSCRIPTEN__
+    const bool resume = suspended();
+    auto& cursor_frame = impl_->cursor;
+    auto& audio_state = impl_->audio;
+#else
+    constexpr bool resume = false;
     CursorFrameState cursor_frame;
-    cursor_frame.owner = impl_.get();
-    cursor_frame.working_cursor = input.cursor;
-    cursor_frame.area_cursor = fold_working_cursor(input.cursor);
-    if (cursor_frame.working_cursor.steps.size() > impl_->limits.max_resource_elements) {
-        const std::size_t drop = cursor_frame.working_cursor.steps.size() - impl_->limits.max_resource_elements;
-        cursor_frame.working_cursor.steps.erase(
-            cursor_frame.working_cursor.steps.begin(),
-            cursor_frame.working_cursor.steps.begin() + static_cast<std::ptrdiff_t>(drop));
+    ScopedUiAudioFrame::State audio_state;
+#endif
+    if (!resume && !backend.begin_key_mask_frame()) {
+        out.error.code = caliper_codes::kProgramUiError;
+        out.error.message = "Cannot preserve GPU masks for this frame.";
+        return out;
+    }
+    struct MaskFrame {
+        UiBackend& backend;
+        bool commit = false;
+        bool suspended = false;
+        ~MaskFrame() { if (!suspended) backend.finish_key_mask_frame(commit); }
+    } mask_frame{backend};
+
+    const auto mask_bytes = [&] {
+        return impl_->pick_mask_bytes_used + backend.key_mask_readback_bytes() - impl_->pick_mask_readback_start;
+    };
+    const auto check_mask_bytes = [&] {
+        if (mask_bytes() <= impl_->limits.max_pick_mask_bytes) return;
+        impl_->limits_exceeded = true;
+        impl_->limits_error_msg = "Pick mask bytes exceeded the per-frame limit.";
+    };
+
+    if (!resume) {
+        begin_frame(input, backend);
+        audio_state = {impl_.get(), input.audio, {}};
+        cursor_frame = {};
+        cursor_frame.owner = impl_.get();
+        cursor_frame.working_cursor = input.cursor;
+        cursor_frame.area_cursor = fold_working_cursor(input.cursor);
+        if (cursor_frame.working_cursor.steps.size() > impl_->limits.max_resource_elements) {
+            const std::size_t drop = cursor_frame.working_cursor.steps.size() - impl_->limits.max_resource_elements;
+            cursor_frame.working_cursor.steps.erase(
+                cursor_frame.working_cursor.steps.begin(),
+                cursor_frame.working_cursor.steps.begin() + static_cast<std::ptrdiff_t>(drop));
+        }
     }
     CursorFrameState* const prev_cursor_frame = t_active_cursor_frame;
     t_active_cursor_frame = &cursor_frame;
 
-    const int base_top = lua_gettop(impl_->T);
+    const int base_top = resume ? 0 : lua_gettop(impl_->T);
 
     struct FrameCleanup {
         Impl* impl;
@@ -4832,8 +4951,13 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
             t_active_cursor_frame = prev_cursor;
             if (impl->L)
                 lua_callbacks(impl->L)->interrupt = nullptr;
-            if (impl->T)
+            if (impl->T) {
+#ifdef __EMSCRIPTEN__
+                if (lua_status(impl->T) == LUA_BREAK) return;
+                if (lua_status(impl->T) != LUA_OK) lua_resetthread(impl->T);
+#endif
                 lua_settop(impl->T, top);
+            }
             if (impl->active_backend)
                 impl->active_backend->set_key_space_view(nullptr);
             impl->active_input = nullptr;
@@ -4841,13 +4965,37 @@ UiFrameResult UiVm::frame(const UiFrameInput& input, UiBackend& backend) {
         }
     } cleanup{impl_.get(), base_top, prev_cursor_frame};
 
-    ScopedUiAudioFrame audio_frame(impl_.get(), input.audio);
+    ScopedUiAudioFrame audio_frame(audio_state);
 
-    impl_->synchronous_steps = 0;
-    lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
-    lua_pushcfunction(impl_->T, &call_draw_protected, "caliper_draw_trampoline");
-    const int rc = lua_pcall(impl_->T, 0, 0, 0);
-    lua_callbacks(impl_->L)->interrupt = nullptr;
+    int rc = LUA_OK;
+#ifdef __EMSCRIPTEN__
+    if (impl_->deadline_ms > 0) {
+        if (resume) {
+            impl_->frame_start += UiClock::now() - impl_->paused_at;
+        } else {
+            lua_getref(impl_->T, impl_->prepare_ref);
+            rc = lua_pcall(impl_->T, 0, 2, 0);
+        }
+        if (rc == LUA_OK && !impl_->memory.exceeded) {
+            impl_->resume_instruction = resume;
+            lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
+            rc = lua_resume(impl_->T, nullptr, resume ? 0 : 1);
+            lua_callbacks(impl_->L)->interrupt = nullptr;
+            if (rc == LUA_BREAK) {
+                impl_->paused_at = UiClock::now();
+                mask_frame.suspended = true;
+                return out;
+            }
+        }
+    } else
+#endif
+    {
+        impl_->synchronous_steps = 0;
+        lua_callbacks(impl_->L)->interrupt = &Impl::guard_interrupt;
+        lua_pushcfunction(impl_->T, &call_draw_protected, "caliper_draw_trampoline");
+        rc = lua_pcall(impl_->T, 0, 0, 0);
+        lua_callbacks(impl_->L)->interrupt = nullptr;
+    }
 
     auto fill_guard_usage = [&](UiFrameResult& dst) {
         auto rec = [&](const char* key, std::uint64_t used, std::uint64_t limit) {

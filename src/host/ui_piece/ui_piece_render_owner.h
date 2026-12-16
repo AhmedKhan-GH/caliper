@@ -21,15 +21,25 @@ struct UiPieceProjectionSource {
     virtual std::unique_ptr<const UiPieceProjection> piece_projection() const = 0;
 };
 
-// A synchronous piece frame can select a private ImGui context while its
-// resource services still belong to the destination frame.
+// The destination owns the textures. A suspended draw keeps the frame
+// number that identifies its scene resources and highlight callbacks.
 class UiPieceRenderOwner {
 public:
     explicit UiPieceRenderOwner(ImGuiContext* context)
         : previous_(current_) {
         current_ = context;
     }
-    ~UiPieceRenderOwner() { current_ = previous_; }
+#ifdef __EMSCRIPTEN__
+    UiPieceRenderOwner(ImGuiContext* context, int frame) : UiPieceRenderOwner(context) {
+        frame_ = frame;
+    }
+#endif
+    ~UiPieceRenderOwner() {
+        current_ = previous_;
+#ifdef __EMSCRIPTEN__
+        frame_ = previous_frame_;
+#endif
+    }
 
     UiPieceRenderOwner(const UiPieceRenderOwner&) = delete;
     UiPieceRenderOwner& operator=(const UiPieceRenderOwner&) = delete;
@@ -38,11 +48,20 @@ public:
         return current_ ? current_ : ImGui::GetCurrentContext();
     }
 
-    static int frame() { return context()->FrameCount; }
+    static int frame() {
+#ifdef __EMSCRIPTEN__
+        if (frame_ >= 0) return frame_;
+#endif
+        return context()->FrameCount;
+    }
 
 private:
     inline static thread_local ImGuiContext* current_ = nullptr;
     ImGuiContext* previous_;
+#ifdef __EMSCRIPTEN__
+    inline static thread_local int frame_ = -1;
+    int previous_frame_ = std::exchange(frame_, -1);
+#endif
 };
 
 } // namespace caliper_ui

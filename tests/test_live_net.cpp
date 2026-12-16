@@ -1080,7 +1080,7 @@ TEST_CASE("live/net: a scene view refused for good unsubscribes instead of queue
 namespace {
 using SceneQ = caliper_live::SceneQueue;
 bool qpush(SceneQ& q, caliper_live::SceneItem it) { return caliper_live::scene_queue_push(q, std::move(it)); }
-const std::deque<caliper_live::SceneItem>& qitems(const SceneQ& q) { return q.items(); }
+const SceneQ::Items& qitems(const SceneQ& q) { return q.items(); }
 bool qwaits(const SceneQ& q) { return q.resync; }
 
 caliper_live::SceneItem sq_update(const std::string& path, const char* part, bool is_static = false) {
@@ -1165,6 +1165,40 @@ TEST_CASE("live/scene queue: entity transforms and class tables keep the newest 
                                                 "transforms arm/link0", "classes static 1"});
     qpush(q, sq_reset());
     CHECK(sq_log(q) == std::vector<std::string>{"reset"});
+}
+
+TEST_CASE("live/scene queue: replacements keep order across a view move and a drain") {
+    SceneQ original;
+    qpush(original, sq_update("arm-2", CALIPER_NET_PART_POINTS));
+    qpush(original, sq_update("arm/joint", CALIPER_NET_PART_LINES));
+    qpush(original, sq_transforms({"arm", "left"}));
+    qpush(original, sq_transforms({"arm", "right"}));
+    qpush(original, sq_classes(1));
+
+    SceneQ q = std::move(original);
+    qpush(q, sq_clear("arm", true));
+    qpush(q, sq_update("arm-2", CALIPER_NET_PART_POINTS));
+    qpush(q, sq_transforms({"left", "arm"}));
+    qpush(q, sq_classes(2));
+    CHECK(sq_log(q) == std::vector<std::string>{"transforms arm,right", "clear arm", "arm-2:points",
+                                                "transforms left,arm", "classes static 2"});
+
+    auto taken = q.take_items();
+    CHECK(taken.items.size() == 5);
+    CHECK(qitems(q).empty());
+    qpush(q, sq_update("arm-2", CALIPER_NET_PART_POINTS));
+    qpush(q, sq_transforms({"arm", "right", "left"}));
+    qpush(q, sq_classes(3));
+    CHECK(sq_log(q) == std::vector<std::string>{"arm-2:points", "transforms arm,right,left", "classes static 3"});
+    CHECK(taken.items.size() == 5);
+
+    // A partial match on "arm" must not hide later subsets of the new batch.
+    qpush(q, sq_transforms({"arm", "wrist"}));
+    qpush(q, sq_transforms({"left"}));
+    qpush(q, sq_transforms({"right"}));
+    qpush(q, sq_transforms({"right", "arm", "left"}));
+    CHECK(sq_log(q) == std::vector<std::string>{"arm-2:points", "classes static 3", "transforms arm,wrist",
+                                                "transforms right,arm,left"});
 }
 
 // While the display is paused a source keeps what SceneView::apply would leave: a clear removes

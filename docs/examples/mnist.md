@@ -28,13 +28,28 @@ This Caliper Web replay loads `examples/mnist/recording/recording.calrec`, a ful
 ## Built-In Demo
 
 MNIST ships in Caliper App under `examples/mnist/`.
-On Home, select **Demos**, select **MNIST**, and click **Launch**.
-Caliper opens the demo workspace and its default instrument, then starts the training script.
+On Home, select **Projects**, then **Launch MNIST**.
+Caliper opens Class Separation and starts the stock training script.
 When the `examples` Python feature is absent, Caliper offers its installation through `caliper setup examples`.
 
-The demo stores blueprint instruments under `examples/mnist/instruments/` and shared UI pieces under `examples/mnist/pieces/`. It includes Class Separation, Stroke Evidence, Decision Boundary, Digit Occlusion, and Spatial Robustness.
+Home shows one question for each instrument. The instrument shows its question and a short instruction while it waits for data.
 
-After the run finishes, select **Run Again** in the instrument header. Caliper starts a new run and keeps the earlier run in the workspace.
+- **Class Separation**. How well does the model separate the digit classes?
+- **Decision Boundary**. Where does the prediction change as one digit blends into another?
+- **Digit Occlusion**. Which part of the digit does the model need to recognize it?
+- **Spatial Robustness**. Which shifts and rotations change the prediction?
+- **Stroke Evidence**. How does each layer of the model respond to a digit?
+
+Select **Home** or press `Esc`, then select **Projects**. **Current Run** shows the run status, checkpoint, and available batch metrics. Select **Reopen Instrument** to return to the attached run. If you detach during training, **Recent Run** shows the run ID and detached status. Select **Connect to Run** to open its **Live Page**. Then return to **Home** and select **Reopen Instrument**.
+
+The instrument's run bar shows the checkpoint as **Step**. **Batch Accuracy** and **Loss** show their sample steps when they differ from the checkpoint. Class-Axis Projection shows the test probe step, which can also differ from the cursor step.
+
+Compare the checkpoint and sample steps in [Current Run on Home](../assets/desktop/home.png) and [Class-Axis Projection at step 400](../assets/desktop/projection.png).
+The demo stores instrument blueprints in `examples/mnist/instruments/` and shared UI pieces in `examples/mnist/pieces/`.
+
+In an empty **Chat** with an agent selected, select a starter question to fill the draft. Select **Send** when the draft is ready.
+
+After the run finishes, select **Run Again** in the instrument header. Caliper starts a new run with the same launch options and keeps the earlier run in the workspace. The instrument shows a guide while it waits for the new run to connect.
 
 ![The Run Again button at the end of the MNIST run.](../assets/readme/mnist-run-again.webp)
 
@@ -48,15 +63,21 @@ Class Separation is the first instrument in the built-in MNIST demo (`examples/m
 
 ### Projection Method
 
-The projection method comes from Mingwei Li, Zhenge Zhao, and Carlos Scheidegger, ["Visualizing Neural Networks with the Grand Tour"](https://distill.pub/2020/grand-tour/), Distill, 2020. A 10-by-10 orthonormal matrix `GT` projects each 10-D softmax vector `p` onto 2-D coordinates `sum_c p_c (GT_{c,1}, GT_{c,2})`. The view starts from a symmetric Fourier basis with all 10 class axes on the circle `r = sqrt(0.2)`.
+The method follows ["Visualizing Neural Networks with the Grand Tour"](https://distill.pub/2020/grand-tour/) by Mingwei Li, Zhenge Zhao, and Carlos Scheidegger (Distill, 2020).
+A 10-by-10 orthonormal matrix `GT` projects each 10-D softmax vector `p` onto 2-D coordinates `sum_c p_c (GT_{c,1}, GT_{c,2})`.
+The view starts with a symmetric Fourier basis. All 10 class-axis handles start on the equal-weight circle `r = sqrt(0.2)`.
 
-You can inspect any pair of classes in real time with direct manipulation. When you drag class-axis handle `i` to `(x, y)`, the script updates row `i` of `GT` and rescales columns `3..10`. It places row `i` first, applies Modified Gram-Schmidt to all 10 rows, and restores row `i` to index `i`. As a result, all 10 class axes stay orthonormal while the 512 points and active trail rotate smoothly.
+Class-Axis Projection starts in detail view. In **Probabilities**, detail fits the initial class axes and **Full View** fits the unit circle. In a compact panel, use **View** to select **Full View** or **Detail View** when the menu is available.
 
-**Reset Axes** returns the plane to its start matrix. **Trail** is off at the start. When a new frame arrives in a live or playing run, the points, error rings, and class centroids move to their new positions in 0.5 second.
+For **Logits**, the piece divides the centered logits by 14 for display. Detail uses the extent measured with the start basis in the stock demo. **Full View** uses the largest centered logit vector measured in the stock demo. This scale fits that vector at any projection angle. Larger logits can extend beyond the plot.
 
-The view radius comes from the scene dimensions alone, with a 16-pixel margin for the handle circles. It stays constant before and after any handle drag and across projection spaces. When the window changes size, the radius updates with the scene. The plot shows both the unit circle (`r=1.0`) and the equal-weight circle (`r = sqrt(0.2)`).
+The scale depends on the panel size, projection space, view mode, and class axes. The plot reserves space for the handles and their labels. The scale stays steady as probe values change. During a drag, the scale uses the basis at the start of the drag. After release, the view fits the new handle positions.
 
-The Logits space divides the centered logits by the fixed number 14, kept from the first version of this instrument. It is a display scale and bounds nothing. On the stock demo (seed 1, 400 steps) the longest centered logit vector of the 512 probe digits is 20.20 at step 390, and the largest single component is 15.46. After the division the longest vector is 1.44, so points can lie outside the unit circle in late steps. With the start basis, the longest projected distance on the stock demo is 0.79, at step 206. A model with larger logits draws a larger picture in the same way.
+A drag of handle `i` updates row `i` of `GT` and rescales its columns `3..10`. Modified Gram-Schmidt starts with row `i` and makes all rows orthonormal again. The piece then returns row `i` to its original position.
+
+Double-click a handle to move it near the unit circle and select **Full View**. **Reset Axes** restores the start basis and detail view in the current projection space. **Trail** is off at the start.
+
+During live updates or playback, the plot can blend between probe frames for up to half a second. When you hold the cursor, points use the exact values of the latest retained probe at or before the cursor step.
 
 ### Data Pipeline and Step History
 
@@ -78,7 +99,7 @@ Two Luau UI pieces ([UI Pieces](../development/ui-pieces.md)) in `examples/mnist
 
 | Panel or Control | Implementation | Role |
 |---|---|---|
-| `class_projection` | `mnist_class_axes@7` (`ui`) | GPU point cloud (`points@1`), selected digit path (`lines@1`), draggable class handles, `cursor.*` scrubber, and live separation caption. |
+| `class_projection` | `mnist_class_axes@8` (`ui`) | GPU point cloud (`points@1`), optional digit trail (`lines@1`), class-axis handles, probe step control, and separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@5` (`ui`) | Stitched `28x28` digit (`ui.image`), 10-class output bars, clickable `10x10` confusion matrix, and loss or accuracy curves. |
 | `step_transport` | `transport` (`cursor`) | Keyboard and play controls over kept steps in `StepHistory`. |
 | `run_pause_btn` | `button` (`run:pause`) | Pauses or resumes the active run. |
@@ -284,7 +305,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | Confusion matrix | WGSL compute + `heatmap` | Diagonal shows per-digit recall. Bright off-diagonal cells expose confused pairs such as `4` and `9`. |
 | Misclassified tiles | `image_grid@1` + `scene` | Paginated grid of wrong probe predictions with true and predicted digit labels. |
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
-| `class_projection` | `mnist_class_axes@7` (`ui`) | Orthonormal 10-D simplex (`points@1`), selected digit path (`lines@1`), draggable class handles, and live separation caption. |
+| `class_projection` | `mnist_class_axes@8` (`ui`) | 2-D projection of class scores (`points@1`), optional digit trail (`lines@1`), class-axis handles, and separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@5` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
 | Stroke Evidence | `digit_draw_pad@5`, `conv_layer_maps@3`, `pool_and_channel_detail@3`, `dense_layer_response@3`, `stroke_evidence@2` (`run.eval`) | Digit pad, model activations, class probabilities, and occlusion evidence. Scrub to a recorded result. |
 | Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@5` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
