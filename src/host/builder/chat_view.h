@@ -57,7 +57,7 @@ struct BlueprintLook;
 
 enum class ChatAction { send, cancel, restart, custom, use_ollama, clear };
 const char* chat_action_label(ChatAction action);   // the noun on the pane
-const char* chat_action_key(ChatAction action);     // its key ("⏎", "esc") or ""
+const char* chat_action_key(ChatAction action);     // shortcut help, or an empty string
 // The input row's action: Cancel while a turn runs or stops, else Send.
 ChatAction chat_input_action(ChatState state);
 
@@ -119,7 +119,6 @@ struct ChatLayoutMetrics {
     float gap = 6;             // between buttons and chips
     float button = 22;         // a button's height
     float button_pad = 8;      // inside a button, left and right
-    float key_gap = 6;         // between a button's key and its label
     float picker_mark = 14;    // the picker's ▾ mark and its gap
     float min_input = 120;     // the narrowest input before the picker's name goes
     float min_width = 300;     // the column's minimum width
@@ -168,7 +167,7 @@ ChatColumnLayout layout_chat_column(const ChatColumnInput& in, const ChatLayoutM
 ChatColumnLayout layout_chat_page(const WidgetRect& window, float top_strips, float bottom_strips, bool chat_open,
                                   bool left_open, const ChatLayoutMetrics& m);
 
-enum class ChatFont { label, key, mono, tag };
+enum class ChatFont { label, mono, tag };
 using ChatMeasure = std::function<float(const std::string& text, ChatFont font)>;
 
 // The lines of the permissions file's notice: each line's text and the word
@@ -229,13 +228,12 @@ struct ChatPaneLayout {
     bool picker_label = true;         // false: the ▾ mark only
     WidgetRect input;
     WidgetRect send;                  // Send or Cancel
-    bool keys = true;                 // the buttons show their keys
 };
 
 // Lays the pane out. Caliper's mode keeps its place after the title. What
 // collapses first as it narrows: the agent's mode and
 // then its version in the header, then the GPU note, then the agent's name in the header, then the picker's name
-// (the ▾ mark stays), then the buttons' keys; in the header the faults chip,
+// (the ▾ mark stays). In the header the faults chip,
 // then the state's tag, give way to the buttons when they need the room; the
 // draft's chips past what fits fold into "+N". The conversation takes every
 // row the others leave.

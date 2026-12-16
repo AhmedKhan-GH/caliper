@@ -380,19 +380,31 @@ async function sampleSceneRgb(page: Page, panel: string, fracX: number, fracY: n
   }
 }
 
-async function clickUiWidget(page: Page, panel: string, label: string): Promise<void> {
-  const target = await page.evaluate(([panelId, widgetLabel]) => {
+// A held frame retains the pixels, but reports only the host controls. Take
+// the canvas and widget geometry from the same completed draw.
+async function waitUiWidget(page: Page, panel: string, label: string, kind: 'button' | 'scene') {
+  return page.waitForFunction(({ panel, label, kind }) => {
     const bp = (window as any).caliperBlueprint;
-    const stats = bp.debugState().uiPieces[panelId]?.stats;
-    const w = stats?.widgets?.find((item: any) => item.label === widgetLabel);
-    const canvas = bp.uiPieces.canvasOf(panelId) as HTMLCanvasElement | null;
-    if (!w || !canvas) return null;
-    const r = canvas.getBoundingClientRect();
-    return { x: r.left + w.rect[0] + w.rect[2] * 0.5, y: r.top + w.rect[1] + w.rect[3] * 0.5 };
-  }, [panel, label] as [string, string]);
-  expect(target, `widget "${label}" in UI panel "${panel}"`).not.toBeNull();
-  await page.mouse.click(target!.x, target!.y, { delay: 40 });
-  await page.mouse.move(1, 1);
+    const stats = bp.debugState().uiPieces[panel]?.stats;
+    const widget = stats?.widgets?.find((item: any) => item.kind === kind && item.label === label);
+    const canvas = bp.uiPieces.canvasOf(panel) as HTMLCanvasElement | null;
+    return canvas && widget ? { canvas, rect: widget.rect as number[] } : null;
+  }, { panel, label, kind });
+}
+
+async function clickUiWidget(page: Page, panel: string, label: string, kind: 'button' | 'scene' = 'button'): Promise<void> {
+  const match = await waitUiWidget(page, panel, label, kind);
+  try {
+    const target = await match.evaluate((widget) => {
+      const { canvas, rect: [x, y, w, h] } = widget!;
+      const r = canvas.getBoundingClientRect();
+      return { x: r.left + x + w / 2, y: r.top + y + h / 2 };
+    });
+    await page.mouse.click(target.x, target.y, { delay: 40 });
+    await page.mouse.move(1, 1);
+  } finally {
+    await match.dispose();
+  }
 }
 
 test('page-local UI state.set updates WGSL numeric and boolean params on the next frame with zero HTTP writes', async ({ page }) => {
@@ -1184,17 +1196,11 @@ async function sampleUiSceneRgb(
   fracX: number,
   fracY: number,
 ): Promise<[number, number, number]> {
-  return page.evaluate(([panelId, sid, fx, fy]) => new Promise<[number, number, number]>((done, fail) => {
-    const bp = (window as any).caliperBlueprint;
-    const canvas = bp.uiPieces.canvasOf(panelId) as HTMLCanvasElement | null;
-    const stats = bp.debugState().uiPieces?.[panelId]?.stats;
-    const widget = stats?.widgets?.find((w: any) => w.kind === 'scene' && w.label === sid);
-    if (!canvas || !widget) {
-      fail(new Error(`missing UI canvas or scene widget "${sid}" in panel "${panelId}"`));
-      return;
-    }
-    const raf = window.requestAnimationFrame.bind(window);
-    raf(() => raf(() => {
+  const match = await waitUiWidget(page, panel, sceneId, 'scene');
+  try {
+    return await match.evaluate(async (widget, [fx, fy]) => {
+      const { canvas, rect } = widget!;
+      await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
       const r = canvas.getBoundingClientRect();
       const probe = document.createElement('canvas');
       probe.width = canvas.width;
@@ -1203,38 +1209,16 @@ async function sampleUiSceneRgb(
       g.drawImage(canvas, 0, 0);
       const scaleX = canvas.width / Math.max(1, r.width);
       const scaleY = canvas.height / Math.max(1, r.height);
-      const cx = (widget.rect[0] + widget.rect[2] * fx) * scaleX;
-      const cy = (widget.rect[1] + widget.rect[3] * fy) * scaleY;
+      const cx = (rect[0] + rect[2] * fx) * scaleX;
+      const cy = (rect[1] + rect[3] * fy) * scaleY;
       const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(cx)));
       const py = Math.max(0, Math.min(canvas.height - 1, Math.floor(cy)));
       const d = g.getImageData(px, py, 1, 1).data;
-      done([d[0], d[1], d[2]]);
-    }));
-  }), [panel, sceneId, fracX, fracY] as [string, string, number, number]);
-}
-
-async function clickUiSceneFrac(
-  page: Page,
-  panel: string,
-  sceneId: string,
-  fracX: number,
-  fracY: number,
-): Promise<void> {
-  const target = await page.evaluate(([panelId, sid, fx, fy]) => {
-    const bp = (window as any).caliperBlueprint;
-    const stats = bp.debugState().uiPieces?.[panelId]?.stats;
-    const w = stats?.widgets?.find((item: any) => item.kind === 'scene' && item.label === sid);
-    const canvas = bp.uiPieces.canvasOf(panelId) as HTMLCanvasElement | null;
-    if (!w || !canvas) return null;
-    const r = canvas.getBoundingClientRect();
-    return {
-      x: r.left + w.rect[0] + w.rect[2] * fx,
-      y: r.top + w.rect[1] + w.rect[3] * fy,
-    };
-  }, [panel, sceneId, fracX, fracY] as [string, string, number, number]);
-  expect(target, `scene widget "${sceneId}" in UI panel "${panel}"`).not.toBeNull();
-  await page.mouse.click(target!.x, target!.y, { delay: 40 });
-  await page.mouse.move(1, 1);
+      return [d[0], d[1], d[2]] as [number, number, number];
+    }, [fracX, fracY]);
+  } finally {
+    await match.dispose();
+  }
 }
 
 test('embedded scene.points, scene.lines, scene.draw_* overlay, and GPU click inp.pick work inside a UI panel', async ({ page }) => {
@@ -1372,7 +1356,7 @@ return { draw = draw }
   }, { timeout: 10_000, message: 'yellow scene.draw_rect border pixels at viewport-local (52, 12)' }).toBe(true);
 
   // 4. Click viewport center -> WebGPU FramePick resolves inp.pick (index == 0, entity == "pts").
-  await clickUiSceneFrac(page, 'viewer', 'tour', 0.5, 0.5);
+  await clickUiWidget(page, 'viewer', 'tour', 'scene');
   await page.waitForFunction(() => {
     const s = (window as any).caliperBlueprint?.debugState();
     const sv = s?.uiPieces?.viewer?.stats?.stateValues;
@@ -1561,23 +1545,39 @@ return { draw = draw }
     const mounts = (window as any).caliperBlueprint.uiPieces.mounts;
     const handle = mounts.get('combo').handle;
     const frames = [];
+    const nextFrame = async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const ui = typeof handle.stats.ui === 'string' ? JSON.parse(handle.stats.ui) : handle.stats.ui;
+      const programs = typeof handle.stats.programs === 'string'
+        ? JSON.parse(handle.stats.programs) : handle.stats.programs;
+      return { state: ui.state, shown: ui.shownStep, partial: ui.partialFrame,
+        held: ui.keptLastGoodFrame, resource: programs[0].step };
+    };
+    // Send each scrub between draws. Every slice must keep the previous
+    // complete frame until the first new draw publishes the requested step.
+    let current = await nextFrame();
+    while (current.state === 'held') current = await nextFrame();
     for (const step of [...steps, ...steps.slice(0, -1).reverse()]) {
       handle.feedUiData({ series: {}, tensors: {}, tables: {}, resources: {}, selections: {}, step,
         cursor: { step, first: 1, latest: steps.length, live: false, playing: false, speed: 10,
           has_history: true, steps } });
       handle.setCursor(step, false);
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-      const ui = typeof handle.stats.ui === 'string' ? JSON.parse(handle.stats.ui) : handle.stats.ui;
-      const programs = typeof handle.stats.programs === 'string'
-        ? JSON.parse(handle.stats.programs) : handle.stats.programs;
-      frames.push({ requested: step, state: ui.state, shown: ui.shownStep,
-        partial: ui.partialFrame, held: ui.keptLastGoodFrame, resource: programs[0].step });
+      const previous = current.shown;
+      do {
+        current = await nextFrame();
+        frames.push({ requested: step, previous, current });
+      } while (current.state === 'held');
     }
     return frames;
   }, retainedSteps);
-  for (const frame of scrubFrames) {
-    expect(frame).toEqual({ requested: frame.requested, state: 'ready', shown: frame.requested,
-      partial: false, held: false, resource: frame.requested });
+  for (const { requested, previous, current } of scrubFrames) {
+    if (current.state === 'held') {
+      // The GPU can prepare the next resource while the panel still shows the prior draw.
+      expect(current).toMatchObject({ shown: previous, partial: false, held: true });
+      expect([previous, requested]).toContain(current.resource);
+    } else {
+      expect(current).toEqual({ state: 'ready', shown: requested, partial: false, held: false, resource: requested });
+    }
   }
 
   const finalUi = await page.evaluate(() => (window as any).caliperBlueprint.debugState().uiPieces.combo.stats);

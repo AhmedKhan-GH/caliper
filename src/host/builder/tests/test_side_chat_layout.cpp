@@ -106,7 +106,7 @@ TEST_CASE("side chat layout: the right column at 2560 x 1440 and 1440 x 900") {
             check_pane(lay, c->chat, m);
             CHECK(lay.conversation.h > c->chat.h * 0.6f);
             CHECK(lay.picker_label);
-            CHECK(lay.keys);
+            CHECK(lay.send.w == 2.0f * m.button_pad + fake_measure()("Send", ChatFont::label));
             CHECK_FALSE(lay.agent.empty());
             CHECK_FALSE(lay.version.empty());
         }
@@ -157,11 +157,12 @@ TEST_CASE("side chat layout: what collapses first as the pane narrows") {
     CHECK_FALSE(lay.agent.empty());
     CHECK_FALSE(lay.version.empty());
     CHECK(lay.picker_label);
-    CHECK(lay.keys);
+    const float send_width = 2.0f * m.button_pad + fake_measure()("Send", ChatFont::label);
+    CHECK(lay.send.w == send_width);
     check_pane(lay, in.pane, m);
 
     // Narrower: the version goes first, then the agent's name in the header.
-    bool saw_version_only_gone = false, saw_agent_gone = false, saw_picker_gone = false, saw_keys_gone = false;
+    bool saw_version_only_gone = false, saw_agent_gone = false, saw_picker_gone = false;
     for (float w = 560; w >= 200; w -= 4) {
         in.pane = {0, 0, w, 600};
         lay = layout_chat_pane(in, m, fake_measure());
@@ -178,16 +179,12 @@ TEST_CASE("side chat layout: what collapses first as the pane narrows") {
             saw_picker_gone = true;
             CHECK(saw_agent_gone);   // the header's name goes before the picker's
         }
-        if (!lay.keys) {
-            saw_keys_gone = true;
-            CHECK_FALSE(lay.picker_label);   // the picker's name goes before the keys
-        }
+        CHECK(lay.send.w == send_width);
         CHECK(lay.input.w > 0);
     }
     CHECK(saw_version_only_gone);
     CHECK(saw_agent_gone);
     CHECK(saw_picker_gone);
-    CHECK(saw_keys_gone);
 }
 
 TEST_CASE("side chat layout: the GPU note after the agent's name, given way after the version and before the name") {

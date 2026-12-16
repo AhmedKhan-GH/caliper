@@ -1006,6 +1006,14 @@ void frame() {
 
     const caliper_web::FrameSize fs = caliper_web::input_new_frame();
     if (fs.fb_w <= 0 || fs.fb_h <= 0) {   // hidden (no CSS box): nothing to draw
+        if (g.ui_piece) {
+            // No page EndFrame will retire the panel's input on this tick.
+            auto& io = ImGui::GetIO();
+            io.ClearEventsQueue();
+            io.ClearInputKeys();
+            io.ClearInputMouse();
+            g.ui_piece->draw({}, {}, io.DeltaTime, 1.f, nullptr);
+        }
         g.renderer->release_retired();    // what this poll's applies released
         return;
     }
@@ -1590,10 +1598,7 @@ EMSCRIPTEN_KEEPALIVE void caliper_views_destroy() {
     emscripten_cancel_main_loop();
     if (g.net) g.net->close(CALIPER_NET_BYE_NORMAL);
     caliper_web::input_uninstall();
-    if (g.ui_piece) {
-        g.ui_piece->reset_gpu();
-        g.ui_piece.reset();
-    }
+    g.ui_piece.reset();                            // recover the private frame before its feeds and backend
     g.page_view.reset();                            // the page's scene, before its backend and the feeds
     g.page_gfx.reset();
     if (g.core) {

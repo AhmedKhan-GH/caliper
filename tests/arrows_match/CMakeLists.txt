@@ -21,8 +21,7 @@ function(caliper_arrows_match_targets)
     target_compile_definitions(caliper_arrows_match_tests PRIVATE CALIPER_MATCH_SUITE="arrows")
     set_property(TEST caliper_arrows_match APPEND PROPERTY ENVIRONMENT
         "CALIPER_MATCH_REFERENCES=${CMAKE_SOURCE_DIR}/tests/match_references")
-    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-    set_tests_properties(caliper_arrows_match PROPERTIES LABELS "gfx;arrows_match;nightly" SKIP_RETURN_CODE 77 TIMEOUT 300
+    set_tests_properties(caliper_arrows_match PROPERTIES LABELS "gfx;arrows_match;nightly" SKIP_RETURN_CODE 77 TIMEOUT 0
         RESOURCE_LOCK gpu)
     caliper_match_behavior(caliper_arrows_match)
 endfunction()

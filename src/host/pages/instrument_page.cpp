@@ -100,12 +100,9 @@ InstrumentPage::Result InstrumentPage::draw(InstrumentLoader& loader, int instru
 bool InstrumentPage::draw_bars(const InstrumentLoader& loader, int instrument,
                                const char* renderer_name) {
     bool home = false;
-    // Instrument bar: Home as one key button holding its key, esc (recognition
-    // over recall, nothing printed beside it), the instrument's name as metadata,
-    // and the watchdog warning in bronze, the palette's only accent. The
-    // page's one action lives here; the status bar below carries only facts.
+    // The instrument bar shows Home, the instrument's name and any watchdog warning.
     if (begin_page_bar()) {
-        if (sternbild::key_button("esc", "Home")) home = true;
+        if (sternbild::key_button("Esc", "Home")) home = true;
         ImGui::Separator();
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
         ImGui::TextUnformatted(loader.at(instrument).manifest.name.c_str());

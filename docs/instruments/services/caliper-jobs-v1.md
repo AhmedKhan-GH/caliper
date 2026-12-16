@@ -31,7 +31,7 @@ Service id `caliper.jobs.v1` provides background compute with progress and cance
 
 | Job submitted from | On a fault or exception |
 |---|---|
-| an instrument entry point (`create`, `initialize`, `frame`, `cleanup`, `destroy`), or another job submitted from one | The job fails, and the app quarantines the instrument before its next `frame()` call or teardown. Its status reads `crashed in background job "{label}": {fault}` (see [Refusal Messages](../../reference/refusal-messages.md#quarantined-messages)). A job that threw leaves the instrument restartable with `⌘R Restart`. A job that took a signal needs an app restart. |
+| an instrument entry point (`create`, `initialize`, `frame`, `cleanup`, `destroy`), or another job submitted from one | The job fails, and the app quarantines the instrument before its next `frame()` call or teardown. Its status reads `crashed in background job "{label}": {fault}` (see [Refusal Messages](../../reference/refusal-messages.md#quarantined-messages)). A job that threw leaves the instrument restartable with **Restart** (⌘R). A job that took a signal needs an app restart. |
 | a thread the instrument started itself | The job fails. The instrument keeps running. |
 | a Caliper C++ view part caller, through `caliper_core_get_service` | The job fails. No instrument is quarantined. |
 
