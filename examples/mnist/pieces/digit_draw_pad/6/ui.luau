@@ -4,10 +4,24 @@ local MNIST_MEAN = 0.1307
 local MNIST_STD = 0.3081
 
 local pixels: { number } = table.create(784, 0.0)
-local normalized = buffer.create(784 * 4)
-local stroke_pixels = table.clone(pixels)
-local raw = buffer.create(784 * 4)
-local backup = buffer.create(784 * 4)
+local normalized: buffer = buffer.create(784 * 4)
+local stroke_pixels: { number } = table.clone(pixels)
+local raw: buffer = buffer.create(784 * 4)
+local backup: buffer = buffer.create(784 * 4)
+
+type StrokeProps = {
+    epoch: number,
+    revision: number,
+    gesture: number,
+    pixels: { number },
+    backup: { number }?,
+    retained_input: { number }?,
+    request_full: boolean,
+    square: number,
+    submitted: number,
+    updating: boolean,
+    missing: boolean,
+}
 
 type Edit = {
     revision: number,
@@ -57,7 +71,7 @@ local function center_offset(): (number, number)
     return dx, dy
 end
 
-local centered = table.create(784, 0.0)
+local centered: { number } = table.create(784, 0.0)
 
 local function normalize_ink(center_pad: boolean?): boolean
     if canvas_is_empty() then return false end
@@ -197,7 +211,7 @@ end
 local function result_scores(result: TensorData?): { number }?
     if not result or result.truncated or #result.shape ~= 2 or result.shape[1] ~= 1
         or result.shape[2] ~= 795 or #result.values ~= 795 then return nil end
-    local scores = table.create(10, 0)
+    local scores: { number } = table.create(10, 0)
     for c = 1, 10 do
         local prob = result.values[785 + c]
         if prob ~= prob or prob < 0 or prob > 1 then return nil end
@@ -206,9 +220,16 @@ local function result_scores(result: TensorData?): { number }?
     return scores
 end
 
+local function evaluation_label(count: number, step: number?): string
+    if step ~= nil and step >= 0 then
+        return string.format("evals %d   Step %d", count, step)
+    end
+    return string.format("evals %d", count)
+end
+
 return {
     draw = function(ctx: UiContext): ()
-        local pen = ctx.props and ctx.props.stroke
+        local pen: StrokeProps? = ctx.props and ctx.props.stroke
         local can_eval = ctx.can_evaluate and pen ~= nil
         local held = not cursor.get().live
         if pen then
@@ -475,10 +496,8 @@ return {
 
         ui.text("Probabilities")
         ui.same_line()
-        local step = if probs then sources.tensor_step("eval_result") else nil
-        local eval_count = if pen then pen.submitted else 0
-        ui.text_muted(if step and step >= 0 then string.format("evals %d   Step %d", eval_count, step)
-            else string.format("evals %d", eval_count))
+        local step: number? = if probs then sources.tensor_step("eval_result") else nil
+        ui.text_muted(evaluation_label(if pen then pen.submitted else 0, step))
         if missing and probs then ui.text_muted(NO_RESULT) end
 
         local _, rem_h = ui.avail_size()
