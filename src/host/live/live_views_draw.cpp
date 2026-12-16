@@ -1456,8 +1456,10 @@ void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
     const uint32_t clear = ImGui::GetColorU32(ImGuiCol_WindowBg) | 0xff000000u;
     std::string why;
     const uint64_t uploaded = sc->counts().bytes_total;
+    const uint64_t generation = sc->generation();
     sc->set_entity_filter("", nullptr);   // the app's window draws every entity; a panel filters its own draws
     if (!sc->render((uint32_t)want_w, (uint32_t)want_h, core->scale, clear, &why)) sc->note(why);
+    else if (sc->generation() != generation && sc->has_current_picture()) v.scene_drawn_updates = v.updates;
     if (const uint64_t copied = sc->counts().bytes_total - uploaded)   // the class table's texture
         caliper_stats::note_copy(core, v.name, copied);
     v.tex_w = (int)sc->width();
@@ -1482,6 +1484,11 @@ void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
     // the CPU copies of the points and boxes. What people do leaves through the event sink.
     const float kx = sc->width() ? float(sc->width()) / avail.x : 1.0f, ky = sc->height() ? float(sc->height()) / avail.y : 1.0f;
     auto target_px = [&](float x, float y) { return ImVec2((x - p0.x) * kx, (y - p0.y) * ky); };
+    using caliper_scene::PickResult;
+    const auto request_click = [&] {
+        const ImVec2 t = target_px(g.press.x0, g.press.y0);
+        v.scene_click = sc->request_pick(t.x, t.y, nullptr) ? PickResult::Pending : PickResult::None;
+    };
     if (released) {
         if (g.selecting && g.moved && g.lasso.size() >= 4) {
             std::vector<float> poly = g.lasso;
@@ -1494,19 +1501,19 @@ void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
             emit(S, v, "select", sc->select_polygon(poly));
         } else if (!g.moved && g.button == 0) {
             if (g.selecting && sc->clear_selection()) emit(S, v, "select", "{}");
-            if (!g.selecting) {   // the item under the press, with the camera of the press
-                const ImVec2 t = target_px(g.press.x0, g.press.y0);
-                std::string why;
-                v.scene_click = sc->request_pick(t.x, t.y, &why);
-            }
+            if (!g.selecting) request_click();   // the item under the press, with the camera of the press
         }
         g.lasso.clear();
         g.selecting = false;
     }
+    // A dropped result already has a newer pick generation. Retry once its picture is ready.
+    if (v.scene_retry_click && v.scene_click == PickResult::Dropped && sc->has_current_picture()) request_click();
     // A hover asks for a pick when the pointer moved over the picture, at most 30 times a second,
     // unless a click's pick is in flight; a still pointer asks nothing.
     const double t_ms = now_ms();
-    if (hovered && valid && !g.down && !v.scene_click && (io.MousePos.x != v.scene_hx || io.MousePos.y != v.scene_hy) &&
+    const bool click_pending = v.scene_click == PickResult::Pending ||
+                               (v.scene_retry_click && v.scene_click == PickResult::Dropped);
+    if (hovered && valid && !g.down && !click_pending && (io.MousePos.x != v.scene_hx || io.MousePos.y != v.scene_hy) &&
         t_ms - v.scene_hover_ms >= kHoverMs) {
         v.scene_hx = io.MousePos.x;
         v.scene_hy = io.MousePos.y;
@@ -1517,15 +1524,13 @@ void draw_scene(CaliperCore* core, CaliperLiveViewsState* S, View& v) {
     }
     if (!hovered && !v.scene_hover.empty()) v.scene_hover.clear();
     caliper_scene::Hit hit;
-    const caliper_scene::PickResult pr = sc->poll_pick(&hit);
-    if (pr == caliper_scene::PickResult::Hit || pr == caliper_scene::PickResult::Miss ||
-        pr == caliper_scene::PickResult::Dropped) {
-        const bool click = v.scene_click;
-        v.scene_click = false;
-        const std::string detail = pr == caliper_scene::PickResult::Hit ? sc->pick_detail(hit) : std::string();
-        if (click) {
+    const PickResult pr = sc->poll_pick(&hit);
+    if (pr == PickResult::Hit || pr == PickResult::Miss || pr == PickResult::Dropped) {
+        const std::string detail = pr == PickResult::Hit ? sc->pick_detail(hit) : std::string();
+        if (v.scene_click == PickResult::Pending) {
+            v.scene_click = pr == PickResult::Hit && detail.empty() ? PickResult::Miss : pr;
             if (!detail.empty()) emit(S, v, "pick", detail);
-        } else if (pr != caliper_scene::PickResult::Dropped) {
+        } else if (pr != PickResult::Dropped) {
             const int64_t key = detail.empty() ? -1
                                                : (int64_t(hit.entity.index) << 40) ^ (int64_t(hit.primitive) << 36) ^
                                                      (int64_t(hit.part) << 33) ^ int64_t(hit.item);

@@ -20,6 +20,7 @@
 #include "live/camera_drag.h"        // CameraPress
 #include "scene/camera.h"            // ViewCamera, which a press keeps
 #include "scene/camera_defaults.h"   // the 3-D views' default camera
+#include "scene/pick.h"              // PickResult
 #include "scene/scene.h"             // kPalette
 
 #include <imgui.h>
@@ -297,9 +298,10 @@ struct View {
     // The item last hovered, for tests: a point's index, a series step, a
     // histogram bin, or a cell row * columns + column; -1 for none.
     int64_t hover_item = -1;
-    // SCENE: whether the pick in flight answers a click (else a hover), when and where the pointer
-    // last asked for a hover, and the hovered item's text for the tooltip.
-    bool    scene_click = false;
+    // SCENE: the updates in the last complete picture, and the result of the last click.
+    uint64_t scene_drawn_updates = 0;
+    caliper_scene::PickResult scene_click = caliper_scene::PickResult::None;
+    bool    scene_retry_click = false;   // the UI driver can retry a dropped readback
     double  scene_hover_ms = -1e9;
     float   scene_hx = -1.0f, scene_hy = -1.0f;
     std::string scene_hover;
