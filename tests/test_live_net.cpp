@@ -5381,6 +5381,7 @@ TEST_CASE("live/controls: full occlusion checks support and the deferred watch a
     REQUIRE(source.sent.size() == 1);
     SUBCASE("revoked worker") { source.evaluation->live = false; }
     SUBCASE("withdrawn capability") { source.occlusion = false; }
+    SUBCASE("withdrawn interpretation support") { source.interpretation = false; source.occlusion = false; }
     SUBCASE("reconnected session with unchanged metadata") { ++source.connection; }
     SUBCASE("dispatch uses the actual control ID and retains the reply until poll") {
         finish(source, first, 1);
@@ -5410,7 +5411,9 @@ TEST_CASE("live/controls: full occlusion checks support and the deferred watch a
     source.replies.back().connection = 7;
     controls.update(&source, 1);
     CHECK(source.sent.size() == 1);
-    CHECK(controls.interpret("run.eval", Json::object(), alias).find("error"));
+    const auto failed = controls.interpret("run.eval", Json::object(), alias);
+    REQUIRE(failed.find("error"));
+    if (!source.occlusion) CHECK(*failed.find("error") == *unsupported.find("error"));
     CHECK(source.evaluation->terminal.load() == -1);
 }
 

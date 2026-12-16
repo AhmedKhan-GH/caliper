@@ -348,13 +348,9 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
         end_lane(CALIPER_NET_ERR_NOT_ATTACHED, "The run connection closed.");
         return;
     }
-    if (!src_->supports_interpretation()) {
-        end_lane(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
-        return;
-    }
     const auto watch = lane.pending->watch.lock();
     if (full_occlusion(lane.pending->params)) {
-        if (!src_->supports_full_occlusion()) {
+        if (!src_->supports_full_occlusion() || !src_->supports_interpretation()) {
             end_lane(caliper_codes::kProgramResourcesUnavailable, kUnsupportedOcclusion);
             return;
         }
@@ -366,6 +362,9 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
         // Transfer this watch's reserved result from the poll alias to
         // the real wire ID. No other request can take this slot.
         interpretations_.erase(lane.pending->alias_id);
+    } else if (!src_->supports_interpretation()) {
+        end_lane(caliper_codes::kInterpretUnsupported, "The script did not announce interpretation.");
+        return;
     }
     PendingEval next = std::move(*lane.pending);
     lane.pending.reset();
@@ -388,6 +387,11 @@ void RunControls::dispatch_pending_eval(const std::string& key) {
               CALIPER_NET_OP_INTERPRET, "", interpretation, 0, next.section_shape, next.section_bytes, &reason)
         : src_->send_control(CALIPER_NET_OP_INTERPRET, "", interpretation, 0, &reason);
     if (!wire_id) {
+        if (watch && !src_->supports_full_occlusion()) {
+            lane.pending = std::move(next);
+            end_lane(caliper_codes::kProgramResourcesUnavailable, kUnsupportedOcclusion);
+            return;
+        }
         if (reason.empty()) reason = "The stream refused the request; check the connection and retry.";
         const char* end = ImTextFindValidUtf8CodepointEnd(
             reason.data(), reason.data() + reason.size(),
@@ -716,7 +720,7 @@ caliper_net::Json RunControls::interpret(
         std::string eval_key = key && key->is_string() ? key->as_string() : std::string();
         std::shared_ptr<EvaluationControl> watch;
         if (method == "run.eval" && full_occlusion(params)) {
-            if (!src_->supports_full_occlusion())
+            if (!src_->supports_full_occlusion() || !src_->supports_interpretation())
                 return error(caliper_codes::kProgramResourcesUnavailable, kUnsupportedOcclusion);
             watch = src_->evaluation_control(eval_key, params.find("eval_id")->as_string());
             if (!watch || !watch->can_issue(interpretation_connection_))

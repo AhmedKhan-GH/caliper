@@ -12,6 +12,7 @@
 #include "live/scene_piece_form.h"
 #include "live/scene_queue.h"
 
+#include "../../caliper_codes.gen.h"
 #include "../../caliper_versions.gen.h"
 #include "audio/audio_gate.h"
 #include "live/live_shm.h"   // now_ns
@@ -1518,7 +1519,7 @@ private:
                     r.op = o.control.op;
                     r.status = CALIPER_NET_STATUS_ERROR;
                     r.name = o.control.name.value_or("");
-                    r.error_code = supported ? CALIPER_NET_ERR_NOT_ATTACHED : CALIPER_NET_ERR_UNSUPPORTED;
+                    r.error_code = supported ? CALIPER_NET_ERR_NOT_ATTACHED : caliper_codes::kProgramResourcesUnavailable;
                     r.error_message = !supported ? kUnsupportedOcclusion :
                         (current ? "The control could not be sent." : "The stream is not attached to a session.");
                     push_reply(std::move(r));
