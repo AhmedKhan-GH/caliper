@@ -437,6 +437,21 @@ TEST_CASE("blueprint page: overflow popups keep their keys and leave room for ty
         REQUIRE(page.item_rect(name, rect));
         ui.click(rect[0] + rect[2] * 0.5f, rect[1] + rect[3] * 0.5f, draw);
     };
+    const auto open_actions = [&] {
+        click("page:actions");
+        const auto& popups = ImGui::GetCurrentContext()->OpenPopupStack;
+        REQUIRE(popups.Size == 1);
+        const ImGuiWindow* actions = popups.back().Window;
+        REQUIRE(actions != nullptr);
+        // ImGui submits items while the popup is hidden for measurement.
+        // Read their rectangles after ImGui places and shows the popup.
+        while (actions->Hidden) {
+            draw();
+            REQUIRE(popups.Size == 1);
+            REQUIRE(popups.back().Window == actions);
+        }
+        REQUIRE(actions->Active);
+    };
 
     // Use the real zoom transforms on the documented test window and a
     // narrower window. A typed field must fit between the visible controls.
@@ -482,7 +497,7 @@ TEST_CASE("blueprint page: overflow popups keep their keys and leave room for ty
     ui.key(ImGuiKey_Escape, draw);
     CHECK_FALSE(popup);
 
-    click("page:actions");
+    open_actions();
     REQUIRE(popup);
     ui.key(ImGuiKey_K, draw, true);
     CHECK_FALSE(page.item_rect("page:command-input", field));
@@ -495,7 +510,7 @@ TEST_CASE("blueprint page: overflow popups keep their keys and leave room for ty
     ImGui::GetIO().AddInputCharactersUTF8("Meter");
     draw();
 
-    click("page:actions");
+    open_actions();
     REQUIRE(popup);
     BlueprintRect build;
     REQUIRE(page.builder()->item_rect("bar:build", &build));
@@ -503,10 +518,12 @@ TEST_CASE("blueprint page: overflow popups keep their keys and leave room for ty
     CHECK_FALSE(popup);
     REQUIRE(page.item_rect("page:command-input", field));
     click("page:command-input");
-    REQUIRE(ImGui::GetCurrentContext()->InputTextState.TextA.Data);
-    CHECK(std::string(ImGui::GetCurrentContext()->InputTextState.TextA.Data) == "Meter");
+    const auto* input = ImGui::GetInputTextState(ImGui::GetActiveID());
+    REQUIRE(input != nullptr);
+    REQUIRE(input->TextA.Data);
+    CHECK(std::string(input->TextA.Data) == "Meter");
 
-    click("page:actions");
+    open_actions();
     click("page:chat");
     CHECK(chat.open());
     CHECK_FALSE(popup);
