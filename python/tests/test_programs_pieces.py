@@ -904,19 +904,27 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
         return await with_res, other
 
     trainer = None
+    starter = None
     try:
         def start():
             nonlocal trainer
-            # The viewers are attached before the install, thus the install relays to them.
+            # The viewer with resources is attached before the install, thus the install relays to it.
             while len([ln for c in P._controls_ports() for ln in P._resource_links(c)]) < 1:
+                if stop.is_set():
+                    return
                 time.sleep(0.01)
+            if stop.is_set():
+                return
             _install()
             trainer = threading.Thread(target=train, daemon=True)
             trainer.start()
-        threading.Thread(target=start, daemon=True).start()
+        starter = threading.Thread(target=start, daemon=True)
+        starter.start()
         got, other = asyncio.run(both())
     finally:
         stop.set()
+        if starter is not None:
+            starter.join()
         if trainer is not None:
             trainer.join()
         P.detach()
@@ -960,7 +968,7 @@ class _Reader(threading.Thread):
         caps = [w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS, w.CAP_RESOURCES]
         try:
             async with connect(self.url, max_size=None, compression=None, ping_interval=None,
-                               close_timeout=1) as ws:
+                               open_timeout=None, close_timeout=1) as ws:
                 await ws.send(w.encode(w.Hello("viewer", caps, {"name": "test", "version": "0"})))
                 while not self.stop.is_set():
                     try:
@@ -993,8 +1001,10 @@ def test_both_senders_carry_a_version_in_parts_to_a_viewer_whole(server, watchin
     reader = _Reader(server.stream_url)
     reader.start()
     try:
-        _wait(lambda: [ln for c in P._controls_ports() if c.server is server for ln in P._resource_links(c)],
+        _wait(lambda: not reader.is_alive() or [
+            ln for c in P._controls_ports() if c.server is server for ln in P._resource_links(c)],
               "the viewer attaches")
+        assert reader.is_alive(), reader.closed
         monkeypatch.setattr(P, "_OUTBOX", {})
         p = _piece_program("big", ["big"], monkeypatch)
         p.kind = "piece"

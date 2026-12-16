@@ -283,7 +283,8 @@ def test_a_stop_sends_its_replies_before_the_close(tmp_path, runs, mode):
     stream = _stream(r.link())
 
     async def go():
-        idle = await connect(stream.stream_url, max_queue=1, ping_interval=None, close_timeout=1)
+        idle = await connect(stream.stream_url, max_queue=1, ping_interval=None, open_timeout=None,
+                             close_timeout=1)
         try:
             await idle.send(w.encode(w.Hello("viewer", [w.CAP_CONTROLS], {"name": "idle",
                                                                          "version": "0"})))
@@ -344,11 +345,10 @@ def test_values_that_do_not_fit_warn_or_clamp(tmp_path, monkeypatch):
 
 LAUNCH = """
 import os, subprocess, sys, time
-script, steps, pid_file, log, link = sys.argv[1:6]
+script, steps, log, link, alive = sys.argv[1:6]
+# The child keeps the write end of the test's pipe open until it exits.
 child = subprocess.Popen([sys.executable, script, steps], stdout=open(log, "wb"),
-                         stderr=subprocess.STDOUT)
-with open(pid_file, "w") as f:
-    f.write(str(child.pid))
+                         stderr=subprocess.STDOUT, pass_fds=(int(alive),))
 while not os.path.exists(link) and child.poll() is None:
     time.sleep(0.02)
 os._exit(0)                       # as in a crash of the app: nothing ends the child
@@ -364,22 +364,22 @@ def test_a_run_ends_when_the_process_that_started_it_ends(tmp_path):
     script, launch = tmp_path / "script.py", tmp_path / "launch.py"
     script.write_text(TRAIN)
     launch.write_text(LAUNCH)
-    pid_file, log, link = tmp_path / "pid", run_dir / "output.log", run_dir / "link"
+    log, link = run_dir / "output.log", run_dir / "link"
     env = dict(os.environ, PYTHONPATH=PYTHONPATH, CALIPER_SESSION="0", CALIPER_NETIO="0",
                CALIPER_RUN_ID="orphan", CALIPER_RUN_DIR=str(run_dir),
                CALIPER_RUN_LINK_FILE=str(link))
     for k in ("CALIPER_RUN_PARAMS", "CALIPER_RUN_RESUME", "CALIPER_RUN_PARENT"):
         env.pop(k, None)
-    subprocess.run([sys.executable, str(launch), str(script), str(run_dir / "steps.jsonl"),
-                    str(pid_file), str(log), str(link)], env=env, check=True)
-    pid = int(pid_file.read_text())
-    # The orphaned run is not a child of the test, thus the test looks for its pid until it is gone.
-    while True:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
+    read_end, write_end = os.pipe()
+    try:
+        subprocess.run([sys.executable, str(launch), str(script), str(run_dir / "steps.jsonl"),
+                        str(log), str(link), str(write_end)], env=env, check=True, pass_fds=(write_end,))
+    finally:
+        os.close(write_end)
+    # The orphaned run is not a child of the test. Its end of the pipe closes when it exits,
+    # whichever process reaps it.
+    with os.fdopen(read_end, "rb") as alive:
+        assert alive.read() == b""
     text = log.read_text(errors="replace")
     assert link.exists(), text
     assert "that started this managed run ended" in text

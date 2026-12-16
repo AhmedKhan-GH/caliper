@@ -183,6 +183,11 @@ class Loop:
         self.thread.join()
         assert self.error is None, self.error
 
+    def alive(self) -> bool:
+        """True while the loop thread runs. A loop that ended fails the wait with its error."""
+        assert self.thread.is_alive(), f"the loop ended: {self.error!r}"
+        return True
+
 
 async def until(fn):
     """Waits until ``fn()`` is true. The shared pytest notice reports a long wait."""
@@ -289,7 +294,7 @@ def test_pause_step_and_resume_a_training_loop(server, ctl):
                 assert loop.count == n + 3 and again.run["step"] == paused.run["step"] + 3
                 assert (await v.control("resume")).status == "ok"
                 await v.state(lambda m: m.run["state"] == "running")
-                await until(lambda: loop.count > n + 3)    # it steps again past where it held
+                await until(lambda: loop.alive() and loop.count > n + 3)    # it steps again past where it held
     run(go())
 
 
@@ -471,7 +476,7 @@ def test_a_paused_run_shows_its_last_step(server, ctl):
                 after = v.seen[len(before) + 1:len(_before(v, again))]
                 # Only the step's data comes between the two held states: no data from before the
                 # pause follows "paused".
-                assert all(m.total > total for m in after if isinstance(m, w.Series)), after
+                assert all(m.start >= total for m in after if isinstance(m, w.Series)), after
                 assert all(m.seq > seq for m in after if isinstance(m, w.Snapshot)), after
                 before = _before(v, again)
                 assert loop.count == total + 1
@@ -491,7 +496,7 @@ def test_close_releases_a_paused_run(make_server, ctl):
                 await v.state(lambda m: m.run["state"] == "paused")
                 n = loop.count
                 s.close()
-                await until(lambda: loop.count > n)        # the released loop steps again
+                await until(lambda: loop.alive() and loop.count > n)        # the released loop steps again
     run(go())
 
 
@@ -782,7 +787,7 @@ def test_a_shown_value_keeps_the_step_of_its_newest_frame(server, ctl, monkeypat
                 await v.expect(w.Snapshot, lambda m: m.view == "h")
                 passing.clear()
                 start = loop.count
-                await until(lambda: loop.count > start + 5)       # calls that no pass took
+                await until(lambda: loop.alive() and loop.count > start + 5)       # calls that no pass took
             thread.start()
             done = await v.state(lambda m: m.run["state"] == "finished")
             # The finished state follows the data of the run (rule G2), thus every frame of h comes
@@ -832,9 +837,9 @@ def _finish_after_untaken_calls(server, ctl, monkeypatch, names, call, after, vi
                     await v.send(w.Subscribe(k, name, k))
                 await until(lambda: all(server.ring.views[n].groups for n in names))
                 start = loop.count
-                await until(lambda: loop.count > start + 5)
+                await until(lambda: loop.alive() and loop.count > start + 5)
                 calling.clear()
-                await until(lambda: ctl.n > called[0] + 2)       # steps after the last calls
+                await until(lambda: loop.alive() and ctl.n > called[0] + 2)       # steps after the last calls
             out["step"] = called[0]
             after()
             if viewer is not None:
@@ -989,9 +994,14 @@ def test_an_unsubscribe_during_the_finish_does_not_stop_it(server, ctl, monkeypa
     def first():                    # read at the finish: the viewer unsubscribes from b meanwhile
         if "v" in box and not box.get("done"):
             box["done"] = True
-            asyncio.run_coroutine_threadsafe(box["v"].send(w.Unsubscribe(2)), box["loop"]).result()
-            while server.ring.views["b"].groups:      # the server has the unsubscription
+            sent = asyncio.run_coroutine_threadsafe(box["v"].send(w.Unsubscribe(2)), box["loop"])
+            # A failed check closes the viewer's loop before it runs the send. The read then goes on.
+            while not sent.done() and not box["loop"].is_closed():
                 time.sleep(0.005)
+            if sent.done():
+                sent.result()
+                while server.ring.views["b"].groups:      # the server has the unsubscription
+                    time.sleep(0.005)
         return torch.full((4, 4), float(ctl.n))
 
     caliper.offer("a", first, dims=("row", "col"))
@@ -1092,11 +1102,14 @@ def test_mnist_retains_step_zero_until_the_first_probe_subscription(server, ctl,
         async with Viewer(server, caps=CAPS + [w.CAP_TIMELINES]) as v:
             training = asyncio.create_task(asyncio.to_thread(mnist.main, [
                 "--mode", "app", "--device", "cpu", "--seed", "1", "--steps", "40",
-                "--probe-every", "2", "--pace", "0.025",
+                "--probe-every", "2", "--pace", "0.025", "--wait", "inf",
             ]))
             try:
                 await v.expect(w.Views, lambda m: set(views) <= {e["name"] for e in m.views})
-                await until(lambda: ctl.n >= 4)
+                await until(lambda: ctl.n >= 4 or training.done())
+                if training.done():
+                    training.result()                    # the training raised before step 4
+                assert ctl.n >= 4
                 for sub, name in enumerate(views, 1):
                     await v.send(w.Subscribe(sub, name, sub))
                 for name in views:

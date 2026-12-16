@@ -209,7 +209,7 @@ def _run_cuda_mnist(case):
 
     _publish._publish_many = observe
     # Step 1 refreshes the probe. Step 3 forces the last refresh before the default interval.
-    args = ["--mode", "app", "--device", "cuda", "--steps", "3", "--seed", "1"]
+    args = ["--mode", "app", "--device", "cuda", "--steps", "3", "--seed", "1", "--wait", "inf"]
     if case == "pace":
         unrelated, replacement = torch.zeros(1), torch.ones(1)
         _publish.publish("unrelated", unrelated)

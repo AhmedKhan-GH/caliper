@@ -210,8 +210,9 @@ def test_interventions_key_only_for_its_viewers(flows, watching, server):
     async def go():
         async with Viewer(server, PROGRAM_CAPS) as a, \
                 Viewer(server, [w.CAP_CONTROLS, w.CAP_SELECTION]) as b:
-            await a.drain()
-            await b.drain()
+            # Each peer with controls gets one CONTROLS right after the VIEWS of its attachment.
+            await a.state(lambda m: True)
+            await b.state(lambda m: True)
             server.producer.controls.broadcast(w.MsgType.CONTROLS, meta)
             got_a = await a.expect(w.Controls, lambda m: m.interventions is not None)
             assert got_a.interventions == iv
