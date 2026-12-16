@@ -44,12 +44,16 @@ def test_native_upstream_negotiates_full_occlusion(monkeypatch, hub_support):
     import torch
 
     import caliper
+    from caliper import _net
     from caliper._net_native import NativeServer
     from caliper._watch_eval import WatchEvalService
 
     monkeypatch.setenv("CALIPER_SESSION", "0")
     owner = _controls.Controls()
     monkeypatch.setattr(_controls, "CONTROLS", owner)
+    monkeypatch.setattr(caliper, "_CTL", owner)
+    # A producer without a listener leaves the series tap in place on close.
+    monkeypatch.setattr(caliper, "_series_tap", None)
     producer = NativeServer(port=None)
     model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(1, 2))
     evaluation = WatchEvalService(caliper, model, []).attach()
@@ -63,28 +67,46 @@ def test_native_upstream_negotiates_full_occlusion(monkeypatch, hub_support):
         done = asyncio.get_running_loop().create_future()
 
         async def hub(ws):
+            offers = {}
+
+            async def outcome():
+                nonlocal offers
+                while True:
+                    message = await receive(ws, (w.Views, w.ControlReply, w.Error))
+                    if not isinstance(message, w.Views):
+                        return message
+                    assert message.session == IDENTITY["id"]
+                    offers = {entry["name"]: entry["id"] for entry in message.views}
+
             try:
                 hello = w.decode(await ws.recv())
                 assert isinstance(hello, w.Hello) and hello.role == "producer"
                 assert set(CAPS + [feature]) <= set(hello.capabilities)
                 caps = CAPS + [feature] if hub_support else CAPS
                 await ws.send(w.encode(w.Welcome("hub", caps, session=IDENTITY, control=True)))
-                await receive(ws, w.Controls)
+                assert isinstance(await receive(ws, (w.Controls, w.Error)), w.Controls)
                 await ws.send(w.encode(w.Control(11, "interpret", interpretation=request)))
-                reply = await receive(ws, w.ControlReply)
-                assert reply.request_id == 11
+                reply = await outcome()
+                assert isinstance(reply, w.ControlReply), reply
+                assert (reply.request_id, reply.op) == (11, "interpret")
                 if hub_support:
                     assert reply.status == "queued"
                     assert evaluation.step(0) == 1
-                    final = await receive(ws, w.ControlReply)
-                    assert (final.request_id, final.status) == (11, "ok")
+                    final = await outcome()
+                    assert isinstance(final, w.ControlReply), final
+                    assert (final.request_id, final.op, final.status) == (11, "interpret", "ok")
                     assert final.result["eval_id"] == request["params"]["eval_id"]
+                    view = "eval.own1.stroke"
+                    assert view in final.result["sources"]
+                    with producer.ring.lock:
+                        assert offers.get(view) == producer.ring.views[view].id
                     await ws.send(w.encode_frame(w.MsgType.CONTROL, {
                         "request_id": 12, "op": "interpret",
                         "interpretation": {**request, "version": 0},
                     }))
-                    error = await receive(ws, w.Error)
-                    assert (error.in_reply_to, error.request_id) == (w.MsgType.CONTROL, 12)
+                    error = await outcome()
+                    assert isinstance(error, w.Error), error
+                    assert (error.in_reply_to, error.request_id, error.fatal) == (w.MsgType.CONTROL, 12, False)
                 else:
                     assert reply.status == "error"
                     assert reply.error["code"] == "interpret.unsupported"
@@ -105,6 +127,9 @@ def test_native_upstream_negotiates_full_occlusion(monkeypatch, hub_support):
                 await asyncio.to_thread(producer.close)
 
     try:
+        # Register the same publication route as caliper.connect() before the handshake.
+        with caliper.LOCK:
+            _net._add_route(producer)
         asyncio.run(check())
     finally:
         evaluation.detach()
