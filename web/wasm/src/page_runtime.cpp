@@ -373,6 +373,9 @@ void add_scene_stats(Page& p, const std::string& id, json& item, std::map<std::s
     float rect[4];
     if (!p.runtime.scene_rect(id, rect)) return;
     item["sceneRect"] = rect_json(rect[0], rect[1], rect[2], rect[3]);
+    bool down = false, pick_pending = false;
+    if (p.runtime.scene_gesture(id, &down, &pick_pending))
+        item["sceneGesture"] = {{"down", down}, {"pickPending", pick_pending}};
     json labels = json::array();
     for (const auto& label : p.runtime.scene_labels(id))
         labels.push_back({{"text", label.text}, {"x0", label.x0}, {"y0", label.y0}, {"x1", label.x1}, {"y1", label.y1}});

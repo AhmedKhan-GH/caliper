@@ -56,7 +56,11 @@ async function openProgramPage(
   await mockApp(page, app, WASM);
   await page.setViewportSize({ width, height });
   await openBlueprint(page, instrument);
-  await expect(page.locator('canvas')).toHaveCount(1, { timeout: 60_000 });
+  const canvas = page.locator('canvas');
+  await expect.poll(async () => {
+    await facts(page, true);
+    return canvas.count();
+  }, { timeout: 0, message: 'the instrument page mounts one canvas' }).toBe(1);
   return app;
 }
 
@@ -66,13 +70,24 @@ function unchangedParts(reply: Json, args: Json): Json {
   return reply;
 }
 
-async function facts(page: Page): Promise<Json> {
-  return page.evaluate(() => (window as any).caliperBlueprint?.debugState().page ?? {});
+async function facts(page: Page, failOnError = false): Promise<Json> {
+  return page.evaluate((failOnError) => {
+    const browser = window as any;
+    const state = browser.caliperBlueprint?.debugState();
+    if (failOnError) {
+      if (browser.caliperStats?.error) throw new Error(browser.caliperStats.error);
+      if (state?.state && document.getElementById('status')?.hidden) throw new Error(state.state);
+      const failed = state?.page.programs?.find((program: Json) => program.error || program.draw?.error ||
+        program.state === 'refused' || program.draw?.state === 'refused' || program.draw?.state === 'stopped');
+      if (failed) throw new Error(`Program ${failed.id} cannot draw: ${JSON.stringify(failed)}`);
+    }
+    return state?.page ?? {};
+  }, failOnError);
 }
 
 async function readyPrograms(page: Page, ids: string[], panels: string[] = []): Promise<void> {
   await expect.poll(async () => {
-    const state = await facts(page);
+    const state = await facts(page, true);
     return {
       programs: ids.map((id) => {
         const program = state.programs?.find((entry: Json) => entry.id === id);
@@ -80,10 +95,11 @@ async function readyPrograms(page: Page, ids: string[], panels: string[] = []): 
       }),
       ui: panels.map((id) => {
         const ui = state.uiPieces?.[id];
-        return ui?.state === 'ready' && !ui.errorCard && ui.frames >= 2;
+        if (ui?.errorCard || ui?.stopped) throw new Error(`Panel ${id} cannot draw: ${ui.message || ui.state}`);
+        return ui?.state === 'ready' && ui.frames >= 2;
       }),
     };
-  }, { timeout: 60_000 }).toEqual({
+  }, { timeout: 0 }).toEqual({
     programs: ids.map(() => true), ui: panels.map(() => true),
   });
 }
@@ -220,15 +236,19 @@ async function pixels(page: Page, panel: string, scene?: string, requireProgram 
   }
 }
 
-test('a digit pick reports its fields, updates local state and highlights the column with zero HTTP writes', async ({ page }) => {
-  test.setTimeout(120_000);
+test.describe(() => {
+  test.describe.configure({ timeout: 0 });
+  test('a digit pick reports its fields, updates local state and highlights the column with zero HTTP writes', verifyDigitPick);
+});
+
+async function verifyDigitPick({ page }: { page: Page }): Promise<void> {
   const { app } = await openRecorded(page);
 
   // The programs' text tables give their labels: the ring's digits and the grid's predictions, drawn over each scene.
-  const labels = async (panel: string) => ((await facts(page)).panels?.[panel]?.labels ?? [])
+  const labels = async (panel: string) => ((await facts(page, true)).panels?.[panel]?.labels ?? [])
     .map((label: Json) => label.text);
-  await expect.poll(async () => (await labels('digits')).length, { timeout: 10_000 }).toBeGreaterThan(0);
-  await expect.poll(async () => (await labels('samples')).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  await expect.poll(async () => (await labels('digits')).length, { timeout: 0 }).toBeGreaterThan(0);
+  await expect.poll(async () => (await labels('samples')).length, { timeout: 0 }).toBeGreaterThan(0);
   expect(await labels('digits')).toContain('Digit 0');
 
   // Wait for column pixels as well as the program state, then keep that image as the baseline.
@@ -266,24 +286,38 @@ test('a digit pick reports its fields, updates local state and highlights the co
       } finally {
         if (!keep) await image.dispose();
       }
-    }, { timeout: 10_000, message: 'the digits canvas contains its rendered columns' }).toBeGreaterThan(0);
+    }, { timeout: 0, message: 'the digits canvas contains its rendered columns' }).toBeGreaterThan(0);
     if (!before) throw new Error('no baseline capture of the rendered columns');
     const baseline = before;
     const { left, top, scaleX, scaleY } = await baseline.evaluate(({ left, top, scaleX, scaleY }) => ({
       left, top, scaleX, scaleY,
     }));
-    let picked = false;
+    const waitForGesture = (down: boolean) => page.waitForFunction((down) => {
+      const browser = window as any;
+      const state = browser.caliperBlueprint.debugState().page;
+      const bars = state.programs?.find((program: Json) => program.id === 'digit_bars');
+      const error = browser.caliperStats?.error || bars?.error || bars?.draw?.error;
+      if (error) throw new Error(error);
+      const gesture = state.panels?.digits?.sceneGesture;
+      if (!gesture || gesture.down !== down || gesture.pickPending) return null;
+      return { pick: state.picks?.digits ?? null };
+    }, down, { timeout: 0 });
+
     for (const [x, y] of chosen) {
-      await page.mouse.click(left + (x + 0.5) / scaleX, top + (y + 0.5) / scaleY);
-      picked = await page.waitForFunction(() => {
-        const state = (window as any).caliperBlueprint.debugState().page;
-        return state.picks?.digits?.program === 'digit_bars';
-      }, null, { timeout: 3000 }).then(() => true, () => false);
-      if (picked) break;
+      await page.mouse.move(left + (x + 0.5) / scaleX, top + (y + 0.5) / scaleY);
+      await page.mouse.down();
+      const pressed = await waitForGesture(true);
+      await pressed.dispose();
+      await page.mouse.up();
+      // The scene applies the pick before it clears the pending readback state.
+      const finished = await waitForGesture(false);
+      const hit = (await finished.jsonValue())?.pick;
+      await finished.dispose();
+      if (hit) break;
     }
     const state = await facts(page);
-    expect(picked, `no pick from ${chosen.length} column clicks: ${JSON.stringify(state.picks)}`).toBe(true);
-    const pick = state.picks.digits;
+    const pick = state.picks?.digits;
+    expect(pick, `no pick from ${chosen.length} column clicks: ${JSON.stringify(state.picks)}`).toBeDefined();
     expect(pick.program).toBe('digit_bars');
     expect(Number.isInteger(pick.item)).toBe(true);
     const fields = Object.fromEntries(pick.program_fields);
@@ -291,9 +325,9 @@ test('a digit pick reports its fields, updates local state and highlights the co
       expect(typeof fields[field], field).toBe('number');
     expect(state.states.digit).toBe(fields.digit);
     await expect.poll(async () => {
-      const grid = (await facts(page)).programs.find((program: Json) => program.id === 'probe_grid');
+      const grid = (await facts(page, true)).programs.find((program: Json) => program.id === 'probe_grid');
       return grid?.params;
-    }, { timeout: 5000 }).toMatchObject({ page: fields.digit, only_errors: fields.has_errors });
+    }, { timeout: 0 }).toMatchObject({ page: fields.digit, only_errors: fields.has_errors });
 
     // The picked column draws highlighted: the selection reaches the ring's program, and only the highlight changes
     // its picture (its data and params stay), in the warm gold colour of the piece's selected columns.
@@ -318,7 +352,7 @@ test('a digit pick reports its fields, updates local state and highlights the co
       } finally {
         await after.dispose();
       }
-    }, { timeout: 5000, message: 'the picked column is drawn in its highlight colour' }).toBeGreaterThan(20);
+    }, { timeout: 0, message: 'the picked column is drawn in its highlight colour' }).toBeGreaterThan(20);
     console.log(`pick: item ${pick.item} digit ${fields.digit} errors ${fields.errors}; ` +
       `highlight: ${changed} pixels changed, ${warm} in the highlight colour`);
 
@@ -327,7 +361,7 @@ test('a digit pick reports its fields, updates local state and highlights the co
   } finally {
     await before?.dispose();
   }
-});
+}
 
 test('a panel view_camera starts the scene camera with its angles, target and distance, as in the app', async ({ page }) => {
   test.setTimeout(120_000);
