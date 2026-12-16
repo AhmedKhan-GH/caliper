@@ -435,13 +435,13 @@ public:
         Decide,         // server: Request reported, waiting for accept/respond/reject
         AwaitUpgrade,   // client: request sent, reading the response head
         Open,
-        Closing,        // a close frame went out; waiting for the peer's
+        Closing,        // local output and close queued, then wait for the peer's
         Flush,          // write what is queued, then end the TCP connection
         Dead,
     };
 
     Conn(ConnId id, sock_t fd, Role role, const Options& opt)
-        : id_(id), fd_(fd), role_(role), opt_(opt) {
+        : id_(id), fd_(fd), role_(role), opt_(opt), peer_close_timeout_ms_(opt.close_timeout_ms) {
         last_input_ms_ = monotonic_ms();
     }
     ~Conn() { drop_socket(); }
@@ -452,7 +452,11 @@ public:
     Phase phase() const { return phase_; }
     void set_phase(Phase p) { phase_ = p; }
     void set_deadline(uint64_t t) { deadline_ms_ = t; }
-    uint64_t deadline() const { return deadline_ms_; }
+    uint64_t deadline() const {
+        if (!deadline_ms_) return stalled_write_deadline_ms_;
+        if (!stalled_write_deadline_ms_) return deadline_ms_;
+        return std::min(deadline_ms_, stalled_write_deadline_ms_);
+    }
     uint64_t last_input_ms() const { return last_input_ms_; }
     size_t queued_bytes() const { return out_bytes_; }
     size_t queued_messages() const { return out_msgs_; }
@@ -505,7 +509,7 @@ public:
                 return;
             }
             phase_ = Phase::AwaitUpgrade;
-            deadline_ms_ = monotonic_ms() + (uint64_t)opt_.header_timeout_ms;
+            // Keep the opening deadline from connect(): TCP and upgrade share it.
         }
         if (revents & (POLLIN | POLLHUP | POLLERR)) {
             if (phase_ == Phase::Decide || phase_ == Phase::Flush) {
@@ -519,14 +523,24 @@ public:
     }
 
     void on_timer(uint64_t now, std::vector<Event>& ev) {
+        if (phase_ != Phase::Dead && stalled_write_deadline_ms_ && now >= stalled_write_deadline_ms_) {
+            die(ev, kCloseAbnormal, "the peer stopped reading the socket output");
+            return;
+        }
         if (phase_ == Phase::Dead || deadline_ms_ == 0 || now < deadline_ms_) return;
         switch (phase_) {
             case Phase::Connecting: die(ev, kCloseAbnormal, "connect timed out"); break;
-            case Phase::ReadHead: die(ev, kCloseAbnormal, "request head timed out"); break;
+            case Phase::ReadHead: server_bad_head(408, ev); break;
             case Phase::ReadBody: server_bad_head(408, ev); break;
             case Phase::AwaitUpgrade: die(ev, kCloseAbnormal, "upgrade response timed out"); break;
             case Phase::Closing:
-            case Phase::Flush: die(ev, close_code_ ? close_code_ : kCloseAbnormal, close_reason_); break;
+                die(ev, kCloseAbnormal, "the peer did not complete the close");
+                break;
+            case Phase::Held:
+            case Phase::Flush:
+                die(ev, close_code_ ? close_code_ : kCloseAbnormal,
+                    http_output_ ? "the peer stopped reading the HTTP response" : close_reason_);
+                break;
             default: break;
         }
     }
@@ -571,7 +585,8 @@ public:
         close_reason_ = "HTTP " + std::to_string(status);
         initiated_here_ = true;
         phase_ = hold ? Phase::Held : Phase::Flush;
-        deadline_ms_ = hold ? 0 : monotonic_ms() + (uint64_t)opt_.close_timeout_ms;
+        http_output_ = true;
+        deadline_ms_ = monotonic_ms() + (uint64_t)opt_.write_timeout_ms;
         return true;
     }
 
@@ -656,7 +671,8 @@ public:
                 close_reason_ = reason;
                 initiated_here_ = true;
                 phase_ = Phase::Closing;
-                deadline_ms_ = monotonic_ms() + (uint64_t)opt_.close_timeout_ms;
+                // The close waits behind local output without an elapsed-time cutoff.
+                deadline_ms_ = 0;
                 break;
             }
             case Phase::Closing:
@@ -692,7 +708,13 @@ public:
                 const long long w = sock_send(fd_, p, n);
                 if (w < 0) {
                     const int e = cnet_errno();
-                    if (CNET_WOULDBLOCK(e) || CNET_INTR(e)) return;
+                    if (CNET_WOULDBLOCK(e)) {
+                        // Bound a peer that stops reading, not time spent in the local queue.
+                        if (!http_output_ && !stalled_write_deadline_ms_)
+                            stalled_write_deadline_ms_ = monotonic_ms() + (uint64_t)opt_.write_timeout_ms;
+                        return;
+                    }
+                    if (CNET_INTR(e)) return;
                     // The peer reset the connection, but what it sent before its end
                     // can still wait in the socket: read it first, at most one poll's
                     // read budget, so that its last message (an action's reply just
@@ -710,8 +732,16 @@ public:
                 }
                 o.sent += (size_t)w;
                 out_bytes_ -= (size_t)w;
+                if (w > 0) stalled_write_deadline_ms_ = 0;
+                if (w > 0 && http_output_)
+                    deadline_ms_ = monotonic_ms() + (uint64_t)opt_.write_timeout_ms;
             }
             if (o.ends_message) --out_msgs_;
+            if (o.close_frame) {
+                close_written_ = true;
+                if (phase_ == Phase::Closing)
+                    deadline_ms_ = monotonic_ms() + (uint64_t)peer_close_timeout_ms_;
+            }
             out_.pop_front();
         }
         if (had && phase_ == Phase::Open) {
@@ -723,6 +753,8 @@ public:
         if (phase_ == Phase::Flush) {
             ::shutdown(fd_, CNET_SHUT_WR);
             die(ev, close_code_, close_reason_);
+        } else if (phase_ == Phase::Held) {
+            deadline_ms_ = 0;   // The owner retains this HTTP connection after its reply.
         }
     }
 
@@ -753,6 +785,7 @@ private:
         size_t sent = 0;       // over head + [begin, end)
         bool data = false;     // a data frame (dropped by a failing close)
         bool ends_message = false;
+        bool close_frame = false;
     };
 
     void drop_socket() {
@@ -802,6 +835,7 @@ private:
         }
         o.data = data;
         o.ends_message = data && fin;
+        o.close_frame = op == 0x8;
         out_bytes_ += o.head.size() + len;
         if (priority) {
             // After a partly written frame (frames never interleave), before the rest.
@@ -988,6 +1022,7 @@ private:
     void read_body(const uint8_t* p, size_t n, std::vector<Event>& ev) {
         const size_t take = std::min(n, body_need_ - body_.size());
         body_.append((const char*)p, take);
+        if (take > 0) deadline_ms_ = monotonic_ms() + (uint64_t)opt_.body_timeout_ms;
         if (body_.size() < body_need_) return;
         // Bytes beyond the body are dropped: one request per connection.
         report_request(ev);
@@ -1228,7 +1263,9 @@ private:
         }
         // Both close frames exchanged: write what is left and end TCP.
         phase_ = Phase::Flush;
-        deadline_ms_ = monotonic_ms() + (uint64_t)opt_.close_timeout_ms;
+        // An early peer close must not start a timer on our queued local output.
+        deadline_ms_ = initiated_here_ && !close_written_ ? 0
+            : monotonic_ms() + (uint64_t)peer_close_timeout_ms_;
         flush(ev);
     }
 
@@ -1238,6 +1275,7 @@ private:
     const Options& opt_;
     Phase phase_ = Phase::ReadHead;
     uint64_t deadline_ms_ = 0;
+    uint64_t stalled_write_deadline_ms_ = 0;
     uint64_t last_input_ms_ = 0;
     bool reported_ = false;
 
@@ -1270,9 +1308,12 @@ private:
     size_t out_msgs_ = 0;
 
     bool reading_ = false;   // inside read_some()
+    bool http_output_ = false;
 
     // close
     bool close_sent_ = false, close_received_ = false, initiated_here_ = false;
+    bool close_written_ = false;
+    int peer_close_timeout_ms_;
     uint16_t close_code_ = 0;
     std::string close_reason_;
 
@@ -1410,7 +1451,8 @@ std::vector<Event> Server::poll(int timeout_ms) {
             if (c->deadline() && (!next_deadline || c->deadline() < next_deadline)) next_deadline = c->deadline();
         }
     }
-    const int wait = ev.empty() ? clamp_timeout(timeout_ms, now, next_deadline) : 0;
+    const int wait = ev.empty() && list.size() == conns_.size()
+        ? clamp_timeout(timeout_ms, now, next_deadline) : 0;
     const bool can_accept = listen_fd_ != -1;
     const std::vector<short> rev = wait_round(waker_.get(), listen_fd_, can_accept, list, wait);
     if (rev[0]) waker_->drain();
@@ -1521,20 +1563,19 @@ std::vector<Event> Server::shutdown(uint16_t code, int timeout_ms) {
     }
     for (auto& kv : conns_) {
         Conn* k = kv.second.get();
+        k->peer_close_timeout_ms_ = std::max(0, timeout_ms);
         if (k->phase() == Conn::Phase::Open) k->close(code, "server shutting down", false, pending_);
-        else if (k->phase() != Conn::Phase::Closing && k->phase() != Conn::Phase::Flush)
+        else if (k->phase() != Conn::Phase::Closing && k->phase() != Conn::Phase::Flush &&
+                 k->phase() != Conn::Phase::Held)
             k->close(code, "server shutting down", false, pending_);
+        else if (k->phase() == Conn::Phase::Held)
+            k->set_phase(Conn::Phase::Flush);   // Finish its queued HTTP reply first.
     }
     std::vector<Event> out;
-    const uint64_t end = monotonic_ms() + (uint64_t)std::max(0, timeout_ms);
     while (!conns_.empty()) {
-        const uint64_t now = monotonic_ms();
-        if (now >= end) break;
-        std::vector<Event> ev = poll((int)std::min<uint64_t>(end - now, 50));
+        std::vector<Event> ev = poll(-1);
         out.insert(out.end(), std::make_move_iterator(ev.begin()), std::make_move_iterator(ev.end()));
     }
-    for (auto& kv : conns_) kv.second->die(out, code, "server shut down");
-    conns_.clear();
     out.insert(out.end(), std::make_move_iterator(pending_.begin()), std::make_move_iterator(pending_.end()));
     pending_.clear();
     return out;
@@ -1576,10 +1617,10 @@ bool Client::connect(const std::string& url, std::string* err, const std::string
     tune_socket(fd);
     conn_ = std::make_unique<Conn>(1, fd, Conn::Role::Client, opt_);
     conn_->mark_reported();
+    conn_->set_deadline(monotonic_ms() + (uint64_t)std::max(1, connect_timeout_ms));
     const int r = ::connect(fd, (sockaddr*)&a, sizeof a);
     if (r == 0) {
         conn_->set_phase(Conn::Phase::AwaitUpgrade);
-        conn_->set_deadline(monotonic_ms() + (uint64_t)opt_.header_timeout_ms);
     } else {
         const int e = cnet_errno();
         if (!CNET_INPROGRESS(e)) {
@@ -1588,7 +1629,6 @@ bool Client::connect(const std::string& url, std::string* err, const std::string
             return false;
         }
         conn_->set_phase(Conn::Phase::Connecting);
-        conn_->set_deadline(monotonic_ms() + (uint64_t)std::max(1, connect_timeout_ms));
     }
     conn_->client_start(u, origin, extra_headers);
     return true;

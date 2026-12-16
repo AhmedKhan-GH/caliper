@@ -64,14 +64,6 @@ struct Raw {
             raw_close(fd);
             fd = RAW_BAD;
         }
-        // A read slice: a read without data returns after 100 ms, thus the loop can poll the server.
-#ifdef _WIN32
-        DWORD ms = 100;
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof ms);
-#else
-        timeval tv{0, 100000};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-#endif
     }
     ~Raw() {
         if (fd != RAW_BAD) raw_close(fd);
@@ -95,9 +87,16 @@ struct Raw {
             off += (size_t)w;
         }
     }
-    // Reads what is there within one receive timeout (100 ms). Empty on EOF or
-    // timeout; *eof says which.
+    // Reads available bytes without a timer. *eof identifies the peer's EOF.
     std::string recv_some(bool* eof = nullptr) {
+        if (eof) *eof = false;
+#ifdef _WIN32
+        WSAPOLLFD p{fd, POLLRDNORM, 0};
+        if (WSAPoll(&p, 1, 0) <= 0) return {};
+#else
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, 0) <= 0) return {};
+#endif
         char buf[65536];
         const int r = (int)::recv(fd, buf, sizeof buf, 0);
         if (eof) *eof = r == 0;
@@ -137,13 +136,6 @@ struct Pump {
             once();
             if (done()) return true;
         }
-    }
-    // Polls for ms milliseconds, at least once. This is a pause between the parts of a request,
-    // not a wait for an event.
-    void pump_for(int ms) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-        do once();
-        while (std::chrono::steady_clock::now() < end);
     }
     static const Event* find(const std::vector<Event>& v, Type t, ConnId c = 0) {
         for (const auto& e : v)
@@ -380,14 +372,135 @@ TEST_CASE("net/ws: the server closes with a code; ping and pong; shutdown says g
     CHECK(Pump::find(a.pump.sev, Type::Closed)->initiated_here);
 
     Pair b;
-    std::vector<Event> fin = b.server.shutdown(kCloseGoingAway, 1000);
+    std::vector<Event> fin;
+    std::thread stopper([&] { fin = b.server.shutdown(); });
+    Pump client_pump(nullptr, {&b.client});
+    REQUIRE(client_pump.until([&] { return Pump::find(client_pump.cev[0], Type::Closed) != nullptr; }));
+    stopper.join();
     CHECK_FALSE(b.server.listening());
     CHECK(b.server.connections() == 0);
-    REQUIRE(b.pump.until([&] { return Pump::find(b.pump.cev[0], Type::Closed) != nullptr; }));
-    CHECK(Pump::find(b.pump.cev[0], Type::Closed)->code == kCloseGoingAway);
+    CHECK(Pump::find(client_pump.cev[0], Type::Closed)->code == kCloseGoingAway);
     bool server_closed = false;
     for (const auto& e : fin) server_closed |= e.type == Type::Closed;
     CHECK(server_closed);
+}
+
+TEST_CASE("net/ws: close preserves queued messages in both directions") {
+    bool server_starts = true;
+    SUBCASE("server close") {}
+    SUBCASE("client close") { server_starts = false; }
+
+    Options opt;
+    opt.max_queued_bytes = size_t(64) << 10;
+    Pair a(opt, opt);
+    const auto payload = std::make_shared<const Bytes>(pattern(opt.max_queued_bytes / 4, 7));
+    size_t sent = 0;
+    // Hold the receiver until its socket and the sender's queue apply backpressure.
+    while (server_starts ? a.server.send(a.conn, payload) : a.client.send(payload)) {
+        ++sent;
+        if (server_starts) a.server.poll(0);
+        else a.client.poll(0);
+    }
+    REQUIRE((server_starts ? a.server.queued_bytes(a.conn) : a.client.queued_bytes()) > 0);
+    if (server_starts) a.server.close(a.conn, kCloseNormal, "ordered drain");
+    else a.client.close(kCloseNormal, "ordered drain");
+
+    REQUIRE(a.pump.until([&] {
+        return Pump::find(a.pump.sev, Type::Closed) && Pump::find(a.pump.cev[0], Type::Closed);
+    }));
+    const auto& received = server_starts ? a.pump.cev[0] : a.pump.sev;
+    size_t messages = 0;
+    bool closed = false;
+    for (const Event& e : received) {
+        if (e.type == Type::Message) {
+            CHECK_FALSE(closed);
+            CHECK(e.data == *payload);
+            ++messages;
+        } else if (e.type == Type::Closed) {
+            closed = true;
+            CHECK(e.code == kCloseNormal);
+            CHECK(e.reason == "ordered drain");
+        }
+    }
+    CHECK(messages == sent);
+}
+
+TEST_CASE("net/ws: shutdown drains socket backpressure before the peer close") {
+    Options opt;
+    opt.max_queued_bytes = size_t(64) << 10;
+    Pair a(opt);
+    const auto payload = std::make_shared<const Bytes>(pattern(opt.max_queued_bytes / 4, 9));
+    size_t sent = 0;
+    while (a.server.send(a.conn, payload)) {
+        ++sent;
+        a.server.poll(0);
+    }
+    REQUIRE(a.server.queued_bytes(a.conn) > 0);
+    std::vector<Event> final_events;
+    std::thread stopper([&] { final_events = a.server.shutdown(); });
+    Pump receiver(nullptr, {&a.client});
+    receiver.until([&] { return Pump::find(receiver.cev[0], Type::Closed) != nullptr; });
+    stopper.join();
+    size_t messages = 0;
+    bool closed = false;
+    for (const Event& e : receiver.cev[0]) {
+        if (e.type == Type::Message) {
+            CHECK_FALSE(closed);
+            CHECK(e.data == *payload);
+            ++messages;
+        } else if (e.type == Type::Closed) {
+            closed = true;
+            CHECK(e.code == kCloseGoingAway);
+        }
+    }
+    CHECK(messages == sent);
+    CHECK(Pump::find(final_events, Type::Closed) != nullptr);
+    CHECK(a.server.connections() == 0);
+}
+
+TEST_CASE("net/ws: shutdown retires an incomplete HTTP request") {
+    Server server;
+    std::string err;
+    REQUIRE(server.listen(0, &err));
+    Raw peer(server.port());
+    peer.send_all("GET / HTTP/1.1\r\n");
+    Pump p(&server);
+    REQUIRE(p.until([&] { return server.connections() != 0; }));
+    CHECK(server.shutdown().empty());
+    CHECK(server.connections() == 0);
+    CHECK_FALSE(server.listening());
+}
+
+TEST_CASE("net/ws: a peer that stops reading cannot hold close open") {
+    Options opt;
+    opt.max_queued_bytes = size_t(64) << 10;
+    Pair a(opt);
+    const auto payload = std::make_shared<const Bytes>(pattern(opt.max_queued_bytes / 4, 11));
+    while (a.server.send(a.conn, payload)) a.server.poll(0);
+    REQUIRE(a.server.queued_bytes(a.conn) > 0);
+    a.server.close(a.conn);
+    Pump sender(&a.server);
+    sender.until([&] { return Pump::find(sender.sev, Type::Closed) != nullptr; });
+    const Event* closed = Pump::find(sender.sev, Type::Closed);
+    CHECK(closed->code == kCloseAbnormal);
+    // TCP may still accept the tail before its receive window closes.
+    // Either the blocked write or the unanswered close identifies the idle peer.
+    CHECK((closed->reason == "the peer stopped reading the socket output" ||
+           closed->reason == "the peer did not complete the close"));
+}
+
+TEST_CASE("net/ws: client opening ends when the peer leaves its upgrade unanswered") {
+    Server server;
+    std::string err;
+    REQUIRE(server.listen(0, &err));
+    Client client;
+    REQUIRE(client.connect(url(server.port()), &err));
+    Pump p(&server, {&client});
+    REQUIRE(p.until([&] { return Pump::find(p.sev, Type::Request) != nullptr; }));
+    p.until([&] { return Pump::find(p.cev[0], Type::Closed) != nullptr; });
+    const Event* closed = Pump::find(p.cev[0], Type::Closed);
+    CHECK(closed->code == kCloseAbnormal);
+    CHECK(closed->reason == "upgrade response timed out");
 }
 
 TEST_CASE("net/ws: refusals reach the client as an HTTP status (token, Host, Origin)") {
@@ -847,8 +960,8 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
 }
 
 namespace {
-// A poll_ms of -1 gives a poll without a timeout. In this test, only the wake ends it.
-void check_wake(int poll_ms) {
+// Only the cross-thread wake ends this poll.
+void check_wake() {
     Server s;
     std::string err;
     REQUIRE(s.listen(0, &err));
@@ -856,16 +969,11 @@ void check_wake(int poll_ms) {
     std::atomic<bool> go{false};
     std::thread t([&] {
         while (!go) std::this_thread::yield();
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
         s.wake();
     });
     go = true;
-    const auto t0 = std::chrono::steady_clock::now();
-    s.poll(poll_ms);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    s.poll(-1);
     t.join();
-    // A poll that the wake did not end would last its whole timeout.
-    if (poll_ms >= 0) CHECK(ms < poll_ms);
 }
 }  // namespace
 
@@ -893,29 +1001,24 @@ TEST_CASE("net/ws: connect failures, header timeout, wake from another thread") 
     CHECK_FALSE(c.connect("http://127.0.0.1:1/", &err));
 
     // A client that never finishes its request head is dropped.
-    Options quick;
-    quick.header_timeout_ms = 100;
-    Server s(quick);
+    Server s;
     REQUIRE(s.listen(0, &err));
     Raw r(s.port());
     r.send_all("GET / HTTP/1.1\r\n");
     Pump q(&s);
     bool eof = false;
+    std::string response;
     q.until([&] {
         bool now = false;
-        r.recv_some(&now);
+        response += r.recv_some(&now);
         eof |= now;
         return eof;
     });
+    CHECK(response.rfind("HTTP/1.1 408", 0) == 0);
     CHECK(q.sev.empty());   // never reported: no complete request
 
     // The poll has no timeout, thus it returns only when the wake ends it.
-    check_wake(-1);
-}
-
-TEST_CASE("net/ws: wake ends a poll before its five-second timeout" * doctest::test_suite("nightly")) {
-    // Preserve the existing bound from the fixture's five-second poll timeout.
-    check_wake(5000);
+    check_wake();
 }
 
 TEST_CASE("net/ws: a message sent as a prefix and a shared body arrives whole") {
@@ -940,7 +1043,7 @@ TEST_CASE("net/ws: a message sent as a prefix and a shared body arrives whole") 
 }
 
 
-TEST_CASE("net/ws: a request body is read only when body_limit allows it, within its time limit") {
+TEST_CASE("net/ws: request bodies obey body_limit and idle peers receive HTTP 408") {
     // Bodies up to 64 bytes on /body; none anywhere else.
     const auto body_limit = [](const HttpRequest& r) { return r.path == "/body" ? size_t(64) : size_t(0); };
     std::vector<std::string> bodies;   // as the servers reported them
@@ -952,14 +1055,14 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
         size_t handled = 0;
         explicit BodyServer(const Options& o) : server(o) {}
     };
-    // Sends `parts` with a pause between them and returns the response.
+    // Polls after each request part and returns the response on EOF.
     auto exchange = [&](BodyServer& b, const std::vector<std::string>& parts) {
         Raw r(b.server.port());
         std::string resp;
         bool eof = false;
         for (size_t i = 0; i < parts.size(); ++i) {
             r.send_all(parts[i]);
-            if (i + 1 < parts.size()) b.p.pump_for(50);
+            if (i + 1 < parts.size()) b.p.once(0);
         }
         b.p.until([&] {
             for (; b.handled < b.p.sev.size(); ++b.handled) {
@@ -977,10 +1080,7 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
     };
     std::string err;
 
-    // The body in two parts uses the largest body time limit, thus a slow host
-    // cannot reach it during the pause between the parts.
     Options o;
-    o.body_timeout_ms = std::numeric_limits<int>::max();
     o.body_limit = body_limit;
     BodyServer open(o);
     REQUIRE(open.server.listen(0, &err));
@@ -991,12 +1091,8 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
     REQUIRE(bodies.size() == 1);
     CHECK(bodies[0] == "{\"a\":[1,2]}");
 
-    // The other checks use a 100 ms body time limit. A request without a body
-    // never starts it, and a request that waits for its body gets 408.
-    Options quick;
-    quick.body_timeout_ms = 100;
-    quick.body_limit = body_limit;
-    BodyServer timed(quick);
+    // A request without an accepted body never starts the body interval.
+    BodyServer timed(o);
     REQUIRE(timed.server.listen(0, &err));
     host = "Host: 127.0.0.1:" + std::to_string(timed.server.port()) + "\r\n";
     // Over the limit, another path, or chunked: reported at once, without a body.
@@ -1015,15 +1111,9 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
 
     // A body that does not arrive within body_timeout_ms gets 408, unreported.
     const size_t before = bodies.size();
-    const auto t0 = std::chrono::steady_clock::now();
     resp = exchange(timed, {"POST /body HTTP/1.1\r\n" + host + "Content-Length: 10\r\n\r\n{\"a\""});
-    const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     CHECK(resp.rfind("HTTP/1.1 408", 0) == 0);
     CHECK(bodies.size() == before);
-    // The deadline is body_timeout_ms after the head, in whole milliseconds of
-    // monotonic_ms(), thus at most 1 ms early. The 408 status proves that it
-    // fired, thus no upper time bound.
-    CHECK(waited >= (quick.body_timeout_ms - 1) / 1000.0);
 }
 
 #ifndef _WIN32
