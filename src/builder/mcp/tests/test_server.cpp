@@ -20,6 +20,8 @@
 #include <mutex>
 #include <set>
 
+#include "../../commands/tests/agent_exposure.h"
+
 using namespace caliper_builder;
 using namespace caliper_builder::mcp;
 using nlohmann::json;
@@ -224,7 +226,7 @@ TEST_CASE("the legacy handshake negotiates a revision and serves the client") {
     REQUIRE(list.contains("result"));
     CHECK_FALSE(list["result"].contains("resultType"));
     CHECK_FALSE(list["result"].contains("ttlMs"));
-    CHECK(list["result"]["tools"].size() == command_table().size() - 7 + 1);  // the commands agents may run (not undo, redo, the card decision, chat.*) plus tool_schema
+    CHECK(exposure_test::listed_names(list["result"]["tools"]) == exposure_test::agent_tools());
 
     const json missing = h.request(7, "resources/read", {{"uri", "caliper://docs/none.md"}});
     const json seven = 7;
@@ -271,7 +273,7 @@ TEST_CASE("modern requests carry their revision and get the revision's result fi
     CHECK(list["result"]["resultType"] == "complete");
     CHECK(list["result"]["ttlMs"] == 0);
     CHECK(list["result"]["cacheScope"] == "public");
-    CHECK(list["result"]["tools"].size() == command_table().size() - 7 + 1);  // the commands agents may run (not undo, redo, the card decision, chat.*) plus tool_schema
+    CHECK(exposure_test::listed_names(list["result"]["tools"]) == exposure_test::agent_tools());
     CHECK(tool_declarations_bytes(list["result"]["tools"]) <= ToolTableLimits::max_declarations_bytes);
     for (const auto& t : list["result"]["tools"]) {
         CHECK(command_code_points(t["description"].get<std::string>()) <= ToolTableLimits::max_description_chars);

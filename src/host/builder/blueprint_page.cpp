@@ -233,6 +233,11 @@ struct BlueprintPage::Impl {
 
     std::unique_ptr<BlueprintTextures> textures = std::make_unique<BlueprintTextures>();
     std::unique_ptr<BlueprintRuntime> runtime;
+    // The session whose page.snapshot reads the runtime's refusals (Session::set_page_notices).
+    cb::Session* notices_session = nullptr;
+    ~Impl() {
+        if (notices_session && app && app->session() == notices_session) notices_session->set_page_notices(nullptr);
+    }
     std::unique_ptr<PageSource> source;
     cb::Session* bound = nullptr;   // the session `source` reads
 
@@ -836,9 +841,7 @@ struct BlueprintPage::Impl {
             if (has_blueprint) runtime->clear_blueprint();
             load.select(app ? app->workspace() : "", open_id.value_or(""));
         }
-        live_sources = std::any_of(blueprint.sources.begin(), blueprint.sources.end(), [](const auto& source) {
-            return source.catalog && source.catalog->rfind("live:", 0) == 0;
-        });
+        live_sources = ProjectLoading::live_sources(blueprint);
         if (open_id && !tab_target.empty() && *open_id == tab_target) {
             // Instruments can use identical panel IDs for different data and GPU resources.
             // Drop the old view before a new panel can reuse its last complete frame.
@@ -1076,6 +1079,18 @@ struct BlueprintPage::Impl {
             // a script is attached, so they are read at each frame.
             cb::Session* ses = app ? app->session() : nullptr;
             LoadingRun loading_run(ses ? ses->run_control() : nullptr);
+            // Caliper Web's copy of this page shows the panels' refusals as this page does (page.snapshot).
+            if (ses != notices_session) {
+                if (ses) {
+                    BlueprintRuntime* rt = runtime.get();
+                    ses->set_page_notices([rt] {
+                        std::map<std::string, cb::SnapshotNotice> out;
+                        for (auto& [panel, refusal] : rt->command_refusals()) out[panel] = {refusal.first, refusal.second};
+                        return out;
+                    });
+                }
+                notices_session = ses;
+            }
             if (ses) {
                 runtime->set_instruments(&ses->events(), ses->run_control());
                 runtime->set_instrument_state(&ses->values(), &ses->history());
@@ -1834,6 +1849,10 @@ void BlueprintPage::shutdown() {
     // since a command into the closed session crashed the app on quitting
     // with a prompt open; then it goes, before the runtime it is attached to.
     if (impl_->app) impl_->app->set_camera_seam(nullptr);   // camera.get and camera.set end with the page
+    // page.snapshot stops reading the runtime's refusals before the runtime goes.
+    if (impl_->notices_session && impl_->app && impl_->app->session() == impl_->notices_session)
+        impl_->notices_session->set_page_notices(nullptr);
+    impl_->notices_session = nullptr;
     if (impl_->widget) impl_->widget->surface().abandon();
     impl_->drop_widget();
     if (impl_->settings) impl_->settings->set_on_change(nullptr);

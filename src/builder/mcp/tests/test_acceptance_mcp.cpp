@@ -18,6 +18,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../../commands/tests/agent_exposure.h"
 #include "../../session/tests/helpers.h"
 #include "../../session/tests/parquet_writer.h"
 
@@ -150,18 +151,13 @@ TEST_CASE("acceptance over MCP: an outside agent builds the dashboard through ca
     const json discover = child.request("discover", "server/discover", json::object());
     CHECK(discover["result"]["supportedVersions"][0] == "2026-07-28");
     const json tools = child.request("tools", "tools/list", json::object())["result"]["tools"];
-    // Every command an agent may run is a tool; the person's undo, redo and card decision are not.
+    // The tool list and the command table expose the same approved commands.
     json table = command_table_to_json();
     json agents_may = json::array();
     for (const auto& c : table["commands"])
-        if (c["agents"] == true) agents_may.push_back(c);
+        if (!exposure_test::excluded_from_agents(c["name"].get<std::string>())) agents_may.push_back(c);
     table["commands"] = agents_may;
-    REQUIRE(tools.size() == table["commands"].size() + 1);
-    REQUIRE(tools.size() == command_table().size() - 7 + 1);   // not undo, redo, the card decision, chat.*; plus tool_schema
-    std::set<std::string> names;
-    for (const auto& t : tools) names.insert(t["name"].get<std::string>());
-    for (const auto& c : table["commands"]) CHECK(names.count(command_tool_name(c["name"].get<std::string>())) == 1);
-    CHECK(names.count("history_undo") == 0);
+    CHECK(exposure_test::listed_names(tools) == exposure_test::agent_tools());
 
     std::set<std::string> uris;
     json cursor;

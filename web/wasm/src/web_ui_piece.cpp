@@ -7,6 +7,8 @@
 #include "caliper_codes.gen.h"
 #include "web_programs.h"
 
+#include <emscripten/emscripten.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -734,8 +736,8 @@ bool WebUiPieceController::feed_state(const char* state_json) {
     return true;
 }
 
-bool WebUiPieceController::feed_audio(const char* audio_json) {
-    if (!audio_json) return false;
+bool parse_ui_audio(const char* audio_json, caliper_ui::UiAudioInfo* out) {
+    if (!audio_json || !out) return false;
     const std::size_t len = std::strlen(audio_json);
     if (len > kMaxAudioJsonBytes) return false;
     const nlohmann::json j = nlohmann::json::parse(audio_json, audio_json + len, nullptr, false);
@@ -771,8 +773,32 @@ bool WebUiPieceController::feed_audio(const char* audio_json) {
             }
         }
     }
-    audio_ = std::move(next);
+    *out = std::move(next);
     return true;
+}
+
+bool WebUiPieceController::feed_audio(const char* audio_json) {
+    return parse_ui_audio(audio_json, &audio_);
+}
+
+void emit_ui_audio(const std::string& panel, const std::vector<caliper_ui::UiAudioAction>& actions) {
+    if (actions.empty()) return;
+    nlohmann::json arr = nlohmann::json::array();
+    for (const caliper_ui::UiAudioAction& act : actions) {
+        const char* kind = "play";
+        if (act.kind == caliper_ui::UiAudioAction::Kind::pause) kind = "pause";
+        else if (act.kind == caliper_ui::UiAudioAction::Kind::seek) kind = "seek";
+        arr.push_back({
+            {"kind", kind},
+            {"source", act.source},
+            {"seconds", std::isfinite(act.seconds) ? act.seconds : 0.0},
+        });
+    }
+    const std::string audio_json = arr.dump();
+    EM_ASM({
+        var cb = Module["onUiAudio"];
+        if (cb) cb(UTF8ToString($0), UTF8ToString($1));
+    }, panel.c_str(), audio_json.c_str());
 }
 
 std::string WebUiPieceController::cursor_json() const {

@@ -69,8 +69,8 @@ jobs:
   #   - C++ group:          parallel CTest, SDK/embed/starter install checks, macOS deployment target
   #                         checks, and boundary checks.
   #   - agent group:        builder_agent_py (merge lane), then the browser fixtures and the browser module
-  #                         build and, in the merge lane, the browser layout checks. In the nightly lane
-  #                         the app-versus-browser pixel comparisons.
+  #                         build and the browser layout checks in the merge lane. The nightly lane
+  #                         runs the app-versus-browser pixel comparisons.
   #   - Python group:       Python extension build, parallel pytest over python/tests, MNIST example,
   #                         interpretation checks, and the acceptance suites (merge lane only).
   # After the build step, every group runs also when a check of another group failed, as the three jobs
@@ -228,11 +228,12 @@ jobs:
           ncpu="$(sysctl -n hw.ncpu)"
           echo "Running CTest with --parallel ${ncpu}"
           if [ "${{ inputs.nightly }}" = true ]; then
-            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error
+            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -L '^nightly$' --no-tests=error \
+              -E '^(caliper_draw_parity_dashboard_app|caliper_ui_parity_app)$'
             exit
           fi
           ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure --timeout 600 -LE '^(nightly|manual)$' \
-            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
+            -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|browser_session|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
       - timeout-minutes: 45
         if: failure()
         uses: actions/upload-artifact@v7
@@ -886,43 +887,42 @@ jobs:
           npm ci
           node build.mjs
           npx playwright install chromium-headless-shell
-      # The Viewer runs the real Python MNIST example on MPS, with the Python modules and Chromium above
+      # The Viewer and session tests run the real MNIST example on MPS with the Python modules and Chromium above
       # (TIMEOUT 900 in tests/programmable_graphics/CMakeLists.txt). Hosted macOS runners expose no GPU for
       # PyTorch MPS, so a missing Metal or MPS skip is logged as a notice and listed in CTest summary; any
       # non-GPU skip or missing pass fails the step.
       - timeout-minutes: 45
         if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.nightly }}
-        name: Dashboard Viewer Acceptance
+        name: Dashboard Viewer and Browser Session Acceptance
         env:
           PYTHON_MODULES_OUTCOME: ${{ steps.pymods.outcome }}
           BROWSER_FIXTURES_OUTCOME: ${{ steps.fixtures.outcome }}
         run: |
           set -euo pipefail
           if [ "$PYTHON_MODULES_OUTCOME/$BROWSER_FIXTURES_OUTCOME" != "success/success" ]; then
-            echo "::error::Dashboard Viewer prerequisites failed (Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
+            echo "::error::Browser acceptance prerequisites failed (Python modules=$PYTHON_MODULES_OUTCOME, browser fixtures=$BROWSER_FIXTURES_OUTCOME)"
             exit 1
           fi
           cp "$RUNNER_TEMP/draw-parity-views"/caliper-views-loader.js \
              "$RUNNER_TEMP/draw-parity-views"/caliper-views.js \
              "$RUNNER_TEMP/draw-parity-views"/caliper-views.wasm \
              python/caliper/_web/
-          log="$RUNNER_TEMP/dashboard-viewer-acceptance.log"
-          CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
-            ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 \
-              --output-junit "$RUNNER_TEMP/ctest-junit/caliper_dashboard_viewer_acceptance.xml" \
-              -R '^caliper_dashboard_viewer_acceptance$' --output-on-failure -V --timeout 900 | tee "$log"
-          if grep -Eq '^[[:space:]]*[0-9]+: caliper_dashboard_viewer_acceptance passed$' "$log"; then
-            echo "Dashboard Viewer acceptance: RAN and passed"
-          elif grep -Eq 'caliper_dashboard_viewer_acceptance skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)' "$log"; then
-            reason="$(grep -oE 'caliper_dashboard_viewer_acceptance skipped: .*' "$log" | tail -n 1)"
-            echo "::notice title=GPU test skipped::$reason"
-          elif grep -q 'caliper_dashboard_viewer_acceptance skipped' "$log"; then
-            echo "::error::Dashboard Viewer acceptance: SKIPPED for a reason other than a missing Metal or MPS device (CI setup error)"
-            exit 1
-          else
-            echo "::error::Dashboard Viewer acceptance: neither passed nor skipped for lack of Metal or MPS"
-            exit 1
-          fi
+          for suite in caliper_dashboard_viewer_acceptance caliper_browser_session_acceptance; do
+            log="$RUNNER_TEMP/$suite.log"
+            CALIPER_MNIST_DATA_DIR="$HOME/.cache/caliper/mnist" \
+              ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 \
+                --output-junit "$RUNNER_TEMP/ctest-junit/$suite.xml" \
+                -R "^${suite}$" --output-on-failure -V --timeout 900 | tee "$log"
+            if grep -Eq "^[[:space:]]*[0-9]+: $suite passed$" "$log"; then
+              echo "$suite passed"
+            elif grep -Eq "$suite skipped: (PyTorch MPS is unavailable on this machine|this machine has no Metal device( for torch)?|the renderer is .*, not Metal)" "$log"; then
+              reason="$(grep -oE "$suite skipped: .*" "$log" | tail -n 1)"
+              echo "::notice title=GPU test skipped::$reason"
+            else
+              echo "::error::$suite did not pass or report a missing Metal or MPS device"
+              exit 1
+            fi
+          done
       - timeout-minutes: 45
         name: Browser Layout and Selection
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.fixtures.outcome == 'success' && (!inputs.nightly) }}
@@ -987,61 +987,47 @@ jobs:
             exit 1
           fi
           echo "Draw parity: RAN, compared and passed"
-          # The whole MNIST probe dashboard, app against the browser's blueprint page, on the recording in
-          # tests/draw_parity/dashboard: the app's blueprint runtime on Metal, the page with the module just built.
+          # Run the two native instrument fixtures once. Their CTest results go in the same summary as
+          # the other native tests. The browser draws the snapshots that these runs write beside the captures.
           cd ..
-          dash="$RUNNER_TEMP/dashboard-parity"
-          set +e
-          cmake-build-release/caliper_dashboard_parity_app tests/draw_parity/dashboard tests/draw_parity/pieces "$dash" \
-            | tee "$RUNNER_TEMP/dashboard-parity-app.log"
-          dapp=$?
-          set -e
-          if [ "$dapp" -eq 0 ]; then
-            echo "Dashboard parity, app side: drew the recording on Metal"
-          elif [ "$dapp" -eq 77 ]; then
-            echo "::error::Dashboard parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
-            exit 1
-          else
-            echo "::error::Dashboard parity, app side: exit $dapp, neither drawn nor skipped for lack of Metal"
+          dash="$GITHUB_WORKSPACE/cmake-build-release/tests/draw_parity/dashboard_out"
+          uipar="$GITHUB_WORKSPACE/cmake-build-release/tests/ui_parity/out"
+          native_log="$RUNNER_TEMP/instrument-page-parity-native.log"
+          ctest --test-dir cmake-build-release --no-tests=error --test-output-size-passed 0 --test-output-size-failed 0 \
+            --output-junit "$RUNNER_TEMP/ctest-junit/instrument-page-parity.xml" --output-on-failure -V \
+            -R '^(caliper_draw_parity_dashboard_app|caliper_ui_parity_app)$' | tee "$native_log"
+          if [[ -e "$dash/skipped.txt" || -e "$uipar/skipped.txt" ]]; then
+            echo "::error::Instrument page parity: at least one native fixture skipped (exit 77)"
             exit 1
           fi
+          grep -Eq 'Test # *[0-9]+: caliper_draw_parity_dashboard_app +\.+ +Passed' "$native_log"
+          grep -Eq 'Test # *[0-9]+: caliper_ui_parity_app +\.+ +Passed' "$native_log"
+          grep -Fq 'dashboard drawn:' "$native_log"
+          grep -Fq 'ui parity drawn:' "$native_log"
+          test -s "$dash/app/snapshot.json"
+          test -s "$uipar/app/report.json"
           cd web
           dlog="$RUNNER_TEMP/dashboard-parity-browser.log"
           CALIPER_WASM_DIR="$RUNNER_TEMP/draw-parity-views" CALIPER_DASHBOARD_PARITY_DIR="$dash" \
           CALIPER_DRAW_PARITY_CAPTURES="$RUNNER_TEMP/draw-parity-captures" \
-            npx playwright test --project=swiftshader --grep @nightly --reporter=list test/draw_parity_dashboard.spec.ts | tee "$dlog"
-          grep -q "1 passed" "$dlog"
-          grep -q "dashboard: interior" "$dlog"
+            npx playwright test --project=swiftshader --grep @nightly --reporter=list test/session_page_parity.spec.ts | tee "$dlog"
+          grep -q "2 passed" "$dlog"
+          grep -Fq "dashboard: interior" "$dlog"
+          grep -Fq "dashboard paused: interior" "$dlog"
+          grep -Fq "dashboard paused_cover: interior" "$dlog"
           if grep -q "comparison skipped" "$dlog"; then
             echo "::error::Dashboard parity: the comparison was skipped"
             exit 1
           fi
           echo "Dashboard parity: RAN, compared and passed"
-          # UI piece parity, app against the browser's blueprint page: healthy before/after click
-          # and mid-plot step-limit error card on Metal vs WebGPU (caliper-views.wasm).
-          cd ..
-          uipar="$RUNNER_TEMP/ui-parity"
-          set +e
-          cmake-build-release/caliper_ui_parity_app "$uipar" \
-            | tee "$RUNNER_TEMP/ui-parity-app.log"
-          uapp=$?
-          set -e
-          if [ "$uapp" -eq 0 ]; then
-            echo "UI parity, app side: drew healthy and error card fixtures on Metal"
-          elif [ "$uapp" -eq 77 ]; then
-            echo "::error::UI parity, app side: exit 77, the runner has no Metal device, so the comparison cannot run. This runner drew on Metal before."
-            exit 1
-          else
-            echo "::error::UI parity, app side: exit $uapp, neither drawn nor skipped for lack of Metal"
-            exit 1
-          fi
-          test -s "$uipar/app/report.json"
-          cd web
           ulog="$RUNNER_TEMP/ui-parity-browser.log"
           CALIPER_WASM_DIR="$RUNNER_TEMP/draw-parity-views" CALIPER_UI_PARITY_DIR="$uipar" \
           CALIPER_DRAW_PARITY_CAPTURES="$RUNNER_TEMP/draw-parity-captures" \
-            npx playwright test --project=swiftshader --grep @nightly --reporter=list test/ui_parity.spec.ts | tee "$ulog"
-          grep -q "ui parity: interior" "$ulog"
+            npx playwright test --project=swiftshader --grep @nightly --reporter=list test/session_ui_parity.spec.ts | tee "$ulog"
+          grep -q "1 passed" "$ulog"
+          for stage in healthy_before healthy_after error_card interaction_before interaction_after vector_before vector_after; do
+            grep -Fq "ui parity: interior $stage," "$ulog"
+          done
           if grep -q "comparison skipped" "$ulog"; then
             echo "::error::UI parity: the comparison was skipped"
             exit 1
@@ -1086,9 +1072,11 @@ jobs:
             ${{ runner.temp }}/draw-parity-*.log
             ${{ runner.temp }}/scene-parity-app.log
             ${{ runner.temp }}/interp-piece-gpu.log
-            ${{ runner.temp }}/dashboard-parity/app
-            ${{ runner.temp }}/dashboard-parity-*.log
-            ${{ runner.temp }}/ui-parity*
+            cmake-build-release/tests/draw_parity/dashboard_out
+            cmake-build-release/tests/ui_parity/out
+            ${{ runner.temp }}/instrument-page-parity-native.log
+            ${{ runner.temp }}/dashboard-parity-browser.log
+            ${{ runner.temp }}/ui-parity-browser.log
           if-no-files-found: ignore
       # Every ctest step above wrote a JUnit file. A test that skipped did not run, and it is listed here as not run,
       # never as passed. The job's result does not change.

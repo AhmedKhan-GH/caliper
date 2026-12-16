@@ -6,14 +6,17 @@
 // Uses real Playwright mouse clicks so AudioContext unlocks via user activation
 // across swiftshader, webgpu, and the dedicated audio project.
 
-import { test, expect, type Page, type Route } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ORIGIN, TOKEN, VIEWS_FILES, ready, type Json } from './blueprint-mock.js';
-import { appSideMissing, REPO, WEB } from './util.js';
+import { f32, mockApp, ORIGIN, PAGE_CANVAS, panelData, snapshot, tensorSlot, TOKEN, VIEWS_FILES, WASM,
+  type Json } from './blueprint-mock.js';
+import { attachUiPiece, stateDeclarations } from './ui-snapshot.js';
+import { appSideMissing } from './util.js';
 
-const WASM = process.env.CALIPER_WASM_DIR ?? path.join(REPO, 'python', 'caliper', '_web');
 const WAIT_MS = 90_000;
+const SESSION_URL = `${ORIGIN}/v0/session`;
+const AUDIO_URL = (url: URL) => url.origin === ORIGIN && url.pathname === '/v0/audio';
 
 interface AudioRequestRecord {
   url: string;
@@ -39,7 +42,6 @@ interface UiWidget {
 }
 
 interface UiStats {
-  id: string;
   state: string;
   code: string;
   message: string;
@@ -48,16 +50,7 @@ interface UiStats {
   errorCard: boolean;
   canvasPrimitivesDrawn?: number;
   stateValues: Record<string, unknown>;
-  cursorState?: {
-    step: number;
-    first: number;
-    latest: number;
-    live: boolean;
-    playing: boolean;
-    speed: number;
-    has_history: boolean;
-    steps: number[];
-  };
+  keptSteps: number[];
   widgets: UiWidget[];
 }
 
@@ -270,12 +263,12 @@ async function mockAudioApp(
     instrumentId: string;
     panelId: string;
     script: string;
+    states: Record<string, string | number | boolean>;
     sessionAudio: boolean;
     clips: SyntheticClip[];
     initialSteps?: number[];
   },
 ): Promise<AudioMockHarness> {
-  const html = fs.readFileSync(path.join(WEB, 'dist', 'blueprint.html'), 'utf8');
   const audioRequests: AudioRequestRecord[] = [];
   const clipsByStep = new Map<number, SyntheticClip>();
   for (const clip of opts.clips) clipsByStep.set(clip.step, clip);
@@ -284,6 +277,7 @@ async function mockAudioApp(
   const blueprint: Json = {
     caliper_blueprint: 4,
     instrument: { title: 'Speech Stage' },
+    state: stateDeclarations(opts.states),
     source: [
       { id: 'speech_audio', catalog: 'live:speech_audio' },
       { id: 'waveform', catalog: 'live:waveform' },
@@ -297,136 +291,15 @@ async function mockAudioApp(
     layout: opts.panelId,
   };
 
-  await page.route(`${ORIGIN}/**`, async (route: Route) => {
-    const req = route.request();
-    const url = new URL(req.url());
+  attachUiPiece(blueprint, opts.panelId, opts.script, { name: 'speech_stage', frameMs: 16 });
 
-    if (req.method() === 'GET' && url.pathname === '/v0/blueprint') {
-      await route.fulfill({
-        status: 200,
-        contentType: 'text/html; charset=utf-8',
-        body: html,
-        headers: {
-          'Content-Security-Policy':
-            "default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; " +
-            "style-src 'unsafe-inline'; font-src data:; img-src data: blob:; connect-src 'self'; " +
-            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        },
-      });
-      return;
-    }
-
-    const asset = /^\/v0\/blueprint\/([a-z-]+\.(?:js|wasm))$/.exec(url.pathname);
-    if (req.method() === 'GET' && asset && VIEWS_FILES.includes(asset[1])) {
-      if (url.searchParams.get('token') !== TOKEN || !fs.existsSync(path.join(WASM, asset[1]))) {
-        await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"no such file"}' });
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: asset[1].endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
-        body: fs.readFileSync(path.join(WASM, asset[1])),
-      });
-      return;
-    }
-
-    if (req.method() === 'POST' && url.pathname === '/v0/session') {
-      const authorized = req.headers()['authorization'] === `Bearer ${TOKEN}`;
-      if (!authorized) {
-        await route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized"}' });
-        return;
-      }
-      const body = opts.sessionAudio ? '{"origin":"viewer","audio":true}' : '{"origin":"viewer"}';
-      await route.fulfill({ status: 200, contentType: 'application/json', body });
-      return;
-    }
-
-    if (req.method() === 'GET' && url.pathname === '/v0/audio') {
-      const source = url.searchParams.get('source');
-      const stepRaw = url.searchParams.get('step');
-      const authorization = req.headers()['authorization'];
-      audioRequests.push({ url: req.url(), source, step: stepRaw, authorization });
-
-      if (!opts.sessionAudio) {
-        await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"audio disabled"}' });
-        return;
-      }
-      if (authorization !== `Bearer ${TOKEN}`) {
-        await route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized"}' });
-        return;
-      }
-      const stepNum = stepRaw !== null && /^\d+$/.test(stepRaw) ? Number(stepRaw) : -1;
-      const clip = clipsByStep.get(stepNum);
-      if (!clip || clip.source !== source) {
-        await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"clip not found"}' });
-        return;
-      }
-      const bytes = Buffer.from(clip.pcm.buffer, clip.pcm.byteOffset, clip.pcm.byteLength);
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/octet-stream',
-        body: bytes,
-        headers: {
-          'Cache-Control': 'no-store',
-          'X-Caliper-Sample-Rate': String(clip.sampleRate),
-          'X-Caliper-Channels': String(clip.channels),
-          'X-Caliper-Frames': String(clip.frames),
-          'X-Caliper-Step': String(clip.step),
-        },
-      });
-      return;
-    }
-
-    const cmdMatch = /^\/v0\/commands\/([a-z.]+)$/.exec(url.pathname);
-    if (req.method() !== 'POST' || !cmdMatch) {
-      await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"no such endpoint"}' });
-      return;
-    }
-    if (req.headers()['authorization'] !== `Bearer ${TOKEN}`) {
-      await route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized"}' });
-      return;
-    }
-
-    const cmdName = cmdMatch[1];
-    const args = JSON.parse(req.postData() ?? '{}') as Json;
-    const ok = (result: Json) => route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ id: 'api-audio', ok: true, result }),
-    });
-
-    if (cmdName === 'blueprint.get') {
-      await ok({
-        id: opts.instrumentId,
-        path: `instruments/${opts.instrumentId}/${opts.instrumentId}.blueprint.toml`,
-        dirty: false,
-        text: JSON.stringify(blueprint),
-        json: blueprint,
-      });
-      return;
-    }
-
-    if (cmdName === 'panel.data') {
-      const firstStep = availableSteps[0] ?? 1;
-      const latestStep = availableSteps[availableSteps.length - 1] ?? 1;
-      const requested = typeof args.cursor_step === 'number' ? args.cursor_step : latestStep;
-      const clip = clipsByStep.get(requested) ?? clipsByStep.get(latestStep)!;
-      const version = `step-${clip.step}-hist-${availableSteps.join(',')}`;
-      if (args.known === version) {
-        await ok({
-          panel: opts.panelId,
-          primitive: 'ui',
-          version,
-          unchanged: true,
-          error: null,
-          state: null,
-          bounds: [],
-          data: null,
-        });
-        return;
-      }
-
-      const audioSources: Record<string, Json> = {
+  await mockApp(page, { requests: [], snapshots: {
+    [opts.instrumentId]: (args) => {
+      const first = availableSteps[0];
+      const latest = availableSteps[availableSteps.length - 1];
+      const pageStep = args.cursor_step;
+      const clip = clipsByStep.get(pageStep ?? latest) ?? clipsByStep.get(latest)!;
+      const audioSources = {
         speech_audio: {
           source: clip.source,
           slot: 'speech_audio',
@@ -438,57 +311,75 @@ async function mockAudioApp(
           generation: clip.generation,
         },
       };
-
-      const panelPayload = ready(opts.panelId, 'ui', {
-        bound_sources: [
-          { source: clip.source, slot: 'speech_audio', state: 'ready', step: clip.step },
-          { source: 'waveform', slot: 'waveform', state: 'ready', step: clip.step },
-        ],
-        series: {},
-        tensors: {
-          waveform: {
-            shape: [32],
-            dtype: 'f32',
-            generation: clip.generation,
-            values: makeWaveformEnvelope(32, clip.step),
-            truncated: false,
-          },
-        },
-        tables: {},
-        states: {},
-        step: clip.step,
-        cursor_info: {
-          step: clip.step,
-          first: firstStep,
-          latest: latestStep,
-          live: args.cursor_step == null,
-          playing: false,
-          speed: 10,
-          has_history: true,
-          steps: [...availableSteps],
-        },
+      const row = (slot: string, source: string) => ({ slot, source, state: 'ready', step: clip.step, on_demand: false });
+      const waveform = tensorSlot('waveform', 'waveform', f32(makeWaveformEnvelope(32, clip.step)), {
+        generation: clip.generation, step: clip.step, snapshot_step: clip.step,
+      });
+      const panel = panelData(opts.panelId, 'ui', [waveform], {
+        sources: [row('speech_audio', clip.source), row('waveform', 'waveform')],
+        generation: clip.generation,
         audio_sources: audioSources,
-        ui_piece: {
-          id: `${opts.panelId}_prog`,
-          title: 'Speech Stage',
-          piece: {
-            name: 'speech_stage',
-            version: 2,
-            from: 'inline',
-            hash: 'sha256:' + 'a'.repeat(64),
-          },
-          state: 'ready',
-          error: null,
-          frame_ms: 16.0,
-          params: {},
-          source: opts.script,
+      });
+      const reply = snapshot(opts.instrumentId, blueprint, {
+        frame_version: `speech:${availableSteps.join(',')}:${pageStep === undefined ? 'follow' : pageStep}`,
+        frame: {
+          panels: [panel], states: opts.states, run: opts.instrumentId, page_step: pageStep,
+          cursor: { step: latest, first, latest, live: true, playing: false, speed: 10 },
+          kept_steps: availableSteps.map((step) => [step, 0, 1]),
+          run_state: { attached: true, state: 'running', control: false, script: 'Speech Stage',
+            why_not: '', step: latest, params: [], actions: [] },
         },
-      }, version);
-      await ok(panelPayload);
+      });
+      if (args.known_blueprint === reply.result.blueprint_version) delete reply.result.blueprint;
+      if (args.known_frame === reply.result.frame_version) delete reply.result.frame;
+      return reply;
+    },
+  } });
+
+  await page.route(SESSION_URL, async (route) => {
+    const req = route.request();
+    if (req.method() !== 'POST') return route.fallback();
+    const authorized = req.headers()['authorization'] === `Bearer ${TOKEN}`;
+    await route.fulfill({ status: authorized ? 200 : 401, json: authorized
+      ? { origin: 'viewer', ...(opts.sessionAudio ? { audio: true } : {}) }
+      : { error: 'unauthorized' } });
+  });
+  await page.route(AUDIO_URL, async (route) => {
+    const req = route.request();
+    if (req.method() !== 'GET') return route.fallback();
+    const url = new URL(req.url());
+    const source = url.searchParams.get('source');
+    const stepRaw = url.searchParams.get('step');
+    const authorization = req.headers()['authorization'];
+    audioRequests.push({ url: req.url(), source, step: stepRaw, authorization });
+
+    if (!opts.sessionAudio) {
+      await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"audio disabled"}' });
       return;
     }
-
-    await route.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"forbidden"}' });
+    if (authorization !== `Bearer ${TOKEN}`) {
+      await route.fulfill({ status: 401, contentType: 'application/json', body: '{"error":"unauthorized"}' });
+      return;
+    }
+    const stepNum = stepRaw !== null && /^\d+$/.test(stepRaw) ? Number(stepRaw) : -1;
+    const clip = clipsByStep.get(stepNum);
+    if (!clip || clip.source !== source) {
+      await route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"clip not found"}' });
+      return;
+    }
+    const bytes = Buffer.from(clip.pcm.buffer, clip.pcm.byteOffset, clip.pcm.byteLength);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/octet-stream',
+      body: bytes,
+      headers: {
+        'Cache-Control': 'no-store',
+        'X-Caliper-Sample-Rate': String(clip.sampleRate),
+        'X-Caliper-Channels': String(clip.channels),
+        'X-Caliper-Frames': String(clip.frames),
+        'X-Caliper-Step': String(clip.step),
+      },
+    });
   });
 
   return {
@@ -509,8 +400,10 @@ async function waitUiStats(
   const start = Date.now();
   while (Date.now() - start < timeout) {
     const stats = await page.evaluate((id) => {
-      const bp = (window as unknown as { caliperBlueprint?: { debugState(): { uiPieces?: Record<string, { stats?: UiStats }> } } }).caliperBlueprint;
-      return bp?.debugState()?.uiPieces?.[id]?.stats ?? null;
+      const bp = (window as unknown as { caliperBlueprint?: { debugState(): { page: Json } } }).caliperBlueprint;
+      const facts = bp?.debugState().page;
+      const stats = facts?.uiPieces?.[id] as Omit<UiStats, 'stateValues' | 'keptSteps'> | undefined;
+      return stats ? { ...stats, stateValues: facts?.states ?? {}, keptSteps: facts?.cursor?.keptSteps ?? [] } : null;
     }, panelId);
     if (stats && predicate(stats)) return stats;
     await page.waitForTimeout(50);
@@ -523,14 +416,10 @@ async function waitUiStats(
   );
 }
 
-async function canvasOrigin(page: Page, panelId: string): Promise<{ left: number; top: number }> {
-  return page.evaluate((id) => {
-    const bp = (window as unknown as { caliperBlueprint: { uiPieces: { canvasOf(p: string): HTMLCanvasElement | null } } }).caliperBlueprint;
-    const canvas = bp.uiPieces.canvasOf(id);
-    if (!canvas) throw new Error(`Missing canvas for panel ${id}`);
-    const r = canvas.getBoundingClientRect();
-    return { left: r.left, top: r.top };
-  }, panelId);
+async function canvasOrigin(page: Page): Promise<{ left: number; top: number }> {
+  const r = await page.locator(PAGE_CANVAS).boundingBox();
+  if (!r) throw new Error('Missing instrument canvas');
+  return { left: r.x, top: r.y };
 }
 
 async function pacedButtonClick(page: Page, panelId: string, label: string, consoleLines: string[]): Promise<UiStats> {
@@ -541,7 +430,7 @@ async function pacedButtonClick(page: Page, panelId: string, label: string, cons
     consoleLines,
   );
   const btn = before.widgets.find((w) => w.kind === 'button' && w.label === label)!;
-  const box = await canvasOrigin(page, panelId);
+  const box = await canvasOrigin(page);
   const x = box.left + btn.rect[0] + btn.rect[2] * 0.5;
   const y = box.top + btn.rect[1] + btn.rect[3] * 0.5;
 
@@ -590,6 +479,7 @@ test.describe('browser WebAudio playback and Luau audio bridge', () => {
         instrumentId: 'speech_off',
         panelId: 'speech',
         script: OFF_BY_DEFAULT_PROBE_SCRIPT,
+        states: { audio_type: '' },
         sessionAudio: c.sessionAudio,
         clips: [clip1],
       });
@@ -600,10 +490,7 @@ test.describe('browser WebAudio playback and Luau audio bridge', () => {
       await page.goto(`${ORIGIN}/v0/blueprint${query}`);
 
       if (info.project.name === 'canvas2d') {
-        await page.waitForFunction(() => {
-          const s = (window as unknown as { caliperBlueprint?: { debugState(): { panels: { state: string | null }[] } } }).caliperBlueprint?.debugState();
-          return s?.panels?.[0]?.state === 'WebGPU unavailable';
-        }, null, { timeout: 15_000 });
+        await expect(page.getByRole('heading', { name: 'WebGPU unavailable' })).toBeVisible({ timeout: 15_000 });
       } else {
         const stats = await waitUiStats(
           page,
@@ -623,6 +510,9 @@ test.describe('browser WebAudio playback and Luau audio bridge', () => {
       expect(await audioContextCount(page), c.label).toBe(0);
       expect(pageErrors, c.label).toEqual([]);
 
+      await page.goto('about:blank');
+      await page.unroute(AUDIO_URL);
+      await page.unroute(SESSION_URL);
       await page.unroute(`${ORIGIN}/**`);
     }
   });
@@ -655,6 +545,7 @@ end }
 `;
     await mockAudioApp(page, {
       instrumentId: 'audio_slices', panelId: 'speech', script, sessionAudio: true,
+      states: { iterations: 0, seek_position: 0 },
       clips: [{ source: 'speech_audio', step: 1, generation: 1, sampleRate: 16000,
         channels: 1, frames: 16000, pcm: makeQuietSinePcm(16000, 1, 16000, 440) }],
       initialSteps: [1],
@@ -672,7 +563,7 @@ end }
     const stop = held.widgets.find((w) => w.kind === 'button' && w.label === 'Stop');
     expect(stop).toBeDefined();
     const [x, y, w, h] = stop!.rect;
-    const box = await canvasOrigin(page, 'speech');
+    const box = await canvasOrigin(page);
     const nextFrame = () => page.evaluate(() => new Promise<void>((done) => {
       requestAnimationFrame(() => requestAnimationFrame(() => done()));
     }));
@@ -721,6 +612,8 @@ end }
       instrumentId: 'whisper_speech',
       panelId: 'speech',
       script: SPEECH_STAGE_SCRIPT,
+      states: { audio_playing: false, audio_pos: 0, audio_duration: 0, audio_rate: 0, audio_channels: 0,
+        cursor_live: true, cursor_step: 0 },
       sessionAudio: true,
       clips: [clip1, clip2],
       initialSteps: [1],
@@ -781,7 +674,7 @@ end }
       (s) =>
         s.stateValues.audio_playing === true &&
         Number(s.stateValues.audio_pos) > pos1 + 0.03 &&
-        Boolean(s.cursorState?.steps?.includes(2)),
+        s.keptSteps.includes(2),
       consoleLines,
     );
     const pos2 = Number(playing2.stateValues.audio_pos);
@@ -808,7 +701,7 @@ end }
     // Drag the time_cursor handle to 60% of the 3.0 s clip (~1.80 s).
     const tl = steady.widgets.find((w) => w.kind === 'canvas' && w.label === 'speech_timeline');
     expect(tl, 'speech_timeline canvas widget reported').toBeDefined();
-    const box = await canvasOrigin(page, 'speech');
+    const box = await canvasOrigin(page);
     const trackX0 = 24;
     const trackW = Math.max(100, tl!.rect[2] - 48);
     const trackY = 148;

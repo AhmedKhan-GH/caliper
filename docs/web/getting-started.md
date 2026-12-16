@@ -30,7 +30,7 @@ python3 -c "from caliper import _assets; _assets.check_assets(); print(_assets.a
 python3 scripts/fetch_wasm.py
 ```
 
-Without the WebAssembly files, Caliper JS draws heatmaps, images, point clouds, series, and histograms with Canvas 2D. [WebGPU and Renderers](webgpu-and-renderers.md) explains the build and selection rules.
+Without the WebAssembly files, `<caliper-view>` draws heatmaps, images, point clouds, series, and histograms with Canvas 2D. The Caliper Web instrument page requires the WebAssembly files and WebGPU. [WebGPU and Renderers](webgpu-and-renderers.md) explains the build and selection rules.
 
 ## Live Stream Startup
 

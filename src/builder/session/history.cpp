@@ -23,7 +23,6 @@
 #include <caliper_builder/session/resolve.h>
 #include <caliper_builder/session/values.h>
 #include <caliper_builder/blueprint/format.h>
-#include <caliper_builder/source_gate.h>
 
 #include "machine_budget.h"
 
@@ -415,6 +414,20 @@ struct StepHistory::Impl {
         std::map<std::int64_t, ResourceVersion> versions;
         std::uint64_t bytes = 0;
         std::size_t committed() const { return versions.size() - (provisional && !versions.empty() ? 1 : 0); }
+        KeptResource summary(const std::string& key) const {
+            KeptResource kept;
+            kept.key = key;
+            if (!versions.empty()) {
+                kept.first = versions.begin()->first;
+                kept.last = versions.rbegin()->first;
+            }
+            kept.versions = static_cast<std::int64_t>(versions.size());
+            kept.keep = keep;
+            kept.stride = stride;
+            kept.bytes = bytes;
+            kept.fields = fields;
+            return kept;
+        }
     };
 
     mutable std::mutex mutex;
@@ -770,21 +783,6 @@ struct StepHistory::Impl {
         } else if (cursor.step < cursor.first) {
             cursor.step = cursor.first;
         }
-    }
-
-    // The kept step nearest `step`, the older one on a tie. below < step <
-    // *hi, so each distance is positive and fits an unsigned 64-bit value,
-    // which the unsigned subtraction gives exactly for any two stamps.
-    std::int64_t nearest(std::int64_t step) const {
-        const std::vector<std::int64_t> all = steps_locked();
-        if (all.empty()) return step;
-        const auto hi = std::lower_bound(all.begin(), all.end(), step);
-        if (hi == all.end()) return all.back();
-        if (*hi == step || hi == all.begin()) return *hi;
-        const std::int64_t below = *(hi - 1);
-        const std::uint64_t down = static_cast<std::uint64_t>(step) - static_cast<std::uint64_t>(below);
-        const std::uint64_t up = static_cast<std::uint64_t>(*hi) - static_cast<std::uint64_t>(step);
-        return down <= up ? below : *hi;
     }
 
     // Clears the kept steps of every source and makes the cursor live, for a
@@ -1592,19 +1590,19 @@ std::vector<ResourceVersion> StepHistory::resource_versions(const std::string& k
 std::vector<KeptResource> StepHistory::kept_resources() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::vector<KeptResource> out;
-    for (const auto& [key, r] : impl_->resources) {
-        KeptResource k;
-        k.key = key;
-        if (!r.versions.empty()) {
-            k.first = r.versions.begin()->first;
-            k.last = r.versions.rbegin()->first;
-        }
-        k.versions = (std::int64_t)r.versions.size();
-        k.keep = r.keep;
-        k.stride = r.stride;
-        k.bytes = r.bytes;
-        k.fields = r.fields;
-        out.push_back(std::move(k));
+    for (const auto& [key, ring] : impl_->resources) out.push_back(ring.summary(key));
+    return out;
+}
+
+std::vector<std::pair<KeptResource, ResourceVersion>> StepHistory::resources_at(
+    const std::map<std::string, std::string>& pins, std::int64_t step) const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::vector<std::pair<KeptResource, ResourceVersion>> out;
+    for (const auto& [key, ring] : impl_->resources) {
+        const auto pin = pins.find(ring.program);
+        if (pin == pins.end() || pin->second != ring.pin) continue;
+        const auto version = ring.versions.upper_bound(step);
+        if (version != ring.versions.begin()) out.emplace_back(ring.summary(key), std::prev(version)->second);
     }
     return out;
 }
@@ -1725,10 +1723,45 @@ CursorState StepHistory::cursor() const {
 CursorState StepHistory::set_cursor(const CursorState& wanted) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->refresh_cursor_scope();
-    CursorState& c = impl_->cursor;
+    const auto kept = wanted.live ? std::vector<std::int64_t>{} : impl_->steps_locked();
+    cursor_set(kept, wanted, &impl_->cursor, &impl_->play);
+    impl_->bounds();
+    return impl_->cursor;
+}
+
+CursorState StepHistory::step_cursor(std::int64_t count) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
+    const std::vector<std::int64_t> all = impl_->steps_locked();
+    if (all.empty() || count == 0) return impl_->cursor;
+    cursor_step(all, count, &impl_->cursor, &impl_->play);
+    impl_->bounds();
+    return impl_->cursor;
+}
+
+void StepHistory::tick(double seconds) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->refresh_cursor_scope();
+    cursor_tick(seconds, &impl_->cursor, &impl_->play);
+}
+
+std::int64_t nearest_kept_step(const std::vector<std::int64_t>& all, std::int64_t step) {
+    if (all.empty()) return step;
+    const auto hi = std::lower_bound(all.begin(), all.end(), step);
+    if (hi == all.end()) return all.back();
+    if (*hi == step || hi == all.begin()) return *hi;
+    // The two distances fit in unsigned 64-bit values for any two stamps.
+    const std::int64_t below = *(hi - 1);
+    const std::uint64_t down = static_cast<std::uint64_t>(step) - static_cast<std::uint64_t>(below);
+    const std::uint64_t up = static_cast<std::uint64_t>(*hi) - static_cast<std::uint64_t>(step);
+    return down <= up ? below : *hi;
+}
+
+void cursor_set(const std::vector<std::int64_t>& kept, const CursorState& wanted, CursorState* cursor, double* play) {
+    CursorState& c = *cursor;
     // Steps a second, 0.1 to 1,000, as at open (design/instrument-interface.md, the transport's `speed`).
     c.speed = std::clamp(std::isfinite(wanted.speed) ? wanted.speed : c.speed, 0.1, 1000.0);
-    impl_->play = 0;
+    *play = 0;
     if (wanted.live) {
         c.live = true;
         c.playing = false;
@@ -1736,18 +1769,13 @@ CursorState StepHistory::set_cursor(const CursorState& wanted) {
     } else {
         c.live = false;
         c.playing = wanted.playing;
-        c.step = impl_->nearest(wanted.step);
+        c.step = nearest_kept_step(kept, wanted.step);
     }
-    impl_->bounds();
-    return c;
 }
 
-CursorState StepHistory::step_cursor(std::int64_t count) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->refresh_cursor_scope();
-    CursorState& c = impl_->cursor;
-    const std::vector<std::int64_t> all = impl_->steps_locked();
-    if (all.empty() || count == 0) return c;
+void cursor_step(const std::vector<std::int64_t>& all, std::int64_t count, CursorState* cursor, double* play) {
+    CursorState& c = *cursor;
+    if (all.empty() || count == 0) return;
     const std::int64_t n = (std::int64_t)all.size();
     std::int64_t target = 0;
     if (count < 0) {
@@ -1760,26 +1788,22 @@ CursorState StepHistory::step_cursor(std::int64_t count) {
     target = std::clamp<std::int64_t>(target, 0, n - 1);
     c.live = false;
     c.playing = false;
-    impl_->play = 0;
+    *play = 0;
     c.step = all[(std::size_t)target];
-    impl_->bounds();
-    return c;
 }
 
-void StepHistory::tick(double seconds) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    impl_->refresh_cursor_scope();
-    CursorState& c = impl_->cursor;
+void cursor_tick(double seconds, CursorState* cursor, double* play) {
+    CursorState& c = *cursor;
     if (!c.playing || c.live || !(seconds > 0)) return;
-    impl_->play += seconds * c.speed;
-    const double whole = std::floor(impl_->play);
+    *play += seconds * c.speed;
+    const double whole = std::floor(*play);
     if (whole < 1) return;
-    impl_->play -= whole;
+    *play -= whole;
     const double next = (double)c.step + whole;
     if (next >= (double)c.latest) {
         c.live = true;
         c.playing = false;
-        impl_->play = 0;
+        *play = 0;
         c.step = c.latest;
         return;
     }

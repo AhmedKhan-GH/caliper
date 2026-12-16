@@ -16,6 +16,7 @@
 #include <cmath>
 #include <thread>
 
+#include "../../commands/tests/agent_exposure.h"
 #include "helpers.h"
 #include "parquet_writer.h"
 #include "../../../../tests/test_wait.h"
@@ -312,10 +313,9 @@ TEST_CASE("acceptance over HTTP: the same dashboard through caliper-builder-host
 
     {
         Host host(ws, root + "/api");
-        // The descriptor table, and the checks of a request.
-        // The token is mcp's, so the person's undo, redo, card decision and side chat are not listed.
+        // The MCP token sees exactly the descriptors that the agent can use.
         const json listed = http(host.port, "GET", "/v0/commands", host.token).json_body();
-        CHECK(listed["commands"].size() == command_table().size() - 7);
+        CHECK(exposure_test::listed_names(listed["commands"]) == exposure_test::agent_commands());
         CHECK(http(host.port, "GET", "/v0/commands", "").status == 401);
 
         // An agent imports files inside the workspace only.

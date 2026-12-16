@@ -344,6 +344,8 @@ public:
     void set_source(BlueprintPanelSource* source);
     // Resolve every panel again on the next draw.
     void invalidate();
+    // The same instrument now displays data from another scope. Keep its local layout and values.
+    void reset_data_scope();
 
     void set_limits(const PrepareLimits& limits) { limits_ = limits; invalidate(); }
 
@@ -386,6 +388,11 @@ public:
     // A blueprint with no panels shows "No panels" over its instrument id; with a hint
     // (the builder's, in build mode), "No panels" over the hint instead.
     void set_empty_hint(std::string hint) { empty_hint_ = std::move(hint); }
+    // The page can hide leaves locally without changing the instrument or its piece hosts.
+    void set_layout_override(std::optional<caliper_builder::blueprint::LayoutNode> layout) {
+        layout_override_.emplace(std::move(layout));
+    }
+    void clear_layout_override() { layout_override_.reset(); }
 
     // Instruments (blueprint version 1, design/instruments.md). The runtime pushes
     // the picks and selections of its scene panels to `events` with the
@@ -396,6 +403,16 @@ public:
     // which the controls, the shortcuts, the transport and the annotations
     // read. Either may be null; neither is owned.
     void set_instrument_state(caliper_builder::ValueStore* values, caliper_builder::StepHistorySource* history);
+#ifdef __EMSCRIPTEN__
+    // The browser owns one player. A piece sees only the clips of its panel.
+    struct BrowserAudio {
+        std::function<caliper_ui::UiAudioInfo(const std::string&)> read;
+        // A Play that starts from live returns the step to hold in the local history.
+        std::function<std::optional<std::int64_t>(const std::string&,
+                                                 const std::vector<caliper_ui::UiAudioAction>&)> submit;
+    };
+    void set_browser_audio(BrowserAudio audio) { browser_audio_ = std::move(audio); }
+#endif
     // What references and kept steps read now (resolve.h): the values, the
     // kept steps and the cursor of set_instrument_state(); the defaults and
     // the newest values without them.
@@ -452,8 +469,10 @@ public:
         std::uint64_t version = 0, snapshot_version = 0;
         std::uint32_t count = 0, convergence_frames = 0;
         double readback_us = 0, region_gpu_ms = -1;
+        std::uint64_t selection_version = 0;
     };
-    std::map<std::string, PickMaskStatus> pick_mask_status() const;
+    // A live UI panel owns its masks. An empty panel ID selects the shared native and stock host.
+    std::map<std::string, PickMaskStatus> pick_mask_status(std::string_view panel_id = {}) const;
     // The scene view of a UI piece's embedded scene.begin() viewport, or null.
     caliper_live_views::SceneView* ui_viewport_scene(const std::string& panel_id, const std::string& viewport_id) const;
     // The scene view of a scene panel with entities, made on first use and up to date with its
@@ -536,6 +555,9 @@ public:
     // the run changes; command.needs_approval changes nothing.
     void note_command_result(const std::string& panel_id, const std::string& command,
                              const caliper_builder::CommandResult& result, std::uint64_t generation);
+    // The refusals that the panels' notices show now: the command and its error, by panel id, as
+    // note_command_result() kept them (page.snapshot carries them to Caliper Web's copy of the page).
+    std::map<std::string, std::pair<std::string, caliper_builder::Error>> command_refusals() const;
     // Drains "Approve piece" clicks on foreign piece review cards during the last draw().
     std::vector<ForeignPieceApproval> take_foreign_piece_approvals();
     // Bounding rectangles of "Approve piece" buttons drawn on foreign review cards, by panel id.
@@ -608,6 +630,7 @@ private:
     BlueprintTabChoice tabs_;
     BlueprintColorKey key_;
     BlueprintLayout layout_;
+    std::optional<std::optional<caliper_builder::blueprint::LayoutNode>> layout_override_;
     std::string empty_hint_;
     std::function<float(const BlueprintPanelFrame&)> reserve_;
     std::function<void(const BlueprintPanelFrame&)> overlay_;
@@ -628,6 +651,9 @@ private:
     std::unique_ptr<SceneStates> scenes_;
     std::unique_ptr<UiPanelStates> ui_states_;
     caliper_audio::AudioEngine audio_engine_;
+#ifdef __EMSCRIPTEN__
+    BrowserAudio browser_audio_;
+#endif
     std::optional<Scope> scope_;          // the scope of phases_; unset before the first draw
     std::uint64_t instrument_ = 0;        // raised by clear_blueprint
     std::map<std::string, BlueprintPanelPhase> phases_;   // by panel id; a panel not here is Loading

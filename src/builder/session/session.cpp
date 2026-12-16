@@ -570,6 +570,7 @@ void Session::Impl::bind_all() {
     bind("instrument.remove", &Impl::instrument_file_command);
     bind("instrument.list", &Impl::instrument_list);
     bind("panel.data", &Impl::panel_data);
+    bind("page.snapshot", &Impl::page_snapshot);
     bind("review.status", &Impl::review_status);
     bind("approval.decide", &Impl::approval_decide);
     bind("provenance.approve", &Impl::provenance_approve);
@@ -756,6 +757,10 @@ void Session::set_program_host(ProgramHost* host) {
 }
 ProgramHost* Session::program_host() const { return impl_->program_host.load(); }
 void Session::set_draw_host(DrawStatusHost* host) { impl_->draw_host.store(host); }
+void Session::set_page_notices(std::function<std::map<std::string, SnapshotNotice>()> notices) {
+    std::lock_guard<std::mutex> lock(impl_->page_notices_mutex);
+    impl_->page_notices = std::move(notices);
+}
 DrawStatusHost* Session::draw_host() const { return impl_->draw_host.load(); }
 void Session::reconcile_hosts() { impl_->reconcile_hosts_on_frame(); }
 RunControl* Session::run_control() const { return impl_->run_control.load(); }

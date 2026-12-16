@@ -1,19 +1,17 @@
 #if CALIPER_WITH_BUILDER
+// The parts of ProjectLoading (project_loading.h) that read the app's session and its data folder; the parts
+// that Caliper Web's page compiles too are in project_loading_surfaces.cpp.
 #include "pages/project_loading.h"
 #include "pages/loading_run.h"
 #include "app_paths.h"
 #include "builder/workspace_files.h"
-#include "ui_piece/ui_imgui.h"
-#include "ui/sternbild_theme.h"
 #include <caliper_builder/blueprint/blueprint.h>
 #include <caliper_builder/commands/sha256.h>
 #include <caliper_builder/session/history.h>
 #include <caliper_builder/session/program_host.h>
 #include <caliper_builder/session/runner_commands.h>
 #include <caliper_builder/session/session.h>
-#include <imgui_internal.h>
 #include <cmath>
-#include <limits>
 
 namespace caliper_host {
 namespace cb = caliper_builder;
@@ -38,19 +36,10 @@ LoadProgress::Durations last_durations(const std::filesystem::path& file) {
     return result;
 }
 
-std::optional<caliper::LoadStage> compiler_stage(cb::Session& session, const cb::blueprint::Blueprint& blueprint) {
+std::optional<caliper::LoadUnits> compiler_units(cb::Session& session, const cb::blueprint::Blueprint& blueprint) {
     const auto* live = LoadingRun::snapshot();
     if (!live || !live->attached || !session.program_host()) return {};
-    std::int64_t compiled = 0, total = 0;
-    for (const auto& program : session.program_host()->status()) {
-        if (!blueprint.find_program(program.id)) continue;
-        if (program.state == "waiting" || program.state == "compiled" || program.state == "running") {
-            ++total;
-            if (program.state != "waiting") ++compiled;
-        }
-    }
-    if (total == compiled) return {};
-    return caliper::LoadStage{caliper::LoadStageId::shaders, "Compiling shaders", caliper::LoadUnits{compiled, total}};
+    return cb::program_compile_units(session.program_host()->status(), blueprint);
 }
 
 }  // namespace
@@ -67,17 +56,11 @@ void ProjectLoading::select(const std::string& workspace, const std::string& ins
 }
 
 void ProjectLoading::finish(bool complete) {
-    if (!progress_) return;
-    const auto durations = progress_->finish();
-    const bool record = record_selection_ && real_load_;
-    record_selection_ = false;
-    real_load_ = false;
-    progress_.reset();
-    wait_step_.reset();
-    if (!record || !complete || file_.empty()) return;
+    const auto durations = end(complete);
+    if (!durations) return;
     nlohmann::json values = nlohmann::json::object();
-    for (size_t i = 0; i < durations.size(); ++i)
-        if (durations[i] > 0) values[caliper::load_stage_keys[i]] = durations[i];
+    for (size_t i = 0; i < durations->size(); ++i)
+        if ((*durations)[i] > 0) values[caliper::load_stage_keys[i]] = (*durations)[i];
     caliper_workspace::write_regular(caliper::app_data_dir(), file_, values.dump());
 }
 
@@ -87,82 +70,22 @@ std::optional<LoadSurface> ProjectLoading::run_status(cb::Session& session) {
     if (const auto* live = LoadingRun::snapshot()) {
         state = live->state;
         attached = live->attached;
-        had_attachment_ |= attached;
     }
     if ((state.empty() || state == "none") && session.model_runner()) {
-        const auto run = session.history().run();
         // The frame never waits on the runner: while a start holds its lock, the last list stands.
         if (auto fresh = session.model_runner()->try_list()) run_entries_ = std::move(*fresh);
-        const auto& entries = run_entries_;
-        for (const auto& entry : entries)
-            if (entry.id == run || entry.attached || (entries.size() == 1 && !attached && run.empty())) {
-                state = entry.state;
-                break;
-            }
+        state = cb::run_load_state(state, attached, session.history().run(), run_entries_);
     }
-    starting_ = state == "starting";
-    if (auto action = run_action(state)) return action;
-    if (!attached && !notice_.empty() && (state.empty() || state == "none"))
-        return LoadSurface{notice_title_, notice_, 0, 0, false, true};
-    if (!attached && had_attachment_ && (state.empty() || state == "none"))
-        return LoadSurface{"Run Disconnected", "Reconnect the run, or start a new run.", 0, 0, false, true};
-    return {};
+    return run_status(state, attached);
 }
 
 LoadSurface ProjectLoading::report(caliper::LoadStage stage, cb::Session* session,
                                    const cb::blueprint::Blueprint* blueprint, const std::optional<LoadSurface>& status) {
-    using Id = caliper::LoadStageId;
-    if (!progress_) progress_.emplace(previous_durations_);
-    if (stage.id == Id::sources && session && blueprint) {
-        if (starting_) stage = {Id::python, "Starting Python"};
-        else if (auto shaders = compiler_stage(*session, *blueprint)) stage = *shaders;
-        else if (const auto* state = LoadingRun::snapshot()) {
-            if (state->state == "stepping" && state->step && *state->step >= 0 && state->steps_left &&
-                *state->steps_left > 0 && *state->steps_left <= std::numeric_limits<std::int64_t>::max() - *state->step) {
-                if (!wait_step_) wait_step_ = state->step;
-                stage = caliper::waiting_for_step(*wait_step_, *state->step, *state->step + *state->steps_left);
-            } else if (state->step && stage.units && stage.units->done == 0) {
-                // The producer can change its cadence. An observed step alone does not supply a target.
-                stage.detail = stage.description() + ", now at step " + std::to_string(*state->step);
-                wait_step_.reset();
-            }
-        }
-    }
-    if (stage.id == Id::scan && !status)
-        stage.detail = stage.description() + ". Pause the run to keep the current step.";
-    const bool scan_stopped = stage.id == Id::scan && status && !status->can_evaluate;
-    if (stage.id == Id::scan) scan_pending_ = true;
-    if (status && (scan_stopped || stage.id == Id::sources || stage.id == Id::cadence || stage.id == Id::frame)) {
-        // A person's pause or an ended run supplies no duration for the next load.
-        progress_->suspend();
-        return *status;
-    }
-    const auto surface = progress_->report(stage);
-    real_load_ = true;
-    return surface;
-}
-
-std::optional<LoadSurface> ProjectLoading::settle_scan() {
-    if (!scan_pending_) return {};
-    scan_pending_ = false;
-    // Panels before the scan producer read its final state writes on the next frame.
-    return progress_->report({caliper::LoadStageId::frame, "Updating linked panels"});
-}
-
-void ProjectLoading::cover(const ImRect& area, const LoadSurface& surface) {
-    ImGui::SetCursorScreenPos(area.Min);
-    ImGui::BeginChild("##project-loading", area.GetSize(), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    caliper_ui::draw_load_surface(area.Min, area.Max, surface, caliper_ui::sternbild_ui_look());
-    ImGui::EndChild();
-}
-
-void ProjectLoading::strip(ImRect& area, const LoadSurface& status) {
-    const float height = ImGui::GetFrameHeight();
-    ImGui::SetCursorScreenPos(area.Min);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted((status.title + "  " + status.detail).c_str());
-    area.Min.y = std::min(area.Max.y, area.Min.y + height);
+    LoadFacts facts;
+    facts.session = session && blueprint;
+    if (facts.session && stage.id == caliper::LoadStageId::sources && !starting_)
+        facts.shaders = compiler_units(*session, *blueprint);
+    return report(std::move(stage), facts, status);
 }
 
 }  // namespace caliper_host
