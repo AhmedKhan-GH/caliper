@@ -520,8 +520,17 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     CHECK(live_entries(port, token).empty());
     REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
-    CHECK(app.text.find("[live] detached: attention_train.py (pid " + std::to_string(first.pid) + ")") !=
-          std::string::npos);
+    // The script has finished, so missing evidence fails here. The initial URL
+    // can also defer during startup. Require the deferral after Enter and before F5.
+    const std::string first_producer = ": attention_train.py (pid " + std::to_string(first.pid) + ")";
+    const auto attached = app.text.find("[live] attached" + first_producer);
+    const auto enter = app.text.find("[ui] pressed enter\n", attached);
+    const auto deferred = app.text.find("[live] stream request deferred\n", enter);
+    const auto f5 = app.text.find("[ui] pressed f5\n", enter);
+    const auto detached = app.text.find("[live] detached" + first_producer, attached);
+    const auto clicked = app.text.find("[ui] clicked page:detach\n");
+    CHECK_MESSAGE((attached < enter && enter < deferred && deferred < f5 && f5 < detached && detached < clicked),
+                  "Expected first attach, Enter, stream deferral, F5, first detach, and Detach click confirmation in order");
     app.stop();
     CHECK_MESSAGE(app.wait() == 0, app.text);
     CHECK(app.text.find("[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")") ==

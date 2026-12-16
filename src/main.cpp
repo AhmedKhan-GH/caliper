@@ -3348,6 +3348,7 @@ private:
         if (session_->opening() || session_->worker_busy() ||
             (!session_->session() && session_->open_error().empty())) {
             pending_stream_ = std::move(request);
+            caliper_host::StderrLine() << "[live] stream request deferred";
             session_->ensure_open();
             return;
         }
