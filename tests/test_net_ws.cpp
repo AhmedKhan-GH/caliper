@@ -5,6 +5,7 @@
 // HTTP, a slow or silent client). No other process, no window.
 #include <doctest/doctest.h>
 
+#include "net/net_sender.h"
 #include "net/sha1.h"
 #include "net/ws.h"
 
@@ -501,6 +502,52 @@ TEST_CASE("net/ws: client opening ends when the peer leaves its upgrade unanswer
     const Event* closed = Pump::find(p.cev[0], Type::Closed);
     CHECK(closed->code == kCloseAbnormal);
     CHECK(closed->reason == "upgrade response timed out");
+}
+
+TEST_CASE("net/ws: close distinguishes a synchronous failure from an active connection") {
+    Client failed;
+    std::string err;
+    REQUIRE_FALSE(failed.connect("http://127.0.0.1:1/", &err));
+    CHECK_FALSE(err.empty());
+    REQUIRE(failed.state() == Client::State::Idle);
+    failed.close(kCloseGoingAway, "shutdown");
+    CHECK(failed.state() == Client::State::Idle);
+    CHECK(failed.poll(0).empty());   // No connection exists to produce a close event.
+
+    Server server;
+    REQUIRE(server.listen(0, &err));
+    Client active;
+    REQUIRE(active.connect(url(server.port()), &err));
+    active.close(kCloseGoingAway, "shutdown");
+    const auto events = active.poll(-1);   // The setup close already queued its result.
+    const Event* closed = Pump::find(events, Type::Closed);
+    REQUIRE(closed != nullptr);
+    CHECK(closed->code == kCloseGoingAway);
+    CHECK(closed->initiated_here);
+    CHECK(active.state() == Client::State::Closed);
+}
+
+TEST_CASE("net/ws: sender shutdown completes after a synchronous upstream failure") {
+    wire::Identity identity;
+    identity.id = "clp-failed-upstream";
+    identity.script = "failed_upstream.py";
+    identity.pid = 1;
+    identity.start_unix_ms = 1;
+    const std::string identity_json = identity.to_json().dump();
+    NetSender sender(-1, "abcdefghijklmnopqrstuv", identity_json, "{}", {}, 1,
+                     CALIPER_NET_SERIES_RETAIN_MIN, CALIPER_NET_HANDSHAKE_TIMEOUT_MS,
+                     CALIPER_NET_PING_INTERVAL_MS, CALIPER_NET_IDLE_TIMEOUT_MS);
+    sender.connect_upstream("http://127.0.0.1:1/", identity_json);
+    NetSender::UpState failure;
+    do {
+        failure = sender.upstream();
+        if (failure.error.empty()) std::this_thread::yield();
+    } while (failure.error.empty());
+    CHECK(failure.error.find("ws://") != std::string::npos);
+    CHECK_FALSE(failure.connected);
+    sender.close();
+    CHECK(sender.wait_control(-1).empty());
+    CHECK_THROWS_WITH(sender.listen(0), "listen: the server is closed");
 }
 
 TEST_CASE("net/ws: refusals reach the client as an HTTP status (token, Host, Origin)") {

@@ -1716,7 +1716,8 @@ void NetSender::up_loop() {
         if (up_stop_.load()) {
             // A stop during setup must also finish the opening connection.
             client_->close(CALIPER_NET_CLOSE_GOING_AWAY, "shutdown");
-            while (client_->state() != Client::State::Closed) client_->poll(-1);
+            // A synchronous connect failure leaves no connection to drain.
+            while (client_->state() == Client::State::Closing) client_->poll(-1);
         }
         {
             std::lock_guard<std::mutex> g(mu_);
