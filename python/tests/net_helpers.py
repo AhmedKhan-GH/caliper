@@ -97,7 +97,7 @@ class RawViewer:
 
     def _decode(self, payload: bytes):
         msg = w.decode(payload)
-        if isinstance(msg, w.Ping):
+        if type(msg) is w.Ping:
             self.send(w.Pong(msg.nonce))
         return msg
 
