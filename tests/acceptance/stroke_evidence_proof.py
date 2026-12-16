@@ -60,8 +60,9 @@ def check_release_ink(before, after, endpoint, canvas):
 
 def has_tail_ink(edit):
     """Require ink past the reach of the horizontal leg's stock brush."""
-    _, turn_y = expected_pointer(edit["panel"], DRAG_POINTS[1])
-    _, y, _, height = edit["panels"]["draw_pad"]["canvases"]["digit_pad"]
+    pad = edit["panels"]["draw_pad"]
+    _, turn_y = expected_pointer(pad["rect"], DRAG_POINTS[1])
+    _, y, _, height = pad["canvases"]["digit_pad"]
     cell = height / PAD_SIDE
     return any(value > 0 and (y + (row // PAD_SIDE + 0.5) * cell - turn_y) / cell > 1.95
                for row, value in enumerate(edit["raw"]))
@@ -146,7 +147,7 @@ def stroke_events(frames):
         raise ProofError("missing press, original two-leg cadence or release")
     if frames[0]["frame"] >= press["frame"]:
         raise ProofError("the trace must begin before the press")
-    rect = press["panel"]
+    rect = press["panels"]["draw_pad"]["rect"]
     start, turn, end = [expected_pointer(rect, point) for point in DRAG_POINTS]
     if tuple(press["pointer"]) != start or tuple(endpoint) != expected_pointer(rect, RELEASE_POINT):
         raise ProofError("the press or release differs from the recorded gesture setup")

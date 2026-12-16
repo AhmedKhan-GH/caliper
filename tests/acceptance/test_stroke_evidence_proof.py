@@ -125,7 +125,7 @@ class MotionProofTests(unittest.TestCase):
         frames = [
             {"frame": 1, "events": []},
             {"frame": 2, "events": [["move", *points[0]], ["button", 0, True]],
-             "pointer": points[0], "panel": rect},
+             "pointer": points[0], "panels": {"draw_pad": {"rect": rect}}},
         ]
         for leg, (start, end) in enumerate(zip(points, points[1:])):
             for step in range(1, DRAG_STEPS + 1):
