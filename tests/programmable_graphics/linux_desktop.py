@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture the five native MNIST tabs on an attended Linux desktop.
+"""Capture the five native MNIST tabs on a Mac or Linux desktop.
 
 The operator launches MNIST from Demos and closes the Caliper window at the end.
 The driver uses the session API to select the other tabs and capture their frames.
@@ -21,6 +21,9 @@ import tempfile
 import threading
 import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
+from desktop_gpu import GPU, RENDERER  # noqa: E402
 
 
 # Saved tab ids and instrument manifest ids from examples/mnist/instruments.
@@ -71,8 +74,8 @@ class NativeLog:
             if line is None:
                 raise Failure(f"Caliper closed its log before {event}")
             if isinstance(line, str):
-                if line.startswith("[renderer] ") and line != "[renderer] vulkan":
-                    raise Failure(f"Expected native Vulkan. Caliper reported {line}")
+                if line.startswith("[renderer] ") and line != f"[renderer] {RENDERER}":
+                    raise Failure(f"Expected native {RENDERER}. Caliper reported {line}")
                 if line.startswith("[api] not started:"):
                     raise Failure(line)
                 if line.startswith("[api] Caliper API on "):
@@ -140,7 +143,7 @@ class DesktopApi:
         return png
 
 
-def finished_cuda_run(api, workspace, spec):
+def finished_run(api, workspace, spec):
     def finished():
         for run in api.call("run.list")["runs"]:
             if not run["managed"] or run["script"] != spec["script"] or run["args"] != spec["args"]:
@@ -164,12 +167,12 @@ def finished_cuda_run(api, workspace, spec):
         if path.is_file():
             with path.open(errors="replace") as log:
                 for line in log:
-                    if re.match(r"^device cuda(?::\d+)?, torch .+, mode app$", line):
+                    if re.match(rf"^device {GPU}(?::\d+)?, torch .+, mode app$", line):
                         device = line.strip()
                     if line.startswith(f"done  steps={step} "):
                         done = True
     if not device or not step or not done:
-        raise Failure("The managed MNIST log did not confirm CUDA training through the final step")
+        raise Failure(f"The managed MNIST log did not confirm {GPU.upper()} training through the final step")
     return {"id": run["id"], "step": step, "device": device}
 
 
@@ -205,7 +208,7 @@ def check_labels(data, labels):
 def check_held_run(api, step):
     run = api.call("run.state")
     if not run["attached"] or run["state"] != "finished" or run["step"] != step:
-        raise Failure(f"Expected the attached CUDA run at its finished step {step}: {run['state']} at {run['step']}")
+        raise Failure(f"Expected the attached {GPU.upper()} run at its finished step {step}: {run['state']} at {run['step']}")
 
 
 def check_panels(api, native, tab, labels, step):
@@ -265,7 +268,7 @@ def drive(api, native, workspace, spec, labels, captures):
     print("In Caliper, open Demos, select MNIST, and click Launch.", flush=True)
     native.wait(("viewer.draw", "class_separation"))
     print("Waiting for the managed MNIST run to finish training.", flush=True)
-    run = finished_cuda_run(api, workspace, spec)
+    run = finished_run(api, workspace, spec)
     for tab, (_, title) in TABS.items():
         print(f"Checking {title} at step {run['step']}.", flush=True)
         if tab != "class_separation":
@@ -283,17 +286,38 @@ def drive(api, native, workspace, spec, labels, captures):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--app", required=True, type=Path, help="Installed bin/caliper")
+    parser.add_argument("--app", required=True, type=Path, help="Installed caliper executable in bin or Contents/MacOS")
     parser.add_argument("--work", required=True, type=Path, help="Parent folder for the private acceptance run")
     parser.add_argument("--mnist-data", type=Path, default=Path(os.getenv(
         "CALIPER_MNIST_DATA_DIR", str(Path.home() / ".cache/caliper/mnist"))), help="Existing MNIST cache")
     args = parser.parse_args()
-    if sys.platform != "linux" or not os.environ.get("DISPLAY"):
-        raise Failure("Run this driver in the Linux desktop session with DISPLAY set")
-    app = args.app.resolve(strict=True)
-    resources = app.parent.parent / "share/caliper"
-    if not (resources / "venv/bin/python").is_file():
-        raise Failure(f"The installed Python runtime is missing from {resources}")
+    app = args.app.expanduser().resolve(strict=True)
+    if GPU == "mps":
+        resources = app.parent.parent / "Resources"
+        wheel = next((resources / "python").glob("caliper-*.whl"), None)
+        if wheel is None:
+            raise Failure(f"The packaged Caliper wheel is missing from {resources}")
+        # The installer uses the original data root. The new session uses
+        # a private one. Keep the venv path even when python is a symlink.
+        root = Path(os.getenv("CALIPER_DATA_DIR") or Path.home() / "Library/Application Support/Caliper")
+        python = root.expanduser().absolute() / "venv/bin/python"
+        if not python.is_file():
+            raise Failure(f"The installed Python runtime is missing from {root}")
+        probe = subprocess.run([str(python), "-IB", "-c",
+            "import caliper, caliper._producer, caliper._netio, sys; "
+            "from importlib.metadata import version; from pathlib import Path; "
+            "assert Path(caliper.__file__).is_relative_to(sys.prefix); print(version('caliper'))"],
+            capture_output=True, text=True)
+        if probe.returncode or probe.stdout.strip() != wheel.name.split("-")[1]:
+            raise Failure(f"The installed runtime at {root} does not match {wheel.name}: {probe.stderr.strip()}")
+    elif GPU == "cuda":
+        if not os.environ.get("DISPLAY"):
+            raise Failure("Run this driver in the Linux desktop session with DISPLAY set")
+        resources = app.parent.parent / "share/caliper"
+        if not (resources / "venv/bin/python").is_file():
+            raise Failure(f"The installed Python runtime is missing from {resources}")
+    else:
+        raise Failure("This test needs a Mac or Linux desktop")
     demo = resources / "examples/mnist"
     manifest = tomllib.loads((demo / "demo.toml").read_text())
     if manifest["id"] != "mnist" or manifest["default_instrument"] != "class_separation":
@@ -316,7 +340,7 @@ def main():
         raise Failure("The MNIST test labels have an invalid IDX header")
 
     args.work.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix="linux-desktop-", dir=args.work.resolve()))
+    work = Path(tempfile.mkdtemp(prefix=f"{sys.platform}-desktop-", dir=args.work.resolve()))
     data = work / "data"
     workspace = data / "demos/mnist/workspace"
     captures = work / "captures"
@@ -327,6 +351,8 @@ def main():
         env.pop(name, None)
     env.update(CALIPER_DATA_DIR=str(data), CALIPER_USER_INSTRUMENTS_DIR=str(work / "instruments"),
                CALIPER_MNIST_DATA_DIR=str(mnist_data), CALIPER_AGENT_OFFLINE="1", CALIPER_LOAD_LOG="/dev/stderr")
+    if GPU == "mps":
+        env["CALIPER_RUN_PYTHON"] = str(python)
     print(f"Acceptance files are in {work}", flush=True)
     token = secrets.token_urlsafe()
     with tempfile.NamedTemporaryFile(mode="w", dir=work) as token_file:
@@ -337,12 +363,12 @@ def main():
                                 text=True, errors="replace")
         native = NativeLog(proc.stdout, work / "caliper.log")
         try:
-            native.wait("[renderer] vulkan")
+            native.wait(f"[renderer] {RENDERER}")
             native.wait("api ready")
             api = DesktopApi(data / "api.json", proc.pid, token)
             run = drive(api, native, workspace, manifest["run"], labels, captures)
         except Exception as error:
-            print(f"Linux desktop acceptance failed: {error}", file=sys.stderr, flush=True)
+            print(f"Desktop acceptance failed: {error}", file=sys.stderr, flush=True)
             return 1
         finally:
             if proc.poll() is None:
@@ -353,7 +379,8 @@ def main():
             raise Failure(f"Caliper exited with status {status}")
     (work / "result.json").write_text(json.dumps({"run": run, "captures": sorted(p.name for p in captures.iterdir())},
                                                 indent=2) + "\n")
-    print(f"Linux desktop MNIST acceptance passed. Captures are in {captures}", flush=True)
+    platform = "Mac" if GPU == "mps" else "Linux"
+    print(f"{platform} desktop MNIST acceptance passed. Captures are in {captures}", flush=True)
     return 0
 
 

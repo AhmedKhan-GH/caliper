@@ -5,22 +5,15 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
 import tempfile
-import time
 
 import numpy as np
-import pytest
 import torch
 
 import caliper
 from caliper import _scene, _net_scene, _wire
 
-EXE = os.environ.get("CALIPER_TEST_CALIPER_EXE", "")
-pytestmark = pytest.mark.skipif(sys.platform != "darwin" or not EXE or not os.path.exists(EXE),
-                                reason="needs the Caliper app (CALIPER_TEST_CALIPER_EXE) on macOS")
-pytest.importorskip("websockets")
-from test_scene_app import App, Subscriber, Where, keep, read_png  # noqa: E402
+from test_scene_app import App, Subscriber, Where, keep, read_png, require_scene_renderer
 
 SCENE = "landscape"          # the scene that test_scene_app's Subscriber subscribes to
 
@@ -48,46 +41,25 @@ def log_scene(scene) -> int:
     return 5
 
 
-def attach(url, tmp, name, log):
-    app = App(url, os.path.join(tmp, name), f"where {SCENE}; wait 60; where {SCENE}; wait 400")
-    renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)  # hang guard
-    if renderer is None or "metal" not in renderer:
-        app.close()
-        pytest.skip(f"the app has no Metal renderer here ({renderer})")
-    lines = []
-    end = time.monotonic() + 60  # hang guard
-    while time.monotonic() < end and len(lines) < 2:
-        lines = [l for l in app.lines if l.startswith(f"[ui] where {SCENE} ")]
-        time.sleep(0.05)
-    assert len(lines) == 2, "\n".join(app.lines[-40:])
-    where = Where(lines[1])
-    fields = lines[1].split()
-    assert "scale_bar" in fields, lines[1]
+def scene_where(app):
+    line = app.where(SCENE)
+    where = Where(line)
+    fields = line.split()
+    assert "scale_bar" in fields, line
     start = fields.index("scale_bar") + 1
     where.scale_bar = tuple(float(v) for v in fields[start:start + 4])
-    return app, where
+    return where
 
 
 def area_of(png, where):
     img = read_png(png)
-    k = img.shape[1] / 1280
-    ax, ay, aw, ah = (int(round(v * k)) for v in where.area)
-    return img[ay:ay + ah, ax:ax + aw]
-
-
-def stable(app, where, timeout=30.0):  # hang guard: stops a stuck test, not a speed bar
-    """The scene view's area once two captures in a row agree (the frames have every batch)."""
-    end, last = time.monotonic() + timeout, None
-    while time.monotonic() < end:
-        png = app.capture()
-        a = area_of(png, where)
-        if last is not None and np.array_equal(a, last[1]):
-            return png, a
-        last = (png, a)
-    raise AssertionError("the scene view did not settle")
+    scale = where.capture_scale(img)
+    ax, ay, aw, ah = np.rint(where.area * np.tile(scale, 2)).astype(int)
+    return img[ay:ay + ah, ax:ax + aw], scale
 
 
 def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
+    renderer = require_scene_renderer()
     monkeypatch.setenv("CALIPER_SESSION", "0")
     monkeypatch.setenv("CALIPER_NETIO", "0")
     s = caliper.serve(port=0)
@@ -96,12 +68,9 @@ def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
     try:
         scene = caliper.scene(SCENE, up="+z", units="")
         sub = Subscriber(s.stream_url)
-        sub.start()
-        assert sub.ready.wait(10), "the websockets viewer did not subscribe"  # hang guard
+        sub.wait_subscribed()
         log_scene(scene)
-        end = time.monotonic() + 10  # hang guard
-        while time.monotonic() < end and {"cloud", "ring", "blocks", "rig/rgb", "rig/grey"} - {p for p, _ in sub.updates}:
-            time.sleep(0.05)
+        sub.wait_updates({"cloud", "ring", "blocks", "rig/rgb", "rig/grey"})
 
         frames = {}
         for name in ("form", "parts"):
@@ -113,22 +82,23 @@ def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
                                               batch.path, batch.part, batch.arrays, batch.params,
                                               static=batch.static, state=state, axes=batch.axes)]
                 monkeypatch.setattr(_net_scene.SubQueue, "frames", recorded_frames)
-            log = os.path.join(tmp, f"{name}.log")
-            app, where = attach(s.stream_url, tmp, name, log)
-            try:
-                png, area = stable(app, where)
+            # The complete replay still needs a draw event for both encodings.
+            ui = f"scene-ready {SCENE} cloud ring blocks rig/rgb rig/grey; where {SCENE}"
+            with App(s.stream_url, os.path.join(tmp, name), ui) as app:
+                app.require_renderer(renderer)
+                where = scene_where(app)
+                png = app.capture()
+                area, scale = area_of(png, where)
                 keep(f"scene-pieces-{name}.png", png)
-                frames[name] = (area, where)
-            finally:
-                code = app.close()
-            assert code == 0, "\n".join(app.lines[-40:])
-        (a, wa), (b, wb) = frames["form"], frames["parts"]
+                frames[name] = (area, where, scale)
+        (a, wa, scale), (b, wb, other_scale) = frames["form"], frames["parts"]
+        assert np.array_equal(scale, other_scale)
         assert (wa.target_px, wa.distance, wa.azimuth, wa.elevation) == (wb.target_px, wb.distance, wb.azimuth,
                                                                          wb.elevation)
         assert a.shape == b.shape
         assert (wa.area, wa.scale, wa.scale_bar) == (wb.area, wb.scale, wb.scale_bar)
-        origin = np.rint(np.asarray(wa.area[:2]) * wa.scale).astype(int)
-        band = np.rint(np.asarray(wa.scale_bar) * wa.scale).astype(int) - np.tile(origin, 2)
+        origin = np.rint(np.asarray(wa.area[:2]) * scale).astype(int)
+        band = np.rint(np.asarray(wa.scale_bar) * np.tile(scale, 2)).astype(int) - np.tile(origin, 2)
         x0, y0, x1, y1 = band
         assert 0 <= x0 < x1 <= a.shape[1] and 0 <= y0 < y1 <= a.shape[0]
         scene_drawn = np.any(a != a[0, 0], axis=-1)
@@ -143,8 +113,7 @@ def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
         assert differ == 0
     finally:
         if sub:
-            sub.stop.set()
-            sub.join(5)
+            sub.close()
         s.close()
         for name in list(_scene.SCENES):
             caliper.remove(name)

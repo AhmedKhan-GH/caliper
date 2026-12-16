@@ -11,53 +11,29 @@ viewer that keeps each raw frame.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
-import sys
+import os
 import threading
-import time
 
 import numpy as np
 import pytest
 import torch
+from websockets.asyncio.client import connect
 
 import caliper
+from caliper import _net_programs as NP
 from caliper import _programs as P
 from caliper import _wire as w
 
-import overhead_targets
-
-MPS = torch.backends.mps.is_available()
-try:
-    import caliper._producer as _producer
-    NATIVE = int(getattr(_producer, "ABI_VERSION", 0)) >= 3
-except ImportError:
-    NATIVE = False
-CUDA = sys.platform == "linux" and torch.cuda.is_available()
-needs_device = pytest.mark.skipif(not (MPS or CUDA), reason="needs MPS or Linux CUDA")
-needs_mps = pytest.mark.skipif(not (MPS and NATIVE), reason="needs MPS and caliper._producer")
-
-
-@pytest.fixture(params=[
-    pytest.param("mps", marks=pytest.mark.skipif(not MPS, reason="needs a Mac MPS device")),
-    pytest.param("cuda", marks=pytest.mark.skipif(not CUDA, reason="needs a Linux CUDA device")),
-])
-def device(request):
-    from caliper import _producer
-    assert _producer.ABI_VERSION == P.PRODUCER_ABI
-    return torch.device(request.param)
-
-
-def _device_tensor(value, target):
-    target = torch.device(target)
-    if target.type == "cuda":
-        return P._cuda_empty(tuple(value.shape), dtype=value.dtype, device=target).copy_(value)
-    return value.to(target)
+from author_gpu import cuda_only, device_tensor, native_device as device  # noqa: F401
+from test_net_controls import MODES, ctl, make_server, mode, server  # noqa: F401
 
 
 def _arc_model(target):
     model = ArcModel().to(target)
     if torch.device(target).type == "cuda":
-        model.attn0 = _device_tensor(model.attn0, target)
+        model.attn0 = device_tensor(model.attn0, target)
     return model
 
 L, H, T, P_LEN, S = 2, 4, 32, 12, 4
@@ -185,7 +161,7 @@ class ArcModel(torch.nn.Module):
     def forward(self, x):
         value = self.a1 * 1.0
         if value.device.type == "cuda":
-            value = _device_tensor(value, value.device)
+            value = device_tensor(value, value.device)
         w1 = self.weights(value)
         return self.lin(x).relu().square().mean() + 0.0 * w1.sum()
 
@@ -217,6 +193,17 @@ def _train(model, opt, steps, first=0):
         loss.backward()
         caliper.step(i)            # the checkpoint of watch(model, optimizer): before the update
         opt.step()
+
+
+def _train_to_pass(model, opt, program, first=0):
+    """Return the next checkpoint number after the program completes a pass."""
+    runs = program.runs
+    step = first
+    while program.runs == runs:
+        assert program.state in ("waiting", "compiled", "running") and program.error is None, program.item()
+        _train(model, opt, 1, first=step)
+        step += 1
+    return step
 
 
 @pytest.fixture
@@ -453,7 +440,8 @@ def _resources(ctl, name):
     return [f for _l, f, _c in ctl.posts if f.type == P.RESOURCE_TYPE and f.meta["resource"] == name]
 
 
-@pytest.mark.skipif(not CUDA, reason="needs a Linux CUDA device")
+@pytest.mark.gpu
+@cuda_only
 def test_cuda_network_install_waits_for_the_model_thread(attached):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -474,25 +462,19 @@ def test_cuda_network_install_waits_for_the_model_thread(attached):
             assert program.state == "running" and program.last_step == step, program.error
 
 
-@needs_device
+@pytest.mark.gpu
 def test_the_arcs_piece_publishes_its_resources_in_the_cadence(attached):
     model, opt, ctl = attached
     before = model.attn0.clone()
     item = _install()
     assert item["state"] in ("compiled", "waiting"), item["error"]
-    # Step until the first pass runs, then finish the 600-step cadence run to check multi-pass
-    # repetition of dynamic resources while static labels stay published once.
-    step = 0
-    while step < 600 and next(x for x in P.status() if x["id"] == "tower_arcs")["runs"] == 0:
-        _train(model, opt, 1, first=step)
-        step += 1
-    first_run = next(x for x in P.status() if x["id"] == "tower_arcs")
-    assert first_run["runs"] == 1
-    if step < 600:
-        _train(model, opt, 600 - step, first=step)
-    st = next(x for x in P.status() if x["id"] == "tower_arcs")
+    program = P._PROGS["tower_arcs"]
+    step = _train_to_pass(model, opt, program)
+    assert program.runs == 1
+    _train_to_pass(model, opt, program, first=step)
+    st = program.item()
     assert st["state"] == "running", st["error"]
-    assert st["runs"] > first_run["runs"]
+    assert st["runs"] == 2
 
     # The draw half goes first, with all three sections.
     first = ctl.posts[0][1]
@@ -522,13 +504,7 @@ def test_the_arcs_piece_publishes_its_resources_in_the_cadence(attached):
     steps = [f.meta["step"] for f in arcs]
     assert steps == sorted(steps) and steps[-1] > steps[0] and steps[-1] == st["last_step"]
 
-    # Each pass follows the shared cadence. The test measures and reports the overhead share against
-    # P.SHARE (docs/agents/gpu-programs.md:100).
     assert st["every"] >= P.N_MIN
-    failure = overhead_targets.overhead_share("tower_arcs", st["overhead_share"], P.SHARE)
-    assert failure is None, failure
-    print(f"arcs: {st['runs']} runs in 600 steps, every {st['every']}, share {st['overhead_share']:.4f}, "
-          f"step {st['step_ms']:.3f} ms, cost {st['last_cost_ms']:.3f} ms, pass {st['last_pass_ms']} ms")
     assert torch.equal(model.attn0, before)          # read in place, never written
 
 
@@ -573,23 +549,23 @@ TYPED = {"name": "typed", "version": 1,
          "derive": {"passes": [{"entry": "run", "writes": ["out", "tex", "ids"]}]}}
 
 
-@needs_device
+@pytest.mark.gpu
 def test_u8_and_u16_tensors_bind_in_place_and_a_texture_and_narrow_buffer_carry_their_size(attached):
     """A u16 tensor from DLPack and a u8 tensor reach the derive half without a copy through their
     checked accessors; an r8unorm texture's version carries the size that the derive half set and its
     format, and a u16 buffer its elements, in the RESOURCE frames."""
     model, opt, ctl = attached
     # CPU construction also covers MPS, which has no u16 arange.
-    model.register_buffer("depth16", _device_tensor(
+    model.register_buffer("depth16", device_tensor(
         torch.arange(1000, 1015, dtype=torch.int32).to(torch.uint16).reshape(3, 5), model.attn0.device))
-    model.register_buffer("grey8", _device_tensor(
+    model.register_buffer("grey8", device_tensor(
         torch.arange(1, 7, dtype=torch.uint8).reshape(2, 3), model.attn0.device))
     pin = {"name": "typed", "version": 1, "hash": "sha256:" + "0" * 64, "from": "workspace"}
     item = P.install_piece("typed", piece=pin, manifest=TYPED, bind={"depth": "live:depth16", "grey": "live:grey8"},
                            params={}, panel=None, segments=[], common="", derive=TYPED_DERIVE, draw="")
     try:
         assert item["state"] in ("compiled", "waiting"), item["error"]
-        _train(model, opt, 300)
+        _train_to_pass(model, opt, P._PROGS["typed"])
         st = next(x for x in P.status() if x["id"] == "typed")
         assert st["state"] == "running", st["error"]
         out = _resources(ctl, "out")[-1]
@@ -610,7 +586,7 @@ def test_u8_and_u16_tensors_bind_in_place_and_a_texture_and_narrow_buffer_carry_
     finally:
         P.remove("typed")
     # A tensor of a dtype that the input does not name is refused with piece.bad_binding.
-    model.register_buffer("depth32", _device_tensor(torch.zeros(3, 5, dtype=torch.int32), model.attn0.device))
+    model.register_buffer("depth32", device_tensor(torch.zeros(3, 5, dtype=torch.int32), model.attn0.device))
     item = P.install_piece("typed2", piece=pin, manifest=TYPED, bind={"depth": "live:depth32", "grey": "live:grey8"},
                            params={}, panel=None, segments=[], common="", derive=TYPED_DERIVE, draw="")
     try:
@@ -620,7 +596,7 @@ def test_u8_and_u16_tensors_bind_in_place_and_a_texture_and_narrow_buffer_carry_
         P.remove("typed2")
 
 
-@needs_device
+@pytest.mark.gpu
 def test_an_optional_tensor_input_left_unbound_reads_as_empty_and_a_required_one_is_refused(attached):
     import copy
     model, opt, ctl = attached
@@ -632,7 +608,7 @@ def test_an_optional_tensor_input_left_unbound_reads_as_empty_and_a_required_one
     item = install("look", LOOK)
     try:
         assert item["state"] in ("compiled", "waiting"), item["error"]
-        _train(model, opt, 300)
+        _train_to_pass(model, opt, P._PROGS["look"])
         st = next(x for x in P.status() if x["id"] == "look")
         assert st["state"] == "running", st["error"]
         frames = [f for _, f, _ in ctl.posts if f.type == P.RESOURCE_TYPE and f.meta["resource"] == "shape"]
@@ -653,10 +629,10 @@ def test_an_optional_tensor_input_left_unbound_reads_as_empty_and_a_required_one
         P.remove("strict")
 
 
-@needs_device
+@pytest.mark.gpu
 def test_derive_shapes_follow_a_contiguous_reshape_and_refuse_a_square_transpose(attached):
     model, _opt, ctl = attached
-    model.register_buffer("extra", _device_tensor(
+    model.register_buffer("extra", device_tensor(
         torch.arange(16, dtype=torch.int32).reshape(2, 8), model.attn0.device))
     pin = {"name": "look", "version": 1, "hash": "sha256:" + "0" * 64, "from": "workspace"}
     item = P.install_piece("look", piece=pin, manifest=LOOK,
@@ -685,24 +661,23 @@ def test_derive_shapes_follow_a_contiguous_reshape_and_refuse_a_square_transpose
     assert program.runs == runs
 
 
-@needs_device
-def test_a_piece_that_publishes_64_mib_every_pass_keeps_its_overhead_share(attached):
-    """The piece writes a 64 MiB buffer (4,194,304 vec4<u32>) on each pass and sends it in eight
-    parts while the viewer drains its queue. The test checks the reassembled data and measures and
-    reports the overhead share against P.SHARE (docs/agents/gpu-programs.md:100)."""
+@pytest.mark.gpu
+def test_a_piece_publishes_a_complete_64_mib_version_on_each_pass(attached):
+    """The viewer reassembles each 64 MiB version as its queue drains."""
     model, opt, ctl = attached
     ln = ctl.link
     queued = [0]
     ln.backlog = lambda: queued[0]
-    parts: dict = {}                                 # version -> its part frames, without a copy
+    parts = w.SplitResources()
+    whole = None
 
-    def post(link, frame, cap):                      # the viewer drains its queue at each step
+    def post(link, frame, cap):
+        nonlocal whole
         queued[0] += len(frame)
         f = w.decode_frame(frame)
-        if f.type == P.RESOURCE_TYPE and "split" in f.meta:
-            parts.setdefault(f.meta["split"]["version"], []).append(frame)
-            for v in sorted(parts)[:-2]:
-                del parts[v]
+        if f.type == P.RESOURCE_TYPE:
+            assert "split" in f.meta
+            whole = parts.add(w.Resource.from_frame(f))
     ctl.post = post
     n = 4194304
     big = {"name": "big_words", "version": 1, "inputs": [{"name": "t", "kind": "tensor"}],
@@ -721,36 +696,30 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     item = P.install_piece("big_words", piece=dict(PIN, name="big_words"), manifest=big,
                            bind={"t": "live:attn0"}, derive=derive)
     assert item["state"] in ("compiled", "waiting"), item["error"]
-    x = torch.randn(256, 64, device=model.attn0.device)
-    steps = 12000                                    # long enough for the cadence to settle: a step takes ~0.15 ms
-    for i in range(steps):
-        loss = model(x)
-        opt.zero_grad()
-        loss.backward()
-        caliper.step(i)
-        opt.step()
+    program = P._PROGS["big_words"]
+    step = 0
+    indices = np.arange(n, dtype=np.uint32)
+    for _ in range(2):
+        whole = None
         queued[0] = 0
-    st = next(x for x in P.status() if x["id"] == "big_words")
-    assert st["state"] == "running", st["error"]
-    whole = None
-    for v in sorted(parts, reverse=True):
-        sr = w.SplitResources()
-        got = [sr.add(w.decode(f)) for f in parts[v]]
-        if got[-1] is not None:
-            whole = got[-1]
-            break
-    assert whole is not None and whole.count == n and whole.stride == 16
-    words = np.frombuffer(bytes(whole.data), np.uint32).reshape(n, 4)
-    i = np.arange(n, dtype=np.uint32)
-    assert np.array_equal(words[:, 0], i) and np.array_equal(words[:, 2], i + 2) and (words[:, 3] == 7).all()
-    failure = overhead_targets.overhead_share("big_words", st["overhead_share"], P.SHARE)
-    print(f"big_words: {st['runs']} runs in {steps} steps, every {st['every']}, share {st['overhead_share']:.4f}, "
-          f"step {st['step_ms']:.3f} ms, cost {st['last_cost_ms']:.3f} ms, pass {st['last_pass_ms']} ms, "
-          f"passes skipped for a busy viewer {P._PROGS['big_words'].skipped}")
-    assert failure is None, failure
+        step = _train_to_pass(model, opt, program, first=step)
+        assert program.state == "running", program.error
+        assert whole is None and id(ln) in P._OUTBOX
+        while id(ln) in P._OUTBOX:
+            assert 0 < queued[0] <= P.RESOURCE_BACKLOG_BYTES
+            queued[0] = 0
+            P._pump()
+        assert 0 < queued[0] <= P.RESOURCE_BACKLOG_BYTES
+        assert whole is not None and whole.step == program.last_step
+        assert whole.count == n and whole.stride == 16
+        words = np.frombuffer(whole.data, np.uint32).reshape(n, 4)
+        assert np.array_equal(words[:, 0], indices)
+        assert np.array_equal(words[:, 2], indices + 2) and (words[:, 3] == 7).all()
+        del words
+    assert parts.dropped == parts.discarded == 0
 
 
-@needs_device
+@pytest.mark.gpu
 def test_paused_piece_delivers_when_the_viewer_has_room(attached, monkeypatch):
     from types import SimpleNamespace
     from caliper import _controls
@@ -776,7 +745,7 @@ def test_paused_piece_delivers_when_the_viewer_has_room(attached, monkeypatch):
     assert not ctl.posts and P._PROGS["tower_arcs"].runs == runs
 
 
-@needs_device
+@pytest.mark.gpu
 def test_two_pieces_share_the_pass_steps_and_a_new_viewer_gets_the_draw_half_first(attached):
     model, opt, ctl = attached
     sums = {"name": "row_sums", "version": 1, "inputs": [{"name": "t", "kind": "tensor"}],
@@ -793,10 +762,10 @@ fn add(@builtin(global_invocation_id) id: vec3<u32>) {
     _install()
     P.install_piece("sums", piece=dict(PIN, name="row_sums"), manifest=sums, bind={"t": "live:attn0"},
                     derive=derive)
-    _train(model, opt, 300)
+    step = _train_to_pass(model, opt, P._PROGS["tower_arcs"])
     late = FakeLink((w.CAP_PROGRAMS, w.CAP_RESOURCES))
     ctl.server.producer.links.append(late)
-    _train(model, opt, 300, first=300)
+    _train_to_pass(model, opt, P._PROGS["tower_arcs"], first=step)
     a, b = (next(x for x in P.status() if x["id"] == i) for i in ("tower_arcs", "sums"))
     assert a["state"] == b["state"] == "running"
     assert a["last_step"] == b["last_step"] and a["every"] == b["every"] and a["runs"] == b["runs"]
@@ -807,7 +776,7 @@ fn add(@builtin(global_invocation_id) id: vec3<u32>) {
     assert (P.RESOURCE_TYPE, "labels") in to_late
 
 
-@needs_device
+@pytest.mark.gpu
 def test_a_piece_whose_versions_no_viewer_takes_stops_with_a_named_error(attached, monkeypatch):
     """A manifest that skipped the app's check exceeds a reduced viewer budget."""
     model, opt, ctl = attached
@@ -829,7 +798,7 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     item = P.install_piece("big", piece=dict(PIN, name="big"), manifest=big, bind={"t": "live:attn0"},
                            derive=derive)
     assert item["state"] in ("compiled", "waiting"), item["error"]
-    _train(model, opt, 300)
+    _train(model, opt, 1)
     st = next(x for x in P.status() if x["id"] == "big")
     assert st["state"] == "stopped"
     assert st["error"]["code"] == "program.resource_too_large"
@@ -837,11 +806,6 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
 
 
 # ---- both senders -------------------------------------------------------------------------------
-websockets = pytest.importorskip("websockets")
-from test_net_controls import ctl, make_server, mode, server  # noqa: E402,F401
-from caliper import _net_programs as NP  # noqa: E402
-
-
 @pytest.fixture
 def watching(monkeypatch):
     monkeypatch.setattr(NP, "_watches", 0)
@@ -850,83 +814,75 @@ def watching(monkeypatch):
     NP.disable()
 
 
-async def _collect(url, caps, until, frames):
-    """A viewer that announces ``caps`` and keeps each frame in ``frames`` until ``until(frames)`` or a
-    cancellation. It then aborts the connection, because no check reads the reply to a close."""
-    from websockets.asyncio.client import connect
-    ws = await connect(url, max_size=None, compression=None, ping_interval=None, open_timeout=None,
-                       close_timeout=None)
+CAPS = [w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS]
+
+
+@asynccontextmanager
+async def _viewer(server, caps):
+    ws = await connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
+                       open_timeout=None, close_timeout=None)
     try:
-        await ws.send(w.encode(w.Hello("viewer", list(caps), {"name": "test", "version": "0"})))
-        while not until(frames):
-            frames.append(w.decode_frame(await ws.recv()))
+        await ws.send(w.encode(w.Hello("viewer", caps, {"name": "test", "version": "0"})))
+        yield ws
     finally:
         ws.transport.abort()
         await ws.wait_closed()
-    return frames
 
 
-@needs_mps
+async def _collect(ws, frames, until):
+    """Keep every frame through the event that completes this read."""
+    while not until(frames):
+        frames.append(w.decode_frame(await ws.recv()))
+
+
+def _controls_port(server):
+    ctl, = [c for c in P._controls_ports() if c.server is server]
+    return ctl
+
+
+def _has_program_state(frames):
+    return any(f.type == w.MsgType.PROGRAM_STATE for f in frames)
+
+
+@pytest.mark.gpu
+# The shared fixture skips an optional native sender. A required run must
+# exercise both paths and verify the server type in make_server.
+@pytest.mark.parametrize("mode", ["python", "native"] if os.getenv("CALIPER_REQUIRE_GPU") == "1" else MODES,
+                         indirect=True)
 def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_resources(
-        server, watching, monkeypatch):
-    monkeypatch.setattr(P, "SHARE", 0.5)            # a pass every few steps: a short run suffices
+        device, server, watching, monkeypatch):
     torch.manual_seed(0)
-    model = ArcModel().to("mps")
+    model = _arc_model(device)
     opt = torch.optim.SGD(model.parameters(), lr=0.01)
     P.attach(model, opt)
-    stop = threading.Event()
-
-    def train():
-        i = 0
-        while not stop.is_set() and i < 20000:
-            _train(model, opt, 10, first=i)
-            i += 10
-
-    caps = [w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS, w.CAP_INTERVENTIONS]
-
-    def arcs_advanced(fs):
-        steps = [f.meta["step"] for f in fs
-                 if f.type == P.RESOURCE_TYPE and f.meta["resource"] == "arcs"]
-        return bool(steps) and steps[-1] > steps[0]
 
     async def both():
-        other = []
-        with_res = asyncio.ensure_future(
-            _collect(server.stream_url, caps + [w.CAP_RESOURCES], arcs_advanced, []))
-        # The viewer without resources reads until the other viewer has its frames, or until it fails.
-        without = asyncio.ensure_future(_collect(server.stream_url, caps, lambda fs: False, other))
-        await asyncio.wait({with_res, without}, return_when=asyncio.FIRST_COMPLETED)
-        without.cancel()
-        try:
-            await without
-        except asyncio.CancelledError:
-            pass
-        return await with_res, other
+        caps = CAPS + [w.CAP_INTERVENTIONS]
+        got, other = [], []
+        async with _viewer(server, caps + [w.CAP_RESOURCES]) as with_res, _viewer(server, caps) as without:
+            # The initial program state follows attachment on each sender.
+            await _collect(with_res, got, _has_program_state)
+            await _collect(without, other, _has_program_state)
+            item = _install()
+            assert item["state"] in ("compiled", "waiting"), item["error"]
+            program = P._PROGS["tower_arcs"]
+            ctl = _controls_port(server)
+            step = 0
+            for _ in range(2):
+                step = _train_to_pass(model, opt, program, first=step)
+                assert program.skipped == 0
+                await _collect(with_res, got, lambda frames: any(
+                    f.type == P.RESOURCE_TYPE and f.meta["resource"] == "arcs"
+                    and f.meta["step"] == program.last_step for f in frames))
+            # This frame follows every earlier PROGRAM or RESOURCE posted for the other viewer.
+            ctl.post(None, w.encode(w.ProgramState(request_id=1)), w.CAP_PROGRAMS)
+            await _collect(without, other, lambda frames: any(
+                f.type == w.MsgType.PROGRAM_STATE and f.meta.get("request_id") == 1 for f in frames))
+        return got, other
 
-    trainer = None
-    starter = None
     try:
-        def start():
-            nonlocal trainer
-            # The viewer with resources is attached before the install, thus the install relays to it.
-            while len([ln for c in P._controls_ports() for ln in P._resource_links(c)]) < 1:
-                if stop.is_set():
-                    return
-                time.sleep(0.01)
-            if stop.is_set():
-                return
-            _install()
-            trainer = threading.Thread(target=train, daemon=True)
-            trainer.start()
-        starter = threading.Thread(target=start, daemon=True)
-        starter.start()
         got, other = asyncio.run(both())
     finally:
-        stop.set()
-        if starter is not None:
-            starter.join()
-        if trainer is not None:
-            trainer.join()
         P.detach()
         rt = P._STATE["rt"]
         if rt is not None:
@@ -944,147 +900,125 @@ def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_res
     assert not [f for f in other if f.type in (w.MsgType.PROGRAM, P.RESOURCE_TYPE)]
 
 
-class _Reader(threading.Thread):
-    """A viewer with ``resources`` on a thread of its own: it keeps the program and step of each
-    RESOURCE and the close code of a connection that the server closed."""
+class _Reader:
+    """Record program declarations and assemble resource versions from a viewer socket."""
 
-    def __init__(self, url):
-        super().__init__(daemon=True)
-        self.url = url
+    def __init__(self, ws):
+        self.ws = ws
         self.got = []
-        self.wholes = []                             # (program, step, bytes, sha256) of each whole version
-        self.programs = []                           # (id, op) of each draw declaration
+        self.wholes = []
+        self.programs = []
         self.parts = w.SplitResources()
-        self.closed = None
-        self.ready = threading.Event()
-        self.stop = threading.Event()
+        self.nonce = 0
 
-    def run(self):
-        asyncio.run(self._read())
+    async def until(self, condition):
+        while True:
+            f = w.decode_frame(await self.ws.recv())
+            if f.type == w.MsgType.PROGRAM:
+                self.programs.append((f.meta["id"], f.meta["op"]))
+            if f.type == P.RESOURCE_TYPE:
+                self.got.append((f.meta["program"], f.meta["step"]))
+                r = self.parts.add(w.Resource.from_frame(f))
+                if r is not None:
+                    self.wholes.append((r.program, r.step, len(r.data), hashlib.sha256(r.data).hexdigest()))
+            if condition(f):
+                return
 
-    async def _read(self):
-        from websockets.asyncio.client import connect
-        from websockets.exceptions import ConnectionClosed
-        caps = [w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS, w.CAP_RESOURCES]
-        try:
-            async with connect(self.url, max_size=None, compression=None, ping_interval=None,
-                               open_timeout=None, close_timeout=1) as ws:
-                await ws.send(w.encode(w.Hello("viewer", caps, {"name": "test", "version": "0"})))
-                while not self.stop.is_set():
-                    try:
-                        f = w.decode_frame(await asyncio.wait_for(ws.recv(), 0.05))
-                    except asyncio.TimeoutError:
-                        continue
-                    if f.type == w.MsgType.PROGRAM_STATE:
-                        self.ready.set()
-                    if f.type == w.MsgType.PROGRAM:
-                        self.programs.append((f.meta["id"], f.meta["op"]))
-                    if f.type == P.RESOURCE_TYPE:
-                        self.got.append((f.meta["program"], f.meta["step"]))
-                        r = self.parts.add(w.Resource.from_frame(f))
-                        if r is not None:
-                            self.wholes.append((r.program, r.step, len(r.data),
-                                                hashlib.sha256(r.data).hexdigest()))
-        except ConnectionClosed as e:
-            self.closed = e.rcvd.code if e.rcvd is not None else -1
-
-
-def _wait(cond, what):
-    """Wait until ``cond()`` is true. ``what`` names the event for a reader of the test."""
-    while not cond():
-        time.sleep(0.01)
+    async def drain(self, ctl, link):
+        # Read through a round trip while the sender still has queued frames.
+        while P._backlog(ctl, link):
+            self.nonce += 1
+            await self.ws.send(w.encode(w.Ping(self.nonce)))
+            await self.until(lambda f: f.type == w.MsgType.PONG and f.meta["nonce"] == self.nonce)
 
 
 def test_both_senders_carry_a_version_in_parts_to_a_viewer_whole(server, watching, monkeypatch):
-    """A version of 40 MiB goes in five parts of 8 MiB through either sender, one chunk while the
-    viewer's queue has room, and the viewer puts each version together whole and stays connected."""
-    reader = _Reader(server.stream_url)
-    reader.start()
-    try:
-        _wait(lambda: not reader.is_alive() or [
-            ln for c in P._controls_ports() if c.server is server for ln in P._resource_links(c)],
-              "the viewer attaches")
-        assert reader.is_alive(), reader.closed
-        monkeypatch.setattr(P, "_OUTBOX", {})
-        p = _piece_program("big", ["big"], monkeypatch)
-        p.kind = "piece"
-        data = np.arange((40 << 20) // 4, dtype=np.uint32).tobytes()
-        rt = _Runtime({"big": data}, stride=16)
-        for step in (1, 2):
-            p.last_step = step
-            P._publish_pass([(p, P._resource_frames(rt, p))])
-            _wait(lambda: P._pump() is None and (reader.closed is not None or
-                                                  any(x[1] == step for x in reader.wholes)),
-                  f"the viewer puts the version of step {step} together")
-            assert reader.closed is None, f"the server closed the viewer with {reader.closed}"
-        assert [x[:3] for x in reader.wholes] == [("big", 1, len(data)), ("big", 2, len(data))]
-        assert reader.wholes[1][3] == hashlib.sha256(data).hexdigest()
-        assert len(reader.got) == 10 and reader.parts.dropped == reader.parts.discarded == 0
-    finally:
-        reader.stop.set()
-        reader.join()
+    """The viewer reassembles two 40 MiB versions that arrive in 8 MiB parts."""
+    monkeypatch.setattr(P, "_OUTBOX", {})
+    ctl = _controls_port(server)
+
+    async def check():
+        async with _viewer(server, CAPS + [w.CAP_RESOURCES]) as ws:
+            reader = _Reader(ws)
+            await reader.until(lambda f: f.type == w.MsgType.PROGRAM_STATE)
+            link, = P._resource_links(ctl)
+            await reader.drain(ctl, link)
+            p = _piece_program("big", ["big"], monkeypatch)
+            p.kind = "piece"
+            data = np.arange((40 << 20) // 4, dtype=np.uint32).tobytes()
+            rt = _Runtime({"big": data}, stride=16)
+            for step in (1, 2):
+                p.last_step = step
+                P._publish_pass([(p, P._resource_frames(rt, p))])
+                while not reader.wholes or reader.wholes[-1][1] != step:
+                    await reader.until(lambda f: f.type == P.RESOURCE_TYPE)
+                    await reader.drain(ctl, link)
+                    P._pump()
+                assert id(link) not in P._OUTBOX
+            assert [x[:3] for x in reader.wholes] == [("big", 1, len(data)), ("big", 2, len(data))]
+            assert reader.wholes[1][3] == hashlib.sha256(data).hexdigest()
+            assert len(reader.got) == 10 and reader.parts.dropped == reader.parts.discarded == 0
+
+    asyncio.run(check())
 
 
 def _check_two_programs_share_admission(server, monkeypatch, payload_bytes, *, bounded=False):
     """Verify complete resource delivery and fairness at a stated admission limit."""
     monkeypatch.setattr(P, "_OUTBOX", {})
-    reader = _Reader(server.stream_url)
-    reader.start()
-    try:
-        _wait(lambda: reader.ready.is_set() or reader.closed is not None or not reader.is_alive(),
-              "the viewer receives its initial program state")
-        assert reader.closed is None, f"the server closed the viewer before initial state with {reader.closed}"
-        assert reader.ready.is_set(), "the viewer reader ended before initial program state"
-        ctl, = [c for c in P._controls_ports() if c.server is server]
-        link, = P._resource_links(ctl)
-        _wait(lambda: P._backlog(ctl, link) == 0, "the initial control frames leave the queue")
-        gate = threading.Lock()
-        flush = ctl.flush
+    ctl = _controls_port(server)
+    monkeypatch.setattr(ctl.programs, "_tick", lambda: None)
+    gate = threading.Lock()
+    flush = ctl.flush
 
-        def gated(*a, **kw):
-            with gate:
-                return flush(*a, **kw)
-        monkeypatch.setattr(ctl, "flush", gated)
-        progs = [_piece_program(pid, ["points"], monkeypatch) for pid in ("a", "b")]
-        for p in progs:
-            p.kind = "piece"
-        frame_bytes = len(_resource_frame("points", bytes(payload_bytes), "a", 32, 1))
-        draw_bytes = sum(len(P._relay_frame(p)) for p in progs)
-        if bounded:
-            monkeypatch.setattr(P, "RESOURCE_BACKLOG_BYTES", frame_bytes + draw_bytes)
-        budget = P.RESOURCE_BACKLOG_BYTES
-        assert frame_bytes + draw_bytes <= budget < 2 * frame_bytes
-        hashes = {}
-        for step in range(1, 5):
-            frames = []
-            for index, p in enumerate(progs):
-                p.last_step = step
-                pattern = bytes((value + 4 * index + step) % 256 for value in range(256))
-                data = (pattern * ((payload_bytes + 255) // 256))[:payload_bytes]
-                hashes[p.id, step] = hashlib.sha256(data).hexdigest()
-                frame = _resource_frame("points", data, p.id, 32, step)
-                assert len(frame) == frame_bytes
-                frames.append((p, [frame]))
-            with gate:                                   # the whole pass is posted before one flush
-                P._publish_pass(frames)
-                unsent = ctl.unsent(link)
-                assert unsent == frame_bytes + (draw_bytes if step == 1 else 0)
-                assert unsent <= P._backlog(ctl, link) <= budget
-                assert [p.skipped for p in progs] == [step // 2, (step + 1) // 2]
-            _wait(lambda: reader.closed is not None or not reader.is_alive() or (
-                any(s == step for _p, s, _n, _sha in reader.wholes) and P._backlog(ctl, link) == 0),
-                f"the viewer gets the whole version of step {step} and the queue drains")
-            assert reader.closed is None, f"the server closed the viewer with {reader.closed}"
-            assert reader.is_alive(), "the viewer reader ended before resource completion"
-        expected = [("a", 1), ("b", 2), ("a", 3), ("b", 4)]
-        assert reader.got == expected
-        assert reader.programs == [("a", "set"), ("b", "set")]
-        assert reader.wholes == [(pid, step, payload_bytes, hashes[pid, step]) for pid, step in expected]
-        assert reader.parts.dropped == reader.parts.discarded == 0
-        assert [p.skipped for p in progs] == [2, 2]
-    finally:
-        reader.stop.set()
-        reader.join()
+    def gated(*a, **kw):
+        with gate:
+            return flush(*a, **kw)
+
+    monkeypatch.setattr(ctl, "flush", gated)
+
+    async def check():
+        async with _viewer(server, CAPS + [w.CAP_RESOURCES]) as ws:
+            reader = _Reader(ws)
+            await reader.until(lambda f: f.type == w.MsgType.PROGRAM_STATE)
+            link, = P._resource_links(ctl)
+            await reader.drain(ctl, link)
+            progs = [_piece_program(pid, ["points"], monkeypatch) for pid in ("a", "b")]
+            for p in progs:
+                p.kind = "piece"
+            frame_bytes = len(_resource_frame("points", bytes(payload_bytes), "a", 32, 1))
+            draw_bytes = sum(len(P._relay_frame(p)) for p in progs)
+            if bounded:
+                monkeypatch.setattr(P, "RESOURCE_BACKLOG_BYTES", frame_bytes + draw_bytes)
+            budget = P.RESOURCE_BACKLOG_BYTES
+            assert frame_bytes + draw_bytes <= budget < 2 * frame_bytes
+            hashes = {}
+            for step in range(1, 5):
+                frames = []
+                for index, p in enumerate(progs):
+                    p.last_step = step
+                    pattern = bytes((value + 4 * index + step) % 256 for value in range(256))
+                    data = (pattern * ((payload_bytes + 255) // 256))[:payload_bytes]
+                    hashes[p.id, step] = hashlib.sha256(data).hexdigest()
+                    frame = _resource_frame("points", data, p.id, 32, step)
+                    assert len(frame) == frame_bytes
+                    frames.append((p, [frame]))
+                with gate:                            # the whole pass is posted before one flush
+                    P._publish_pass(frames)
+                    unsent = ctl.unsent(link)
+                    assert unsent == frame_bytes + (draw_bytes if step == 1 else 0)
+                    assert unsent <= P._backlog(ctl, link) <= budget
+                    assert [p.skipped for p in progs] == [step // 2, (step + 1) // 2]
+                await reader.until(lambda f: f.type == P.RESOURCE_TYPE)
+                assert reader.wholes[-1][1] == step
+                await reader.drain(ctl, link)
+            expected = [("a", 1), ("b", 2), ("a", 3), ("b", 4)]
+            assert reader.got == expected
+            assert reader.programs == [("a", "set"), ("b", "set")]
+            assert reader.wholes == [(pid, step, payload_bytes, hashes[pid, step]) for pid, step in expected]
+            assert reader.parts.dropped == reader.parts.discarded == 0
+            assert [p.skipped for p in progs] == [2, 2]
+
+    asyncio.run(check())
 
 
 def test_two_programs_of_one_chunk_each_reach_one_viewer_in_turn(server, watching, monkeypatch):

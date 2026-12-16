@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import ctypes
 import gc
+from pathlib import Path
 import struct
 import sys
 import weakref
@@ -16,23 +17,8 @@ from caliper._adapter import TORCH
 from caliper._watch import WatchHandle
 from caliper.interp import _publish
 
-
-@pytest.fixture(params=[
-    pytest.param("mps", marks=pytest.mark.skipif(
-        not torch.backends.mps.is_available(), reason="needs a Mac MPS device")),
-    pytest.param("cuda", marks=pytest.mark.skipif(
-        sys.platform != "linux" or not torch.cuda.is_available(), reason="needs a Linux CUDA device")),
-])
-def native_device(request):
-    from caliper import _producer
-    assert _producer.ABI_VERSION == P.PRODUCER_ABI
-    return torch.device(request.param)
-
-
-def device_tensor(value, device):
-    if device.type == "cuda":
-        return P._cuda_empty(tuple(value.shape), dtype=value.dtype, device=device).copy_(value)
-    return value.to(device)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python" / "tests"))
+from author_gpu import device_tensor, native_device  # noqa: E402, F401
 
 
 @pytest.fixture(autouse=True)

@@ -310,6 +310,25 @@ The builder session in the app has its own entries. The entries that start the h
 
 A measured overhead share or throughput is a target, not a gate. The test prints the value with its target in one line, such as `overhead share 0.0187 (target 0.02): digit_bars`, and adds a line that starts with `warning:` on a miss. It fails only above twice the target overhead, which is a share above twice its target or a throughput below 90 % for the target of 95 % (`python/tests/overhead_targets.py`).
 
+## Desktop MNIST Acceptance
+
+The installed app uses Metal and MPS on a Mac. On the GB10, it uses Vulkan and CUDA in an Xorg session. Both systems use the same desktop driver (`tests/programmable_graphics/linux_desktop.py`). Set `APP` to the installed executable.
+
+| System | Executable |
+|---|---|
+| Mac | `Caliper.app/Contents/MacOS/caliper` |
+| GB10 | `bin/caliper` in the installation prefix |
+
+On a Mac, set `CALIPER_DATA_DIR` to the runtime folder if the installation uses a custom prefix. The default folder is `~/Library/Application Support/Caliper`. The driver checks the installed Python package and gives the app a separate data folder.
+
+Use a Python interpreter with `tomllib` and a complete MNIST cache. Set `CALIPER_MNIST_DATA_DIR` to the folder that contains `MNIST/raw`. Run this command from the source folder.
+
+```sh
+python3 tests/programmable_graphics/linux_desktop.py --app "$APP" --work build/desktop-check
+```
+
+Open Demos, select MNIST, and click Launch. The driver checks the device and the final step of the managed run. It checks the active instrument and the panel data before each capture. The driver saves a PNG for Class Separation, Stroke Evidence, Decision Boundary, Digit Occlusion and Spatial Robustness. Close the window when the driver asks. The private folder contains the captures, the log and `result.json`.
+
 ## Instrument Acceptance
 
 The ctest entry `caliper_instrument_acceptance` (`tests/instruments/driver.py`) is the instrument acceptance test. It runs `python/caliper/examples/mnist.py` with `--mode app` and `--print-lr`, where `caliper.watch` publishes the model graph and optimizer learning rate. It starts the hidden app on the stream of the script and `caliper-mcp` as a child, and it sends `tests/instruments/transcript.jsonl` through Caliper MCP tools. The agent creates a blueprint, a scene panel bound to `live:model` and a slider bound to `param:lr`, and it changes `lr` after an approval card. The test then waits for the line of the script that shows the new rate at its next step. Last, a call of `events_wait` for picks must be held, and it must return the pick on `fc1` with the panel id, the entity and the item index.

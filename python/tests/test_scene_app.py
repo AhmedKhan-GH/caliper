@@ -15,21 +15,20 @@ edge, and the colour of the surface's flat centre equal to the colormap of the
 centre value, lit as a flat face is. One mesh update then recolours the
 surface, and the app draws it.
 
-It needs the app (``CALIPER_TEST_CALIPER_EXE``) and Metal; it skips without
-either. ``CALIPER_SCENE_CAPTURE_DIR`` keeps the two frames as
+It needs the app (``CALIPER_TEST_CALIPER_EXE``) and its GPU renderer.
+``CALIPER_SCENE_CAPTURE_DIR`` keeps the two frames as
 scene-view-app.png and scene-view-update.png."""
 from __future__ import annotations
 
 import json
 import math
 import os
+import queue
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 import threading
-import time
 import urllib.request
 import zlib
 
@@ -38,6 +37,7 @@ import pytest
 import torch
 
 import caliper
+from author_gpu import RENDERER, require_gpu, skip_gpu
 from caliper import _scene, _wire as w
 from caliper._env_gen import (
     CALIPER_DATA_DIR,
@@ -51,10 +51,6 @@ from caliper._env_gen import (
 )
 
 EXE = os.environ.get(CALIPER_TEST_CALIPER_EXE, "")
-pytestmark = pytest.mark.skipif(sys.platform != "darwin" or not EXE or not os.path.exists(EXE),
-                                reason=f"needs the Caliper app ({CALIPER_TEST_CALIPER_EXE}) on macOS")
-websockets = pytest.importorskip("websockets")
-from websockets.sync.client import connect  # noqa: E402
 
 N = 41
 MARKER = (255, 80, 80)
@@ -182,6 +178,8 @@ class Where:
         i = f.index("area")
         self.area = [float(v) for v in f[i + 1:i + 5]]
         self.scale = float(f[f.index("scale") + 1])
+        i = f.index("display")
+        self.display = np.array([float(v) for v in f[i + 1:i + 3]])
         t = f.index("target")
         self.target = np.array([float(v) for v in f[t + 1:t + 4]])
         self.distance = float(f[f.index("distance") + 1])
@@ -199,7 +197,11 @@ class Where:
         ce, se = math.cos(self.elevation), math.sin(self.elevation)
         return (a * math.cos(self.azimuth) + b * math.sin(self.azimuth)) * ce + u * se
 
-    def pixel(self, p, frame_scale: float):
+    def capture_scale(self, img):
+        """Pixels per logical point in the actual capture on each axis."""
+        return np.array([img.shape[1], img.shape[0]]) / self.display
+
+    def pixel(self, p, frame_scale):
         """The frame pixel (x, y) where world point p is drawn."""
         eye = self.target + self.direction() * self.distance
         fwd = (self.target - eye) / np.linalg.norm(self.target - eye)
@@ -212,7 +214,7 @@ class Where:
         f = 1.0 / math.tan(self.fovy / 2)
         nx, ny = f / aspect * xv / -zv, f * yv / -zv
         ax, ay, aw, ah = self.area
-        return ((ax + (nx * 0.5 + 0.5) * aw) * frame_scale, (ay + (0.5 - ny * 0.5) * ah) * frame_scale)
+        return ((ax + (nx * 0.5 + 0.5) * aw) * frame_scale[0], (ay + (0.5 - ny * 0.5) * ah) * frame_scale[1])
 
 
 def near(img, xy, rgb, tol, r=1):
@@ -231,82 +233,172 @@ def near(img, xy, rgb, tol, r=1):
 # ---------------------------------------------------------------------------
 # the run
 # ---------------------------------------------------------------------------
-class Subscriber(threading.Thread):
+def require_scene_renderer():
+    if not EXE or not os.path.exists(EXE):
+        skip_gpu(f"needs the Caliper app ({CALIPER_TEST_CALIPER_EXE})")
+    require_gpu()
+    try:
+        import websockets  # noqa: F401
+    except ImportError as exc:
+        skip_gpu(str(exc))
+    return RENDERER
+
+
+class Subscriber:
     """A viewer with the capability scenes, subscribed to the scene, so that the producer
     holds the newest batch of each entity part for a viewer that attaches later."""
 
     def __init__(self, url):
-        super().__init__(daemon=True)
-        self.url, self.stop, self.updates = url, threading.Event(), []
-        self.ready = threading.Event()
+        from websockets.sync.client import connect
 
-    def run(self):
-        with connect(self.url, max_size=None, compression=None) as ws:
-            ws.send(w.encode(w.Hello("viewer", [w.CAP_SCENES, w.CAP_SCENE_PIECES])))
+        self.messages = queue.SimpleQueue()
+        self.ws = connect(url, max_size=None, max_queue=None, compression=None,
+                          open_timeout=None, close_timeout=None)
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        try:
+            self.ws.send(w.encode(w.Hello("viewer", [w.CAP_SCENES, w.CAP_SCENE_PIECES])))
             subscribed = False
-            while not self.stop.is_set():
-                try:
-                    m = w.decode(ws.recv(timeout=0.1))
-                except TimeoutError:
-                    continue
-                if isinstance(m, w.Views) and not subscribed and any(v["name"] == "landscape" for v in m.views):
-                    ws.send(w.encode(w.Subscribe(1, "landscape", 7, None, None)))
-                    subscribed = True
-                elif isinstance(m, w.ViewReply):
-                    self.ready.set()
-                elif isinstance(m, w.SceneUpdate):
-                    self.updates.append((m.path, m.part))
+            while True:
+                m = w.decode(self.ws.recv())
+                if isinstance(m, w.Ping):
+                    self.ws.send(w.encode(w.Pong(m.nonce)))
+                elif isinstance(m, (w.Error, w.Bye)):
+                    raise AssertionError(f"scene subscriber received {m}")
+                elif isinstance(m, w.Views) and m.session is not None and not subscribed:
+                    if any(v["name"] == "landscape" for v in m.views):
+                        self.ws.send(w.encode(w.Subscribe(1, "landscape", 7, None, None)))
+                        subscribed = True
+                elif isinstance(m, w.ViewReply) and (m.sub, m.view, m.request_id) == (1, "landscape", 7):
+                    assert m.error is None, f"scene subscription refused: {m.error}"
+                    self.messages.put(m)
+                elif isinstance(m, w.SceneUpdate) and (m.sub, m.view) == (1, "landscape"):
+                    self.messages.put(m)
+        except Exception as error:
+            self.messages.put(error)
+
+    def _next(self):
+        m = self.messages.get()
+        if isinstance(m, Exception):
+            raise m
+        return m
+
+    def wait_subscribed(self):
+        assert isinstance(self._next(), w.ViewReply)
+
+    def wait_updates(self, paths):
+        pending = set(paths)
+        while pending:
+            pending.discard(self._next().path)
+
+    def close(self):
+        try:
+            self.ws.close()
+        finally:
+            self.reader.join()
 
 
 class App:
-    def __init__(self, url, data, ui):
+    def __init__(self, url, data, ui, *, capture=True):
         env = {
             **os.environ,
             CALIPER_DATA_DIR: os.path.join(data, "data"),
             CALIPER_USER_INSTRUMENTS_DIR: os.path.join(data, "user"),
             CALIPER_TEST_UI: ui,
-            CALIPER_WINDOW_SIZE: f"{WINDOW[0]}x{WINDOW[1]}",
         }
+        args = [EXE, "--hidden", "--url", url]
+        if capture:
+            env[CALIPER_WINDOW_SIZE] = f"{WINDOW[0]}x{WINDOW[1]}"
+            args += ["--api", "--api-port", "0"]
         os.makedirs(env[CALIPER_DATA_DIR])
         os.makedirs(env[CALIPER_USER_INSTRUMENTS_DIR])
         self.data = env[CALIPER_DATA_DIR]
-        self.p = subprocess.Popen([EXE, "--hidden", "--url", url, "--api", "--api-port", "0"], env=env,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.lines: list[str] = []
+        self.changed = threading.Condition()
+        self.eof = False
+        self.refusal = None
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
     def _read(self):
-        for line in self.p.stderr:
-            self.lines.append(line.rstrip("\n"))
+        try:
+            with self.p.stderr as output:
+                for line in output:
+                    line = line.rstrip("\n")
+                    with self.changed:
+                        self.lines.append(line)
+                        if self.refusal is None and line.startswith((
+                            "[ui] stopped", "[api] not started:", "[live] attach failed:", "[live] session ended:",
+                            "[live] detached:", "[embed] live: view '", "[embed] live: scene '",
+                        )):
+                            self.refusal = line
+                        self.changed.notify_all()
+        finally:
+            with self.changed:
+                self.eof = True
+                self.changed.notify_all()
 
-    def wait_for(self, pred, timeout=60.0):  # hang guard: stops a stuck test, not a speed bar
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            for line in list(self.lines):
-                if pred(line):
-                    return line
-            if self.p.poll() is not None:
-                break
-            time.sleep(0.05)
-        return None
+    def wait_for(self, result, *, allow_exit=False):
+        with self.changed:
+            while True:
+                value = result()
+                if value:
+                    return value
+                assert self.refusal is None, self.refusal
+                if self.eof:
+                    if allow_exit:
+                        return None
+                    pytest.fail("the app exited before the expected event\n" + "\n".join(self.lines[-40:]))
+                self.changed.wait()
+
+    def require_renderer(self, renderer):
+        line = self.wait_for(lambda: next((l for l in self.lines if l.startswith("[renderer] ")), None),
+                             allow_exit=True)
+        if line != f"[renderer] {renderer}":
+            skip_gpu(f"the app has no {renderer} renderer here ({line or self.lines[-1:]})")
+
+    def event_received(self, _event):
+        with self.changed:
+            self.changed.notify_all()
 
     def capture(self) -> bytes:
+        with self.changed:
+            assert self.refusal is None, self.refusal
         with open(os.path.join(self.data, "api.json")) as f:
             api = json.load(f)
         url = f"http://127.0.0.1:{api['port']}/v0/capture.png?token={api['token']}"
-        with urllib.request.urlopen(url, timeout=20) as r:  # hang guard
+        with urllib.request.urlopen(url) as r:
             assert r.status == 200
             return r.read()
 
     def close(self):
-        if self.p.poll() is None:
+        try:
             self.p.terminate()
-            try:
-                self.p.wait(20)  # hang guard
-            except subprocess.TimeoutExpired:
-                self.p.kill()
-        return self.p.returncode
+        except ProcessLookupError:
+            pass
+        code = self.p.wait()
+        self.reader.join()
+        return code
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        code = self.close()
+        if exc_type is None:
+            assert code == 0, "\n".join(self.lines[-40:])
+
+    def where(self, view, *, reports=1):
+        def reported():
+            lines = [line for line in self.lines if line.startswith(f"[ui] where {view} ")]
+            if len(lines) >= reports:
+                assert len(lines) == reports, lines
+                return lines[-1]
+
+        return self.wait_for(reported)
 
 
 def keep(name, png):
@@ -317,6 +409,7 @@ def keep(name, png):
 
 
 def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
+    renderer = require_scene_renderer()
     monkeypatch.setenv(CALIPER_SESSION, "0")
     monkeypatch.setenv(CALIPER_NETIO, "0")
     s = caliper.serve(port=0)
@@ -327,29 +420,20 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         assert scene.lines("", frame_box(), colors=BOX, width=3.0, static=True)   # before anyone attaches
 
         sub = Subscriber(s.stream_url)
-        sub.start()
-        assert sub.ready.wait(10), "the websockets viewer did not subscribe"  # hang guard
+        sub.wait_subscribed()
         positions, tri, values = surface()
         assert scene.mesh("surface", positions, tri, values=values, cmap="viridis", vmin=VMIN, vmax=VMAX)
         path = path_points()
         assert scene.lines("path", path, strip_lengths=[len(path)], colors=PATH, width=3.0)
         assert scene.points("current", path[-1:], colors=MARKER)
-        end = time.monotonic() + 10  # hang guard
-        while time.monotonic() < end and {"surface", "path", "current"} - {p for p, _ in sub.updates}:
-            time.sleep(0.05)
+        sub.wait_updates({"surface", "path", "current"})
 
-        # A late attach: the app receives the reset, the static box and the batches held.
-        app = App(s.stream_url, tmp, "where landscape; wait 40; where landscape; wait 400")
-        renderer = app.wait_for(lambda l: l.startswith("[renderer] "), 60)  # hang guard
-        if renderer is None or "metal" not in renderer:
-            pytest.skip(f"the app has no Metal renderer here ({renderer})")
-        lines = []
-        end = time.monotonic() + 60  # hang guard
-        while time.monotonic() < end and len(lines) < 2:
-            lines = [l for l in app.lines if l.startswith("[ui] where landscape ")]
-            time.sleep(0.05)
-        assert len(lines) == 2, "\n".join(app.lines[-40:])
-        where = Where(lines[1])
+        # A late attach receives the reset, the static box and the batches held.
+        app = App(s.stream_url, tmp,
+                  "scene-ready landscape surface path current; where landscape; "
+                  "scene-changed landscape; where landscape")
+        app.require_renderer(renderer)
+        where = Where(app.where("landscape"))
         # Render target size in src/host/live/live_views_scene.cpp:527-528: int(size * pixel_scale).
         assert where.area[2] > 0 and where.area[3] > 0
         assert where.target_px == (int(where.area[2] * where.scale), int(where.area[3] * where.scale))
@@ -357,8 +441,8 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         png = app.capture()
         keep("scene-view-app.png", png)
         img = read_png(png)
-        k = img.shape[1] / WINDOW[0]                                   # framebuffer pixels per point
-        ax, ay, aw, ah = (v * k for v in where.area)
+        k = where.capture_scale(img)
+        ax, ay, aw, ah = where.area * np.tile(k, 2)
         area = img[int(ay):int(ay + ah), int(ax):int(ax + aw)]
         assert (area != area[0, 0]).any(), "the scene view is blank"
 
@@ -387,22 +471,25 @@ def test_the_app_draws_a_scene_from_caliper_serve(monkeypatch):
         # One mesh update of the same size recolours the surface, and the app draws it.
         positions, tri, values = surface(shift=2.5)
         assert scene.mesh("surface", positions, tri, values=values, cmap="viridis", vmin=VMIN, vmax=VMAX)
-        end, ok = time.monotonic() + 15, False  # hang guard
-        while time.monotonic() < end and not ok:
-            png = app.capture()
-            img = read_png(png)
-            ok, got = near(img, centre, floor_colour(2.5), 1)
+        sub.wait_updates({"surface"})
+        where = Where(app.where("landscape", reports=2))
+        png = app.capture()
+        img = read_png(png)
+        k = where.capture_scale(img)
+        centre = where.pixel([0.0, 0.0, float(height(torch.tensor(0.0), torch.tensor(0.0)))], k)
+        ok, got = near(img, centre, floor_colour(2.5), 1)
         keep("scene-view-update.png", png)
         assert ok, f"surface centre after the update: {got}, expected {floor_colour(2.5)}"
         assert near(img, where.pixel(path[-1].tolist(), k), MARKER, 1)[0]
     finally:
-        if app:
-            code = app.close()
-            assert code == 0, "\n".join(app.lines[-40:])
-        if sub:
-            sub.stop.set()
-            sub.join(5)
-        s.close()
-        for name in list(_scene.SCENES):
-            caliper.remove(name)
-        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            if app:
+                code = app.close()
+        finally:
+            if sub:
+                sub.close()
+            s.close()
+            for name in list(_scene.SCENES):
+                caliper.remove(name)
+            shutil.rmtree(tmp, ignore_errors=True)
+    assert code == 0, "\n".join(app.lines[-40:])

@@ -196,6 +196,7 @@ void SceneView::describe(const wire::SceneView& info) {
     if (space != tree_.space()) {
         reset_scene();
         tree_ = SceneTree(space);
+        picture_complete_ = false;
         camera_ = space == Space::k2D ? ViewCamera(PanZoom{}) : ViewCamera(Orbit{});
         fitted_ = moved_ = false;
     }
@@ -1723,8 +1724,6 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     const caliper_gfx::Serial s = gfx_.submit(std::move(frame));
     cost_.submit_ms = ms_since(t1);
     dirty_ = false;
-    drawn_revision_ = tree_.revision();
-    drawn_pose_ = tree_.pose_revision();
     if (s == 0) {
         if (why) *why = "the layer refused the frame: " + gfx_.last_error();
         return false;
@@ -1736,6 +1735,9 @@ bool SceneView::render(uint32_t width, uint32_t height, float pixel_scale, uint3
     picture_ = true;
     drawn_camera_ = effective_camera();
     draw_programs();
+    picture_complete_ = !late;
+    drawn_revision_ = tree_.revision();
+    drawn_pose_ = tree_.pose_revision();
     if (late) changed();   // the late program's frame follows once its pending frame is done
     return true;
 }
