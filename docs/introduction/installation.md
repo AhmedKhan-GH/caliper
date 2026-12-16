@@ -17,20 +17,32 @@ Packaged releases target Apple Silicon Macs (macOS 14 Sonoma or later on `arm64`
 
 ### Disk Image
 
-Install Caliper App from the Apple Silicon disk image:
+Use the Apple Silicon disk image for the desktop app. The Python setup downloads packages on first use.
 
-1. Download `Caliper-macos-arm64.dmg` for Apple Silicon macOS (macOS 14 Sonoma or later on `arm64`) from the GitHub Releases page.
-2. Open `Caliper-macos-arm64.dmg` and drag `Caliper.app` to `Applications`.
-3. Open `Caliper.app` from `Applications`, and see [First Open Without Signing](#first-open-without-signing) if macOS shows a Gatekeeper notice.
+1. Get `Caliper-macos-arm64.dmg` and its matching `SHA256SUMS` from the same build.
+2. In Terminal, change to the folder that contains these files. Run these commands.
+
+    ```sh
+    shasum -a 256 Caliper-macos-arm64.dmg
+    grep '  Caliper-macos-arm64.dmg$' SHA256SUMS
+    hdiutil verify Caliper-macos-arm64.dmg
+    ```
+
+3. Compare the two digests. If the digests differ or a check fails, stop.
+4. Open the disk image in Finder. Drag **Caliper** to **Applications**.
+5. Eject the Caliper volume. Open **Caliper** from **Applications**.
+6. If macOS shows a Gatekeeper notice, follow [Gatekeeper Approval](#gatekeeper-approval).
 
 ### First-Launch Setup
 
-On first open, Caliper App checks for the `caliper` command and the private Python environment. When either item is absent, Caliper App offers **First-Launch Setup** in its own interface:
+Caliper App checks for the `caliper` command and its private Python environment. If either is absent, Caliper App offers **First-Launch Setup**.
 
-- **`caliper` Command:** Links `~/.local/bin/caliper` to `Caliper.app/Contents/MacOS/caliper` and adds `~/.local/bin` to `PATH` in `~/.zprofile`. Plain text states each change before you confirm it.
-- **Private Python Environment:** Creates a managed virtual environment for Python 3.12 in `~/Library/Application Support/Caliper/venv/` with `uv`, Caliper Py, and Caliper AI. It then offers optional Python features (**PyTorch**, **Examples**, **Interpretability**, and **Notebook Widgets**).
+1. Under **caliper Command**, select **Install** to add the command to your shell. Select **Skip** to continue with the desktop app only.
+2. Under **Private Python Environment**, select **Set Up**. Wait for **Installed**.
+3. Under **Python Features**, select **Install** beside **Examples**. Wait for **Installed**, then select **Done**.
+4. Start the [built-in MNIST demo](../examples/mnist.md#built-in-demo).
 
-You can skip either step on first open and run it later in **Settings** (**⌘,**). Both steps run the bundled installer at `Caliper.app/Contents/Resources/install.sh` with `--cli-only` or `--runtime-only`, thus the disk image and the install script share one setup layout.
+You can also set up the command and Python in **Settings**. Caliper App shows the changes before you confirm them. The command links to the executable in `Caliper.app`. The Python setup uses `uv` to install Python 3.12, Caliper Py, and Caliper AI in a private environment. Both actions use `Caliper.app/Contents/Resources/install.sh`. See [Feature Setup](#feature-setup) for the other Python features.
 
 ### Install Script
 
@@ -176,21 +188,19 @@ On macOS, each external demo installs into its own folder at `~/Library/Applicat
 
 Because every demo file stays inside `<app_data>/demos/<id>/`, `caliper demo remove <id>` deletes that folder and returns all disk space. See [`caliper demo`](../reference/cli.md#caliper-demo) for the complete command reference.
 
-## First Open Without Signing
+[](){#first-open-without-signing}
 
-Caliper App and `Caliper-macos-arm64.dmg` carry ad-hoc code signatures (`codesign --sign -`). A notarized build with a Developer ID signature remains planned.
+## Gatekeeper Approval
 
-**Browser download (`.dmg` or `.tar.gz`):** Web browsers such as Safari and Chrome attach the `com.apple.quarantine` extended attribute to `Caliper-macos-arm64.dmg` and `Caliper-macos-arm64.tar.gz`. When you mount the quarantined disk image and copy `Caliper.app`, macOS preserves `com.apple.quarantine` on `Caliper.app`. The Apple policy scanner (`gktool scan`, exit code `70`) and `spctl` (`rejected`, exit code `3`) block the first launch. They reject the bundle because it lacks a Developer ID signature. On macOS 15 (Sequoia) and later, Finder Control-click -> Open no longer bypasses that check.
+Caliper App and the disk image use ad hoc signatures. A browser download can cause macOS to block the first launch.
 
-To open `Caliper.app` after you verify its `SHA256SUMS` digest:
+1. Complete the [disk image checks](#disk-image).
+2. If macOS blocks the app, select **Done** on the verification dialog.
+3. In **System Settings**, select **Privacy & Security**.
+4. Under **Security**, select **Open Anyway** beside the Caliper message.
+5. Confirm the prompt. If macOS does not open Caliper, open it again from **Applications**.
 
-1. Open `Caliper-macos-arm64.dmg` and drag `Caliper.app` to `Applications`.
-2. Open `Caliper.app` from `Applications` once, then choose **Done** on the verification dialog.
-3. Open **System Settings** and select **Privacy & Security**.
-4. Scroll to **Security** and choose **Open Anyway** next to the `Caliper.app` message.
-5. Choose **Open Anyway** in the confirmation sheet and authenticate with Touch ID or your macOS password.
-
-**Script install (`curl`):** When `install.sh` downloads the release archive with `curl`, `curl` attaches no `com.apple.quarantine` attribute. On macOS, `gktool scan` allows the unquarantined ad-hoc `Caliper.app` to open directly from Finder, Spotlight, or the Dock.
+If **Open Anyway** is absent, stop and record the macOS message.
 
 ## Uninstall
 
