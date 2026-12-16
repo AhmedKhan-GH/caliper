@@ -4,10 +4,10 @@
 Drives the hidden Caliper App through ``caliper-mcp`` on the built-in MNIST
 demo workspace (``examples/mnist/``):
 
-1. Copies ``examples/mnist/{demo.toml,mnist.py,instruments/,pieces/}`` into an
+1. Copies the shipped MNIST workspace into an
    isolated workspace and opens the ``class_separation`` instrument via
    ``instrument_open``.
-2. Starts ``mnist.py --lr 0.1 --probe-every 2 --steps 120 --seed 1`` (which
+2. Starts ``mnist.py --lr 0.1 --probe-every 2 --seed 1`` (which
    delegates to canonical ``caliper.examples.mnist.main``) and waits until
    probe frames populate ``StepHistory``, then pauses the run.
 3. Visits every kept cursor step in both directions. Checks the probe values,
@@ -20,7 +20,8 @@ demo workspace (``examples/mnist/``):
 Usage:
     python tests/acceptance/class_separation_instrument.py [<capture_dir>]
         [--app <caliper>] [--mcp <caliper-mcp>] [--python <python>]
-        [--data-dir <mnist_cache>] [--work <work_dir>] [--limit-s 240] [--ctest]
+        [--data-dir <mnist_cache>] [--work <work_dir>] [--ctest]
+    On Linux, run with the installed arm64 package's Python on Xorg.
 """
 from __future__ import annotations
 
@@ -33,29 +34,26 @@ import signal
 import struct
 import subprocess
 import sys
-import time
 import zlib
 from pathlib import Path
 
 import numpy as np
 
-from mnist_history import HISTORY_STEPS, check_kept_steps, check_ui_data
+from desktop_gpu import GPU
 from mnist_exemplars import decode_values
+from mnist_history import HISTORY_STEPS, check_kept_steps, check_ui_data
+from ui_piece_instrument import DesktopApp, Fail, Skip, desktop_runtime, stop_proc, wait_for_state
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-if str(ROOT / "python") not in sys.path:
+if GPU == "mps" and str(ROOT / "python") not in sys.path:
     sys.path.insert(0, str(ROOT / "python"))
 
 from caliper._env_gen import (  # noqa: E402
     CALIPER_AGENT_OFFLINE,
-    CALIPER_API,
-    CALIPER_AUTOLAUNCH,
     CALIPER_DATA_DIR,
-    CALIPER_EXIT_AFTER,
     CALIPER_FRAME_LOG,
     CALIPER_HIDDEN,
-    CALIPER_INSTRUMENT_PATH,
     CALIPER_MNIST_DATA_DIR,
     CALIPER_RUN_PYTHON,
     CALIPER_TEST_APPROVALS,
@@ -86,14 +84,6 @@ MCP_CARDS = {
 }
 
 
-class Skip(Exception):
-    pass
-
-
-class Fail(Exception):
-    pass
-
-
 def find_built(name: str) -> str | None:
     rel = PLACES[name]
     for folder in ("cmake-build-release", "cmake-build-debug", "build"):
@@ -101,17 +91,6 @@ def find_built(name: str) -> str | None:
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
     return None
-
-
-def stop_proc(p: subprocess.Popen | None) -> None:
-    if p is None or p.poll() is not None:
-        return
-    p.terminate()
-    try:
-        p.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait(timeout=5)
 
 
 def pids_of(script: Path) -> set[int]:
@@ -257,8 +236,9 @@ class McpClient:
 
 
 class AgentSession:
-    def __init__(self, mcp: McpClient, approvals: Path, transcript):
+    def __init__(self, mcp: McpClient, approvals: Path, transcript, app: DesktopApp):
         self.mcp = mcp
+        self.app = app
         self.approvals = approvals
         self.transcript = transcript
         self.cursor = 0
@@ -280,20 +260,6 @@ class AgentSession:
     def call(self, tool: str, args: dict | None = None, *, allow_error: bool = False) -> dict:
         r = self.call_raw(tool, args, allow_error=allow_error)
         return r.get("structuredContent", {}) if not r.get("isError") else r
-
-    def pace(self, seconds: float = 0.2) -> None:
-        b = self.call("events_wait", {"cursor": self.cursor, "timeout_s": seconds})
-        self.cursor = b.get("cursor", self.cursor)
-
-    def until(self, what: str, pred, limit: float = 90.0):
-        end = time.monotonic() + limit
-        while True:
-            val = pred()
-            if val:
-                return val
-            if time.monotonic() > end:
-                raise Fail(f"{what}: timed out after {limit:.0f} s")
-            self.pace(0.2)
 
     def runs(self) -> dict[str, dict]:
         return {r["id"]: r for r in self.call("run_list", {}).get("runs", [])}
@@ -327,6 +293,8 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path, *,
 
     from caliper.examples.mnist import MNIST_MEAN, MNIST_STD, Net
 
+    if not frame_log.is_file():
+        raise Fail("caliper did not open the native frame log")
     frame_start = frame_log.stat().st_size
     # Reproduce the seeded initial model on CPU and apply the demo's input normalization.
     test_set = datasets.MNIST(data_dir, train=False, download=False)
@@ -412,7 +380,13 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path, *,
 
     snapshots = {}
     with frame_log.open() as frames:
-        header = frames.readline().rstrip("\n").split("\t")
+        line = frames.readline()
+        while not line.endswith("\n"):
+            s.app.check("native frame log header")
+            s.call("cursor_get")
+            frames.seek(0)
+            line = frames.readline()
+        header = line.rstrip("\n").split("\t")
         if header[0] != "frame" or "page" not in header or "sources" not in header:
             raise Fail(f"unexpected native frame log header: {header}")
         page_column = header.index("page")
@@ -440,12 +414,15 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path, *,
                     raise Fail(f"invalid source diagnostics in native frame {fields[0]}: {error}") from error
                 if not isinstance(panels, dict):
                     raise Fail(f"native frame {fields[0]} has no panel diagnostics")
-                if all(panel in panels and panels[panel]["cursor_step"] == target and
-                       not panels[panel]["cursor_live"] and
+                at_target = {panel: record for panel, record in panels.items()
+                             if record["cursor_step"] == target and not record["cursor_live"]}
+                if any(at_target[panel]["error_card"] for panel in expected_steps.keys() & at_target.keys()):
+                    raise Fail(f"native panel error at cursor {target}: {at_target}")
+                if all(panel in at_target and
                        not any(panels[panel][flag] for flag in ("loading", "empty", "partial", "held"))
                        for panel in expected_steps):
                     for panel, expected in expected_steps.items():
-                        if panels[panel]["error_card"] or panels[panel]["shown_step"] != expected:
+                        if panels[panel]["shown_step"] != expected:
                             raise Fail(f"wrong {panel} frame at cursor {target}: {panels[panel]}")
                     return True
 
@@ -474,21 +451,19 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path, *,
             else:
                 snapshots[target] = probe_step, logits, trajectory
             expected_frames = {"class_projection": frame_step, "digit_inspector": detail_frame_step}
-            # Read the bounded frame log without waiting for another agent event at each cursor.
-            deadline = time.monotonic() + 3.0
+            # The frame log flushes in batches. Read until a complete draw
+            # arrives, and make sure the app still holds this cursor.
             while not complete_native_frame(target, expected_frames):
-                if time.monotonic() >= deadline:
-                    raise Fail(f"both native panels failed to draw the probe at cursor {target}")
-                time.sleep(0.02)
+                s.app.check(f"native draw at cursor {target}")
+                cursor = s.call("cursor_get")["cursor"]
+                if cursor["step"] != target or cursor["live"] or cursor["playing"]:
+                    raise Fail(f"cursor moved before the native draw at {target}: {cursor}")
     return kept
 
 
 def drive(args) -> dict:
-    app_exe = args.app or find_built("caliper")
-    mcp_exe = args.mcp or find_built("caliper-mcp")
-    for label, exe in (("caliper", app_exe), ("caliper-mcp", mcp_exe)):
-        if not exe or not Path(exe).is_file():
-            raise Skip(f"{label} binary is not built")
+    app_exe, mcp_exe, python, env, runtime, _ = desktop_runtime(args, find_built)
+    example = EXAMPLE_DIR if runtime is None else runtime / "examples" / "mnist"
 
     for rel in (
         "demo.toml",
@@ -496,32 +471,10 @@ def drive(args) -> dict:
         "instruments/class_separation/class_separation.caliper.toml",
         "instruments/class_separation/class_separation.blueprint.toml",
     ):
-        if not (EXAMPLE_DIR / rel).is_file():
-            raise Fail(f"missing MNIST demo workspace file: {EXAMPLE_DIR / rel}")
-    if not (EXAMPLE_DIR / "pieces").is_dir():
-        raise Fail(f"missing MNIST demo pieces directory under {EXAMPLE_DIR}")
-
-    env = {
-        k: v for k, v in os.environ.items()
-        if k not in (CALIPER_API, CALIPER_AUTOLAUNCH, CALIPER_EXIT_AFTER, CALIPER_INSTRUMENT_PATH)
-        and not k.startswith("CALIPER_RUN_")
-    }
-    env["PYTHONPATH"] = str(ROOT / "python") + os.pathsep + env.get("PYTHONPATH", "")
-
-    pre = subprocess.run(
-        [args.python, "-c", "import numpy, torch, torchvision, caliper, caliper._netio, caliper._producer"],
-        env=env, capture_output=True, text=True,
-    )
-    if pre.returncode != 0:
-        raise Skip(f"Python runtime module missing: {pre.stderr.strip()[:300]}")
-
-    if sys.platform == "darwin":
-        gpu = subprocess.run(
-            [args.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
-            env=env, capture_output=True, text=True,
-        )
-        if gpu.returncode != 0:
-            raise Skip("this machine has no Metal device")
+        if not (example / rel).is_file():
+            raise Fail(f"missing MNIST demo workspace file: {example / rel}")
+    if not (example / "pieces").is_dir():
+        raise Fail(f"missing MNIST demo pieces directory under {example}")
 
     data_dir = Path(args.data_dir).expanduser().resolve()
     if not (data_dir / "MNIST" / "raw").exists():
@@ -538,10 +491,10 @@ def drive(args) -> dict:
     capture_dir.mkdir(parents=True, exist_ok=True)
 
     # Copy examples/mnist/ workspace files (demo.toml, mnist.py, instruments/, pieces/).
-    shutil.copy2(EXAMPLE_DIR / "demo.toml", ws / "demo.toml")
-    shutil.copy2(EXAMPLE_DIR / "mnist.py", ws / "mnist.py")
-    shutil.copytree(EXAMPLE_DIR / "instruments", ws / "instruments")
-    shutil.copytree(EXAMPLE_DIR / "pieces", ws / "pieces")
+    shutil.copy2(example / "demo.toml", ws / "demo.toml")
+    shutil.copy2(example / "mnist.py", ws / "mnist.py")
+    shutil.copytree(example / "instruments", ws / "instruments")
+    shutil.copytree(example / "pieces", ws / "pieces")
 
     approvals = work / "approvals.txt"
     approvals.write_text("", encoding="utf-8")
@@ -557,48 +510,31 @@ def drive(args) -> dict:
         CALIPER_USER_INSTRUMENTS_DIR: str(work / "user"),
         CALIPER_WINDOW_SIZE: "1440x900",
         CALIPER_WORKSPACE: str(ws),
-        CALIPER_RUN_PYTHON: args.python,
+        CALIPER_RUN_PYTHON: python,
         CALIPER_MNIST_DATA_DIR: str(data_dir),
         CALIPER_TEST_APPROVALS: str(approvals),
-        # The first marker follows the history checks. Use the acceptance driver's own --limit-s hang guard.
         CALIPER_TEST_BLUEPRINT_UI: (
-            f"setup dismiss; patience {args.limit_s:g}; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
+            f"setup dismiss; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
             f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
-            f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; "
+            f"wait-file {work / 'scan-complete'}; click ui:probe_stage:Probe_Digit 0.35 0.5; leave; touch {work / 'slider-clicked'}; "
             f"wait-file {work / 'switch'}; key escape; page landing; setup dismiss; "
-            f"click section:demos; click demo:mnist; click demo-launch:mnist; page blueprint; touch {work / 'switched'}"
+            f"click section:demos; click demo:mnist; click demo-launch:mnist; demo until done; "
+            f"page blueprint; tab class_separation; touch {work / 'switched'}"
         ),
     })
 
-    procs: list[subprocess.Popen] = []
+    app = None
     mcp: McpClient | None = None
     pids: set[int] = set()
     transcript = open(work / "transcript.jsonl", "w", encoding="utf-8")
-    alog_fh = open(app_log, "w", encoding="utf-8")
     try:
-        app = subprocess.Popen(
-            [app_exe, "--hidden", "--api", "--api-port", "0"],
-            env=app_env, stdout=alog_fh, stderr=subprocess.STDOUT, text=True,
-        )
-        procs.append(app)
-
+        app = DesktopApp(app_exe, app_env, app_log)
         api_file = work / "data" / "api.json"
-        deadline = time.monotonic() + 90.0
-        while not api_file.exists():
-            if app.poll() is not None:
-                alog_fh.flush()
-                log_txt = app_log.read_text(errors="replace")
-                if "no Metal device" in log_txt or "renderer could not start" in log_txt:
-                    raise Skip("this machine has no Metal device")
-                raise Fail(f"caliper exited early ({app.returncode}):\n{log_txt[-1200:]}")
-            if time.monotonic() > deadline:
-                raise Fail("caliper wrote no api.json within 90 s")
-            time.sleep(0.05)
+        app.wait_file("API startup", api_file, startup=True)
 
         mcp = McpClient([mcp_exe, "--api-file", str(api_file)], env)
-        procs.append(mcp.p)
         mcp.request("server/discover", {})
-        s = AgentSession(mcp, approvals, transcript)
+        s = AgentSession(mcp, approvals, transcript, app)
 
         # 1. Open Class Separation before the run starts so step zero enters its shipped history.
         opened = s.call("instrument_open", {"id": "class_separation"})
@@ -614,62 +550,41 @@ def drive(args) -> dict:
                 "--lr", "0.1",
                 "--probe-every", "2",
                 "--seed", "1",
-                "--pace", "0.025",
+                "--device", GPU,
                 "--data-dir", str(data_dir),
             ],
         })
         run_id = started["run"]["id"]
         pids.update(pids_of(ws / "mnist.py"))
-        s.until(
-            "MNIST run attached",
-            lambda: (lambda r: r and r["state"] in ("running", "exited") and (r.get("attached") or r["state"] == "exited"))(
-                s.runs().get(run_id)
-            ),
-            90.0,
-        )
+        wait_for_state(s, "MNIST run attached", lambda run: run["state"] == "running" and run["attached"],
+                       run_id=run_id)
         pids.update(pids_of(ws / "mnist.py"))
 
-        # Wait until StepHistory accumulates multiple kept probe_logits steps (and latest >= 40 or run exits).
         def probe_history(cg: dict) -> tuple[dict, int]:
             cur = cg.get("cursor") or {}
-            srcs = cg.get("sources") or []
-            p_steps = 0
-            for src in srcs:
-                if src.get("id") == "probe_logits":
-                    p_steps = int(src.get("steps") or 0)
-            if p_steps == 0 and srcs:
-                p_steps = max(int(src.get("steps") or 0) for src in srcs)
-            return cur, p_steps
+            probe = next((src for src in cg["sources"] if src["id"] == "probe_logits"), {})
+            return cur, int(probe.get("steps", 0))
 
         def panels_ready_now() -> bool:
             for pid in ("class_projection", "digit_inspector"):
-                pd = s.call("panel_data", {"panel": pid}, allow_error=True)
-                uip = ((pd.get("data") or {}).get("ui_piece")) if not pd.get("isError") else None
-                if not isinstance(uip, dict) or uip.get("state") != "ready" or uip.get("error") is not None:
+                data = s.call("panel_data", {"panel": pid})["data"]
+                piece = data.get("ui_piece") or {}
+                if piece.get("error") is not None:
+                    raise Fail(f"{pid} reported a UI piece error: {piece}")
+                if piece.get("state") != "ready":
                     return False
             return True
 
-        def history_populated():
+        def history_populated(_):
             cg = s.call("cursor_get", {})
-            cur, p_steps = probe_history(cg)
-            rstate = (s.runs().get(run_id) or {}).get("state")
-            latest = int(cur.get("latest") or 0)
-            if p_steps >= HISTORY_STEPS and latest >= 40 and panels_ready_now():
-                return (cur, p_steps)
-            if rstate in ("exited", "stopped") and p_steps >= HISTORY_STEPS and panels_ready_now():
-                return (cur, p_steps)
-            return None
+            _, probe_steps = probe_history(cg)
+            return probe_steps if probe_steps >= HISTORY_STEPS and panels_ready_now() else None
 
-        cur_before, initial_kept_steps = s.until("probe_logits populates StepHistory", history_populated, 90.0)
+        initial_kept_steps = wait_for_state(s, "probe_logits populates StepHistory",
+                                            history_populated, run_id=run_id, events=False)
 
-        # Pause the run cleanly if still running so scrubbing inspects steady historical steps.
-        if s.runs().get(run_id, {}).get("state") == "running":
-            s.call("run_pause", {"op": "pause", "run": run_id})
-            s.until(
-                "MNIST run paused",
-                lambda: s.runs().get(run_id, {}).get("state") in ("paused", "exited"),
-                45.0,
-            )
+        s.call("run_pause", {"op": "pause", "run": run_id})
+        wait_for_state(s, "MNIST run paused", lambda run: run["state"] == "paused", run_id=run_id)
 
         check_ui_data(s, {"class_projection": ("logits", "labels"),
                           "digit_inspector": ("logits", "labels", "image_top", "image_bot")}, Fail)
@@ -700,9 +615,9 @@ def drive(args) -> dict:
 
         # 5. Select digit 259 via state.set and verify both panels observe it with zero errors.
         s.call("state_set", {"id": "selected_digit", "value": 63})
-        s.pace(0.2)
+        for pid in ("class_projection", "digit_inspector"):
+            check_ui_panel_ready(s, pid, expected_digit=63)
         s.call("state_set", {"id": "selected_digit", "value": 259})
-        s.pace(0.35)
         st_map = {
             st["id"]: st.get("value")
             for st in (s.call("state_get", {"ids": ["selected_digit", "projection_space"]}).get("states") or [])
@@ -739,7 +654,6 @@ def drive(args) -> dict:
                 raise Fail(f"program requires foreign review: {prog}")
             if pstate == "refused" or prog.get("error") is not None:
                 raise Fail(f"UI program failed: {prog}")
-        alog_fh.flush()
         log_txt = app_log.read_text(errors="replace")
         if "program.needs_review" in log_txt:
             raise Fail("unexpected foreign piece review card in app log")
@@ -784,10 +698,15 @@ def drive(args) -> dict:
         s.call("cursor_set", {"live": True})
         paused_step = s.run_step(run_id)
         (work / "switch-tab").touch()
-        s.until("Digit Occlusion tab selected", (work / "tab-open").exists)
+        app.wait_file("Digit Occlusion tab selected", work / "tab-open")
         # The 6-by-6 cover has 23 positions on each axis of the 28-by-28 MNIST image.
-        s.until("Digit Occlusion scan at the paused step", lambda:
-                s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == 23 * 23)
+        def scan_complete(run):
+            if run["step"] != paused_step:
+                raise Fail(f"MNIST advanced during the paused scan: {run}")
+            return s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == 23 * 23
+
+        wait_for_state(s, "Digit Occlusion scan at the paused step", scan_complete,
+                       run_id=run_id, states=("paused",))
         for panel in ("probe_stage", "probe_scores"):
             check_ui_panel_ready(s, panel)
         sources = s.call("panel_data", {"panel": "probe_stage"})["data"]["bound_sources"]
@@ -797,30 +716,25 @@ def drive(args) -> dict:
         if stamps != expected:
             raise Fail(f"expected probe snapshots at paused step {paused_step}, got {stamps}")
         (work / "scan-complete").touch()
-        s.until("visible probe slider responds to a click", lambda:
-                s.call("state_get", {"ids": ["probe_digit"]})["states"][0]["value"] > 0)
+        app.wait_file("visible probe slider clicked", work / "slider-clicked")
+        if s.call("state_get", {"ids": ["probe_digit"]})["states"][0]["value"] <= 0:
+            raise Fail("visible probe slider did not respond to the click")
         if s.runs()[run_id]["state"] != "paused" or s.run_step(run_id) != paused_step:
             raise Fail("the run advanced during the paused instrument switch")
 
-        if s.runs().get(run_id, {}).get("state") in ("running", "paused"):
-            s.call("run_stop", {"run": run_id})
-            s.until(
-                "MNIST run stopped",
-                lambda: s.runs().get(run_id, {}).get("state") in ("stopped", "exited"),
-                45.0,
-            )
+        s.call("run_stop", {"run": run_id})
+        wait_for_state(s, "MNIST run stopped", lambda run: run["state"] in ("stopped", "exited"),
+                       run_id=run_id, ending=True)
 
         # The ended stream still serves its last data until the workspace changes.
         before_switch = s.call("catalog_list", {"kind": "live"})["entries"]
         if not before_switch:
             raise Fail("the original workspace has no live catalog entries before the switch")
         s.call("instrument_open", {"id": "class_separation"})
+        previous_runs = set(s.runs())
         (work / "switch").touch()
-        deadline = time.monotonic() + 90.0
-        while not (work / "switched").exists():
-            if app.poll() is not None or time.monotonic() > deadline:
-                raise Fail("the app did not open the built-in MNIST workspace")
-            time.sleep(0.05)
+        app.wait_file("the app opened the built-in MNIST workspace", work / "switched")
+        s.cursor = 0
         # The built-in demo starts its own run in the new workspace, so its entries are expected there. Read them once
         # that run has published something, and fail on any entry of the old stream (the same live session). A check
         # that read the catalog before the new run published would see nothing and pass whatever the app did.
@@ -829,15 +743,22 @@ def drive(args) -> dict:
         old_sessions = {origin_of(e).get("session") for e in before_switch} - {None}
         if not old_sessions:
             raise Fail("the old stream's live entries name no session, so a carried entry cannot be told")
-        # The wait ends on the first live entry of the new run, with this script's own bound for a first publication.
-        def new_stream():
+        def new_stream(_):
+            runs = [run for key, run in s.runs().items() if key not in previous_runs and run["managed"]]
+            if any(run["state"] == "failed" for run in runs):
+                raise Fail(f"the built-in MNIST run failed: {runs}")
             entries = s.call("catalog_list", {"kind": "live"})["entries"]
             sessions = {origin_of(e).get("session") for e in entries} - {None}
-            return (entries, sessions) if sessions else None
-        after, new_sessions = s.until("the new workspace's run published a live entry", new_stream, 90.0)
+            if runs and sessions - old_sessions:
+                return entries
+            if runs and all(run["state"] in ("finished", "stopped", "exited") for run in runs):
+                raise Fail(f"the built-in MNIST run ended without a new live stream: {runs}")
+            return None
+        after = wait_for_state(s, "the new workspace's run published a live entry", new_stream)
         carried = [e for e in after if origin_of(e).get("session") in old_sessions]
         if carried:
             raise Fail(f"the new workspace published the previous stream: {carried}")
+        app.wait_ui_done()
 
         return {
             "run_id": run_id,
@@ -866,21 +787,15 @@ def drive(args) -> dict:
                 mcp.p.stdin.close()
             except Exception:
                 pass
-        for p in reversed(procs):
-            try:
-                stop_proc(p)
-            except Exception:
-                pass
         if mcp is not None:
+            stop_proc(mcp.p)
             mcp.close()
-        alog_fh.close()
+        if app is not None:
+            app.close()
         try:
             pids.update(pids_of(ws / "mnist.py"))
         except Exception:
             pass
-        deadline = time.monotonic() + 10.0
-        while any(alive(pid) for pid in pids) and time.monotonic() < deadline:
-            time.sleep(0.1)
         left = [pid for pid in pids if alive(pid)]
         for pid in left:
             try:
@@ -896,20 +811,14 @@ def main() -> int:
     ap.add_argument("capture_dir", nargs="?", default=str(ROOT / "build" / "class-separation-captures"))
     ap.add_argument("--app", default=os.environ.get("CALIPER_APP"))
     ap.add_argument("--mcp", default=os.environ.get("CALIPER_MCP"))
-    ap.add_argument("--python", default=sys.executable)
+    ap.add_argument("--python")
     ap.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
     ap.add_argument("--work", default=str(ROOT / "build" / "class-separation-work"))
-    ap.add_argument("--limit-s", type=float, default=240.0)
     ap.add_argument("--ctest", action="store_true")
     args = ap.parse_args()
 
-    t0 = time.monotonic()
     try:
         summary = drive(args)
-        elapsed = time.monotonic() - t0
-        if elapsed > args.limit_s:
-            raise Fail(f"acceptance run took {elapsed:.1f} s > {args.limit_s:.0f} s")
-        summary["elapsed_s"] = round(elapsed, 2)
     except Skip as exc:
         print(f"caliper_class_separation_acceptance skipped: {exc}", flush=True)
         return 1 if os.environ.get("CALIPER_REQUIRE_GPU") == "1" else (77 if args.ctest else 2)

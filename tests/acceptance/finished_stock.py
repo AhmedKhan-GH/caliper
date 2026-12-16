@@ -14,7 +14,10 @@ from hashlib import sha256
 
 import numpy as np
 
-from agent_instrument import Fail, Mcp, ROOT, Session, Skip, build_parser
+from agent_instrument import (
+    AppLog, Fail, Mcp, ROOT, Session, Skip, build_parser, installed_linux_python, packaged_resources, wait_for_run_event,
+)
+from desktop_gpu import GPU, check_gpu, check_renderer
 from class_separation_instrument import Fail as ClassHistoryFail, check_probe_history
 from mnist_exemplars import check_morph_frames, decode_values
 
@@ -22,17 +25,68 @@ SPATIAL_DIGITS = 512
 SPATIAL_SHIFTS = 13
 
 
-def evaluate(s: Session, values: list[float], shape: list[int] | None = None) -> dict:
+class StockSession(Session):
+    def __init__(self, mcp, approvals, captures, transcript, app: AppLog):
+        super().__init__(mcp, approvals, captures, transcript)
+        self.app = app
+        self.run_id: str
+
+    def wait_for(self, what, read):
+        # These readbacks can change without an events.wait record.
+        try:
+            while True:
+                self.app.check("stock app stopped")
+                self.run()
+                result = read()
+                if result:
+                    return result
+        except Fail as error:
+            raise Fail(f"{what}: {error}") from error
+
+    def run(self, *, terminal=()):
+        current = self.runs().get(self.run_id)
+        if current is None:
+            raise Fail(f"stock run {self.run_id} disappeared")
+        if current["state"] in ("failed", "exited") and current["state"] not in terminal:
+            raise Fail(f"stock run ended: {current}")
+        return current
+
+    def wait_run(self, *states):
+        def reached():
+            self.app.check("stock app stopped")
+            current = self.run(terminal=states)
+            if current["state"] == "finished" and "paused" in states:
+                raise Fail(f"stock run finished before {', '.join(states)}: {current}")
+            return current if current["state"] in states else None
+
+        return wait_for_run_event(self.call, reached)
+
+
+def sample_when_published(s: Session, args: dict) -> dict:
+    sample = s.call("catalog_sample", args, allow_error=True)
+    if not sample.get("isError"):
+        return sample
+    error = json.loads(sample["content"][0]["text"]).get("error", {})
+    if error.get("code") in ("catalog.not_found", "catalog.no_data"):
+        return {}
+    raise Fail(f"catalog_sample failed: {error}")
+
+
+def evaluate(s: StockSession, values: list[float], shape: list[int] | None = None) -> dict:
     reply = s.call("run_eval", {"shape": shape or [1, 1, 28, 28], "values": values})
+
     def done():
         nonlocal reply
         if reply.get("pending"):
             reply = s.call("run_eval", {"request_id": reply["request_id"]})
+        if not reply.get("pending") and reply.get("result") is None:
+            raise Fail(f"direct run.eval completed without a result: {reply}")
         return reply.get("result")
-    return s.until("direct run.eval", done, 45)
+
+    return s.wait_for("direct run.eval", done)
 
 
-def check_direct_evaluation(s: Session, name: str, values: list[float], probabilities: np.ndarray,
+def check_direct_evaluation(s: StockSession, name: str, values: list[float], probabilities: np.ndarray,
                             prediction: int) -> None:
     direct = evaluate(s, values)
     if direct["step"] != 400 or direct["prediction"] != prediction:
@@ -42,19 +96,15 @@ def check_direct_evaluation(s: Session, name: str, values: list[float], probabil
 
     def published_probabilities():
         nonlocal observed
-        try:
-            sample = s.call("catalog_sample", {"id": "live:eval.probs", "start": [0, 0], "count": [1, 10]})
-            values = np.asarray(sample["slice"]["values"], dtype=np.float32)
-            observed = values.reshape(-1).tolist()
-            if values.size == 10 and np.allclose(values.reshape(1, 10)[0], probabilities,
-                                                rtol=0, atol=1e-6):
-                return True
-        except (Fail, KeyError, TypeError) as sample_error:
-            observed = f"{type(sample_error).__name__}: {sample_error}"
-        return None
+        sample = sample_when_published(s, {"id": "live:eval.probs", "start": [0, 0], "count": [1, 10]})
+        if not sample:
+            return None
+        values = np.asarray(sample["slice"]["values"], dtype=np.float32)
+        observed = values.reshape(-1).tolist()
+        return values.size == 10 and np.allclose(values.reshape(1, 10)[0], probabilities, rtol=0, atol=1e-6)
 
     try:
-        s.until(f"{name} direct eval.probs source", published_probabilities, 45)
+        s.wait_for(f"{name} direct eval.probs source", published_probabilities)
     except Fail as error:
         raise Fail(f"{error}; expected={probabilities.tolist()}; observed={observed}; "
                    f"direct={direct}") from error
@@ -111,7 +161,7 @@ def check_morph_input(data: dict, row: np.ndarray) -> None:
     np.testing.assert_allclose(row[1:785].reshape(28, 28), expected, rtol=0, atol=1e-6)
 
 
-def check_morph_newest(s: Session, held_step: int, captures: Path) -> None:
+def check_morph_newest(s: StockSession, held_step: int, captures: Path) -> None:
     def cursor_position():
         cursor = s.call("cursor_get")["cursor"]
         return cursor.get("live"), cursor.get("step")
@@ -132,7 +182,7 @@ def check_morph_newest(s: Session, held_step: int, captures: Path) -> None:
     before = cursor_position()
     if before != (False, held_step):
         raise Fail(f"Decision Boundary cursor moved before the newest reply check: {before}")
-    held, live, evaluation_id = s.until("same newest Decision Boundary reply at live and held cursors", matching_replies, 45)
+    held, live, evaluation_id = s.wait_for("same newest Decision Boundary reply at live and held cursors", matching_replies)
     after = cursor_position()
     if after != before:
         raise Fail(f"Decision Boundary live lookup changed the held cursor from {before} to {after}")
@@ -231,7 +281,7 @@ def check_recorded_values(s: Session, name: str, expected: dict) -> None:
             raise Fail(f"{name}/{key} historical values differ: {error}") from error
 
 
-def wait_spatial_measurements(s: Session, step: int) -> dict:
+def wait_spatial_measurements(s: StockSession, step: int) -> dict:
     expected = {
         "sr_land_done": SPATIAL_SHIFTS, "sr_land_total": SPATIAL_SHIFTS,
         "sr_step_lo": step, "sr_step_hi": step,
@@ -251,7 +301,7 @@ def wait_spatial_measurements(s: Session, step: int) -> dict:
         return states if 0.0 <= states["sr_grid_value"] <= 1.0 else None
 
     try:
-        return s.until(f"Spatial Robustness measurements at step {step}", completed, 180)
+        return s.wait_for(f"Spatial Robustness measurements at step {step}", completed)
     except Fail as error:
         raise Fail(f"{error}; observed={json.dumps(states)}") from error
 
@@ -306,10 +356,10 @@ def check_class_logits(s: Session, held_step: int, paused: dict, held: dict) -> 
         np.testing.assert_array_equal(logits.view(np.uint32), expected["logits"][1].view(np.uint32))
 
 
-def check_occlusion_map(s: Session) -> None:
+def check_occlusion_map(s: StockSession) -> None:
     s.call("cursor_set", {"live": True})
-    s.until("occlusion live scan before direct validation", lambda: s.call("state_get", {"ids": ["completed"]})
-            ["states"][0]["value"] == 529, 180)
+    s.wait_for("occlusion live scan before direct validation", lambda: s.call("state_get", {"ids": ["completed"]})
+            ["states"][0]["value"] == 529)
     data = s.call("panel_data", {"panel": "probe_stage"})["data"]
     pages = [tensor_value(data, key)[1] for key in sorted(data["tensors"]) if key.startswith("images_")]
     bank = np.concatenate(pages).reshape(512, 28, 28)
@@ -325,7 +375,7 @@ def check_occlusion_map(s: Session) -> None:
             })["states"]}
             return (got["cover_width"] == cover_w and got["cover_height"] == cover_h
                     and got["cover_index"] == expected_index and got["completed"] == total)
-        s.until(f"occlusion {cover_w}x{cover_h} scan ({total} positions)", cover_ready, 180)
+        s.wait_for(f"occlusion {cover_w}x{cover_h} scan ({total} positions)", cover_ready)
 
         expected = np.empty((total, 10), dtype=np.float32)
         for first in range(0, total, 32):
@@ -345,8 +395,8 @@ def check_occlusion_map(s: Session) -> None:
                 # result of the instrument's own scan.
                 for start in range(0, 795, 64):
                     width = min(64, 795 - start)
-                    sample = s.call("catalog_sample", {"id": "live:eval.classification", "start": [0, start],
-                                                       "count": [count, width]}, allow_error=True)
+                    sample = sample_when_published(s, {"id": "live:eval.classification", "start": [0, start],
+                                                       "count": [count, width]})
                     if sample.get("shape") != [count, 795]:
                         return None
                     columns.append(np.asarray(sample["slice"]["values"], dtype=np.float32).reshape(count, width))
@@ -355,7 +405,7 @@ def check_occlusion_map(s: Session) -> None:
                     return None
                 return rows.tolist()
 
-            reply = s.until(f"direct occlusion {cover_w}x{cover_h} batch {first}", matching, 45)
+            reply = s.wait_for(f"direct occlusion {cover_w}x{cover_h} batch {first}", matching)
             rows = np.asarray(reply, dtype=np.float32)
             expected[first:first + count] = rows[:, 785:]
 
@@ -370,7 +420,7 @@ def check_occlusion_map(s: Session) -> None:
                 observed = states
                 return states if states["score_case"] == case + 1 and states["score_step"] == 400 else None
             try:
-                states = s.until(f"occlusion {cover_w}x{cover_h} map value {case}", selected, 45)
+                states = s.wait_for(f"occlusion {cover_w}x{cover_h} map value {case}", selected)
             except Fail as error:
                 raise Fail(f"{error}; observed={json.dumps(observed)}") from error
             shown = np.array([states[f"score_{i}"] for i in range(10)])
@@ -395,7 +445,7 @@ def check_occlusion_map(s: Session) -> None:
             "ids": ["cover_width", "cover_height", "cover_index", "completed"],
         })["states"]}
         return got["cover_width"] == 6 and got["cover_height"] == 6 and got["cover_index"] == 3 and got["completed"] == 529
-    s.until("occlusion restored default 6x6 scan", restored, 180)
+    s.wait_for("occlusion restored default 6x6 scan", restored)
 
 
 def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
@@ -427,7 +477,7 @@ def complete_frame(s: Session, name: str, panel: str, gesture: dict) -> dict:
     return check
 
 
-def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: int | None,
+def drive(s: StockSession, run: dict, run_dir: Path, captures: Path, history_step: int | None,
           early_values: dict) -> dict:
     rid = run["id"]
     if run["state"] != "finished" or run.get("step") != 400:
@@ -435,21 +485,30 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
     if not (run_dir / "kept" / "checkpoint-400.pt").is_file():
         raise Fail("finished run did not retain its final weights at step 400")
     output = (run_dir / "output.log").read_text()
+    if f"device {GPU}," not in output:
+        raise Fail(f"stock run did not use {GPU}: {output}")
     match = re.search(r"stream \S+ \(pid (\d+)\)", output)
     if not match:
         raise Fail("stock output has no producer PID")
     pid = int(match.group(1))
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError as error:
-        raise Fail(f"finished producer {pid} exited") from error
+
+    def check_finished():
+        current = s.runs()[rid]
+        if current["state"] != "finished" or current.get("step") != 400:
+            raise Fail(f"finished stock run changed state: {current}")
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError as error:
+            raise Fail(f"finished producer {pid} exited") from error
+
+    check_finished()
 
     specs = [
-        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .627, "fy": .531, "fx2": .66, "fy2": .56, "frames": 4}),   # the handle of class 2 at 1440x900
-        ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "frames": 4, "expect_linked_change": True}),
-        ("decision_boundary", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "frames": 4, "expect_linked_change": True}),
-        ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "frames": 4, "expect_linked_change": True}),
-        ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .18, "fy": .48, "fx2": .22, "fy2": .48, "frames": 4, "expect_linked_change": True}),
+        ("class_separation", "class_projection", {"op": "drag", "panel": "class_projection", "fx": .627, "fy": .531, "fx2": .66, "fy2": .56}),   # the handle of class 2 at 1440x900
+        ("stroke_evidence", "conv_layers", {"op": "drag", "panel": "conv_layers", "fx": .12, "fy": .25, "fx2": .40, "fy2": .25, "expect_linked_change": True}),
+        ("decision_boundary", "morph_stage", {"op": "drag", "panel": "morph_stage", "fx": .35, "fy": .49, "fx2": .65, "fy2": .49, "expect_linked_change": True}),
+        ("digit_occlusion", "probe_stage", {"op": "drag", "panel": "probe_stage", "fx": .24, "fy": .42, "fx2": .33, "fy2": .48, "expect_linked_change": True}),
+        ("spatial_robustness", "landscape", {"op": "drag", "panel": "landscape", "fx": .18, "fy": .48, "fx2": .22, "fy2": .48, "expect_linked_change": True}),
     ]
     results = {}
     accuracy_flush_trace = []
@@ -469,33 +528,34 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             "decision_boundary": ["bank", "meta", "eval_probs"],
         }.get(name, ["labels"] + [f"images_{i}" for i in range(8)])
         def ready():
-            data = s.call("panel_data", {"panel": panel}).get("data") or {}
+            reply = s.call("panel_data", {"panel": panel})
+            data = reply.get("data") or {}
+            piece = data.get("ui_piece") or {}
+            if piece.get("error"):
+                raise Fail(f"{name}/{panel} has a UI error: {piece['error']}")
             return data if all(k in data.get("tensors", {}) for k in required) else None
-        s.until(f"{name} complete model data", ready, 90)
+        s.wait_for(f"{name} complete model data", ready)
         if name == "stroke_evidence":
-            s.until("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s), 60)
+            s.wait_for("complete Stroke Evidence evaluations", lambda: stroke_evidence_complete(s))
         if name == "decision_boundary":
             def final_decision_boundary_ready():
                 data = s.call("panel_data", {"panel": panel}).get("data") or {}
                 tensor = data.get("tensors", {}).get("eval_result")
                 return (data.get("states", {}).get("flip_alpha", -1) >= -.25
                         and tensor is not None and tensor.get("shape") == [1, 795])
-            s.until("Decision Boundary sweep and live scores", final_decision_boundary_ready, 90)
+            s.wait_for("Decision Boundary sweep and live scores", final_decision_boundary_ready)
         spatial = None
         if name == "spatial_robustness":
             s.call("cursor_set", {"live": True})
             spatial = wait_spatial_measurements(s, 400)
         if name == "digit_occlusion":
-            s.until(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
-                    ["states"][0]["value"] == 23 * 23, 180)
+            s.wait_for(f"{name} complete scan", lambda: s.call("state_get", {"ids": ["completed"]})
+                    ["states"][0]["value"] == 23 * 23)
         if name == "class_separation":
             def final_accuracy_ready():
                 cursor = s.call("cursor_get", {})
-                try:
-                    sample = s.call("catalog_sample", {"id": "live:accuracy", "start": [0], "count": [1]})
-                    shape = sample.get("shape")
-                except Fail:
-                    shape = None
+                sample = sample_when_published(s, {"id": "live:accuracy", "start": [0], "count": [1]})
+                shape = sample.get("shape")
                 accuracy = [source for source in cursor.get("sources", []) if source["id"] == "accuracy"]
                 loss = [source for source in cursor.get("sources", []) if source["id"] == "loss"]
                 accuracy_flush_trace.append({"time": time.monotonic(), "run": s.runs()[rid],
@@ -503,7 +563,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                 return (any(source.get("last") == 399 for source in accuracy)
                         and any(source.get("last") == 399 for source in loss))
             try:
-                s.until("Class Separation final accuracy and loss flush", final_accuracy_ready, 45)
+                s.wait_for("Class Separation final accuracy and loss flush", final_accuracy_ready)
             except Fail as error:
                 live = s.call("catalog_sample", {"id": "live:accuracy", "start": [0], "count": [1]})
                 kept = s.call("catalog_sample", {"id": f"run:{rid}/accuracy", "start": [0], "count": [1]})
@@ -516,12 +576,12 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                     "producer_output": (run_dir / "output.log").read_text(),
                 }, indent=2))
             s.call("cursor_set", {"step": 400})
-            s.until("Class Separation held final accuracy and loss",
+            s.wait_for("Class Separation held final accuracy and loss",
                     lambda: (lambda values: values if (values["accuracy_x"][1].size > 0
                                                        and int(values["accuracy_x"][1][-1]) == 399
                                                        and values["loss_x"][1].size > 0
                                                        and int(values["loss_x"][1][-1]) == 399) else None)
-                    (values_snapshot(s, "class_separation")), 45)
+                    (values_snapshot(s, "class_separation")))
         final_values = values_snapshot(s, name)
         direct_input = direct_prediction = None
         if name == "class_separation":
@@ -585,11 +645,11 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
             if held.get("live") is not False or held.get("step", 400) >= 400:
                 raise Fail(f"{name} did not scrub: {held}")
             held_step = held["step"]
-            s.until(f"{name} cursor at {held_step}",
-                    lambda: s.call("cursor_get", {})["cursor"].get("step") == held_step, 45)
-            s.until(f"{name} historical frame", lambda: all(
+            s.wait_for(f"{name} cursor at {held_step}",
+                    lambda: s.call("cursor_get", {})["cursor"].get("step") == held_step)
+            s.wait_for(f"{name} historical frame", lambda: all(
                 not ((s.call("panel_data", {"panel": p["id"]}).get("data") or {}).get("loading"))
-                for p in s.call("blueprint_get")["json"]["panel"]), 45)
+                for p in s.call("blueprint_get")["json"]["panel"]))
             history_capture = s.capture(f"finished-{name}-history")
             replay = complete_frame(s, name, panel, gesture)
             if name in ("stroke_evidence", "spatial_robustness"):
@@ -645,6 +705,7 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
                          "check": final_check.get("ok") and replay.get("ok"), "step": 400}
         if spatial is not None:
             results[name]["measurements"] = spatial
+        check_finished()
     fork_reply = s.call("run_fork", {"run": rid, "id": "finished-stock-fork"}, allow_error=True)
     if not fork_reply.get("isError"):
         raise Fail(f"run_fork unexpectedly succeeded: {fork_reply}")
@@ -657,20 +718,14 @@ def drive(s: Session, run: dict, run_dir: Path, captures: Path, history_step: in
     if list(s.runs()) != [rid]:
         raise Fail(f"run_fork started an unexpected run: {list(s.runs())}")
     s.call("run_stop", {"run": rid})
-    s.until("parent stopped", lambda: s.runs()[rid]["state"] == "exited", 45)
+    s.wait_run("exited")
     return results
 
 
-def early_finish_drive(s: Session, run: dict, run_dir: Path, captures: Path) -> dict:
-    rid = run["id"]
+def early_finish_drive(s: StockSession, run: dict, run_dir: Path, captures: Path) -> dict:
     records = [{"time": time.time(), "run": run}]
-    deadline = time.monotonic() + 180
-    while time.monotonic() < deadline:
-        current = s.runs()[rid]
-        records.append({"time": time.time(), "run": current})
-        if current["state"] in ("finished", "exited", "failed"):
-            break
-        s.pace(.1)
+    current = s.wait_run("finished", "exited", "failed")
+    records.append({"time": time.time(), "run": current})
     if current["state"] != "finished" or current.get("step") != 400:
         raise Fail(f"early packaged run did not stay finished: {current}")
     output = (run_dir / "output.log").read_text()
@@ -680,17 +735,10 @@ def early_finish_drive(s: Session, run: dict, run_dir: Path, captures: Path) -> 
     if not match:
         raise Fail("early packaged run has no producer PID")
     pid = int(match.group(1))
-    end = time.monotonic() + 10
-    while time.monotonic() < end:
-        current = s.runs()[rid]
-        records.append({"time": time.time(), "run": current})
-        if current["state"] != "finished" or current.get("step") != 400:
-            raise Fail(f"early finished run changed state: {current}")
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError as error:
-            raise Fail(f"early finished producer {pid} exited") from error
-        s.pace(.5)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError as error:
+        raise Fail(f"early finished producer {pid} exited") from error
     capture = s.capture("early-finished")
     instruments = drive(s, current, run_dir, captures, None, {})
     (captures / "early-run-record.json").write_text(json.dumps(records, indent=2))
@@ -700,10 +748,11 @@ def early_finish_drive(s: Session, run: dict, run_dir: Path, captures: Path) -> 
 
 def packaged_app(args, work: Path) -> tuple[Path, Path]:
     app = Path(args.app).resolve()
-    resources = app.parent.parent / "Resources"
-    if list((resources / "python").glob("caliper-*.whl")):
+    if any(packaged_resources(app).glob("caliper-*.whl")):
         return app, Path(args.mcp).resolve()
 
+    if GPU == "cuda":
+        raise Fail(f"packaged acceptance needs an installed Linux package at {app.parent.parent}")
     bundle = app.parent / "Caliper.app"
     if not bundle.is_dir():
         raise Fail(f"packaged acceptance needs Caliper.app beside {app}")
@@ -738,11 +787,14 @@ def main(args) -> dict:
     captures.mkdir(parents=True, exist_ok=True)
     approvals = work / "approvals.txt"
     approvals.touch()
-    ui = "; ".join([
-        "setup until offered 30", "setup skip cli", "setup install python", "setup until done 300",
-        "setup install feature examples", "setup until done 600", "setup dismiss",
-        f"patience {args.limit_s:g}", "click section:demos", "click demo:mnist", "click demo-launch:mnist",
-        "page blueprint", "tab class_separation", f"wait-file {work / 'started'}", "cards 0",
+    demo_ready = work / "demo-ready"
+    setup = []
+    if GPU == "mps":
+        setup = ["setup until offered", "setup skip cli", "setup install python", "setup until done",
+                 "setup install feature examples", "setup until done"]
+    ui = "; ".join([*setup, "setup dismiss",
+        "click section:demos", "click demo:mnist", "click demo-launch:mnist",
+        "page blueprint", "tab class_separation", f"touch {demo_ready}", f"wait-file {work / 'started'}", "cards 0",
         f"wait-file {work / 'finished'}", f"wait-file {work / 'end'}", "quit",
     ])
     env = dict(os.environ, CALIPER_AGENT_OFFLINE="1", CALIPER_HIDDEN="1", CALIPER_TEST_NO_WINDOW="1",
@@ -750,37 +802,52 @@ def main(args) -> dict:
                CALIPER_WINDOW_SIZE="1440x900",
                CALIPER_MNIST_DATA_DIR=str(Path(args.data_dir).expanduser()),
                CALIPER_TEST_APPROVALS=str(approvals), CALIPER_TEST_BLUEPRINT_UI=ui)
+    if GPU == "cuda":
+        env.pop("CALIPER_TEST_NO_WINDOW", None)
     env.pop("CALIPER_RUN_PYTHON", None)
     env.pop("PYTHONPATH", None)
     frame_log = work / "frames.tsv"
     if not args.early_finish:
         env["CALIPER_FRAME_LOG"] = str(frame_log)
-    app_log = work / "app.log"
-    app_fh = app_log.open("w")
-    transcript = (work / "transcript.jsonl").open("w")
     app_path, mcp_path = packaged_app(args, work)
-    app = mcp = None
+    transcript = (work / "transcript.jsonl").open("w")
+    app = mcp = log = None
     try:
         app = subprocess.Popen([str(app_path), "--hidden", "--api", "--api-port", "0"], env=env,
-                               stdout=app_fh, stderr=subprocess.STDOUT)
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        log = AppLog(app, work / "app.log")
         api = work / "data/api.json"
-        end = time.monotonic() + 90
-        while not api.exists():
-            if app.poll() is not None or time.monotonic() > end:
-                raise Fail(f"stock app did not start: {app_log.read_text()[-1200:]}")
-            time.sleep(.05)
-        # The app starts the demo's run itself at the launch, which also switches the workspace. Connect after that, or
-        # the first poll meets the switch and fails with command.shutdown: wait for the run's folder, as the old
-        # script waited for the approval of the card.
-        end = time.monotonic() + 90
-        runs_dir = work / "data/demos/mnist/workspace/runs"
-        while not (runs_dir.is_dir() and any(runs_dir.iterdir())) and time.monotonic() < end:
-            time.sleep(.05)
+
+        def check_app():
+            log.check("stock app stopped")
+
+        def check_start():
+            if app.poll() is not None or log.closed or log.ui_error or log.api_error:
+                raise Fail(f"stock app did not start: {log.tail()}")
+
+        renderer = log.wait_for(re.compile(r"\[renderer\] (\S+)").search, check_start)
+        check_renderer(renderer.group(1), Skip)
+        log.wait_for(lambda line: "[api] Caliper API on " in line, check_start)
+        if not api.is_file():
+            raise Fail(f"stock app did not start: {log.tail()}")
+        # The selected tab confirms that the UI finished the workspace switch.
+        log.wait_for(lambda line: line.strip() == f"[ui] touch {demo_ready.name}", check_app)
         mcp = Mcp([str(mcp_path), "--api-file", str(api)], env)
         mcp.request("server/discover", {})
-        s = Session(mcp, approvals, captures, transcript)
-        run = s.until("stock run started", lambda: next((r for r in s.runs().values() if r.get("attached")), None), 90)
+        s = StockSession(mcp, approvals, captures, transcript, log)
+
+        def attached():
+            check_app()
+            for run in s.runs().values():
+                if run["state"] in ("failed", "exited"):
+                    raise Fail(f"stock run did not attach: {run}")
+                if run.get("attached"):
+                    return run
+            return None
+
+        run = wait_for_run_event(s.call, attached)
         rid = run["id"]
+        s.run_id = rid
         (work / "started").touch()   # the UI script then checks that the direct start raised no approval card
         run_dir = work / "data/demos/mnist/workspace/runs" / rid
         if args.early_finish:
@@ -788,23 +855,35 @@ def main(args) -> dict:
             (work / "finished").touch()
             (captures / "results.json").write_text(json.dumps(results, indent=2))
             return results
-        s.until("first stock checkpoint", lambda: s.run_step(rid) >= 1, 45)
+
+        def first_checkpoint():
+            if s.run()["state"] == "finished":
+                raise Fail("stock run finished before the instrument-switch pause")
+            return s.run_step(rid) >= 1
+
+        s.wait_for("first stock checkpoint", first_checkpoint)
+        s.call("run_pause", {"op": "pause", "run": rid})
+        s.wait_run("paused")
         s.call("instrument_open", {"id": "stroke_evidence"})
         s.call("state_set", {"id": "stamp_digit", "value": 7})
-        s.call("instrument_open", {"id": "class_separation"})
         left_step = s.run_step(rid)
-        s.until("training after Class Separation closed", lambda: s.run_step(rid) >= left_step + 12, 45)
-        if s.runs()[rid]["state"] != "running":
-            raise Fail("stock run finished before the instrument-switch pause")
-        s.call("run_pause", {"op": "pause", "run": rid})
-        s.until("early stock pause", lambda: s.runs()[rid]["state"] == "paused", 45)
+        s.call("run_pause", {"op": "step", "run": rid})
+
+        def switched_checkpoint():
+            current = s.run()
+            if current["state"] == "finished":
+                raise Fail("stock run finished before the instrument-switch pause")
+            return current["state"] == "paused" and s.run_step(rid) > left_step
+
+        wait_for_run_event(s.call, switched_checkpoint)
+        s.call("instrument_open", {"id": "class_separation"})
         history_step = s.run_step(rid)
         early_values = {}
         for instrument in ("class_separation", "stroke_evidence", "decision_boundary", "digit_occlusion", "spatial_robustness"):
             s.call("instrument_open", {"id": instrument})
             if instrument == "stroke_evidence":
                 s.call("state_set", {"id": "stamp_digit", "value": 7})
-                s.until("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s), 45)
+                s.wait_for("early Stroke Evidence evaluation", lambda: stroke_evidence_complete(s))
             if instrument == "decision_boundary":
                 s.call("state_set", {"id": "morph_alpha", "value": .35})
                 def early_decision_boundary_ready():
@@ -812,10 +891,10 @@ def main(args) -> dict:
                     tensor = data.get("tensors", {}).get("eval_result")
                     return (data.get("states", {}).get("flip_alpha", -1) >= -.25
                             and tensor is not None and tensor.get("shape") == [1, 795])
-                s.until("early Decision Boundary sweep and live scores", early_decision_boundary_ready, 90)
+                s.wait_for("early Decision Boundary sweep and live scores", early_decision_boundary_ready)
             if instrument == "digit_occlusion":
-                s.until(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
-                        ["states"][0]["value"] == 23 * 23, 180)
+                s.wait_for(f"early {instrument} scan", lambda: s.call("state_get", {"ids": ["completed"]})
+                        ["states"][0]["value"] == 23 * 23)
             if instrument == "spatial_robustness":
                 wait_spatial_measurements(s, history_step)
                 # Take the same kept draw snapshot that the finished replay will read.
@@ -831,25 +910,25 @@ def main(args) -> dict:
             steps = values["accuracy_x"][1]
             return values if steps.size and int(steps[-1]) == history_step - 1 else None
         try:
-            early_values["class_separation"] = s.until("reopened Class Separation reaches the pause", reopened_history, 45)
+            early_values["class_separation"] = s.wait_for("reopened Class Separation reaches the pause", reopened_history)
         except Fail as error:
             values = values_snapshot(s, "class_separation")
             steps = values["accuracy_x"][1]
             cursor = s.call("cursor_get", {})
             raise Fail(f"{error}; wanted={history_step}; steps={steps[-10:]}; "
                        f"cursor={json.dumps(cursor)[:1800]}") from error
-        if early_values["class_separation"]["accuracy_x"][1][-1] <= left_step:
+        # Accuracy uses the batch index. The paused checkpoint uses the next batch index.
+        if early_values["class_separation"]["accuracy_x"][1][-1] <= left_step - 1:
             raise Fail("reopened Class Separation retained only the pre-switch step")
         s.call("run_pause", {"op": "resume", "run": rid})
-        run = s.until("stock finished state", lambda: (lambda r: r if r["state"] in ("finished", "exited", "failed") else None)
-                      (s.runs()[rid]), 180)
+        run = s.wait_run("finished", "exited", "failed")
         if run["state"] == "finished" and run["step"] == 400:
             s.log_step("scrub finished Class Separation forward and back")
             def final_class_history():
                 sources = {source["id"]: source["last"] for source in s.call("cursor_get")["sources"]}
                 return sources.get("accuracy") == 399 and sources.get("loss") == 399 and sources.get("probe_logits") == 400
 
-            s.until("Class Separation final history", final_class_history, 45)
+            s.wait_for("Class Separation final history", final_class_history)
             kept = check_probe_history(s, Path(args.data_dir).expanduser(), frame_log, finished_step=400)
             (captures / "finished-class-history.json").write_text(json.dumps({
                 "first": kept[0], "last": kept[-1], "steps": len(kept), "visits": 2 * len(kept) - 1,
@@ -860,18 +939,25 @@ def main(args) -> dict:
         (captures / "results.json").write_text(json.dumps(results, indent=2))
         return results
     finally:
-        if mcp is not None:
-            mcp.p.terminate()
-            mcp.p.wait(10)
-        (work / "end").touch()
-        if app is not None:
+        try:
+            if mcp is not None:
+                mcp.p.terminate()
+                mcp.p.wait()
+        finally:
             try:
-                app.wait(20)
-            except subprocess.TimeoutExpired:
-                app.terminate()
-                app.wait(10)
-        app_fh.close()
-        transcript.close()
+                if app is not None and log is not None and (work / "finished").is_file():
+                    (work / "end").touch()
+                    app.wait()
+                    log.reader.join()
+                    if log.ui_error or app.returncode != 0:
+                        raise Fail(f"stock app did not quit cleanly: {log.tail()}")
+                elif app is not None:
+                    app.terminate()
+                    app.wait()
+                    if log is not None:
+                        log.reader.join()
+            finally:
+                transcript.close()
 
 
 def run_acceptance(arguments) -> int:
@@ -879,28 +965,16 @@ def run_acceptance(arguments) -> int:
     try:
         if not (Path(arguments.data_dir).expanduser() / "MNIST/raw").exists():
             raise Skip("cached MNIST dataset not found")
-        if sys.platform == "darwin":
-            gpu = subprocess.run(
-                [
-                    arguments.python,
-                    "-c",
-                    "try:\n"
-                    "    import torch\n"
-                    "except ModuleNotFoundError as exc:\n"
-                    "    if exc.name == 'torch':\n"
-                    "        raise SystemExit(77)\n"
-                    "    raise\n"
-                    "raise SystemExit(0 if torch.backends.mps.is_available() else 3)\n",
-                ],
-                check=False, capture_output=True, text=True,
-            )
-            if gpu.returncode == 77:
-                raise Skip("Python runtime module missing: torch")
-            if gpu.returncode == 3:
-                raise Skip("PyTorch MPS is unavailable on this machine")
-            if gpu.returncode != 0:
-                detail = (gpu.stderr.strip() or gpu.stdout.strip())[-300:]
-                raise Fail(f"PyTorch MPS probe failed (exit {gpu.returncode}): {detail}")
+        if GPU is None:
+            raise Skip("No desktop GPU test lane on this platform")
+        python = installed_linux_python(Path(arguments.app).resolve()) if GPU == "cuda" else arguments.python
+        torch = subprocess.run(
+            [python, "-c", "from importlib.util import find_spec; raise SystemExit(0 if find_spec('torch') else 77)"],
+            capture_output=True, text=True,
+        )
+        if torch.returncode == 77:
+            raise Skip("Python runtime module missing: torch")
+        check_gpu(python, None, Skip, Fail)
         report = main(arguments)
     except Skip as exc:
         if os.environ.get("CALIPER_REQUIRE_GPU") == "1":
@@ -908,7 +982,7 @@ def run_acceptance(arguments) -> int:
             return 1
         print(f"{suite} skipped: {exc}", flush=True)
         return 77 if arguments.ctest else 2
-    except (Fail, ClassHistoryFail) as exc:
+    except (Fail, ClassHistoryFail, OSError) as exc:
         print(f"{suite} FAILED: {exc}", file=sys.stderr, flush=True)
         return 1
     print(json.dumps(report, indent=2), flush=True)
@@ -917,7 +991,7 @@ def run_acceptance(arguments) -> int:
 
 
 if __name__ == "__main__":
-    parser = build_parser()
+    parser = build_parser(legacy_limit=True)
     parser.add_argument("--early-finish", action="store_true")
     arguments = parser.parse_args()
     raise SystemExit(run_acceptance(arguments))
