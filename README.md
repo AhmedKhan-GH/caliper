@@ -168,7 +168,9 @@ Select a digit to see its 28 by 28 pixel image and class scores. Select **Trail*
 
 #### Stroke Evidence
 
-Stroke Evidence evaluates live model inputs that you draw, erase, or stamp on a 28 by 28 pixel pad. Live evaluation uses `history = 0`, thus panels always show the newest reply while cached `run.eval` replies preserve their evaluated step. The pad queues new edits and discards an older reply if newer input arrives. Accepted replies update the linked panels with class probabilities and the responses of `conv1`, `conv2`, `pool1`, `fc1`, and `fc2`. The Stroke Evidence map shows the target class probability at each position of the gray square.
+Draw, erase, or stamp a digit on the 28 by 28 pixel pad. One model request supplies the prediction, layer activations, and evidence map at the same model step. The map shows the probability of the selected class at each position of a gray square. The last complete result stays visible while the next result is pending.
+
+Move the cursor to see a retained result. Each evaluation source uses `history = 64`. Live evaluation requires `eval_full_occlude` support from the model and the connection. If support is absent, Caliper App keeps the ink and shows “This model cannot show live stroke evidence. Your drawing is still here.”
 
 <p align="center">
   <img src="docs/assets/readme/stroke-evidence.webp" width="100%" alt="Stroke Evidence at step 400. With the brush still on a partial 7, the model predicts 7 with 95.2 percent probability. The other panels show the layer activations and evidence map.">
