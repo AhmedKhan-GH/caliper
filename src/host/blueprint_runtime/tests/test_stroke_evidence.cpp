@@ -1089,6 +1089,19 @@ TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a ca
         for (const auto& panel : bp.panels) CHECK(runtime.ui_panel_output(panel.id)->published);
         return true;
     });
+
+    const auto refusal_generation = runtime.blueprint_generation();
+    const auto refusal = cb::CommandResult::failure("", cb::Error("run.not_attached", "No script is attached.", ""));
+    runtime.note_command_result(group.pad, "run.eval", refusal, refusal_generation);
+    runtime.note_command_result(group.evidence, "run.eval", refusal, refusal_generation);
+    runtime.note_command_result("conv_layers", "run.eval", refusal, refusal_generation);
+    REQUIRE(runtime.command_refusals().size() == 3);
+
+    runtime.set_instrument_state(&values, nullptr);
+    const auto refusals = runtime.command_refusals();
+    CHECK(refusals.count(group.pad) == 0);
+    CHECK(refusals.count(group.evidence) == 0);
+    CHECK(refusals.count("conv_layers") == 1);
 }
 
 TEST_CASE("Stroke Evidence changes Square on a retained pair before the first pad edit") {

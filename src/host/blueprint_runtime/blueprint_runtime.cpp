@@ -2869,7 +2869,9 @@ struct BlueprintRuntime::UiPanelStates {
 #ifndef __EMSCRIPTEN__
         if (stroke) {
             command_notices.erase(stroke->bindings.pad);
+            command_refusals.erase(stroke->bindings.pad);
             command_notices.erase(stroke->bindings.evidence);
+            command_refusals.erase(stroke->bindings.evidence);
         }
         stroke.reset();
         checked_stroke = false;
