@@ -168,8 +168,32 @@ public:
           known_blueprint_(std::move(known_blueprint)), known_frame_(std::move(known_frame)) {}
 
     json write() const override {
-        if (!pinned_blueprint_) return page_snapshot_json(snapshot_);
+        const bool has_text_values = snapshot_.frame && !snapshot_.frame->kept_values.empty();
+        if (!pinned_blueprint_ && !has_text_values) return page_snapshot_json(snapshot_);
         PageSnapshot snapshot = snapshot_;
+        if (pinned_blueprint_) finish_programs(snapshot);
+        // History can replace a bound text value at the same step without a panel change.
+        // Hash the bytes of the captured tensors off the frame thread, before the final comparison.
+        if (has_text_values) {
+            Mix m;
+            m.str(snapshot.frame_version);
+            for (const auto& [source, step, value] : snapshot.frame->kept_values) {
+                m.str(source);
+                m.i64(step);
+                m.u64(static_cast<std::uint64_t>(value.dtype()));
+                m.u64(value.shape().size());
+                for (const auto dim : value.shape()) m.i64(dim);
+                m.u64(value.nbytes());
+                m.bytes(value.data(), value.nbytes());
+            }
+            snapshot.frame_version = m.hex();
+        }
+        if (snapshot.frame_version == known_frame_) snapshot.frame.reset();
+        return page_snapshot_json(snapshot);
+    }
+
+private:
+    void finish_programs(PageSnapshot& snapshot) const {
         const bool has_resources = snapshot.frame && !snapshot.frame->resources.empty();
         const PieceLibrary& library = PieceLibrary::builtin();
         const blueprint::Blueprint& bp = *pinned_blueprint_;
@@ -232,11 +256,8 @@ public:
             }
         }
         if (has_resources) finish_snapshot_resources(snapshot, bp, programs);
-        if (snapshot.frame_version == known_frame_) snapshot.frame.reset();
-        return page_snapshot_json(snapshot);
     }
 
-private:
     const PageSnapshot snapshot_;
     const std::string workspace_;
     const std::shared_ptr<const blueprint::Blueprint> pinned_blueprint_;
@@ -406,6 +427,10 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     for (auto& [kept, version] : history.resources_at(c.program_pins, at_step))
         resources.push_back({std::move(kept), std::move(version)});
     const bool has_resources = !resources.empty();
+    std::vector<SnapshotKeptValue> text_values;
+    for (const std::string& source : c.text_sources)
+        if (auto v = history.at(source, chain.cursor_step); v && v->second.sample_rate_hz() == 0)
+            text_values.push_back({source, v->first, std::move(v->second)});
     RunControl* control = run_control.load();
     std::optional<RunState> run_state;
     json progress;
@@ -467,7 +492,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
     }
     snap.frame_version = probe.hex();
     const std::string known_frame = str_arg(args, "known_frame");
-    if (!has_resources && known_frame == snap.frame_version) {
+    if (!has_resources && text_values.empty() && known_frame == snap.frame_version) {
         if (!snap.blueprint_text) return CommandOutput::ok(page_snapshot_json(snap));
     } else {
         PageFrame f;
@@ -520,8 +545,7 @@ CommandOutput Session::Impl::page_snapshot(const CommandContext& ctx) {
         f.page_live = page_live;
         f.kept_steps = std::move(kept);
         f.resources = std::move(resources);
-        for (const std::string& source : c.text_sources)
-            if (auto v = history.at(source, chain.cursor_step)) f.kept_values.push_back({source, v->first, v->second});
+        f.kept_values = std::move(text_values);
         f.run_state = std::move(run_state);
         f.progress = std::move(progress);
         f.load_state = std::move(load_state);

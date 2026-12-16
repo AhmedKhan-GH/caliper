@@ -332,6 +332,44 @@ TEST_CASE("page.snapshot gives the open instrument and leaves out the parts that
     CHECK(edited.frame);
 }
 
+TEST_CASE("page.snapshot sends a replacement at the same step for a source used only in bound text") {
+    Fixture f("page_snapshot_text");
+    ok(*f.s, "blueprint.set_text", {{"text", std::string(kInstrument) + R"toml(
+[[source]]
+id = "live_scalar"
+catalog = "live:metric.scalar"
+[[panel]]
+id = "summary"
+primitive = "text"
+options = { format = "Loss {loss:.2f}", fields = { loss = "live_scalar" } }
+)toml"}});
+
+    StepHistory& history = f.s->history();
+    history.append("live:metric.scalar", 5, f32_tensor({1}, {1.75f}));
+    const PageSnapshot first = f.snapshot(json::object());
+    REQUIRE(first.frame);
+    REQUIRE(first.frame->kept_values.size() == 1);
+    CHECK(first.frame->kept_values[0].value.element(0) == 1.75);
+
+    history.append("live:metric.scalar", 5, f32_tensor({1}, {0.25f}));
+    const PageSnapshot changed = f.snapshot({{"known_blueprint", first.blueprint_version},
+                                             {"known_frame", first.frame_version}});
+    CHECK_FALSE(changed.blueprint_text);
+    CHECK(changed.frame_version != first.frame_version);
+    REQUIRE(changed.frame);
+    CHECK(changed.frame->cursor.step == first.frame->cursor.step);
+    CHECK(changed.frame->kept_steps == first.frame->kept_steps);
+    REQUIRE(changed.frame->kept_values.size() == 1);
+    const SnapshotKeptValue& loss = changed.frame->kept_values[0];
+    CHECK(loss.source == "live_scalar");
+    CHECK(loss.step == 5);
+    CHECK(loss.value.element(0) == 0.25);
+
+    const PageSnapshot same = f.snapshot({{"known_frame", changed.frame_version}});
+    CHECK(same.frame_version == changed.frame_version);
+    CHECK_FALSE(same.frame);
+}
+
 TEST_CASE("page.snapshot reads the live edge while the app cursor stays held") {
     Fixture f("page_snapshot_cursor_modes");
     blueprint::ParseResult parsed = blueprint::parse_toml(kInstrument);
