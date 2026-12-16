@@ -163,10 +163,17 @@ def stroke_events(frames):
     return press["frame"], move_frames[DRAG_STEPS], move_frames[-1], release["frame"], endpoint
 
 
-def check_lane(frames, initial_count, last_frame=None):
+def check_lane(frames, initial_count, last_frame=None, *, retained=None):
     """Check ordered admissions and the current and waiting ink on every frame."""
     revisions, requests, first_shown = {}, {}, {}
     previous_id = ""
+    # A stock tab return can restore the last training evaluation over a
+    # cleared pad. It belongs to the earlier lane, never to this stroke.
+    retained_id, retained_step = shown_result(retained) if retained else ("", None)
+    if retained_id and frames[0]["displayed"] == retained_id:
+        if any(frames[0]["raw"]) or frames[0]["active"] or frames[0]["waiting"] is not None:
+            raise ProofError("the stock tab return did not start with a cleared pad")
+        previous_id = retained_id
     previous_revision, previous_ink = frames[0]["revision"], frames[0]["raw"]
     count = initial_count
     outstanding = None
@@ -192,15 +199,17 @@ def check_lane(frames, initial_count, last_frame=None):
             first_shown[identity] = frame
             requests[identity]["step"] = step
             outstanding = None
-        elif identity and requests[identity]["step"] != step:
-            raise ProofError(f"frame {number}: a displayed result changed its model step")
+        elif identity:
+            expected_step = retained_step if identity == retained_id else requests[identity]["step"]
+            if expected_step != step:
+                raise ProofError(f"frame {number}: a displayed result changed its model step")
 
         if frame["submitted"] != count:
             if frame["submitted"] != count + 1 or outstanding or not active:
                 raise ProofError(f"frame {number}: more than one outstanding request")
-            if active["id"] in requests or active["revision"] != revision:
+            if active["id"] in requests or active["id"] == retained_id or active["revision"] != revision:
                 raise ProofError(f"frame {number}: submission did not use the newest accepted ink")
-            if previous_id and revisions[requests[previous_id]["revision"]]["raw"] == ink:
+            if previous_id in requests and revisions[requests[previous_id]["revision"]]["raw"] == ink:
                 raise ProofError(f"frame {number}: a duplicate ink revision was submitted")
             check_input(ink, active["input"])
             count += 1
@@ -211,7 +220,7 @@ def check_lane(frames, initial_count, last_frame=None):
         if active and any(active[key] != requests[outstanding][key] for key in ("revision", "square", "input")):
             raise ProofError(f"frame {number}: active evaluation changed its frozen request")
 
-        sent_revision = requests[outstanding or identity]["revision"] if outstanding or identity else None
+        sent_revision = requests.get(outstanding or identity, {}).get("revision")
         if any(ink) and sent_revision != revision:
             if waiting != revision or not outstanding:
                 raise ProofError(f"frame {number}: newest ink was lost or its dispatch was delayed")

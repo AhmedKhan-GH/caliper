@@ -48,6 +48,20 @@ class MotionProofTests(unittest.TestCase):
         self.assertEqual(list(submitted), ["zeta", "alpha"])
         self.assertEqual(list(shown), ["zeta", "alpha"])
 
+    def test_stock_return_cannot_count_the_retained_training_result(self):
+        retained = display(1, 3, 2, shown="training", step=25)
+        frames = [display(2, 0, 0, shown="training", step=25),
+                  display(3, 1, 1, request("first", 1), shown="training", step=25),
+                  display(4, 1, 1, shown="first")]
+        _, submitted, shown = check_lane(frames, 0, retained=retained)
+        self.assertEqual(list(submitted), ["first"])
+        self.assertEqual(list(shown), ["first"])
+        with self.assertRaisesRegex(ProofError, "submitted order"):
+            check_lane(frames, 0)
+        frames[1] = display(3, 1, 1, request("first", 1), shown="training", step=26)
+        with self.assertRaisesRegex(ProofError, "changed its model step"):
+            check_lane(frames, 0, retained=retained)
+
     def test_mixed_renderer_frame_between_images(self):
         frames = lane()
         frames[4]["panels"]["evidence"]["slots"]["eval_reply"]["id"] = "alpha"

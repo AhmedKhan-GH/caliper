@@ -187,7 +187,7 @@ class Trace:
     def marker(self, name):
         return self.until(name, lambda: (self.work / name).is_file())
 
-    def stroke(self, phase):
+    def stroke(self, phase, *, retained=None):
         (self.work / f"{phase}-go").touch()
         expected = "running" if phase == "live" else "finished"
 
@@ -205,7 +205,7 @@ class Trace:
             raise ProofError(f"{phase}: pointer motion did not run on the expected stock model state")
 
         initial = frames[0]["submitted"]
-        revisions, requests, first = check_lane(frames, initial, up)
+        revisions, requests, first = check_lane(frames, initial, up, retained=retained)
         if not any(tail <= revisions[requests[identity]["revision"]]["frame"]
                    and has_tail_ink(revisions[requests[identity]["revision"]])
                    and frame["frame"] < last_move for identity, frame in first.items()):
@@ -332,7 +332,7 @@ def timing_records(path):
     return records
 
 
-def verify(captures, trace, bounds, scrub):
+def verify(captures, trace, bounds, scrub, *, stock_return=False):
     timings = timing_records(captures / "load.tsv")
     report = {}
     with (captures / "pen.f32").open("rb") as tensors:
@@ -347,16 +347,36 @@ def verify(captures, trace, bounds, scrub):
             return struct.unpack(f"<{count}f", data)
 
         for phase, (press, tail, last_move, up, final) in bounds.items():
-            frames = [frame for frame in trace.rows[phase] if frame["frame"] <= final["frame"]]
-            revisions, requests, first = check_lane(frames, frames[0]["submitted"])
+            frames = trace.rows[phase]
+            retained = bounds["live"][-1] if stock_return and phase == "finished" else None
+            revisions, requests, first = check_lane(frames, frames[0]["submitted"], retained=retained)
             indexed = {frame["frame"]: frame for frame in frames}
             readbacks = [readback_path(captures, frame).name for frame in frames]
             samples, eval_timings, verified = [], {}, {}
+            if retained and frames[0]["displayed"]:
+                identity = retained["displayed"]
+                verified[identity] = training_results[identity]
             queued = {identity for identity, stages in timings.items()
-                      if any(frames[0]["input_ns"] <= e["start_ns"] <= final["submit_ns"]
+                      if any(frames[0]["input_ns"] <= e["start_ns"] <= frames[-1]["submit_ns"]
                              for e in stages.get("pen.queue", []))}
             if queued != requests.keys():
                 raise ProofError(f"{phase}: frame admissions do not match the actual queue")
+            for frame in frames:
+                identity = frame["displayed"]
+                if frame["frame"] > final["frame"] and (
+                    identity != final["displayed"] or frame["revision"] != final["revision"] or frame["active"]
+                ):
+                    raise ProofError(f"{phase}: a settled display changed before the capture ended")
+                if not identity:
+                    continue
+                request = requests[identity] if identity in requests else verified[identity][0]
+                values = shown_values(frame, request, read)
+                if verified.setdefault(identity, (request, values))[1] != values:
+                    raise ProofError(f"frame {frame['frame']}: displayed data changed for the same result")
+                pixels = result_pixels(image_for(captures, frame), frame, request["square"])
+                if first.get(identity) is frame:
+                    edit = revisions[request["revision"]]
+                    samples.append((frame["frame"], edit["frame"], has_tail_ink(edit), values, pixels))
             for identity, request in requests.items():
                 edit = revisions[request["revision"]]
                 shown = first.get(identity)
@@ -377,10 +397,6 @@ def verify(captures, trace, bounds, scrub):
                         raise ProofError(f"{phase}: model checkpoint does not match the displayed step")
                     row["checkpoint_kind"] = ("finished" if phase == "finished" else "initial" if step == 0
                                               else "probe" if step == 1 or step % 2 == 0 else "ordinary")
-                    values = shown_values(shown, request, read)
-                    pixels = result_pixels(image_for(captures, shown), shown, request["square"])
-                    verified[identity] = (request, values)
-                    samples.append((shown["frame"], edit["frame"], has_tail_ink(edit), values, pixels))
                     row["queue_to_display_ns"] = shown["submit_ns"] - submitted
                     acceptance = [event for event in timings.get(str(request["revision"]), {}).get("pen.edit", [])
                                   if frames[0]["input_ns"] <= event["end_ns"] <= submitted]
@@ -393,12 +409,10 @@ def verify(captures, trace, bounds, scrub):
             settled_id = final["displayed"]
             if settled_id != next(reversed(requests)) or settled_id not in verified:
                 raise ProofError(f"{phase}: newest admitted result did not settle")
-            request, settled_values = verified[settled_id]
+            request, _ = verified[settled_id]
             if request["revision"] != final["revision"]:
                 raise ProofError(f"{phase}: the release revision did not reach the displayed result")
             check_input(final["raw"], request["input"])
-            if shown_values(final, request, read) != settled_values:
-                raise ProofError(f"{phase}: settled data differs from the first display of the same result")
             image = image_for(captures, final)
             logical_size = [size / scale for size, scale in zip(final["size"], final["scale"])]
             check_ink_pixels(image, final["panels"]["draw_pad"]["canvases"]["digit_pad"],
@@ -421,15 +435,22 @@ def verify(captures, trace, bounds, scrub):
             }
 
         scrub_count = bounds["live"][-1]["submitted"]
+        previous = None
         for frame in trace.rows["scrub"]:
-            if frame["submitted"] != scrub_count or frame["active"]:
+            if previous and frame["frame"] != previous["frame"] + 1:
+                raise ProofError("display trace has a gap during the control scrub")
+            previous = frame
+            if frame["submitted"] != scrub_count or frame["active"] or frame["waiting"] is not None:
                 raise ProofError("the control scrub sent another evaluation")
-            shown_result(frame)
+            identity, step = shown_result(frame)
+            if identity not in training_results:
+                raise ProofError("the control scrub lost the retained result")
+            request, values = training_results[identity]
+            if step != request["step"] or shown_values(frame, request, read) != values:
+                raise ProofError(f"frame {frame['frame']}: control scrub showed different result data")
+            result_pixels(image_for(captures, frame), frame, request["square"])
         for label, frame in zip(("held", "restored"), scrub):
             identity, _ = shown_result(frame)
-            request, values = training_results[identity]
-            if shown_values(frame, request, read) != values:
-                raise ProofError(f"control scrub {label} showed different result data")
             image_for(captures, frame).save(captures / f"scrub-{label}.png")
             report[f"scrub_{label}"] = {"frame": frame["frame"], "id": identity,
                                         "cursor_step": frame["cursor_step"]}
@@ -494,12 +515,14 @@ def drive(args):
             if not any("device mps, torch " in line and "mode app" in line for line in run_log):
                 raise ProofError("the stock trainer did not report app mode on MPS")
             report["device"] = "mps"
-            finished = trace.stroke("finished")
+            stock_return = args.comparison == "stock"
+            finished = trace.stroke("finished", retained=live[-1] if stock_return else None)
             trace.until("the hidden app to exit", lambda: app.poll() is not None)
             if app.wait() != 0:
                 raise ProofError("the isolated app did not exit cleanly")
             trace.drain()
-            report["proof"] = verify(captures, trace, {"live": live, "finished": finished}, scrub)
+            report["proof"] = verify(captures, trace, {"live": live, "finished": finished}, scrub,
+                                     stock_return=stock_return)
             (captures / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     except (Fail, Skip):
         raise ProofError("a private MCP session command failed") from None
