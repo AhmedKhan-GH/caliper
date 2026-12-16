@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -1344,7 +1345,6 @@ TEST_CASE("Concurrent first show calls share the view epoch and obey the rate li
     const std::array<float, 4> values{1, 2, 3, 4};
     const auto host = caliper::TensorView::from_cpu(values.data(), caliper::DType::F32, {2, 2});
 
-    constexpr auto timeout = std::chrono::seconds(5);
     bool remove = false;
     bool declare_first = true;
     bool throttled = false;
@@ -1352,7 +1352,8 @@ TEST_CASE("Concurrent first show calls share the view epoch and obey the rate li
     SUBCASE("Both calls publish at an unlimited rate") {}
     SUBCASE("The later publication inherits the first publication's rate limit") {
         opts.rate_hz.reset();
-        first_opts.rate_hz = 1.0 / (2 * timeout).count();
+        // The smallest positive rate has no finite interval, thus a stalled host cannot reach the next publication.
+        first_opts.rate_hz = std::numeric_limits<double>::denorm_min();
         throttled = true;
     }
     SUBCASE("Both calls publish after the default rate interval") {
@@ -1369,16 +1370,38 @@ TEST_CASE("Concurrent first show calls share the view epoch and obey the rate li
     std::promise<void> entered, resume;
     auto reached = entered.get_future();
     auto released = resume.get_future();
+    bool copying = false;  // set on the show thread before `entered`, read after `reached`
     auto slow = host;
     slow.device = caliper::Device::cuda();
     slow.to_cpu = [&] {
+        copying = true;
         entered.set_value();
-        if (released.wait_for(timeout) != std::future_status::ready)
-            throw std::runtime_error("timed out before show could complete");
+        released.wait();
         return host;
     };
-    auto shown = std::async(std::launch::async, [&] { return sess.show(slow, "grid", opts); });
-    REQUIRE(reached.wait_for(timeout) == std::future_status::ready);
+    auto shown = std::async(std::launch::async, [&] {
+        // Ends the test's wait for the copy also when show() returns or throws before it.
+        struct Leave {
+            std::promise<void>& entered;
+            const bool& copying;
+            ~Leave() {
+                if (!copying) entered.set_value();
+            }
+        } leave{entered, copying};
+        return sess.show(slow, "grid", opts);
+    });
+    // Releases the held call also when an assertion ends the test early, before `shown` joins it.
+    struct Release {
+        std::promise<void>& resume;
+        bool sent = false;
+        void operator()() {
+            if (!sent) resume.set_value();
+            sent = true;
+        }
+        ~Release() { (*this)(); }
+    } release{resume};
+    reached.wait();
+    REQUIRE(copying);
 
     if (declare_first) CHECK(sess.show(host, "grid", first_opts));
     if (remove) {
@@ -1386,10 +1409,11 @@ TEST_CASE("Concurrent first show calls share the view epoch and obey the rate li
         if (declare_first) CHECK(sess.show(host, "grid", first_opts));
     }
     if (wait_for_interval) {
+        // The product measures the rate interval on the steady clock. A slow host only adds to the interval.
         const auto interval = std::chrono::duration<double>(1.0 / caliper::kDefaultRateHz);
         std::this_thread::sleep_for(std::chrono::ceil<std::chrono::milliseconds>(interval));
     }
-    resume.set_value();
+    release();
     CHECK(shown.get() == (!remove && !throttled));
     CHECK(sess.data_view("grid").empty() == !declare_first);
 }

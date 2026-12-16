@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -70,7 +71,18 @@ void check_newest_last(const std::vector<std::string>& frames) {
     CHECK(frames.back() == "2");
 }
 
+// The wait of a test for a selection details callback. Empty: wait until the callback returns.
+std::function<bool(std::future<caliper::detail::SelectionDetailsOutcome>&)> details_wait;
+
 }  // namespace
+
+// The library defines this wait in selection_details_wait.cpp with the CALIPER_NET_DETAILS_TIMEOUT_MS limit. This
+// target compiles ControlsState from source, thus a test can hold the pump in the wait and choose its result.
+bool caliper::detail::await_selection_details(std::future<SelectionDetailsOutcome>& outcome) {
+    if (details_wait) return details_wait(outcome);
+    outcome.wait();
+    return true;
+}
 
 TEST_CASE("run controls: a frame built before a state change never reaches the transport after the newer state") {
     // The transport keeps the newest CONTROLS frame that it receives for a link. The pump thread builds "pausing"
@@ -181,13 +193,19 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
 
 TEST_CASE("selection: a frame built before a newer selection never reaches the transport after it") {
     // The transport keeps the newest SELECTION frame that it receives for a space. A viewer selects item 1: the pump
-    // thread sets it, builds its frame and runs the script's details callback before the hand-off. The callback is
-    // held while the script selects item 2 and publishes it. When the pump could then hand item 1 off, the viewer
-    // kept item 1 while the script's selection was item 2. A check before the release shows that the pump had not
-    // handed its frame off when item 2 reached the transport, thus the test cannot pass by timing.
-    struct Hold {  // shared with the details thread, which ControlsState detaches
+    // thread sets it, builds its frame and waits for the script's details callback before the hand-off. The pump is
+    // held in that wait while the script selects item 2 and publishes it. When the pump could then hand item 1 off,
+    // the viewer kept item 1 while the script's selection was item 2. The library ends the wait when the callback
+    // returns or after CALIPER_NET_DETAILS_TIMEOUT_MS. The test holds the pump in the wait, thus a slow host cannot
+    // end the hold, and it then gives the wait each of the two results.
+    bool callback_returned = true;
+    SUBCASE("The details callback returns") {}
+    SUBCASE("The details wait reaches its limit") { callback_returned = false; }
+
+    struct Hold {
         std::mutex mu;
         std::condition_variable cv;
+        int waits = 0;
         bool held = false;
         bool released = false;
     };
@@ -201,18 +219,10 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
         delivered.push_back(items);
     }));
     caliper::ItemSpaceOptions opts;
-    opts.details_json = [hold](const std::vector<int64_t>& ids) {
-        if (ids == std::vector<int64_t>{1}) {
-            std::unique_lock<std::mutex> lk(hold->mu);
-            hold->held = true;
-            hold->cv.notify_all();
-            hold->cv.wait(lk, [&] { return hold->released; });
-        }
-        return std::string();
-    };
+    opts.details_json = [](const std::vector<int64_t>&) { return std::string(); };
     auto space = cs->register_items("cells", opts);
 
-    // Releases the held callback and joins the pump thread also when an assertion ends the test early.
+    // Releases the held wait, joins the pump thread and removes the wait also when an assertion ends the test early.
     struct Pump {
         std::shared_ptr<Hold> hold;
         std::thread thread;
@@ -224,8 +234,24 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
         ~Pump() {
             release();
             if (thread.joinable()) thread.join();
+            details_wait = nullptr;
         }
     } pump{hold};
+
+    // The first wait is the pump's wait for item 1. The script's wait for item 2 follows it.
+    details_wait = [hold, callback_returned](std::future<caliper::detail::SelectionDetailsOutcome>& outcome) {
+        {
+            std::unique_lock<std::mutex> lk(hold->mu);
+            if (hold->waits++ == 0) {
+                hold->held = true;
+                hold->cv.notify_all();
+                hold->cv.wait(lk, [&] { return hold->released; });
+                if (!callback_returned) return false;
+            }
+        }
+        outcome.wait();
+        return true;
+    };
 
     pump.thread = std::thread([&] {
         wire::Event ev;
@@ -244,8 +270,7 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
     }
     cs->script_select(*space, {2});  // the newer selection, set and handed off while the pump is held
     {
-        // The pump still holds its frame of item 1 between the build and the hand-off. A pump that gave up on its
-        // details callback after CALIPER_NET_DETAILS_TIMEOUT_MS and handed item 1 off first fails here.
+        // The pump still holds its frame of item 1 between the build and the hand-off.
         std::lock_guard<std::mutex> lk(mu);
         REQUIRE(delivered == std::vector<std::string>{"2"});
     }
