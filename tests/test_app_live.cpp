@@ -517,10 +517,17 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
         REQUIRE(std::ofstream(t.str("held")).good());
         script_touches(app, t.str("detached"));
     }
-    script_touches(app, t.str("idle"));
+    const std::string second_attach = "[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")";
+    const auto second_attached = [&] { return app.text.find(second_attach) != std::string::npos; };
+    // A surviving request can open Live before the script confirms Landing.
+    const bool finished = eventually(app, [&] {
+        return second_attached() || app.text.find("[ui] done\n") != std::string::npos;
+    });
+    REQUIRE_MESSAGE(!second_attached(), "The pending stream attached after Detach\n" << app.text);
+    REQUIRE_MESSAGE(script_stop(app).empty(), app.text);
+    REQUIRE_MESSAGE(finished && !app.eof && !app.exited(), "The app exited before the idle check\n" << app.text);
+    REQUIRE_MESSAGE(fs::exists(t.str("idle")), "The script completed without the idle and Landing marker\n" << app.text);
     CHECK(live_entries(port, token).empty());
-    REQUIRE(script_ended(app));
-    CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
     // The script has finished, so missing evidence fails here. The initial URL
     // can also defer during startup. Require the deferral after Enter and before F5.
     const std::string first_producer = ": attention_train.py (pid " + std::to_string(first.pid) + ")";
@@ -533,10 +540,9 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     CHECK_MESSAGE((attached < enter && enter < deferred && deferred < f5 && f5 < detached && detached < clicked &&
                    clicked != std::string::npos),
                   "Expected first attach, Enter, stream deferral, F5, first detach, and Detach click confirmation in order");
-    app.stop();
+    REQUIRE_MESSAGE(app.stop(), "The app exited before test shutdown\n" << app.text);
     CHECK_MESSAGE(app.wait() == 0, app.text);
-    CHECK(app.text.find("[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")") ==
-          std::string::npos);
+    CHECK_MESSAGE(!second_attached(), app.text);
     for (Proc* producer : {&first, &second}) {
         producer->stop();
         CHECK(producer->wait() == 0);
