@@ -11,6 +11,7 @@
 #include "net/ws.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -454,6 +455,28 @@ TEST_CASE("memory_pressure: a seldom Linux PSI reader does not join two high rea
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
+TEST_CASE("memory_pressure: Linux PSI descriptor errors take precedence over events") {
+    using pressure_detail::decode_linux_psi_poll_events;
+    using pressure_detail::LinuxPsiEvents;
+    std::array<pollfd, 3> fds{};
+    fds[0].revents = POLLPRI;
+    fds[1].revents = POLLIN;
+    fds[2].revents = POLLPRI;
+    LinuxPsiEvents events;
+    CHECK(decode_linux_psi_poll_events(fds, events));
+    CHECK(events.low);
+    CHECK_FALSE(events.medium);
+    CHECK(events.critical);
+
+    for (const short error : {POLLERR, POLLHUP, POLLNVAL}) {
+        fds[2].revents = static_cast<short>(POLLPRI | error);
+        events = {};
+        CHECK_FALSE(decode_linux_psi_poll_events(fds, events));
+        CHECK_FALSE(events.low);
+        CHECK_FALSE(events.critical);
+    }
+}
+
 TEST_CASE("memory_pressure: each Linux monitor receives a PSI event after a delayed sample") {
     ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
     using pressure_detail::LinuxPsiEvents;
@@ -492,13 +515,30 @@ TEST_CASE("memory_pressure: each Linux monitor receives a PSI event after a dela
     };
     CHECK(changes == expected);
 
-    // A move to a different cgroup must retire both active and unread events.
-    pending = {true, false, false, 0.5};
-    CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
-    group = "second";
-    pending.source_changed = true;
-    CHECK(first.sample() == MemoryPressureLevel::kNormal);
-    CHECK(second.sample() == MemoryPressureLevel::kNormal);
+    SUBCASE("Retire active and unread events from the old cgroup") {
+        pending = {true, false, false, 0.5};
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kWarning);
+        group = "second";
+        pending.source_changed = true;
+        CHECK(first.sample() == MemoryPressureLevel::kNormal);
+        CHECK(second.sample() == MemoryPressureLevel::kNormal);
+    }
+
+    SUBCASE("Deliver new cgroup events after the report window") {
+        group = "second";
+        pending = {false, false, true, 0.5, true};
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kCritical);
+        now = 6.0;
+        CHECK(read_linux_memory_pressure(input) == MemoryPressureLevel::kNormal);
+
+        MemoryPressureMonitor late(input, events);
+        CHECK(late.current_level() == MemoryPressureLevel::kNormal);
+        CHECK(late.sample() == MemoryPressureLevel::kNormal);
+        CHECK(first.sample() == MemoryPressureLevel::kCritical);
+        CHECK(second.sample() == MemoryPressureLevel::kCritical);
+        CHECK(first.sample() == MemoryPressureLevel::kNormal);
+        CHECK(second.sample() == MemoryPressureLevel::kNormal);
+    }
 }
 
 TEST_CASE("memory_pressure: Linux monitor observes timed PSI and retains its cgroup events") {

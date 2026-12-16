@@ -328,6 +328,7 @@ struct LinuxPsiObservation {
     MemoryPressureLevel trigger_level = MemoryPressureLevel::kNormal;
     uint64_t warnings = 0;
     uint64_t critical_events = 0;
+    uint64_t source_generation = 0;
 
     MemoryPressureLevel level() const {
         return critical ? MemoryPressureLevel::kCritical : trigger_level;
@@ -362,6 +363,7 @@ public:
         observed.trigger_level = sample_triggers(now);
         observed.warnings = warnings_;
         observed.critical_events = critical_events_;
+        observed.source_generation = source_generation_;
         if (!std::isfinite(now) || now < 0.0 || (last_ && now < *last_) ||
             observed.sample.full_avg10.value_or(0.0) <= kLinuxPsiLimit) {
             since_.reset();
@@ -401,6 +403,9 @@ private:
         if (events.source_changed) {
             warning_until_.reset();
             critical_until_.reset();
+            warnings_ = 0;
+            critical_events_ = 0;
+            ++source_generation_;
         }
         // GLib checks the ratio from sysinfo at the time of each PSI event.
         // https://raw.githubusercontent.com/GNOME/glib/2.86.0/gio/gmemorymonitorbase.c
@@ -428,6 +433,7 @@ private:
     std::mutex mu_;
     uint64_t warnings_ = 0;
     uint64_t critical_events_ = 0;
+    uint64_t source_generation_ = 0;
     std::optional<double> last_trigger_sample_;
     std::optional<double> warning_until_;
     std::optional<double> critical_until_;
@@ -445,6 +451,16 @@ inline MemoryPressureLevel read_linux_memory_pressure(LinuxPsiSource& source) {
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
 inline constexpr char kLinuxSystemPsiPath[] = "/proc/pressure/memory";
 
+inline bool decode_linux_psi_poll_events(const std::array<pollfd, 3>& fds, LinuxPsiEvents& events) {
+    for (const auto& fd : fds) {
+        if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) return false;
+    }
+    events.low = (fds[0].revents & POLLPRI) != 0;
+    events.medium = (fds[1].revents & POLLPRI) != 0;
+    events.critical = (fds[2].revents & POLLPRI) != 0;
+    return true;
+}
+
 class LinuxPsiTriggers {
 public:
     LinuxPsiTriggers() = default;
@@ -459,6 +475,9 @@ public:
             close_all();
             dir_ = dir;
             events.source_changed = true;
+        }
+        // A failed registration leaves all descriptors closed.
+        if (fds_.front().fd < 0) {
             // low-memory-monitor 2.1 uses the system-wide PSI file.
             // https://sources.debian.org/src/low-memory-monitor/2.1-1/src/memory-pressure-monitor.c/
             if (dir.empty() || !open_all((dir + "/memory.pressure").c_str())) {
@@ -466,15 +485,11 @@ public:
             }
         }
         if (::poll(fds_.data(), fds_.size(), 0) <= 0) return events;
-        events.low = (fds_[0].revents & POLLPRI) != 0;
-        events.medium = (fds_[1].revents & POLLPRI) != 0;
-        events.critical = (fds_[2].revents & POLLPRI) != 0;
-        for (const auto& fd : fds_) {
-            if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                close_all();
-                open_all(kLinuxSystemPsiPath);
-                break;
-            }
+        if (!decode_linux_psi_poll_events(fds_, events)) {
+            close_all();
+            open_all(kLinuxSystemPsiPath);
+            events.source_changed = true;
+            return events;
         }
         if (events.low || events.medium || events.critical) {
             struct sysinfo info{};
@@ -543,9 +558,13 @@ public:
         if (events_source != events_source_) {
             events_source_ = events_source;
             prev_events_ = {};
-            prev_warnings_.reset();
-            prev_critical_events_.reset();
         }
+        if (prev_source_generation_ && *prev_source_generation_ != psi.source_generation) {
+            // An existing monitor can receive events from the new source.
+            prev_warnings_ = 0;
+            prev_critical_events_ = 0;
+        }
+        prev_source_generation_ = psi.source_generation;
         const auto ev = parse_linux_cgroup_memory_events(events_text);
         const bool max_grew = advance(ev.max, prev_events_.max);
         const bool oom_grew = advance(ev.oom, prev_events_.oom);
@@ -571,6 +590,7 @@ private:
 
     std::optional<uint64_t> prev_warnings_;
     std::optional<uint64_t> prev_critical_events_;
+    std::optional<uint64_t> prev_source_generation_;
     LinuxCgroupMemoryEvents prev_events_;
     std::string events_source_;
 };
