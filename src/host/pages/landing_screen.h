@@ -304,8 +304,7 @@ private:
     void draw_inspector_rows(const caliper_host::InstrumentEntry& e, const Context& ctx);
     void draw_demo_inspector(const DemoEntry& entry, const Context& ctx);
     void draw_new_project(const Context& ctx);
-    // Asks for a folder: the platform's chooser when the context has one, else
-    // the in-app dialog. One request at a time.
+    // Uses the in-app dialog when the platform chooser is unavailable.
     void request_folder(const Context& ctx, FolderFor what, const std::string& start);
     void open_folder_dialog(FolderFor what, const std::string& start);
     void draw_folder_dialog(FolderFor what);
@@ -386,12 +385,12 @@ private:
     bool new_project_open_ = false;  // the form opens on the next frame
     std::string new_name_, new_location_, new_error_;
     FolderFor folder_for_ = FolderFor::none;   // the folder request that waits answers this
-    bool native_request_ = false;    // ... through the platform's chooser, not the in-app dialog
-    // The chooser's answer, which arrives between frames: shared with its
-    // callback, so a late answer never reaches a request that has ended.
+    // The platform callbacks hold weak references to the current request.
     struct FolderAnswer {
-        bool answered = false;
+        enum class Status { pending, answered, unavailable };
+        Status status = Status::pending;
         std::string folder;          // "" for Cancel
+        std::string start;
     };
     std::shared_ptr<FolderAnswer> folder_answer_;
     std::string chosen_folder_;      // choose_folder(): the in-app dialog's answer on the next frame

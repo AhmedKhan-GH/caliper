@@ -152,7 +152,7 @@ Every `FetchContent` download is an archive with a hash. To share the archives b
 
 On macOS, the wheel includes `_native`, `_live`, `_netio`, `_producer`, and `caliper/bin/caliper-viewer`. Each extension exports only its `_PyInit_*` symbol to prevent static DuckDB symbol collisions with other wheels.
 
-The Linux wheel includes `_netio` for network streams, `_live` for local sessions, and `_producer` for headless GPU programs. It also includes the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files. Both wheels include the optional WebAssembly views when those files are present at build time.
+The Linux wheel includes `_netio` for network streams, `_live` for local sessions, and `_producer` for headless GPU programs. It sets `CALIPER_WITH_LINUX_PORTALS=OFF` to remove the GIO development dependency. It also includes the Python modules, the MNIST example, the Caliper JS bundles, and the agent's JSON data files. Both wheels include the optional WebAssembly views when those files are present at build time.
 
 Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on `caliper.serve()` or `src/host/net/`. The script configures `python/netio/CMakeLists.txt`, compiles `python/src/_netio.cpp` and `caliper_net` in seconds without DuckDB, and copies `_netio` into `python/caliper/` and any installed package. Pass `--asan` for an AddressSanitizer debug build.
 

@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -27,6 +28,7 @@ struct Desktop {
     bool respond_before_handle = true;
     bool refuse = false;
     bool disappear = false;
+    const char* open_error = nullptr;
 
     Desktop() {
         g_test_dbus_up(bus.get());
@@ -100,8 +102,8 @@ struct Desktop {
         }
         g_variant_unref(options);
 
-        if (desktop.refuse) {
-            g_dbus_method_invocation_return_dbus_error(call, "org.test.Refused", "Refused");
+        if (desktop.open_error) {
+            g_dbus_method_invocation_return_dbus_error(call, desktop.open_error, "OpenFile failed");
             return;
         }
         const std::string destination(sender);
@@ -128,6 +130,19 @@ struct Desktop {
     }
 };
 
+void check_choice(GMainContext* context, std::optional<std::string> expected) {
+    const auto answered = std::make_shared<bool>(false);
+    const auto finish = [answered, expected = std::move(expected)](std::optional<std::string> folder) {
+        CHECK_FALSE(std::exchange(*answered, true));
+        CHECK(folder.has_value() == expected.has_value());
+        if (folder && expected) CHECK(*folder == *expected);
+    };
+    caliper_host::folder_picker_linux::choose("x11:2a", {"Open", kStart, true, [finish] { finish(std::nullopt); }},
+        [finish](const std::string& path) { finish(path); });
+    CHECK_FALSE(*answered);
+    while (!*answered) g_main_context_iteration(context, true);
+}
+
 }  // namespace
 
 TEST_CASE("Linux Folder Chooser and File Manager Use the Desktop Bus") {
@@ -136,6 +151,7 @@ TEST_CASE("Linux Folder Chooser and File Manager Use the Desktop Bus") {
         GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
         nullptr, nullptr, nullptr));
     REQUIRE(desktop.service);
+    check_choice(desktop.context, std::nullopt);
     desktop.export_method(kPortal, kPortalPath, R"(<node><interface name="org.freedesktop.portal.FileChooser">
         <method name="OpenFile"><arg type="s" direction="in"/><arg type="s" direction="in"/>
         <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method></interface></node>)");
@@ -144,37 +160,37 @@ TEST_CASE("Linux Folder Chooser and File Manager Use the Desktop Bus") {
 
     const auto hidden = caliper_host::native_folder_chooser(nullptr, true);
     REQUIRE(hidden);
-    hidden({"Open", kStart, true}, [](const std::string&) { FAIL_CHECK("The hidden chooser answered"); });
+    hidden({"Open", kStart, true, [] { FAIL_CHECK("The hidden chooser signaled unavailable"); }},
+        [](const std::string&) { FAIL_CHECK("The hidden chooser answered"); });
 
-    const auto choose = [&] {
-        const auto folder = std::make_shared<std::optional<std::string>>();
-        caliper_host::folder_picker_linux::choose("x11:2a", {"Open", kStart, true},
-            [folder](const std::string& path) {
-                CHECK_FALSE(folder->has_value());
-                *folder = path;
-            });
-        CHECK_FALSE(folder->has_value());
-        while (!folder->has_value()) g_main_context_iteration(desktop.context, true);
-        return **folder;
-    };
-    CHECK(choose() == "/tmp/Caliper Project");
+    check_choice(desktop.context, "/tmp/Caliper Project");
     desktop.respond_before_handle = false;
-    CHECK(choose() == "/tmp/Caliper Project");
+    check_choice(desktop.context, "/tmp/Caliper Project");
     desktop.respond_before_handle = true;
     desktop.uri = "file://localhost/tmp/Caliper%20Project";
-    CHECK(choose() == "/tmp/Caliper Project");
+    check_choice(desktop.context, "/tmp/Caliper Project");
     desktop.response_code = 1;
-    CHECK(choose().empty());
+    check_choice(desktop.context, "");
     desktop.response_code = 2;
-    CHECK(choose().empty());
+    check_choice(desktop.context, "");
     desktop.response_code = 0;
     desktop.second_uri = "file:///tmp/Other";
-    CHECK(choose().empty());
+    check_choice(desktop.context, "");
     desktop.second_uri = nullptr;
     desktop.uri = "file://remote.example/tmp/Caliper%20Project";
-    CHECK(choose().empty());
+    check_choice(desktop.context, "");
     desktop.uri = "smb://remote.example/projects";
-    CHECK(choose().empty());
+    check_choice(desktop.context, "");
+
+    desktop.open_error = "org.freedesktop.DBus.Error.UnknownMethod";
+    check_choice(desktop.context, std::nullopt);
+    desktop.open_error = "org.freedesktop.DBus.Error.UnknownInterface";
+    check_choice(desktop.context, std::nullopt);
+    desktop.open_error = "org.freedesktop.portal.Error.NotAllowed";
+    check_choice(desktop.context, "");
+    desktop.open_error = "org.freedesktop.DBus.Error.AccessDenied";
+    check_choice(desktop.context, "");
+    desktop.open_error = nullptr;
 
     const auto reveal = [&] {
         std::optional<bool> shown;
@@ -186,8 +202,12 @@ TEST_CASE("Linux Folder Chooser and File Manager Use the Desktop Bus") {
     CHECK(reveal());
     desktop.refuse = true;
     CHECK_FALSE(reveal());
-    CHECK(choose().empty());
-    desktop.refuse = false;
     desktop.disappear = true;
-    CHECK(choose().empty());
+    check_choice(desktop.context, "");
+
+    // The daemon stops asynchronously. Wait for the service to lose its bus.
+    g_test_dbus_stop(desktop.bus.get());
+    while (!g_dbus_connection_is_closed(desktop.service.get()))
+        g_main_context_iteration(desktop.context, true);
+    check_choice(desktop.context, std::nullopt);
 }

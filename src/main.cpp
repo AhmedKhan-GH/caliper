@@ -707,7 +707,7 @@ public:
                     frame_times_.wait = "live_page_tick";
                 }
             }
-#ifdef __linux__
+#ifdef CALIPER_HAVE_LINUX_PORTALS
             if (!hidden_) caliper_host::poll_folder_picker_events();
 #endif
             // An attached session: claim and apply the newest completed
@@ -928,7 +928,7 @@ public:
                     landing_.log("show in finder", home_relative(folder));
                     if (!hidden_) caliper_host::reveal_in_finder(folder);
                 };
-#elif defined(__linux__)
+#elif defined(CALIPER_HAVE_LINUX_PORTALS)
                 ctx.show_in_finder = [this](const std::string& folder) {
                     const auto item = home_relative(folder);
                     landing_.log("show in file manager", item);
