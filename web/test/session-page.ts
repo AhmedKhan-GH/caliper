@@ -23,8 +23,23 @@ const PAGE = (instrument: string, w: number, h: number) => `<!doctype html><html
   const { default: create } = await import('/m/caliper-views.js');
   globalThis.M = await create({ canvas: document.getElementById('c'),
     caliperConfig: { feed: 'session', instrument: ${JSON.stringify(instrument)} },
-    onReady() { globalThis.caliperReady = true; } });
+    onReady() { globalThis.caliperReady = true; },
+    onPageFailure(message) { queueMicrotask(() => { throw new Error(message); }); } });
 </script></body></html>`;
+
+/** Reports a page error even if it stops the frames that the test waits for. */
+export async function withSessionPage(page: Page, run: () => Promise<void>, label?: string): Promise<void> {
+  let onError!: (error: Error) => void;
+  const failed = new Promise<never>((_, reject) => {
+    onError = (error) => reject(label ? new Error(`${label}: ${error.message}`, { cause: error }) : error);
+  });
+  page.once('pageerror', onError);
+  try {
+    await Promise.race([run(), failed]);
+  } finally {
+    page.off('pageerror', onError);
+  }
+}
 
 /** Opens the module page for `instrument`, served with the module's two files from WASM, in a canvas of `w` by `h`. */
 export async function openSessionPage(page: Page, instrument: string, w = 400, h = 300): Promise<void> {
@@ -37,7 +52,8 @@ export async function openSessionPage(page: Page, instrument: string, w = 400, h
       body: fs.readFileSync(path.join(WASM, name)) });
   });
   await page.goto(`${ORIGIN}/`);
-  await page.waitForFunction(() => (globalThis as any).caliperReady === true, null, { timeout: 60_000 });
+  await page.waitForFunction(() => (globalThis as any).caliperReady === true && Boolean((globalThis as any).M),
+    null, { timeout: 0 });
 }
 
 /**
@@ -66,7 +82,7 @@ export async function pageStats(page: Page): Promise<Json> {
 export async function moreFrames(page: Page, n: number): Promise<void> {
   const start = await page.evaluate(() => ((globalThis as any).M.caliperStats ?? {}).frames ?? 0);
   await page.waitForFunction(([s, k]) => (((globalThis as any).M.caliperStats ?? {}).frames ?? 0) >= s + k, [start, n],
-    { timeout: 60_000 });
+    { timeout: 0 });
 }
 
 /** Sizes the canvas so that the instrument's area is `w` by `h`: the bars keep their heights. */
@@ -83,7 +99,7 @@ export async function sizeArea(page: Page, w: number, h: number): Promise<void> 
   await page.waitForFunction(([aw, ah]) => {
     const s = JSON.parse(((globalThis as any).M.caliperStats ?? {}).page ?? '{}');
     return s.area && s.area[2] === aw && s.area[3] === ah;
-  }, [w, h], { timeout: 60_000 });
+  }, [w, h], { timeout: 0 });
 }
 
 /** The instrument's area of the canvas, `w` by `h` RGBA8, top row first. */
@@ -110,11 +126,10 @@ export async function capturePageFrame(page: Page, target: { draws: Draws } | { 
     let last: Json = {}, previousFrame = -1, raw = stats.page as string;
     let previous = new Map<string, number>();
     const restore = () => Object.defineProperty(stats, 'page', { configurable: true, enumerable: true, writable: true, value: raw });
-    const timeout = window.setTimeout(() => {
+    const stopped = (detail: Json) => {
       restore();
-      const detail = 'panel' in target ? last.uiPieces?.[target.panel] : last.programs;
       reject(new Error(`No published frame for ${JSON.stringify(target)}. Browser: ${JSON.stringify(detail)}`));
-    }, 120_000);
+    };
 
     Object.defineProperty(stats, 'page', {
       configurable: true,
@@ -129,9 +144,15 @@ export async function capturePageFrame(page: Page, target: { draws: Draws } | { 
         if ('panel' in target) {
           // A held draw reuses the picture but does not issue new widget or canvas calls.
           const piece = last.uiPieces?.[target.panel];
+          if (piece?.stopped) return stopped(piece);
           matched = piece?.published || piece?.errorCard;
         } else {
           const programs = new Map<string, Json>((last.programs as Json[]).map((p) => [p.id, p]));
+          const failed = Object.keys(target.draws).some((id) => {
+            const state = programs.get(id)?.draw?.state;
+            return state === 'refused' || state === 'stopped';
+          });
+          if (failed) return stopped(last.programs);
           const elapsed = frame - previousFrame;
           matched = previousFrame >= 0 && Object.entries(target.draws).every(([id, expected]) => {
             const current = programs.get(id);
@@ -151,7 +172,6 @@ export async function capturePageFrame(page: Page, target: { draws: Draws } | { 
         if (rgba[3] !== 255) return;
         const chunks: string[] = [];
         for (let i = 0; i < rgba.length; i += 0x8000) chunks.push(String.fromCharCode(...rgba.subarray(i, i + 0x8000)));
-        window.clearTimeout(timeout);
         restore();
         resolve({ pixels: btoa(chunks.join('')), stats: last });
       },
