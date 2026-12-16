@@ -1,6 +1,6 @@
 // test_cpp_sending.cpp: comprehensive tests for Caliper::Caliper sending
 // (framework isolation, local shm, serve, Hub connect, data views, 3.2 scenes,
-// run controls, selection, refusal, and disconnect grace).
+// run controls, selection, refusal, and controller reconnection).
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 #include "../../tests/test_notice.h"
@@ -831,19 +831,22 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         std::atomic<bool> stop_train{false};
         std::mutex step_mu;
         std::condition_variable step_cv;
+        caliper_test::TestViewer reconnected_viewer;
         struct TrainerGuard {
             std::atomic<bool>& stop;
             caliper::Session& session;
             caliper_test::TestViewer& viewer;
+            caliper_test::TestViewer& reconnected_viewer;
             std::thread t;
             ~TrainerGuard() {
                 stop.store(true);
                 viewer.close();
+                reconnected_viewer.close();
                 // Session close stops the control pump and releases a paused step.
                 session.close();
                 t.join();
             }
-        } trainer{stop_train, sess, viewer, std::thread([&]() {
+        } trainer{stop_train, sess, viewer, reconnected_viewer, std::thread([&]() {
                       while (!stop_train.load()) {
                           in_step.store(true, std::memory_order_release);
                           sess.step();
@@ -856,17 +859,17 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
                       }
                   })};
 
-        auto accept = [&](const wire::Control& control) {
-            REQUIRE(viewer.send(control));
+        auto accept = [&](caliper_test::TestViewer& peer, const wire::Control& control) {
+            REQUIRE(peer.send(control));
             wire::ControlReply reply;
-            REQUIRE(viewer.wait_for<wire::ControlReply>(
+            REQUIRE(peer.wait_for<wire::ControlReply>(
                 &reply, [&](const wire::ControlReply& r) { return r.request_id == control.request_id; }));
             REQUIRE(reply.status == CALIPER_NET_STATUS_OK);
         };
         wire::Control cp;
         cp.request_id = 30;
         cp.op = CALIPER_NET_OP_PAUSE;
-        accept(cp);
+        accept(viewer, cp);
         wire::Controls paused_ctl;
         REQUIRE(viewer.wait_for<wire::Controls>(
             &paused_ctl,
@@ -884,7 +887,7 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         set_while_paused.op = CALIPER_NET_OP_SET;
         set_while_paused.name = "flag";
         set_while_paused.value = Json(false);
-        accept(set_while_paused);
+        accept(viewer, set_while_paused);
         wire::Controls applied_ctl;
         REQUIRE(viewer.wait_for<wire::Controls>(
             &applied_ctl,
@@ -907,7 +910,7 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         cst.request_id = 31;
         cst.op = CALIPER_NET_OP_STEP;
         cst.count = 2;
-        accept(cst);
+        accept(viewer, cst);
         wire::Controls repaused;
         REQUIRE(viewer.wait_for<wire::Controls>(
             &repaused,
@@ -921,16 +924,21 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
 
         // A controller can reconnect while the server route retains the pause.
         viewer.close();
-        REQUIRE(viewer.connect(sess.stream_url()));
+        wire::Welcome reconnect_welcome;
+        REQUIRE(reconnected_viewer.connect(sess.stream_url(), &reconnect_welcome));
+        REQUIRE(reconnect_welcome.control.value_or(false));
+        wire::Views reconnect_views;
+        REQUIRE(reconnected_viewer.wait_for<wire::Views>(&reconnect_views));
         wire::Controls retained;
-        REQUIRE(viewer.wait_for<wire::Controls>(
+        REQUIRE(reconnected_viewer.wait_for<wire::Controls>(
             &retained, [](const wire::Controls& c) {
                 return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED;
             }));
         CHECK(steps_done.load(std::memory_order_acquire) == at_pause + 2);
+        CHECK(caliper_test::controls_run_step(retained) == caliper_test::controls_run_step(repaused));
         cp.request_id = 32;
         cp.op = CALIPER_NET_OP_RESUME;
-        accept(cp);
+        accept(reconnected_viewer, cp);
         {
             std::unique_lock<std::mutex> lk(step_mu);
             step_cv.wait(lk, [&] { return steps_done.load(std::memory_order_acquire) > at_pause + 2; });

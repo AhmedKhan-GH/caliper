@@ -473,7 +473,8 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
             std::thread t;
             ~BgGuard() {
                 stop.store(true);
-                s.resume();
+                // Close retires queued controls and releases a paused checkpoint before the join.
+                s.close();
                 if (t.joinable()) t.join();
             }
         } bg{stop_bg, sess, std::thread([&]() {
