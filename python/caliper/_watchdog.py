@@ -1,10 +1,9 @@
 """Silence-based progress watchdog shared across Caliper Py components.
 
 Long operations are bounded by the time elapsed since their last observed
-progress rather than by a fixed total wall-clock cap. The default silence
-limit derives from Wire Protocol v3 heartbeat timing: ``PROTOCOL_HEARTBEAT_S``
-(10 s, matching ``CALIPER_NET_PING_INTERVAL_MS``) and ``DEFAULT_SILENCE_S``
-(30 s = 3 missed heartbeats, matching ``CALIPER_NET_IDLE_TIMEOUT_MS``).
+progress rather than by a fixed total wall-clock cap. The default progress
+silence window is 30 s. It uses three intervals of the original 10 s
+heartbeat from Caliper Net wire protocol v3.
 
 Importing this module stays stdlib-only and never imports ``torch`` or any
 native extension.
@@ -29,9 +28,9 @@ __all__ = [
     "ProgressWatchdog",
 ]
 
-# Wire Protocol v3 heartbeat period (CALIPER_NET_PING_INTERVAL_MS = 10000 ms).
+# Original Wire Protocol v3 heartbeat period.
 PROTOCOL_HEARTBEAT_S: float = 10.0
-# Three missed protocol heartbeats (CALIPER_NET_IDLE_TIMEOUT_MS = 30000 ms).
+# Default progress silence window.
 DEFAULT_SILENCE_S: float = 3.0 * PROTOCOL_HEARTBEAT_S
 
 _DURATION_RE = re.compile(r"^\+?(\d+(?:\.\d+)?|\.\d+)\s*([a-zA-Z]*)$")

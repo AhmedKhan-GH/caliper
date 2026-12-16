@@ -6,11 +6,8 @@
 // tokens, chunks, rows, stderr output, or heartbeats) stays alive indefinitely;
 // work that goes completely silent expires after the configured silence window.
 //
-// Default silence window (30 s) is derived from Caliper Net wire protocol v3
-// (include/caliper/live_net.h, docs/reference/wire-protocol.md):
-//   - kProtocolHeartbeatMs = 10000 (CALIPER_NET_PING_INTERVAL_MS: 10 s heartbeat)
-//   - kDefaultSilenceMs    = 3 * kProtocolHeartbeatMs = 30000
-//                            (CALIPER_NET_IDLE_TIMEOUT_MS: 3 missed heartbeats)
+// The default progress silence window is 30 s. It uses three intervals of
+// the original 10 s heartbeat from Caliper Net wire protocol v3.
 //
 // Header-only C++17, zero background threads, zero link dependencies.
 #include "env_gen.h"
@@ -29,11 +26,10 @@
 
 namespace caliper_host {
 
-// Wire Protocol v3 heartbeat period (CALIPER_NET_PING_INTERVAL_MS = 10000 ms).
+// Original Wire Protocol v3 heartbeat period.
 inline constexpr int64_t kProtocolHeartbeatMs = 10000;
 
-// Default silence limit: 3 missed protocol heartbeat periods
-// (CALIPER_NET_IDLE_TIMEOUT_MS = 30000 ms).
+// Default progress silence window.
 inline constexpr int64_t kDefaultSilenceMs = 3 * kProtocolHeartbeatMs;
 
 // Monotonic steady-clock timestamp in nanoseconds.
