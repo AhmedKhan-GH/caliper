@@ -637,17 +637,24 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
                                     CALIPER_NET_PROTOCOL_MINOR, snap->flags);
     }
     const size_t frame_bytes = head.size() + tail_len;
-    const bool cannot_send = !encoded || (server.queued_bytes(p.conn) == 0 && !can_queue(p.conn, frame_bytes));
-    if (cannot_send && p.cap_eval_full_occlude && is_owned_single_eval(v.view)) {
-        wire::Error error;
-        error.code = CALIPER_NET_ERR_LIMIT;
-        error.message = "the hub could not send the evaluation snapshot";
-        error.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
-        error.sub = v.sub;
-        error.view = v.view;
-        send_required(p.conn, error);
-        end_vsub(p, v.sub);
-        return false;
+    if (p.cap_eval_full_occlude && is_owned_single_eval(v.view) &&
+        (!encoded || (server.queued_bytes(p.conn) == 0 && !can_queue(p.conn, frame_bytes)))) {
+        const Session* s = session_of(p);
+        const bool paired = s && (s->paired_views.count(v.view) ||
+            std::any_of(s->routes.begin(), s->routes.end(), [&](const auto& entry) {
+                return entry.second.evaluation_view == v.view;
+            }));
+        if (paired) {
+            wire::Error error;
+            error.code = CALIPER_NET_ERR_LIMIT;
+            error.message = "the hub could not send the evaluation snapshot";
+            error.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+            error.sub = v.sub;
+            error.view = v.view;
+            send_required(p.conn, error);
+            end_vsub(p, v.sub);
+            return false;
+        }
     }
     if (!encoded) {
         v.pending.reset();
