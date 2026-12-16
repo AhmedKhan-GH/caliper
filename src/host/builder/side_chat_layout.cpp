@@ -28,7 +28,6 @@ ChatLayoutMetrics ChatLayoutMetrics::for_text_scale(float s) {
     m.gap = r(6);
     m.button = r(22);
     m.button_pad = r(8);
-    m.key_gap = r(6);
     m.picker_mark = r(14);
     m.min_input = r(120);
     m.min_width = r(300);
@@ -85,11 +84,8 @@ ChatColumnLayout layout_chat_page(const WidgetRect& window, float top_strips, fl
 
 namespace {
 
-float button_width(ChatAction a, bool keys, const ChatLayoutMetrics& m, const ChatMeasure& measure) {
-    float w = 2.0f * m.button_pad + measure(chat_action_label(a), ChatFont::label);
-    const char* key = chat_action_key(a);
-    if (keys && key[0]) w += measure(key, ChatFont::key) + m.key_gap;
-    return std::ceil(w);
+float button_width(ChatAction action, const ChatLayoutMetrics& m, const ChatMeasure& measure) {
+    return std::ceil(2.0f * m.button_pad + measure(chat_action_label(action), ChatFont::label));
 }
 
 }  // namespace
@@ -101,23 +97,21 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     const int lines = std::clamp(in.input_lines, 1, std::max(1, m.max_input_lines));
     const float row_h = m.row + (float)(lines - 1) * m.line;
 
-    // The input row and its collapses: the picker's name, then the keys.
-    auto lay_input = [&](bool picker_label, bool keys) {
+    // The input row keeps the picker's name when the field has room.
+    auto lay_input = [&](bool picker_label) {
         out.input_row = {P.x + m.pad, P.bottom() - m.pad - row_h, std::max(0.0f, P.w - 2.0f * m.pad), row_h};
         const float by = std::round(out.input_row.bottom() - (m.row + m.button) * 0.5f);
         const float pw = !in.picker_shown ? 0.0f
                          : 2.0f * m.button_pad + m.picker_mark + (picker_label ? measure(in.picker, ChatFont::label) : 0.0f);
         out.picker = {out.input_row.x + m.gap * 0.5f, by, std::ceil(pw), m.button};
-        const float sw = button_width(in.input_action, keys, m, measure);
+        const float sw = button_width(in.input_action, m, measure);
         out.send = {out.input_row.right() - m.gap * 0.5f - sw, by, sw, m.button};
         const float ix = out.picker.right() + m.gap;
         out.input = {ix, out.input_row.y, std::max(0.0f, out.send.x - m.gap - ix), row_h};
         out.picker_label = picker_label;
-        out.keys = keys;
     };
-    lay_input(true, true);
-    if (out.input.w < m.min_input) lay_input(false, true);
-    if (out.input.w < m.min_input) lay_input(false, false);
+    lay_input(true);
+    if (out.input.w < m.min_input) lay_input(false);
 
     // The draft's chips above the input row, with Clear at the right.
     if (!in.chips.empty()) {
@@ -153,7 +147,7 @@ ChatPaneLayout layout_chat_pane(const ChatPaneInput& in, const ChatLayoutMetrics
     }
     float right = H.right() - m.pad;
     for (size_t i = in.header_actions.size(); i-- > 0;) {
-        const float w = button_width(in.header_actions[i], out.keys, m, measure);
+        const float w = button_width(in.header_actions[i], m, measure);
         out.header_buttons.insert(out.header_buttons.begin(), WidgetRect{right - w, by, w, bh});
         right -= w + m.gap;
     }

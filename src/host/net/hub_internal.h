@@ -301,7 +301,6 @@ struct VSub {
     uint64_t last_us = 0;
     bool sent_any = false;
     SnapPtr pending;                 // latest wins
-    uint64_t pending_n = 0;          // counts the snapshots made pending (a held CONTROLS waits for one)
     uint64_t next = 0;               // series: next absolute index to send
     uint64_t backfill = std::numeric_limits<uint64_t>::max();
     // 3.2 draft, a scene: messages sent first and in order (clears and states),
@@ -375,12 +374,18 @@ struct Peer {
     std::vector<std::string> pending_draw_order;
     size_t controls_waiting = 0;
     // A CONTROLS held for the data the hub had for this viewer when it came:
-    // per subscription, the pending snapshot (its pending_n) and the series
+    // per subscription, the ticket of a pending snapshot and the series
     // index to reach. A newer CONTROLS replaces it and adds what it waits for.
     SharedBytes held_controls;
     uint64_t held_controls_rev = 0;
-    uint64_t held_since_us = 0;
     std::map<uint32_t, uint64_t> held_snaps, held_series;
+
+    void forget_subscription(uint32_t sub) {
+        subs.erase(sub);
+        held_series.erase(sub);
+        held_snaps.erase(sub);
+        if (held_controls) dirty = true;
+    }
     // producer
     std::string session;
 };
@@ -521,13 +526,6 @@ struct Hub::Impl {
 
     // ---- flow control & delivery (hub_flow.cpp) ------------------------------------
     static constexpr size_t kMetaQueueLimit = size_t(256) << 10;
-    // How long a CONTROLS waits for the data before it, at most: the senders'
-    // CALIPER_NET_ORDER_WAIT_MS.
-#ifdef CALIPER_NET_ORDER_WAIT_MS
-    static constexpr uint64_t kOrderWaitUs = uint64_t(CALIPER_NET_ORDER_WAIT_MS) * 1000;
-#else
-    static constexpr uint64_t kOrderWaitUs = 2000000;
-#endif
 
     static bool has_pending_meta(const hub_detail::Peer& p);
     void offer_sessions(hub_detail::Peer& p, const SharedBytes& frame);
@@ -539,7 +537,7 @@ struct Hub::Impl {
     void offer_draw_half(hub_detail::Peer& p, const std::string& id, const SharedBytes& frame);
     void flush_meta(hub_detail::Peer& p);
     void deliver_controls(hub_detail::Peer& p, const SharedBytes& frame, uint64_t points_rev = 0);
-    void release_controls(hub_detail::Peer& p, uint64_t now);
+    void release_controls(hub_detail::Peer& p);
     void drop_held_controls(hub_detail::Peer& p);
     static SharedBytes controls_for(const hub_detail::Peer& p, const hub_detail::Session& s,
                                     const SharedBytes& compact = {});

@@ -398,7 +398,7 @@ void ChatPane::set_open(bool open) {
 }
 
 float ChatPane::toggle_width() {
-    return ImGui::CalcTextSize(kToggleKey).x + ImGui::CalcTextSize("Chat").x + 32.0f;
+    return sternbild::key_button_width("Chat");
 }
 
 void ChatPane::draw_toggle() {
