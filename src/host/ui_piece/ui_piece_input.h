@@ -37,6 +37,10 @@ public:
     bool pending_action() const;
     void cancel_actions();
     static void claim_control(ImGuiContext& host);
+    // The editable canvas is relative to the installed replay origin.
+    void accept_pen(HitRect canvas);
+    static void reserve_escape(ImGuiContext& host);
+    static bool pen_cancelled(ImGuiContext& host);
 
     // Route input before private NewFrame.
     void begin(ImGuiContext& host, ImGuiContext& piece);

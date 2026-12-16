@@ -3817,6 +3817,21 @@ std::vector<BlueprintRuntime::UiPanelCommand> BlueprintRuntime::take_ui_commands
 std::uint64_t BlueprintRuntime::blueprint_generation() const { return ui_states_->blueprint_gen; }
 
 #ifndef __EMSCRIPTEN__
+stroke::Controller* BlueprintRuntime::stroke_controller() {
+    return ui_states_->stroke ? &*ui_states_->stroke : nullptr;
+}
+
+const stroke::Controller* BlueprintRuntime::stroke_controller() const {
+    return ui_states_->stroke ? &*ui_states_->stroke : nullptr;
+}
+
+const caliper_ui::UiFrameInput* BlueprintRuntime::stroke_frame(const std::string& id) const {
+    const auto* pen = stroke_controller();
+    const auto* host = ui_panel_host(id);
+    if (!pen || !host || !pen->bindings.programs.count(id)) return nullptr;
+    return caliper_ui::UiLivePanel::linked_frame(*host, ImGui::GetFrameCount());
+}
+
 const stroke::Controller* BlueprintRuntime::stroke_owner(const caliper_builder::CommandInvocation& poll) const {
     // The page checks receipts before draw() retires a changed run or attachment.
     if (!ui_states_->stroke || !blueprint_ || blueprint_->evaluation_owner != poll.evaluation_owner ||
@@ -4445,6 +4460,8 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             for (const auto& cmd : out.commands) {
 #ifndef __EMSCRIPTEN__
                 if (cmd.name == "stroke.edit") continue;
+                if (cmd.name == "run.eval" && pen && pen->bindings.combined && pen->bindings.programs.count(panel_id))
+                    continue;
 #endif
                 ui_states_->pending_commands.push_back(UiPanelCommand{panel_id, program_id, cmd});
             }
@@ -4866,6 +4883,13 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             const ViewLoading::Reports reported = ViewLoading::reports();
             const auto refused = ui_states_->command_notices.find(lp.id);
             e.view.command_notice = refused == ui_states_->command_notices.end() ? PanelState{} : refused->second;
+#ifndef __EMSCRIPTEN__
+            if (linked && pen->bindings.combined && lp.id == pen->bindings.pad) {
+                // The watch owns the refusal until Clear, a new edit or recovery.
+                e.view.command_notice = pen->problem().empty() ? PanelState{} :
+                    PanelState{PanelStateKind::error, "run.eval was refused", pen->problem()};
+            }
+#endif
             BlueprintPanelFrame f = draw_blueprint_panel(e.view, r, L, textures_, band);
             ui_states_->drawn_notices[lp.id] = f.notice;
             // The held mark takes the strip's info place only while the strip shows no notice.
@@ -5288,7 +5312,7 @@ void BlueprintRuntime::draw(const ImRect& area, const BlueprintLook& L) {
             pen->invalidated = true;
             pen->writes.clear();
         }
-        pen->stage(placements);
+        pen->stage(placements, instruments.sources);
         auto apply = [&](const auto& writes) {
             if (values_) needs_update |= apply_ui_state_writes(&shown, writes, values_, events_);
             else for (const auto& write : writes) ui_states_->pending_writes.push_back(write);

@@ -72,6 +72,7 @@ def test_a_tensor_program_publishes_its_array_and_reads_new_params_at_the_next_p
 
 def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch):
     import threading
+    import time
     import types
 
     net, opt, _, shown = run
@@ -98,7 +99,9 @@ def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch
     thread = threading.Thread(target=ctl._wait, kwargs={"finished_run": finished})
     try:
         thread.start()
-        assert called.wait(10)                    # hang guard
+        while not called.is_set() and thread.is_alive():
+            time.sleep(0.01)
+        assert called.is_set(), "the wait ended before it served the programs"
         assert P.status()[0]["runs"] == 1
         assert len(shown) == 1
         torch.testing.assert_close(shown[-1][1], before)
@@ -106,8 +109,7 @@ def test_finish_preserves_a_parameter_bound_programs_step_value(run, monkeypatch
         finished.stopping = True
         with ctl.lock:
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-    assert not thread.is_alive()
+        thread.join()
 
 
 def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monkeypatch):
@@ -134,9 +136,9 @@ def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monk
     published = len(shown)
     try:
         thread.start()
-        deadline = time.monotonic() + 10           # hang guard
-        while not any(s == _controls.RUN_FINISHED for s, _ in announced) and time.monotonic() < deadline:
+        while not any(s == _controls.RUN_FINISHED for s, _ in announced) and thread.is_alive():
             time.sleep(0.01)
+        assert any(s == _controls.RUN_FINISHED for s, _ in announced), "the wait ended first"
         first = next(n for s, n in announced if s == _controls.RUN_FINISHED)
         assert first == published + 1              # the held step's output came first
         assert P.status()[0]["runs"] == ran + 1
@@ -144,8 +146,7 @@ def test_finish_runs_the_held_steps_programs_before_the_finished_state(run, monk
         finished.stopping = True
         with ctl.lock:
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-    assert not thread.is_alive()
+        thread.join()
 
 
 def _held_state_announcements(run, monkeypatch, start, *, last_step=None, before=None):
@@ -176,17 +177,16 @@ def _held_state_announcements(run, monkeypatch, start, *, last_step=None, before
     thread = threading.Thread(target=start)
     try:
         thread.start()
-        deadline = time.monotonic() + 10           # hang guard
-        while not any(s == _controls.RUN_PAUSED for s, _ in announced) and time.monotonic() < deadline:
+        while not any(s == _controls.RUN_PAUSED for s, _ in announced) and thread.is_alive():
             time.sleep(0.01)
+        assert any(s == _controls.RUN_PAUSED for s, _ in announced), "the wait ended first"
         first = next(n for s, n in announced if s == _controls.RUN_PAUSED)
         return published, first, P.status()[0]["runs"] - ran
     finally:
         with ctl.lock:
             ctl.state = _controls.RUN_RUNNING
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-        assert not thread.is_alive()
+        thread.join()
 
 
 def _pause():
@@ -227,17 +227,24 @@ def test_a_pause_waits_for_an_output_drain_on_another_thread(run, monkeypatch):
     """When another thread drains program output at the moment the run pauses, the first try to
     run the held step's programs returns early; the pause tries again, as its wait loop does, and
     still announces its state after their output."""
-    import threading
+    from caliper import _programs_step
 
-    def drain_for_a_while():
-        P._OUTPUT_DRAINING = True
-        threading.Timer(0.2, lambda: setattr(P, "_OUTPUT_DRAINING", False)).start()
+    service = _programs_step.PausedPrograms.service
+    first_try = []
 
+    def drain_ends_after_the_first_try(self, controls):
+        service(self, controls)
+        if not first_try:
+            first_try.append((set(self.ran), set(self.tried)))
+            P._OUTPUT_DRAINING = False                # the other thread's drain ends
+
+    monkeypatch.setattr(_programs_step.PausedPrograms, "service", drain_ends_after_the_first_try)
     try:
-        published, first, runs = _held_state_announcements(run, monkeypatch, _pause,
-                                                           before=drain_for_a_while)
+        published, first, runs = _held_state_announcements(
+            run, monkeypatch, _pause, before=lambda: setattr(P, "_OUTPUT_DRAINING", True))
     finally:
         P._OUTPUT_DRAINING = False
+    assert first_try == [(set(), set())]              # the first try returned early
     assert runs == 1 and first == published + 1
 
 
@@ -338,17 +345,16 @@ def _finish_announcements(run, monkeypatch, before=None):
     published = len(shown)
     try:
         thread.start()
-        deadline = time.monotonic() + 10           # hang guard
-        while not any(a[0] == _controls.RUN_FINISHED for a in announced) and time.monotonic() < deadline:
+        while not any(a[0] == _controls.RUN_FINISHED for a in announced) and thread.is_alive():
             time.sleep(0.01)
+        assert any(a[0] == _controls.RUN_FINISHED for a in announced), "the wait ended first"
         _, first, before_announce = next(a for a in announced if a[0] == _controls.RUN_FINISHED)
         return published, first, P.status()[0]["runs"] - ran, before_announce
     finally:
         finished.stopping = True
         with ctl.lock:
             ctl.cond.notify_all()
-        thread.join(10)                           # hang guard
-        assert not thread.is_alive()
+        thread.join()
 
 
 def test_a_finish_with_a_program_whose_input_waits_announces(run, monkeypatch):

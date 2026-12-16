@@ -196,6 +196,19 @@ CELL_PRODUCER = (
 g = torch.Generator().manual_seed(0)
 base = torch.rand(2, 3, 24, 32, generator=g)
 
+def reported(fn):
+    # The producer thread and the widget callbacks run outside a cell: their errors go to error.txt,
+    # which the test reads while it waits.
+    def call(*args):
+        try:
+            return fn(*args)
+        except BaseException:
+            import traceback
+            (OUT / "error.txt").write_text(traceback.format_exc())
+            raise
+    return call
+
+@reported
 def produce():
     step = 0
     while True:
@@ -210,8 +223,8 @@ threading.Thread(target=produce, daemon=True).start()
 
 CELL_WIDGET = r"""
 w = caliper.widget("heat")
-w.on_select(lambda sel: (OUT / "selection.json").write_text(json.dumps(sel)))
-w.observe(lambda change: (OUT / "data_view.json").write_text(json.dumps(change["new"])),
+w.on_select(reported(lambda sel: (OUT / "selection.json").write_text(json.dumps(sel))))
+w.observe(reported(lambda change: (OUT / "data_view.json").write_text(json.dumps(change["new"]))),
           names="data_view")
 w
 """
@@ -230,9 +243,21 @@ def notebook(*cells: str) -> dict:
     }
 
 
-def wait_for(fn, timeout: float, what: str):  # hang guard: stops a stuck test, not a speed bar
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
+def kernel_check(nb, out):
+    """Raise when the notebook can no longer give what a test waits for: a cell raised, the kernel
+    died, the server exited, or the producer thread or a widget callback failed (error.txt)."""
+    def check():
+        nb.raise_errors()
+        error = out / "error.txt"
+        if error.exists():
+            raise AssertionError(f"the kernel's producer or callback failed:\n{error.read_text()}")
+    return check
+
+
+def wait_for(check, fn):
+    """Wait until ``fn()`` gives a value; ``check()`` raises when the value can no longer come."""
+    while True:
+        check()
         try:
             v = fn()
             if v:
@@ -240,7 +265,6 @@ def wait_for(fn, timeout: float, what: str):  # hang guard: stops a stuck test, 
         except OSError:
             pass
         time.sleep(0.2)
-    raise AssertionError(f"timed out waiting for {what}")
 
 
 def changed(png1: bytes, png2: bytes) -> bool:
@@ -279,8 +303,9 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
                                                        os.environ.get("PYTHONPATH")])),
            CALIPER_E2E_OUT: str(out), CALIPER_SESSION: "0"}
     with notebook_session(path, env=env, mode=mode, viewport=(1100, 900)) as nb:
+        check = kernel_check(nb, out)
         nb.wait("() => { const v = __caliperHarness.deepQueryAll('caliper-view')[0];"
-                " return !!v && v.debugState().status === 'connected'; }", timeout=90)  # hang guard
+                " return !!v && v.debugState().status === 'connected'; }")
         state = nb.page.evaluate(STATE_JS)
         views = not _assets.missing_views()
         if mode == "metal" and not views:
@@ -293,10 +318,10 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         cell = nb.page.locator(".jp-CodeCell").filter(has=view)
         cell.scroll_into_view_if_needed()
         name = nb.page.evaluate("() => __caliperHarness.deepQueryAll('caliper-view')[0].getAttribute('view')")
-        drawn(nb.page, name)
+        drawn(nb.page, name, check=check)
         first = area.screenshot()
-        snapshots_pass(nb.page, name, 3)                  # the stream goes on
-        drawn(nb.page, name)
+        snapshots_pass(nb.page, name, 3, check=check)     # the stream goes on
+        drawn(nb.page, name, check=check)
         second = area.screenshot()
         cell.screenshot(path=shots / f"widget-{mode}-cell.png")
         assert png_stats(first).nonblank(), png_stats(first).to_dict()
@@ -315,19 +340,16 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         view.locator('select[data-dim="layer"]').select_option("i:1")
         view.locator('select[data-dim="head"]').select_option("i:2")
         want = {"layer": 1, "head": 2}
-        got = wait_for(lambda: json.loads((out / "data_view.json").read_text() or "{}")
-                       .get("index") == want and (out / "data_view.json").read_text(), 20,  # hang guard
-                       "the picked data view in Python")
+        got = wait_for(check, lambda: json.loads((out / "data_view.json").read_text() or "{}")
+                       .get("index") == want and (out / "data_view.json").read_text())
         assert json.loads(got)["source"] == "heat"
         nb.wait("() => { const s = (" + STATE_JS + ")();"
-                " return s.dataView.index.layer === 1 && s.dataView.index.head === 2; }",
-                timeout=20)  # hang guard
+                " return s.dataView.index.layer === 1 && s.dataView.index.head === 2; }")
 
         # Set from Python: the widget requests it, the picker shows it.
         nb.execute('w.data_view = {"index": {"layer": 0, "head": 1}}')
         nb.wait("() => { const s = (" + STATE_JS + ")();"
-                " return s.dataView.index.layer === 0 && s.dataView.index.head === 1; }",
-                timeout=20)  # hang guard
+                " return s.dataView.index.layer === 0 && s.dataView.index.head === 1; }")
         assert view.locator('select[data-dim="head"]').input_value() == "i:1"
         stats = json.loads(nb.execute("print(json.dumps(server.stats()))"))
         assert stats["views"]["heat"]["groups"] >= 1
@@ -336,6 +358,6 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         sel = {"view": "heat", "type": "select", "detail": {"rows": [3, 9], "cols": [0, 4]}}
         view.evaluate("(el, d) => el.dispatchEvent(new CustomEvent('caliper-select',"
                       " {detail: d, bubbles: true, composed: true}))", sel)
-        got = wait_for(lambda: (out / "selection.json").read_text(), 20, "the selection")  # hang guard
+        got = wait_for(check, lambda: (out / "selection.json").read_text())
         assert json.loads(got) == sel
         assert json.loads(nb.execute("print(json.dumps(w.selection))")) == sel

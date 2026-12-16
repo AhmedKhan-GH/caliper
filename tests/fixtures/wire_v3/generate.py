@@ -459,6 +459,45 @@ def eval_reply_cases():
     ]
 
 
+def eval_full_occlude_cases():
+    """Shared native and Python requests for the owned full occlusion form."""
+    key = "stroke"
+    eval_id = "0123456789abcdef" * 2
+    occlude = {"size": 1, "stride": 1, "fill": -0.25}
+    options = {"reply": "full", "key": key, "eval_id": eval_id, "expand": {"occlude": occlude}}
+
+    def case(name, accepted, shape=(1, 1, 2, 2), omit=(), **changes):
+        raw = bytes(4 * math.prod(shape))
+        chunks = [base64.b64encode(raw[i:i + 3072]).decode("ascii") for i in range(0, len(raw), 3072)]
+        params = {"shape": list(shape), "data_b64": chunks, **options, **changes}
+        for field in omit:
+            del params[field]
+        return {"name": name, "accepted": accepted,
+                "request": {"version": 1, "method": "run.eval", "params": params}}
+
+    return [
+        case("full occlusion", True),
+        case("full occlusion with maximum tag", True, tag=16777215),
+        case("owned full without expansion", True, omit=("expand",)),
+        case("owned scores with parent", True, reply="scores", parent_eval_id=eval_id),
+        case("full occlusion without explicit reply", False, omit=("reply",)),
+        case("full occlusion without id", False, omit=("eval_id",)),
+        case("full occlusion without key", False, omit=("key",)),
+        case("full occlusion with invalid key", False, key=""),
+        case("full occlusion with invalid id", False, eval_id=eval_id.upper()),
+        case("full occlusion with parent", False, parent_eval_id=eval_id),
+        case("owned full with tag alone", False, omit=("expand",), tag=1),
+        case("full occlusion with tag above limit", False, tag=16777216),
+        case("full occlusion with batch", False, (2, 1, 2, 2)),
+        case("full occlusion with wrong rank", False, (1, 4)),
+        case("full affine", False, expand={"affine": {"dx": [0], "dy": [0], "angles": [0], "fill": 0}}),
+        case("full occlusion with two expansions", False, expand={"occlude": occlude, "affine": {}}),
+        case("full occlusion without fill", False, expand={"occlude": {"size": 1, "stride": 1}}),
+        case("full occlusion with extra field", False, expand={"occlude": {**occlude, "channel": 0}}),
+        case("full occlusion past element limit", False, (1, 1, 1, 2048)),
+    ]
+
+
 def render() -> dict[str, bytes]:
     """Every file of the fixture folder, by path relative to it."""
     files = {}
@@ -487,6 +526,7 @@ def render() -> dict[str, bytes]:
     files["m8_interventions.json"] = (json.dumps(intervention_cases(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     files["replication_trace.json"] = (json.dumps(trace_cases(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     files["eval_reply.json"] = (json.dumps(eval_reply_cases(), indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    files["eval_full_occlude.json"] = _json(eval_full_occlude_cases())
     return files
 
 

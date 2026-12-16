@@ -442,12 +442,16 @@ TEST_CASE("node_editor: graph projection and layout on all five MNIST blueprints
         const auto bp = parse_file(mnist_path("stroke_evidence"));
         const NodeGraphModel g = build_node_graph(bp);
         check_unique_imnodes_ids(g);
-        CHECK(g.count_category(NodeCategory::catalog) == 11);
-        CHECK(g.count_category(NodeCategory::source) == 11);
+        CHECK(g.count_category(NodeCategory::catalog) == 12);
+        CHECK(g.count_category(NodeCategory::source) == 12);
         CHECK(g.count_category(NodeCategory::state) == 10);
         CHECK(g.count_category(NodeCategory::piece) == 5);
         CHECK(g.count_category(NodeCategory::panel) == 5);
         CHECK(g.count_edges(EdgeKind::program_panel) == 5);
+        CHECK(g.has_edge("catalog:live:eval.single.occlusion", "out", "source:eval_reply", "in"));
+        CHECK(g.has_edge("source:eval_reply", "out", "panel:evidence", "eval_reply"));
+        CHECK(g.has_edge("catalog:live:eval.reply.evidence", "out", "source:eval_reply_legacy", "in"));
+        CHECK(g.has_edge("source:eval_reply_legacy", "out", "panel:evidence", "eval_reply_legacy"));
 
         const NodeGraphLayout lay = compute_node_graph_layout(g, bp.x);
         check_no_overlaps(lay, "stroke_evidence");

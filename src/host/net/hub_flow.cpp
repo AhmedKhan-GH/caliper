@@ -29,7 +29,8 @@ using namespace hub_detail;
 // send queue lacks room they coalesce in place and wait for Event::Writable
 // instead of disconnecting the viewer with 1008.
 bool Hub::Impl::has_pending_meta(const Peer& p) {
-    return p.pending_sessions || p.pending_views || p.pending_controls || p.pending_program_state ||
+    return p.pending_sessions || p.pending_views || !p.evaluation_replies.empty() ||
+           p.pending_controls || p.pending_program_state ||
            !p.pending_selections.empty() || !p.pending_draw_halves.empty();
 }
 
@@ -43,11 +44,13 @@ void Hub::Impl::offer_sessions(Peer& p, const SharedBytes& frame) {
     ++c.backpressured;
 }
 
-void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame) {
+void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame, uint64_t revision) {
     if (p.closing || !frame) return;
     if (!p.pending_sessions && !p.pending_views && server.queued_bytes(p.conn) < kMetaQueueLimit &&
-        can_queue(p.conn, frame->size()) && server.send(p.conn, frame))
+        can_queue(p.conn, frame->size()) && server.send(p.conn, frame)) {
+        p.sent_views_revision = revision;
         return;
+    }
     p.pending_views = true;
     if (server.queued_bytes(p.conn) == 0 && can_queue(p.conn, frame->size())) p.dirty = true;
     ++c.backpressured;
@@ -56,7 +59,7 @@ void Hub::Impl::offer_views(Peer& p, const SharedBytes& frame) {
 void Hub::Impl::offer_views(Peer& p, const Session* s) {
     std::vector<uint8_t> b;
     if (!wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) return;
-    offer_views(p, std::make_shared<const Bytes>(std::move(b)));
+    offer_views(p, std::make_shared<const Bytes>(std::move(b)), s ? s->views_revision : 0);
 }
 
 void Hub::Impl::offer_controls(Peer& p, const SharedBytes& frame, uint64_t points_rev) {
@@ -119,10 +122,12 @@ void Hub::Impl::offer_draw_half(Peer& p, const std::string& id, const SharedByte
 void Hub::Impl::flush_meta(Peer& p) {
     if (p.closing || !server.is_open(p.conn)) return;
     if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
+    const bool required = !p.evaluation_replies.empty();
     if (p.pending_sessions) {
         std::vector<uint8_t> b;
         if (wire::encode(sessions_msg(), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                if (required && server.queued_bytes(p.conn) == 0) overflow(p.conn);
                 ++c.backpressured;
                 return;
             }
@@ -132,14 +137,21 @@ void Hub::Impl::flush_meta(Peer& p) {
     if (p.pending_views) {
         if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
         std::vector<uint8_t> b;
-        if (wire::encode(views_msg(session_of(p), p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) {
+        const Session* s = session_of(p);
+        if (wire::encode(views_msg(s, p.cap_selection, p.cap_scenes, p.cap_timelines, p.cap_audio), &b)) {
             if (!can_queue(p.conn, b.size()) || !server.send(p.conn, std::make_shared<const Bytes>(std::move(b)))) {
+                if (required && server.queued_bytes(p.conn) == 0) overflow(p.conn);
                 ++c.backpressured;
                 return;
             }
+            p.sent_views_revision = s ? s->views_revision : 0;
+        } else if (required) {
+            close(p.conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "could not send evaluation offer");
+            return;
         }
         p.pending_views = false;
     }
+    if (!flush_evaluation_replies(p)) return;
     if (p.pending_controls) {
         if (server.queued_bytes(p.conn) >= kMetaQueueLimit) return;
         if (!can_queue(p.conn, p.pending_controls->size()) || !server.send(p.conn, p.pending_controls)) {
@@ -185,6 +197,41 @@ void Hub::Impl::flush_meta(Peer& p) {
         p.pending_draw_order.erase(p.pending_draw_order.begin());
         ++c.program_relays_out;
     }
+}
+
+// VIEWS coalesces under load. Check that its latest list still contains the
+// exact offer before forwarding a success that waited behind it.
+bool Hub::Impl::flush_evaluation_replies(Peer& p) {
+    Session* s = session_of(p);
+    while (!p.evaluation_replies.empty()) {
+        const EvaluationReply& pending = p.evaluation_replies.front();
+        const ViewInfo* offer = nullptr;
+        if (s && s->live && s->producer == pending.producer && !s->resubscribe) {
+            auto it = s->view_index.find(pending.route.evaluation_view);
+            if (it != s->view_index.end()) offer = &it->second;
+        }
+        if (!offer || offer->id != pending.view_id || offer->kind != CALIPER_NET_KIND_HEATMAP) {
+            answer_route(pending.route, CALIPER_NET_ERR_UNKNOWN_VIEW, "the evaluation offer ended before delivery");
+        } else {
+            Bytes bytes;
+            if (!wire::encode(pending.reply, &bytes)) {
+                close(p.conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "could not encode evaluation reply");
+                return false;
+            }
+            if (!can_queue(p.conn, bytes.size())) {
+                if (server.queued_bytes(p.conn) == 0) overflow(p.conn);
+                ++c.backpressured;
+                return false;
+            }
+            if (!send_bytes(p.conn, std::move(bytes))) return false;
+            --p.controls_waiting;
+            ++c.control_replies;
+        }
+        p.evaluation_replies.pop_front();
+        if (s) --s->evaluation_replies_waiting;
+        if (p.closing) return false;
+    }
+    return true;
 }
 
 // Record the subscriptions with pending snapshots and the current end of
@@ -336,7 +383,7 @@ void Hub::Impl::pump(Peer& p, uint64_t now) {
 void Hub::Impl::pump_data(Peer& p, uint64_t now) {
     if (has_pending_meta(p)) {
         flush_meta(p);   // control, views, sessions, and draw halves before data/resources
-        if (has_pending_meta(p)) return;
+        if (p.closing || has_pending_meta(p)) return;
     }
     if (p.in_flight) return;
     Session* s = session_of(p);
@@ -580,15 +627,33 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
         encoded = wire::encode_head(CALIPER_NET_MSG_SNAPSHOT, meta, snap->lens, tail_len, &head, nullptr,
                                     CALIPER_NET_PROTOCOL_MINOR, snap->flags);
     }
+    const size_t frame_bytes = head.size() + tail_len;
+    if (p.cap_eval_full_occlude && is_owned_single_eval(v.view) &&
+        (!encoded || (server.queued_bytes(p.conn) == 0 && !can_queue(p.conn, frame_bytes)))) {
+        Session* s = session_of(p);
+        if (s && s->finish_evaluation(p.conn, v.view, snap->evaluation_id)) {
+            wire::Error error;
+            error.code = CALIPER_NET_ERR_LIMIT;
+            error.message = "the hub could not send the evaluation snapshot";
+            error.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+            error.sub = v.sub;
+            error.view = v.view;
+            send_required(p.conn, error);
+            end_vsub(p, v.sub);
+            return false;
+        }
+    }
     if (!encoded) {
         v.pending.reset();
         return false;
     }
-    const size_t frame_bytes = head.size() + tail_len;
     if (!can_queue(p.conn, frame_bytes) ||
         !server.send(p.conn, std::move(head), snap->frame, snap->tail, tail_len)) {
         ++c.backpressured;
         return false;
+    }
+    if (!snap->evaluation_id.empty() && p.cap_eval_full_occlude) {
+        if (Session* s = session_of(p)) s->finish_evaluation(p.conn, v.view, snap->evaluation_id);
     }
     v.pending.reset();
     ++c.snapshots_out;

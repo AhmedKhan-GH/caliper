@@ -113,6 +113,8 @@ In another Mac terminal, enter this block in zsh or Bash. Paste the full HTTP li
 
 On the Live page, select **Open MNIST Demo**. The button appears when the stream supplies the three Class Separation probes and permits evaluation and GPU programs. The app opens Class Separation without a local trainer. Use **Pause** and **Resume** to control the Spark. For a single step, pause the run and return to Home. Press F5 to open Live, use **Step**, then select **Open MNIST Demo** again.
 
+Select **Home**, then **Projects**. While the run is active, **Current Run** shows the remote status, checkpoint, and available batch metrics. Select **Reopen Instrument** or **Reopen Workspace** to return to the same instrument.
+
 Select **Decision Boundary** to inspect a transition between digits. Start a scan in **Digit Occlusion** and **Spatial Robustness**. In **Stroke Evidence**, draw a digit or select a sample. The Spark evaluates your input at the current model step.
 
 The producer holds the model at step 400 for further evaluation. Close the app, then press Control-C in the producer and tunnel terminals. Remove the private run directory when you no longer need its checkpoints.

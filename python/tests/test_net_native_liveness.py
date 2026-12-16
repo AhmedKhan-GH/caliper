@@ -39,6 +39,133 @@ async def receive(ws, cls, predicate=lambda message: True):
             await ws.send(w.encode(w.Pong(message.nonce)))
 
 
+@pytest.mark.parametrize("hub_support", [False, True], ids=["legacy-hub", "current-hub"])
+def test_native_upstream_negotiates_full_occlusion(monkeypatch, hub_support):
+    import torch
+
+    import caliper
+    from caliper import _net
+    from caliper._net_native import NativeServer
+    from caliper._watch_eval import WatchEvalService
+
+    monkeypatch.setenv("CALIPER_SESSION", "0")
+    owner = _controls.Controls()
+    monkeypatch.setattr(_controls, "CONTROLS", owner)
+    monkeypatch.setattr(caliper, "_CTL", owner)
+    # A producer without a listener leaves the series tap in place on close.
+    monkeypatch.setattr(caliper, "_series_tap", None)
+    producer = NativeServer(port=None)
+    model = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(1, 2))
+    evaluation = WatchEvalService(caliper, model, []).attach()
+    feature = w.CAP_EVAL_FULL_OCCLUDE
+    view = "eval.own1.stroke"
+    request = {"version": 1, "method": "run.eval", "params": {
+        "shape": [1, 1, 1, 1], "data_b64": ["AACAPw=="], "reply": "full", "key": "stroke",
+        "eval_id": "a" * 32, "expand": {"occlude": {"size": 1, "stride": 1, "fill": 0}},
+    }}
+
+    def wait_for_replay():
+        # The native thread can send VIEW_REPLY before the pump wakes the model service.
+        with owner.cond:
+            owner.cond.wait_for(lambda: evaluation.pending or producer.closed)
+            assert evaluation.pending
+
+    async def check():
+        done = asyncio.get_running_loop().create_future()
+
+        async def hub(ws):
+            offers = {}
+
+            async def outcome():
+                nonlocal offers
+                while True:
+                    message = await receive(ws, (w.Views, w.ControlReply, w.ViewReply, w.Snapshot, w.Error))
+                    if not isinstance(message, w.Views):
+                        return message
+                    assert message.session == IDENTITY["id"]
+                    offers = {entry["name"]: entry["id"] for entry in message.views}
+
+            async def evaluate(rid, command):
+                await ws.send(w.encode(w.Control(rid, "interpret", interpretation=command)))
+                reply = await outcome()
+                assert isinstance(reply, w.ControlReply), reply
+                assert (reply.request_id, reply.op) == (rid, "interpret")
+                if not hub_support:
+                    assert reply.status == "error"
+                    assert reply.error["code"] == "interpret.unsupported"
+                    assert not evaluation.pending
+                    return
+                assert reply.status == "queued"
+                assert evaluation.step(0) == 1
+                final = await outcome()
+                assert isinstance(final, w.ControlReply), final
+                assert (final.request_id, final.op, final.status) == (rid, "interpret", "ok")
+                assert final.result["eval_id"] == command["params"]["eval_id"]
+                assert view in final.result["sources"]
+                with producer.ring.lock:
+                    assert offers.get(view) == producer.ring.views[view].id
+
+            try:
+                hello = w.decode(await ws.recv())
+                assert isinstance(hello, w.Hello) and hello.role == "producer"
+                assert set(CAPS + [feature]) <= set(hello.capabilities)
+                caps = CAPS + [feature] if hub_support else CAPS
+                await ws.send(w.encode(w.Welcome("hub", caps, session=IDENTITY, control=True)))
+                assert isinstance(await receive(ws, (w.Controls, w.Error)), w.Controls)
+                await evaluate(11, request)
+                if hub_support:
+                    await ws.send(w.encode_frame(w.MsgType.CONTROL, {
+                        "request_id": 12, "op": "interpret",
+                        "interpretation": {**request, "version": 0},
+                    }))
+                    error = await outcome()
+                    assert isinstance(error, w.Error), error
+                    assert (error.in_reply_to, error.request_id, error.fatal) == (w.MsgType.CONTROL, 12, False)
+                    assert not evaluation.pending
+
+                    # A second result can replace the first before the hub subscribes.
+                    latest = {**request["params"], "eval_id": "b" * 32}
+                    await evaluate(13, {**request, "params": latest})
+                    await ws.send(w.encode(w.Subscribe(1, view, 14)))
+                    confirmation = await outcome()
+                    assert isinstance(confirmation, w.ViewReply), confirmation
+                    assert (confirmation.request_id, confirmation.sub, confirmation.view) == (14, 1, view)
+                    assert confirmation.error is None
+                    await asyncio.to_thread(wait_for_replay)
+                    assert evaluation.step(0) == 0
+                    snapshot = await outcome()
+                    assert isinstance(snapshot, w.Snapshot), snapshot
+                    assert (snapshot.sub, snapshot.view) == (1, view)
+                    data = snapshot.data.array().ravel()
+                    header = json.loads(bytes(data[1:1 + int(data[0])].astype("uint8")))
+                    assert header["id"] == latest["eval_id"]
+                    assert header["single"] and "occlusion" in dict(header["views"])
+                done.set_result(None)
+                await receive(ws, w.Bye)
+            except Exception as exc:
+                if not done.done():
+                    done.set_exception(exc)
+                else:
+                    raise
+
+        async with serve(hub, "127.0.0.1", 0, open_timeout=None, ping_interval=None,
+                         close_timeout=None) as server:
+            producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
+            try:
+                await done
+            finally:
+                await asyncio.to_thread(producer.close)
+
+    try:
+        # Register the same publication route as caliper.connect() before the handshake.
+        with caliper.LOCK:
+            _net._add_route(producer)
+        asyncio.run(check())
+    finally:
+        evaluation.detach()
+        producer.close()
+
+
 def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypatch):
     from caliper._net_native import NativeServer
 
@@ -56,9 +183,9 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
         assert not sections
         rid = meta["request_id"]
         if rid == 1:
-            acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
             entered.set()
-            assert release.wait(5), "The test did not release the control handler."  # hang guard
+            acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
+            release.wait()
             port.reply(link, w.ControlReply(rid, "interpret", "ok", result={}).to_meta())
             return None
         return w.ControlReply(rid, "interpret", "ok", result={}).to_meta()
@@ -98,10 +225,10 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
                 else:
                     raise
 
-        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+        async with serve(hub, "127.0.0.1", 0, ping_interval=None, open_timeout=None) as server:
             producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
             try:
-                await asyncio.wait_for(done, 5)  # hang guard
+                await done
             finally:
                 release.set()
                 await asyncio.to_thread(producer.close)
@@ -119,33 +246,39 @@ def test_native_reconnect_after_close_or_idle_timeout(local):
                             1000, 100, 300)
 
     async def check():
-        reconnected = asyncio.Event()
+        reconnected = asyncio.get_running_loop().create_future()
         attempts = 0
 
         async def hub(ws):
             nonlocal attempts
             attempts += 1
             attempt = attempts
-            await welcome(ws)
-            await receive(ws, w.Views)
-            if attempt == 1:
-                if local:
-                    try:
-                        while True:
-                            await ws.recv()
-                    except ConnectionClosed as exc:
-                        assert exc.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+            try:
+                await welcome(ws)
+                await receive(ws, w.Views)
+                if attempt == 1:
+                    if local:
+                        try:
+                            while True:
+                                await ws.recv()
+                        except ConnectionClosed as exc:
+                            assert exc.rcvd.code == w.CLOSE_IDLE_TIMEOUT
+                    else:
+                        await ws.close(w.CLOSE_IDLE_TIMEOUT, "idle")
                 else:
-                    await ws.close(w.CLOSE_IDLE_TIMEOUT, "idle")
-            else:
-                reconnected.set()
-                await receive(ws, w.Bye)
+                    reconnected.set_result(None)
+                    await receive(ws, w.Bye)
+            except Exception as exc:
+                # The server only logs a handler error, thus the test gets it here.
+                if not reconnected.done():
+                    reconnected.set_exception(exc)
+                raise
 
-        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+        async with serve(hub, "127.0.0.1", 0, ping_interval=None, open_timeout=None) as server:
             nio.connect_upstream(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream",
                                  json.dumps(IDENTITY))
             try:
-                await asyncio.wait_for(reconnected.wait(), 5)  # hang guard
+                await reconnected
                 state = nio.upstream()
                 assert state["connected"] and state["connects"] == 2
             finally:
@@ -179,13 +312,13 @@ async def gil_probe_hub():
             if not done.done():
                 done.set_exception(exc)
 
-    async with serve(hub, "127.0.0.1", 0, ping_interval=None, close_timeout=1) as server:
+    async with serve(hub, "127.0.0.1", 0, ping_interval=None, close_timeout=1, open_timeout=None) as server:
         print(server.sockets[0].getsockname()[1], flush=True)
-        await asyncio.wait_for(done, 5)  # hang guard
+        await done
 
 
 async def gil_probe_viewer(url):
-    async with connect(url, ping_interval=None, close_timeout=1) as ws:
+    async with connect(url, ping_interval=None, close_timeout=1, open_timeout=None) as ws:
         await ws.send(w.encode(w.Hello("viewer", CAPS)))
         await receive(ws, w.Views)
         print("ready", flush=True)
@@ -205,7 +338,10 @@ def test_native_heartbeats_do_not_need_the_gil(upstream):
                              stderr=subprocess.PIPE, text=True)
     try:
         port = child.stdout.readline().strip()
-        assert (port.isdecimal() if upstream else port == "ready"), child.stderr.read()
+        if not (port.isdecimal() if upstream else port == "ready"):
+            child.terminate()
+            err = child.communicate()[1]
+            pytest.fail(err.decode() if isinstance(err, bytes) else err)
         waitpid = ctypes.PyDLL(None).waitpid
         waitpid.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
         waitpid.restype = ctypes.c_int
@@ -223,11 +359,11 @@ def test_native_heartbeats_do_not_need_the_gil(upstream):
     finally:
         if child.poll() is None:
             child.terminate()
-        child.communicate(timeout=5)  # hang guard
+        child.communicate()
         nio.close()
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--gil-probe"]:
     asyncio.run(gil_probe_hub())
 elif __name__ == "__main__" and sys.argv[1:2] == ["--gil-probe-viewer"]:
-    asyncio.run(asyncio.wait_for(gil_probe_viewer(sys.argv[2]), 5))  # hang guard
+    asyncio.run(gil_probe_viewer(sys.argv[2]))

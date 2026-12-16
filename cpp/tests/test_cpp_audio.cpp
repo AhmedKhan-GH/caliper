@@ -248,8 +248,8 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
     caliper_test::TestViewer plain_viewer({CALIPER_NET_CAP_TIMELINES});
 
     wire::Welcome aw, pw;
-    REQUIRE(audio_viewer.connect(sess.stream_url(), 5000, &aw));
-    REQUIRE(plain_viewer.connect(sess.stream_url(), 5000, &pw));
+    REQUIRE(audio_viewer.connect(sess.stream_url(), &aw));
+    REQUIRE(plain_viewer.connect(sess.stream_url(), &pw));
     CHECK(std::find(aw.capabilities.begin(), aw.capabilities.end(), CALIPER_NET_CAP_AUDIO) != aw.capabilities.end());
     CHECK(std::find(pw.capabilities.begin(), pw.capabilities.end(), CALIPER_NET_CAP_AUDIO) != pw.capabilities.end());
 
@@ -322,7 +322,7 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(audio_viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "speech"; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "speech"; }, &keep));
         CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
         CHECK(snap.sample_rate == 48000);
         CHECK(snap.data.shape == std::vector<int64_t>{16, 2});
@@ -338,7 +338,7 @@ TEST_CASE("cpp audio: enabled validates finiteness and streams bit-exact PCM wit
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(audio_viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "speech" && s.sample_rate == 16000; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "speech" && s.sample_rate == 16000; }, &keep));
         CHECK(snap.data.shape == std::vector<int64_t>{4, 2});
     }
 
@@ -495,7 +495,7 @@ TEST_CASE("cpp torch audio: Condition 3 off-gate skips conversion on non-contigu
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "torch_audio"; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "torch_audio"; }, &keep));
         CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
         CHECK(snap.sample_rate == 48000);
         CHECK(snap.data.shape == std::vector<int64_t>{32, 2});
@@ -523,7 +523,7 @@ TEST_CASE("cpp torch audio: Condition 3 off-gate skips conversion on non-contigu
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> keep;
         REQUIRE(viewer.wait_for<wire::Snapshot>(
-            &snap, [](const wire::Snapshot& s) { return s.view == "mps_audio"; }, 5000, &keep));
+            &snap, [](const wire::Snapshot& s) { return s.view == "mps_audio"; }, &keep));
         CHECK(snap.kind == CALIPER_NET_KIND_AUDIO);
         CHECK(snap.sample_rate == 16000);
         CHECK(snap.data.shape == std::vector<int64_t>{16, 2});

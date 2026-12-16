@@ -27,6 +27,9 @@
 #include "../src/host/env_gen.h"
 
 #include <doctest/doctest.h>
+#ifdef DOCTEST_CONFIG_IMPLEMENT
+#include "test_notice.h"   // the doctest main of each GPU test binary prints the notice
+#endif
 
 #include <atomic>
 #include <cstdio>

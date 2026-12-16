@@ -525,6 +525,13 @@ public:
     bool page_covered() const;
     // The notice that the panel's title strip showed at its last draw, as drawn; empty when none.
     std::string panel_notice(const std::string& panel_id) const;
+#ifndef __EMSCRIPTEN__
+    // The page admits only the controller's current request. Frame probes
+    // borrow the actual installed replay for this display frame.
+    stroke::Controller* stroke_controller();
+    const stroke::Controller* stroke_controller() const;
+    const caliper_ui::UiFrameInput* stroke_frame(const std::string& panel_id) const;
+#endif
     // Post-GC live allocations for offscreen replay telemetry.
     std::size_t collect_ui_panel_garbage(const std::string& panel_id);
 

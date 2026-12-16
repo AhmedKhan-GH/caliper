@@ -622,14 +622,10 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
         std::vector<int64_t> sub(
             sorted.begin(),
             sorted.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(sorted.size(), CALIPER_NET_MAX_DETAIL_ITEMS)));
-        struct DetailsOutcome {
-            bool ok = true;
-            std::string payload;
-        };
-        auto prom = std::make_shared<std::promise<DetailsOutcome>>();
+        auto prom = std::make_shared<std::promise<SelectionDetailsOutcome>>();
         auto fut = prom->get_future();
         std::thread([cb_copy = std::move(details_cb), sub = std::move(sub), prom = std::move(prom)]() mutable {
-            DetailsOutcome out;
+            SelectionDetailsOutcome out;
             try {
                 out.payload = cb_copy(sub);
             } catch (const std::exception& e) {
@@ -642,10 +638,10 @@ void ControlsState::set_selection_internal(const std::string& space_name, const 
             prom->set_value(std::move(out));
         }).detach();
 
-        if (fut.wait_for(std::chrono::milliseconds(CALIPER_NET_DETAILS_TIMEOUT_MS)) != std::future_status::ready) {
+        if (!await_selection_details(fut)) {
             msg.details_error = "details callback timed out";
         } else {
-            DetailsOutcome res = fut.get();
+            SelectionDetailsOutcome res = fut.get();
             if (!res.ok) {
                 msg.details_error = truncate_utf8(res.payload, CALIPER_NET_TEXT_MAX);
             } else if (!res.payload.empty()) {

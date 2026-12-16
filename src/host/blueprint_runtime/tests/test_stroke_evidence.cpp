@@ -1,6 +1,8 @@
 #include "blueprint_runtime/blueprint_runtime.h"
 #include "blueprint_runtime/stroke_evidence.h"
 #include "blueprint_test_data.h"
+#include "catalog_providers/live_catalog.h"
+#include "live/live_source.h"
 #include "exemplar_test_support.h"
 #include "../../../../tests/ui_piece/test_clock.h"
 
@@ -24,9 +26,31 @@ using nlohmann::json;
 
 std::string id(char c) { return std::string(32, c); }
 
-cb::blueprint::Blueprint instrument() {
+cb::blueprint::Blueprint instrument(bool live = false) {
     std::ifstream file(CALIPER_EXAMPLES_DIR "/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml");
     auto bp = blueprint_test::parse(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()));
+    if (!live) {
+        // Keep the published Part 3 programs and two-lane bindings in the
+        // original fixtures even when the demo selects the new pieces.
+        const std::map<std::string, std::pair<std::uint32_t, std::string>> pins{
+            {"digit_draw_pad", {5, "sha256:9c2b24b220feba39acf6761d71fd44afe48fa52076b2ddf47d2f7e626afc5261"}},
+            {"conv_layer_maps", {3, "sha256:520527993219fdfe2f8db824f7860acda8e012c37bcae48fa1cf759732d95e25"}},
+            {"pool_and_channel_detail", {3, "sha256:0e1bd2297855f9c96f8976d4a6efa9ff316be29fcbed89a88e41ab8342f9abee"}},
+            {"dense_layer_response", {3, "sha256:1c5d9dcbe6d55a45fa1c98000850963951e2fe41b0ad8092a193334d64a95f4c"}},
+            {"stroke_evidence", {2, "sha256:062b79a098aaad40b090795ffb196d64407b48fbafc0469e7e3e5f665fbf2631"}}};
+        for (auto& program : bp.programs) {
+            auto& piece = *program.piece;
+            const auto& pin = pins.at(piece.name);
+            piece.version = pin.first;
+            piece.hash = pin.second;
+        }
+        for (auto& panel : bp.panels) panel.bind.erase("eval_reply_legacy");
+        bp.sources.erase(std::remove_if(bp.sources.begin(), bp.sources.end(), [](const auto& source) {
+            return source.id == "eval_reply_legacy";
+        }), bp.sources.end());
+        for (auto& source : bp.sources)
+            if (source.id == "eval_reply") source.catalog = "live:eval.reply.evidence";
+    }
     cb::scope_evaluation_sources(bp, "workspace", "stroke_evidence", 1);
     return bp;
 }
@@ -41,7 +65,7 @@ cb::TensorData packed(json header, const std::vector<float>& values) {
 }
 
 cb::TensorData full(const std::string& name, int step, float activation, const std::vector<float>& input,
-                    bool bad_shape = false) {
+                    bool bad_shape = false, int square = 0, bool bad_probability = false) {
     json views = json::array({
         {"input", {28, 28}}, {"classification", {1, 795}}, {"probs", {1, 10}},
         {"conv1.act", {32, 26, 26}}, {"conv2.act", {64, 24, 24}}, {"dropout1.act", {64, 12, 12}},
@@ -56,6 +80,16 @@ cb::TensorData full(const std::string& name, int step, float activation, const s
     }
     values[784] = static_cast<float>(step);
     std::fill_n(values.begin() + 784 + 785, 20, 0.1f);
+    if (square) {
+        const int rows = 1 + (29 - square) * (29 - square);
+        views.push_back({"occlusion", {rows, 12}});
+        for (int r = 0; r < rows; ++r) {
+            values.push_back(1);
+            values.push_back(static_cast<float>(step));
+            values.insert(values.end(), 10, -2.302585f);
+        }
+        if (bad_probability) values.back() = 0;
+    }
     return packed({{"single", true}, {"id", name}, {"step", step}, {"views", views}}, values);
 }
 
@@ -96,6 +130,89 @@ TEST_CASE("Stroke Evidence requires the versioned group and all its activation b
     CHECK_FALSE(Bindings::from(bp));
     CHECK_FALSE(read_full(full('a', 0, true)));
     CHECK_FALSE(match(read_full(full('a', 0)), scores('e', 'a', 1, true)));
+}
+
+TEST_CASE("Live Stroke Evidence selects one complete publication or an older legacy pair") {
+    auto bp = instrument(true);
+    const auto group = Bindings::from(bp).value();
+    REQUIRE(group.combined);
+    CHECK_FALSE(Bindings::from(instrument())->combined);
+    auto mixed = bp;
+    --mixed.programs.back().piece->version;
+    CHECK_FALSE(Bindings::from(mixed));
+    for (auto& panel : mixed.panels) panel.bind.erase("eval_reply_legacy");
+    ++mixed.programs.back().piece->version;
+    CHECK_FALSE(Bindings::from(mixed));
+    cb::StepHistory raw;
+    raw.configure(bp);
+    History saved(group, raw);
+    auto first = full(id('a'), 0, 0, {}, false, 1);
+    auto middle = full(id('b'), 12, 1, {}, false, 3);
+    auto last = full(id('c'), 14, 2, {}, false, 5);
+    auto bad = full(id('d'), 14, 3, {}, false, 6, true);
+    CHECK_FALSE(match(read_full(bad), bad));
+    CHECK_FALSE(match(read_full(first), middle));
+    raw.append_view(group.full.catalog, 0, first);
+    raw.append_view(group.full.catalog, 10, full('e', 10));
+    raw.append_view(group.full.catalog, 12, middle);
+    raw.append_view(group.scores.catalog, 14, scores('f', 'e', 14));
+    saved.refresh(group);
+    REQUIRE(saved.at(0));
+    CHECK(saved.at(0)->square == 1);
+    REQUIRE(saved.at(13));
+    CHECK(saved.at(13)->scores.id == id('b'));
+    CHECK(saved.at(13)->scores.parent_id.empty());
+    REQUIRE(saved.at(14));
+    CHECK(saved.at(14)->scores.id == id('f'));
+    REQUIRE(saved.claim(raw.run()));
+    raw.append_view(group.full.catalog, 14, last);
+    CHECK(saved.at(14)->scores.id == id('f'));
+    auto valid = match(read_full(last), last);
+    REQUIRE(valid);
+    saved.publish(raw.run(), *valid);
+    CHECK(saved.at(14)->scores.id == id('c'));
+    auto bytes = raw.retained_bytes();
+    raw.append_view(group.full.catalog, 14, bad);
+    History reopened(group, raw);
+    reopened.refresh(group);
+    REQUIRE(reopened.at(14));
+    CHECK(reopened.at(14)->square == 5);
+    CHECK(raw.retained_bytes() == bytes + bad.nbytes());
+    for (auto& source : bp.sources) {
+        if (source.id == "eval_reply_legacy") source.history = 1;
+        if (source.id == "eval_reply") source.history = 2;
+    }
+    raw.configure(bp);
+    raw.append_view(group.scores.catalog, 15, scores('a', 'f', 15));
+    CHECK_FALSE(reopened.at(11));
+    REQUIRE(reopened.at(12));
+    CHECK(reopened.at(12)->square == 3);
+    CHECK(reopened.at(15)->square == 5);
+}
+
+TEST_CASE("Live Stroke Evidence applies the occlusion depth only to combined frames") {
+    auto bp = instrument(true);
+    for (auto& source : bp.sources)
+        if (source.id == "eval_reply") source.history = 1;
+    const auto group = Bindings::from(bp).value();
+    cb::StepHistory raw;
+    raw.configure(bp);
+    raw.append_view(group.full.catalog, 2, full('a', 2));
+    raw.append_view(group.scores.catalog, 3, scores('b', 'a', 3));
+    raw.append_view(group.full.catalog, 4, full(id('c'), 4, 2, {}, false, 5));
+    History saved(group, raw);
+    saved.refresh(group);
+    REQUIRE(saved.at(3));
+    CHECK(saved.at(3)->full->id == id('a'));
+    REQUIRE(saved.at(4));
+    CHECK(saved.at(4)->full->id == id('c'));
+    SUBCASE("Raw publications") {}
+    SUBCASE("After the first claim") { REQUIRE(saved.claim(raw.run())); }
+    raw.append_view(group.full.catalog, 5, full(id('d'), 5, 3, {}, false, 6));
+    saved.refresh(group);
+    REQUIRE(saved.at(4));
+    CHECK(saved.at(4)->full->id == id('a'));
+    CHECK(saved.at(4)->scores.id == id('b'));
 }
 
 TEST_CASE("Stroke Evidence uses both original steps and both retained depths") {
@@ -147,7 +264,13 @@ TEST_CASE("Stroke Evidence pins A for delayed scores after B replaces the full f
     REQUIRE(pair);
     kept.accept(pair);
     REQUIRE(kept.at(10));
-    CHECK(kept.at(10)->full->slots.at("eval_conv1").element(0) == 0);
+    for (const auto& [name, tensor] : pinned->slots) {
+        const auto selected = kept.at(10);
+        const auto& actual = selected->full->slots.at(name);
+        REQUIRE(actual.shape() == tensor.shape());
+        REQUIRE(actual.nbytes() == tensor.nbytes());
+        CHECK(std::memcmp(actual.data(), tensor.data(), tensor.nbytes()) == 0);
+    }
     raw.append_view(bindings->scores.catalog, 10, scores('d', 'b', 10, true));
     kept.refresh(*bindings);
     CHECK(kept.at(10)->scores.id == id('c'));
@@ -245,6 +368,76 @@ TEST_CASE("Stroke Evidence resolves original and refreshed held pairs from accep
     CHECK(read().slots.empty());
 }
 
+TEST_CASE("Live Stroke Evidence resolves the accepted publication across every panel") {
+    const auto bp = instrument(true);
+    const auto group = Bindings::from(bp).value();
+    auto opened = cb::Session::open(blueprint_test::fresh_dir("stroke-live-selection"));
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& session = *opened.session;
+    auto& raw = session.history();
+    raw.configure(bp);
+    auto live = std::make_shared<exemplar_test::SyntheticMnistLiveSource>();
+    auto& sources = session.data_sources();
+    REQUIRE(sources.set(cb::CatalogKind::live, live));
+    History saved(group, raw);
+    REQUIRE(saved.claim(raw.run()));
+    auto a = full(id('a'), 0, 0, {}, false, 6);
+    auto b = full(id('b'), 0, 1, {}, false, 3);
+    raw.append_view(group.full.catalog, 0, a);
+    live->set_tensor(group.full.catalog, a);
+    cb::ChainContext ctx{nullptr, &raw, 0, true};
+    auto verify = [&](const Selection& expected) {
+        for (const auto& panel : group.programs) {
+            const auto data = cb::resolve_panel(bp, panel.first, session.store(), {}, &sources, &ctx);
+            REQUIRE_MESSAGE(data.error.ok(), data.error.message);
+            CHECK(data.generation == cb::panel_generation(bp, panel.first, sources, &ctx));
+            std::set<std::string> seen;
+            for (const auto& slot : data.slots) {
+                if (slot.slot == "conv1_filters") continue;
+                REQUIRE(expected);
+                REQUIRE(slot.slot != "eval_reply_legacy");
+                seen.insert(slot.slot);
+                CHECK(slot.evaluation_id == expected->full->id);
+                CHECK(slot.parent_evaluation.empty());
+                if (expected->full->step < 0) CHECK_FALSE(slot.snapshot_step);
+                else CHECK(slot.snapshot_step == expected->full->step);
+                const auto& original = slot.slot == "eval_reply" ? expected->scores.tensor :
+                                       expected->full->slots.at(slot.slot);
+                REQUIRE(slot.tensor.shape() == original.shape());
+                REQUIRE(slot.tensor.nbytes() == original.nbytes());
+                CHECK(std::memcmp(slot.tensor.data(), original.data(), original.nbytes()) == 0);
+            }
+            if (expected) {
+                CHECK(seen.count("eval_result"));
+                if (panel.first == group.evidence) CHECK(seen.count("eval_reply"));
+                for (const auto& binding : bp.find_panel(panel.first)->bind)
+                    if (binding.first != "conv1_filters" && binding.first != "eval_reply_legacy")
+                        CHECK(seen.count(binding.first));
+            }
+        }
+    };
+    verify({});
+    auto first = match(read_full(a), a);
+    REQUIRE(first);
+    saved.publish(raw.run(), *first);
+    raw.append_view(group.full.catalog, 0, b);
+    live->set_tensor(group.full.catalog, b);
+    verify(first);
+    ctx.cursor_live = false;
+    verify(first);
+    auto unstamped = full(id('c'), -1, 2, {}, false, 5);
+    auto current = match(read_full(unstamped, true), unstamped);
+    REQUIRE(current);
+    saved.publish(raw.run(), *current, false);
+    verify(first);
+    ctx.cursor_live = true;
+    verify(current);
+    REQUIRE(saved.claim(raw.run()));
+    verify({});
+    ctx.cursor_live = false;
+    verify(first);
+}
+
 TEST_CASE("Stroke Evidence releases displaced bytes when the pair exceeds the history budget") {
     auto bp = instrument();
     for (auto& source : bp.sources)
@@ -271,12 +464,12 @@ TEST_CASE("Stroke Evidence releases displaced bytes when the pair exceeds the hi
 }
 
 struct Pen {
-    cb::blueprint::Blueprint bp = instrument();
+    cb::blueprint::Blueprint bp;
     cb::StepHistory history;
     const Bindings group = Bindings::from(bp).value();
     std::optional<Controller> control{std::in_place, group, history};
 
-    Pen() { history.configure(bp); }
+    explicit Pen(bool live = false) : bp(instrument(live)) { history.configure(bp); }
 
     void begin(int square = 6) { control->begin(nullptr, square, true, false, false, 0); }
 
@@ -332,17 +525,539 @@ struct Pen {
         local.args = {{"revision", frame.props["stroke"]["revision"].get<int>() + 1},
                       {"action", action}, {"gesture", gesture}};
         local.buffers["raw"] = buffer(value);
+        if (group.combined)
+            local.buffers["backup"] = buffer(frame.props["stroke"].contains("backup") ?
+                frame.props["stroke"]["backup"][0].get<float>() : control->pixels().front());
         UiPanelDrawOutput out;
         out.commands.push_back(local);
         if (frame.cursor.live) {
             out.commands.push_back(request(name));
             out.commands.back().evaluation_run = frame.run;
+            if (group.combined) {
+                auto& args = out.commands.back().args;
+                args["reply"] = "full";
+                args["tag"] = 1;
+                args["expand"] = {{"occlude", {{"size", frame.props["stroke"]["square"]},
+                                               {"stride", 1}, {"fill", 0}}}};
+            }
         } else out.cursor_writes.emplace_back().live = true;
         control->intake(frame, out, -1);
         CHECK(out.commands.empty());
         CHECK(out.cursor_writes.empty());
     }
 };
+
+struct Watch final : cb::EvaluationWatch {
+    cb::EvaluationOutcome outcome;
+    bool retired = false;
+    cb::EvaluationOutcome read() const override { return outcome; }
+    void retire() override { retired = true; }
+};
+
+struct RoutedPen : Pen {
+    using Signal = caliper_live::EvaluationEvent;
+    cb::DataSources sources;
+    std::shared_ptr<caliper_host::LiveCatalog> catalog;
+    caliper_live::Retention sink;
+    const std::string lane = cb::evaluation_lane(bp.evaluation_owner, "", false);
+    const std::string name = "eval.own1." + lane;
+    cb::CommandInvocation inv;
+    Receipt receipt;
+
+    RoutedPen() : Pen(true) {
+        history.select_run("run");
+        caliper_host::LiveCatalog::Options options;
+        options.history = &history;
+        catalog = std::make_shared<caliper_host::LiveCatalog>(options);
+        REQUIRE(sources.set(cb::CatalogKind::live, catalog));
+        catalog->connect_evaluations(sink, history.run());
+        sink.evaluation({Signal::Connection, 9, {}, 0, 0, true});
+        inv.name = "run.eval";
+        inv.source_panel = group.pad;
+        inv.evaluation_owner = bp.evaluation_owner;
+        inv.evaluation_attachment = "session/9";
+        inv.evaluation_run = history.run();
+        begin();
+        edit('a', .25f);
+        control->accept_input(false);
+        auto first = control->submit(group.pad);
+        REQUIRE(first);
+        inv.evaluation_id = first->command.evaluation_id;
+        inv.args = first->command.args;
+        receipt = first->receipt;
+    }
+
+    void poll() { control->begin(&sources, 6, true, false, false, 0); }
+    bool needs_input() { return input(group.pad).props.at("stroke").at("request_full") == true; }
+
+    std::shared_ptr<caliper_live::EvaluationControl> issue() {
+        auto watch = cb::watch_evaluation(&sources, inv);
+        REQUIRE(watch);
+        control->admitted(watch);
+        auto wire = sink.evaluation_control(name, inv.evaluation_id);
+        REQUIRE(wire);
+        REQUIRE(wire->issue(9, 42, [] { return true; }));
+        return wire;
+    }
+};
+
+TEST_CASE("Live Stroke Evidence recovers only on a different open subscription") {
+    using Signal = RoutedPen::Signal;
+    RoutedPen p;
+    auto wire = p.issue();
+    p.sink.evaluation({Signal::Pending, 9, p.name, 1, 4});
+    p.sink.evaluation({Signal::Open, 9, p.name, 1, 4});
+    SUBCASE("A refusal on the first offer does not trigger another request") {
+        wire->finish(false, "Refused");
+        *p.receipt = false;
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+        CHECK(p.control->submitted() == 1);
+        return;
+    }
+    wire->finish(true, {});
+    p.sink.evaluation({Signal::Removed, 9, p.name, 1, 4});
+    const Signal pending{Signal::Pending, 9, p.name, 2, 5};
+    SUBCASE("The replacement opens before the first failure poll") {
+        p.sink.evaluation(pending);
+    }
+    SUBCASE("Removal and a pending subscription alone cannot release the ink") {
+        *p.receipt = true;
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+        p.sink.evaluation(pending);
+        p.poll();
+        CHECK_FALSE(p.needs_input());
+    }
+    p.sink.evaluation({Signal::Open, 9, p.name, 2, 5});
+    *p.receipt = true;
+    p.poll();
+    CHECK(p.control->pixels().front() == .25f);
+    CHECK(p.control->problem().empty());
+    REQUIRE(p.needs_input());
+    CHECK(p.control->submitted() == 1);
+    UiPanelDrawOutput out;
+    auto fresh = Pen::request('a');
+    fresh.args = p.inv.args;
+    fresh.evaluation_run = p.history.run();
+    fresh.evaluation_id = id('b');
+    out.commands.push_back(fresh);
+    p.control->intake(p.input(p.group.pad), out, -1);
+    auto next = p.control->submit(p.group.pad);
+    REQUIRE(next);
+    CHECK(next->command.evaluation_id == id('b'));
+    CHECK_FALSE(p.control->submit(p.group.pad));
+}
+
+TEST_CASE("Live Stroke Evidence resumes the newest edit when a watch slot clears") {
+    using Signal = RoutedPen::Signal;
+    RoutedPen p;
+    p.sink.evaluation({Signal::Pending, 9, p.name, 1, 4});
+    p.sink.evaluation({Signal::Open, 9, p.name, 1, 4});
+    const auto route = cb::evaluation_route(&p.sources, p.lane);
+    REQUIRE(route.available);
+    std::vector<std::shared_ptr<cb::EvaluationWatch>> occupied;
+    for (std::size_t i = 0; i < caliper_live::kMaxInterpretations; ++i) {
+        auto other = p.inv;
+        other.evaluation_owner = "other" + std::to_string(i);
+        occupied.push_back(cb::watch_evaluation(&p.sources, other));
+        REQUIRE(occupied.back());
+    }
+    CHECK_FALSE(cb::watch_evaluation(&p.sources, p.inv));
+    const auto blocked = cb::evaluation_route(&p.sources, p.lane);
+    CHECK_FALSE(blocked.available);
+    p.control->deferred(blocked);
+    p.poll();
+    CHECK_FALSE(p.control->submit(p.group.pad));
+    p.edit('b', .5f);
+    p.control->accept_input(false);
+    REQUIRE(p.control->submit(p.group.pad));
+    p.control->deferred(cb::evaluation_route(&p.sources, p.lane));
+    CHECK(p.control->submitted() == 0);
+    occupied.back()->retire();
+    p.poll();
+    CHECK(cb::evaluation_route(&p.sources, p.lane).revision == route.revision);
+    auto next = p.control->submit(p.group.pad);
+    REQUIRE(next);
+    CHECK(next->command.evaluation_id == id('b'));
+    p.inv.evaluation_id = next->command.evaluation_id;
+    p.issue();
+    CHECK(p.control->submitted() == 1);
+    CHECK_FALSE(p.control->submit(p.group.pad));
+}
+
+TEST_CASE("Live Stroke Evidence advances a full history ring only on acceptance") {
+    using Signal = RoutedPen::Signal;
+    RoutedPen p;
+    for (auto& source : p.bp.sources)
+        if (!source.evaluation_catalog.empty()) source.history = 1;
+    p.history.configure(p.bp);
+    std::optional<History> saved(std::in_place, p.group, p.history);
+    const auto first = full(id('b'), 0, 1, {}, false, 6);
+    auto accepted = match(read_full(first), first);
+    REQUIRE(accepted);
+    saved->publish(p.history.run(), *accepted);
+    REQUIRE(saved->at(0));
+    REQUIRE(p.history.retained_bytes() == first.nbytes());
+
+    auto wire = p.issue();
+    p.sink.evaluation({Signal::Pending, 9, p.name, 1, 4});
+    p.sink.evaluation({Signal::Open, 9, p.name, 1, 4});
+    auto next = full(id('a'), 1, 0, {}, false, 6);
+    bool accept = false;
+    SUBCASE("Clear revokes the request before a new step arrives") {
+        p.edit('c', 0, "clear", 0);
+        p.control->accept_input(false);
+        CHECK_FALSE(wire->active());
+    }
+    SUBCASE("A late result arrives after refusal while the live selection remains") {
+        wire->finish(false, "Refused");
+        *p.receipt = false;
+        p.poll();
+        wire.reset();
+    }
+    SUBCASE("A delayed reply arrives after the controller closes") {
+        p.control.reset();
+        saved.reset();
+        wire.reset();
+    }
+    SUBCASE("A foreign publication arrives during a live request") {
+        next = full(id('c'), 1, 0, {}, false, 6);
+    }
+    SUBCASE("The matching packet lacks the occlusion role") {
+        next = full('a', 1);
+    }
+    SUBCASE("The matching table has invalid probabilities") {
+        next = full(id('a'), 1, 0, {}, false, 6, true);
+    }
+    SUBCASE("A valid reply stays private through preparation and commits during scrub") {
+        accept = true;
+    }
+
+    caliper_live::Snapshot snap;
+    snap.host_base = next.mutable_data();
+    snap.kind = CALIPER_LIVE_KIND_HEATMAP;
+    snap.dtype = CALIPER_DT_F32;
+    snap.ndim = 2;
+    snap.shape[0] = 1;
+    snap.shape[1] = static_cast<std::int64_t>(next.numel());
+    snap.copied_bytes = next.nbytes();
+    snap.step = 1;
+    const auto data = caliper_net::wire::Section::make("data", CALIPER_NET_DTYPE_F32, next.shape(),
+                                                       next.data(), next.nbytes());
+    REQUIRE(p.sink.evaluation({Signal::Packet, 9, p.name, 1, 4, false, 1, &data, &snap}));
+    History reopened(p.group, p.history);
+    REQUIRE(reopened.at(0));
+    CHECK(p.history.retained_bytes() == first.nbytes());
+
+    // The full alias and the later catalog poll must not bypass the watch.
+    const std::string alias = "eval.owned." + p.lane;
+    p.catalog->retain_snapshot(alias, snap);
+    caliper_host::LiveCatalog::ViewFrame frame;
+    frame.name = p.name;
+    frame.kind = snap.kind;
+    frame.has_payload = true;
+    frame.shape = next.shape();
+    frame.data = next.data();
+    frame.payload_bytes = next.nbytes();
+    frame.step = snap.step;
+    frame.updates = 1;
+    p.catalog->apply(true, "session", {frame});
+    if (wire) {
+        wire->finish(true, {});
+        *p.receipt = true;
+    }
+    if (p.control) p.poll();
+    reopened.refresh(p.group);
+    REQUIRE(reopened.at(1));
+    CHECK(reopened.at(1)->full->id == id('b'));
+    REQUIRE(p.history.evaluation_at(p.group.full.catalog, 1));
+    CHECK(p.history.evaluation_at(p.group.full.catalog, 1)->step == 0);
+    CHECK(p.history.retained_bytes() == first.nbytes());
+    if (accept) {
+        REQUIRE(p.control->current != p.control->wanted);
+        p.scrub(0);
+        CHECK_FALSE(reopened.at(0));
+        REQUIRE(reopened.at(1));
+        CHECK(reopened.at(1)->full->id == id('a'));
+        CHECK(p.history.retained_bytes() == next.nbytes());
+        CHECK(p.history.retained_bytes() <= p.history.budget_bytes());
+
+        // An independent viewer has no local claim and rebuilds from raw data.
+        cb::StepHistory raw;
+        raw.configure(p.bp);
+        caliper_host::LiveCatalog::Options options;
+        options.history = &raw;
+        caliper_host::LiveCatalog viewer(options);
+        viewer.apply(true, "session", {frame});
+        History baseline(p.group, raw);
+        baseline.refresh(p.group);
+        REQUIRE(baseline.at(1));
+        CHECK(baseline.at(1)->full->id == id('a'));
+    }
+}
+
+TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion through the original receipt") {
+    Pen p(true);
+    auto& pen = *p.control;
+    const auto& group = p.group;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    REQUIRE(pen.gesture() == 1);
+    auto first = pen.submit(group.pad);
+    REQUIRE(first);
+    CHECK_FALSE(pen.submit(group.evidence));
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    p.edit('b', .5f);
+    pen.accept_input(false);
+    p.edit('c', .75f, "release");
+    pen.accept_input(false);
+    CHECK(pen.gesture() == 0);
+    CHECK(pen.submitted() == 1);
+    CHECK(pen.active_revision() == 1);
+    CHECK(pen.waiting_revision() == 3);
+    CHECK_FALSE(pen.submit(group.pad));
+    auto a = full(id('a'), 0, 0, {}, false, 6);
+    p.history.append_view(group.full.catalog, 0, a);
+    auto saved = History(group, p.history);
+    SUBCASE("Data before control") {
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = a;
+        p.begin();
+        CHECK(pen.wanted == pen.current);
+        CHECK_FALSE(saved.at(0));
+    }
+    SUBCASE("Control before data") {
+        *first->receipt = true;
+        p.begin();
+        CHECK(pen.wanted == pen.current);
+        CHECK_FALSE(pen.submit(group.pad));
+    }
+    SUBCASE("A refusal releases the lane only at the terminal poll") {
+        watch->outcome.error = "Delivery failed";
+        p.begin();
+        CHECK_FALSE(pen.submit(group.pad));
+        CHECK(watch->retired);
+        *first->receipt = false;
+        p.begin();
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK_FALSE(saved.at(0));
+        return;
+    }
+    watch->outcome.stamp = 0;
+    watch->outcome.frame = a;
+    *first->receipt = true;
+    p.begin();
+    REQUIRE(pen.current != pen.wanted);
+    Controller::Placements pending;
+    pen.stage(pending);
+    CHECK_FALSE(watch->retired);
+    CHECK_FALSE(saved.at(0));
+    CHECK_FALSE(pen.submit(group.pad));
+    auto candidate = p.input(group.evidence);
+    REQUIRE(candidate.raw_sources.count("eval_reply"));
+    CHECK(candidate.raw_sources.at("eval_reply").step == 0);
+    CHECK(candidate.bound_sources.front().parent_evaluation.empty());
+    CHECK(candidate.bound_sources.front().evaluation_id == id('a'));
+    CHECK(p.input(group.evidence, true).raw_sources.empty());
+    SUBCASE("An independent filter can return during preparation") {
+        auto pool = p.input("pool_inspector");
+        CHECK(pool.props["stroke"]["filter"] == false);
+        pool.tensors["conv1_filters"] = {{32, 1, 3, 3}, "f32", std::vector<double>(32 * 9)};
+        pool.bound_sources.push_back({"conv1_filters", "conv1_filters", caliper::SourceState::ready, 7});
+        pen.prepare(pool, false);
+        REQUIRE(pool.bound_sources.size() == 2);
+        CHECK(pool.props["stroke"]["filter"] == true);
+        CHECK(pool.bound_sources.back().step == 7);
+        CHECK(pool.raw_sources.at("eval_result").step == 0);
+        pool.tensors["conv1_filters"].truncated = true;
+        pen.prepare(pool, false);
+        REQUIRE(pool.bound_sources.size() == 1);
+        CHECK(pool.props["stroke"]["filter"] == false);
+        CHECK(pool.bound_sources.front().evaluation_id == id('a'));
+        CHECK_FALSE(watch->retired);
+    }
+    SUBCASE("Scrub retains a valid completion without a second request") {
+        p.scrub(0);
+        REQUIRE(saved.at(0));
+        CHECK(saved.at(0)->full->id == id('a'));
+        CHECK(watch->retired);
+        CHECK_FALSE(pen.submit(group.pad));
+        CHECK(pen.waiting_revision() == 3);
+    }
+    SUBCASE("The subscription changes between preparation and the group vote") {
+        watch->outcome.error = "View replaced";
+        watch->outcome.frame = {};
+        pen.stage(pending);
+        CHECK(watch->retired);
+        CHECK(pen.current == pen.wanted);
+        CHECK_FALSE(saved.at(0));
+        CHECK(pen.displayed_id().empty());
+        CHECK_FALSE(pen.submit(group.pad));
+        p.begin();
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+    }
+    SUBCASE("A Square release wins before promotion") {
+        UiPanelDrawOutput out;
+        out.state_writes = {{"square_size", 3.0}};
+        pen.intake(p.input(group.evidence, true), out, -1);
+        pen.stage(pending);
+        CHECK(watch->retired);
+        p.begin(3);
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK(next->command.args.at("expand").at("occlude").at("size") == 3);
+        CHECK_FALSE(saved.at(0));
+    }
+    SUBCASE("Clear suppresses even a ready reply") {
+        p.edit('d', 0, "clear", 0);
+        pen.accept_input(false);
+        pen.stage(pending);
+        p.begin();
+        CHECK(watch->retired);
+        CHECK_FALSE(saved.at(0));
+        CHECK_FALSE(pen.waiting_revision());
+        CHECK_FALSE(pen.submit(group.pad));
+        CHECK(pen.pixels().front() == 0);
+    }
+}
+
+TEST_CASE("Live Stroke Evidence keeps the accepted ink through release, cancel and worker loss") {
+    Pen p(true);
+    auto& pen = *p.control;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    auto request = pen.submit(p.group.pad);
+    REQUIRE(request);
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    p.edit('a', .25f, "release");
+    pen.accept_input(false);
+    CHECK_FALSE(pen.waiting_revision());
+    CHECK(pen.gesture() == 0);
+    SUBCASE("Restart does not repeat an unchanged endpoint") {
+        auto a = full(id('a'), 0, 0, {}, false, 6);
+        p.history.append_view(p.group.full.catalog, 0, a);
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = a;
+        *request->receipt = true;
+        p.scrub(0);
+        REQUIRE(watch->retired);
+        pen.begin(nullptr, 6, true, true, false, 0);
+        auto cursor = p.history.cursor();
+        cursor.live = true;
+        p.history.set_cursor(cursor);
+        p.begin();
+        CHECK_FALSE(pen.waiting_revision());
+        CHECK(p.input(p.group.pad).props["stroke"]["request_full"] == false);
+        return;
+    }
+    p.edit('b', .5f, "ink", 2);
+    pen.accept_input(false);
+    SUBCASE("A guard failure drops tentative ink") {
+        p.edit('c', .75f, "ink", 2);
+        pen.fail(p.group.pad);
+        pen.accept_input(false);
+        CHECK(pen.pixels().front() == .5f);
+        CHECK(pen.gesture() == 0);
+        CHECK(pen.waiting_revision() == 3);
+        CHECK_FALSE(p.input(p.group.pad).props["stroke"].contains("backup"));
+    }
+    SUBCASE("Cancel restores and requests the pre-gesture pixels") {
+        p.edit('c', .25f, "cancel", 2);
+        pen.accept_input(false);
+        CHECK(watch->retired);
+        CHECK(pen.pixels().front() == .25f);
+        CHECK_FALSE(pen.submit(p.group.pad));
+        *request->receipt = true;
+        p.begin();
+        auto next = pen.submit(p.group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK_FALSE(History(p.group, p.history).at(0));
+    }
+}
+
+TEST_CASE("Live Stroke Evidence keeps ink when admission fails and revokes a stopped worker") {
+    Pen p(true);
+    auto& pen = *p.control;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    REQUIRE(pen.submit(p.group.pad));
+    pen.deferred(std::nullopt);
+    CHECK(pen.submitted() == 0);
+    auto retry = pen.submit(p.group.pad);
+    REQUIRE(retry);
+    CHECK(retry->command.evaluation_id == id('a'));
+    pen.deferred(cb::EvaluationRoute{});
+    CHECK(pen.problem() == cb::kLiveEvaluationUnsupported);
+    CHECK(pen.pixels().front() == .25f);
+    CHECK_FALSE(pen.submit(p.group.pad));
+    p.edit('b', .5f);
+    pen.accept_input(false);
+    auto next = pen.submit(p.group.pad);
+    REQUIRE(next);
+    CHECK(next->command.evaluation_id == id('b'));
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    pen.begin(nullptr, 6, true, true, false, 0);
+    CHECK(watch->retired);
+    CHECK_FALSE(pen.waiting_revision());
+    CHECK(pen.gesture() == 0);
+    *next->receipt = true;
+    p.begin();
+    CHECK(pen.pixels().front() == .5f);
+    CHECK(p.input(p.group.pad).props["stroke"]["request_full"] == true);
+}
+
+TEST_CASE("Live Stroke Evidence separates an absent stamp from step zero and rejects a mismatched input") {
+    Pen p(true);
+    auto& pen = *p.control;
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    auto request = pen.submit(p.group.pad);
+    REQUIRE(request);
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    *request->receipt = true;
+    SUBCASE("No stamp") {
+        watch->outcome.frame = full(id('a'), -1, 0, {}, false, 6);
+        p.begin();
+        auto input = p.input(p.group.evidence);
+        REQUIRE(input.raw_sources.count("eval_reply"));
+        CHECK_FALSE(input.bound_sources.front().step);
+        p.history.append_view(p.group.full.catalog, 0, full(id('b'), 0, 1, {}, false, 6));
+        p.scrub(0);
+        CHECK(watch->retired);
+        CHECK_FALSE(History(p.group, p.history).at(0));
+        return;
+    }
+    SUBCASE("Mismatched stamp") {
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = full(id('a'), 1, 0, {}, false, 6);
+    }
+    SUBCASE("Mismatched image") {
+        watch->outcome.stamp = 0;
+        watch->outcome.frame = full(id('a'), 0, 1, {}, false, 6);
+    }
+    p.begin();
+    CHECK(watch->retired);
+    CHECK_FALSE(pen.problem().empty());
+    CHECK_FALSE(pen.submit(p.group.pad));
+    CHECK(p.input(p.group.pad).raw_sources.empty());
+}
 
 TEST_CASE("Stroke Evidence keeps the original poll and receipt through a full queue") {
     Pen p;
@@ -686,28 +1401,33 @@ struct Surface {
     }
 
     template<class Draw>
+    bool frame(Draw draw) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+        ImGui::Begin("Pen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
+        const bool done = draw();
+        ImGui::End();
+        ImGui::Render();
+        for (auto* t : ImGui::GetPlatformIO().Textures) {
+            if (t->Status == ImTextureStatus_WantCreate || t->Status == ImTextureStatus_WantUpdates) {
+                t->SetTexID(reinterpret_cast<ImTextureID>(t));
+                t->SetStatus(ImTextureStatus_OK);
+            } else if (t->Status == ImTextureStatus_WantDestroy) {
+                t->SetTexID(ImTextureID_Invalid);
+                t->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+        return done;
+    }
+
+    template<class Draw>
     void until(Draw draw) {
         // Same hang guard as the native private-context fixture. Readiness
         // comes from the uploads and worker output, independent of frame time.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         do {
-            ImGui::NewFrame();
-            ImGui::SetNextWindowPos({0, 0});
-            ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
-            ImGui::Begin("Pen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings);
-            const bool done = draw();
-            ImGui::End();
-            ImGui::Render();
-            for (auto* t : ImGui::GetPlatformIO().Textures) {
-                if (t->Status == ImTextureStatus_WantCreate || t->Status == ImTextureStatus_WantUpdates) {
-                    t->SetTexID(reinterpret_cast<ImTextureID>(t));
-                    t->SetStatus(ImTextureStatus_OK);
-                } else if (t->Status == ImTextureStatus_WantDestroy) {
-                    t->SetTexID(ImTextureID_Invalid);
-                    t->SetStatus(ImTextureStatus_Destroyed);
-                }
-            }
-            if (done) return;
+            if (frame(draw)) return;
             std::this_thread::yield();
         } while (std::chrono::steady_clock::now() < deadline);
         FAIL("The live panels did not reach the requested state");
@@ -1300,6 +2020,90 @@ struct Upload final : UiSceneProvider {
     UiSceneInput finish_viewport(ImDrawList*) override { return {}; }
     void abort_viewport() override {}
 };
+
+TEST_CASE("Live Stroke Evidence dispatches the last edit on the first shared replay") {
+    Surface surface;
+    Pen p(true);
+    auto& pen = *p.control;
+    const auto& group = p.group;
+    Upload upload;
+    UiPanelHost pad{UiPanelHost::Mode::Live}, evidence{UiPanelHost::Mode::Live};
+    evidence.set_scene_provider(&upload);
+    const auto script = R"luau(
+return { draw = function(ctx: UiContext)
+    canvas.begin("marker", 120, 90)
+    canvas.rect_filled(10, 10, 80, 40, 0xFF228844)
+    canvas.finish()
+end }
+)luau";
+    pad.set_piece(group.pad, group.pad, script);
+    evidence.set_piece(group.evidence, group.evidence, script);
+    p.begin();
+    p.edit('a', .25f);
+    pen.accept_input(false);
+    auto request = pen.submit(group.pad);
+    REQUIRE(request);
+    auto watch = std::make_shared<Watch>();
+    pen.admitted(watch);
+    auto first = full(id('a'), 0, 0, {}, false, 6);
+    p.history.append_view(group.full.catalog, 0, first);
+    watch->outcome.frame = first;
+    watch->outcome.stamp = 0;
+    *request->receipt = true;
+    auto input = [&](const std::string& panel) {
+        auto frame = p.input(panel);
+        frame.frame = ImGui::GetFrameCount();
+        return frame;
+    };
+    auto draw = [&] {
+        p.begin();
+        Controller::Placements places;
+        auto& slow = places[group.evidence];
+        slow.current = pen.current;
+        auto map = UiLivePanel::draw_linked(evidence, {270, 12}, {490, 210}, input(group.evidence), {}, slow);
+        auto& fast = places[group.pad];
+        fast.current = pen.current;
+        fast.draw_previous = !pen.ready(places);
+        fast.controls = [&](auto& frame, const auto*) { pen.prepare(frame, true); };
+        auto ink = UiLivePanel::draw_linked(pad, {12, 12}, {232, 210}, input(group.pad), {}, fast);
+        pen.stage(places);
+        slow.commit(map, input(group.evidence));
+        fast.commit(ink, input(group.pad));
+        REQUIRE_MESSAGE(map.error.ok(), map.error.message);
+        REQUIRE_MESSAGE(ink.error.ok(), ink.error.message);
+        if (pen.displayed_id().empty()) {
+            CHECK_FALSE(watch->retired);
+            CHECK_FALSE(pen.submit(group.pad));
+            CHECK_FALSE(map.published);
+            return !upload.ready && upload.visited && ink.published;
+        }
+        REQUIRE(upload.ready);
+        REQUIRE(map.published);
+        REQUIRE(ink.published);
+        CHECK(watch->retired);
+        CHECK(pen.displayed_id() == id('a'));
+        for (auto* panel : {&pad, &evidence}) {
+            const auto* shown = UiLivePanel::linked_frame(*panel, ImGui::GetFrameCount());
+            REQUIRE(shown);
+            REQUIRE_FALSE(shown->bound_sources.empty());
+            for (const auto& source : shown->bound_sources) CHECK(source.evaluation_id == id('a'));
+        }
+        auto next = pen.submit(group.pad);
+        REQUIRE(next);
+        CHECK(next->command.evaluation_id == id('c'));
+        CHECK(pen.active_revision() == 3);
+        return true;
+    };
+    while (!surface.frame(draw)) std::this_thread::yield();
+    p.edit('b', .5f);
+    pen.accept_input(false);
+    p.edit('c', .75f, "release");
+    pen.accept_input(false);
+    while (!surface.frame(draw)) std::this_thread::yield();
+    CHECK(pen.waiting_revision() == 3);
+    upload.ready = true;
+    while (!surface.frame(draw)) std::this_thread::yield();
+}
 
 TEST_CASE("Stroke Evidence follows the cursor while the pad retains its stopped body") {
     Surface surface;

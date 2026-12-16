@@ -166,6 +166,15 @@ bool Hub::Impl::send(ConnId conn, const wire::Message& m) {
     return send_bytes(conn, std::move(b));
 }
 
+// A paired delivery outcome must reach the peer or end its connection.
+bool Hub::Impl::send_required(ConnId conn, const wire::Message& m) {
+    if (send(conn, m)) return true;
+    auto it = peers.find(conn);
+    if (it != peers.end() && !it->second.closing)
+        close(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "could not send evaluation outcome");
+    return false;
+}
+
 // A send queue past max_queued_bytes: input-safety close when a peer floods
 // requests or pings without reading its replies.
 void Hub::Impl::overflow(ConnId conn) {
@@ -205,7 +214,7 @@ void Hub::Impl::fatal(ConnId conn, uint16_t close_code, const std::string& code,
 }
 
 void Hub::Impl::reply_error(ConnId conn, uint32_t request_id, uint32_t sub, const std::string& view,
-                            const std::string& code, const std::string& text) {
+                            const std::string& code, const std::string& text, bool required) {
     wire::ViewReply r;
     r.request_id = request_id;
     r.sub = sub;
@@ -214,17 +223,19 @@ void Hub::Impl::reply_error(ConnId conn, uint32_t request_id, uint32_t sub, cons
     e.set("code", code);
     e.set("message", text);
     r.error = e;
-    send(conn, r);
+    if (required) send_required(conn, r);
+    else send(conn, r);
 }
 
 void Hub::Impl::reply_ok(ConnId conn, uint32_t request_id, uint32_t sub, const std::string& view,
-                         const Json& resolved) {
+                         const Json& resolved, bool required) {
     wire::ViewReply r;
     r.request_id = request_id;
     r.sub = sub;
     r.view = view;
     r.data_view = resolved.is_object() ? resolved : Json::object();
-    send(conn, r);
+    if (required) send_required(conn, r);
+    else send(conn, r);
 }
 
 bool Hub::Impl::has_cap(const std::vector<std::string>& caps, const char* cap) {
@@ -234,7 +245,7 @@ bool Hub::Impl::has_cap(const std::vector<std::string>& caps, const char* cap) {
 // The hub's WELCOME. 3.1: it announces `controls` and `selection`, and to a
 // client that announced `controls` it says whether it takes (to a viewer)
 // or forwards (to a producer) controls: only with allow_control.
-wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls) {
+wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls, bool client_has_full_occlusion) {
     wire::Welcome w;
     w.role = CALIPER_NET_ROLE_HUB;
     w.capabilities = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_SCENES, CALIPER_NET_CAP_SELECTION,
@@ -243,6 +254,7 @@ wire::Welcome Hub::Impl::hub_welcome(bool client_has_controls) {
                       CALIPER_NET_CAP_SCENE_PIECES,    // 3.2 draft: bundled per entity part
                       CALIPER_NET_CAP_FINISHED_RUNS,
                       CALIPER_NET_CAP_TIMELINES};
+    if (client_has_full_occlusion) w.capabilities.push_back(CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
     if (opt.allow_audio) w.capabilities.push_back(CALIPER_NET_CAP_AUDIO);
     Json sw = Json::object();
     sw.set("name", "caliper-hub");
@@ -274,12 +286,14 @@ void Hub::Impl::on_hello(Peer& p, const wire::Hello& h) {
     p.cap_programs = has_cap(h.capabilities, CALIPER_NET_CAP_PROGRAMS);
     p.cap_interventions = has_cap(h.capabilities, CALIPER_NET_CAP_INTERVENTIONS);
     p.cap_interpretation = has_cap(h.capabilities, CALIPER_NET_CAP_INTERPRETATION);
+    p.cap_eval_full_occlude = p.cap_controls && p.cap_interpretation &&
+        has_cap(h.capabilities, CALIPER_NET_CAP_EVAL_FULL_OCCLUDE);
     p.cap_text_params = has_cap(h.capabilities, CALIPER_NET_CAP_TEXT_PARAMS);
     p.cap_resources = has_cap(h.capabilities, CALIPER_NET_CAP_RESOURCES);
     p.cap_scene_pieces = p.cap_scenes && has_cap(h.capabilities, CALIPER_NET_CAP_SCENE_PIECES);
     p.cap_timelines = has_cap(h.capabilities, CALIPER_NET_CAP_TIMELINES);
     p.cap_audio = opt.allow_audio && has_cap(h.capabilities, CALIPER_NET_CAP_AUDIO);
-    wire::Welcome w = hub_welcome(p.cap_controls);
+    wire::Welcome w = hub_welcome(p.cap_controls, p.cap_eval_full_occlude);
     if (p.cap_controls && p.watch_only) w.control = false;
     send(p.conn, w);
     std::vector<uint8_t> sb;
@@ -308,6 +322,30 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
         if (p.role == Peer::Role::None) {
             fatal(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, r.error_code, r.message);
             return;
+        }
+        if (p.role == Peer::Role::Producer && r.type == CALIPER_NET_MSG_SNAPSHOT) {
+            const auto session = sessions.find(p.session);
+            if (session != sessions.end() && session->second.producer == conn)
+                invalid_snapshot(session->second, r.frame);
+        }
+        if (p.cap_eval_full_occlude && r.type == CALIPER_NET_MSG_CONTROL) {
+            const auto* op = r.frame.meta.find("op");
+            const auto* request = r.frame.meta.find("interpretation");
+            if (op && *op == Json(CALIPER_NET_OP_INTERPRET) &&
+                request && wire::is_full_occlusion_request(*request)) {
+                const auto id = wire::control_request_id(r.frame);
+                if (!id) {
+                    close(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "full occlusion control has no request ID");
+                    return;
+                }
+                wire::Error e;
+                e.code = r.error_code;
+                e.message = r.message;
+                e.in_reply_to = r.type;
+                e.request_id = id;
+                send_required(conn, e);
+                return;
+            }
         }
         error(conn, r.error_code, r.message, r.type);
         return;
@@ -501,7 +539,7 @@ void Hub::Impl::publish(bool force) {
     st.retained_control_bytes = meta_bytes;
     st.retained_scene_bytes = scene_bytes;
     st.retained_resource_bytes = resource_bytes;
-    for (auto& kv : sessions) st.controls_waiting += kv.second.routes.size();
+    for (auto& kv : sessions) st.controls_waiting += kv.second.routes.size() + kv.second.evaluation_replies_waiting;
     const DoorStats& d = door->stats();
     st.refused_host = d.refused_host;
     st.refused_origin = d.refused_origin;

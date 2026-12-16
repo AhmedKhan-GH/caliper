@@ -73,6 +73,7 @@ class AgentSettings;
 class AppSession;
 class SavePrompt;
 class BuilderPane;
+class BlueprintRuntime;
 class ChatPane;
 class JobsTray;
 class PanelRenderSeam;
@@ -261,6 +262,8 @@ public:
     std::string scene_panel_at(float x, float y) const;
     // Per-panel cursor and source readiness for the existing frame log.
     std::string source_frame_json() const;
+    // Borrowed for the hidden driver's log of this draw only.
+    const BlueprintRuntime* stroke_runtime() const;
     // For the hidden app's input driver: a named rectangle of the page's own
     // ("page:browser"), in window points, as the last frame drew it.
     bool item_rect(const std::string& name, float rect[4]) const;
