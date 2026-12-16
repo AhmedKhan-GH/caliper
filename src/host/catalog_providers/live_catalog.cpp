@@ -1,6 +1,7 @@
 #include "catalog_providers/live_catalog.h"
 
 #include "../../builder/load_log.h"
+#include "../../builder/session/retained_evaluation.h"
 #include <caliper_builder/session/evaluation_scope.h>
 #include <cmath>
 #include "../../caliper_codes.gen.h"
@@ -283,6 +284,18 @@ EvaluationHeader evaluation_header(const std::uint8_t* data, std::size_t size) {
 
 bool owned_frame(const std::string& name) {
     return name.rfind("eval.own1.", 0) == 0 || name.rfind("eval.owned.", 0) == 0;
+}
+
+// Both aliases carry the same full result. Once the pen claims its lane,
+// only its accepted publication can advance history. A cursor lookup also
+// finds the claim after Clear or tab close, when no live pair remains.
+bool pen_retains(const StepHistory& history, const std::string& name, bool paired) {
+    const auto lane = name.substr(name.rfind('.') + 1);
+    const auto catalog = std::string(kOwnedSingleEvalPrefix) + lane;
+    // A current request can receive a malformed result without occlusion.
+    // Ordinary full frames still supply the two-request legacy controller.
+    if (paired) return AcceptedEvaluations::select(history, catalog, -1).has_value();
+    return AcceptedEvaluations::select(history, catalog, std::nullopt).has_value();
 }
 
 struct Watch final : EvaluationWatch, caliper_live::EvaluationControl {
@@ -686,6 +699,7 @@ TensorData LiveCatalog::retain_snapshot(const std::string& name, const caliper_l
         if (owned) {
             const auto header = evaluation_header(f.data, f.payload_bytes);
             if (header.paired && header.step != snapshot.step) return {};
+            if (pen_retains(*options_.history, name, header.paired)) return copied.tensor;
         }
         options_.history->append_view(make_catalog_id(CatalogKind::live, name), snapshot.step, copied.tensor,
                                        false, f.kind, f.dims);
@@ -1390,9 +1404,12 @@ std::map<std::string, std::string> LiveCatalog::keep_steps(
             continue;
         }
         const ViewFrame* f = m->first;
-        if (const auto step = steps.find(f->name); step != steps.end())
-            options_.history->append_view(caliper_builder::make_catalog_id(caliper_builder::CatalogKind::live, f->name),
-                                          step->second, m->second, f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
+        if (const auto step = steps.find(f->name); step != steps.end()) {
+            if (!owned_frame(f->name) ||
+                !pen_retains(*options_.history, f->name, evaluation_header(f->data, f->payload_bytes).paired))
+                options_.history->append_view(make_catalog_id(CatalogKind::live, f->name), step->second, m->second,
+                                              f->kind == CALIPER_LIVE_KIND_SERIES, f->kind, f->dims);
+        }
         ++m;
     }
     // A held cursor that fell out of every source moved to the first kept

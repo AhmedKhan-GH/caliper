@@ -27,6 +27,7 @@
 
 #include "machine_budget.h"
 #include "retained_evaluation.h"
+#include "../../../include/caliper/live_net.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1024,8 +1025,33 @@ void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& 
     auto& list = ring->second.accepted;
     if (!list || list->full.catalog != full.catalog) return;
     list->live = current;
-    if (!stamped || !h.retains(list->full, record.full_step, record.combined()) ||
-        (!record.combined() && !h.retains(list->scores, record.scores_step))) return;
+    if (!stamped || record.full_step < 0) return;
+    if (record.combined()) {
+        // The receiver leaves this frame with the watch. Commit the raw
+        // step and its validated roles together, before the budget check.
+        // A same-step replacement then costs just one packed allocation.
+        auto* raw = h.raw_ring(full.catalog);
+        if (!raw || !raw->raw_view) return;
+        const auto step = record.full_step;
+        auto& frame = raw->values[step];
+        raw->bytes -= frame.nbytes();
+        frame = record.full;
+        raw->bytes += frame.nbytes();
+        raw->kind = CALIPER_NET_KIND_HEATMAP;
+        raw->shape = frame.shape();
+        raw->dtype = frame.dtype();
+        const bool resized = !raw->depth || frame.nbytes() > raw->step_bytes;
+        list->replace(std::move(record));
+        if (!resized) h.trim(*raw);
+        if (resized || h.prune_pairs() || (h.pending_bytes && h.bytes() > h.budget_bytes)) h.apply_budget();
+        h.fit_inactive();
+        auto& newest = h.newest[full.catalog];
+        newest = std::max(newest, step);
+        h.cursor.latest = std::max(h.cursor.latest, step);
+        h.bounds();
+        return;
+    }
+    if (!h.retains(list->full, record.full_step) || !h.retains(list->scores, record.scores_step)) return;
     list->replace(std::move(record));
     h.update_pairs();
 }

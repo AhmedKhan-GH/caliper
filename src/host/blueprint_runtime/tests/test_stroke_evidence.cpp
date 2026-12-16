@@ -557,6 +557,7 @@ struct Watch final : cb::EvaluationWatch {
 struct RoutedPen : Pen {
     using Signal = caliper_live::EvaluationEvent;
     cb::DataSources sources;
+    std::shared_ptr<caliper_host::LiveCatalog> catalog;
     caliper_live::Retention sink;
     const std::string lane = cb::evaluation_lane(bp.evaluation_owner, "", false);
     const std::string name = "eval.own1." + lane;
@@ -567,7 +568,7 @@ struct RoutedPen : Pen {
         history.select_run("run");
         caliper_host::LiveCatalog::Options options;
         options.history = &history;
-        auto catalog = std::make_shared<caliper_host::LiveCatalog>(options);
+        catalog = std::make_shared<caliper_host::LiveCatalog>(options);
         REQUIRE(sources.set(cb::CatalogKind::live, catalog));
         catalog->connect_evaluations(sink, history.run());
         sink.evaluation({Signal::Connection, 9, {}, 0, 0, true});
@@ -685,6 +686,117 @@ TEST_CASE("Live Stroke Evidence resumes the newest edit when a watch slot clears
     p.issue();
     CHECK(p.control->submitted() == 1);
     CHECK_FALSE(p.control->submit(p.group.pad));
+}
+
+TEST_CASE("Live Stroke Evidence advances a full history ring only on acceptance") {
+    using Signal = RoutedPen::Signal;
+    RoutedPen p;
+    for (auto& source : p.bp.sources)
+        if (!source.evaluation_catalog.empty()) source.history = 1;
+    p.history.configure(p.bp);
+    std::optional<History> saved(std::in_place, p.group, p.history);
+    const auto first = full(id('b'), 0, 1, {}, false, 6);
+    auto accepted = match(read_full(first), first);
+    REQUIRE(accepted);
+    saved->publish(p.history.run(), *accepted);
+    REQUIRE(saved->at(0));
+    REQUIRE(p.history.retained_bytes() == first.nbytes());
+
+    auto wire = p.issue();
+    p.sink.evaluation({Signal::Pending, 9, p.name, 1, 4});
+    p.sink.evaluation({Signal::Open, 9, p.name, 1, 4});
+    auto next = full(id('a'), 1, 0, {}, false, 6);
+    bool accept = false;
+    SUBCASE("Clear revokes the request before a new step arrives") {
+        p.edit('c', 0, "clear", 0);
+        p.control->accept_input(false);
+        CHECK_FALSE(wire->active());
+    }
+    SUBCASE("A late result arrives after refusal while the live selection remains") {
+        wire->finish(false, "Refused");
+        *p.receipt = false;
+        p.poll();
+        wire.reset();
+    }
+    SUBCASE("A delayed reply arrives after the controller closes") {
+        p.control.reset();
+        saved.reset();
+        wire.reset();
+    }
+    SUBCASE("A foreign publication arrives during a live request") {
+        next = full(id('c'), 1, 0, {}, false, 6);
+    }
+    SUBCASE("The matching packet lacks the occlusion role") {
+        next = full('a', 1);
+    }
+    SUBCASE("The matching table has invalid probabilities") {
+        next = full(id('a'), 1, 0, {}, false, 6, true);
+    }
+    SUBCASE("A valid reply stays private through preparation and commits during scrub") {
+        accept = true;
+    }
+
+    caliper_live::Snapshot snap;
+    snap.host_base = next.mutable_data();
+    snap.kind = CALIPER_LIVE_KIND_HEATMAP;
+    snap.dtype = CALIPER_DT_F32;
+    snap.ndim = 2;
+    snap.shape[0] = 1;
+    snap.shape[1] = static_cast<std::int64_t>(next.numel());
+    snap.copied_bytes = next.nbytes();
+    snap.step = 1;
+    const auto data = caliper_net::wire::Section::make("data", CALIPER_NET_DTYPE_F32, next.shape(),
+                                                       next.data(), next.nbytes());
+    REQUIRE(p.sink.evaluation({Signal::Packet, 9, p.name, 1, 4, false, 1, &data, &snap}));
+    History reopened(p.group, p.history);
+    REQUIRE(reopened.at(0));
+    CHECK(p.history.retained_bytes() == first.nbytes());
+
+    // The full alias and the later catalog poll must not bypass the watch.
+    const std::string alias = "eval.owned." + p.lane;
+    p.catalog->retain_snapshot(alias, snap);
+    caliper_host::LiveCatalog::ViewFrame frame;
+    frame.name = p.name;
+    frame.kind = snap.kind;
+    frame.has_payload = true;
+    frame.shape = next.shape();
+    frame.data = next.data();
+    frame.payload_bytes = next.nbytes();
+    frame.step = snap.step;
+    frame.updates = 1;
+    p.catalog->apply(true, "session", {frame});
+    if (wire) {
+        wire->finish(true, {});
+        *p.receipt = true;
+    }
+    if (p.control) p.poll();
+    reopened.refresh(p.group);
+    REQUIRE(reopened.at(1));
+    CHECK(reopened.at(1)->full->id == id('b'));
+    REQUIRE(p.history.evaluation_at(p.group.full.catalog, 1));
+    CHECK(p.history.evaluation_at(p.group.full.catalog, 1)->step == 0);
+    CHECK(p.history.retained_bytes() == first.nbytes());
+    if (accept) {
+        REQUIRE(p.control->current != p.control->wanted);
+        p.scrub(0);
+        CHECK_FALSE(reopened.at(0));
+        REQUIRE(reopened.at(1));
+        CHECK(reopened.at(1)->full->id == id('a'));
+        CHECK(p.history.retained_bytes() == next.nbytes());
+        CHECK(p.history.retained_bytes() <= p.history.budget_bytes());
+
+        // An independent viewer has no local claim and rebuilds from raw data.
+        cb::StepHistory raw;
+        raw.configure(p.bp);
+        caliper_host::LiveCatalog::Options options;
+        options.history = &raw;
+        caliper_host::LiveCatalog viewer(options);
+        viewer.apply(true, "session", {frame});
+        History baseline(p.group, raw);
+        baseline.refresh(p.group);
+        REQUIRE(baseline.at(1));
+        CHECK(baseline.at(1)->full->id == id('a'));
+    }
 }
 
 TEST_CASE("Live Stroke Evidence reserves one request and coalesces motion through the original receipt") {
