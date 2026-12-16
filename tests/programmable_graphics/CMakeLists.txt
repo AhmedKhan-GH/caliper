@@ -24,12 +24,17 @@ endif()
 # and an inline piece of a live run of python/caliper/examples/mnist.py, counted in the page in the same task as the
 # module's frame, and says so when the app does not have the dashboard open. It exits 77 where the app, Metal, torch,
 # Node with the web package or the WebAssembly views are missing, and prints the reason.
+# The session case uses the app's Open in Browser action and checks the instrument change in the same tab.
 if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     add_test(NAME caliper_dashboard_viewer_acceptance
         COMMAND "${_acceptance_python}" "${CMAKE_CURRENT_SOURCE_DIR}/viewer_driver.py"
         --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
         --work "${CMAKE_BINARY_DIR}/tests/dashboard_viewer-work")
-    set_tests_properties(caliper_dashboard_viewer_acceptance PROPERTIES
+    add_test(NAME caliper_browser_session_acceptance
+        COMMAND "${_acceptance_python}" "${CMAKE_CURRENT_SOURCE_DIR}/viewer_driver.py"
+        --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>" --python "${_acceptance_python}"
+        --work "${CMAKE_BINARY_DIR}/tests/browser_session-work" --session)
+    set_tests_properties(caliper_dashboard_viewer_acceptance caliper_browser_session_acceptance PROPERTIES
         LABELS "programmable_graphics;acceptance" TIMEOUT 0 SKIP_RETURN_CODE 77
         RESOURCE_LOCK "gpu;mnist")
 endif()

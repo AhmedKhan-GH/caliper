@@ -46,6 +46,7 @@
 #include "web_input.h"
 #include "web_programs.h"
 #include "web_ui_piece.h"
+#include "page_runtime.h"
 #include "ui_piece/ui_imgui.h"
 
 #include <caliper_builder/programs/pieces.h>   // kMaxSelected
@@ -68,7 +69,6 @@
 
 #include <imgui.h>
 #include <implot.h>
-#include <nlohmann/json.hpp>
 
 #include <emscripten/emscripten.h>
 #include <emscripten/heap.h>
@@ -101,6 +101,7 @@ struct Config {
     bool page_feed = false;   // feed "page": no stream, the page feeds the programs
     bool frame_feed = false;  // feed "frames": no WebSocket, the page feeds wire v3 frames
     bool ui_feed = false;     // feed "ui" / kind "ui": no stream, the page feeds one UI piece
+    bool session_feed = false;  // feed "session": the app's runtime draws the instrument page (page_runtime.h)
     std::string scene;        // feed "page": the scene view's description, JSON
 };
 
@@ -247,6 +248,7 @@ void publish() {
     if (g.ui_piece) {
         put("ui", g.ui_piece->stats_json().c_str());
     }
+    if (caliper_web::page_runtime_active()) put("page", caliper_web::page_runtime_stats().c_str());
     put("state", g.net ? g.net->state_text().c_str() : "starting");
     put("messages", g.net ? (double)g.net->messages() : 0.0);
     put("bytes", g.net ? (double)g.net->bytes() : 0.0);
@@ -444,10 +446,20 @@ void publish() {
     put("error", g.error.c_str());
 }
 
-void fail(const std::string& why) {
+void fail(const std::string& why, bool unavailable = false) {
+    if (g.destroyed || (g.cfg.session_feed && !g.error.empty())) return;
     g.error = why;
     std::fprintf(stderr, "[caliper-views] %s\n", why.c_str());
-    publish();
+    if (g.cfg.session_feed) {
+        put("error", g.error.c_str());
+        emscripten_cancel_main_loop();
+        EM_ASM({
+            var f = Module["onPageFailure"];
+            if (f) f(UTF8ToString($0), !!$1);
+        }, why.c_str(), static_cast<int>(unavailable));
+    } else {
+        publish();
+    }
 }
 
 void finish_check(Page::Check c) {
@@ -940,24 +952,7 @@ void draw_page_ui(float w, float h, float scale) {
             if (cb) cb(UTF8ToString($0), UTF8ToString($1));
         }, g.cfg.view.c_str(), cur_json.c_str());
     }
-    if (!audio_actions.empty()) {
-        nlohmann::json arr = nlohmann::json::array();
-        for (const caliper_ui::UiAudioAction& act : audio_actions) {
-            const char* kind = "play";
-            if (act.kind == caliper_ui::UiAudioAction::Kind::pause) kind = "pause";
-            else if (act.kind == caliper_ui::UiAudioAction::Kind::seek) kind = "seek";
-            arr.push_back({
-                {"kind", kind},
-                {"source", act.source},
-                {"seconds", std::isfinite(act.seconds) ? act.seconds : 0.0},
-            });
-        }
-        const std::string audio_json = arr.dump();
-        EM_ASM({
-            var cb = Module["onUiAudio"];
-            if (cb) cb(UTF8ToString($0), UTF8ToString($1));
-        }, g.cfg.view.c_str(), audio_json.c_str());
-    }
+    caliper_web::emit_ui_audio(g.cfg.view, audio_actions);
 }
 
 void frame() {
@@ -1026,7 +1021,9 @@ void frame() {
 
     g.renderer->new_frame();
     ImGui::NewFrame();
-    if (g.ui_piece) {
+    if (caliper_web::page_runtime_active()) {
+        caliper_web::page_runtime_draw();
+    } else if (g.ui_piece) {
         draw_page_ui(fs.css_w, fs.css_h, scale);
     } else if (g.page_view) {
         draw_page_scene(fs.css_w, fs.css_h, scale);
@@ -1091,7 +1088,7 @@ void start() {
     const caliper_web::EmbeddedFont ui = caliper_web::ui_font(), mono = caliper_web::mono_font();
     sternbild::load_fonts_from_memory(ui.data, ui.size, mono.data, mono.size);
     sternbild::apply_style();
-    if (!g.cfg.page_feed && !g.cfg.ui_feed) {
+    if (!g.cfg.page_feed && !g.cfg.ui_feed && !g.cfg.session_feed) {
         caliper_web::apply_page_style(!g.cfg.header);
     }
     caliper_web::input_install();
@@ -1106,7 +1103,14 @@ void start() {
     caliper_live_views::set_event_sink(g.core, on_event);
     g.programs = std::make_unique<caliper_web::WebPrograms>(g.device);
 
-    if (g.cfg.ui_feed) {
+    if (g.cfg.session_feed) {
+        caliper_web::page_runtime_start(g.core, config_string("instrument"));
+        g.ready = true;
+        EM_ASM({
+            var f = Module["onReady"];
+            if (f) f();
+        });
+    } else if (g.cfg.ui_feed) {
         if (g.cfg.view.empty()) return fail("feed ui needs caliperConfig.view, the panel's id");
         g.ui_piece = std::make_unique<caliper_web::WebUiPieceController>();
         g.ui_piece->configure_gpu(
@@ -1187,20 +1191,33 @@ void start() {
     }
 
     publish();
-    emscripten_set_main_loop(frame, 0, false);
+    if (!g.cfg.session_feed || g.error.empty()) emscripten_set_main_loop(frame, 0, false);
+}
+
+std::string gpu_message(WGPUStringView msg) {
+    if (!msg.data) return {};
+    return std::string(msg.data, msg.length == WGPU_STRLEN ? std::strlen(msg.data) : msg.length);
 }
 
 void on_device(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView msg, void*, void*) {
+    if (g.destroyed) {
+        if (device) wgpuDeviceRelease(device);
+        return;
+    }
     if (status != WGPURequestDeviceStatus_Success)
-        return fail(std::string("requestDevice failed: ") + (msg.data ? msg.data : ""));
+        return fail("requestDevice failed: " + gpu_message(msg), true);
     g.device = device;
     start();
 }
 
 void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView msg, void*,
                 void*) {
+    if (g.destroyed) {
+        if (adapter) wgpuAdapterRelease(adapter);
+        return;
+    }
     if (status != WGPURequestAdapterStatus_Success)
-        return fail(std::string("requestAdapter failed: ") + (msg.data ? msg.data : ""));
+        return fail("requestAdapter failed: " + gpu_message(msg), true);
     g.adapter = adapter;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
     WGPULimits required = WGPU_LIMITS_INIT;
@@ -1208,6 +1225,8 @@ void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUString
         dd.requiredLimits = &required;
     dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type,
                                                  WGPUStringView m, void*, void*) {
+        if (g.destroyed) return;
+        if (g.cfg.session_feed) return fail("WebGPU error " + std::to_string(type) + ": " + gpu_message(m));
         std::fprintf(stderr, "[webgpu] uncaptured error %d: %.*s\n", (int)type,
                      (int)(m.length == WGPU_STRLEN ? std::strlen(m.data) : m.length), m.data);
         g.error = "WebGPU validation error (see the console)";
@@ -1216,6 +1235,8 @@ void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUString
     dd.deviceLostCallbackInfo.callback = [](WGPUDevice const*, WGPUDeviceLostReason reason,
                                             WGPUStringView m, void*, void*) {
         if (g.destroyed) return;   // caliper_views_destroy() destroyed it
+        if (g.cfg.session_feed)
+            return fail("WebGPU device lost (" + std::to_string(reason) + "): " + gpu_message(m), !g.ready);
         std::fprintf(stderr, "[webgpu] device lost (%d): %.*s\n", (int)reason,
                      (int)(m.length == WGPU_STRLEN ? std::strlen(m.data) : m.length), m.data);
     };
@@ -1585,8 +1606,9 @@ EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_state(const char* state_json) {
     return 1;
 }
 
-// feed "ui": browser WebAudio state snapshot JSON {enabled, playing, position_s, active_source, clips}.
+// The standalone piece and the session page share the browser audio state format.
 EMSCRIPTEN_KEEPALIVE int caliper_views_feed_ui_audio(const char* audio_json) {
+    if (g.cfg.session_feed) return caliper_web::page_runtime_feed_audio(audio_json) ? 1 : 0;
     if (!g.cfg.ui_feed || !g.ui_piece || !audio_json) return 0;
     if (!g.ui_piece->feed_audio(audio_json)) return 0;
     return 1;
@@ -1598,6 +1620,7 @@ EMSCRIPTEN_KEEPALIVE void caliper_views_destroy() {
     emscripten_cancel_main_loop();
     if (g.net) g.net->close(CALIPER_NET_BYE_NORMAL);
     caliper_web::input_uninstall();
+    caliper_web::page_runtime_stop();               // release the instrument before its renderer and ImGui context
     g.ui_piece.reset();                            // recover the private frame before its feeds and backend
     g.page_view.reset();                            // the page's scene, before its backend and the feeds
     g.page_gfx.reset();
@@ -1644,11 +1667,12 @@ int main() {
     g.cfg.ui_feed = feed_str == "ui" || kind_str == "ui";
     g.cfg.page_feed = !g.cfg.ui_feed && feed_str == "page";
     g.cfg.frame_feed = !g.cfg.ui_feed && feed_str == "frames";
+    g.cfg.session_feed = !g.cfg.ui_feed && feed_str == "session";
     g.cfg.scene = config_string("scene");
 
     g.instance = wgpuCreateInstance(nullptr);
     if (!g.instance) {
-        fail("wgpuCreateInstance failed (no navigator.gpu?)");
+        fail("wgpuCreateInstance failed (no navigator.gpu?)", true);
         return 0;
     }
     WGPURequestAdapterOptions opts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;

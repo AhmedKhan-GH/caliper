@@ -23,6 +23,12 @@ namespace caliper_web {
 
 class WebPrograms;
 
+// Reads a WebAudio playback snapshot. On success, replaces the playback state in out.
+bool parse_ui_audio(const char* audio_json, caliper_ui::UiAudioInfo* out);
+
+// Sends published actions to Module.onUiAudio for the panel.
+void emit_ui_audio(const std::string& panel, const std::vector<caliper_ui::UiAudioAction>& actions);
+
 class WebUiPieceController {
 public:
     WebUiPieceController();

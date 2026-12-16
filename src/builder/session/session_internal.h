@@ -169,6 +169,8 @@ struct Preview {
     std::chrono::steady_clock::time_point used;
 };
 
+struct PageSnapshotCache;   // session_page_snapshot.cpp
+
 struct Session::Impl {
     // Declared first, so that it outlives the journal that feeds it.
     std::shared_ptr<EventRing> events = std::make_shared<EventRing>();
@@ -314,6 +316,13 @@ struct Session::Impl {
     bool instrument_saved(const std::string& id) const;
     std::string default_save_id(const Document& d) const;
     CommandOutput panel_render(const CommandContext& ctx);
+    // page.snapshot (session_page_snapshot.cpp), with what it keeps between snapshots and the app's
+    // panel notices (Session::set_page_notices).
+    CommandOutput page_snapshot(const CommandContext& ctx);
+    CommandOutput saved_page_snapshot(const CommandContext& ctx);
+    std::shared_ptr<PageSnapshotCache> page_snapshots;
+    std::mutex page_notices_mutex;
+    std::function<std::map<std::string, SnapshotNotice>()> page_notices;
     CommandOutput run_cmd(const CommandContext& ctx);
     CommandOutput runner_cmd(const CommandContext& ctx);
     CommandOutput events_wait(const CommandContext& ctx);

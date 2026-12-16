@@ -61,9 +61,9 @@ Caliper JS ships two sets of browser files under `python/caliper/_web/` (and `we
 | `caliper-widget.js` | `web/src/widget.ts` | `anywidget` module for `caliper.widget()`. |
 | `caliper-controls-widget.js` | `web/src/controls-widget.ts` | `anywidget` module for `caliper.controls()`. |
 | `index.html` | `web/src/page/` | Self-contained viewer page served by `caliper.serve()` and `caliper serve --assets`. |
-| `blueprint.html` | `web/src/blueprint/` | Self-contained blueprint viewer served by Caliper App at `/v0/blueprint`. |
+| `blueprint.html` | `web/src/blueprint/` | Instrument page host served by Caliper App at `/v0/blueprint`. It requires the WebAssembly module and WebGPU. |
 | `web/docs-embed/caliper-replay.js` | `web/src/docs-embed.ts` | Registers `<caliper-replay>` and `<caliper-view>` for static `.calrec` pages. |
-| `caliper-views-loader.js`, `caliper-views.js`, `caliper-views.wasm` | `web/wasm/` | Optional WebAssembly views on WebGPU, built with Emscripten (`web/wasm/emscripten-version.txt`). |
+| `caliper-views-loader.js`, `caliper-views.js`, `caliper-views.wasm` | `web/wasm/` | WebAssembly views on WebGPU, built with Emscripten (`web/wasm/emscripten-version.txt`). The instrument page requires these files. |
 
 In a source checkout, rebuild the TypeScript bundles with `scripts/build_web.py` (requires Node.js and npm) and verify checked-in copies with `--check`:
 

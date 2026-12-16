@@ -2796,6 +2796,7 @@ const std::pair<const char*, CommandEffect> kEffects[] = {
     {"chat.send", E::change},    // the conversation and the agent's turn; no journal entry
     {"chat.cancel", E::change},
     {"chat.answer", E::change},  // the agent's own permission request
+    {"page.snapshot", E::read},
 };
 
 struct Table {
@@ -2836,6 +2837,58 @@ CommandDescriptor approval_decide_descriptor() {
     return d;
 }
 
+// The snapshot of the session that Caliper Web's instrument page draws from (page_snapshot.h): the
+// page's own read, from its browser session and the read-only viewer link; agents are not shown it.
+CommandDescriptor page_snapshot_descriptor() {
+    CommandDescriptor d;
+    d.name = "page.snapshot";
+    d.brief = "Reads the instrument snapshot used by Caliper Web.";
+    d.summary =
+        "Returns what Caliper Web's instrument page draws, for the instrument that is open in the app: the open "
+        "blueprint with the workspace pieces it pins, and a frame of every panel's resolved data, the values of its "
+        "states and controls, each panel's last pick, the cursor and the kept steps, the published resources at the "
+        "cursor, the run's state and progress, what the loading surfaces read, and the panels' notices. Each part has a version; pass the versions "
+        "you have as known_blueprint and known_frame, and a part that did not change is left out. Omit cursor_step "
+        "to use the app cursor. An integer reads at the page's held step. Null follows the latest publication. "
+        "The request leaves the app cursor unchanged. For a "
+        "saved instrument that is not open, open_in_app is false, and the answer holds its saved blueprint and its "
+        "panels' data as panel.data reads them, without values, picks, cursor, resources or run. It changes nothing.";
+    d.args = json::parse(R"json({"type": "object", "additionalProperties": false, "required": [],
+      "properties": {
+        "instrument": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$", "description": "The saved instrument the page shows; the open blueprint when absent. A saved instrument that is not open is read as panel.data reads it."},
+        "known_blueprint": {"type": "string", "maxLength": 64, "description": "The version of the blueprint part you have, from an earlier answer."},
+        "known_frame": {"type": "string", "maxLength": 64, "description": "The version of the frame part you have, from an earlier answer."},
+        "cursor_step": {"type": ["integer", "null"], "minimum": -9007199254740991, "maximum": 9007199254740991, "description": "Read at this page's held step. Null follows the latest publication. Omit to use the app cursor."}}})json");
+    d.result = json::parse(R"json({"type": "object", "additionalProperties": false,
+      "required": ["instrument", "open_in_app", "blueprint_version", "frame_version"],
+      "properties": {
+        "instrument": {"type": "string", "description": "The open instrument's id; empty for an unsaved blueprint."},
+        "open_in_app": {"type": "boolean", "description": "Whether the instrument asked for is the one open in the app. When false, the frame holds only the panels' data, as panel.data reads a saved instrument."},
+        "blueprint_version": {"type": "string", "description": "The version of the blueprint part: 16 hex digits, empty when no blueprint is open."},
+        "frame_version": {"type": "string", "description": "The version of the frame part: 16 hex digits, empty when no blueprint is open."},
+        "blueprint": {"type": "object", "additionalProperties": false, "required": ["text", "pieces"],
+          "description": "The blueprint part, present when known_blueprint differs.",
+          "properties": {
+            "text": {"type": "string", "description": "The open blueprint as canonical JSON text."},
+            "pieces": {"type": "array", "description": "The workspace pieces that its programs pin, as their folders hold them.",
+              "items": {"type": "object", "additionalProperties": false, "required": ["name", "version", "manifest", "files"],
+                "properties": {
+                  "name": {"type": "string", "description": "The workspace piece name."},
+                  "version": {"type": "integer", "description": "The pinned version of the piece."},
+                  "manifest": {"type": "string", "description": "The text of piece.toml."},
+                  "files": {"type": "object", "additionalProperties": {"type": "string"}, "description": "The piece's files by name."},
+                  "error": {"type": "object", "description": "Why the folder's version cannot be read, as the app finds it; the piece is then left out."}}}}}},
+        "frame": {"type": "object", "additionalProperties": true,
+          "required": ["catalog_revision", "panels", "states", "controls", "picks", "run", "cursor", "kept_steps", "resources", "kept_values", "run_state", "progress", "load", "notices"],
+          "description": "The frame part, present when known_frame differs. panels: every panel's resolved data, field by field, with arrays of numbers as objects of dtype, shape and base64 (the little-endian bytes). states and controls: values by id. picks: each panel's last pick. cursor: the app cursor. page_step: the request's cursor_step, when present. kept_steps: runs of [first, stride, count]. resources: what each published resource keeps, with its version at the cursor. kept_values: the kept value at the cursor of each source that a bound text reads. run_state and progress: the attached run's, null without one. load: what the app page's loading surfaces read, the state of the run that the page waits for (the attached run's, or else the session's run in the runner's list) and, while the attached script compiles the blueprint's programs, shaders as [compiled, total]. notices: the refusal of the last command that a piece of each panel sent."}}})json");
+    d.examples = {json{{"instrument", "grand_tour"}, {"known_blueprint", "0f3a9c2e41b7d855"}}};
+    d.mutates = false;
+    d.destructive = false;
+    d.frame_thread = true;
+    d.agents = false;
+    return d;
+}
+
 Table build() {
     Table t;
     try {
@@ -2857,6 +2910,7 @@ Table build() {
         }
         t.commands.push_back(approval_decide_descriptor());
         for (auto& d : history_command_descriptors()) t.commands.push_back(std::move(d));
+        t.commands.push_back(page_snapshot_descriptor());
         for (auto& d : t.commands) {
             const auto* e = std::find_if(std::begin(kEffects), std::end(kEffects),
                                          [&](const auto& x) { return d.name == x.first; });
@@ -2910,7 +2964,9 @@ std::vector<std::pair<std::string, std::string>> command_table_open_paths() {
             {"feature.examples", "result.result"}, {"trace.run", "result.result"},
             {"trace.status", "result.result"}, {"trace.read", "result.result"},
             {"patch.sweep", "result.result"}, {"trace.validate", "result.result"},
-            {"run.eval", "result.result"}};
+            {"run.eval", "result.result"}, {"page.snapshot", "result.frame"},
+            {"page.snapshot", "result.blueprint.pieces[].files"},
+            {"page.snapshot", "result.blueprint.pieces[].error"}};
 }
 
 }  // namespace caliper_builder

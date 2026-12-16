@@ -6587,26 +6587,6 @@ copies = [
     { file = "python/caliper/agent/loop.py", pattern = '^MAX_PANE_TEXT = (?P<value>\d+)$' },
 ]
 
-[limit.web_blueprint_resource_max_b64]
-summary = "Maximum base64 length accepted for one published blueprint resource in Caliper Web."
-source = "Matches the 256 MiB published texture bound (`8,192` by `8,192` four-byte texels) in `docs/reference/piece-format.md`."
-status = "active"
-class = "input_safety"
-value = "256 MiB raw"
-copies = [
-    { file = "web/src/blueprint/programs.ts", pattern = '^const MAX_RESOURCE_B64 = Math\.ceil\(\(256 \* 1024 \* 1024\) / 3\) \* 4;$' },
-]
-
-[limit.web_blueprint_source_max_hops]
-summary = "Maximum `from` chain hops walked when resolving source origins in Caliper Web."
-source = "Cycle guard in `web/src/blueprint/prepare.ts` matching the 64-source blueprint bound."
-status = "active"
-class = "input_safety"
-value = 64
-copies = [
-    { file = "web/src/blueprint/prepare.ts", pattern = 'for \(let hops = 0; hops < (?P<value>\d+); hops\+\+\)' },
-]
-
 # ---------------------------------------------------------------------------
 # Tuning Constants (Caliper Py, Caliper AI, Caliper JS)
 # ---------------------------------------------------------------------------
@@ -7276,16 +7256,6 @@ class = "tuning"
 value = 200
 copies = [
     { file = "web/src/docs-embed.ts", pattern = '^const HEALTH_POLL_MS = (?P<value>\d+);$' },
-]
-
-[limit.web_blueprint_page_progress_poll_ms]
-summary = "Refresh poll ceiling in milliseconds while a hosted run is active on the blueprint page."
-source = "Tightens blueprint refresh cadence during active runs in `web/src/blueprint/page.ts`."
-status = "active"
-class = "tuning"
-value = 250
-copies = [
-    { file = "web/src/blueprint/page.ts", pattern = 'Math\.min\(this\.period, (?P<value>\d+)\)' },
 ]
 
 [limit.demo_git_probe_timeout_ms]

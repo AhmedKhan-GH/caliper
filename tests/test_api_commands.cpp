@@ -15,6 +15,7 @@
 #include "net/ws.h"
 #include "test_temp.h"
 
+#include "../src/builder/commands/tests/agent_exposure.h"
 #include "mcp_child.h"
 
 #include <caliper_builder/commands/command_table.h>
@@ -49,6 +50,7 @@
 
 namespace fs = std::filesystem;
 namespace wire = caliper_net::wire;
+namespace exposure_test = caliper_builder::exposure_test;
 using nlohmann::json;
 
 namespace {
@@ -316,28 +318,15 @@ TEST_CASE("api commands: the table, a read, blueprint edits and undo over a real
     const Response table = get(port, "/v0/commands");
     REQUIRE(table.status == 200);
     CHECK(table.value() == caliper_builder::command_table_to_json());
-    // An agent's token, mcp or agent, is shown the table without the commands
-    // it may not run (`agents: false`: history.undo and history.redo).
-    auto names_of = [](const json& t) {
-        std::set<std::string> n;
-        for (const auto& c : t["commands"]) n.insert(c["name"].get<std::string>());
-        return n;
-    };
-    const std::set<std::string> all = names_of(table.value());
+    const auto all = exposure_test::listed_names(table.value()["commands"]);
     CHECK(all.count("history.undo") == 1);
     CHECK(all.count("history.redo") == 1);
+    const auto expected = exposure_test::agent_commands();
     for (const std::string origin : {"mcp", "agent"}) {
         CAPTURE(origin);
         const Response t = read_response(send_request(port, "GET", "/v0/commands", bearer(origin)));
         REQUIRE(t.status == 200);
-        std::set<std::string> expected;
-        const json full = caliper_builder::command_table_to_json();   // kept alive for the loop
-        for (const auto& c : full["commands"])
-            if (c.value("agents", true)) expected.insert(c["name"].get<std::string>());
-        CHECK(names_of(t.value()) == expected);
-        CHECK(names_of(t.value()).count("history.undo") == 0);
-        CHECK(names_of(t.value()).count("history.redo") == 0);
-        CHECK(names_of(t.value()).size() == all.size() - 7);   // not history.undo, history.redo, approval.decide, chat.*
+        CHECK(exposure_test::listed_names(t.value()["commands"]) == expected);
     }
 
     // A read.
@@ -592,6 +581,50 @@ TEST_CASE("api commands: the browser session runs the person's instrument page, 
         CHECK(read_response(send_command(port, name, json::object(), "ui")).status == 403);
     }
     CHECK(app.session->open_blueprint()->blueprint.panels.size() == 1);
+}
+
+// page.snapshot (caliper_builder/session/page_snapshot.h): the browser session and the viewer token read
+// the snapshot of the open instrument, written on the encoder's thread, and a name that is not saved is
+// refused as panel.data refuses it.
+TEST_CASE("api commands: page.snapshot answers the browser session and the viewer token") {
+    caliper_api::Options o;
+    o.viewer_token = "api_viewer_token-0123456789abcdef";
+    SessionApp app(o);
+    const uint16_t port = app.port();
+    REQUIRE(command(port, "blueprint.new", {{"title", "Dash"}})["ok"] == true);
+    REQUIRE(command(port, "panel.create", {{"id", "note"}, {"primitive", "text"}, {"options", {{"text", "Hi"}}}})["ok"] == true);
+    REQUIRE(command(port, "instrument.save", json::object())["ok"] == true);
+    open_browser_session(app);
+    const json first = command(port, "page.snapshot", {{"instrument", "dash"}}, "ui");
+    REQUIRE(first["ok"] == true);
+    const json& r = first["result"];
+    CHECK(r["open_in_app"] == true);
+    CHECK(r["instrument"] == "dash");
+    CHECK(r["blueprint"]["text"].get<std::string>().find("\"note\"") != std::string::npos);
+    REQUIRE(r["frame"]["panels"].size() == 1);
+    CHECK(r["frame"]["panels"][0]["panel"] == "note");
+    // With both versions known, only the versions come back.
+    const json same = command(port, "page.snapshot",
+                              {{"instrument", "dash"}, {"known_blueprint", r["blueprint_version"]}, {"known_frame", r["frame_version"]}},
+                              "ui");
+    CHECK(same["result"]["frame_version"] == r["frame_version"]);
+    CHECK_FALSE(same["result"].contains("frame"));
+    CHECK_FALSE(same["result"].contains("blueprint"));
+    // An instrument that is not saved is refused as panel.data refuses it.
+    const json other = command(port, "page.snapshot", {{"instrument", "other"}}, "ui");
+    CHECK(other["ok"] == false);
+    CHECK(error_code(other) == error_code(command(port, "panel.data", {{"instrument", "other"}, {"panel", "note"}}, "ui")));
+    // The viewer token reads the same snapshot.
+    const std::string body = json{{"instrument", "dash"}}.dump();
+    const Response viewer = read_response(send_request(port, "POST", "/v0/commands/page.snapshot",
+                                                       "Authorization: Bearer " + o.viewer_token +
+                                                           "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                                           std::to_string(body.size()) + "\r\n",
+                                                       body));
+    REQUIRE(viewer.status == 200);
+    CHECK(viewer.value()["result"]["frame_version"] == r["frame_version"]);
+    // An agent is not shown the page's own read.
+    CHECK(error_code(command(port, "page.snapshot", json::object(), "mcp")) == "command.not_allowed");
 }
 
 TEST_CASE("api commands: approval.decide from the browser session approves and denies a parked run start") {
@@ -950,10 +983,7 @@ TEST_CASE("api commands: caliper-mcp drives a session through the app's API serv
     caliper_builder::mcp::test::McpChild child({"--api-file", api_file.string()});
     const json tools = child.request("tools", "tools/list", json::object());
     REQUIRE(tools.contains("result"));
-    std::size_t agents_may = 0;  // caliper-mcp offers no tool for the person's undo and redo
-    const json table = caliper_builder::command_table_to_json();
-    for (const auto& c : table["commands"]) agents_may += c["agents"] == true;
-    CHECK(tools["result"]["tools"].size() == agents_may + 1);
+    CHECK(exposure_test::listed_names(tools["result"]["tools"]) == exposure_test::agent_tools());
     const json result = child.call("new", "blueprint_new", {{"title", "From MCP"}});
     INFO(result.dump());
     CHECK(result["isError"] == false);

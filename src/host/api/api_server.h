@@ -182,13 +182,15 @@ using AudioLookup = std::function<AudioLookupResult(const std::string& source, i
 
 // The blueprint page's path, and the commands a request with the viewer token may run.
 inline constexpr char kBlueprintPagePath[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint";
-// The files of the WebAssembly views that the blueprint page loads to draw the
-// programs of its scene panels, GET /v0/blueprint/<name> (Options::blueprint_assets_dir):
+// The WebAssembly files that draw the instrument page, served at
+// GET /v0/blueprint/<name> (Options::blueprint_assets_dir):
 // these three names only, never a path that the request names.
 inline constexpr char kBlueprintAssetHead[] = "/" CALIPER_VERSION_HTTP_API_PREFIX "/blueprint/";
 inline constexpr const char* kBlueprintAssets[] = {"caliper-views-loader.js", "caliper-views.js", "caliper-views.wasm"};
 bool blueprint_asset(const std::string& name);
-inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data"};
+// page.snapshot reads the open instrument or a saved instrument that is not open
+// (caliper_builder/session/page_snapshot.h).
+inline constexpr const char* kViewerCommands[] = {"blueprint.get", "instrument.list", "panel.data", "page.snapshot"};
 bool viewer_command(const std::string& name);
 
 // The browser session's route (THE BROWSER SESSION): POST exchanges the launch
@@ -215,6 +217,9 @@ inline constexpr const char* kSessionCommands[] = {
     // The page's data and the pieces' evaluation requests: the reads the
     // viewer token runs too, and run.eval, whose effect is read.
     "blueprint.get", "panel.data", "run.eval",
+    // The snapshot used by the browser runtime (page_snapshot.h). A saved instrument
+    // that is not open has no open-session values or resources.
+    "page.snapshot",
     // The Runs panel (runs_panel.cpp): the list, a start, a fork and a stop.
     // A start and a fork still wait for a review card.
     "run.list", "run.start", "run.fork", "run.stop",

@@ -11,6 +11,8 @@
 #include <caliper_builder/commands/registry.h>
 #include <caliper_builder/commands/schema.h>
 
+#include "agent_exposure.h"
+
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -50,6 +52,7 @@ const char* const kV0[] = {
     // The side chat's conversation, the person's own (docs/agents/side-chat.md).
     "chat.get",        "chat.send",       "chat.cancel",    "chat.answer",
     "approval.decide", "history.undo",   "history.redo",  "history.list",
+    "page.snapshot",
 };
 
 std::set<std::string> names_where(bool (*pred)(const CommandDescriptor&)) {
@@ -181,7 +184,7 @@ TEST_CASE("the flags follow the design page") {
                                 "feature.dictionary", "feature.show", "feature.examples", "trace.run", "trace.status", "trace.read", "patch.sweep", "trace.validate",
                                 "piece.show", "piece.save", "program.read", "intervene.points", "intervene.set", "intervene.clear", "intervene.list",
                                 "history.undo", "history.redo", "history.list", "chat.get", "chat.send", "chat.cancel",
-                                "chat.answer"});
+                                "chat.answer", "page.snapshot"});
     // Every destructive command mutates.
     for (const auto& d : cb::command_table())
         if (d.destructive) CHECK(d.mutates);
@@ -287,8 +290,7 @@ TEST_CASE("command_table.json is exactly the table's JSON, so the sidecar sees t
                               "frame_thread", "agents", "effect"})
             CHECK(c.contains(k));
         const std::string name = c["name"];
-        CHECK(c["agents"] == (name != "history.undo" && name != "history.redo" && name != "approval.decide" &&
-                              name.rfind("chat.", 0) != 0));
+        CHECK(c["agents"] == !cb::exposure_test::excluded_from_agents(name));
     }
 }
 
