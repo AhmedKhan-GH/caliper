@@ -194,6 +194,9 @@ CommandOutput Session::Impl::blueprint_open(const CommandContext& ctx) {
 
 CommandOutput Session::Impl::instrument_open(const CommandContext& ctx) {
     std::lock_guard<std::mutex> lock(doc_mutex);
+    const auto& choice = ctx.invocation.instrument_open_choice;
+    if (choice && choice->expired())
+        return fail(caliper_codes::kCommandNotAllowed, "The tab switch was canceled.");
     const auto expected = ctx.invocation.expected_document;
     if (expected && *expected != (doc ? doc->id : 0))
         return fail(caliper_codes::kHistoryConflict, "The open instrument changed.");

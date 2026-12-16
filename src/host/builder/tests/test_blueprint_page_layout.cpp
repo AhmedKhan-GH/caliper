@@ -8,6 +8,9 @@
 #include "builder/blueprint_page.h"
 #include "builder/blueprint_page_layout.h"
 #include "builder/builder_pane.h"
+#include "builder/chat_pane.h"
+#include "builder/save_prompt.h"
+#include "instrument_loader.h"
 #include "builder/side_chat.h"
 #include "ui/sternbild_fonts.h"
 #include "ui/sternbild_theme.h"
@@ -19,13 +22,11 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
-#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <sstream>
-#include <thread>
 #include <vector>
 
 // BlueprintPage::draw_bars() writes the host status bar via draw_host_status_items() (normally in landing_screen.cpp).
@@ -48,6 +49,113 @@ bool whole(const BlueprintRect& r) {
 }
 
 double area_of(const BlueprintRect& r) { return (double)r.w * r.h; }
+
+struct HeadlessPageUi {
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* ctx = ImGui::CreateContext();
+
+    HeadlessPageUi() {
+        ImGui::SetCurrentContext(ctx);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.DisplaySize = ImVec2(1440.0f, 900.0f);
+        io.DeltaTime = 1.0f / 60.0f;
+        sternbild::FontPaths paths = sternbild::default_font_paths();
+        paths.display_font.clear();
+        REQUIRE(sternbild::load_fonts(paths));
+        sternbild::apply_style();
+    }
+    ~HeadlessPageUi() {
+        sternbild::load_fonts_from_memory(nullptr, 0, nullptr, 0);
+        ImGui::DestroyContext(ctx);
+        ImGui::SetCurrentContext(prev);
+    }
+    void click(float x, float y, const std::function<void()>& draw) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.AddMousePosEvent(x, y);
+        draw();
+        io.AddMouseButtonEvent(0, true);
+        draw();
+        io.AddMouseButtonEvent(0, false);
+        draw();
+    }
+    void key(ImGuiKey key, const std::function<void()>& draw, bool command = false) {
+        ImGuiIO& io = ImGui::GetIO();
+        const auto mod = io.ConfigMacOSXBehaviors ? ImGuiMod_Super : ImGuiMod_Ctrl;
+        if (command) io.AddKeyEvent(mod, true);
+        io.AddKeyEvent(key, true);
+        draw();
+        io.AddKeyEvent(key, false);
+        if (command) io.AddKeyEvent(mod, false);
+        draw();
+    }
+    void frame(const std::function<void()>& draw) {
+        ImGui::NewFrame();
+        draw();
+        ImGui::Render();
+        for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+            if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
+                tex->SetTexID(static_cast<ImTextureID>(static_cast<intptr_t>(1)));
+                tex->SetStatus(ImTextureStatus_OK);
+            } else if (tex->Status == ImTextureStatus_WantDestroy) {
+                tex->SetTexID(ImTextureID_Invalid);
+                tex->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+};
+
+
+// This fixture supplies the app's existing job hook. Jobs complete when the
+// test calls them, and the command queue advances only when the test pumps it.
+struct PageSession {
+    std::ostringstream err;
+    AppSession app;
+    BlueprintPage page;
+
+    explicit PageSession(const std::filesystem::path& ws) {
+        AppSession::Options opts;
+        opts.workspace = std::filesystem::canonical(ws).string();
+        opts.chosen = true;
+        opts.from = "--workspace";
+        AppSession::Hooks hooks;
+        hooks.err = &err;
+        hooks.run_job = [](const std::string&, std::function<void()> work) {
+            work();
+            return std::string();
+        };
+        app.start(opts, hooks);
+        app.ensure_open();
+        app.frame();
+        REQUIRE_MESSAGE(app.session(), app.open_error());
+    }
+    ~PageSession() {
+        app.close();
+        page.shutdown();
+    }
+    void open(const std::string& id) {
+        REQUIRE(page.request_open(app, id));
+        app.frame();
+        std::string error;
+        REQUIRE(page.request_answered(&error));
+        REQUIRE_MESSAGE(error.empty(), error);
+        REQUIRE(page.take_open(app));
+        page.enter(app);
+    }
+};
+
+void write_instrument(const std::filesystem::path& ws, const std::string& id, const std::string& title) {
+    const auto folder = ws / "instruments" / id;
+    std::filesystem::create_directories(folder);
+    std::ofstream(folder / (id + ".caliper.toml"))
+        << "[instrument]\nid = 'test." << id << "'\nname = '" << title
+        << "'\nversion = '1.0.0'\nkind = 'blueprint'\nblueprint = '" << id << ".blueprint.toml'\n";
+    std::ofstream(folder / (id + ".blueprint.toml"))
+        << "caliper_blueprint = 4\n[instrument]\ntitle = '" << title << "'\n";
+}
 
 }  // namespace
 
@@ -144,98 +252,20 @@ TEST_CASE("blueprint page: Run Again sits to the left of New Instrument and Open
     const fs::path ws = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / "blueprint-page-run-again";
     std::error_code ec;
     fs::remove_all(ws, ec);
-    fs::create_directories(ws / "instruments" / "demo");
-    {
-        std::ofstream(ws / "instruments" / "demo" / "demo.caliper.toml", std::ios::binary)
-            << "[instrument]\nid = 'test.demo'\nname = 'Demo'\nversion = '1.0.0'\nkind = 'blueprint'\nblueprint = 'demo.blueprint.toml'\n";
-        std::ofstream(ws / "instruments" / "demo" / "demo.blueprint.toml", std::ios::binary)
-            << "caliper_blueprint = 4\n[instrument]\ntitle = 'Demo'\n";
-    }
+    write_instrument(ws, "demo", "Demo");
     const fs::path foreign = ws / "foreign.blueprint.toml";
     {
         std::ofstream(foreign, std::ios::binary) << "caliper_blueprint = 4\n[instrument]\ntitle = 'Foreign'\n";
     }
 
-    struct HeadlessPageUi {
-        ImGuiContext* prev = ImGui::GetCurrentContext();
-        ImGuiContext* ctx = ImGui::CreateContext();
-
-        HeadlessPageUi() {
-            ImGui::SetCurrentContext(ctx);
-            ImGuiIO& io = ImGui::GetIO();
-            io.IniFilename = nullptr;
-            io.LogFilename = nullptr;
-            io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-            io.DisplaySize = ImVec2(1440.0f, 900.0f);
-            io.DeltaTime = 1.0f / 60.0f;
-            sternbild::FontPaths paths = sternbild::default_font_paths();
-            paths.display_font.clear();
-            REQUIRE(sternbild::load_fonts(paths));
-            sternbild::apply_style();
-        }
-        ~HeadlessPageUi() {
-            sternbild::load_fonts_from_memory(nullptr, 0, nullptr, 0);
-            ImGui::DestroyContext(ctx);
-            ImGui::SetCurrentContext(prev);
-        }
-        void frame(const std::function<void()>& draw) {
-            ImGui::NewFrame();
-            draw();
-            ImGui::Render();
-            for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
-                if (tex->Status == ImTextureStatus_WantCreate || tex->Status == ImTextureStatus_WantUpdates) {
-                    tex->SetTexID(static_cast<ImTextureID>(static_cast<intptr_t>(1)));
-                    tex->SetStatus(ImTextureStatus_OK);
-                } else if (tex->Status == ImTextureStatus_WantDestroy) {
-                    tex->SetTexID(ImTextureID_Invalid);
-                    tex->SetStatus(ImTextureStatus_Destroyed);
-                }
-            }
-        }
-    } ui;
-
-    AppSession app;
-    std::ostringstream err;
-    AppSession::Options opts;
-    opts.workspace = fs::canonical(ws).string();
-    opts.chosen = true;
-    opts.from = "--workspace";
-    AppSession::Hooks hooks;
-    hooks.err = &err;
-    app.start(opts, hooks);
-    struct SessionGuard {
-        AppSession& app;
-        BlueprintPage& page;
-        ~SessionGuard() {
-            app.close();
-            page.shutdown();
-        }
-    };
-
-    BlueprintPage page;
-    SessionGuard guard{app, page};
-    app.ensure_open();
-    // Same 20 s session-open hang guard as adopt() in tests/test_app_session.cpp.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (!app.session() && std::chrono::steady_clock::now() < deadline) {
-        app.frame();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    REQUIRE_MESSAGE(app.session() != nullptr, app.open_error());
-
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    auto& app = fixture.app;
+    auto& page = fixture.page;
     page.set_new_instrument([] {});
     page.set_open_in_browser([](const std::string&) { return std::string(); });
     page.set_project_name("Demo");
-
-    // Open the workspace blueprint via the real command queue.
-    REQUIRE(page.request_open(app, "demo"));
-    std::string open_err;
-    while (!page.request_answered(&open_err) && std::chrono::steady_clock::now() < deadline) {
-        app.frame();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    REQUIRE_MESSAGE(open_err.empty(), open_err);
-    page.enter(app);
+    fixture.open("demo");
 
     auto draw_once = [&] {
         app.frame();
@@ -280,13 +310,7 @@ TEST_CASE("blueprint page: Run Again sits to the left of New Instrument and Open
     REQUIRE(page.item_rect("page:run-again", run_rect));
 
     // Clicking Run Again invokes the callback once.
-    ImGuiIO& io = ImGui::GetIO();
-    io.AddMousePosEvent(run_rect[0] + run_rect[2] * 0.5f, run_rect[1] + run_rect[3] * 0.5f);
-    draw_once();
-    io.AddMouseButtonEvent(0, true);
-    draw_once();
-    io.AddMouseButtonEvent(0, false);
-    draw_once();
+    ui.click(run_rect[0] + run_rect[2] * 0.5f, run_rect[1] + run_rect[3] * 0.5f, draw_once);
     CHECK(clicks == 1);
 
     // Clearing set_run_again removes the button on the next frame.
@@ -301,4 +325,189 @@ TEST_CASE("blueprint page: Run Again sits to the left of New Instrument and Open
     draw_once();
     CHECK_FALSE(page.item_rect("page:run-again", run_rect));
     CHECK(clicks == 1);
+}
+
+TEST_CASE("blueprint page: Home cancels a tab open queued by Don't Save") {
+    namespace fs = std::filesystem;
+    namespace cb = caliper_builder;
+    const fs::path ws = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / "blueprint-page-tab-home";
+    std::error_code ec;
+    fs::remove_all(ws, ec);
+    write_instrument(ws, "meter", "Meter");
+    write_instrument(ws, "meter_copy", "Meter Copy");
+
+    HeadlessPageUi ui;
+    PageSession fixture(ws);
+    auto& app = fixture.app;
+    auto& page = fixture.page;
+    InstrumentLoader loader({}, (ws / "data").string());
+    loader.set_workspace(app.workspace());
+    loader.scan((fs::path(app.workspace()) / "instruments").string());
+    SavePrompt prompt;
+    prompt.instruments.set_catalog(loader, nullptr);
+    fixture.open("meter_copy");
+
+    auto& session = *app.session();
+    cb::CommandInvocation edit;
+    edit.name = "blueprint.set_text";
+    edit.args = {{"text", "caliper_blueprint = 4\n[instrument]\ntitle = 'Meter Copy'\ndescription = 'Unsaved'\n"}};
+    REQUIRE(session.invoke(std::move(edit)).ok);
+    REQUIRE(SavePrompt::state(app) == SavePrompt::Unsaved::yes);
+
+    bool home = false;
+    const auto draw = [&] {
+        ui.frame([&] {
+            home = page.draw(app, "headless", nullptr, false, &prompt).home;
+            if (!home) page.finish_tab_input(app, prompt);
+        });
+    };
+    draw();
+    session.queue().drain();   // complete the catalog reads before selecting a tab
+    draw();
+    float rect[4] = {};
+    REQUIRE(page.item_rect("tab:meter", rect));
+    ui.click(rect[0] + rect[2] * 0.5f, rect[1] + rect[3] * 0.5f, draw);
+    prompt.frame(app);
+    REQUIRE(prompt.is_open());
+    REQUIRE(prompt.answer("dont-save"));
+    prompt.frame(app);
+
+    const auto queued = session.queue().peek();
+    REQUIRE(queued);
+    CHECK(queued->invocation.name == "instrument.open");
+    CHECK(queued->invocation.args.at("id") == "meter");
+    std::string error;
+    CHECK_FALSE(page.request_answered(&error));
+
+    REQUIRE(page.item_rect("page:home", rect));
+    ui.click(rect[0] + rect[2] * 0.5f, rect[1] + rect[3] * 0.5f, draw);
+    REQUIRE(home);
+    page.leave();
+    app.frame();   // release the tab open only after Home
+    REQUIRE(page.request_answered(&error));
+    CHECK(error.empty());
+    CHECK_FALSE(page.take_open(app));
+
+    page.enter(app);   // reopen the project from Home
+    draw();
+    CHECK(page.instrument_id() == "meter_copy");
+    CHECK(page.item_rect("selected-tab:meter_copy", rect));
+    CHECK_FALSE(page.item_rect("selected-tab:meter", rect));
+    CHECK(prompt.instruments.tabs.marks("meter_copy") == "unsaved");
+}
+
+TEST_CASE("blueprint page: overflow popups keep their keys and leave room for typed commands") {
+    namespace fs = std::filesystem;
+    const fs::path ws = fs::path(CALIPER_BLUEPRINT_TEST_TMP) / "blueprint-page-command-overflow";
+    std::error_code ec;
+    fs::remove_all(ws, ec);
+    write_instrument(ws, "demo", "Demo");
+
+    HeadlessPageUi ui;
+    ChatPane chat;
+    chat.start({}, {});
+    PageSession fixture(ws);
+    auto& app = fixture.app;
+    auto& page = fixture.page;
+    page.set_chat(&chat);
+    page.set_new_instrument([] {});
+    page.set_open_in_browser([](const std::string&) { return std::string(); });
+    page.set_run_again([] {});
+    fixture.open("demo");
+    page.set_build_mode(true);
+
+    bool popup = false;
+    const auto draw = [&] {
+        ui.frame([&] {
+            page.draw(app, "headless", nullptr, false, nullptr, popup);
+            popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+        });
+    };
+    const auto resize = [&](float width, int step) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.DisplaySize = ImVec2(width, 600.0f);
+        io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+        sternbild::DesktopZoom zoom;
+        zoom.half_steps = step;
+        zoom.apply(io);
+        draw();
+    };
+    auto click = [&](const char* name) {
+        float rect[4] = {};
+        REQUIRE(page.item_rect(name, rect));
+        ui.click(rect[0] + rect[2] * 0.5f, rect[1] + rect[3] * 0.5f, draw);
+    };
+
+    // Use the real zoom transforms on the documented test window and a
+    // narrower window. A typed field must fit between the visible controls.
+    for (int step = sternbild::DesktopZoom::minimum; step <= sternbild::DesktopZoom::maximum; ++step) {
+        resize(960.0f, step);
+        ui.key(ImGuiKey_F, draw, true);
+        for (float width : {960.0f, 480.0f}) {
+            resize(width, step);
+            CAPTURE(width);
+            CAPTURE(step);
+            float home[4] = {}, field[4] = {}, actions[4] = {};
+            REQUIRE(page.item_rect("page:home", home));
+            REQUIRE(page.item_rect("page:command-input", field));
+            CHECK(home[0] + home[2] <= field[0]);
+            CHECK(field[2] >= ImGui::CalcTextSize("Panel").x + 2.0f * ImGui::GetStyle().FramePadding.x);
+            if (page.item_rect("page:actions", actions)) {
+                CHECK(field[0] + field[2] <= actions[0]);
+                CHECK(actions[0] + actions[2] <= ImGui::GetIO().DisplaySize.x);
+                BlueprintRect build;
+                if (page.builder()->item_rect("bar:build", &build)) {
+                    CHECK(field[0] + field[2] <= build.x);
+                    CHECK(build.right() <= actions[0]);
+                }
+                BlueprintRect more;
+                if (page.builder()->item_rect("bar:more", &more)) CHECK(more.right() <= actions[0]);
+            } else {
+                REQUIRE(page.item_rect("page:run-again", actions));
+                CHECK(field[0] + field[2] <= actions[0]);
+            }
+        }
+        ui.key(ImGuiKey_Escape, draw);
+    }
+
+    resize(480.0f, sternbild::DesktopZoom::maximum);
+    float field[4] = {};
+    BlueprintRect more;
+    REQUIRE(page.builder()->item_rect("bar:more", &more));
+    ui.click(more.x + more.w * 0.5f, more.y + more.h * 0.5f, draw);
+    REQUIRE(popup);
+    ui.key(ImGuiKey_K, draw, true);
+    CHECK_FALSE(page.item_rect("page:command-input", field));
+    REQUIRE(popup);
+    ui.key(ImGuiKey_Escape, draw);
+    CHECK_FALSE(popup);
+
+    click("page:actions");
+    REQUIRE(popup);
+    ui.key(ImGuiKey_K, draw, true);
+    CHECK_FALSE(page.item_rect("page:command-input", field));
+    REQUIRE(popup);
+    click("page:command");
+    CHECK_FALSE(popup);
+    draw();   // Submit the field opened on the popup button's release.
+    REQUIRE(page.item_rect("page:command-input", field));
+    click("page:command-input");
+    ImGui::GetIO().AddInputCharactersUTF8("Meter");
+    draw();
+
+    click("page:actions");
+    REQUIRE(popup);
+    BlueprintRect build;
+    REQUIRE(page.builder()->item_rect("bar:build", &build));
+    ui.key(ImGuiKey_Escape, draw);
+    CHECK_FALSE(popup);
+    REQUIRE(page.item_rect("page:command-input", field));
+    click("page:command-input");
+    REQUIRE(ImGui::GetCurrentContext()->InputTextState.TextA.Data);
+    CHECK(std::string(ImGui::GetCurrentContext()->InputTextState.TextA.Data) == "Meter");
+
+    click("page:actions");
+    click("page:chat");
+    CHECK(chat.open());
+    CHECK_FALSE(popup);
 }

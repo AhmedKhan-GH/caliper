@@ -312,6 +312,8 @@ struct BlueprintPage::Impl {
     bool no_instruments = false;            // the project has no saved instrument (its tabs are empty)
     std::shared_ptr<const std::string> tab_choice;  // Home cancels a choice even if the save question still waits.
     std::shared_future<cb::CommandResult> tab_navigation;
+
+    bool tab_request = false;
     bool from_file = false;   // enter_file(): an instrument's file, not the open blueprint
     // The open blueprint's saved instrument in the workspace (instruments/<id>/), "" while
     // it was never saved: what Open in browser shows.
@@ -790,6 +792,12 @@ struct BlueprintPage::Impl {
         }
     }
 
+    void submit_open(cb::Session& session, cb::CommandInvocation command, const std::string& id) {
+        opening_instrument = command.origin == cb::CommandOrigin::ui ? id : std::string{};
+        tab_request = command.instrument_open_choice.has_value();
+        request = session.queue().submit(std::move(command)).share();
+    }
+
     // The open blueprint, read again when the journal recorded a command or a staged blueprint was revealed since.
     void refresh(AppSession& app) {
         if (from_file || !bound || app.worker_busy()) return;
@@ -920,8 +928,7 @@ struct BlueprintPage::Impl {
                 ImGui::PopStyleColor();
             }
             if (command_open) {
-                const float width = right - builder_space - ImGui::GetCursorPosX() - command_prefix - gap;
-                draw_command_input(std::clamp(width, 1.0f, kCommandWidth));
+                draw_command_input(right - builder_space - gap);
             }
             if (show_builder && !merge_builder) {
                 ImGui::Separator();
@@ -1022,7 +1029,7 @@ struct BlueprintPage::Impl {
     // bronze prompt mark before it. Typing focuses the first panel whose
     // title holds the words; Enter opens its prompt; Escape closes the line.
     bool command_entered = false;
-    void draw_command_input(float width) {
+    void draw_command_input(float end) {
         ImGui::Separator();
         ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::mono);
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::bronze);
@@ -1034,7 +1041,7 @@ struct BlueprintPage::Impl {
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32_BLACK_TRANS);
         ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32_BLACK_TRANS);   // the rule marks it
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::SetNextItemWidth(width);
+        ImGui::SetNextItemWidth(std::clamp(end - ImGui::GetCursorPosX(), 1.0f, kCommandWidth));
         char buf[256];
         std::snprintf(buf, sizeof buf, "%s", command.c_str());
         const bool entered = ImGui::InputTextWithHint("##blueprint.command", "Panel", buf, sizeof buf,
@@ -1455,9 +1462,8 @@ BlueprintPage::OpenReview BlueprintPage::open_review(AppSession& session, const 
 bool BlueprintPage::request_open(AppSession& session, const std::string& id, const caliper_api::CommandSource& source) {
     cb::Session* s = session.session();
     if (!s) return false;
-    impl_->request = s->queue().submit(instrument_open(id, source)).share();
+    impl_->submit_open(*s, instrument_open(id, source), id);
     impl_->request_error.clear();
-    impl_->opening_instrument = source.origin == "ui" ? id : std::string{};
     return true;
 }
 
@@ -1509,10 +1515,14 @@ bool BlueprintPage::request_answered(std::string* error, bool* was_new) {
         if (!f.valid() || f.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
         const cb::CommandResult r = f.get();
         f = {};
-        if (!is_new) im.opening_instrument.clear();
+        const bool left_tab = !is_new && im.tab_request && !im.tab_choice;
+        if (!is_new) {
+            im.opening_instrument.clear();
+            im.tab_request = false;
+            if (!r.ok) im.tab_target.clear();
+        }
         if (is_new && r.ok) im.new_done = true;
-        if (!is_new && !r.ok) im.tab_target.clear();
-        if (error) *error = r.ok ? std::string() : r.error.code + ": " + r.error.message;
+        if (error) *error = r.ok || left_tab ? std::string() : r.error.code + ": " + r.error.message;
         if (was_new) *was_new = is_new;
         return true;
     }
@@ -1862,7 +1872,11 @@ void BlueprintPage::finish_tab_input(AppSession& session, SavePrompt& prompt) {
     im.tab_choice = std::make_shared<const std::string>(target);
     prompt.ask("open " + target, [this, &session, choice = std::weak_ptr(im.tab_choice)] {
         const auto id = choice.lock();
-        if (!id || !request_open(session, *id)) return;
+        cb::Session* s = session.session();
+        if (!id || !s) return;
+        auto command = instrument_open(*id, {"ui"});
+        command.instrument_open_choice = choice;
+        impl_->submit_open(*s, std::move(command), *id);
         impl_->tab_target = *id;
         impl_->tab_navigation = impl_->request;
     });

@@ -31,9 +31,11 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -203,7 +205,7 @@ void saved_dashboard(const std::string& root) {
 
 // One run of the hidden app on root/ws, with root/data and root/apps, the
 // switch every sidecar needs, and `env` and `args` added.
-caliper_builder::acp::RunResult run_app(const std::string& exe, const std::string& root, const std::string& script,
+caliper_builder::acp::SpawnOptions app_options(const std::string& exe, const std::string& root, const std::string& script,
                                         std::vector<caliper_builder::acp::EnvVar> env = {},
                                         std::vector<std::string> args = {}) {
     caliper_builder::acp::SpawnOptions o;
@@ -214,8 +216,7 @@ caliper_builder::acp::RunResult run_app(const std::string& exe, const std::strin
              {caliper_env::kWindowSize, "1440x900"},
              {caliper_env::kAgentOffline, "1"},
              {caliper_env::kTestBlueprintUi, script},
-             {caliper_env::kTestBlueprintUiShots, root + "/shots"},
-             {caliper_env::kExitAfter, "150"}};
+             {caliper_env::kTestBlueprintUiShots, root + "/shots"}};
     // A variable of `env` replaces the default of the same name.
     for (auto& e : env) {
         auto same = std::find_if(o.env.begin(), o.env.end(), [&](const auto& d) { return d.name == e.name; });
@@ -223,6 +224,14 @@ caliper_builder::acp::RunResult run_app(const std::string& exe, const std::strin
         else o.env.push_back(e);
     }
     o.env_remove = {caliper_env::kApi};
+    return o;
+}
+
+caliper_builder::acp::RunResult run_app(const std::string& exe, const std::string& root, const std::string& script,
+                                       std::vector<caliper_builder::acp::EnvVar> env = {},
+                                       std::vector<std::string> args = {}) {
+    env.insert(env.begin(), caliper_builder::acp::EnvVar{caliper_env::kExitAfter, "150"});
+    const auto o = app_options(exe, root, script, std::move(env), std::move(args));
     caliper_builder::acp::RunLimits lim;
     lim.timeout_ms = 200000;
     lim.max_output_bytes = 16u << 20;
@@ -793,7 +802,11 @@ TEST_CASE("builder app: Home from a new instrument shows its project open, and o
 // New Project asks "Save changes?" before it makes its folder, so Cancel
 // leaves nothing on disk.
 TEST_CASE("builder app: Open Project and New Project open their folder as the workspace and put it first in the recent "
-          "projects" * doctest::test_suite("app")) {
+          "projects"
+#ifdef __APPLE__
+          " (F2 for Open Project)"
+#endif
+          * doctest::test_suite("app")) {
     const char* exe = std::getenv(caliper_env::kTestCaliperExe);
     const std::string root = app_root(exe, "recent-projects");
     if (root.empty()) return;
@@ -874,10 +887,7 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
                             "kind = 'blueprint'\nblueprint = 'meter.blueprint.toml'\n";
     const auto busy = root + "/lock-ready", held = root + "/lock-held", displayed = root + "/loading-shown";
     const auto proposed = root + "/copy-proposed", taken = root + "/copy-taken";
-    std::atomic<bool> ended{false};
-    caliper_builder::acp::RunResult run;
-    std::thread app([&] {
-        run = run_app(exe, root,
+    const auto options = app_options(exe, root,
         // The project opens in its workspace on its first tab, the bundled original. The
         // alternate manifest is not a saved instrument: it has no tab and so no file actions.
         "setup dismiss; page landing; key enter; page blueprint; tab meter; tabs meter; tab marks meter Original; "
@@ -889,9 +899,11 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         "tab meter_copy; click tab:meter; tab meter; click tab:meter_copy; tab meter_copy; "
         "click bar:build; click prop:blueprint.description; type Tab edit; key enter; "
         "click tab:meter; save cancel; tab meter_copy; click tab:meter; save save; tab meter; click tab:meter_copy; tab meter_copy; "
-        // Don't Save submits the tab open between frames. Home arrives before the queue drains.
+        // Don't Save switches tabs. The focused race case in the page fixture
+        // controls when the pending navigation completes.
         "click bar:build; click prop:blueprint.description; type Discard this; key enter; "
-        "click tab:meter; save dont-save; click page:home; page landing; key enter; page blueprint; "
+        "click tab:meter; save dont-save; tab meter; click tab:meter_copy; tab meter_copy; "
+        "click page:home; page landing; key enter; page blueprint; tab meter_copy; "
         "tab marks meter_copy none; tab ready meter_copy; menu tab:meter_copy; "
         "click tab-menu:duplicate; dialog Duplicate; key enter; tab marks meter_copy_copy none; tab ready meter_copy_copy; "
         "menu tab:meter_copy_copy; click tab-menu:rename; dialog Rename; type spare; key enter; tab marks spare none; tab ready spare; "
@@ -912,35 +924,72 @@ TEST_CASE("builder app: a project tab's file actions preserve the original and s
         "tab marks meter Original; click tab:meter; tab meter; click bar:build; click prop:blueprint.title; key cmd+a; "
         "type Before Leave; key enter; tab marks meter Original · unsaved; click page:new-instrument; "
         "save save; dialog Save as Copy; type retained; key enter; page blueprint; tab marks retained none; tab ready retained; quit");
-        ended = true;
+    using namespace caliper_builder::acp;
+    caliper_builder::Error spawn_error;
+    auto app = Process::spawn(options, &spawn_error);
+    REQUIRE_MESSAGE(app, spawn_error.message);
+    app->close_stdin();
+    // Read stderr events from the driver. EOF also ends the sequence when
+    // the app exits before a checkpoint.
+    std::thread stdout_reader([&] {
+        char bytes[4096];
+        size_t size = 0;
+        for (;;) {
+            const auto result = app->read_stdout(bytes, sizeof bytes, &size, -1);
+            if (result == IoStatus::eof || result == IoStatus::error) return;
+        }
     });
-    auto wait_for_file = [&](const std::string& file) {
-        // Hang guard for the same child process that runs the UI scenario.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(30));
-        while (!ended && !std::filesystem::exists(file) && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        return std::filesystem::exists(file);
-    };
-    if (wait_for_file(proposed)) {
-        std::filesystem::create_directory(root + "/ws/instruments/racing_copy");
-        std::ofstream{taken};
+    std::optional<caliper_workspace::WorkspaceLock> lock;
+    std::string log, partial;
+    const std::string copy_event = "[ui] touch copy-proposed";
+    const std::string lock_event = "[ui] touch lock-ready";
+    const std::string cover_event = "[ui] touch loading-shown";
+    std::vector<std::string> events;
+    char bytes[4096];
+    size_t size = 0;
+    IoStatus read_status;
+    for (;;) {
+        read_status = app->read_stderr(bytes, sizeof bytes, &size, -1);
+        if (read_status == IoStatus::eof || read_status == IoStatus::error) break;
+        if (read_status != IoStatus::ok) continue;
+        log.append(bytes, size);
+        partial.append(bytes, size);
+        size_t newline;
+        while ((newline = partial.find('\n')) != std::string::npos) {
+            const std::string line = partial.substr(0, newline);
+            partial.erase(0, newline + 1);
+            if (line == copy_event) {
+                events.push_back(line);
+                std::error_code ec;
+                CHECK(std::filesystem::create_directory(root + "/ws/instruments/racing_copy", ec));
+                std::ofstream{taken};
+            } else if (line == lock_event) {
+                events.push_back(line);
+                std::error_code ec;
+                lock.emplace(root + "/ws", ec);
+                CHECK_FALSE(ec);
+                std::ofstream{held};
+            } else if (line == cover_event) {
+                events.push_back(line);
+                lock.reset();
+            } else if (line.rfind("[ui] stopped:", 0) == 0) {
+                ::kill(app->pid(), SIGTERM);
+            }
+        }
     }
-    if (wait_for_file(busy)) {
-        std::error_code ec;
-        caliper_workspace::WorkspaceLock lock(root + "/ws", ec);
-        CHECK_FALSE(ec);
-        std::ofstream{held};
-        CHECK(wait_for_file(displayed));
-    }
-    app.join();
-    INFO(run.err);
-    REQUIRE(run.error.ok());
-    if (run.err.find("[renderer] metal") == std::string::npos) {
+    lock.reset();
+    if (read_status == IoStatus::error) ::kill(app->pid(), SIGTERM);
+    stdout_reader.join();
+    ExitStatus status;
+    REQUIRE(app->wait_for(-1, &status));
+    INFO(log);
+    if (log.find("[renderer] metal") == std::string::npos) {
         std::printf("caliper_builder_app skipped: no Metal device\n");
         return;
     }
-    REQUIRE(run.status.success());
-    REQUIRE(run.err.find("[ui] done") != std::string::npos);
+    REQUIRE(status.success());
+    REQUIRE(log.find("[ui] done") != std::string::npos);
+    CHECK(events == std::vector<std::string>{copy_event, lock_event, cover_event});
     const auto files = root + "/ws/instruments/";
     CHECK(read_text(files + "meter/meter.blueprint.toml") == original);
     CHECK(std::filesystem::is_empty(files + "racing_copy"));
