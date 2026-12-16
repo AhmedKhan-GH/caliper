@@ -77,7 +77,7 @@ with notebook_session(notebook_path, env={"STEPS": "500"}) as nb:
     nb.screenshot(out_dir / "demo.png", outputs=True)
 ```
 
-`NotebookSession.wait()` fails at once with `NotebookCellError` when a cell raises, and with an error when the kernel dies. A test waits for the event that it needs and gives no time limit. `wait(idle=True)` waits until every cell has run. `session.server.root` is the server's root folder, which is also the kernel's working folder, so a test can read files the notebook wrote or create a file the notebook polls for.
+`NotebookSession.wait()` fails at once with `NotebookCellError` when a cell raises. It also fails when the kernel dies, the server exits or JupyterLab shows an error dialog, for example for a kernel that cannot start. The server does not restart a kernel that died. A test waits for the event that it needs and gives no time limit. The view waits in `views.py` take a `check` function for data that comes from a kernel thread. `wait(idle=True)` waits until every cell has run. `session.server.root` is the server's root folder, which is also the kernel's working folder, so a test can read files the notebook wrote or create a file the notebook polls for.
 
 Playwright's CSS selectors search open shadow roots, so `"caliper-view canvas"` finds a canvas inside the element's shadow root. Closed shadow roots cannot be searched. JavaScript predicates can call `__caliperHarness.deepQueryAll(selector)`, which searches open shadow roots too. It matches the selector inside each root separately, so `deepQueryAll('canvas')` finds a canvas inside a shadow root, while `deepQueryAll('caliper-view canvas')` does not.
 

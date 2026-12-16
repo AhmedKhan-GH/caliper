@@ -27,7 +27,7 @@ import numpy as np
 from PIL import Image
 from playwright.sync_api import Locator, Page
 
-from .browser import DEFAULT_MODE, MODES, open_page, static_server
+from .browser import DEFAULT_MODE, MODES, open_page, playwright_ms, static_server
 
 # A predicate is a CSS selector (wait until an element matching it is
 # visible; open shadow roots are searched), a JavaScript function source such
@@ -106,10 +106,14 @@ def png_difference(a: bytes | str | Path | Image.Image, b: bytes | str | Path | 
     return float(changed.mean()) if changed.size else 0.0
 
 
-def element_png(page: Page, selector: str | Locator, out_png: str | Path | None = None) -> bytes:
-    """Screenshot the first element matching `selector` (open shadow roots included)."""
+def element_png(page: Page, selector: str | Locator, out_png: str | Path | None = None,
+                timeout: float | None = None) -> bytes:
+    """Screenshot the first element matching `selector` (open shadow roots included).
+
+    The screenshot waits until the element is visible, with no limit unless `timeout` (seconds)."""
     locator = page.locator(selector).first if isinstance(selector, str) else selector
-    data = locator.screenshot(path=str(out_png) if out_png else None, animations="allow")
+    data = locator.screenshot(path=str(out_png) if out_png else None, animations="allow",
+                              timeout=playwright_ms(timeout))
     return data
 
 
@@ -157,7 +161,9 @@ def nonblank_now(page: Page, selector: str) -> list[PixelStats]:
     locator = page.locator(selector)
     try:
         shown = [locator.nth(i) for i in range(locator.count()) if locator.nth(i).is_visible()]
-        return [png_stats(element_png(page, el)) for el in shown]
+        # A match hidden after is_visible() would hold its screenshot until it shows again. Thus the
+        # screenshot gives up after a second, a poll slice, and the caller looks again.
+        return [png_stats(element_png(page, el, timeout=1.0)) for el in shown]
     except Exception:  # an element was re-rendered or hidden while we looked at it
         return []
 

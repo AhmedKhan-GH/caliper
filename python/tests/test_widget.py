@@ -196,6 +196,19 @@ CELL_PRODUCER = (
 g = torch.Generator().manual_seed(0)
 base = torch.rand(2, 3, 24, 32, generator=g)
 
+def reported(fn):
+    # The producer thread and the widget callbacks run outside a cell: their errors go to error.txt,
+    # which the test reads while it waits.
+    def call(*args):
+        try:
+            return fn(*args)
+        except BaseException:
+            import traceback
+            (OUT / "error.txt").write_text(traceback.format_exc())
+            raise
+    return call
+
+@reported
 def produce():
     step = 0
     while True:
@@ -210,8 +223,8 @@ threading.Thread(target=produce, daemon=True).start()
 
 CELL_WIDGET = r"""
 w = caliper.widget("heat")
-w.on_select(lambda sel: (OUT / "selection.json").write_text(json.dumps(sel)))
-w.observe(lambda change: (OUT / "data_view.json").write_text(json.dumps(change["new"])),
+w.on_select(reported(lambda sel: (OUT / "selection.json").write_text(json.dumps(sel))))
+w.observe(reported(lambda change: (OUT / "data_view.json").write_text(json.dumps(change["new"]))),
           names="data_view")
 w
 """
@@ -230,11 +243,21 @@ def notebook(*cells: str) -> dict:
     }
 
 
-def wait_for(nb, fn):
-    """Wait until ``fn()`` gives a value. The kernel writes the file that ``fn`` reads, thus a cell
-    error or a dead kernel ends the wait with its error."""
-    while True:
+def kernel_check(nb, out):
+    """Raise when the notebook can no longer give what a test waits for: a cell raised, the kernel
+    died, the server exited, or the producer thread or a widget callback failed (error.txt)."""
+    def check():
         nb.raise_errors()
+        error = out / "error.txt"
+        if error.exists():
+            raise AssertionError(f"the kernel's producer or callback failed:\n{error.read_text()}")
+    return check
+
+
+def wait_for(check, fn):
+    """Wait until ``fn()`` gives a value; ``check()`` raises when the value can no longer come."""
+    while True:
+        check()
         try:
             v = fn()
             if v:
@@ -280,6 +303,7 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
                                                        os.environ.get("PYTHONPATH")])),
            CALIPER_E2E_OUT: str(out), CALIPER_SESSION: "0"}
     with notebook_session(path, env=env, mode=mode, viewport=(1100, 900)) as nb:
+        check = kernel_check(nb, out)
         nb.wait("() => { const v = __caliperHarness.deepQueryAll('caliper-view')[0];"
                 " return !!v && v.debugState().status === 'connected'; }")
         state = nb.page.evaluate(STATE_JS)
@@ -294,10 +318,10 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         cell = nb.page.locator(".jp-CodeCell").filter(has=view)
         cell.scroll_into_view_if_needed()
         name = nb.page.evaluate("() => __caliperHarness.deepQueryAll('caliper-view')[0].getAttribute('view')")
-        drawn(nb.page, name)
+        drawn(nb.page, name, check=check)
         first = area.screenshot()
-        snapshots_pass(nb.page, name, 3)                  # the stream goes on
-        drawn(nb.page, name)
+        snapshots_pass(nb.page, name, 3, check=check)     # the stream goes on
+        drawn(nb.page, name, check=check)
         second = area.screenshot()
         cell.screenshot(path=shots / f"widget-{mode}-cell.png")
         assert png_stats(first).nonblank(), png_stats(first).to_dict()
@@ -316,7 +340,7 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         view.locator('select[data-dim="layer"]').select_option("i:1")
         view.locator('select[data-dim="head"]').select_option("i:2")
         want = {"layer": 1, "head": 2}
-        got = wait_for(nb, lambda: json.loads((out / "data_view.json").read_text() or "{}")
+        got = wait_for(check, lambda: json.loads((out / "data_view.json").read_text() or "{}")
                        .get("index") == want and (out / "data_view.json").read_text())
         assert json.loads(got)["source"] == "heat"
         nb.wait("() => { const s = (" + STATE_JS + ")();"
@@ -334,6 +358,6 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         sel = {"view": "heat", "type": "select", "detail": {"rows": [3, 9], "cols": [0, 4]}}
         view.evaluate("(el, d) => el.dispatchEvent(new CustomEvent('caliper-select',"
                       " {detail: d, bubbles: true, composed: true}))", sel)
-        got = wait_for(nb, lambda: (out / "selection.json").read_text())
+        got = wait_for(check, lambda: (out / "selection.json").read_text())
         assert json.loads(got) == sel
         assert json.loads(nb.execute("print(json.dumps(w.selection))")) == sel

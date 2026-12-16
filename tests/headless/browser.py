@@ -144,7 +144,7 @@ def launch(
     args = _args_for(mode, extra_args)
     with contextlib.ExitStack() as stack:
         pw = playwright or stack.enter_context(sync_playwright())
-        browser = pw.chromium.launch(headless=True, args=args)
+        browser = pw.chromium.launch(headless=True, args=args, timeout=0)   # a browser that exits fails the launch
         browser._caliper_mode = mode  # read by new_page()
         try:
             yield browser

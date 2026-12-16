@@ -176,6 +176,9 @@ def run_notebook(
         )
         client = NotebookClient(
             nb, km=km, timeout=None if timeout is None else int(timeout), kernel_name=kernel_name,
+            # nbclient takes an int here. Its wait for the new kernel ends when the kernel answers
+            # or dies, thus the value is no limit in practice.
+            startup_timeout=2**31 - 1,
             resources={"metadata": {"path": str(Path(cwd).resolve())}},
         )
         try:
@@ -301,8 +304,8 @@ class LabServer:
     log: Path
     process: subprocess.Popen
 
-    # Hang guard: timeout stops a stuck API request, not a speed bar.
-    def api(self, method: str, route: str, body: dict | None = None, timeout: float = 10.0):
+    # Each caller gives the request a limit: a poll slice or a step of the cleanup.
+    def api(self, method: str, route: str, body: dict | None = None, *, timeout: float):
         data = json.dumps(body).encode() if body is not None else (b"" if method == "POST" else None)
         req = urllib.request.Request(f"{self.url}{route}", data=data, method=method,
                                      headers={"Authorization": f"token {self.token}"})
@@ -393,6 +396,9 @@ def jupyter_lab(
                 },
                 # The Notebook 7 front end, served by the same server when installed.
                 "JupyterNotebookApp": {"expose_app_in_browser": True},
+                # A kernel that dies stays dead: the page then shows the status "dead", and each
+                # wait fails at once. A restarted kernel would lose the cells that ran.
+                "KernelRestarter": {"restart_limit": 0},
             }
             (Path(jenv["JUPYTER_CONFIG_DIR"]) / "jupyter_server_config.json").write_text(json.dumps(config))
             with open(log, "ab") as log_file:
@@ -431,6 +437,9 @@ def _wait_ready(server: LabServer) -> bool:
             # A request that gets no answer in 2 seconds is made again: a poll slice.
             server.api("GET", "/api/status", timeout=2)
             return True
+        except urllib.error.HTTPError as e:     # the server runs but refuses the request
+            raise RuntimeError(f"the JupyterLab server answered {e.code} to its status request; "
+                               f"server log ({server.log}):\n{server.log_tail()}") from e
         except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
             time.sleep(0.2)
 
@@ -463,22 +472,41 @@ def _stop_server(server: LabServer) -> None:
             _kill_group(k, signal.SIGKILL)
 
 
+# Starts a request in the kernel and keeps its output under `key`; _EXECUTED_JS reads it.
 _EXECUTE_JS = """
-async ([name, code, timeout]) => {
+([name, code, key]) => {
   const kernel = __nbPanel(name).sessionContext.session.kernel;
-  const out = [];
-  let error = null;
+  const r = {done: false, out: [], error: null};
+  (window.__nbExecute = window.__nbExecute || {})[key] = r;
   const future = kernel.requestExecute({code, store_history: false});
   future.onIOPub = (msg) => {
     const t = msg.header.msg_type, c = msg.content;
-    if (t === 'stream') out.push(c.text);
-    else if (t === 'execute_result') out.push(c.data['text/plain'] + '\\n');
-    else if (t === 'error') error = [c.ename, c.evalue, c.traceback.join('\\n')];
+    if (t === 'stream') r.out.push(c.text);
+    else if (t === 'execute_result') r.out.push(c.data['text/plain'] + '\\n');
+    else if (t === 'error') r.error = [c.ename, c.evalue, c.traceback.join('\\n')];
   };
-  const waits = [future.done];
-  if (timeout > 0) waits.push(new Promise((_, reject) => setTimeout(() => reject(new Error('execute timed out')), timeout)));
-  await Promise.race(waits);
-  return {out: out.join(''), error};
+  future.done.then(() => { r.done = true; },
+                   (e) => { r.error = r.error || ['Error', String(e), '']; r.done = true; });
+}
+"""
+
+_EXECUTED_JS = """
+(key) => {
+  const r = window.__nbExecute[key];
+  if (!r.done) return null;
+  delete window.__nbExecute[key];
+  return {out: r.out.join(''), error: r.error};
+}
+"""
+
+# The text of an error dialog of JupyterLab, for example when the kernel cannot start.
+_ERROR_DIALOG_JS = """
+() => {
+  for (const d of document.querySelectorAll('.jp-Dialog')) {
+    const h = d.querySelector('.jp-Dialog-header');
+    if (/error/i.test(h ? h.textContent : '')) return d.textContent.trim().slice(0, 2000);
+  }
+  return null;
 }
 """
 
@@ -496,7 +524,20 @@ class NotebookSession:
     def state(self) -> dict | None:
         return self.page.evaluate(_STATE_JS, self.name)
 
+    def check_server(self) -> None:
+        """Raise when the server exited or JupyterLab shows an error dialog."""
+        code = self.server.process.poll()
+        if code is not None:
+            raise RuntimeError(f"the JupyterLab server exited with code {code}; server log "
+                               f"({self.server.log}):\n{self.server.log_tail()}")
+        dialog = self.page.evaluate(_ERROR_DIALOG_JS)
+        if dialog:
+            raise RuntimeError(f"JupyterLab shows an error: {dialog}; server log "
+                               f"({self.server.log}):\n{self.server.log_tail()}")
+
     def raise_errors(self) -> None:
+        """Raise when a cell raised, the kernel died or the server exited."""
+        self.check_server()
         state = self.state()
         if state and state["errors"]:
             e = state["errors"][0]
@@ -521,6 +562,20 @@ class NotebookSession:
             return False
         code = [c for c in state["cells"] if c["type"] == "code" and not c["empty"]]
         return state["kernel"] == "idle" and all(c["count"] is not None and not c["running"] for c in code)
+
+    def poll(self, js: str, arg=None, *, check=None, timeout: float | None = None, what: str = "") -> object:
+        """Evaluate `js` in the page until it gives a true value, and return that value. Between two
+        tries, `check` (by default raise_errors) raises when the value can no longer come."""
+        check = check or self.raise_errors
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            value = self.page.evaluate(js, arg)
+            if value:
+                return value
+            check()
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError(f"notebook {self.name}: {what or js} did not hold within {timeout} s")
+            self.page.wait_for_timeout(200)
 
     def run_all(self) -> None:
         """Start running all cells and return at once."""
@@ -594,7 +649,9 @@ class NotebookSession:
         one, and return what it printed (and its result). Raises
         `NotebookCellError` (cell -1) if it raises. The kernel answers when the code
         ends. With a `timeout` in seconds, the call fails after it."""
-        r = self.page.evaluate(_EXECUTE_JS, [self.name, code, int(playwright_ms(timeout))])
+        key = secrets.token_hex(8)
+        self.page.evaluate(_EXECUTE_JS, [self.name, code, key])
+        r = self.poll(_EXECUTED_JS, key, timeout=timeout, what=f"the code {code!r}")
         if r["error"]:
             ename, evalue, tb = r["error"]
             raise NotebookCellError(-1, code, ename, evalue, tb)
@@ -650,13 +707,17 @@ def notebook_session(
         response = page.goto(f"{server.url}{_FRONTENDS[frontend].format(name=urllib.parse.quote(path.name))}"
                              f"token={server.token}")
         session.headers = response.all_headers() if response else {}
-        page.wait_for_function("() => window.jupyterapp && jupyterapp.shell", timeout=playwright_ms(timeout))
-        # The kernel becomes idle when it started, or dead when it cannot start.
-        status = page.wait_for_function(
+        start = time.monotonic()
+        left = (lambda: None) if timeout is None else (lambda: max(0.0, timeout - (time.monotonic() - start)))
+        session.poll("() => !!(window.jupyterapp && jupyterapp.shell)", check=session.check_server,
+                     timeout=left(), what="JupyterLab")
+        # The kernel becomes idle when it started, or dead when it died. A kernel that cannot be
+        # started gives an error dialog, which check_server reports.
+        status = session.poll(
             "(name) => { const p = __nbPanel(name); const s = p && p.sessionContext;"
             " const k = s && s.session && s.session.kernel;"
             " return !!k && (k.status === 'idle' || k.status === 'dead') && k.status; }",
-            arg=path.name, timeout=playwright_ms(timeout)).json_value()
+            path.name, check=session.check_server, timeout=left(), what="the kernel")
         if status != "idle":
             raise RuntimeError(f"the kernel of {path.name} is {status}; server log ({server.log}):\n"
                                f"{server.log_tail()}")
