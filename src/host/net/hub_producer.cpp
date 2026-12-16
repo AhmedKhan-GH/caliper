@@ -832,9 +832,25 @@ bool Session::finish_evaluation(ConnId viewer, const std::string& view, const st
     return false;
 }
 
-// A producer refuses one subscription generation. Confirmed viewers get
-// their own scoped ERROR. Pending subscribers get their initial VIEW_REPLY.
-void Hub::Impl::producer_snapshot_error(Session& s, const wire::Error& error) {
+void Hub::Impl::invalid_snapshot(Session& s, const wire::Frame& frame) {
+    if (!s.eval_full_occlude_cap) return;
+    const auto* number = frame.meta.find("sub");
+    const auto* name = frame.meta.find("view");
+    const auto* session = frame.meta.find("session");
+    uint64_t sub = 0;
+    if (!number || !number->get_u64(&sub) || sub > UINT32_MAX || !name || !name->is_string() ||
+        (session && (!session->is_string() || session->as_string() != s.id))) return;
+    wire::Error error;
+    error.code = CALIPER_NET_ERR_BAD_REQUEST;
+    error.message = "the producer sent an invalid evaluation snapshot";
+    error.sub = static_cast<uint32_t>(sub);
+    error.view = name->as_string();
+    producer_snapshot_error(s, error, &frame);
+}
+
+// A producer refusal ends the whole upstream subscription. A rejected
+// packet affects only viewers that await this evaluation on that channel.
+void Hub::Impl::producer_snapshot_error(Session& s, const wire::Error& error, const wire::Frame* invalid) {
     if (!s.eval_full_occlude_cap || !error.sub || !error.view || !is_owned_single_eval(*error.view) ||
         (error.session && *error.session != s.id))
         return;
@@ -842,11 +858,22 @@ void Hub::Impl::producer_snapshot_error(Session& s, const wire::Error& error) {
     if (it == s.by_up_sub.end()) return;
     Channel* ch = channel(s, it->second);
     if (!ch || ch->up_sub != *error.sub || ch->view != *error.view) return;
+    if (invalid && ch->kind != CALIPER_NET_KIND_HEATMAP) return;
+    const auto id = invalid ? snapshot_evaluation_id(invalid->section("data")) : std::string();
+    std::set<ConnId> affected;
+    const auto applies = [&](ConnId viewer) {
+        if (affected.count(viewer)) return true;
+        const bool matched = s.finish_evaluation(viewer, ch->view, id);
+        if (invalid && !matched) return false;
+        affected.insert(viewer);
+        return true;
+    };
+    std::vector<SubKey> ended;
     for (const SubKey& member : ch->members) {
         auto pt = peers.find(member.conn);
         VSub* sub = vsub(member);
         if (pt == peers.end() || pt->second.closing || pt->second.attached != s.id ||
-            !sub || sub->channel != ch->id)
+            !sub || sub->channel != ch->id || !applies(member.conn))
             continue;
         wire::Error reply;
         reply.code = error.code;
@@ -855,18 +882,37 @@ void Hub::Impl::producer_snapshot_error(Session& s, const wire::Error& error) {
         reply.sub = member.sub;
         reply.view = ch->view;
         send_required(member.conn, reply);
+        ended.push_back(member);
     }
-    destroy_channel(s, ch->id, error.code.c_str(), error.message);
+    // A pending subscriber still needs its initial VIEW_REPLY.
+    auto& waiters = ch->waiters;
+    waiters.erase(std::remove_if(waiters.begin(), waiters.end(), [&](const Waiter& w) {
+        Peer* peer = nullptr;
+        if (!waiter_valid(s, w, &peer)) return true;
+        if (!applies(w.conn)) return false;
+        fail_waiter(s, ch->view, w, error.code, error.message);
+        return true;
+    }), waiters.end());
+    if (!invalid || (ended.size() == ch->members.size() && waiters.empty())) {
+        destroy_channel(s, ch->id, error.code.c_str(), error.message);
+        return;
+    }
+    for (const auto& member : ended) end_vsub(peers.at(member.conn), member.sub);
 }
 
 void Hub::Impl::producer_snapshot(Session& s, wire::DecodeResult& r, const wire::Snapshot& m, SharedBytes buf) {
     auto it = s.by_up_sub.find(m.sub);
     if (it == s.by_up_sub.end()) return;
     Channel* ch = channel(s, it->second);
-    if (!ch || r.frame.sections.empty()) return;
-    if (s.eval_full_occlude_cap && (is_owned_single_eval(ch->view) || is_owned_single_eval(m.view)) &&
-        (m.view != ch->view || m.kind != ch->kind))
-        return;
+    if (!ch) return;
+    if (s.eval_full_occlude_cap && (is_owned_single_eval(ch->view) || is_owned_single_eval(m.view))) {
+        if (m.view != ch->view) return;
+        if (m.kind != ch->kind || r.frame.sections.empty()) {
+            invalid_snapshot(s, r.frame);
+            return;
+        }
+    }
+    if (r.frame.sections.empty()) return;
     auto snap = std::make_shared<Snap>();
     if (s.eval_full_occlude_cap && is_owned_single_eval(ch->view))
         snap->evaluation_id = snapshot_evaluation_id(&m.data);

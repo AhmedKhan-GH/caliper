@@ -604,7 +604,9 @@ struct Hub::Impl {
     void producer_selection(hub_detail::Session& s, const wire::Selection& m, SharedBytes buf);
     void producer_views(hub_detail::Session& s, const wire::Views& m);
     void producer_reply(hub_detail::Session& s, const wire::ViewReply& m);
-    void producer_snapshot_error(hub_detail::Session& s, const wire::Error& error);
+    void invalid_snapshot(hub_detail::Session& s, const wire::Frame& frame);
+    void producer_snapshot_error(hub_detail::Session& s, const wire::Error& error,
+                                 const wire::Frame* invalid = nullptr);
     void producer_snapshot(hub_detail::Session& s, wire::DecodeResult& r, const wire::Snapshot& m, SharedBytes buf);
     void producer_series(hub_detail::Session& s, const wire::Series& m);
     void enforce_budget();

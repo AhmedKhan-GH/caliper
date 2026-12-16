@@ -323,6 +323,11 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
             fatal(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, r.error_code, r.message);
             return;
         }
+        if (p.role == Peer::Role::Producer && r.type == CALIPER_NET_MSG_SNAPSHOT) {
+            const auto session = sessions.find(p.session);
+            if (session != sessions.end() && session->second.producer == conn)
+                invalid_snapshot(session->second, r.frame);
+        }
         if (p.cap_eval_full_occlude && r.type == CALIPER_NET_MSG_CONTROL) {
             const auto* op = r.frame.meta.find("op");
             const auto* request = r.frame.meta.find("interpretation");
