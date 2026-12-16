@@ -18,6 +18,7 @@
 #include "blueprint_runtime/blueprint_annotations.h"
 #include "blueprint_runtime/blueprint_offscreen.h"
 #include "blueprint_runtime/blueprint_runtime.h"
+#include "blueprint_runtime/stroke_evidence.h"
 #include "live/camera_drag.h"   // a right click on a camera's picture is a click as the camera decides it
 #include "live/live_scene.h"   // camera.get and camera.set read and move a panel's scene view
 #include "export_service.h"     // export_encode_png
@@ -27,7 +28,6 @@
 #endif
 #include "pages/loading_run.h"
 #include "pages/load_frame.h"
-#include "pages/loading_run.h"
 #include "pages/view_loading.h"
 #include "pages/project_loading.h"
 #include "pages/instrument_page.h"      // begin_page_bar, JobsTray
@@ -245,11 +245,17 @@ struct BlueprintPage::Impl {
         std::future<cb::CommandResult> result;
         std::string evaluation_lane;
         cb::CommandInvocation poll;
+        stroke::Receipt receipt;
     };
     std::vector<PieceCommand> piece_commands;
-    void note_piece_commands(cb::Session& session) {
+    void note_piece_commands(cb::Session& session, bool linked = false) {
         for (auto it = piece_commands.begin(); it != piece_commands.end();) {
-            if (it->generation != runtime->blueprint_generation()) {
+            if (bool(it->receipt) != linked) {
+                ++it;
+                continue;
+            }
+            const auto state = stroke::Controller::command_state(*runtime, it->poll, it->receipt, it->generation);
+            if (state == stroke::CommandState::retired) {
                 it = piece_commands.erase(it);
                 continue;
             }
@@ -258,15 +264,13 @@ struct BlueprintPage::Impl {
                 continue;
             }
             const auto result = it->result.get();
-            if (!it->evaluation_lane.empty() && result.ok && result.result.value("pending", false)) {
-                // The queue's first result acknowledges the request. Poll its
-                // transport ID to show any later refusal in the panel notice.
-                it->poll.args = {{"request_id", result.result.at("request_id")}};
+            if (!it->evaluation_lane.empty() && stroke::advance_evaluation(it->poll, it->receipt, result)) {
                 it->result = session.queue().submit(it->poll, cb::SubmitOptions{false});
                 ++it;
                 continue;
             }
-            runtime->note_command_result(it->panel, it->name, result, it->generation);
+            if (state == stroke::CommandState::current)
+                runtime->note_command_result(it->panel, it->name, result, it->generation);
             it = piece_commands.erase(it);
         }
     }
@@ -287,7 +291,7 @@ struct BlueprintPage::Impl {
     bool live_sources = false;
     ProjectLoading load;
     std::optional<LoadSurface> run_status;
-    bool opening_instrument = false;
+    std::string opening_instrument;
     std::optional<LoadProgress> opening_progress;
     bool layout_locked = false;
     std::string clicked_tab, tab_target;
@@ -863,12 +867,10 @@ struct BlueprintPage::Impl {
     // `command_key`: the page bar's ⌘K Command was clicked this frame.
     bool draw_bars(const char* renderer_name, JobsTray* tray, bool* command_key) {
         bool home = false;
-        // The page bar, as the instrument page's: Home as a key button holding
-        // its key, then the blueprint's title where an instrument's name goes, the
-        // page's command input while it is open, and at the right end ⌘K
-        // Command, the same control as the landing screen's command bar.
+        // The page bar shows Home, the blueprint title and the open command field.
+        // Command stays at the right end.
         if (begin_page_bar()) {
-            if (sternbild::key_button("esc", "Home")) home = true;
+            if (sternbild::key_button("Esc", "Home")) home = true;
             ImGui::Separator();
             ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
             ImGui::TextUnformatted(has_blueprint ? title.c_str() : project_name.c_str());
@@ -879,33 +881,26 @@ struct BlueprintPage::Impl {
 #else
             const char* key = "Ctrl K";
 #endif
-            const float w = ImGui::CalcTextSize(key).x + ImGui::CalcTextSize("Command").x + 32.0f;
-            // ⌘O Open in browser, ⌘L Chat, then ⌘K Command at the right end.
-            const float cw = chat ? ChatPane::toggle_width() + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float w = sternbild::key_button_width("Command");
+            const float cw = chat ? ChatPane::toggle_width() + gap : 0.0f;
 #ifdef __APPLE__
             const char* okey = "\xe2\x8c\x98O";   // ⌘O
 #else
             const char* okey = "Ctrl O";
 #endif
             const bool browser = open_in_browser && has_blueprint;
-            const float bw = browser ? ImGui::CalcTextSize(okey).x + ImGui::CalcTextSize(kBrowserLabel).x + 32.0f +
-                                           ImGui::GetStyle().ItemSpacing.x
-                                     : 0.0f;
-            // F3 New Instrument, first of the keys at the right end.
+            const float bw = browser ? sternbild::key_button_width(kBrowserLabel) + gap : 0.0f;
             const bool make = new_instrument && !from_file;
-            const float nw = make ? ImGui::CalcTextSize("F3").x + ImGui::CalcTextSize(kNewInstrumentLabel).x + 32.0f +
-                                        ImGui::GetStyle().ItemSpacing.x
-                                  : 0.0f;
+            const float nw = make ? sternbild::key_button_width(kNewInstrumentLabel) + gap : 0.0f;
             // Completed-run Run Again action, modeled on the GitHub Actions workflow run header
             // Re-run action: absent while a run is live and placed at the leading position of the
             // top-right header action group once the built-in demo run reaches an ended state.
             const bool show_run_again = run_again && has_blueprint && !from_file;
-            const float rw = show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x +
-                                                  ImGui::GetStyle().ItemSpacing.x
-                                            : 0.0f;
+            const float rw = show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x + gap : 0.0f;
             const float right = ImGui::GetWindowContentRegionMax().x - w - cw - bw - nw - rw - sternbild::metric::pad;
             // The builder's items after the title, in the room the right end
-            // leaves (only ⌘B Build when it is short); none for a foreign
+            // leaves (only Build when it is short); none for a foreign
             // instrument's file, which the builder does not edit.
             if (builder && has_blueprint && !from_file) {
                 ImGui::Separator();
@@ -928,15 +923,13 @@ struct BlueprintPage::Impl {
             browser_rect[2] = browser_rect[3] = 0.0f;
             if (browser) {
                 const std::string off = browser_disabled();
-                if (sternbild::key_button(okey, kBrowserLabel, off.empty(), off.c_str())) open_browser();
+                // Explain a refusal or which version opens in the same tooltip.
+                const char* note = dirty ? kBrowserNote : nullptr;
+                if (!browser_why.empty()) note = browser_why.c_str();
+                if (!off.empty()) note = off.c_str();
+                if (sternbild::key_button(okey, kBrowserLabel, off.empty(), note)) open_browser();
                 const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
                 browser_rect[0] = a.x, browser_rect[1] = a.y, browser_rect[2] = b.x - a.x, browser_rect[3] = b.y - a.y;
-                // Why the last try did not reach the browser, or, with unsaved
-                // changes, that the browser shows the saved instrument.
-                if (off.empty() && ImGui::IsItemHovered()) {
-                    if (!browser_why.empty()) ImGui::SetTooltip("%s", browser_why.c_str());
-                    else if (dirty) ImGui::SetTooltip("%s", kBrowserNote);
-                }
             }
             if (chat) chat->draw_toggle();
             if (sternbild::key_button(key, "Command")) *command_key = true;
@@ -1047,8 +1040,13 @@ struct BlueprintPage::Impl {
                                        ImGuiWindowFlags_NoScrollWithMouse;
         const bool open = ImGui::Begin("##caliper_blueprint_page", nullptr, flags);
         ImGui::PopStyleVar(3);
+        auto cover_project = [&] {
+            auto surface = load.report({caliper::LoadStageId::open, "Opening the project"}, nullptr, nullptr);
+            surface.title = project_name.empty() ? "Project" : project_name;
+            load.cover(area, surface);
+        };
         if (open && !from_file && app && (app->opening() || app->restored_document())) {
-            load.cover(area, load.report({caliper::LoadStageId::open, "Opening the project"}, nullptr, nullptr));
+            cover_project();
             ImGui::End();
             return;
         }
@@ -1058,7 +1056,7 @@ struct BlueprintPage::Impl {
         // page without its instrument.
         if (open && !from_file && app && !has_blueprint && !journal_read && app->worker_busy()) {
             items["load:cover"] = area;
-            load.cover(area, load.report({caliper::LoadStageId::open, "Opening the project"}, nullptr, nullptr));
+            cover_project();
             ImGui::End();
             return;
         }
@@ -1090,16 +1088,32 @@ struct BlueprintPage::Impl {
             // takes Enter on its card and polls its agent.
             const bool recovering = restore_loading && !building();
             cb::Session* session = ses && !app->worker_busy() ? ses : nullptr;
+            const auto* readout = live_sources && !building() && ses ? LoadingRun::readout() : nullptr;
+            const auto* guide = !from_file && LoadingRun::mnist_project() ? mnist_instrument_guide(instrument_id) : nullptr;
+            if (!from_file && load.replacing_run(readout)) {
+                // The runtime still owns the previous run's panels and controls until the stream changes.
+                run_status.reset();
+                load.strip(area, nullptr, readout);
+                const auto wait = load.report({caliper::LoadStageId::python, "Waiting for the new run to connect"},
+                                              nullptr, nullptr);
+                load.cover(area, wait, guide);
+                ImGui::End();
+                return;
+            }
             if (!live_sources || building() || !ses) run_status.reset();
             else if (session) run_status = load.run_status(*session);
+            else if (readout && readout->state != "connected") run_status = run_action(readout->state);
             const auto& status = run_status;
             const auto full_area = area;
-            if (status) load.strip(area, *status);
             // The stored page cover of the instrument scope (BlueprintRuntime::page_covered): while it is
             // covered the panels leave their loading surfaces to one surface for the whole instrument.
             const bool page_cover = !building() && runtime->page_covered();
+            const char* hint = guide && !page_cover && !building() && instrument_id == "stroke_evidence"
+                ? "Draw a digit in Digit Canvas or select a stamp." : nullptr;
+            load.strip(area, status ? &*status : nullptr, readout, hint);
             ViewLoading loading(!building(), page_cover);
             ImGui::BeginDisabled(recovering);
+            if (ses && !from_file) note_piece_commands(*ses, true);
             if (widget) widget->frame(look, focused, /*keys=*/false);
             if (building()) {
                 // The builder's regions; it draws the runtime on its canvas,
@@ -1136,6 +1150,7 @@ struct BlueprintPage::Impl {
                         inv.client = "piece";
                         inv.source_panel = uc.panel_id;
                         PieceCommand pending;
+                        pending.receipt = std::move(uc.receipt);
                         pending.panel = uc.panel_id;
                         pending.name = inv.name;
                         pending.generation = runtime->blueprint_generation();
@@ -1160,8 +1175,11 @@ struct BlueprintPage::Impl {
                             pending.poll.evaluation_owner = inv.evaluation_owner;
                             pending.poll.evaluation_run = inv.evaluation_run;
                             pending.poll.evaluation_attachment = inv.evaluation_attachment;
+                            // A linked flight keeps its own terminal writer until it drains or retires.
                             piece_commands.erase(std::remove_if(piece_commands.begin(), piece_commands.end(),
-                                [&](const PieceCommand& old) { return old.evaluation_lane == pending.evaluation_lane; }),
+                                [&](const PieceCommand& old) {
+                                    return !old.receipt && old.evaluation_lane == pending.evaluation_lane;
+                                }),
                                 piece_commands.end());
                         }
                         pending.result = ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
@@ -1195,14 +1213,16 @@ struct BlueprintPage::Impl {
                 const auto& blueprint = runtime->blueprint();
                 const auto stage = loading.stage().value_or(
                     caliper::LoadStage{caliper::LoadStageId::frame, "Waiting for the first frame"});
-                const auto surface = load.report(stage, session, blueprint ? &*blueprint : nullptr, status);
-                load.cover(surface.stopped ? full_area : area, surface);
+                auto surface = load.report(stage, session, blueprint ? &*blueprint : nullptr, status);
+                if (opening_project) surface.title = project_name.empty() ? "Project" : project_name;
+                load.cover(surface.stopped && !readout && !guide ? full_area : area, surface,
+                           opening_project ? nullptr : guide);
                 ImGui::End();
                 return;
             }
             if (page_cover) {
                 if (const auto surface = load.settle_scan()) {
-                    load.cover(area, *surface);
+                    load.cover(area, *surface, guide);
                     ImGui::End();
                     return;
                 }
@@ -1297,22 +1317,33 @@ BlueprintPage::~BlueprintPage() = default;
 
 bool BlueprintPage::built() { return true; }
 
-void BlueprintPage::draw_opening(bool project, bool instrument) {
-    if (!project && !instrument && !impl_->opening_instrument) {
+void BlueprintPage::draw_opening(bool project, bool instrument, std::string_view instrument_id) {
+    if (!project && !instrument && impl_->opening_instrument.empty()) {
         impl_->opening_progress.reset();
         return;
     }
     if (!impl_->opening_progress) impl_->opening_progress.emplace();
-    const auto surface = impl_->opening_progress->report({caliper::LoadStageId::open,
+    auto surface = impl_->opening_progress->report({caliper::LoadStageId::open,
         project ? "Opening the project" : "Opening the instrument"});
+    if (project) surface.title = impl_->project_name.empty() ? "Project" : impl_->project_name;
+    if (instrument_id.empty()) instrument_id = impl_->opening_instrument;
+    const auto* guide = !project && LoadingRun::mnist_project() ? mnist_instrument_guide(instrument_id) : nullptr;
     ImRect area = work_area();
+    if (area.GetWidth() < 1.0f || area.GetHeight() < 1.0f) return;
     ImGui::SetNextWindowPos(area.Min);
     ImGui::SetNextWindowSize(area.GetSize());
-    ImGui::Begin("##opening-document", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
-                 ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-    if (!project && impl_->run_status) impl_->load.strip(area, *impl_->run_status);
-    caliper_ui::draw_load_surface(area.Min, area.Max, surface, caliper_ui::sternbild_ui_look());
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    if (ImGui::Begin("##opening-document", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                    ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        if (!project) {
+            const auto& status = impl_->run_status;
+            impl_->load.strip(area, status ? &*status : nullptr, LoadingRun::readout());
+        }
+        impl_->load.cover(area, surface, guide);
+    }
     ImGui::End();
+    ImGui::PopStyleVar();
 }
 
 bool BlueprintPage::take_open(const AppSession& session) {
@@ -1366,7 +1397,7 @@ bool BlueprintPage::request_open(AppSession& session, const std::string& id, con
     if (!s) return false;
     impl_->request = s->queue().submit(instrument_open(id, source)).share();
     impl_->request_error.clear();
-    impl_->opening_instrument = source.origin == "ui";
+    impl_->opening_instrument = source.origin == "ui" ? id : std::string{};
     return true;
 }
 
@@ -1418,7 +1449,7 @@ bool BlueprintPage::request_answered(std::string* error, bool* was_new) {
         if (!f.valid() || f.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
         const cb::CommandResult r = f.get();
         f = {};
-        if (!is_new) im.opening_instrument = false;
+        if (!is_new) im.opening_instrument.clear();
         if (is_new && r.ok) im.new_done = true;
         if (!is_new && !r.ok) im.tab_target.clear();
         if (error) *error = r.ok ? std::string() : r.error.code + ": " + r.error.message;
@@ -1865,7 +1896,7 @@ struct BlueprintPage::Impl {
 BlueprintPage::BlueprintPage(bool) : impl_(std::make_unique<Impl>()) {}
 BlueprintPage::~BlueprintPage() = default;
 bool BlueprintPage::built() { return false; }
-void BlueprintPage::draw_opening(bool, bool) {}
+void BlueprintPage::draw_opening(bool, bool, std::string_view) {}
 bool BlueprintPage::take_open(const AppSession&) { return false; }
 bool BlueprintPage::opened_by_agent() const { return false; }
 std::string BlueprintPage::browser_note() const { return {}; }

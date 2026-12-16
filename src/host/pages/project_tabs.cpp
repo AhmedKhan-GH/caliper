@@ -61,7 +61,8 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             while (!bar->Tabs.empty()) ImGui::TabBarRemoveTab(bar, bar->Tabs.back().ID);
             order_changed_ = false;
         }
-        for (const auto& tab : tabs_) {
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            const auto& tab = tabs_[i];
             const bool selected = tab.id == current;
             const bool enabled = tab.available && !busy;
             const auto label = tab.name + "###project-tab-" + tab.id;
@@ -108,10 +109,18 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
                 items["tab:" + tab.id] = rect;
                 if (selected) items["selected-tab:" + tab.id] = rect;
             }
-            if (!tab.available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", tab.refusal.c_str());
-            else if (row && row->original)
-                ImGui::SetItemTooltip("%s", kOriginalNote);
+            const char* note = !tab.available ? tab.refusal.c_str() : row && row->original ? kOriginalNote : nullptr;
+            if (enabled && i <= ImGuiKey_9 - ImGuiKey_1 && ImGui::IsItemVisible()) {
+#ifdef __APPLE__
+                char shortcut[] = "Cmd+1";
+#else
+                char shortcut[] = "Ctrl+1";
+#endif
+                shortcut[sizeof(shortcut) - 2] = static_cast<char>('1' + i);
+                sternbild::item_help(shortcut, note);
+            } else {
+                sternbild::item_help(nullptr, note);
+            }
             // The tab's menu: the instrument's file actions, as the start
             // screen's Inspector offered them, with their own dialogs and
             // confirmations (instrument_actions.h); a tab not yet in the last
@@ -148,7 +157,7 @@ ProjectTabs::Request ProjectTabs::draw(const std::string& current, bool busy, st
             if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip))
                 request.new_instrument = true;
             ImGui::EndDisabled();
-            ImGui::SetItemTooltip("New Instrument");
+            sternbild::item_help(busy ? nullptr : "F3", "New Instrument");
             items["tab:new"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         }
         ImGui::PopStyleVar();

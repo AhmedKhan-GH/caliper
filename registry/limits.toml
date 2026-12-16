@@ -473,7 +473,7 @@ copies = [
 ]
 
 [limit.wire_order_wait_ms]
-summary = "Maximum wait in milliseconds that a run state message holds for earlier data frames."
+summary = "Maximum time in milliseconds that a producer waits for data before it sends a pause. The hub has no such limit."
 source = "Caliper Net wire protocol 3.1 controls specification in docs/reference/wire-protocol.md."
 status = "active"
 class = "wait"

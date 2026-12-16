@@ -364,6 +364,8 @@ public:
     std::unique_ptr<StepHistorySource> copy() const override;
 
 private:
+    friend struct AcceptedEvaluations;
+
     void append_to(const std::string& catalog_id, std::int64_t step, const TensorData& value,
                    bool declared_only, bool retain_view = false,
                    std::uint32_t kind = 0, std::vector<std::string> dims = {});

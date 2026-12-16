@@ -185,6 +185,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
         self.params: dict[str, Param] = {}
         self.actions: dict[str, Action] = {}
         self.interpretation_service = None
+        self._interpret_submissions = 0
         self.eval_service = None
         self.interpretation_registration_lock = threading.Lock()
         self.queue: collections.deque = collections.deque()
@@ -304,7 +305,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
     def _update_busy(self) -> None:
         self.busy = (self.state in (RUN_NONE, RUN_PAUSING, RUN_STEPPING)
                      or self._npending > 0 or bool(self.queue) or self._report_due
-                     or self._iv_due
+                     or self._iv_due or self._interpret_submissions > 0
                      or (self.interpretation_service is not None
                          and self.interpretation_service.pending)
                      or (self.eval_service is not None and self.eval_service.pending))
@@ -703,6 +704,13 @@ class Controls(_SelectionMixin, _InterventionsMixin):
             def completed(status, result, refused):
                 route._reply(conn, w.ControlReply(rid, op, status, result=result, error=refused).to_meta())
 
+            # A service sends "queued" under its lock before it adds the request.
+            # Arm the next step first. A step after the reply will then enter the
+            # checkpoint and wait for that same lock. Submissions can overlap.
+            with self.lock:
+                self._interpret_submissions += 1
+                self.busy = True
+            status = None
             try:
                 queued = (lambda: acknowledge(w.ControlReply(rid, op, w.STATUS_QUEUED).to_meta())) \
                     if acknowledge is not None else None
@@ -713,10 +721,12 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                     status, result = service.submit(msg.interpretation, completed, acknowledge=queued)
             except refused_cls as exc:
                 return error(exc.code, str(exc))
-            with self.lock:
-                self._update_busy()
-                if status == w.STATUS_QUEUED:
-                    self.cond.notify_all()
+            finally:
+                with self.lock:
+                    self._interpret_submissions -= 1
+                    self._update_busy()
+                    if status == w.STATUS_QUEUED:
+                        self.cond.notify_all()
             if status == w.STATUS_QUEUED and acknowledge is not None:
                 return None
             return w.ControlReply(rid, op, status, result=result).to_meta()

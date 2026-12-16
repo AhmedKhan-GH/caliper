@@ -2328,11 +2328,29 @@ PlotHistoryOwner destination_plot_history(ImGuiContext& destination) {
 } // namespace
 
 struct UiPanelHost::Impl {
-    PieceContext context;
+    struct PanelFrame;
+    std::optional<PieceContext> context{std::in_place};
     UiPieceInput input;
     std::unique_ptr<UiVm> vm;
 #ifndef __EMSCRIPTEN__
     std::unique_ptr<UiLivePanel> live;
+#else
+    struct Browser {
+        bool load = false;
+        bool stopped = false;
+        std::unique_ptr<PanelFrame> paused;
+        double started_ms = 0;
+        double previous_tick = -1;
+        double cadence_ms = caliper_ui::limits::kQualityFrameMs;
+        ImRect button;
+        int control_frame = -1;
+
+        double deadline();
+        bool pressed() const;
+        void control(ImVec2 min, ImVec2 max, const UiLookColors& look, UiPanelDrawOutput& out);
+    };
+    std::unique_ptr<Browser> browser;
+    void discard_browser_work();
 #endif
     UiImageTexturePool image_pool;
     UiPieceReplay last_good_frame;
@@ -2391,8 +2409,341 @@ struct UiPanelHost::Impl {
     std::uint64_t frames = 0;
 };
 
+// The backend borrows the look, widgets and input for the entire private
+// frame. Keep the recovery marks with their windows until Render or rollback.
+struct UiPanelHost::Impl::PanelFrame {
+    std::optional<UiFrameInput> input;
+    std::vector<caliper::BoundSource> bound_sources;
+    std::optional<caliper::SourceGate> waiting_gate;
+    bool has_external_sources = false;
+    bool retainable = true;
+    std::map<std::string, UiRawSource> retained_sources;
+    UiLookColors piece_look;
+    ImFont* table_font = nullptr;
+    PlotHistoryOwner plot_history;
+    ImGuiID body_id = 0;
+    ImVec2 content_min, content_max;
+    int control_colors_pushed = 0;
+    int control_vars_pushed = 0;
+    bool control_font_pushed = false;
+    ImGuiWindow* child_win = nullptr;
+    DrawListMark child_dl_mark;
+    SavedWindowLayout saved_layout;
+    caliper_host::UiCheckpoint inner_cp;
+    ImVector<ImGuiPopupData> open_popups;
+    int tooltip_count = 0;
+    ImGuiWindow* previous_tooltip = nullptr;
+    ImGuiWindow* nav_window = nullptr;
+    static constexpr ImGuiWindowFlags overlay_flags = ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip;
+    struct OverlayState {
+        ImGuiWindow* window;
+        int last_frame_active;
+        ImS8 hidden_skip;
+        ImS8 hidden_measure;
+        ImS8 hidden_render;
+        bool hidden;
+    };
+    ImVector<OverlayState> overlays;
+    std::vector<UiWidgetRect> widgets;
+    std::map<std::string, UiGuardEntry> attempt_usage;
+    std::unique_ptr<ImGuiUiBackend> backend;
+#ifdef __EMSCRIPTEN__
+    int render_frame = UiPieceRenderOwner::frame();
+    double active_ms = 0;
+    bool scene_open = false;
+    bool retried = false;
+    std::uint64_t dismissal = 0;
+
+    void select(PieceContext& context) {
+        context.select();
+        if (scene_open)
+            caliper_host::UiCheckpoint::set_active_scene(true, &ImGuiUiBackend::abort_from_checkpoint, backend.get());
+    }
+#endif
+
+    void begin(Impl& host, const UiPieceContextScope& parent, const ImGuiViewport& viewport,
+               const ImRect& body_clip, const UiLookColors& look, ImVec2 size, bool stock_plot_selection) {
+        auto& context = *host.context;
+        auto& router = host.input;
+        host.image_pool.begin_frame();
+        if (host.scene_provider) {
+            host.scene_provider->begin_panel_frame();
+            if (waiting_gate) host.scene_provider->use_source_snapshot(host.shown_scene_sources);
+        }
+        piece_look = look;
+        piece_look.ui_font = context.fonts.remap(look.ui_font);
+        piece_look.mono_font = context.fonts.remap(look.mono_font);
+        table_font = context.fonts.remap(sternbild::fonts().ui);
+        router.begin(*parent.imgui, *context.imgui);
+        if (stock_plot_selection) {
+            // The router has observed the current clipped body and collected this frame's input.
+            auto& display = *parent.imgui;
+            const auto& io = display.IO;
+            const bool popup_press = UiPieceInput::popup_owns_pointer(display);
+            const bool owns_left = !popup_press && router.owns_body_button(display, ImGuiMouseButton_Left);
+            const bool hovered = !popup_press && router.body_hovered(display);
+            const bool clicked = owns_left && io.MouseClicked[ImGuiMouseButton_Left];
+            // Stock selection disables ImPlot input and owns its left drag explicitly.
+            if (io.KeyShift && hovered && clicked)
+                router.capture_body_button(display, ImGuiMouseButton_Left);
+            auto& props = input->props;
+            props["shift_down"] = io.KeyShift;
+            props["hover_content"] = hovered;
+            props["mouse_left_clicked"] = clicked;
+            props["mouse_left_down"] = owns_left && io.MouseDown[ImGuiMouseButton_Left];
+        }
+        context.imgui->IO.DisplaySize = viewport.Size;
+        if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
+            context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;
+        plot_history = destination_plot_history(*parent.imgui);
+        context.select();
+        context.bind_plot_history(plot_history, body_id);
+        ImGui::NewFrame();
+
+        ImGui::SetNextWindowPos(viewport.Pos);
+        ImGui::SetNextWindowSize(viewport.Size);
+        ImGui::Begin("##ui_piece_surface", nullptr,
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus |
+            ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollWithMouse |
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMouseInputs);
+        ImGui::PushClipRect(body_clip.Min, body_clip.Max, true);
+        ImGui::SetCursorScreenPos(content_min);
+        if (input->control_chrome) {
+            if (piece_look.ui_font) {
+                const float sz = piece_look.ui_size > 0.0f ? piece_look.ui_size : ImGui::GetFontSize();
+                ImGui::PushFont(piece_look.ui_font, sz);
+                control_font_pushed = true;
+            }
+            auto push_col = [&](ImGuiCol idx, ImU32 fallback, ImU32 custom) {
+                ImGui::PushStyleColor(idx, custom ? custom : fallback);
+                ++control_colors_pushed;
+            };
+            push_col(ImGuiCol_Text, sternbild::col::parchment, piece_look.text);
+            push_col(ImGuiCol_TextDisabled, sternbild::col::faint, piece_look.faint);
+            push_col(ImGuiCol_FrameBg, sternbild::col::plate, piece_look.plate);
+            push_col(ImGuiCol_FrameBgHovered, sternbild::col::plate_hover, piece_look.plate_hover);
+            push_col(ImGuiCol_FrameBgActive, sternbild::col::plate_hover, piece_look.plate_hover);
+            push_col(ImGuiCol_SliderGrab, sternbild::col::bronze, piece_look.accent);
+            push_col(ImGuiCol_SliderGrabActive, sternbild::col::parchment, piece_look.line);
+            push_col(ImGuiCol_Button, sternbild::col::plate, piece_look.plate);
+            push_col(ImGuiCol_ButtonHovered, sternbild::col::plate_hover, piece_look.plate_hover);
+            push_col(ImGuiCol_ButtonActive, sternbild::col::rule, piece_look.rule);
+            push_col(ImGuiCol_Border, sternbild::col::rule_faint, piece_look.rule_faint);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+            ++control_vars_pushed;
+        }
+
+        ImGui::PushID(host.program_id.c_str());
+        begin_piece_body(size, input->flush_padding, false);
+        child_win = ImGui::GetCurrentWindow();
+        router.prepare_body(*context.imgui, *child_win);
+        child_dl_mark = mark_draw_list(child_win->DrawList);
+        saved_layout = save_window_layout(child_win);
+        inner_cp = caliper_host::UiCheckpoint::store();
+        auto& piece_context = *context.imgui;
+        open_popups = piece_context.OpenPopupStack;
+        tooltip_count = piece_context.TooltipOverrideCount;
+        previous_tooltip = piece_context.TooltipPreviousWindow;
+        nav_window = piece_context.NavWindow;
+        for (auto* window : piece_context.Windows) {
+            if (window->Flags & overlay_flags) {
+                overlays.push_back({window, window->LastFrameActive, window->HiddenFramesCanSkipItems,
+                                    window->HiddenFramesCannotSkipItems, window->HiddenFramesForRenderOnly,
+                                    window->Hidden});
+            }
+        }
+    }
+
+    void make_backend(Impl& host) {
+        backend = std::make_unique<ImGuiUiBackend>(
+            piece_look,
+            content_min,
+            content_max,
+            widgets,
+            input->panel_id,
+            host.scene_provider,
+            &host.image_pool,
+            /*include_overlays=*/true);
+        backend->defer_key_mask_commit = true;
+        backend->set_control_chrome(input->control_chrome);
+        backend->set_plot_appearance_history(*plot_history, body_id);
+        if (input->plot_overlay_hook)
+            backend->set_plot_overlay_hook(&input->plot_overlay_hook);
+        if (input->scene_delegate_hook)
+            backend->set_scene_delegate_hook(&input->scene_delegate_hook);
+        backend->plot3d_store = &host.context->plots3d;
+        backend->set_table_font(table_font ? table_font : ImGui::GetFont());
+        if (host.scene_provider) {
+            const auto heap = host.vm->current_memory_bytes() + host.scene_provider->key_mask_memory();
+            const auto limit = host.limits.max_memory_bytes;
+            host.scene_provider->set_source_texture_budget(limit - std::min<std::uint64_t>(heap, limit));
+        }
+        // A retry gets a new backend. A resumed draw keeps its original vertex spans.
+        backend->body_capture.start(*child_win);
+    }
+
+    void unwind(bool keep_popup_dismissal = false) {
+        auto& piece_context = *child_win->Ctx;
+        const auto& current_popups = piece_context.OpenPopupStack;
+        const bool popup_closed = keep_popup_dismissal && !open_popups.empty() &&
+            (current_popups.empty() || current_popups.front().PopupId != open_popups.front().PopupId ||
+             current_popups.front().OpenFrameCount != open_popups.front().OpenFrameCount);
+        backend->scene_abort();
+        backend->canvas_unwind();
+        backend->plot_finish();
+        inner_cp.recover();
+        restore_draw_list(child_dl_mark);
+        // The private frame starts with no active overlay windows. Tooltips
+        // are independent windows and do not appear in OpenPopupStack.
+        for (auto* window : piece_context.Windows) {
+            if (!window->Active || !(window->Flags & overlay_flags))
+                continue;
+            unwind_sub_children(window, 0);
+            clear_draw_list_output(window->DrawList);
+            window->Active = false;
+            window->WriteAccessed = false;
+            window->LastFrameActive = -1;
+            window->BeginCount = 0;
+        }
+        restore_window_layout(child_win, saved_layout);
+        for (const auto& overlay : overlays) {
+            auto& window = *overlay.window;
+            window.LastFrameActive = overlay.last_frame_active;
+            window.HiddenFramesCanSkipItems = overlay.hidden_skip;
+            window.HiddenFramesCannotSkipItems = overlay.hidden_measure;
+            window.HiddenFramesForRenderOnly = overlay.hidden_render;
+            window.Hidden = overlay.hidden;
+        }
+        piece_context.OpenPopupStack = open_popups;
+        piece_context.TooltipOverrideCount = tooltip_count;
+        piece_context.TooltipPreviousWindow = previous_tooltip;
+        if (piece_context.NavWindow && !piece_context.NavWindow->Active && piece_context.NavWindow != nav_window)
+            ImGui::FocusWindow(nav_window);
+        if (popup_closed)
+            UiPieceInput::close_popups(piece_context);
+        widgets.clear();
+    }
+
+    bool finish(ImGuiContext* destination, UiPieceReplay* frame = nullptr) {
+        UiPieceBody content;
+        if (frame) {
+            backend->body_capture.pause();
+            content = std::move(backend->body_capture);
+            backend.reset();
+        }
+        if (child_win->DC.IsSetPos) {
+            ImGui::SetCursorScreenPos(content_min);
+            ImGui::Dummy(ImVec2(0.0f, 0.0f));
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopID();
+        if (control_vars_pushed > 0)
+            ImGui::PopStyleVar(control_vars_pushed);
+        if (control_colors_pushed > 0)
+            ImGui::PopStyleColor(control_colors_pushed);
+        if (control_font_pushed)
+            ImGui::PopFont();
+        ImGui::PopClipRect();
+        ImGui::End();
+        if (frame) {
+            ImGui::Render();
+            frame->capture(child_win, content_min, destination);
+            return frame->cacheable() && content.visible(*ImGui::GetDrawData());
+        }
+        ImGui::EndFrame();
+        return false;
+    }
+};
+
+#ifdef __EMSCRIPTEN__
+double UiPanelHost::Impl::Browser::deadline() {
+    // Emscripten dispatches this tick from requestAnimationFrame. The document
+    // timeline shares its timestamp, even when an earlier callback ran late.
+    const double tick = EM_ASM_DOUBLE({
+        var stamp = document.timeline && document.timeline.currentTime;
+        return typeof stamp === "number" ? stamp : performance.now();
+    });
+    // A missed refresh must not inflate the next slice, especially on return
+    // from a hidden tab. Start with the existing frame reference.
+    if (previous_tick >= 0 && tick > previous_tick)
+        cadence_ms = std::min(cadence_ms, tick - previous_tick);
+    previous_tick = tick;
+    return tick + cadence_ms;
+}
+
+bool UiPanelHost::Impl::Browser::pressed() const {
+    const auto& io = ImGui::GetIO();
+    if (control_frame < 0 || ImGui::GetFrameCount() != control_frame + 1 ||
+        !io.MouseClicked[ImGuiMouseButton_Left] || !button.Contains(io.MousePos)) return false;
+    UiPieceInput::claim_control(*ImGui::GetCurrentContext());
+    return true;
+}
+
+void UiPanelHost::Impl::Browser::control(ImVec2 min, ImVec2 max, const UiLookColors& look, UiPanelDrawOutput& out) {
+    out.running = out.held_mark = !stopped;
+    out.stopped = stopped;
+    if (!stopped) out.elapsed_ms = emscripten_get_now() - started_ms;
+    auto* list = UiPieceReplay::control_draw_list();
+    const char* action = stopped ? "Restart" : "Stop";
+    char status[80];
+    if (stopped) std::snprintf(status, sizeof(status), "Stopped");
+    else std::snprintf(status, sizeof(status), "Held  %.0f ms", out.elapsed_ms);
+    const auto& style = ImGui::GetStyle();
+    const float pad = style.FramePadding.x;
+    const float height = ImGui::GetFrameHeight();
+    const float width = ImGui::CalcTextSize(action).x + 2 * pad;
+    const float left = std::max(min.x, max.x - width - pad);
+    const float top = min.y + std::max(0.f, (std::min(max.y - min.y, height + 2 * pad) - height) / 2);
+    button = ImRect(left, top, std::min(max.x, left + width), top + height);
+    control_frame = ImGui::GetFrameCount();
+    const float label = left - 2 * pad - ImGui::CalcTextSize(status).x;
+    list->AddRectFilled({std::max(min.x, label - pad), top}, button.Max, look.plate | IM_COL32_A_MASK);
+    if (label >= min.x) list->AddText({label, top + style.FramePadding.y}, look.text, status);
+    list->AddRectFilled(button.Min, button.Max, look.accent, style.FrameRounding);
+    list->AddText({left + pad, top + style.FramePadding.y}, look.deep, action);
+    out.widgets.push_back({"button", action, {left, top, button.GetWidth(), height}});
+}
+
+void UiPanelHost::Impl::discard_browser_work() {
+    if (!browser) return;
+    input.reset();
+    if (auto frame = std::move(browser->paused)) {
+        UiPieceContextScope parent;
+        UiPieceRenderOwner owner(parent.imgui, frame->render_frame);
+        caliper_host::UiCheckpoint::SceneScope scene;
+        frame->select(*context);
+        frame->backend->set_key_space_view(nullptr);
+        frame->backend->finish_key_mask_frame(false);
+        frame->unwind();
+        frame->backend.reset();
+        frame->finish(parent.imgui);
+        parent.restore();
+        image_pool.end_frame(true, false);
+    }
+    vm.reset();
+    context.emplace();
+    last_good_frame.dismiss_overlays();
+    shown_input.reset();
+    shown_scene_sources.reset();
+    pending_frame.clear();
+    image_pool.discard_pending();
+    pending_input.reset();
+    pending_scene_sources.reset();
+    pending_output = {};
+    uploads_done = {};
+    scan_writes = nlohmann::json::object();
+    holding_last_good_frame = false;
+    if (scene_provider) scene_provider->retire_piece();
+    browser->control_frame = -1;
+    browser->load = false;
+    browser->stopped = false;
+}
+#endif
+
 void UiPieceContextScope::select(const UiPanelHost& host) const {
-    host.impl_->context.select();
+    host.impl_->context->select();
 }
 
 void UiPieceContextScope::restore() const {
@@ -2407,10 +2758,16 @@ UiPanelHost::UiPanelHost(Mode mode) : impl_(std::make_unique<Impl>()) {
         impl_->live = std::make_unique<UiLivePanel>(impl_->input);
         return;
     }
+#else
+    if (mode == Mode::Live) impl_->browser = std::make_unique<Impl::Browser>();
 #endif
     impl_->vm = std::make_unique<UiVm>();
 }
-UiPanelHost::~UiPanelHost() = default;
+UiPanelHost::~UiPanelHost() {
+#ifdef __EMSCRIPTEN__
+    impl_->discard_browser_work();
+#endif
+}
 
 void UiPanelHost::set_scene_provider(UiSceneProvider* provider) {
     if (impl_->scene_provider != provider) {
@@ -2447,6 +2804,13 @@ void UiPanelHost::set_piece(
         return;
     }
 
+#ifdef __EMSCRIPTEN__
+    if (impl_->browser) {
+        impl_->discard_browser_work();
+        impl_->vm = std::make_unique<UiVm>();
+        impl_->browser->load = true;
+    }
+#endif
     impl_->program_id = std::move(program_id);
     impl_->piece_hash = std::move(piece_hash);
     impl_->source = std::move(source);
@@ -2475,6 +2839,8 @@ void UiPanelHost::set_piece(
         impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
         return;
     }
+#else
+    if (impl_->browser) return;
 #endif
     impl_->vm->load(impl_->source, impl_->limits, impl_->program_id);
 }
@@ -2482,6 +2848,11 @@ void UiPanelHost::set_piece(
 void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
 #ifndef __EMSCRIPTEN__
     if (impl_->live) impl_->live->clear();
+#else
+    if (impl_->browser) {
+        impl_->discard_browser_work();
+        impl_->vm = std::make_unique<UiVm>();
+    }
 #endif
     impl_->program_id = std::move(program_id);
     impl_->has_piece = false;
@@ -2509,6 +2880,11 @@ void UiPanelHost::set_refused(std::string program_id, UiDiagnostic refusal) {
 void UiPanelHost::set_foreign_review(UiForeignReviewInfo info) {
 #ifndef __EMSCRIPTEN__
     if (impl_->live) impl_->live->clear();
+#else
+    if (impl_->browser) {
+        impl_->discard_browser_work();
+        impl_->vm = std::make_unique<UiVm>();
+    }
 #endif
     impl_->program_id = info.program_id;
     impl_->has_piece = false;
@@ -2563,6 +2939,18 @@ UiPanelDrawOutput UiPanelHost::draw(
     UiPanelDrawOutput out;
     out.frames = impl_->frames;
 
+#ifdef __EMSCRIPTEN__
+    auto* browser = impl_->browser.get();
+    if (browser && (content_max.x <= content_min.x || content_max.y <= content_min.y)) {
+        // A hidden canvas has no display frame. Keep the private frame open,
+        // but retire its input and prevent a late popup from reopening.
+        impl_->input.release();
+        impl_->last_good_frame.dismiss_overlays();
+        impl_->pending_frame.dismiss_overlays();
+        browser->control_frame = -1;
+        return out;
+    }
+#endif
     if (impl_->foreign_review.has_value()) {
         const bool clicked = draw_ui_foreign_review_card(
             content_min, content_max, *impl_->foreign_review, look, &out.widgets);
@@ -2586,8 +2974,32 @@ UiPanelDrawOutput UiPanelHost::draw(
         impl_->frames = out.frames;
         return out;
     }
+#else
+    if (browser && impl_->has_piece) {
+        if (browser->pressed()) {
+            const bool restart = browser->stopped;
+            impl_->discard_browser_work();
+            impl_->vm = std::make_unique<UiVm>();
+            browser->stopped = !restart;
+            browser->load = restart;
+        }
+        impl_->vm->slice_until(browser->deadline());
+        if (!impl_->vm->suspended()) browser->started_ms = emscripten_get_now();
+        if (browser->load) {
+            browser->load = false;
+            impl_->vm->load(impl_->source, impl_->limits, impl_->program_id);
+        } else if (!impl_->vm->ready() && impl_->vm->suspended()) {
+            impl_->vm->resume_module();
+        }
+    }
 #endif
-    if (!impl_->vm->ready()) {
+    const bool ready = impl_->vm->ready();
+#ifdef __EMSCRIPTEN__
+    const bool waiting = browser && (browser->stopped || (!ready && impl_->vm->suspended()));
+#else
+    constexpr bool waiting = false;
+#endif
+    if (!ready && !waiting) {
         UiDiagnostic diag = impl_->vm->diagnostic();
         if (diag.ok()) {
             diag.code = caliper_codes::kProgramUiError;
@@ -2604,23 +3016,15 @@ UiPanelDrawOutput UiPanelHost::draw(
         std::max(1.0f, content_max.x - content_min.x),
         std::max(1.0f, content_max.y - content_min.y));
 
-    const UiFrameInput* active_input = &input;
-    std::optional<UiFrameInput> adjusted_input;
-    if (input.width <= 0.0f || input.height <= 0.0f) {
-        adjusted_input = input;
-        if (adjusted_input->width <= 0.0f)
-            adjusted_input->width = size.x;
-        if (adjusted_input->height <= 0.0f)
-            adjusted_input->height = size.y;
-        active_input = &*adjusted_input;
-    }
-
-
     const auto draw_t0 = caliper_ui::UiClock::now();
     ImGui::SetCursorScreenPos(content_min);
 
     UiPieceContextScope parent;
+#ifdef __EMSCRIPTEN__
+    UiPieceRenderOwner render_owner(parent.imgui, browser && browser->paused ? browser->paused->render_frame : -1);
+#else
     UiPieceRenderOwner render_owner(parent.imgui);
+#endif
     impl_->image_pool.prepare(parent.imgui);
     if (impl_->last_good_frame.valid() && !impl_->last_good_frame.belongs_to(parent.imgui)) {
         impl_->last_good_frame.clear();
@@ -2638,7 +3042,10 @@ UiPanelDrawOutput UiPanelHost::draw(
     ImGuiWindow* const host_child = ImGui::GetCurrentWindow();
     ImDrawList* const host_dl = host_child->DrawList;
     const ImRect body_clip = host_child->OuterRectClipped;
-    impl_->input.observe(*parent.imgui, *host_child, content_min);
+#ifdef __EMSCRIPTEN__
+    if (!browser || !browser->stopped)
+#endif
+        impl_->input.observe(*parent.imgui, *host_child, content_min);
 
     auto finish_child_scope = [&] {
         ImGui::EndChild();
@@ -2649,11 +3056,19 @@ UiPanelDrawOutput UiPanelHost::draw(
         if (!frame.belongs_to(parent.imgui))
             return UiPiecePopup::None;
         std::vector<UiPieceOverlay> overlays;
-        auto& piece = *impl_->context.imgui;
-        const auto popup = frame.project_popup(piece, content_min, surface_clip, overlays);
-        if (popup == UiPiecePopup::Clipped) {
-            UiPieceInput::close_popups(piece);
-            frame.dismiss_popups();
+        UiPiecePopup popup;
+#ifdef __EMSCRIPTEN__
+        if (browser && (impl_->vm->suspended() || !impl_->context->imgui)) {
+            popup = frame.recorded_popup(content_min, surface_clip, overlays);
+        } else
+#endif
+        {
+            auto& piece = *impl_->context->imgui;
+            popup = frame.project_popup(piece, content_min, surface_clip, overlays);
+            if (popup == UiPiecePopup::Clipped) {
+                UiPieceInput::close_popups(piece);
+                frame.dismiss_popups();
+            }
         }
         for (const auto& overlay : overlays)
             popup_rects.push_back({overlay.rect.Min, overlay.rect.Max});
@@ -2668,17 +3083,52 @@ UiPanelDrawOutput UiPanelHost::draw(
         }
         impl_->input.accept_hits(popup_rects, popup);
         if (publish_input)
-            impl_->input.finish(*parent.imgui, *impl_->context.imgui);
+            impl_->input.finish(*parent.imgui, *impl_->context->imgui);
         return true;
     };
 
+#ifdef __EMSCRIPTEN__
+    if (browser && !browser->stopped) {
+        std::vector<UiPieceInput::HitRect> hits;
+        const auto popup = project_popup(impl_->last_good_frame, hits);
+        impl_->input.update_popup_hits(hits, popup);
+        const auto before = impl_->input.dismissal();
+        const bool hidden = host_child->Hidden || body_clip.GetWidth() <= 0 || body_clip.GetHeight() <= 0;
+        impl_->input.collect_live(*parent.imgui, hidden || popup == UiPiecePopup::Clipped);
+        if (before != impl_->input.dismissal()) {
+            impl_->last_good_frame.dismiss_overlays();
+            impl_->pending_frame.dismiss_overlays();
+        }
+    }
+    auto present_browser_hold = [&] {
+        out.shown_step = impl_->shown_step;
+        if (impl_->last_good_frame.valid()) {
+            out.kept_last_good_frame = browser->stopped
+                ? impl_->last_good_frame.replay(host_child, content_min, body_clip, surface_clip)
+                : present(impl_->last_good_frame);
+        }
+        finish_child_scope();
+        browser->control(content_min, content_max, look, out);
+    };
+    if (waiting) {
+        present_browser_hold();
+        return out;
+    }
+    const bool resuming = browser && browser->paused;
+    auto work = resuming ? std::move(browser->paused) : std::make_unique<Impl::PanelFrame>();
+    auto& frame = *work;
+#else
+    constexpr bool resuming = false;
+    Impl::PanelFrame frame;
+#endif
     const std::optional<std::int64_t> held_step = input.cursor.live ? std::nullopt : std::optional(input.cursor.step);
     const auto after_cursor = [&](std::optional<std::int64_t> step) {
         return held_step && step && *step > *held_step;
     };
-    auto bound_sources = input.bound_sources;
-    bool has_external_sources = false;
-    if (impl_->scene_provider) {
+    auto& bound_sources = frame.bound_sources;
+    if (!resuming) bound_sources = input.bound_sources;
+    auto& has_external_sources = frame.has_external_sources;
+    if (!resuming && impl_->scene_provider) {
         auto sources = impl_->scene_provider->panel_sources(input.panel_id);
         if (impl_->shown_scene_sources) {
             const auto borrowed = impl_->scene_provider->current_sources(impl_->shown_scene_sources);
@@ -2777,15 +3227,20 @@ UiPanelDrawOutput UiPanelHost::draw(
     const bool source_wait = !out.source_gate.complete() &&
         (out.source_gate.unavailable || !impl_->last_good_frame.valid() || !impl_->shown_input ||
          (has_external_sources && !impl_->shown_scene_sources));
-    if (upload_pending || source_wait) {
+    if (!resuming && (upload_pending || source_wait)) {
         // Route dismissal against the visible frame before replay or promotion.
-        if (impl_->context.imgui) {
+        if (impl_->context->imgui) {
             std::vector<UiPieceInput::HitRect> popup_rects;
             const auto popup = out.source_gate.unavailable || host_child->Hidden
                 ? UiPiecePopup::None : project_popup(impl_->last_good_frame, popup_rects);
             impl_->input.update_popup_hits(popup_rects, popup);
-            impl_->input.collect_hold(*parent.imgui, *impl_->context.imgui);
+            impl_->input.collect_hold(*parent.imgui, *impl_->context->imgui);
         }
+#ifdef __EMSCRIPTEN__
+        else if (browser) {
+            impl_->input.release();
+        }
+#endif
         if (upload_pending && (!impl_->uploads_done || impl_->uploads_done()) &&
             impl_->image_pool.uploads_ready() &&
             impl_->pending_frame.uploads_ready()) {
@@ -2842,269 +3297,103 @@ UiPanelDrawOutput UiPanelHost::draw(
         }
         return out;
     }
-    if (!adjusted_input) adjusted_input = input;
-    std::optional<caliper::SourceGate> waiting_gate;
-    const UiFrameInput* source_input = &input;
-    if (!out.source_gate.complete()) {
-        // Controls use the complete displayed snapshot while newer sources wait.
-        waiting_gate = out.source_gate;
-        source_input = impl_->shown_input.get();
-        adjusted_input->series = source_input->series;
-        adjusted_input->tensors = source_input->tensors;
-        adjusted_input->tables = source_input->tables;
-        adjusted_input->resources = source_input->resources;
-        adjusted_input->raw_sources = source_input->raw_sources;
-        adjusted_input->source_resolver = {};
-        adjusted_input->step = source_input->step;
-        adjusted_input->source_revision = source_input->source_revision;
-        adjusted_input->bound_sources = source_input->bound_sources;
-        bound_sources = adjusted_input->bound_sources;
-        out.source_gate = check_sources();
-    }
-    active_input = &*adjusted_input;
-    if (impl_->active_scan.active() &&
-        staged_scan_stale(impl_->active_scan, make_dispatch_snapshot(input))) {
-        impl_->scan_writes.clear();
-        impl_->active_scan.clear();
-    }
-    if (!impl_->scan_writes.empty()) {
-        for (const auto& [id, value] : impl_->scan_writes.items())
-            adjusted_input->states[id] = value;
-        active_input = &*adjusted_input;
-    }
-    if (out.source_gate.step) adjusted_input->step = out.source_gate.step;
-    std::map<std::string, UiRawSource> retained_sources;
-    bool retainable = true;
-    adjusted_input->source_read = [&](std::string_view slot) {
-        UiRawSource raw;
-        const bool has_raw = resolve_ui_raw_source(*source_input, slot, &raw);
-        if (has_raw) {
-            retainable &= bool(raw.owner);
-            if (raw.owner) retained_sources[std::string(slot)] = raw;
-        }
-        for (const auto& source : bound_sources) if (source.slot == slot) return;
-        caliper::BoundSource source{std::string(slot), std::string(slot), caliper::SourceState::ready, {}};
-        if (const auto it = source_input->resources.find(std::string(slot)); it != source_input->resources.end()) {
-            source.step = it->second.step;
-        } else if (has_raw) source.step = raw.step;
-        bound_sources.push_back(std::move(source));
-    };
-    impl_->context.create();
-    impl_->context.prepare(parent);
-    if (!impl_->context.fonts.prepare(*parent.imgui, *impl_->context.imgui)) {
-        impl_->input.release();
-        impl_->last_good_frame.clear();
-        impl_->shown_input.reset();
-        impl_->shown_scene_sources.reset();
-        finish_child_scope();
-        out.error.code = caliper_codes::kProgramUiError;
-        out.error.message = "The piece could not load the panel fonts.";
-        out.error_card = true;
-        draw_ui_error_card(content_min, content_max, out.error, look);
-        return out;
-    }
-    impl_->image_pool.begin_frame();
-    if (impl_->scene_provider) {
-        impl_->scene_provider->begin_panel_frame();
-        if (waiting_gate) impl_->scene_provider->use_source_snapshot(impl_->shown_scene_sources);
-    }
-    UiLookColors piece_look = look;
-    piece_look.ui_font = impl_->context.fonts.remap(look.ui_font);
-    piece_look.mono_font = impl_->context.fonts.remap(look.mono_font);
-    ImFont* const table_font = impl_->context.fonts.remap(sternbild::fonts().ui);
-    impl_->input.begin(*parent.imgui, *impl_->context.imgui);
-    if (stock_plot_selection) {
-        // The router has observed the current clipped body and collected this frame's input.
-        auto& host = *parent.imgui;
-        const auto& io = host.IO;
-        const bool popup_press = UiPieceInput::popup_owns_pointer(host);
-        const bool owns_left = !popup_press && impl_->input.owns_body_button(host, ImGuiMouseButton_Left);
-        const bool hovered = !popup_press && impl_->input.body_hovered(host);
-        const bool clicked = owns_left && io.MouseClicked[ImGuiMouseButton_Left];
-        // Stock selection disables ImPlot input and owns its left drag explicitly.
-        if (io.KeyShift && hovered && clicked)
-            impl_->input.capture_body_button(host, ImGuiMouseButton_Left);
-        auto& props = adjusted_input->props;
-        props["shift_down"] = io.KeyShift;
-        props["hover_content"] = hovered;
-        props["mouse_left_clicked"] = clicked;
-        props["mouse_left_down"] = owns_left && io.MouseDown[ImGuiMouseButton_Left];
-    }
-    impl_->context.imgui->IO.DisplaySize = viewport.Size;
-    if (viewport.FramebufferScale.x > 0.0f && viewport.FramebufferScale.y > 0.0f)
-        impl_->context.imgui->IO.DisplayFramebufferScale = viewport.FramebufferScale;
-    auto plot_history = destination_plot_history(*parent.imgui);
-    parent.select(*this);
-    impl_->context.bind_plot_history(plot_history, host_child->ID);
+    auto& waiting_gate = frame.waiting_gate;
+    auto& retained_sources = frame.retained_sources;
+    auto& retainable = frame.retainable;
     caliper_host::UiCheckpoint::SceneScope scene_scope;
-    ImGui::NewFrame();
-
-    ImGui::SetNextWindowPos(viewport.Pos);
-    ImGui::SetNextWindowSize(viewport.Size);
-    ImGui::Begin("##ui_piece_surface", nullptr,
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollWithMouse |
-        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMouseInputs);
-    ImGui::PushClipRect(body_clip.Min, body_clip.Max, true);
-    ImGui::SetCursorScreenPos(content_min);
-    int control_colors_pushed = 0;
-    int control_vars_pushed = 0;
-    bool control_font_pushed = false;
-    if (active_input->control_chrome) {
-        if (piece_look.ui_font) {
-            const float sz = piece_look.ui_size > 0.0f ? piece_look.ui_size : ImGui::GetFontSize();
-            ImGui::PushFont(piece_look.ui_font, sz);
-            control_font_pushed = true;
+#ifdef __EMSCRIPTEN__
+    if (resuming) {
+        frame.select(*impl_->context);
+    } else
+#endif
+    {
+        auto& adjusted_input = frame.input;
+        adjusted_input = input;
+        if (adjusted_input->width <= 0.0f) adjusted_input->width = size.x;
+        if (adjusted_input->height <= 0.0f) adjusted_input->height = size.y;
+        const UiFrameInput* source_input = &input;
+        if (!out.source_gate.complete()) {
+            // Controls use the complete displayed snapshot while newer sources wait.
+            waiting_gate = out.source_gate;
+            source_input = impl_->shown_input.get();
+            adjusted_input->series = source_input->series;
+            adjusted_input->tensors = source_input->tensors;
+            adjusted_input->tables = source_input->tables;
+            adjusted_input->resources = source_input->resources;
+            adjusted_input->raw_sources = source_input->raw_sources;
+            adjusted_input->source_resolver = {};
+            adjusted_input->step = source_input->step;
+            adjusted_input->source_revision = source_input->source_revision;
+            adjusted_input->bound_sources = source_input->bound_sources;
+            bound_sources = adjusted_input->bound_sources;
+            out.source_gate = check_sources();
         }
-        auto push_col = [&](ImGuiCol idx, ImU32 fallback, ImU32 custom) {
-            ImGui::PushStyleColor(idx, custom ? custom : fallback);
-            ++control_colors_pushed;
+        if (impl_->active_scan.active() &&
+            staged_scan_stale(impl_->active_scan, make_dispatch_snapshot(input))) {
+            impl_->scan_writes.clear();
+            impl_->active_scan.clear();
+        }
+        if (!impl_->scan_writes.empty()) {
+            for (const auto& [id, value] : impl_->scan_writes.items())
+                adjusted_input->states[id] = value;
+        }
+        if (out.source_gate.step) adjusted_input->step = out.source_gate.step;
+        adjusted_input->source_read = [source_input, &retained_sources, &retainable, &bound_sources](std::string_view slot) {
+            UiRawSource raw;
+            const bool has_raw = resolve_ui_raw_source(*source_input, slot, &raw);
+            if (has_raw) {
+                retainable &= bool(raw.owner);
+                if (raw.owner) retained_sources[std::string(slot)] = raw;
+            }
+            for (const auto& source : bound_sources) if (source.slot == slot) return;
+            caliper::BoundSource source{std::string(slot), std::string(slot), caliper::SourceState::ready, {}};
+            if (const auto it = source_input->resources.find(std::string(slot)); it != source_input->resources.end()) {
+                source.step = it->second.step;
+            } else if (has_raw) source.step = raw.step;
+            bound_sources.push_back(std::move(source));
         };
-        push_col(ImGuiCol_Text, sternbild::col::parchment, piece_look.text);
-        push_col(ImGuiCol_TextDisabled, sternbild::col::faint, piece_look.faint);
-        push_col(ImGuiCol_FrameBg, sternbild::col::plate, piece_look.plate);
-        push_col(ImGuiCol_FrameBgHovered, sternbild::col::plate_hover, piece_look.plate_hover);
-        push_col(ImGuiCol_FrameBgActive, sternbild::col::plate_hover, piece_look.plate_hover);
-        push_col(ImGuiCol_SliderGrab, sternbild::col::bronze, piece_look.accent);
-        push_col(ImGuiCol_SliderGrabActive, sternbild::col::parchment, piece_look.line);
-        push_col(ImGuiCol_Button, sternbild::col::plate, piece_look.plate);
-        push_col(ImGuiCol_ButtonHovered, sternbild::col::plate_hover, piece_look.plate_hover);
-        push_col(ImGuiCol_ButtonActive, sternbild::col::rule, piece_look.rule);
-        push_col(ImGuiCol_Border, sternbild::col::rule_faint, piece_look.rule_faint);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
-        ++control_vars_pushed;
+        impl_->context->create();
+        impl_->context->prepare(parent);
+        if (!impl_->context->fonts.prepare(*parent.imgui, *impl_->context->imgui)) {
+            impl_->input.release();
+            impl_->last_good_frame.clear();
+            impl_->shown_input.reset();
+            impl_->shown_scene_sources.reset();
+            finish_child_scope();
+            out.error.code = caliper_codes::kProgramUiError;
+            out.error.message = "The piece could not load the panel fonts.";
+            out.error_card = true;
+            draw_ui_error_card(content_min, content_max, out.error, look);
+            return out;
+        }
+        frame.content_min = content_min;
+        frame.content_max = content_max;
+        frame.body_id = host_child->ID;
+        frame.begin(*impl_, parent, viewport, body_clip, look, size, stock_plot_selection);
+#ifdef __EMSCRIPTEN__
+        frame.dismissal = impl_->input.dismissal();
+#endif
     }
-
-    ImGui::PushID(impl_->program_id.c_str());
-    begin_piece_body(size, active_input->flush_padding, false);
-    ImGuiWindow* const child_win = ImGui::GetCurrentWindow();
-    impl_->input.prepare_body(*impl_->context.imgui, *child_win);
-    const DrawListMark child_dl_mark = mark_draw_list(child_win->DrawList);
-    const SavedWindowLayout saved_layout = save_window_layout(child_win);
-    const caliper_host::UiCheckpoint inner_cp = caliper_host::UiCheckpoint::store();
-    auto& piece_context = *impl_->context.imgui;
-    const ImVector<ImGuiPopupData> open_popups = piece_context.OpenPopupStack;
-    const int tooltip_count = piece_context.TooltipOverrideCount;
-    ImGuiWindow* const previous_tooltip = piece_context.TooltipPreviousWindow;
-    ImGuiWindow* const nav_window = piece_context.NavWindow;
-    constexpr ImGuiWindowFlags overlay_flags = ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip;
-    struct OverlayState {
-        ImGuiWindow* window;
-        int last_frame_active;
-        ImS8 hidden_skip;
-        ImS8 hidden_measure;
-        ImS8 hidden_render;
-        bool hidden;
-    };
-    ImVector<OverlayState> overlays;
-    for (auto* window : piece_context.Windows) {
-        if (window->Flags & overlay_flags) {
-            overlays.push_back({window, window->LastFrameActive, window->HiddenFramesCanSkipItems,
-                                window->HiddenFramesCannotSkipItems, window->HiddenFramesForRenderOnly,
-                                window->Hidden});
-        }
-    }
-
-    auto unwind_attempt = [&](ImGuiUiBackend& b, bool keep_popup_dismissal = false) {
-        const auto& current_popups = piece_context.OpenPopupStack;
-        const bool popup_closed = keep_popup_dismissal && !open_popups.empty() &&
-            (current_popups.empty() || current_popups.front().PopupId != open_popups.front().PopupId ||
-             current_popups.front().OpenFrameCount != open_popups.front().OpenFrameCount);
-        b.scene_abort();
-        b.canvas_unwind();
-        b.plot_finish();
-        inner_cp.recover();
-        restore_draw_list(child_dl_mark);
-        // The private frame starts with no active overlay windows. Tooltips
-        // are independent windows and do not appear in OpenPopupStack.
-        for (auto* window : piece_context.Windows) {
-            if (!window->Active || !(window->Flags & overlay_flags))
-                continue;
-            unwind_sub_children(window, 0);
-            clear_draw_list_output(window->DrawList);
-            window->Active = false;
-            window->WriteAccessed = false;
-            window->LastFrameActive = -1;
-            window->BeginCount = 0;
-        }
-        restore_window_layout(child_win, saved_layout);
-        for (const auto& overlay : overlays) {
-            auto& window = *overlay.window;
-            window.LastFrameActive = overlay.last_frame_active;
-            window.HiddenFramesCanSkipItems = overlay.hidden_skip;
-            window.HiddenFramesCannotSkipItems = overlay.hidden_measure;
-            window.HiddenFramesForRenderOnly = overlay.hidden_render;
-            window.Hidden = overlay.hidden;
-        }
-        piece_context.OpenPopupStack = open_popups;
-        piece_context.TooltipOverrideCount = tooltip_count;
-        piece_context.TooltipPreviousWindow = previous_tooltip;
-        if (piece_context.NavWindow && !piece_context.NavWindow->Active && piece_context.NavWindow != nav_window)
-            ImGui::FocusWindow(nav_window);
-        if (popup_closed)
-            UiPieceInput::close_popups(piece_context);
+    const auto* active_input = &*frame.input;
+    auto& backend = frame.backend;
+    auto unwind_attempt = [&](bool keep_popup_dismissal = false) {
+        frame.unwind(keep_popup_dismissal);
         impl_->image_pool.begin_frame();
-        out.widgets.clear();
+        backend.reset();
     };
-
-    UiPieceBody content;
-    auto finish_piece_frame = [&](UiPieceReplay* frame = nullptr) {
-        if (child_win->DC.IsSetPos) {
-            ImGui::SetCursorScreenPos(content_min);
-            ImGui::Dummy(ImVec2(0.0f, 0.0f));
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopID();
-        if (control_vars_pushed > 0)
-            ImGui::PopStyleVar(control_vars_pushed);
-        if (control_colors_pushed > 0)
-            ImGui::PopStyleColor(control_colors_pushed);
-        if (control_font_pushed)
-            ImGui::PopFont();
-        ImGui::PopClipRect();
-        ImGui::End();
-        bool visible = false;
-        if (frame) {
-            ImGui::Render();
-            frame->capture(child_win, content_min, parent.imgui);
-            visible = frame->cacheable() && content.visible(*ImGui::GetDrawData());
-        } else {
-            ImGui::EndFrame();
-        }
+    auto finish_piece_frame = [&](UiPieceReplay* replay = nullptr) {
+        const bool visible = frame.finish(parent.imgui, replay);
         parent.restore();
-        impl_->input.finish(*parent.imgui, *impl_->context.imgui, false);
+        impl_->input.finish(*parent.imgui, *impl_->context->imgui, false);
         return visible;
     };
-
-    std::map<std::string, UiGuardEntry> attempt_usage;
-    auto run_attempt = [&](UiFrameResult& res_out, std::unique_ptr<ImGuiUiBackend>& backend_out) {
-        backend_out = std::make_unique<ImGuiUiBackend>(
-            piece_look,
-            content_min,
-            content_max,
-            out.widgets,
-            active_input->panel_id,
-            impl_->scene_provider,
-            &impl_->image_pool,
-            /*include_overlays=*/true);
-        backend_out->defer_key_mask_commit = true;
-        backend_out->set_control_chrome(active_input->control_chrome);
-        backend_out->set_plot_appearance_history(*plot_history, host_child->ID);
-        if (active_input->plot_overlay_hook)
-            backend_out->set_plot_overlay_hook(&active_input->plot_overlay_hook);
-        if (active_input->scene_delegate_hook)
-            backend_out->set_scene_delegate_hook(&active_input->scene_delegate_hook);
-        backend_out->plot3d_store = &impl_->context.plots3d;
-        backend_out->set_table_font(table_font ? table_font : ImGui::GetFont());
-        if (impl_->scene_provider) {
-            const auto heap = impl_->vm->current_memory_bytes() + impl_->scene_provider->key_mask_memory();
-            impl_->scene_provider->set_source_texture_budget(
-                impl_->limits.max_memory_bytes - std::min<std::uint64_t>(heap, impl_->limits.max_memory_bytes));
-        }
-        backend_out->body_capture.start(*child_win);
-        res_out = impl_->vm->frame(*active_input, *backend_out);
+    auto run_attempt = [&](UiFrameResult& res_out) {
+        if (!backend)
+            frame.make_backend(*impl_);
+        res_out = impl_->vm->frame(*active_input, *backend);
+#ifdef __EMSCRIPTEN__
+        if (impl_->vm->suspended()) return;
+#endif
         if (impl_->scene_provider) {
             const auto total_bytes = res_out.memory_bytes +
                 impl_->scene_provider->source_texture_memory(active_input->panel_id) +
@@ -3120,43 +3409,53 @@ UiPanelDrawOutput UiPanelHost::draw(
             }
         }
         for (const auto& [key, value] : res_out.guard_usage) {
-            auto& peak = attempt_usage[key];
+            auto& peak = frame.attempt_usage[key];
             if (value.used >= peak.used)
                 peak = value;
         }
-        res_out.guard_usage = attempt_usage;
+        res_out.guard_usage = frame.attempt_usage;
     };
 
     UiFrameResult res;
-    std::unique_ptr<ImGuiUiBackend> backend;
     out.retried_after_gc = impl_->holding_last_good_frame;
-    run_attempt(res, backend);
+#ifdef __EMSCRIPTEN__
+    if (resuming) out.retried_after_gc = frame.retried;
+#endif
+    run_attempt(res);
     out.recovered_after_gc = out.retried_after_gc && res.ok();
 
     if (!res.ok()) {
         const bool is_guard = is_ui_runaway_guard_code(res.error.code);
-        unwind_attempt(*backend);
-        backend.reset();
+        unwind_attempt();
 
         // With a cached frame, the single post-GC retry runs on the next frame.
         const bool allow_same_frame_retry =
-            is_guard && !impl_->last_good_frame.valid() && !impl_->holding_last_good_frame;
+            is_guard && !impl_->last_good_frame.valid() && !out.retried_after_gc;
 
         if (allow_same_frame_retry && impl_->vm->collect_garbage_and_recover()) {
             out.retried_after_gc = true;
-            run_attempt(res, backend);
+            run_attempt(res);
             if (res.ok()) {
                 out.recovered_after_gc = true;
             } else {
-                unwind_attempt(*backend);
-                backend.reset();
+                unwind_attempt();
             }
         }
     }
 
-    const double elapsed_ms = std::chrono::duration<double, std::milli>(
-                                  caliper_ui::UiClock::now() - draw_t0)
-                                  .count();
+    double elapsed_ms = std::chrono::duration<double, std::milli>(UiClock::now() - draw_t0).count();
+#ifdef __EMSCRIPTEN__
+    elapsed_ms += frame.active_ms;
+    if (browser && impl_->vm->suspended()) {
+        frame.active_ms = elapsed_ms;
+        frame.retried = out.retried_after_gc;
+        frame.scene_open = caliper_host::UiCheckpoint::in_scene();
+        browser->paused = std::move(work);
+        parent.restore();
+        present_browser_hold();
+        return out;
+    }
+#endif
 
     out.memory_bytes = res.memory_bytes;
     out.peak_memory_bytes = std::max(res.peak_memory_bytes, impl_->vm->peak_memory_bytes());
@@ -3213,8 +3512,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     out.source_gate = check_sources();
     if (!out.source_gate.complete()) {
         backend->finish_key_mask_frame(false);
-        unwind_attempt(*backend, true);
-        backend.reset();
+        unwind_attempt(true);
         finish_piece_frame();
         impl_->image_pool.end_frame(true, false);
         hold_frame();
@@ -3227,8 +3525,7 @@ UiPanelDrawOutput UiPanelHost::draw(
         out.source_gate.unavailable = true;
         out.source_gate.fault = true;
         backend->finish_key_mask_frame(false);
-        unwind_attempt(*backend, true);
-        backend.reset();
+        unwind_attempt(true);
         finish_piece_frame();
         impl_->image_pool.end_frame(true, false);
         hold_frame();
@@ -3243,8 +3540,7 @@ UiPanelDrawOutput UiPanelHost::draw(
             impl_->scan_writes[write.id] = write.value;
         }
         backend->finish_key_mask_frame(false);
-        unwind_attempt(*backend, true);
-        backend.reset();
+        unwind_attempt(true);
         finish_piece_frame();
         impl_->image_pool.end_frame(true, false);
         hold_frame(&*res.scan);
@@ -3298,10 +3594,17 @@ UiPanelDrawOutput UiPanelHost::draw(
     const bool wait_for_sources = new_source &&
         ((done && !done()) || !impl_->image_pool.uploads_ready());
     UiPieceReplay candidate;
-    backend->body_capture.pause();
-    content = std::move(backend->body_capture);
-    backend.reset();
     const bool cacheable = finish_piece_frame(&candidate);
+    out.widgets = std::move(frame.widgets);
+#ifdef __EMSCRIPTEN__
+    const bool publish_input = !browser || frame.dismissal == impl_->input.dismissal();
+    if (!publish_input) {
+        candidate.dismiss_overlays();
+        UiPieceInput::close_popups(*impl_->context->imgui);
+    }
+#else
+    constexpr bool publish_input = true;
+#endif
 
     if (!candidate.valid() || (new_source && !cacheable)) {
         impl_->image_pool.end_frame(true, false);
@@ -3364,7 +3667,7 @@ UiPanelDrawOutput UiPanelHost::draw(
     impl_->shown_scene_sources = scene_snapshot;
     out.shown_step = impl_->shown_step;
     impl_->holding_last_good_frame = false;
-    present(candidate, true);
+    present(candidate, publish_input);
     if (cacheable)
         impl_->last_good_frame = std::move(candidate);
     else
@@ -3408,6 +3711,29 @@ UiPanelDrawOutput UiPanelHost::draw(
 }
 
 #ifndef __EMSCRIPTEN__
+void UiLivePanel::cancel_actions(UiPanelHost& host) {
+    host.impl_->input.cancel_actions();
+    if (host.impl_->live) host.impl_->live->queued_action_ = false;
+}
+
+const UiFrameInput* UiLivePanel::linked_frame(const UiPanelHost& host, int frame) {
+    const auto& panel = host.impl_->live;
+    return panel && frame >= 0 && panel->linked_frame_ == frame ? panel->shown_.sources.get() : nullptr;
+}
+
+UiPanelDrawOutput UiLivePanel::draw_linked(UiPanelHost& host, ImVec2 min, ImVec2 max, const UiFrameInput& input,
+                                          const UiLookColors& look, Placement& placement,
+                                          UiLiveFrameBudget* display_budget) {
+    auto& impl = *host.impl_;
+    if (!impl.live || impl.refused || impl.foreign_review)
+        return host.draw(min, max, input, look, false, display_budget);
+    host.control_press();
+    placement.frame_count = &impl.frames;
+    auto out = impl.live->draw(min, max, input, look, display_budget, &placement);
+    impl.frames = out.frames;
+    return out;
+}
+
 void UiPanelHost::stop() {
     if (impl_->live && impl_->has_piece) impl_->live->stop();
 }
@@ -3429,7 +3755,14 @@ bool UiPanelHost::control_press() {
 #endif
 
 void UiPanelHost::reset_frames() {
-#ifndef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
+    if (impl_->browser) {
+        impl_->discard_browser_work();
+        impl_->vm = std::make_unique<UiVm>();
+        impl_->browser->load = impl_->has_piece;
+        impl_->frames = 0;
+    }
+#else
     if (impl_->live && impl_->has_piece) {
         impl_->live->load(impl_->program_id, impl_->source, impl_->limits);
         return;

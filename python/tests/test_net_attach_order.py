@@ -8,16 +8,18 @@ break, on both senders:
   made from then on registers its view, which the next VIEWS lists. The native sender confirms
   the attachment on its native thread, and its pump thread records it later.
 * Pump wake. A registration that lands after a pass of the pump and before the pump goes idle
-  is announced at once, not after the idle poll. A wake from the training thread does nothing
-  while the pump runs.
+  is announced before the pump enters its idle wait. A wake from the training thread does
+  nothing while the pump runs.
 * Registration. A VIEWS never lists a new view without its sources. The ring computes the
   offer of a new view while a pass of the pump can read the view list.
 
-Every wait has the hang guard HANG_S and no other timeout."""
+"""
 from __future__ import annotations
 
 import asyncio
 import threading
+from collections import deque
+from contextlib import suppress
 
 import pytest
 import torch
@@ -37,7 +39,6 @@ except ImportError:
 
 SENDERS = ["python", pytest.param("native", marks=pytest.mark.skipif(
     not NATIVE, reason="caliper._netio is not built (python scripts/build_netio.py)"))]
-HANG_S = 10.0                       # the hang guard of every wait
 
 
 def serve(monkeypatch, sender: str):
@@ -55,13 +56,19 @@ class Viewer:
         self.url = server.stream_url
         self.capabilities = list(capabilities)
         self.views: list = []
+        self._pending = deque()
 
     async def __aenter__(self):
         self._conn = connect(self.url, max_size=None, compression=None, ping_interval=None,
-                             close_timeout=1)
+                             open_timeout=None, close_timeout=None)
         self.ws = await self._conn.__aenter__()
-        await self.send(w.Hello("viewer", capabilities=self.capabilities,
-                                software={"name": "test", "version": "0"}))
+        try:
+            await self.send(w.Hello("viewer", capabilities=self.capabilities,
+                                    software={"name": "test", "version": "0"}))
+        except BaseException:
+            self.ws.transport.abort()
+            await self.ws.wait_closed()
+            raise
         return self
 
     async def __aexit__(self, *exc):
@@ -70,16 +77,33 @@ class Viewer:
     async def send(self, msg) -> None:
         await self.ws.send(w.encode(msg))
 
+    async def _receive(self):
+        m = w.decode(await self.ws.recv())
+        if isinstance(m, w.Views):
+            self.views.append(m)
+        elif type(m) is w.Ping:
+            await self.send(w.Pong(m.nonce))
+        return m
+
     async def next(self, cls, pred=lambda m: True):
         """The next message of type ``cls`` for which ``pred`` holds. A PING gets its PONG."""
         while True:
-            m = w.decode(await asyncio.wait_for(self.ws.recv(), HANG_S))
-            if isinstance(m, w.Views):
-                self.views.append(m)
-            elif isinstance(m, w.Ping):
-                await self.send(w.Pong(m.nonce))
+            m = self._pending.popleft() if self._pending else await self._receive()
             if isinstance(m, cls) and pred(m):
                 return m
+
+    async def wait(self, awaitable):
+        """Answer PING and keep messages in order while the producer signals an event."""
+        async def receive():
+            while True:
+                self._pending.append(await self._receive())
+
+        async with asyncio.TaskGroup() as tasks:
+            reader = tasks.create_task(receive())
+            try:
+                return await awaitable
+            finally:
+                reader.cancel()
 
 
 def lists(name: str, with_sources: bool = False):
@@ -92,16 +116,22 @@ def entry(views: w.Views, name: str) -> dict:
     return next(e for e in views.views if e["name"] == name)
 
 
-def record_attachment(monkeypatch, server) -> threading.Event:
+def notify(loop, event):
+    with suppress(RuntimeError):  # The viewer loop can close before the producer shuts down.
+        loop.call_soon_threadsafe(event.set)
+
+
+def record_attachment(monkeypatch, server) -> asyncio.Event:
     """An Event that is set once the producer's Python side has recorded an attachment."""
-    recorded = threading.Event()
+    loop = asyncio.get_running_loop()
+    recorded = asyncio.Event()
     cls = type(server.producer)
     real = cls.attached_changed
 
     def attached_changed(self, delta):
         real(self, delta)
-        if delta > 0:
-            recorded.set()
+        if self is server.producer and delta > 0:
+            notify(loop, recorded)
     monkeypatch.setattr(cls, "attached_changed", attached_changed)
     return recorded
 
@@ -117,7 +147,7 @@ def hold_native_record(monkeypatch, release: threading.Event) -> None:
 
     def _on_control(self, kind, conn, frame):
         if kind == "attached":
-            release.wait(HANG_S)
+            release.wait()
         return real(self, kind, conn, frame)
     monkeypatch.setattr(_net_native.NativeServer, "_on_control", _on_control)
 
@@ -130,7 +160,7 @@ def hold_python_loop(monkeypatch, release: threading.Event) -> None:
 
     def next_frame(self, now):
         if self in sent:
-            release.wait(HANG_S)
+            release.wait()
         frame, wait = real(self, now)
         if type(frame) is bytes and self not in sent:
             m = w.decode(frame)
@@ -147,8 +177,8 @@ def test_views_of_the_attachment_find_the_producer_attached(sender, monkeypatch)
     find the producer attached and register its view, and the next VIEWS lists it."""
     release = threading.Event()
     (hold_native_record if sender == "native" else hold_python_loop)(monkeypatch, release)
-    s = serve(monkeypatch, sender)
     t = torch.randn(8, 8)
+    s = serve(monkeypatch, sender)
 
     async def go():
         async with Viewer(s) as v:
@@ -178,50 +208,74 @@ def test_views_of_the_attachment_find_the_producer_attached(sender, monkeypatch)
 def test_registration_after_a_pump_pass_is_announced(sender, monkeypatch):
     """The pump makes one pass with no change of the view list. A view is registered from the
     pump thread right after that pass, before the pump goes idle: the wake of that registration
-    does nothing, because the pump runs. The idle poll is far longer than the hang guard, so the
-    view is announced only if the pump looks again before it sleeps.
+    does nothing, because the pump runs. Check that the pump announces the view before it
+    enters its idle wait.
 
     The wake for the pass: on the native sender a message that only Python answers (the pump
     wakes for each), on the Python sender caliper.flush(), whose wake finds the pump idle (the
     Python sender attaches a viewer without the pump)."""
-    if sender == "native":
-        monkeypatch.setattr(_net_native, "IDLE_MS", int(HANG_S * 100 * 1000))
-    else:
-        monkeypatch.setattr(_net, "IDLE_S", HANG_S * 100)
-    s = serve(monkeypatch, sender)
-    recorded = record_attachment(monkeypatch, s)
-    woken, injected = threading.Event(), threading.Event()
     late = torch.randn(4, 4)
+    s = serve(monkeypatch, sender)
+    woken, idle_before_announcement = threading.Event(), threading.Event()
+    injected_version = None
+
+    def check_idle():
+        if injected_version is not None and s.producer.views_version < injected_version:
+            idle_before_announcement.set()
+
     if sender == "native":
         real_control = _net_native.NativeServer._on_control
+        nio_type = type(s.nio)
+        real_wait = nio_type.control
 
         def _on_control(self, kind, conn, frame):
             real_control(self, kind, conn, frame)
             if kind == "msg" and isinstance(w.decode(frame), w.Unsubscribe):
                 woken.set()                     # the pass that follows is the one to end
         monkeypatch.setattr(_net_native.NativeServer, "_on_control", _on_control)
+
+        def control(nio, timeout_ms):
+            if nio is s.nio and s._idle:
+                check_idle()
+            return real_wait(nio, timeout_ms)
+
+        monkeypatch.setattr(nio_type, "control", control)
+    else:
+        wake_type = type(s._pump_wake)
+        real_wait = wake_type.wait
+
+        async def wait(wake, timeout=None):
+            if wake is s._pump_wake:
+                check_idle()
+            await real_wait(wake, timeout)
+
+        monkeypatch.setattr(wake_type, "wait", wait)
+
     cls = type(s.producer)
     real = cls.pump_once
 
     def pump_once(self):
+        nonlocal injected_version
         busy = real(self)
-        if woken.is_set() and not injected.is_set() and not s.closed:
+        if self is s.producer and woken.is_set() and injected_version is None and not s.closed:
             caliper.show(late, name="late", rate=0)
-            injected.set()
+            injected_version = s.ring.views_version
         return busy
     monkeypatch.setattr(cls, "pump_once", pump_once)
 
     async def go():
+        recorded = record_attachment(monkeypatch, s)
         async with Viewer(s) as v:
             await v.next(w.Views)
-            assert recorded.wait(HANG_S)
+            await v.wait(recorded.wait())
             if sender == "native":
                 await v.send(w.Unsubscribe(1))
             else:
                 woken.set()
                 caliper.flush()
             listed = await v.next(w.Views, lists("late"))
-            assert injected.is_set()
+            assert injected_version is not None
+            assert not idle_before_announcement.is_set(), "the pump went idle before it announced late"
             return listed
     try:
         listed = asyncio.run(go())
@@ -238,52 +292,58 @@ def test_a_new_view_is_listed_with_its_sources(sender, monkeypatch):
     """The offer of a new view is held while the pump makes a pass, until the viewer has decoded
     every VIEWS that the pass announced. No VIEWS may list the view without its sources."""
     s = serve(monkeypatch, sender)
-    recorded = record_attachment(monkeypatch, s)
-    in_offer, release, passed = threading.Event(), threading.Event(), threading.Event()
+    in_offer, release = threading.Event(), threading.Event()
     engine = s.ring.engine
     real_offer = engine.offer
-
-    def offer(call):
-        if call.name == "fresh":
-            in_offer.set()
-            release.wait(HANG_S)
-        return real_offer(call)
-    monkeypatch.setattr(engine, "offer", offer)
-    if sender == "native":
-        real_pump = _net_native._NativeProducer.pump_once
-
-        def pump_once(self):
-            after = in_offer.is_set()
-            busy = real_pump(self)
-            if after:
-                passed.set()
-            return busy
-        monkeypatch.setattr(_net_native._NativeProducer, "pump_once", pump_once)
 
     async def one_pass():
         s.producer.pump_once()
 
     async def go():
+        loop = asyncio.get_running_loop()
+        recorded = record_attachment(monkeypatch, s)
+        offer_started, passed = asyncio.Event(), asyncio.Event()
+
+        def offer(call):
+            if call.name == "fresh":
+                in_offer.set()
+                notify(loop, offer_started)
+                release.wait()
+            return real_offer(call)
+
+        monkeypatch.setattr(engine, "offer", offer)
+        if sender == "native":
+            real_pump = _net_native._NativeProducer.pump_once
+
+            def pump_once(self):
+                after = self is s.producer and in_offer.is_set()
+                busy = real_pump(self)
+                if after and not release.is_set():
+                    notify(loop, passed)
+                return busy
+
+            monkeypatch.setattr(_net_native._NativeProducer, "pump_once", pump_once)
+
         async with Viewer(s) as v:
-            try:
-                await v.next(w.Views)
-                assert recorded.wait(HANG_S)
-                before = s.ring.views_version
-                t = torch.randn(8, 8)
-                shower = threading.Thread(target=lambda: caliper.show(t, name="fresh", rate=0))
-                shower.start()
-                assert in_offer.wait(HANG_S)
-                # One pass of the pump while the offer is held, on the pump's own thread.
-                if sender == "native":
-                    await v.send(w.Unsubscribe(1))       # a message for Python: the pump wakes
-                    assert passed.wait(HANG_S)
-                else:
-                    asyncio.run_coroutine_threadsafe(one_pass(), s._loop).result(HANG_S)
-                if s.producer.views_version != before:  # the pass announced the half-made view
-                    await v.next(w.Views, lists("fresh"))
-            finally:
-                release.set()
-            shower.join(HANG_S)
+            await v.next(w.Views)
+            await v.wait(recorded.wait())
+            before = s.ring.views_version
+            t = torch.randn(8, 8)
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(asyncio.to_thread(caliper.show, t, name="fresh", rate=0))
+                try:
+                    await v.wait(offer_started.wait())
+                    # One pass of the pump while the offer is held, on the pump's own thread.
+                    if sender == "native":
+                        await v.send(w.Unsubscribe(1))   # a message for Python: the pump wakes
+                        await v.wait(passed.wait())
+                    else:
+                        done = asyncio.run_coroutine_threadsafe(one_pass(), s._loop)
+                        await v.wait(asyncio.wrap_future(done))
+                    if s.producer.views_version != before:  # the pass announced the half-made view
+                        await v.next(w.Views, lists("fresh"))
+                finally:
+                    release.set()
             await v.next(w.Views, lists("fresh", with_sources=True))
             return v.views
     try:
@@ -300,54 +360,104 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     """A late subscriber that sends SUBSCRIBE while pre-subscribe series samples sit in st.q
     (because unwatched float taps do not wake the idle pump) receives the retained backfill
     from sample 0 first, then continues live."""
-    # Keep the pump idle until the subscription, as in the registration test.
-    if sender == "native":
-        monkeypatch.setattr(_net_native, "IDLE_MS", int(HANG_S * 100 * 1000))
-    else:
-        monkeypatch.setattr(_net, "IDLE_S", HANG_S * 100)
+    from unittest.mock import patch
+
     s = serve(monkeypatch, sender)
     initial_step = caliper._CTL.n
     for step in range(5):
         caliper.step()
         caliper.series(float(step) * 0.25, "acc")
-    caliper.flush()
-
-    def pump_is_idle() -> bool:
-        return bool(s._idle if sender == "native" else s._pump_idle)
-
-    async def wait_pump_idle_and_drained() -> None:
-        loop = asyncio.get_running_loop()
-        end = loop.time() + HANG_S
-        while loop.time() < end:
-            if not s.ring.series["acc"].q and pump_is_idle():
-                return
-            await asyncio.sleep(_net.POLL_S)
-        raise AssertionError("pump did not drain initial series and return to idle")
+    release = threading.Event()
 
     async def go_stamped():
+        st = s.ring.series["acc"]
+        producer = s.producer
+        loop = asyncio.get_running_loop()
+        idle = asyncio.Event()
+        pending_at_join = loop.create_future()
+        hold_drain = False
+        real_drain = producer._pump_series
+        real_join = producer.join
+
+        def at_idle_wait():
+            nonlocal hold_drain
+            if (hold_drain or release.is_set() or st.q
+                    or not any(link.attached for link in producer.links)):
+                return
+            if s.stats()["series"].get(st.name) == 5:
+                hold_drain = True
+                loop.call_soon_threadsafe(idle.set)
+
+        def pump_series(state):
+            # A background pass can run before SUBSCRIBE reaches the producer.
+            if state is st and hold_drain and not release.is_set():
+                return False if sender == "native" else (False, False)
+            return real_drain(state)
+
+        def join(link, sub):
+            if sub.view == st.name and sub.sub == 1 and not release.is_set():
+                pending = len(st.q)
+                # The background pump and join run on the same sender thread.
+                release.set()
+                loop.call_soon_threadsafe(pending_at_join.set_result, pending)
+            return real_join(link, sub)
+
+        monkeypatch.setattr(producer, "_pump_series", pump_series)
+        monkeypatch.setattr(producer, "join", join)
+        if sender == "native":
+            nio_type = type(s.nio)
+            real_control = nio_type.control
+
+            def control(nio, timeout_ms):
+                if nio is s.nio and s._idle:
+                    at_idle_wait()
+                return real_control(nio, timeout_ms)
+
+            monkeypatch.setattr(nio_type, "control", control)
+        else:
+            wake_type = type(s._pump_wake)
+            real_wait = wake_type.wait
+
+            async def wait(wake, timeout=None):
+                if wake is s._pump_wake and s._pump_idle:
+                    at_idle_wait()
+                await real_wait(wake, timeout)
+
+            monkeypatch.setattr(wake_type, "wait", wait)
+
         url = s.stream_url
         async with connect(url, max_size=None, compression=None, ping_interval=None,
-                           close_timeout=1) as ws:
+                           open_timeout=None, close_timeout=None) as ws:
             await ws.send(w.encode(w.Hello("viewer", capabilities=[w.CAP_TIMELINES],
                                            software={"name": "test", "version": "0"})))
             while True:
-                m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
-                if isinstance(m, w.Ping):
+                m = w.decode(await ws.recv())
+                if type(m) is w.Ping:
                     await ws.send(w.encode(w.Pong(m.nonce)))
-                if isinstance(m, w.Views) and lists("acc")(m):
+                if isinstance(m, w.Views) and m.session == s.session and lists("acc")(m):
                     break
-            await wait_pump_idle_and_drained()
-            for step in range(5, 10):
-                caliper.step()
-                caliper.series(float(step) * 0.25, "acc")
-            assert len(s.ring.series["acc"].q) == 5
+            caliper.flush()
+
+            async def subscribe_after_idle():
+                await idle.wait()
+                for step in range(5, 10):
+                    caliper.step()
+                    with patch.object(s.ring, "_wake", wraps=s.ring._wake) as wake:
+                        caliper.series(float(step) * 0.25, "acc")
+                    wake.assert_not_called()
+                assert len(st.q) == 5
+                # The cutoff is calculated after the pending samples enter history.
+                await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
+                                                   data_view={"budget": {"max_backfill": 5}})))
+                assert await pending_at_join == 5
+
             async def receive(sub, first, end):
                 import numpy as np
 
                 samples = []
                 while first + len(samples) < end:
-                    m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
-                    if isinstance(m, w.Ping):
+                    m = w.decode(await ws.recv())
+                    if type(m) is w.Ping:
                         await ws.send(w.encode(w.Pong(m.nonce)))
                     if not isinstance(m, w.Series) or m.sub != sub:
                         continue
@@ -360,10 +470,10 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
                     samples.extend(vals)
                 return samples
 
-            # The cutoff is calculated after the pending samples enter history.
-            await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
-                                               data_view={"budget": {"max_backfill": 5}})))
-            assert await receive(1, 5, 10) == [float(i) * 0.25 for i in range(5, 10)]
+            # Keep the reader available for PING while the pump goes idle and joins.
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(subscribe_after_idle())
+                assert await receive(1, 5, 10) == [float(i) * 0.25 for i in range(5, 10)]
             await ws.send(w.encode(w.Subscribe(2, "acc", request_id=2)))
             retained = await receive(2, 0, 10)
 
@@ -375,6 +485,7 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     try:
         values = asyncio.run(go_stamped())
     finally:
+        release.set()
         s.close()
     assert values == [float(i) * 0.25 for i in range(11)]
 
@@ -436,12 +547,27 @@ def test_default_probe_column_replays_the_wire_window_after_rollover(sender, mon
         s.close()
 
 
-async def wait_for_subs(server, name, subs):
-    """The native sender can flush VIEW_REPLY before the pump joins the group."""
-    async def matched():
-        while {s.sub for _, _, _, s in server.ring.snapshot_subscriptions([name])} != subs:
-            await asyncio.sleep(_net.POLL_S)
-    await asyncio.wait_for(matched(), HANG_S)
+def subscription_waiter(monkeypatch, ring, name):
+    """Wait for a group change because VIEW_REPLY can arrive before the native pump joins."""
+    loop = asyncio.get_running_loop()
+    changed = asyncio.Event()
+    real = ring.changed
+
+    def notify_change():
+        real()
+        notify(loop, changed)
+
+    monkeypatch.setattr(ring, "changed", notify_change)
+
+    async def wait_for_subs(subs, viewer=None):
+        while {s.sub for _, _, _, s in ring.snapshot_subscriptions([name])} != subs:
+            if viewer is None:
+                await changed.wait()
+            else:
+                await viewer.wait(changed.wait())
+            changed.clear()
+
+    return wait_for_subs
 
 
 @pytest.mark.parametrize("sender", SENDERS)
@@ -462,11 +588,12 @@ def test_retained_snapshot_per_data_view_after_disconnect(sender, monkeypatch):
         assert isinstance(reply, w.ViewReply) and reply.sub == sub and reply.error is None
 
     async def go():
+        wait_for_subs = subscription_waiter(monkeypatch, server.ring, name)
         async with Viewer(server, capabilities=[w.CAP_TIMELINES]) as v:
             await v.next(w.Views, lists(name))
             await subscribe(v, 1, first)
             await subscribe(v, 2, second)
-            await wait_for_subs(server, name, {1, 2})
+            await wait_for_subs({1, 2}, v)
             for step in (0, 7):
                 rows.add_(1)
                 with server.ring.immediate_publish(step=step):
@@ -478,7 +605,7 @@ def test_retained_snapshot_per_data_view_after_disconnect(sender, monkeypatch):
                     assert m.stamp.array()[0] == step
                     assert (m.data.array() == rows.chunk(2)[m.sub - 1].numpy()).all()
 
-        await wait_for_subs(server, name, set())
+        await wait_for_subs(set())
         # The publisher can reuse its storage. No new update or model step follows.
         rows.fill_(-1)
         async with Viewer(server, capabilities=[w.CAP_TIMELINES]) as late:
@@ -504,9 +631,9 @@ def test_retained_snapshot_per_data_view_after_disconnect(sender, monkeypatch):
             caliper.offer(name, torch.zeros_like(rows), dims=("row", "col"))
             changed = await late.next(w.Views, lists(name, with_sources=True))
             assert entry(changed, name)["id"] != old_id
-            await wait_for_subs(server, name, set())
+            await wait_for_subs(set(), late)
             await subscribe(late, 6, first)
-            await wait_for_subs(server, name, {6})
+            await wait_for_subs({6}, late)
             with server.ring.immediate_publish(step=9):
                 assert caliper.update(name)
             fresh = await late.next(w.Snapshot)
@@ -533,21 +660,22 @@ def test_retained_snapshot_completes_after_subscription_replacement(sender, monk
     monkeypatch.setattr(Pending, "ready", lambda p: release.is_set() and ready(p))
 
     async def go():
+        wait_for_subs = subscription_waiter(monkeypatch, server.ring, name)
         async with Viewer(server) as v:
             await v.next(w.Views, lists(name))
             await v.send(w.Subscribe(1, name, request_id=1))
             await v.next(w.ViewReply)
-            await wait_for_subs(server, name, {1})
+            await wait_for_subs({1}, v)
             with server.ring.immediate_publish(step=0):
                 assert caliper.update(name)
             await v.send(w.Unsubscribe(1))
-            await wait_for_subs(server, name, set())
+            await wait_for_subs(set(), v)
             if replace_source:
                 caliper.offer(name, torch.full((1, 2), 2.0))
                 await v.next(w.Views, lists(name, with_sources=True))
             await v.send(w.Subscribe(2, name, request_id=2))
             await v.next(w.ViewReply)
-            await wait_for_subs(server, name, {2})
+            await wait_for_subs({2}, v)
             if replace_source:
                 with server.ring.immediate_publish(step=1):
                     assert caliper.update(name)

@@ -47,7 +47,7 @@ const char* chat_action_label(ChatAction action) {
     return "";
 }
 
-const char* chat_action_key(ChatAction action) { return action == ChatAction::send ? "\xE2\x8F\x8E" : ""; }   // ⏎
+const char* chat_action_key(ChatAction action) { return action == ChatAction::send ? "Enter" : ""; }
 
 ChatAction chat_input_action(ChatState state) {
     return state == ChatState::running || state == ChatState::cancelling ? ChatAction::cancel : ChatAction::send;
@@ -130,36 +130,32 @@ int resize_callback(ImGuiInputTextCallbackData* data) {
     return 0;
 }
 
-// The house's buttons: an outlined key button on a square plate, the primary in the text colour.
-bool house_button(const char* id, ImRect b, const std::string& label, const char* key, bool primary, bool keys,
+// An outlined action button. The primary outline uses the text color.
+bool house_button(const char* id, ImRect b, const std::string& label, const char* shortcut, bool primary, bool show_shortcut,
                   const BlueprintLook& L, bool enabled = true) {
     const float s = L.text_scale;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::SetCursorScreenPos(b.Min);
     const bool clicked = ImGui::InvisibleButton(id, b.GetSize()) && enabled;
     const bool hovered = enabled && ImGui::IsItemHovered(), held = enabled && ImGui::IsItemActive();
-    ImU32 outline = primary ? L.text : L.rule, fill = 0, key_ink = primary ? L.accent : L.secondary, ink = L.text;
+    ImU32 outline = primary ? L.text : L.rule, fill = 0, ink = L.text;
     if (!enabled) {
         outline = L.rule_faint;
-        key_ink = ink = L.faint;
+        ink = L.faint;
     } else if (held && hovered) {
         fill = L.text;
         outline = fill;
-        key_ink = ink = L.deep;
+        ink = L.deep;
     } else if (hovered) {
         fill = L.plate_hover;
-        key_ink = L.accent;
     }
     if (fill) dl->AddRectFilled(b.Min, b.Max, fill);
     dl->AddRect(b.Min, b.Max, outline, 0.0f, 0, 1.0f);
-    const float ui_h = extent(L.ui, L.ui_size, "Ag").y, mono_h = extent(L.mono, L.mono_size, "Ag").y;
-    float x = b.Min.x + std::round(8.0f * s);
-    if (keys && key && key[0]) {
-        draw_str(dl, L.mono, L.mono_size, v2(x, b.Min.y + (b.GetHeight() - mono_h) * 0.5f), key_ink, key);
-        x += extent(L.mono, L.mono_size, key).x + std::round(6.0f * s);
-    }
+    const float ui_h = extent(L.ui, L.ui_size, "Ag").y;
+    const float x = b.Min.x + std::round(8.0f * s);
     draw_str(dl, L.ui, L.ui_size, v2(x, b.Min.y + (b.GetHeight() - ui_h) * 0.5f), ink,
          fit(L.ui, L.ui_size, label, b.Max.x - x - std::round(4.0f * s)));
+    if (enabled && show_shortcut) sternbild::item_help(shortcut);
     return clicked;
 }
 
@@ -170,6 +166,43 @@ float draw_tag(ImDrawList* dl, const BlueprintLook& L, ImVec2 p, float line_h, I
     sternbild::text_tracked(dl, L.ui, L.small_size, v2(std::round(p.x), std::round(p.y + (line_h - h) * 0.5f)), c, t.c_str(),
                             tracking);
     return sternbild::text_tracked_width(L.ui, L.small_size, t.c_str(), tracking);
+}
+
+const std::string* draw_starter_questions(ImDrawList* dl, const BlueprintLook& L, const ChatLayoutMetrics& m,
+                                          ImVec2 p, float available_width) {
+    if (available_width <= 2.0f * m.button_pad) return nullptr;
+
+    static const std::string hint = "Choose a question to start a draft.";
+    static const std::string questions[] = {
+        "What do these values mean?",
+        "Which controls change this view?",
+        "What should I watch during training?",
+    };
+    const ImU32 teal = sternbild::tokens::data::verdigris.imu32;
+    draw_str(dl, L.ui, L.ui_size, p, teal, hint, available_width);
+    p.y += extent(L.ui, L.ui_size, hint, available_width).y + m.gap;
+
+    float label_width = 0.0f;
+    for (const std::string& question : questions)
+        label_width = std::max(label_width, extent(L.ui, L.ui_size, question).x);
+    const float width = std::min(available_width, std::ceil(label_width) + 2.0f * m.button_pad);
+    const float wrap = width - 2.0f * m.button_pad;
+    const std::string* selected = nullptr;
+    for (const std::string& question : questions) {
+        const float label_height = extent(L.ui, L.ui_size, question, wrap).y;
+        const float height = std::max(m.button, label_height + m.gap);
+        const ImVec2 size = v2(width, height);
+        const ImVec2 end = v2(p.x + size.x, p.y + size.y);
+        ImGui::SetCursorScreenPos(p);
+        if (ImGui::InvisibleButton(question.c_str(), size)) selected = &question;
+        const bool hovered = ImGui::IsItemHovered();
+        dl->AddRectFilled(p, end, hovered ? L.plate_hover : L.plate);
+        dl->AddRect(p, end, hovered ? sternbild::tokens::role::accent_hover.imu32 : L.accent);
+        draw_str(dl, L.ui, L.ui_size, v2(p.x + m.button_pad, p.y + (height - label_height) * 0.5f), L.text,
+                 question, wrap);
+        p.y = end.y + m.gap;
+    }
+    return selected;
 }
 
 // The mark of a tool call's or a plan entry's status.
@@ -221,7 +254,6 @@ ChatMeasure chat_view_measure(const BlueprintLook& look) {
     return [L = look, tracking](const std::string& t, ChatFont font) {
         switch (font) {
             case ChatFont::label: return extent(L.ui, L.ui_size, t).x;
-            case ChatFont::key:
             case ChatFont::mono: return extent(L.mono, L.mono_size, t).x;
             case ChatFont::tag: return sternbild::text_tracked_width(L.ui, L.small_size, t.c_str(), tracking);
         }
@@ -324,8 +356,7 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
         for (size_t i = 0; i < lay.header_buttons.size() && i < in.header_actions.size(); ++i) {
             const ChatAction a = in.header_actions[i];
             const std::string id = std::string("##chat.header.") + chat_action_label(a);
-            if (house_button(id.c_str(), rr(lay.header_buttons[i]), chat_action_label(a), chat_action_key(a), false,
-                             lay.keys, L))
+            if (house_button(id.c_str(), rr(lay.header_buttons[i]), chat_action_label(a), "", false, false, L))
                 act(a, actions);
         }
     }
@@ -380,6 +411,13 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
     }
 
     // ---- the conversation
+    const auto can_offer_starters = [&] {
+        const ChatState state = src.state();
+        return parts_.agents && (state == ChatState::idle || state == ChatState::ready) && src.items().empty() &&
+               text_.empty() && (!parts_.faults || src.faults().empty()) &&
+               (!parts_.draft || (!src.draft_blocks() && src.draft_chips().empty())) && src.agents().has_agent;
+    };
+    const std::string* starter = nullptr;
     const ImRect conv = rr(lay.conversation);
     if (conv.GetHeight() > 1.0f && conv.GetWidth() > 1.0f) {
         ImGui::SetCursorScreenPos(conv.Min);
@@ -825,6 +863,10 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
             }
             drawn_items_ = items.size();
             follow_ = at_bottom;
+            if (can_offer_starters()) {
+                const float available_width = ImGui::GetContentRegionAvail().x - 2.0f * pad;
+                starter = draw_starter_questions(cdl, L, m, v2(x_left, ImGui::GetCursorScreenPos().y), available_width);
+            }
         }
         ImGui::EndChild();
         ImGui::PopStyleColor(2);
@@ -923,9 +965,11 @@ void ChatView::draw(const ImRect& pane_rect, const BlueprintLook& L, const ChatV
             enabled = usable && (!trimmed(text_).empty() || (parts_.draft && src.draft_blocks())) &&
                       src.state() != ChatState::starting;
         if (house_button("##chat.send", rr(lay.send), chat_action_label(a), chat_action_key(a), a == ChatAction::send,
-                         lay.keys, L, enabled))
+                         a == ChatAction::send, L, enabled))
             act(a, actions);
     }
+    // Apply the click after the composer handles this frame's input and Send action.
+    if (starter && !input_active_ && can_offer_starters()) set_text(*starter);
     dl->PopClipRect();
 
     // ---- Caliper's mode menu: the three modes, and Allow all under a rule

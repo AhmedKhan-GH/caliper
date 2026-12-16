@@ -627,6 +627,64 @@ test.describe('browser WebAudio playback and Luau audio bridge', () => {
     }
   });
 
+  test('Audio Seeks Across Browser Slices and Stop', async ({ page }, info) => {
+    test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
+    if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
+      appSideMissing(info, `needs the WebAssembly views in ${WASM}`);
+    }
+    test.setTimeout(120_000);
+    const consoleLines: string[] = [];
+    page.on('console', (m) => consoleLines.push(m.text()));
+    // Cross the synchronous VM step guard after the first seek. Stop the next draw mid-seek.
+    const script = `--!strict
+local sent = false
+return { draw = function(_ctx: UiContext): ()
+    ui.button("Speech")
+    if audio.duration("speech_audio") == 0 then return end
+    if sent then
+        audio.seek(0.75)
+        while true do end
+    end
+    audio.seek(0.25)
+    local total = 0
+    for _i = 1, 16000001 do total += 1 end
+    state.set("iterations", total)
+    state.set("seek_position", audio.position())
+    sent = true
+end }
+`;
+    await mockAudioApp(page, {
+      instrumentId: 'audio_slices', panelId: 'speech', script, sessionAudio: true,
+      clips: [{ source: 'speech_audio', step: 1, generation: 1, sampleRate: 16000,
+        channels: 1, frames: 16000, pcm: makeQuietSinePcm(16000, 1, 16000, 440) }],
+      initialSteps: [1],
+    });
+    await page.goto(`${ORIGIN}/v0/blueprint?token=${TOKEN}&instrument=audio_slices&audio=1`);
+    const held = await waitUiStats(page, 'speech',
+      (s) => s.state === 'held' && s.stateValues.iterations === 16_000_001, consoleLines);
+    expect(held.stateValues.seek_position).toBe(0.25);
+    const position = () => page.evaluate(() =>
+      (window as unknown as { caliperBlueprint: { debugState(): { audio: { position_s: number } } } })
+        .caliperBlueprint.debugState().audio.position_s,
+    );
+    expect(await position()).toBe(0.25);
+
+    const stop = held.widgets.find((w) => w.kind === 'button' && w.label === 'Stop');
+    expect(stop).toBeDefined();
+    const [x, y, w, h] = stop!.rect;
+    const box = await canvasOrigin(page, 'speech');
+    const nextFrame = () => page.evaluate(() => new Promise<void>((done) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => done()));
+    }));
+    await page.mouse.move(box.left + x + w / 2, box.top + y + h / 2);
+    await nextFrame();
+    await page.mouse.down();
+    await nextFrame();
+    await page.mouse.up();
+    await waitUiStats(page, 'speech', (s) => s.state === 'stopped', consoleLines);
+    expect(await position()).toBe(0.25);
+  });
+
   test('enabled playback fetches Bearer /v0/audio, advances playhead monotonically, pins live cursor, scrubs via canvas.drag, pauses, and resets on step change', async ({ page }, info) => {
     test.skip(info.project.name === 'canvas2d', 'UI pieces draw with WebGPU');
     if (!VIEWS_FILES.every((f) => fs.existsSync(path.join(WASM, f)))) {
@@ -741,7 +799,9 @@ test.describe('browser WebAudio playback and Luau audio bridge', () => {
     );
     const pausedPos = Number(paused.stateValues.audio_pos);
     expect(pausedPos).toBeGreaterThan(0.02);
-    const steady = await waitUiStats(page, 'speech', (s) => s.frames >= paused.frames + 3, consoleLines);
+    // A held draw exposes only Stop. Read the timeline from a complete frame.
+    const steady = await waitUiStats(page, 'speech',
+      (s) => s.state === 'ready' && s.frames >= paused.frames + 3, consoleLines);
     expect(steady.stateValues.audio_playing).toBe(false);
     expect(Math.abs(Number(steady.stateValues.audio_pos) - pausedPos)).toBeLessThan(1e-4);
 
