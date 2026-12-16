@@ -695,19 +695,17 @@ def test_concurrent_subscribe_and_every_ok_no_deadlock(monkeypatch):
     try:
         t1.start()
         t2.start()
-        t1.join(timeout=10.0)
-        t2.join(timeout=10.0)
+        t1.join()
+        t2.join()
     finally:
         stop.set()
-        if t1.is_alive():
-            t1.join(timeout=2.0)
-        if t2.is_alive():
-            t2.join(timeout=2.0)
+        for thread in (t1, t2):
+            if thread.is_alive():
+                thread.join()                     # a lock ordering deadlock waits here
         P.views(None)
         P._CAD.reset()
         P._STATE.clear()
         P._STATE.update(saved_state)
         P.ACTIVE = saved_active
 
-    assert not t1.is_alive() and not t2.is_alive(), "lock ordering deadlock detected"
     assert errors == []

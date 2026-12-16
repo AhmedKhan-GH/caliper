@@ -2,7 +2,9 @@
 
 import faulthandler
 import os
+import sys
 import threading
+import traceback
 
 import pytest
 
@@ -20,6 +22,11 @@ def pytest_runtest_protocol(item):
             faulthandler.cancel_dump_traceback_later()
             output.write(f"\nTest {item.nodeid} is still active.\n".encode())
             faulthandler.dump_traceback(file=output, all_threads=True)
+            # A cleanup that waits after a failed check runs while that failure is handled.
+            for ident, exc in sys._current_exceptions().items():
+                if exc is not None:
+                    output.write(f"\nThread 0x{ident:016x} handles this exception:\n".encode())
+                    output.write("".join(traceback.format_exception(exc)).encode())
 
         notice = threading.Timer(_NOTICE_SECONDS, report)
         notice.daemon = True
