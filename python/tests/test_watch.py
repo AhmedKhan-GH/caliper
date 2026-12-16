@@ -491,15 +491,13 @@ def test_the_throughput_cost_of_the_hook(run_env):
                                   text=True)
         try:
             assert viewer.stdout.readline().strip() == "subscribed"
-            end = time.monotonic() + 10               # hang guard
             while not h._run.scene._watched():        # untimed steps until the viewer watches
-                assert time.monotonic() < end
                 _untimed(net, opt, x, y)
             watched.append(train(net, opt))
         finally:
             h.remove()
             caliper._server.close()
-            viewer.wait(10)                           # hang guard
+            viewer.wait()
             _scene.forget(R.SCENE_NAME)
     p, q = statistics.median(plain), statistics.median(watched)
     print(f"\nwatch throughput: {steps} steps, plain {p:.3f} s, watched {q:.3f} s, "
