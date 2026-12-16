@@ -598,28 +598,32 @@ def test_handshake_timeout_4003(mode, monkeypatch):
                            close_timeout=None, ping_interval=None) as ws:
             with pytest.raises(ConnectionClosed):
                 await ws.recv()
-            return ws.close_code
+            return ws.close_code, ws.close_reason
     try:
-        assert run(go()) == w.CLOSE_HANDSHAKE_TIMEOUT
+        assert run(go()) == (w.CLOSE_HANDSHAKE_TIMEOUT, "The peer did not complete the handshake.")
     finally:
         server.close()
 
 
-def test_idle_ping_then_4004(mode, monkeypatch):
+@pytest.mark.parametrize("wrong_nonce", [False, True], ids=["no-reply", "wrong-nonce"])
+def test_only_matching_pong_keeps_the_connection(mode, monkeypatch, wrong_nonce):
     monkeypatch.setattr(w, "PING_INTERVAL_MS", 1000)
-    monkeypatch.setattr(w, "IDLE_TIMEOUT_MS", 3000)
+    monkeypatch.setattr(w, "PONG_TIMEOUT_MS", 3000)
     server = caliper.serve()
 
     async def go():
         async with Client(server, answer_ping=False) as c:
-            ping = await c.expect(w.Ping)
-            assert isinstance(ping.nonce, int)
+            first = await c.expect(w.Ping)
+            await c.send(w.Pong(first.nonce))
+            second = await c.expect(w.Ping)
+            assert second.nonce != first.nonce
+            if wrong_nonce:
+                await c.send(w.Pong(first.nonce))
             with pytest.raises(ConnectionClosed):
-                while True:
-                    await c.ws.recv()
-            return c.ws.close_code
+                await c.expect(w.Ping)
+            return c.ws.close_code, c.ws.close_reason
     try:
-        assert run(go()) == w.CLOSE_IDLE_TIMEOUT
+        assert run(go()) == (w.CLOSE_IDLE_TIMEOUT, "The peer did not answer the ping.")
     finally:
         server.close()
 

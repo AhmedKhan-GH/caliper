@@ -6,6 +6,7 @@
 #include <doctest/doctest.h>
 
 #include "net/net_sender.h"
+#include "net/peer_heartbeat.h"
 #include "net/sha1.h"
 #include "net/ws.h"
 
@@ -386,6 +387,55 @@ TEST_CASE("net/ws: the server closes with a code; ping and pong; shutdown says g
     bool server_closed = false;
     for (const auto& e : fin) server_closed |= e.type == Type::Closed;
     CHECK(server_closed);
+}
+
+TEST_CASE("net/ws: a heartbeat deadline waits for its frame to leave the queue") {
+    const Options options;
+    Pair pair(options, options);
+    const auto payload = std::make_shared<const Bytes>(pattern(options.max_message_bytes, 17));
+    REQUIRE(pair.server.send(pair.conn, payload));
+
+    PeerHeartbeat heartbeat;
+    heartbeat.start(0, CALIPER_NET_PING_INTERVAL_MS);
+    REQUIRE(heartbeat.due(CALIPER_NET_PING_INTERVAL_MS));
+    std::shared_ptr<SendReceipt> ping_sent;
+    heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {
+        ping_sent = receipt;
+        return pair.server.send(pair.conn, std::move(frame), receipt);
+    });
+    REQUIRE(ping_sent);
+    pair.server.poll(0);
+    REQUIRE(pair.server.queued_bytes(pair.conn) > 0);
+    CHECK_FALSE(ping_sent->sent_ms().has_value());
+    CHECK_FALSE(heartbeat.expired(CALIPER_NET_PING_INTERVAL_MS + CALIPER_NET_PONG_TIMEOUT_MS,
+                                  CALIPER_NET_PONG_TIMEOUT_MS));
+
+    const Event* message = nullptr;
+    REQUIRE(pair.pump.until([&] {
+        for (const Event& e : pair.pump.cev[0]) {
+            if (e.type == Type::Closed) return true;
+            if (e.type == Type::Message && e.data.size() != payload->size()) {
+                message = &e;
+                return true;
+            }
+        }
+        return false;
+    }));
+    REQUIRE(message != nullptr);
+    REQUIRE(ping_sent->sent_ms().has_value());
+    wire::Message decoded;
+    REQUIRE(wire::decode(message->data.data(), message->data.size(), &decoded).ok());
+    const auto* ping = std::get_if<wire::Ping>(&decoded);
+    REQUIRE(ping != nullptr);
+    const uint64_t sent = *ping_sent->sent_ms();
+    const uint64_t deadline = sent + CALIPER_NET_PONG_TIMEOUT_MS;
+
+    CHECK_FALSE(heartbeat.expired(deadline - 1, CALIPER_NET_PONG_TIMEOUT_MS));
+    CHECK_FALSE(heartbeat.pong(ping->nonce + 1, CALIPER_NET_PING_INTERVAL_MS).has_value());
+    CHECK(heartbeat.expired(deadline, CALIPER_NET_PONG_TIMEOUT_MS));
+    CHECK(heartbeat.pong(ping->nonce, CALIPER_NET_PING_INTERVAL_MS).has_value());
+    CHECK_FALSE(heartbeat.expired(deadline, CALIPER_NET_PONG_TIMEOUT_MS));
+    CHECK(heartbeat.due(sent + CALIPER_NET_PING_INTERVAL_MS));
 }
 
 TEST_CASE("net/ws: close preserves queued messages in both directions") {
