@@ -1113,15 +1113,17 @@ std::unique_ptr<Source> open_shm_source(const std::string& session, void* mtl_de
 
 #ifdef __linux__
 std::unique_ptr<Source> open_cuda_source(const std::string& session, const std::string& file,
-                                         std::string* error) {
+                                         std::string* error, OpenFail* why) {
+    if (why) *why = OpenFail::Refused;
     SessionFile owner;
     if (!read_session_file(file, &owner)) {
         *error = "CUDA reads require the live session file";
         return {};
     }
-    auto source = open_shm_source(session, nullptr, error, nullptr);
+    auto source = open_shm_source(session, nullptr, error, why);
     if (!source) return {};
     if (!static_cast<ShmSource&>(*source).enable_cuda(owner)) {
+        if (why) *why = OpenFail::Refused;
         *error = "session file does not identify the live producer";
         return {};
     }

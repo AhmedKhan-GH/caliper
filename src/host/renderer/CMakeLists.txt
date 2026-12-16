@@ -22,6 +22,32 @@ if(BUILD_TESTS AND USE_CUDA AND TARGET CUDA::cudart AND CALIPER_TEST_VULKAN_CUDA
     endif()
 endif()
 
+# The producer wheel and the session reader do not link GLFW or ImGui.
+if(NOT SKBUILD)
+    add_library(caliper_vulkan_backend STATIC
+        linux_vulkan.cpp
+        vulkan_display.cpp
+        ${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_vulkan.cpp)
+    target_compile_definitions(caliper_vulkan_backend
+        PUBLIC CALIPER_HAVE_VULKAN=1
+        PRIVATE IMGUI_IMPL_VULKAN_USE_VOLK)
+    target_link_libraries(caliper_vulkan_backend
+        PUBLIC caliper_vulkan_slot
+        PRIVATE caliper_cuda_storage caliper_tensor_bridge caliper::ui_stack imgui_backends glfw)
+    target_include_directories(caliper_vulkan_backend PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    set_target_properties(caliper_vulkan_backend PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+    # Only the Metal storage implementation needs Objective-C++.
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../live/live_net_source.mm"
+        TARGET_DIRECTORY libcaliper PROPERTIES LANGUAGE CXX)
+    target_sources(libcaliper PRIVATE
+        ../live/live_attach.cpp
+        ../live/live_core.cpp
+        ../live/live_net_source.mm
+        ../live/live_vulkan.cpp)
+    target_link_libraries(libcaliper PUBLIC caliper_vulkan_backend)
+endif()
+
 if(BUILD_TESTS AND CALIPER_TEST_VULKAN_CUDA AND TARGET caliper::wgsl)
     add_executable(caliper_vulkan_graphics_tests ${CMAKE_SOURCE_DIR}/tests/gfx/vulkan_graphics.cpp)
     target_link_libraries(caliper_vulkan_graphics_tests PRIVATE

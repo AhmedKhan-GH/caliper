@@ -26,6 +26,9 @@
 #include <imgui.h>
 
 #include "embed_core.h"
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+#include "renderer/linux_vulkan.h"
+#endif
 #include "host_services.h"   // services_bridge
 #include "render_stats.h"    // copy counters
 #include "renderer/host_renderer.h"
@@ -159,6 +162,12 @@ TensorView* find_view(CaliperCore* core, const char* name) {
 // zero). The bridge may be null only if no renderer is bound — then the
 // renderer is gone and its tables went with it.
 void release_view(TensorBridge* b, TensorView& v) {
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+    if (v.slot) {
+        v.tex = 0;
+        v.slot.reset();
+    }
+#endif
     if (b) {
         if (v.tex)   b->release_texture(v.tex);
         if (v.alloc) b->release_allocation(v.alloc);
@@ -235,6 +244,12 @@ void caliper_embed_views_draw(CaliperCore* core) {
     const ImDrawCallback linear  = pio.DrawCallback_SetSamplerLinear;
 
     for (auto& v : core->views) {
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+        if (v.slot) {
+            auto* renderer = static_cast<LinuxVulkanRenderer*>(core->renderer.get());
+            v.tex = renderer->sample(v.slot->texture(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, v.slot);
+        }
+#endif
         if (!v.tex) continue;
         // Logical size at which one texel covers one PHYSICAL pixel.
         const ImVec2 img((float)v.w / core->scale, (float)v.h / core->scale);
@@ -399,7 +414,11 @@ int caliper_core_view_tensor(CaliperCore* core, const CaliperViewDesc* desc) {
     const float   vmax = mapped ? desc->vmax : 1.0f;
 
     TensorView* v = find_view(core, name.c_str());
-    const bool need_create = !v || v->mapped != mapped || v->w != (int)W ||
+    const bool need_create = !v ||
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+                             v->slot ||
+#endif
+                             v->mapped != mapped || v->w != (int)W ||
                              v->h != (int)H;
     bridge_clear_last_reject();
     // Copies the bridge makes for this update (a CPU tensor's staged upload)
@@ -486,6 +505,10 @@ int caliper_core_view_tensor(CaliperCore* core, const CaliperViewDesc* desc) {
         core->views.emplace_back();
         v = &core->views.back();
         v->name = name;
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+    } else if (v->slot) {
+        v->slot.reset();
+#endif
     } else if (need_create && v->tex && v->tex != tex) {
         bridge->release_texture(v->tex);
     }

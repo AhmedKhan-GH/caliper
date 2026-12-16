@@ -32,7 +32,7 @@ struct CudaRead {
 // PID, start time and boot. The test compares stored values only. Only a
 // series still uses Source::take on this source.
 std::unique_ptr<Source> open_cuda_source(const std::string& session, const std::string& file,
-                                         std::string* error);
+                                         std::string* error, OpenFail* why = nullptr);
 
 // Enqueue all reads in submit on the supplied non-default stream. Keep its
 // context current and its resources alive through completion. The spans stay
