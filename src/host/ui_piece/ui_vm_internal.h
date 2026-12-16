@@ -162,6 +162,7 @@ struct UiVm::Impl {
     std::unordered_map<std::string, CachedCanvasHit> staged_canvas_hits;
     UiAnimTable anim;
     UiGestureStore gestures;
+    std::uint64_t pen_epoch = 0;
     int table_depth = 0;
     int tab_bar_depth = 0;
     int tab_item_depth = 0;

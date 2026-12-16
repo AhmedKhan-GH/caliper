@@ -40,7 +40,10 @@ wire::Sessions Hub::Impl::sessions_msg() {
         e.set("state", s->live ? CALIPER_NET_SESSION_LIVE : CALIPER_NET_SESSION_ENDED);
         e.set("views", (uint64_t)s->views.size());
         Json caps = Json::array();
-        for (const auto& x : s->capabilities) caps.push(x);
+        for (const auto& x : s->capabilities) {
+            if (x != CALIPER_NET_CAP_EVAL_FULL_OCCLUDE || (s->live && s->eval_full_occlude_cap))
+                caps.push(x);
+        }
         e.set("capabilities", caps);
         list.push(e);
     }
@@ -127,6 +130,7 @@ void Hub::Impl::detach_all(Peer& p) {
     p.sending_scene.clear();
     // The views, controls, state, selections and draw halves of the session it leaves are not sent.
     p.pending_views = false;
+    p.sent_views_revision = 0;
     p.pending_controls.reset();
     p.sent_points_rev = 0;
     p.pending_controls_rev = 0;
@@ -138,7 +142,22 @@ void Hub::Impl::detach_all(Peer& p) {
     stop_sending_resource(p);
     drop_held_controls(p);
     auto it = sessions.find(p.attached);
-    if (it != sessions.end()) it->second.viewers.erase(p.conn);
+    if (it != sessions.end()) {
+        it->second.viewers.erase(p.conn);
+        for (auto& offer : it->second.paired_views) offer.second.erase(p.conn);
+        it->second.evaluation_replies_waiting -= p.evaluation_replies.size();
+        auto& routes = it->second.routes;
+        for (auto rt = routes.begin(); rt != routes.end();) {
+            if (rt->second.viewer == p.conn && !rt->second.evaluation_view.empty()) {
+                rt = routes.erase(rt);
+                --p.controls_waiting;
+            } else {
+                ++rt;
+            }
+        }
+    }
+    p.controls_waiting -= p.evaluation_replies.size();
+    p.evaluation_replies.clear();
     p.attached.clear();
 }
 
@@ -349,7 +368,8 @@ void Hub::Impl::fail_waiter(Session& s, const std::string& view, const Waiter& w
     Peer* p = nullptr;
     if (!waiter_valid(s, w, &p)) return;
     if (!w.view_request) p->pending_sub.erase(w.sub);
-    reply_error(p->conn, w.request_id, w.sub, view, code, text);
+    const bool required = p->cap_eval_full_occlude && is_owned_single_eval(view);
+    reply_error(p->conn, w.request_id, w.sub, view, code, text, required);
 }
 
 // Puts a viewer subscription on a channel.
@@ -418,7 +438,9 @@ void Hub::Impl::serve_waiter(Session& s, Channel& ch, const Waiter& w) {
         v.view = ch.view;
         v.ticket = w.ticket;
         v.rate = w.rate;
-        reply_ok(p->conn, w.request_id, w.sub, ch.view, ch.resolved);
+        const bool required = p->cap_eval_full_occlude && is_owned_single_eval(ch.view);
+        reply_ok(p->conn, w.request_id, w.sub, ch.view, ch.resolved, required);
+        if (required && p->closing) return;
         VSub& in = p->subs[w.sub] = v;
         join(s, *p, in, ch);
     } else {
@@ -655,9 +677,10 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         send(p.conn, e);
         return;
     }
+    const bool full_occlusion = wire::is_full_occlusion_request(ctl.interpretation);
     auto refuse = [&](const char* code, const std::string& text) {
         ++c.controls_refused;
-        control_error(p, ctl.request_id, ctl.op, ctl.name, code, text);
+        control_error(p, ctl.request_id, ctl.op, ctl.name, code, text, full_occlusion);
     };
     const auto* method = ctl.interpretation.find("method");
     const bool read = ctl.op == CALIPER_NET_OP_INTERPRET && method && method->is_string() &&
@@ -684,6 +707,10 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         refuse(caliper_codes::kInterpretUnsupported, "Both peers must announce interpretation.");
         return;
     }
+    if (full_occlusion && !(p.cap_eval_full_occlude && s->eval_full_occlude_cap)) {
+        refuse(caliper_codes::kInterpretUnsupported, "Both peers must announce eval_full_occlude.");
+        return;
+    }
     if (!s->controls_cap) {
         refuse(CALIPER_NET_ERR_UNSUPPORTED, "the producer of session " + s->id + " does not take controls");
         return;
@@ -702,7 +729,7 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
                    : "a viewer announces the capability 'interventions' before it sends intervene");
         return;
     }
-    if (p.controls_waiting >= kMaxControlsWaiting || s->routes.size() >= kMaxRoutes) {
+    if (p.controls_waiting >= kMaxControlsWaiting || s->routes.size() + s->evaluation_replies_waiting >= kMaxRoutes) {
         refuse(CALIPER_NET_ERR_LIMIT, "too many controls wait for the producer's answer");
         return;
     }
@@ -717,6 +744,11 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
     route.op = ctl.op;
     route.name = ctl.name;
     route.deadline_ms = monotonic_ms() + kReplyWaitMs;
+    if (full_occlusion) {
+        const auto& params = *ctl.interpretation.find("params");
+        route.evaluation_view = kOwnedSingleEvalPrefix + params.find("key")->as_string();
+        route.evaluation_id = params.find("eval_id")->as_string();
+    }
     wire::Control fwd = ctl;   // only the keys of its op; never `args`
     fwd.request_id = up;
     std::vector<uint8_t> b;
@@ -726,7 +758,11 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         refuse(CALIPER_NET_ERR_LIMIT, "the producer send queue is busy; try again");
         return;
     }
-    s->routes[up] = route;
+    if (full_occlusion) {
+        auto offer = s->paired_views.find(route.evaluation_view);
+        if (offer != s->paired_views.end()) offer->second.erase(p.conn);
+    }
+    s->routes[up] = std::move(route);
     ++p.controls_waiting;
     ++c.controls_forwarded;
 }
@@ -819,11 +855,12 @@ void Hub::Impl::answer_route(const ControlRoute& r, const char* code, const std:
     if (pt == peers.end()) return;
     if (pt->second.controls_waiting) --pt->second.controls_waiting;
     if (pt->second.closing) return;
-    control_error(pt->second, r.request_id, r.op, r.name, code, text);
+    control_error(pt->second, r.request_id, r.op, r.name, code, text, !r.evaluation_view.empty());
 }
 
 void Hub::Impl::control_error(Peer& p, uint32_t request_id, const std::string& op,
-                              const std::optional<std::string>& name, const char* code, const std::string& text) {
+                              const std::optional<std::string>& name, const char* code, const std::string& text,
+                              bool required) {
     wire::ControlReply r;
     r.request_id = request_id;
     r.op = op;
@@ -833,7 +870,8 @@ void Hub::Impl::control_error(Peer& p, uint32_t request_id, const std::string& o
     e.set("code", code);
     e.set("message", text.substr(0, CALIPER_NET_TEXT_MAX));
     r.error = e;
-    send(p.conn, r);
+    if (required) send_required(p.conn, r);
+    else send(p.conn, r);
 }
 
 void Hub::Impl::on_viewer_message(Peer& p, const wire::DecodeResult& r, wire::Message& m) {

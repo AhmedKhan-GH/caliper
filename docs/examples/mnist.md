@@ -196,9 +196,17 @@ python -m caliper.examples.mnist --mode app
 caliper --workspace examples/mnist
 ```
 
-Open **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`) to draw or erase a digit on the 28 by 28 pad (`digit_draw_pad@5`). The pad centers each stamp. It sends a centered copy of the ink to the model and keeps the original ink under the pointer. Select **Center** to move the ink to the center of the pad. Three panels (`conv_layer_maps@3`, `pool_and_channel_detail@3`, and `dense_layer_response@3`) show the model activations. The Evidence panel (`stroke_evidence@2`) maps how a gray square changes class probabilities across the digit.
+Open **Stroke Evidence** (`examples/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml`) to draw or erase a digit in **Digit Canvas** (`digit_draw_pad@6`). The 28 by 28 pixel pad centers each stamp. The pad sends a centered copy of the ink to the model and keeps the original ink under the pointer. Select **Center** to move the ink to the center of the pad.
 
-The prediction, activations, and evidence change together when the matching replies arrive. A thin bar marks an update while the current result stays visible. Move the cursor to see a recorded result. If the cursor has no matching result, the panels show a message and mark any result still on screen as previous. The prediction and map each show their original model step. In a held view, **Square** shows the recorded size, and you can select a class bar to view that class without another model request.
+Three panels show the model activations with `conv_layer_maps@4`, `pool_and_channel_detail@4`, and `dense_layer_response@4`. The evidence map (`stroke_evidence@3`) shows the probability of the selected class at each position of a gray square. Its thumbnail shows the input that the model received. The filter inset shows its own model step when the filter is available.
+
+One model request supplies the prediction, activations, and evidence for the same step during training and after the run finishes. A thin bar marks an update while the last complete result stays visible. The pad keeps the latest ink for the next request.
+
+Live evaluation requires `eval_full_occlude` support from the model and the connection. If support is absent, Caliper App keeps the ink and shows “This model cannot show live stroke evidence. Your drawing is still here.”
+
+Move the cursor to see the latest complete result at or before its step. The blueprint uses `history = 64` for each evaluation source. A new complete result at the same step replaces the earlier one. If no result is available at the cursor, the panels show a message and mark any visible result as previous. Legacy recordings use a separate scores reply that matches the full reply by its parent ID. The prediction and map in those recordings show their original model steps.
+
+In a held or read-only view, **Square** shows the size from the displayed result. Select a class bar to change the target locally. This action uses the current result and needs no model request.
 
 ## Decision Boundary
 
@@ -307,7 +315,7 @@ During the agent intervention, watch the confusion matrix diagonal and off-diago
 | `conv1#3` toggle | `caliper.watch` intervention | Zeros filter `3` during forward passes. Shifts per-digit accuracy and recovers after clearance. |
 | `class_projection` | `mnist_class_axes@8` (`ui`) | 2-D projection of class scores (`points@1`), optional digit trail (`lines@1`), class-axis handles, and separation caption. |
 | `digit_inspector` | `mnist_digit_inspector@5` (`ui`) | Stitched `28x28` digit (`ui.image`), class output bars, clickable `10x10` confusion matrix, and cursor-linked metric traces. |
-| Stroke Evidence | `digit_draw_pad@5`, `conv_layer_maps@3`, `pool_and_channel_detail@3`, `dense_layer_response@3`, `stroke_evidence@2` (`run.eval`) | Digit pad, model activations, class probabilities, and occlusion evidence. Scrub to a recorded result. |
+| Stroke Evidence | `digit_draw_pad@6`, `conv_layer_maps@4`, `pool_and_channel_detail@4`, `dense_layer_response@4`, `stroke_evidence@3` (`run.eval`) | Digit pad, activations, class probabilities, and occlusion evidence from one result. Scrub to a retained result. |
 | Decision Boundary | `probe_digit_bank`, `probe_digit_meta`, `morph_digit_selector@3`, `morph_boundary_stage@5` (`run.eval`) | Blend of two probe digits in linear, aligned, or sharp mode. Marks each interpolated class crossing. |
 
 ## Model and Training Views

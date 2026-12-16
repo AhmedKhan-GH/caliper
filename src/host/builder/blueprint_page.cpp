@@ -253,7 +253,8 @@ struct BlueprintPage::Impl {
     struct PieceCommand {
         std::string panel, name;
         std::uint64_t generation = 0;
-        std::future<cb::CommandResult> result;
+        std::shared_future<cb::CommandResult> result;
+        bool combined = false;
         std::string evaluation_lane;
         cb::CommandInvocation poll;
         stroke::Receipt receipt;
@@ -266,7 +267,11 @@ struct BlueprintPage::Impl {
                 continue;
             }
             const auto state = stroke::Controller::command_state(*runtime, it->poll, it->receipt, it->generation);
-            if (state == stroke::CommandState::retired) {
+            // A retired display cannot receive a notice. Its original
+            // request still needs the terminal poll on this attachment.
+            if (state == stroke::CommandState::retired && (!it->combined || !session.run_control() ||
+                session.run_control()->control_session() != it->poll.evaluation_attachment ||
+                session.history().run() != it->poll.evaluation_run)) {
                 it = piece_commands.erase(it);
                 continue;
             }
@@ -274,7 +279,7 @@ struct BlueprintPage::Impl {
                 ++it;
                 continue;
             }
-            const auto result = it->result.get();
+            const auto& result = it->result.get();
             if (!it->evaluation_lane.empty() && stroke::advance_evaluation(it->poll, it->receipt, result)) {
                 it->result = session.queue().submit(it->poll, cb::SubmitOptions{false});
                 ++it;
@@ -753,6 +758,8 @@ struct BlueprintPage::Impl {
             runtime->clear_blueprint();
             has_blueprint = false;
         }
+        piece_commands.erase(std::remove_if(piece_commands.begin(), piece_commands.end(),
+            [](const auto& command) { return command.combined; }), piece_commands.end());
         bound = s;
         source = s ? std::make_unique<PageSource>(*s, app) : nullptr;
         runtime->set_source(source.get());
@@ -1249,7 +1256,44 @@ struct BlueprintPage::Impl {
                                 }),
                                 piece_commands.end());
                         }
+                        auto* pen = runtime->stroke_controller();
+                        pending.combined = pending.receipt && pen && pen->bindings.combined;
+                        std::shared_ptr<cb::EvaluationWatch> watch;
+                        if (pending.combined) {
+                            pending.poll.evaluation_id = inv.evaluation_id;
+                            if (stroke::Controller::command_state(*runtime, pending.poll, pending.receipt,
+                                    pending.generation) != stroke::CommandState::current) continue;
+                            auto* sources = &ses->data_sources();
+                            auto route = cb::evaluation_route(sources, pending.evaluation_lane);
+                            if (route.supported && route.available) {
+                                watch = cb::watch_evaluation(sources, inv);
+                                if (!watch) {
+                                    // A lost slot or refusal can clear before this recheck.
+                                    // Never block on a replacement that is already usable.
+                                    const auto current = cb::evaluation_route(sources, pending.evaluation_lane);
+                                    if (!current.available) route = current;
+                                }
+                            }
+                            if (!watch) {
+                                pen->deferred(route);
+                                auto failure = cb::CommandResult::failure({}, cb::Error(
+                                    caliper_codes::kProgramResourcesUnavailable, pen->problem(), pending.panel));
+                                runtime->note_command_result(pending.panel, pending.name, failure, pending.generation);
+                                continue;
+                            }
+                        }
                         pending.result = ses->queue().submit(std::move(inv), cb::SubmitOptions{false});
+                        if (watch) {
+                            // CommandQueue returns immediate refusal before enqueue.
+                            // A later refusal to poll must leave this same watch intact.
+                            if (pending.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+                                pending.result.get().error.code == caliper_codes::kCommandQueueFull) {
+                                watch->retire();
+                                pen->deferred(std::nullopt);
+                                continue;
+                            }
+                            pen->admitted(std::move(watch));
+                        }
                         piece_commands.push_back(std::move(pending));
                     }
                     note_piece_commands(*ses);
@@ -1579,7 +1623,12 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         if (tabs.action) prompt->instruments.act(*tabs.action, tabs.action_id, *prompt);
         if (tabs.new_instrument && im.new_instrument) im.new_instrument();
     }
+    auto& display = *ImGui::GetCurrentContext();
+    if (im.widget_open() || im.command_open || ImGui::GetIO().WantTextInput ||
+        (prompt && prompt->waiting()) || clicked_command)
+        caliper_ui::UiPieceInput::reserve_escape(display);
     im.draw_blueprint();
+    if (caliper_ui::UiPieceInput::pen_cancelled(display)) escape = false;
     im.apply_pending_ollama(session);
     const bool popup_takes_keys = popup_at_start || any_popup_open();
 #ifdef __APPLE__
@@ -1745,6 +1794,8 @@ bool BlueprintPage::scene_probe(const std::string& panel_id, ScenePanelProbe* pr
 }
 
 std::string BlueprintPage::scene_panel_at(float x, float y) const { return impl_->runtime->scene_panel_at(x, y); }
+
+const BlueprintRuntime* BlueprintPage::stroke_runtime() const { return impl_->runtime.get(); }
 
 std::string BlueprintPage::source_frame_json() const {
     nlohmann::json out = nlohmann::json::object();
@@ -2011,6 +2062,7 @@ bool BlueprintPage::pick_scene(const std::string&, float, float) { return false;
 bool BlueprintPage::scene_ready(const std::string&) { return false; }
 bool BlueprintPage::scene_probe(const std::string&, ScenePanelProbe*) { return false; }
 std::string BlueprintPage::scene_panel_at(float, float) const { return {}; }
+const BlueprintRuntime* BlueprintPage::stroke_runtime() const { return nullptr; }
 std::string BlueprintPage::source_frame_json() const { return "{}"; }
 bool BlueprintPage::item_rect(const std::string&, float*) const { return false; }
 bool BlueprintPage::panel_rect(const std::string&, float*) const { return false; }

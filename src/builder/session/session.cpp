@@ -417,7 +417,12 @@ CommandOutput Session::Impl::interpretation_cmd(const CommandContext& ctx) {
     const auto arg_values = ctx.invocation.args.find("values");
     const bool has_source = ctx.invocation.args.contains("source") ||
                             (arg_values != ctx.invocation.args.end() && arg_values->contains("source"));
-    if (!ctx.invocation.evaluation_owner.empty() && has_source &&
+    // A queued inline stroke can outlive its document just like a source
+    // reference. The registered watch also follows worker revocation.
+    const bool stroke = ctx.invocation.name == "run.eval" &&
+        ctx.invocation.args.contains("expand") && ctx.invocation.args.contains("reply") &&
+        ctx.invocation.args.at("reply") == "full";
+    if (!ctx.invocation.evaluation_owner.empty() && (has_source || stroke) &&
         open.evaluation_owner != ctx.invocation.evaluation_owner)
         return fail(caliper_codes::kInterpretRefused, "The source instrument is no longer open.");
     const ChainContext chain = chain_context();

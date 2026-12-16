@@ -99,7 +99,10 @@
 //                        moves, one each frame, instead of 14 (a fraction
 //                        above 1 is points from the item's left or top edge,
 //                        so that a drag of n points moves one point a frame)
-//   release              lets go of a held drag
+//   release [item fx fy] lets go of a held drag, optionally at a new point
+//   pen ready            waits for a live Digit Canvas replay
+//   pen live|finished|scrub|off
+//                        labels a display interval for Metal readback
 //   selection <path>     writes the page's selection as JSON to <path>
 //                        (BlueprintPage::selection_json()), once there is one
 //   wait-file <path>     wait until <path> exists (a file a test writes)
@@ -200,6 +203,7 @@
 //                        names begin with <prefix> (the API's agent files)
 //   touch <path>         creates an empty file (a stub agent's gate)
 //   append <path> <line> appends a line to a file (a test's approval decision)
+//   patience event       waits for the target event without a step deadline
 //   patience <seconds>   the steps after it wait for their target up to that
 //                        many seconds instead of kPatience frames, such as a
 //                        real agent's turn on a local model; 0 goes back to
@@ -232,6 +236,7 @@
 #include <imgui_internal.h>
 
 #if CALIPER_WITH_BUILDER
+#include "blueprint_runtime/blueprint_runtime.h"
 #include "builder/agent_settings.h"
 #include "builder/builder_pane.h"
 
@@ -281,6 +286,10 @@ public:
     // Whether no press of a step waits for its release in the next frame.
     bool released() const { return held_keys_.empty() && !mouse_down_ && !right_down_; }
     bool quit() const { return quit_; }
+    bool records_pen() const {
+        return std::any_of(steps_.begin(), steps_.end(), [](const auto& step) { return step.verb == "pen"; });
+    }
+    const std::string& pen_phase() const { return pen_phase_; }
     const std::string& error() const { return error_; }
     std::vector<std::string> take_log() {
         std::vector<std::string> out;
@@ -746,7 +755,41 @@ public:
             next("found " + std::filesystem::path(s.arg).filename().string());
             return;
         }
+        if (s.verb == "pen") {
+            if (s.arg == "ready") {
+#if CALIPER_WITH_BUILDER
+                const auto* runtime = page.stroke_runtime();
+                if (runtime && runtime->stroke_frame("draw_pad")) {
+                    const auto pad = runtime->ui_panel_output("draw_pad");
+                    if (pad && std::any_of(pad->widgets.begin(), pad->widgets.end(), [](const auto& widget) {
+                            return widget.kind == "canvas" && widget.label == "digit_pad";
+                        })) return next("pen ready");
+                }
+                return patience("no live pad canvas");
+#else
+                return void(error_ = "pen needs the builder");
+#endif
+            }
+            if (s.arg == "off") pen_phase_.clear();
+            else if (s.arg == "live" || s.arg == "finished" || s.arg == "scrub") {
+                // The renderer arms the copy before the next input batch.
+                // Keep one frame of the pad before the script can press it.
+                if (pen_phase_ != s.arg) {
+                    pen_phase_ = s.arg;
+                    return;
+                }
+            } else return void(error_ = "pen takes ready, live, finished, scrub or off");
+            return next("pen " + s.arg);
+        }
         if (s.verb == "release") {
+            if (!s.arg.empty()) {
+                std::stringstream words(s.arg);
+                std::string name;
+                float fx, fy, x, y;
+                if (!(words >> name >> fx >> fy)) return void(error_ = "release takes an item and two fractions");
+                if (!item_point(page, name, fx, fy, &x, &y)) return patience("no builder item " + name);
+                io.AddMousePosEvent(x, y);
+            }
             io.AddMouseButtonEvent(0, false);
             next("released");
             return;
@@ -1090,6 +1133,10 @@ public:
             if (shown < want) return patience("the approval strip shows " + std::to_string(shown) + " waiting cards");
             next("the approval strip shows " + std::to_string(shown) + (shown == 1 ? " waiting card" : " waiting cards"));
         } else if (s.verb == "patience") {
+            if (s.arg == "event") {
+                patience_s_ = -1;
+                return next("patience event");
+            }
             char* end = nullptr;
             const double seconds = std::strtod(s.arg.c_str(), &end);
             if (s.arg.empty() || !end || *end != '\0' || !(seconds >= 0.0) || seconds > 86400.0)
@@ -1198,6 +1245,7 @@ private:
     // The step's error once it has waited its patience, with how long it
     // waited in frames and in seconds, so that a log says which limit stopped it.
     void patience(const std::string& why) {
+        if (patience_s_ < 0) return;
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start_).count();
         const bool over = patience_s_ > 0.0 ? seconds > patience_s_ : frames_ > kPatience;
         if (!over) return;
@@ -1372,7 +1420,7 @@ private:
     }
 
     std::vector<Step> steps_;
-    std::string shots_;
+    std::string shots_, pen_phase_;
     size_t at_ = 0;
     int frames_ = 0;
     // When the current step began, and the seconds a step may wait (0: kPatience frames).

@@ -27,6 +27,7 @@
 
 #include "machine_budget.h"
 #include "retained_evaluation.h"
+#include "../../../include/caliper/live_net.h"
 
 #include <algorithm>
 #include <cmath>
@@ -553,10 +554,11 @@ struct StepHistory::Impl {
         return nullptr;
     }
 
-    bool retains(const AcceptedEvaluations::Lane& lane, std::int64_t step) const {
+    bool retains(const AcceptedEvaluations::Lane& lane, std::int64_t step, bool combined = false) const {
         const auto it = rings.find(lane.catalog);
-        return lane.depth && it != rings.end() && it->second.values.count(step) &&
-               step >= first_of(it->second, lane.depth)->first;
+        const auto depth = combined ? lane.combined_depth() : lane.depth;
+        return depth && it != rings.end() && it->second.values.count(step) &&
+               step >= first_of(it->second, depth)->first;
     }
 
     // Same-step replacement keeps a pair eligible. Losing either step or
@@ -568,7 +570,8 @@ struct StepHistory::Impl {
             before += ring.displaced;
             ring.displaced = 0;
         }
-        for (auto& [id, scores] : rings) {
+        for (auto& entry : rings) {
+            auto& scores = entry.second;
             if (!scores.accepted) continue;
             auto& list = *scores.accepted;
             auto parent = rings.find(list.full.catalog);
@@ -579,6 +582,7 @@ struct StepHistory::Impl {
             auto& full = parent->second;
             const auto full_bytes = full.step_bytes, scores_bytes = scores.step_bytes;
             const auto first_full = first_of(full, list.full.depth);
+            const auto first_combined = first_of(full, list.full.combined_depth());
             const auto first_scores = first_of(scores, list.scores.depth);
             // Several scores can share one displaced parent. Charge each
             // allocation once to its own step in the mixed-shape budget.
@@ -587,14 +591,15 @@ struct StepHistory::Impl {
             auto expired = [&](const AcceptedEvaluations::Record& pair) {
                 const auto a = full.values.find(pair.full_step);
                 const auto b = scores.values.find(pair.scores_step);
-                if (a == full.values.end() || b == scores.values.end() ||
-                    a->first < first_full->first || b->first < first_scores->first) return true;
+                const auto first = pair.combined() ? first_combined : first_full;
+                if (a == full.values.end() || a->first < first->first) return true;
+                if (!pair.combined() && (b == scores.values.end() || b->first < first_scores->first)) return true;
                 if (a->second.data() != pair.full.data() && counted.insert(pair.full.data()).second) {
                     full.displaced += pair.full.nbytes();
                     parents[a->first] += pair.full.nbytes();
                     full.step_bytes = std::max(full.step_bytes, a->second.nbytes() + parents[a->first]);
                 }
-                if (b->second.data() != pair.scores.data()) {
+                if (!pair.combined() && b->second.data() != pair.scores.data()) {
                     scores.displaced += pair.scores.nbytes();
                     scores.step_bytes = std::max(scores.step_bytes, b->second.nbytes() + pair.scores.nbytes());
                 }
@@ -982,7 +987,7 @@ const AcceptedEvaluations::Record* AcceptedEvaluations::at(std::int64_t cursor) 
 
 void AcceptedEvaluations::replace(Record record) {
     auto previous = std::find_if(records.begin(), records.end(),
-        [&](const Record& r) { return r.scores_step == record.scores_step; });
+        [&](const Record& r) { return r.combined() == record.combined() && r.scores_step == record.scores_step; });
     if (previous != records.end()) {
         if (previous->scores_id == record.scores_id) return;
         records.erase(previous);
@@ -990,7 +995,7 @@ void AcceptedEvaluations::replace(Record record) {
     records.push_back(std::move(record));
 }
 
-bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& run) {
+bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& run, const Live& current) {
     auto* source = dynamic_cast<StepHistory*>(&history);
     if (!source || !full.depth || !scores.depth || full.catalog == scores.catalog ||
         !is_owned_evaluation_catalog(full.catalog) || !is_owned_evaluation_catalog(scores.catalog)) return false;
@@ -999,34 +1004,72 @@ bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& r
     if (h.run != run) return false;
     auto* ring = h.raw_ring(scores.catalog);
     if (!ring || !ring->raw_view) return false;
-    if (ring->accepted) return ring->accepted->full.catalog == full.catalog;
-    ring->accepted = AcceptedEvaluations{full, scores, std::move(records)};
+    if (ring->accepted) {
+        if (ring->accepted->full.catalog != full.catalog) return false;
+        ring->accepted->live = current;
+        return true;
+    }
+    ring->accepted = AcceptedEvaluations{full, scores, std::move(records), current};
     h.update_pairs();
     return true;
 }
 
-void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& run, Record record) const {
+void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& run, Record record,
+                                 const Live& current, bool stamped) const {
     auto* source = dynamic_cast<StepHistory*>(&history);
     if (!source) return;
     auto& h = *source->impl_;
     std::lock_guard<std::mutex> lock(h.mutex);
-    if (h.run != run || !h.retains(full, record.full_step) || !h.retains(scores, record.scores_step)) return;
-    auto& list = h.rings.at(scores.catalog).accepted;
+    const auto ring = h.rings.find(scores.catalog);
+    if (h.run != run || ring == h.rings.end()) return;
+    auto& list = ring->second.accepted;
     if (!list || list->full.catalog != full.catalog) return;
+    list->live = current;
+    if (!stamped || record.full_step < 0) return;
+    if (record.combined()) {
+        // The receiver leaves this frame with the watch. Commit the raw
+        // step and its validated roles together, before the budget check.
+        // A same-step replacement then costs just one packed allocation.
+        auto* raw = h.raw_ring(full.catalog);
+        if (!raw || !raw->raw_view) return;
+        const auto step = record.full_step;
+        auto& frame = raw->values[step];
+        raw->bytes -= frame.nbytes();
+        frame = record.full;
+        raw->bytes += frame.nbytes();
+        raw->kind = CALIPER_NET_KIND_HEATMAP;
+        raw->shape = frame.shape();
+        raw->dtype = frame.dtype();
+        const bool resized = !raw->depth || frame.nbytes() > raw->step_bytes;
+        list->replace(std::move(record));
+        if (!resized) h.trim(*raw);
+        if (resized || h.prune_pairs() || (h.pending_bytes && h.bytes() > h.budget_bytes)) h.apply_budget();
+        h.fit_inactive();
+        auto& newest = h.newest[full.catalog];
+        newest = std::max(newest, step);
+        h.cursor.latest = std::max(h.cursor.latest, step);
+        h.bounds();
+        return;
+    }
+    if (!h.retains(list->full, record.full_step) || !h.retains(list->scores, record.scores_step)) return;
     list->replace(std::move(record));
     h.update_pairs();
 }
 
 std::optional<AcceptedEvaluations::Selection> AcceptedEvaluations::select(
-    const StepHistorySource& history, const std::string& catalog, std::int64_t cursor) {
+    const StepHistorySource& history, const std::string& catalog, std::optional<std::int64_t> cursor) {
     const auto* source = dynamic_cast<const StepHistory*>(&history);
     if (!source) return {};
     const auto& h = *source->impl_;
     std::lock_guard<std::mutex> lock(h.mutex);
     const auto* list = h.accepted_for(catalog);
     if (!list) return {};
+    if (!cursor) {
+        if (auto current = list->live.lock()) return *current;
+        return {};
+    }
     Selection selected{list->full.catalog, list->scores.catalog, {}};
-    if (const auto* record = list->at(cursor)) selected.pair = *record;
+    if (const auto* record = list->at(*cursor)) selected.pair = *record;
     return selected;
 }
 
@@ -1201,7 +1244,8 @@ void StepHistory::configure(const blueprint::Blueprint& blueprint, const std::st
             for (const auto& [source, plan] : impl_->evaluation_sources) {
                 if (plan.catalog != lane->catalog) continue;
                 const auto limit = static_cast<std::size_t>(plan.requested);
-                depth = depth ? std::min(depth, limit) : limit;
+                if (plan.evaluation_role == "single.occlusion") lane->occlusion_depth = limit;
+                else depth = depth ? std::min(depth, limit) : limit;
             }
             if (depth) lane->depth = depth;
         }

@@ -127,15 +127,30 @@ NB_MODULE(_netio, m) {
                  nb::gil_scoped_release release;
                  return self.send_after_views(c, std::move(f));
              })
+        .def("send_required", [](NetSender& self, ConnId c, nb::bytes frame, std::string view,
+                                  uint64_t view_id, uint32_t request_id) {
+                 std::string f(frame.c_str(), frame.size());
+                 nb::gil_scoped_release release;
+                 return self.send_required(c, std::move(f), std::move(view), view_id, request_id);
+             })
+        .def("close_link", &NetSender::close_link, R())
         .def("enable_interpretation", &NetSender::enable_interpretation, nb::arg("enabled"), R())
+        .def("enable_eval_full_occlude", &NetSender::enable_eval_full_occlude, nb::arg("enabled"), R())
         .def("enable_controls", &NetSender::enable_controls, nb::arg("allow"), R())
         .def("enable_audio", &NetSender::enable_audio, nb::arg("enabled"), R())
         .def("data_pending", &NetSender::data_pending, R())
         .def("queued", &NetSender::queued, R())
         .def("control_bytes", &NetSender::control_bytes, nb::arg("conn"), R())
-        .def("sub_open", &NetSender::sub_open, nb::arg("conn"), nb::arg("sub"), nb::arg("view"), nb::arg("kind"),
+        .def("sub_open", [](NetSender& self, ConnId c, uint32_t sub, std::string view, int64_t kind,
+                             int64_t group, std::string data_view, double rate, int64_t backfill,
+                             const NetSender::Snapshot* initial, nb::bytes confirmation) {
+                 std::string reply(confirmation.c_str(), confirmation.size());
+                 nb::gil_scoped_release release;
+                 return self.sub_open(c, sub, std::move(view), kind, group, std::move(data_view),
+                                      rate, backfill, initial, std::move(reply));
+             }, nb::arg("conn"), nb::arg("sub"), nb::arg("view"), nb::arg("kind"),
              nb::arg("group"), nb::arg("data_view"), nb::arg("max_rate"), nb::arg("backfill"),
-             nb::arg("initial").none() = nb::none(), R())
+             nb::arg("initial").none() = nb::none(), nb::arg("confirmation") = nb::bytes("", 0))
         .def("sub_close", &NetSender::sub_close, R())
         .def("series_drop", &NetSender::series_drop, R())
         .def("publish",
@@ -158,7 +173,8 @@ NB_MODULE(_netio, m) {
              nb::arg("has_stamp"), nb::arg("stamp_step"), nb::arg("stamp_wall_ns"), nb::arg("sample_rate") = 0u,
              R())
         .def_static("_copy_snapshot", &NetSender::copy_snapshot, R())
-        .def("_publish_snapshot", &NetSender::publish_snap, R())
+        .def("_publish_snapshot", &NetSender::publish_snap, nb::arg("group"), nb::arg("snapshot"),
+             nb::arg("eval_id") = "", R())
         .def("series_append", &NetSender::series_append, nb::arg("view"), nb::arg("ptr"), nb::arg("n"),
              nb::arg("stamp_ns"), nb::arg("stamps_ptr") = 0, R())
         .def("stats", [](NetSender& self) {

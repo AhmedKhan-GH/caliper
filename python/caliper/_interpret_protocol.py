@@ -190,6 +190,17 @@ def requested_reply_views(params):
     return (primary,)
 
 
+def is_full_occlusion_request(value):
+    """Recognize the negotiated form of a run.eval request before option validation."""
+    if not isinstance(value, dict) or value.get("method") != EVAL_METHOD:
+        return False
+    params = value.get("params")
+    if not isinstance(params, dict) or params.get("reply") != EVAL_REPLY_FULL:
+        return False
+    expand = params.get("expand")
+    return isinstance(expand, dict) and "occlude" in expand
+
+
 def eval_options(params):
     """Validate the optional ``reply``, ``tag``, ``expand`` and ``key`` keys of a run.eval params object.
 
@@ -213,7 +224,11 @@ def eval_options(params):
     if "parent_eval_id" in params and (not owned or reply != EVAL_REPLY_SCORES
                                        or type(parent) is not str or re.fullmatch(r"[0-9a-f]{32}", parent) is None):
         return None
-    if reply != EVAL_REPLY_SCORES and ("tag" in params or "expand" in params or ("key" in params and not owned)):
+    expand = params.get("expand")
+    full_occlusion = (params.get("reply") == EVAL_REPLY_FULL and owned
+                      and type(expand) is dict and "occlude" in expand)
+    if reply != EVAL_REPLY_SCORES and not full_occlusion and (
+            "tag" in params or "expand" in params or ("key" in params and not owned)):
         return None
     tag = params.get("tag", 0)
     if not integer(tag, 0, EVAL_REPLY_TAG_MAX):
@@ -225,7 +240,6 @@ def eval_options(params):
     if type(shape) is not list or not shape or not all(integer(d, 1, EVAL_INPUT_ELEMENTS_MAX) for d in shape):
         return None
     rows = shape[0]
-    expand = params.get("expand")
     if "expand" in params:
         if type(expand) is not dict or len(expand) != 1:
             return None
@@ -252,7 +266,7 @@ def eval_options(params):
         if rows * channels * height * width > EVAL_INPUT_ELEMENTS_MAX:
             return None
         expand = (kind, spec)
-    if reply == EVAL_REPLY_SCORES and rows > EVAL_REPLY_ROWS_MAX:
+    if (reply == EVAL_REPLY_SCORES or full_occlusion) and rows > EVAL_REPLY_ROWS_MAX:
         return None
     options = {"reply": reply, "tag": tag, "expand": expand, "rows": rows, "key": requester}
     if owned:

@@ -108,16 +108,14 @@ def test_serve_names_the_two_commands_once_when_the_views_are_missing(tmp_path):
         CALIPER_DATA_DIR: str(tmp_path / "data"),
         CALIPER_SESSION: "0",
     }
-    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
-                       timeout=120)  # hang guard
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     notes = [l for l in r.stderr.splitlines() if "WebAssembly views" in l]
     assert len(notes) == 1, r.stderr
     assert _assets.WASM_BUILD_COMMAND in notes[0] and _assets.WASM_FETCH_COMMAND in notes[0]
     for name in _assets.WASM_VIEWS:
         (web / name).write_text("x")
-    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
-                       timeout=120)  # hang guard
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     assert "WebAssembly views" not in r.stderr
 

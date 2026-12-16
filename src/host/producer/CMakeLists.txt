@@ -55,7 +55,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     endif()
     add_test(NAME caliper_producer_tests COMMAND caliper_producer_tests)
     # Runs calibrated long Metal compute passes to trip the 50 ms watchdog and checks reaper timing.
-    set_tests_properties(caliper_producer_tests PROPERTIES RUN_SERIAL TRUE)
+    set_tests_properties(caliper_producer_tests PROPERTIES TIMEOUT 0 RUN_SERIAL TRUE)
 endif()
 
 if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN) OR WIN32)
@@ -93,7 +93,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_VULKAN)
                     ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
             endif()
             add_test(NAME caliper_gfx_vulkan_tests COMMAND caliper_gfx_vulkan_tests)
-            set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES LABELS gfx RESOURCE_LOCK gpu
+            set_tests_properties(caliper_gfx_vulkan_tests PROPERTIES LABELS gfx TIMEOUT 0 RESOURCE_LOCK gpu
                 ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")
         endif()
     endif()

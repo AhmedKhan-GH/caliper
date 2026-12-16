@@ -43,9 +43,12 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
+from dataclasses import dataclass
 
-from . import _controls, _net_programs, _wire
+from . import _controls, _interpret_protocol, _net_programs, _wire
 from ._codes_gen import INTERPRET_UNSUPPORTED
+from ._net import _eval_view_error
 
 __all__ = ["ControlsPort", "capabilities"]
 
@@ -75,6 +78,11 @@ def peer_caps(announced) -> frozenset:
     return _CAPS & frozenset(announced or ())
 
 
+def eval_full_occlude_enabled() -> bool:
+    service = _controls.CONTROLS.eval_service
+    return bool(getattr(service, "supports_full_occlusion", False))
+
+
 def _for_peer(meta: dict, link, include_points: bool = True) -> dict:
     """A CONTROLS meta limited to the capabilities that ``link`` announced."""
     out = meta
@@ -92,6 +100,14 @@ def _for_peer(meta: dict, link, include_points: bool = True) -> dict:
     return out
 
 
+@dataclass(frozen=True)
+class _EvaluationCommand:
+    link: object
+    attachment: int
+    view: str
+    eval_id: str
+    subscribers: tuple
+
 
 class ControlsPort:
     """The transport of caliper._controls for one server (see the module
@@ -106,7 +122,7 @@ class ControlsPort:
         self._controls = None                     # the newest CONTROLS not sent yet
         self._controls_rev = 0                    # publications, independent of run steps
         self._selections: dict = {}               # space -> the newest SELECTION not sent yet
-        self._replies: list = []                  # (link, meta) of later replies
+        self._replies: list = []                  # (requester, meta, publication) of later replies
         self._scheduled = False                   # the Python sender: a flush is on its way
         self._after_data = False                  # the stored CONTROLS announces a pause
         self._held = None                         # the CONTROLS that waits for data to go out
@@ -136,8 +152,9 @@ class ControlsPort:
         self._kick()
 
     def reply(self, conn, meta) -> None:
+        publication = self._evaluation_publication(conn, meta) if isinstance(conn, _EvaluationCommand) else None
         with self._lock:
-            self._replies.append((conn, meta))
+            self._replies.append((conn, meta, publication))
         self._kick()
 
     def post(self, link, frame: bytes, cap: str) -> None:
@@ -160,6 +177,8 @@ class ControlsPort:
             return n
 
     def may_control(self, conn) -> bool:
+        if isinstance(conn, _EvaluationCommand):
+            conn = conn.link
         return bool(getattr(conn, "may_control", False)) and not getattr(conn, "closed", True)
 
     def controllers(self) -> int:
@@ -173,6 +192,7 @@ class ControlsPort:
     # -- what the server calls (its own thread) ---------------------------------------------
     def on_control(self, link, msg: _wire.Control) -> None:
         """A CONTROL from ``link``."""
+        scoped = _interpret_protocol.is_full_occlusion_request(msg.interpretation)
         if _wire.CAP_CONTROLS not in link.caps:
             link.queue(_wire.Error(_wire.ERR_BAD_REQUEST,
                                    "a CONTROL needs the capability controls in HELLO",
@@ -184,6 +204,14 @@ class ControlsPort:
                                           error={"code": INTERPRET_UNSUPPORTED,
                                                  "message": "The peer did not announce interpretation."}))
             return
+        if (scoped
+                and (_wire.CAP_EVAL_FULL_OCCLUDE not in link.caps
+                     or not eval_full_occlude_enabled())):
+            queue = link.queue_required if _wire.CAP_EVAL_FULL_OCCLUDE in link.caps else link.queue
+            queue(_wire.ControlReply(msg.request_id, msg.op, _wire.STATUS_ERROR,
+                                     error={"code": INTERPRET_UNSUPPORTED,
+                                            "message": "Full occlusion is unavailable on this connection."}))
+            return
         if msg.op == _wire.OP_SET and _wire.CAP_TEXT_PARAMS not in link.caps:
             with self.route.ctl.lock:
                 parameter = self.route.ctl.params.get(msg.name)
@@ -193,19 +221,83 @@ class ControlsPort:
                                               error={"code": _wire.ERR_UNSUPPORTED,
                                                      "message": "The peer did not announce text_params."}))
                 return
+        requester = link
+        if scoped:
+            params = msg.interpretation["params"]
+            _, view = _interpret_protocol.requested_reply_views(params)
+            subscribers = tuple(weakref.ref(s) for s in link.subs.values() if s.view == view)
+            requester = _EvaluationCommand(link, link.attachment, view, params["eval_id"], subscribers)
         try:
             reply = self.route.on_control(
-                link,
+                requester,
                 msg.to_meta(),
                 acknowledge=lambda meta: self._send(link, _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, meta)),
                 sections=msg.to_sections(),
             )
         except _wire.MessageError as e:
-            link.queue(_wire.Error(e.code, e.message, in_reply_to=int(_wire.MsgType.CONTROL),
-                                   request_id=msg.request_id))
+            queue = link.queue_required if scoped else link.queue
+            queue(_wire.Error(e.code, e.message, in_reply_to=int(_wire.MsgType.CONTROL),
+                              request_id=msg.request_id))
             return
         if reply is not None:
-            self._send(link, _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, reply))
+            if scoped:
+                self._send_evaluation(requester, reply, self._evaluation_publication(requester, reply))
+            else:
+                self._send(link, _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, reply))
+
+    def _evaluation_publication(self, command, meta):
+        if (meta["status"] != _wire.STATUS_OK
+                or meta.get("result", {}).get("eval_id") != command.eval_id):
+            return None
+        ring = self.server.ring
+        with ring.lock:
+            receipt = ring.evaluations.get(command.view)
+            if receipt is not None and receipt.eval_id == command.eval_id:
+                return receipt
+        return None
+
+    def _send_evaluation(self, command, meta, publication) -> None:
+        link = command.link
+        if link.closed:
+            return
+        request_id = meta["request_id"]
+        offer = None
+        if meta["status"] == _wire.STATUS_OK:
+            missing = not link.attached or command.attachment != link.attachment or publication is None
+            if not missing:
+                ring = self.server.ring
+                with ring.lock:
+                    view = ring.views.get(command.view)
+                    missing = view is None or view.id != publication.view_id
+                if not missing:
+                    for ref in command.subscribers:
+                        sub = ref()
+                        if sub is None or sub.group is None or link.subs.get(sub.sub) is not sub:
+                            missing = True
+                            break
+            if missing:
+                link.queue_required(_eval_view_error(request_id))
+                return
+            if any(weakref.ref(sub) in publication.missed for sub in link.subs.values()):
+                link.queue_required(_wire.Error(_wire.ERR_INTERNAL, "The evaluation snapshot could not be staged.",
+                                                in_reply_to=int(_wire.MsgType.CONTROL), request_id=request_id))
+                return
+            if self.native:
+                try:
+                    producer = self.server.producer
+                    producer.publish_views()
+                    if producer.installed_views_version < publication.revision:
+                        raise ValueError("The evaluation view list was not installed.")
+                except (_wire.WireError, ValueError, RuntimeError):
+                    link.close_required()
+                    return
+            offer = command.view, publication.view_id
+        try:
+            frame = _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, meta)
+        except _wire.WireError:
+            link.close_required()
+            return
+        link.send_required(frame, offer, request_id)
 
     def on_select(self, link, msg: _wire.Event) -> None:
         """A select EVENT from ``link`` (it also goes to Python's handlers)."""
@@ -333,9 +425,11 @@ class ControlsPort:
             for ln in links:
                 if _wire.CAP_SELECTION in ln.caps:
                     self._send(ln, frame)
-        for ln, meta in replies:
-            if not ln.closed:
-                self._send(ln, _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, meta))
+        for requester, meta, publication in replies:
+            if isinstance(requester, _EvaluationCommand):
+                self._send_evaluation(requester, meta, publication)
+            elif not requester.closed:
+                self._send(requester, _wire.encode_frame(_wire.MsgType.CONTROL_REPLY, meta))
         try:
             for ln, frame, cap in posts:
                 for target in ([ln] if ln is not None else links):

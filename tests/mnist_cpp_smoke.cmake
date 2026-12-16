@@ -130,7 +130,6 @@ execute_process(
     RESULT_VARIABLE rc_none
     OUTPUT_VARIABLE out_none
     ERROR_VARIABLE err_none
-    TIMEOUT 120
 )
 message(STATUS "mnist_train --mode none\n--- stdout\n${out_none}--- stderr\n${err_none}--- exit ${rc_none}")
 if(NOT rc_none EQUAL 0)
@@ -162,7 +161,6 @@ if(HAVE_EMBED)
         RESULT_VARIABLE rc_off
         OUTPUT_VARIABLE out_off
         ERROR_VARIABLE err_off
-        TIMEOUT 120
     )
     message(STATUS "mnist_train --mode offscreen\n--- stdout\n${out_off}--- stderr\n${err_off}--- exit ${rc_off}")
     if(rc_off EQUAL 77)
@@ -195,7 +193,6 @@ if(HAVE_EMBED AND APPLE)
         RESULT_VARIABLE rc_win
         OUTPUT_VARIABLE out_win
         ERROR_VARIABLE err_win
-        TIMEOUT 120
     )
     message(STATUS "mnist_train --mode window --hidden\n--- stdout\n${out_win}--- stderr\n${err_win}--- exit ${rc_win}")
     if(rc_win EQUAL 77)

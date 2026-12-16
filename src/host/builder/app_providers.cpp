@@ -58,6 +58,7 @@ void AppProviders::connect(AppSession& session, caliper_live::Attachment& live,
     impl_->providers.live->reset_probe();
     impl_->session->history().select_run(run);
     impl_->retention = std::make_shared<caliper_live::Retention>();
+    impl_->providers.live->connect_evaluations(*impl_->retention, run);
     impl_->retention->session = [catalog = impl_->providers.live](const auto& wire_session, auto probe_rows,
                                                                   const auto& series_ids) {
         catalog->set_probe_offer(wire_session, probe_rows, series_ids);

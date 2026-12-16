@@ -435,6 +435,10 @@ void UiLivePanel::receive(ImGuiContext& display, UiPanelDrawOutput& out, Placeme
         reject();
         if (!retry_ && is_ui_runaway_guard_code(result.error.code)) {
             retry_ = true;
+            if (placement && input.props.contains("stroke") && input.props.at("stroke").contains("square")) {
+                input_.cancel_actions();
+                queued_action_ = false;
+            }
             out.error = result.error;
         } else {
             diagnostic = result.error;
@@ -493,6 +497,18 @@ void UiLivePanel::receive(ImGuiContext& display, UiPanelDrawOutput& out, Placeme
 
     result.recovered_after_gc = retry_;
     result.shown_step = result.source_gate.step;
+    if (placement && input.can_evaluate && !input.viewer_only && input.props.contains("stroke") &&
+        input.props.at("stroke").contains("square")) {
+        for (const auto& widget : result.widgets) {
+            if (widget.kind != "canvas" || widget.label != "digit_pad") continue;
+            const auto& r = widget.rect;
+            ImRect rect(r[0], r[1], r[0] + r[2], r[1] + r[3]);
+            rect.ClipWith(job.body->InnerClipRect);
+            rect.Translate({-job.min.x, -job.min.y});
+            candidate_.pen = {rect.Min, rect.Max};
+            break;
+        }
+    }
     candidate_.pixels = std::move(pixels);
     candidate_.output = std::move(result);
     candidate_.sources = std::make_shared<UiFrameInput>(std::move(input));
@@ -683,6 +699,7 @@ void UiLivePanel::Placement::commit(UiPanelDrawOutput& out, const UiFrameInput& 
     const auto& shown = panel->shown_;
     out.kept_last_good_frame = !out.published;
     panel->project(shown.pixels, anchor.origin, anchor.surface, true);
+    panel->input_.accept_pen(shown.pen);
     if (out.published)
         panel->input_.finish(*ImGui::GetCurrentContext(), *panel->worker_->context->imgui,
                              shown.dismissal == panel->input_.dismissal(), anchor.window);
