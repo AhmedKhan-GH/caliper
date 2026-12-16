@@ -272,8 +272,9 @@ struct World32 {
 };
 
 // A barrier for the checks that something did not arrive: the client pings the hub and waits for
-// the PONG, which the hub sends after it handled every message that the client sent before, behind
-// everything that it queued for the client.
+// the PONG, which the hub sends after it handled every message that the client sent before. The
+// PONG comes behind every frame that the hub handed to the send queue of the connection. Frames
+// that the hub holds back for a viewer under backpressure can follow it.
 void sync(World32& w, Client& c) {
     static uint32_t nonce = 9000;
     const uint32_t n = ++nonce;
@@ -411,6 +412,7 @@ TEST_CASE("net/hub 3.2: a viewer without scenes sees no scene and cannot subscri
     CHECK(reply_of(*v, 3)->error.find("code")->as_string() == CALIPER_NET_ERR_UNKNOWN_VIEW);
     sync(w, *p);   // the hub answered the viewer, thus it forwarded any SUBSCRIBE before this PONG
     CHECK(p->scene_subscribes == 0);
+    sync(w, *v);
     CHECK(v->all<wire::SceneUpdate>().empty());
 }
 
@@ -1549,7 +1551,7 @@ TEST_CASE("net/hub 3.2: compact CONTROLS after a held off-frame sends empty poin
     auto v = scene_viewer(w, h, caps);
     auto obs = scene_viewer(w, h, caps);
 
-    subscribe(*v, 1, "heat", 0.2);   // 1 snapshot per 5 s after burst of 2
+    subscribe(*v, 1, "heat", 0.001);   // 1 snapshot per 1,000 s after the burst of 2: the third stays held
     REQUIRE(w.until([&] { return reply_of(*v, 1) != nullptr && !p->subs.empty(); }));
 
     // 1. Deliver full CONTROLS with 2 points so v records sent_points_rev = 1.
@@ -1637,7 +1639,7 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     }));
     auto obs = scene_viewer(w, h, caps);
 
-    subscribe(*v, 1, "heat", 0.2);   // rate-limited after burst of 2
+    subscribe(*v, 1, "heat", 0.001);   // 1 snapshot per 1,000 s after the burst of 2: the third stays held
     subscribe(*obs, 1, "heat", 60.0);
     REQUIRE(w.until([&] {
         drain_v();
@@ -1689,7 +1691,8 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     REQUIRE(h.hub->stats().resources_superseded >= 3);
 
     bool pending_queued = false;
-    for (uint64_t step = 2; step < 500 && !pending_queued; ++step) {
+    // v reads nothing, thus its queue fills and a later CONTROLS goes pending.
+    for (uint64_t step = 2; !pending_queued; ++step) {
         const uint64_t co_before = h.hub->stats().controls_out;
         wire::Controls compact = full;
         compact.run.set("step", step);
@@ -1698,7 +1701,7 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
         REQUIRE(w.until([&] {
             const auto* c = obs->last<wire::Controls>();
             const Json* st = c ? c->run.find("step") : nullptr;
-            return st && st->as_double() == (double)step;
+            return st && st->as_double() == (double)step && h.hub->stats().controls_out > co_before;
         }));
         if (h.hub->stats().controls_out == co_before + 1) pending_queued = true;
     }
