@@ -223,7 +223,7 @@ async function main() {
       await verify(readNotOpen(page, out));
     } else {
       await verify(readPrograms(page, out));
-      if (linux) out.adapter = await readLinuxAdapter(page, project);
+      if (linux) out.adapter = await verify(readLinuxAdapter(page, project));
       if (verifySession) out.session = await verify(verifySession(instrument, true));
       if (mode === 'session') {
         emit({ ...out, console: lines.slice(-20) });
