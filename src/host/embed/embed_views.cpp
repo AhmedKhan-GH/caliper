@@ -602,6 +602,17 @@ int caliper_core_view_readback(CaliperCore* core, const char* name, void* buf,
                    " bytes)");
         return 0;
     }
+#if defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+    if (v->slot) {
+        std::string error;
+        if (!v->slot->read_pixels(error)) {
+            core->fail("view_readback: " + error);
+            return 0;
+        }
+        std::memcpy(buf, v->slot->pixels(), need);
+        return 1;
+    }
+#endif
     // Same-queue readback: commit order retires every prior update first.
     std::vector<uint8_t> px = core->renderer->debug_readback_rgba8(v->tex, v->w, v->h);
     if (px.size() != need) {

@@ -16,7 +16,7 @@ bool show_vulkan_slot(CaliperCore* core, const std::string& name,
     }
     const auto& s = frame->slot().snapshot;
     auto* live = find(core, name.c_str());
-    auto* image = static_cast<caliper_embed_views::TensorView*>(nullptr);
+    caliper_embed_views::TensorView* image = nullptr;
     for (auto& item : core->views)
         if (item.name == name) image = &item;
     if ((image && !image->slot) || (live && live->kind != int32_t(s.kind))) {

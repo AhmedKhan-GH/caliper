@@ -46,6 +46,9 @@ public:
     VkImageView texture() const;
     const void* payload() const;
     const uint8_t* pixels() const;
+    // Explicit readback of the displayed image. Ordinary redraw and hover
+    // need no transfer. The first successful request populates pixels().
+    bool read_pixels(std::string& error);
 
 private:
     friend class VulkanSlotRenderer;

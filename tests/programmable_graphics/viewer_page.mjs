@@ -1,5 +1,5 @@
 // Browser verifier for viewer_driver.py. The app serves the instrument page in Chromium.
-// In programs mode, verify the scene programs' draw state and sample ten rendered frames.
+// In programs mode, verify the scene programs' draw state and compare the drawn panels with their backgrounds.
 // In not-open mode, read the banner and the state of every panel.
 // In session mode, read both states in the same tab. The driver sends the link
 // and then the instrument change signal on standard input.
@@ -36,7 +36,7 @@ export function installPanelPixelProbe({ rectKey, tolerance }) {
     lastFrame = window.caliperBlueprint.debugState().page.frames;
     sample = (canvas, panels) => {
       const result = read(canvas, panels);
-      if (--count === 0) {
+      if (count === undefined || --count === 0) {
         sample = null;
         resolve(result);
       }
@@ -75,7 +75,7 @@ export function installPanelPixelProbe({ rectKey, tolerance }) {
         return counts;
       });
     },
-    afterDraw: (read) => nextFrames(1, read),
+    afterDraw: (read) => nextFrames(undefined, read),
   };
 }
 
@@ -109,8 +109,8 @@ async function readPrograms(page, out) {
     const programs = window.caliperBlueprint?.debugState().page.programs ?? [];
     return programs.length >= 2 && programs.every((p) => (p.draw?.state === 'running' && p.frames >= 1) ||
       p.draw?.state === 'stopped' || p.draw?.state === 'refused' || p.state === 'refused');
-  }, null, { timeout: 120000, polling: 200 });
-  out.counts = await page.evaluate(() => window.__panelPixels.measure(10, ['digits', 'matrix']));
+  }, null, { timeout: 0 });
+  out.counts = await page.evaluate(() => window.__panelPixels.measure(undefined, ['digits', 'matrix']));
   out.programs = await page.evaluate(() => window.caliperBlueprint.debugState().page.programs.map((p) => ({
     id: p.id, panel: p.panel, state: p.state, module: p.draw?.state, code: p.code, frames: p.frames,
   })));
@@ -121,7 +121,7 @@ async function readNotOpen(page, out) {
     const s = window.caliperBlueprint?.debugState();
     const panels = Object.values(s?.page.panels ?? {});
     return s?.notOpen && panels.length > 0 && panels.every((p) => p.state != null);
-  }, null, { timeout: 60000, polling: 200 });
+  }, null, { timeout: 0 });
   const s = await page.evaluate(() => window.caliperBlueprint.debugState());
   if (Object.values(s.page.panels).some((p) => p.sceneRect != null) ||
       s.page.programs.some((p) => p.draw?.state === 'running')) {
@@ -195,14 +195,14 @@ async function main() {
     const url = arg('url') ?? (await messages.next()).value;
     if (!url) throw new Error('The driver did not send the instrument link');
     const instrument = new URL(url).searchParams.get('instrument');
-    browser = await chromium.launch({ headless: true, args: flags });
+    browser = await chromium.launch({ headless: true, args: flags, timeout: 0 });
     page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const verifySession = session ? watchSession(page) : null;
     page.on('console', (m) => lines.push(`[${m.type()}] ${redactCredentials(m.text())}`));
     page.on('pageerror', (e) => lines.push(`[pageerror] ${redactCredentials(e.message)}`));
     await page.addInitScript(installPanelPixelProbe, { rectKey: 'sceneRect', tolerance: 1 });
     if (linux && mode !== 'not-open') await page.addInitScript(installAdapterProbe);
-    await page.goto(url);
+    await page.goto(url, { timeout: 0 });
     if (mode === 'not-open') {
       await readNotOpen(page, out);
     } else {

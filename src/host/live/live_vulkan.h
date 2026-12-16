@@ -46,7 +46,7 @@ struct VulkanView {
                 next = vk.renderer->read(source, key, vk.stream.get(), current.get(), false, error);
                 if (!next) {
                     // A pending UI fence can hold the old image after replacement.
-                    if (error == "Both CUDA slot claims are in use.") error.clear();
+                    if (error == caliper_live::kCudaClaimsBusy) error.clear();
                     return error.empty() ? ReadStatus::Pending : ReadStatus::Failed;
                 }
             }

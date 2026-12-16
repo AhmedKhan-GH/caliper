@@ -303,7 +303,7 @@ public:
         const bool held = s == old || s == prev;
         if (held && h->slot[s].seq <= after_seq) return {};
         if (old != CALIPER_LIVE_SLOT_NONE && prev != CALIPER_LIVE_SLOT_NONE)
-            return fail("Both CUDA slot claims are in use.");
+            return fail(caliper_live::kCudaClaimsBusy);
         if (held) return fail("The published CUDA slot already has a reader claim.");
 
         std::unique_ptr<Claim> claim(new Claim{admission_, m->mapping, s});

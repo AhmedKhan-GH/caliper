@@ -163,7 +163,7 @@ struct Rendering {
     std::array<Frame, kMaxFramesInFlight> frames{};
     uint64_t submitted = 0;
     uint64_t completed = 0;
-    std::unique_ptr<gpu::Backend> graphics;
+    std::shared_ptr<gpu::Backend> graphics;
     std::unique_ptr<VulkanSlotRenderer> slots;
     std::unordered_map<VkImageView, uint64_t> descriptors;
     std::unordered_map<uint64_t, Sample> samples;
@@ -717,6 +717,10 @@ public:
     }
 
 private:
+    // CaliperApp drops the window and ImGui backend before it clears the
+    // blueprint page. The page still releases handles on the borrowed backend
+    // during that last step. The renderer itself outlives the page.
+    std::shared_ptr<gpu::Backend> window_graphics_;
     std::unique_ptr<Rendering> r_;
     FrameWaits waits_;
     WindowCapture capture_ = WindowCapture::None;
@@ -741,7 +745,10 @@ private:
             r_ = std::make_unique<Rendering>(display, window, surface);
             r_->init(*this, w, h);
             active_display = display;
-            if (window) window_display = display;
+            if (window) {
+                window_display = display;
+                window_graphics_ = r_->graphics;
+            }
             return true;
         } catch (const std::exception& e) {
             shutdown();

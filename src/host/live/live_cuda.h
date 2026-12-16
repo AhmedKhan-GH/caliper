@@ -34,6 +34,9 @@ struct CudaRead {
 std::unique_ptr<Source> open_cuda_source(const std::string& session, const std::string& file,
                                          std::string* error, OpenFail* why = nullptr);
 
+// A completed frame can still occupy the second claim until its final draw retires.
+inline constexpr char kCudaClaimsBusy[] = "Both CUDA slot claims are in use.";
+
 // Enqueue all reads in submit on the supplied non-default stream. Keep its
 // context current and its resources alive through completion. The spans stay
 // valid until destruction, which drains unfinished work. Each read keeps its

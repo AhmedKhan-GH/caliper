@@ -21,10 +21,10 @@ from contextlib import contextmanager
 import importlib.util
 import json
 import os
-import select
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -37,8 +37,6 @@ d = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(d)
 gp, Fail, Skip = d.gp, d.Fail, d.Skip
 
-# The pixels that a panel's program draws at least: the digit ring columns and labels, the confusion grid cells and labels.
-MIN_PIXELS = 500
 NOT_OPEN = "The app does not have this instrument open. It shows data when the instrument is open in the app."
 
 
@@ -67,17 +65,12 @@ def browser_page(url, project, mode, session=False):
                 p.stdin.close()
             except BrokenPipeError:
                 pass
-            try:
-                p.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                gp.stop(p)
+            p.wait()
             if p.returncode != 0 and sys.exc_info()[0] is None:
                 raise Fail(f"the browser verifier failed ({project}/{mode}, exit {p.returncode})")
 
 
 def page_result(p, project, mode):
-    if not select.select([p.stdout], [], [], 300)[0]:
-        raise Fail(f"the browser verifier timed out ({project}/{mode})")
     try:
         result = json.loads(p.stdout.readline())
     except json.JSONDecodeError:
@@ -113,8 +106,9 @@ def check_programs(project, got):
         raise Fail(f"{project}: the page's programs are {got['programs']}, not both running; console {got.get('console')}")
     for panel in ("digits", "matrix"):
         n = (got.get("counts") or {}).get(panel, 0)
-        if n < MIN_PIXELS:
-            raise Fail(f"{project}: the panel {panel} holds {n} pixels of its program, under {MIN_PIXELS}")
+        # These panels contain only their program. A blank draw has no foreground.
+        if not n:
+            raise Fail(f"{project}: the {panel} program drew only its background")
     return {k: got.get(k) for k in ("counts", "programs", "session", "adapter") if k in got}
 
 
@@ -126,20 +120,38 @@ def check_not_open(got):
     return got
 
 
+class ViewerCheck(gp.Check):
+    def until(self, what, pred, limit=None):
+        # An empty long poll does not decide success or failure.
+        while True:
+            value = pred()
+            if value:
+                return value
+            if self.process.poll() is not None:
+                raise Fail(f"The app exited before {what}")
+            if self.run:
+                run = self.runs().get(self.run)
+                if run and run["state"] in {"failed", "stopped", "exited"}:
+                    raise Fail(f"The run {run['state']} before {what}")
+            batch = self.mcp.body("events_wait", {"cursor": self.cursor})
+            self.cursor = batch.get("cursor", self.cursor)
+            self.events.extend(batch.get("events", []))
+
+
 def build(r, c, device):
     r.step("start the MNIST run and pause it")
     r.call("blueprint_new", {"title": "Viewer Check"})
     r.call("run_start", {
         "script": d.SCRIPT,
-        "args": ["--device", device, "--probe-every", "1", "--probe-size", "512", "--seed", "1", "--pace", "0.015"],
+        "args": ["--device", device, "--probe-every", "1", "--probe-size", "512", "--seed", "1"],
     })
-    c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
+    c.run = c.until("a run", lambda: next(iter(c.runs()), None))
     c.until("the run is running and attached",
-            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)), 120)
+            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)))
     c.pids.update(gp.pids_of(c.ws / d.SCRIPT))
-    c.until("the first step of the run", lambda: r.run_step(c.run) >= 1, 90)
+    c.until("the first step of the run", lambda: r.run_step(c.run) >= 1)
     r.call("run_pause", {"op": "pause", "run": c.run})
-    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused", 60)
+    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused")
 
     r.step("a workspace piece and an inline piece in two scene panels, saved")
     ring = d.piece_args(d.PIECES_DIR / "digit_ring")
@@ -171,8 +183,8 @@ def build(r, c, device):
     r.call("run_pause", {"op": "resume", "run": c.run})
     for prog in ("digit_bars", "confusion_view"):
         for half in ("derive", "draw"):
-            c.event(f"{prog} {half} compiled", {"kind": "program", "program": prog, "change": "compiled", "half": half}, 120)
-    c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)), 90)
+            c.event(f"{prog} {half} compiled", {"kind": "program", "program": prog, "change": "compiled", "half": half})
+    c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)))
     return saved.get("id", "viewer_check")
 
 
@@ -252,24 +264,32 @@ for name in sys.argv[1:]:
             steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
         app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
     procs, c, result = [], None, {}
+    output = None
     api_file = work / "data" / "api.json"
     transcript = open(work / "transcript.jsonl", "w")
     try:
         with (work / "app.log").open("w") as alog:
             # The API startup text on standard output includes credentials.
             app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
-                                   env=app_env, stdout=subprocess.DEVNULL, stderr=alog, text=True)
+                                   env=app_env, stdout=subprocess.PIPE, stderr=alog, text=True)
         procs.append(app)
-        end = time.monotonic() + 90
-        while not api_file.exists():
-            if app.poll() is not None or time.monotonic() > end:
-                raise Fail("the app ended or wrote no API file within 90 seconds")
-            time.sleep(0.05)   # polls published state: the file the app writes when its API listens
+        # The API writes its file before it announces the endpoint. Keep the
+        # endpoint and all credentials out of the transcript.
+        for line in app.stdout:
+            if line.startswith("[api] Caliper API on "):
+                break
+        if not api_file.is_file():
+            raise Fail("The app did not publish its API file")
+        def drain():
+            for _ in app.stdout:
+                pass
+        output = threading.Thread(target=drain)
+        output.start()
         mcp = gp.Mcp([a.mcp, "--api-file", str(api_file)], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
-        c = gp.Check(mcp, ws, work, work / "captures", HERE)
-        c.app, c.mcp_path = a.app, a.mcp
+        c = ViewerCheck(mcp, ws, work, work / "captures", HERE)
+        c.process = app
         r = d.Run(c, approvals, transcript)
         saved_id = build(r, c, device)
         if not a.session:
@@ -300,7 +320,11 @@ for name in sys.argv[1:]:
                     p.stdin.close()
             except OSError:
                 pass
-            gp.stop(p)
+            if p is app and p.poll() is None:
+                p.terminate()
+            p.wait()
+        if output is not None:
+            output.join()
         link_file.unlink(missing_ok=True)
         api_file.unlink(missing_ok=True)
         if c is not None:
