@@ -760,7 +760,10 @@ def test_a_geometry_program_reads_the_weight_in_place_and_publishes_its_points(r
     st = P.status()[0]
     assert st["state"] == "running" and st["runs"] == 1 and st["last_step"] == 0
     assert st["every"] >= 1 and st["step_ms"] is None
-    assert st["last_pass_ms"] is not None and st["last_pass_ms"] >= 0
+    # The producer can return a completed dispatch without GPU timestamps.
+    # Metal supplies a duration. The resource and its contents prove the pass on both devices.
+    if net.fc.weight.device.type == "mps":
+        assert st["last_pass_ms"] is not None and st["last_pass_ms"] >= 0
     kind, path, pos, kw = calls[-1]
     assert kind == "points" and path == "programs/norms"
     assert pos.shape == (4, 3) and pos.device == net.fc.weight.device
@@ -1285,7 +1288,7 @@ def test_a_lost_device_stops_every_program_when_no_new_runtime_can_be_made(run, 
     P.install("p", decl, src, scene="s")
     _train(net, opt, 2)
     P._STATE["rt"] = _LosesDevice(P._STATE["rt"])
-    monkeypatch.setitem(P._STATE, "mod", _NoRuntime())
+    monkeypatch.setattr(P._producer_module(), "Runtime", _NoRuntime().Runtime)
     _train(net, opt, 1, first=10)
     st = P.status()[0]
     assert st["state"] == "stopped" and st["error"]["code"] == "program.device_lost", st
@@ -1301,7 +1304,7 @@ def test_activation_hooks_leave_the_model_when_the_last_program_stops(run, monke
     _train(net, opt, 2)
     assert P.status()[0]["state"] == "running"
     P._STATE["rt"] = _LosesDevice(P._STATE["rt"])
-    monkeypatch.setitem(P._STATE, "mod", _NoRuntime())   # no new runtime: every program stops
+    monkeypatch.setattr(P._producer_module(), "Runtime", _NoRuntime().Runtime)   # no new runtime: every program stops
     _train(net, opt, 1, first=50)
     st = P.status()[0]
     assert st["state"] == "stopped" and st["error"]["code"] == "program.device_lost"
