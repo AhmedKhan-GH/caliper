@@ -859,7 +859,9 @@ target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api calipe
 if(APPLE)
     # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
     target_link_libraries(caliper PRIVATE "-framework CoreServices")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_LINUX_PORTALS)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_LINUX_PORTALS)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(CALIPER_GIO REQUIRED IMPORTED_TARGET gio-2.0)
     add_library(caliper_folder_picker_linux STATIC src/host/folder_picker_linux.cpp)
