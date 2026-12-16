@@ -205,6 +205,9 @@ TEST_CASE("Linux Folder Chooser and File Manager Use the Desktop Bus") {
     desktop.disappear = true;
     check_choice(desktop.context, "");
 
+    // The daemon stops asynchronously. Wait for the service to lose its bus.
     g_test_dbus_stop(desktop.bus.get());
+    while (!g_dbus_connection_is_closed(desktop.service.get()))
+        g_main_context_iteration(desktop.context, true);
     check_choice(desktop.context, std::nullopt);
 }
