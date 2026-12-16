@@ -296,16 +296,23 @@ def check_probe_history(s: AgentSession, data_dir: Path, frame_log: Path, *,
     if not frame_log.is_file():
         raise Fail("caliper did not open the native frame log")
     frame_start = frame_log.stat().st_size
-    # Reproduce the seeded initial model on CPU and apply the demo's input normalization.
+    # Apply the demo's input normalization before any device transfer.
     test_set = datasets.MNIST(data_dir, train=False, download=False)
     digit = 259
     pixels = test_set.data[digit].numpy().astype(np.float32).ravel() / 255.0
     labels = test_set.targets[:512].numpy()
     raw_probe = test_set.data[:512, None].to(torch.float32) / 255.0
     probe = transforms.Normalize(MNIST_MEAN, MNIST_STD)(raw_probe)
-    with torch.random.fork_rng(devices=[]), torch.inference_mode():
-        torch.manual_seed(1)
-        untrained = Net().eval()(probe).numpy()
+    if GPU == "cuda":
+        # The demo initializes weights on CPU and runs the first probe on CUDA.
+        with torch.random.fork_rng(), torch.no_grad():
+            torch.manual_seed(1)
+            model = Net().to("cuda").eval()
+            untrained = model(probe.to("cuda")).cpu().numpy()
+    else:
+        with torch.random.fork_rng(devices=[]), torch.inference_mode():
+            torch.manual_seed(1)
+            untrained = Net().eval()(probe).numpy()
 
     def tensor_values(data, slot, shape):
         tensor = data["tensors"].get(slot)
