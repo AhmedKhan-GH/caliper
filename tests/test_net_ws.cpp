@@ -747,10 +747,11 @@ static ConnId upgrade_raw(Server& s, Pump& p, Raw& r) {
     REQUIRE(r.fd != RAW_BAD);
     r.send_all(raw_upgrade(s.port()));
     size_t handled = 0;
-    REQUIRE(p.until([&] {
+    while (!Pump::find(p.sev, Type::Open)) {
+        p.once(-1);
         accept_all(s, p, &handled);
-        return Pump::find(p.sev, Type::Open) != nullptr;
-    }));
+        REQUIRE_FALSE(Pump::find(p.sev, Type::Closed));
+    }
     return Pump::find(p.sev, Type::Open)->conn;
 }
 
@@ -794,14 +795,11 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
     Pump p{&s};
     Raw r(s.port());
     const ConnId c = upgrade_raw(s, p, r);
-    // The peer never reads: fill the socket buffers, then the queue, to within a few bytes of its
-    // limit. The kernel still takes bytes of the queue while the peer's ACKs and window updates
-    // arrive, so each round of the fill ends at a barrier. The peer sends an empty pong, whose
-    // segment carries its latest ACK and window, and once the server has read it, a poll that does
-    // not wait flushes with that window. The fill is done when a round changed neither the queue
-    // nor the bytes that wait unread at the peer: the peer's latest window let the server send
-    // nothing more. The peer sends with TCP_NODELAY, so the ping that follows goes out at once and
-    // does not wait for the server's delayed ACK of the last pong.
+    // The peer never reads. Fill the queue until the server refuses even
+    // the smallest frame. The peer sends an empty Pong with its latest ACK
+    // and window. After that Pong, flush once with the new window. If the
+    // queue and the unread data did not change, verify the refusal again.
+    // TCP_NODELAY lets the next Ping go out without a delayed ACK.
     const int nodelay = 1;
     REQUIRE(setsockopt(r.fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof nodelay) == 0);
     const std::shared_ptr<const Bytes> chunks[] = {
@@ -810,28 +808,25 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
         std::make_shared<const Bytes>(size_t(64), uint8_t(7)),
         std::make_shared<const Bytes>(size_t(1), uint8_t(7)),
     };
+    const auto& smallest = chunks[sizeof(chunks) / sizeof(chunks[0]) - 1];
     const std::string empty_pong = client_frame(0x8A, "");
-    const auto fill_end =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(10000));   // hang guard
     bool settled = false;
-    while (!settled && s.is_open(c) && std::chrono::steady_clock::now() < fill_end) {
+    while (!settled && s.is_open(c)) {
         for (const auto& b : chunks)
             while (s.send(c, b)) p.once(0);
         const size_t queued = s.queued_bytes(c), unread = r.unread();
         const size_t pongs = Pump::count(p.sev, Type::Pong, c);
         r.send_all(empty_pong);
-        while (s.is_open(c) && Pump::count(p.sev, Type::Pong, c) == pongs &&
-               std::chrono::steady_clock::now() < fill_end)
-            p.once();
+        while (s.is_open(c) && Pump::count(p.sev, Type::Pong, c) == pongs) p.once(-1);
         p.once(0);
         settled = Pump::count(p.sev, Type::Pong, c) > pongs && s.queued_bytes(c) == queued &&
-                  r.unread() == unread && queued + 15 > so.max_queued_bytes;
+                  r.unread() == unread && !s.send(c, smallest);
     }
     REQUIRE(settled);
     REQUIRE(s.is_open(c));
     CHECK(s.queued_bytes(c) <= so.max_queued_bytes);
     r.send_all(client_frame(0x89, std::string(125, 'x')));
-    REQUIRE(p.until([&] { return Pump::find(p.sev, Type::Closed, c) != nullptr; }, 10000));   // hang guard
+    while (!Pump::find(p.sev, Type::Closed, c)) p.once(-1);
     const Event* e = Pump::find(p.sev, Type::Closed, c);
     CHECK(e->code == kClosePolicy);
     CHECK(e->reason == "send queue full");
