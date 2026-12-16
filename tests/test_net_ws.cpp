@@ -13,11 +13,11 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
-#include "test_wait.h"
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -131,14 +131,17 @@ struct Pump {
             for (auto& x : e) cev[i].push_back(std::move(x));
         }
     }
-    // Hang guard: stops a stuck wait for done, not a speed bar.
-    bool until(const std::function<bool()>& done, int ms = 10000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (std::chrono::steady_clock::now() < end) {
+    // Polls until done holds. A stuck wait gets the long test notice and continues.
+    bool until(const std::function<bool()>& done) {
+        for (;;) {
             once();
             if (done()) return true;
         }
-        return false;
+    }
+    // Polls for ms: a pause between the parts of a request, not a wait for an event.
+    void pump_for(int ms) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < end) once();
     }
     static const Event* find(const std::vector<Event>& v, Type t, ConnId c = 0) {
         for (const auto& e : v)
@@ -439,7 +442,7 @@ TEST_CASE("net/ws: refusals reach the client as an HTTP status (token, Host, Ori
             client.close();
             REQUIRE(p.until([&] { return Pump::find(p.cev[0], Type::Closed) != nullptr; }));
         }
-        p.until([&] { return server.connections() == 0; }, 1000);   // hang guard
+        REQUIRE(p.until([&] { return server.connections() == 0; }));
     }
 }
 
@@ -459,7 +462,7 @@ TEST_CASE("net/ws: large and fragmented messages, both directions") {
     REQUIRE(a.server.send(a.conn, mid.data(), mid.size()));
     REQUIRE(a.pump.until([&] {
         return Pump::count(a.pump.sev, Type::Message) == 4 && Pump::count(a.pump.cev[0], Type::Message) == 2;
-    }, 20000));   // hang guard
+    }));
     std::vector<const Event*> s, c;
     for (const auto& e : a.pump.sev)
         if (e.type == Type::Message) s.push_back(&e);
@@ -500,7 +503,7 @@ TEST_CASE("net/ws: frames that break RFC 6455 close with 1002, an oversized mess
         p.until([&] {
             got += r.recv_some();
             return got.size() >= 4;
-        }, 10000);   // hang guard
+        });
         if (got.size() < 4 || (uint8_t)got[0] != 0x88) return -1;
         return ((uint8_t)got[2] << 8) | (uint8_t)got[3];
     };
@@ -572,7 +575,7 @@ TEST_CASE("net/ws: plain HTTP is answered with a body; bad and oversized heads a
             resp += r.recv_some(&now_eof);
             eof |= now_eof;
             return eof;
-        }, 10000);   // hang guard
+        });
         return resp;
     };
     const std::string port = std::to_string(server.port());
@@ -599,8 +602,7 @@ TEST_CASE("net/ws: plain HTTP is answered with a body; bad and oversized heads a
     CHECK(resp.rfind("HTTP/1.1 400", 0) == 0);
     resp = exchange("GET / HTTP/1.1\r\nX-Big: " + std::string(20000, 'x') + "\r\n\r\n");
     CHECK(resp.rfind("HTTP/1.1 431", 0) == 0);
-    p.until([&] { return server.connections() == 0; }, 1000);   // hang guard
-    CHECK(server.connections() == 0);
+    REQUIRE(p.until([&] { return server.connections() == 0; }));
 }
 
 TEST_CASE("net/ws: many connections at once") {
@@ -708,7 +710,7 @@ TEST_CASE("net/ws: a slow reader never blocks the sender; back-pressure is visib
     CHECK(max_queued >= 256 * chunk->size() - kernel_bytes);
     CHECK(server.queued_messages(slow_id) > 0);
     // The fast client gets everything meanwhile.
-    REQUIRE(p.until([&] { return Pump::count(p.cev[1], Type::Message) == 257; }, 20000));   // hang guard
+    REQUIRE(p.until([&] { return Pump::count(p.cev[1], Type::Message) == 257; }));
     CHECK(server.queued_bytes(fast_id) == 0);
     CHECK(server.queued_bytes(slow_id) > 0);
 
@@ -730,7 +732,7 @@ TEST_CASE("net/ws: a slow reader never blocks the sender; back-pressure is visib
     p.clients[0] = &slow;
     REQUIRE(p.until([&] {
         return Pump::count(p.cev[0], Type::Message) == 257 && server.queued_bytes(slow_id) == 0;
-    }, 30000));   // hang guard
+    }));
     size_t k = 0;
     for (const auto& e : p.cev[0]) {
         if (e.type != Type::Message) continue;
@@ -777,7 +779,7 @@ TEST_CASE("net/ws: a peer that sends pings and never reads keeps at most one pon
     const bool read_all = p.until([&] {
         peak = std::max(peak, s.queued_bytes(c));
         return Pump::find(p.sev, Type::Message, c) != nullptr;
-    }, 60000);   // hang guard
+    });
     writer.join();
     MESSAGE("after 40,000 pings the server's queue holds " << s.queued_bytes(c) << " bytes; at most " << peak);
     REQUIRE(read_all);
@@ -844,6 +846,7 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
 }
 
 namespace {
+// poll_ms -1 is a poll without a timeout, which only the wake can end.
 void check_wake(int poll_ms) {
     Server s;
     std::string err;
@@ -861,7 +864,7 @@ void check_wake(int poll_ms) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     t.join();
     // A poll that the wake did not end would last its whole timeout.
-    CHECK(ms < poll_ms);
+    if (poll_ms >= 0) CHECK(ms < poll_ms);
 }
 }  // namespace
 
@@ -902,12 +905,11 @@ TEST_CASE("net/ws: connect failures, header timeout, wake from another thread") 
         r.recv_some(&now);
         eof |= now;
         return eof;
-    }, 10000);   // hang guard
-    CHECK(eof);
+    });
     CHECK(q.sev.empty());   // never reported: no complete request
 
-    // Ten seconds is a hang guard for the functional wake check.
-    check_wake(10000);
+    // The poll has no timeout, thus it returns only when the wake ends it.
+    check_wake(-1);
 }
 
 TEST_CASE("net/ws: wake ends a poll before its five-second timeout" * doctest::test_suite("nightly")) {
@@ -938,43 +940,52 @@ TEST_CASE("net/ws: a message sent as a prefix and a shared body arrives whole") 
 
 
 TEST_CASE("net/ws: a request body is read only when body_limit allows it, within its time limit") {
-    Options o;
-    o.body_timeout_ms = caliper_test::scaled_wait(300);   // with the pauses of exchange(), which until() scales
     // Bodies up to 64 bytes on /body; none anywhere else.
-    o.body_limit = [](const HttpRequest& r) { return r.path == "/body" ? size_t(64) : size_t(0); };
-    Server server(o);
-    std::string err;
-    REQUIRE(server.listen(0, &err));
-    Pump p(&server);
-    size_t handled = 0;
-    std::vector<std::string> bodies;   // as the server reported them
+    const auto body_limit = [](const HttpRequest& r) { return r.path == "/body" ? size_t(64) : size_t(0); };
+    std::vector<std::string> bodies;   // as the servers reported them
 
+    // A server and the requests that it reported.
+    struct BodyServer {
+        Server server;
+        Pump p{&server};
+        size_t handled = 0;
+        explicit BodyServer(const Options& o) : server(o) {}
+    };
     // Sends `parts` with a pause between them and returns the response.
-    auto exchange = [&](const std::vector<std::string>& parts) {
-        Raw r(server.port());
+    auto exchange = [&](BodyServer& b, const std::vector<std::string>& parts) {
+        Raw r(b.server.port());
         std::string resp;
         bool eof = false;
         for (size_t i = 0; i < parts.size(); ++i) {
             r.send_all(parts[i]);
-            if (i + 1 < parts.size()) p.until([] { return false; }, 50);
+            if (i + 1 < parts.size()) b.p.pump_for(50);
         }
-        p.until([&] {
-            for (; handled < p.sev.size(); ++handled) {
-                const Event& e = p.sev[handled];
+        b.p.until([&] {
+            for (; b.handled < b.p.sev.size(); ++b.handled) {
+                const Event& e = b.p.sev[b.handled];
                 if (e.type != Type::Request) continue;
                 bodies.push_back(e.request.body);
-                server.respond(e.conn, 200, "text/plain", "ok");
+                b.server.respond(e.conn, 200, "text/plain", "ok");
             }
             bool now_eof = false;
             resp += r.recv_some(&now_eof);
             eof |= now_eof;
             return eof;
-        }, 10000);   // hang guard
+        });
         return resp;
     };
-    const std::string host = "Host: 127.0.0.1:" + std::to_string(server.port()) + "\r\n";
+    std::string err;
+
+    // The checks that do not test the time limit use the largest limit, thus a
+    // slow host cannot reach it during the pause between the parts.
+    Options o;
+    o.body_timeout_ms = std::numeric_limits<int>::max();
+    o.body_limit = body_limit;
+    BodyServer open(o);
+    REQUIRE(open.server.listen(0, &err));
+    const std::string host = "Host: 127.0.0.1:" + std::to_string(open.server.port()) + "\r\n";
     // A body in two pieces, after the head, arrives whole; bytes beyond it are dropped.
-    std::string resp = exchange({"POST /body HTTP/1.1\r\n" + host + "Content-Length: 11\r\n\r\n{\"a\":", "[1,2]}tail"});
+    std::string resp = exchange(open, {"POST /body HTTP/1.1\r\n" + host + "Content-Length: 11\r\n\r\n{\"a\":", "[1,2]}tail"});
     CHECK(resp.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
     REQUIRE(bodies.size() == 1);
     CHECK(bodies[0] == "{\"a\":[1,2]}");
@@ -986,22 +997,29 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
           "POST /body HTTP/1.1\r\n" + host + "Content-Length: x4\r\n\r\n"}) {
         CAPTURE(head);
         const size_t before = bodies.size();
-        resp = exchange({head});
+        resp = exchange(open, {head});
         CHECK(resp.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
         REQUIRE(bodies.size() == before + 1);
         CHECK(bodies.back().empty());
     }
+
     // A body that does not arrive within body_timeout_ms gets 408, unreported.
+    Options quick;
+    quick.body_timeout_ms = 100;
+    quick.body_limit = body_limit;
+    BodyServer timed(quick);
+    REQUIRE(timed.server.listen(0, &err));
     const size_t before = bodies.size();
     const auto t0 = std::chrono::steady_clock::now();
-    resp = exchange({"POST /body HTTP/1.1\r\n" + host + "Content-Length: 10\r\n\r\n{\"a\""});
+    resp = exchange(timed, {"POST /body HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(timed.server.port()) +
+                            "\r\nContent-Length: 10\r\n\r\n{\"a\""});
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     CHECK(resp.rfind("HTTP/1.1 408", 0) == 0);
     CHECK(bodies.size() == before);
     // The deadline is body_timeout_ms after the head, in whole milliseconds of
     // monotonic_ms(), thus at most 1 ms early. The 408 status proves that it
     // fired, thus no upper time bound.
-    CHECK(waited >= (o.body_timeout_ms - 1) / 1000.0);
+    CHECK(waited >= (quick.body_timeout_ms - 1) / 1000.0);
 }
 
 #ifndef _WIN32
@@ -1087,13 +1105,11 @@ struct ResetPeer {
         ::close(sfd);
         sfd = -1;
         bool reset = false;
-        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(caliper_test::scaled_wait(10));   // hang guard
-        while (!reset && std::chrono::steady_clock::now() < until) {
+        while (!reset) {
             pollfd pf{cfd, POLLIN | POLLOUT, 0};
             reset = ::poll(&pf, 1, 0) == 1 && (pf.revents & POLLHUP);
             if (!reset) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        REQUIRE(reset);
     }
     // Queues a write, polls until Closed and returns the client's events.
     const std::vector<Event>& write_and_close() {
