@@ -1615,12 +1615,12 @@ TEST_CASE("app live: attention entropy per layer, from a live stream, on the blu
             producer.read_some(0);
         }
     };
-    REQUIRE_MESSAGE(wait_updated([](const std::string& u) { return !u.empty(); }), app.text + producer.text);
+    REQUIRE_MESSAGE(wait_updated([](const std::string& u) { return !u.empty(); }), (app.text + producer.text));
     const Image a = decode(ok(port, token, "capture.frame"));
     const Image heads_a = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 480}, {"height", 320}}));
     const std::string updated_a = updated_at();
     // The stream moved on when the update time differs from the first capture's.
-    REQUIRE_MESSAGE(wait_updated([&](const std::string& u) { return u != updated_a; }), app.text + producer.text);
+    REQUIRE_MESSAGE(wait_updated([&](const std::string& u) { return u != updated_a; }), (app.text + producer.text));
     const Image b = decode(ok(port, token, "capture.frame"));
     const Image heads_b = decode(ok(port, token, "panel.render", {{"id", "heads"}, {"width", 480}, {"height", 320}}));
     const std::string updated_b = ok(port, token, "catalog.describe", {{"id", "live:attn.entropy"}})["entry"]
