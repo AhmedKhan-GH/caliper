@@ -143,6 +143,8 @@ def reference_heatmap(v: np.ndarray, cmap: str, vmin: float, vmax: float) -> np.
     """CPU reference, the exact rule of src/host/tensor_bridge.cpp map_f32_to_rgba8:
     t = clamp((v - vmin) / (vmax - vmin), 0, 1) in f32; idx = (int)(t*255 + 0.5);
     NaN -> 0; dst = lut[idx] unpacked little-endian."""
+    from author_gpu import GPU
+
     v = np.asarray(v, dtype=np.float32)
     lo, hi = np.float32(vmin), np.float32(vmax)
     denom = np.float32(hi - lo)
@@ -153,4 +155,10 @@ def reference_heatmap(v: np.ndarray, cmap: str, vmin: float, vmax: float) -> np.
     t = np.where(nan, np.float32(0), t)
     idx = (t * np.float32(255.0) + np.float32(0.5)).astype(np.int32)
     idx = np.where(nan, 0, np.clip(idx, 0, 255))
-    return unpack_lut(caliper.colormap_lut(cmap))[idx]
+    if GPU == "cuda":
+        from caliper._colors_gen import COLORMAP_LUTS
+
+        lut = np.asarray(COLORMAP_LUTS[cmap], dtype=np.uint32)
+    else:
+        lut = caliper.colormap_lut(cmap)
+    return unpack_lut(lut)[idx]
