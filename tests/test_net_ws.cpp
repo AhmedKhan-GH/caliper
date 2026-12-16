@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
@@ -749,6 +750,8 @@ static ConnId upgrade_raw(Server& s, Pump& p, Raw& r) {
     size_t handled = 0;
     while (!Pump::find(p.sev, Type::Open)) {
         p.once(-1);
+        // An early close before Request removes the socket without a Closed event.
+        REQUIRE(s.connections() == 1);
         accept_all(s, p, &handled);
         REQUIRE_FALSE(Pump::find(p.sev, Type::Closed));
     }
@@ -808,7 +811,7 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
         std::make_shared<const Bytes>(size_t(64), uint8_t(7)),
         std::make_shared<const Bytes>(size_t(1), uint8_t(7)),
     };
-    const auto& smallest = chunks[sizeof(chunks) / sizeof(chunks[0]) - 1];
+    const auto& smallest = chunks[std::size(chunks) - 1];
     const std::string empty_pong = client_frame(0x8A, "");
     bool settled = false;
     while (!settled && s.is_open(c)) {
@@ -825,8 +828,15 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
     REQUIRE(settled);
     REQUIRE(s.is_open(c));
     CHECK(s.queued_bytes(c) <= so.max_queued_bytes);
-    r.send_all(client_frame(0x89, std::string(125, 'x')));
-    while (!Pump::find(p.sev, Type::Closed, c)) p.once(-1);
+    const size_t queued_before_ping = s.queued_bytes(c);
+    // A server that accepts the Ping will also read the following marker.
+    // Report that outcome instead of waiting for a close that cannot come.
+    r.send_all(client_frame(0x89, std::string(125, 'x')) + client_frame(0x82, "after ping"));
+    while (!Pump::find(p.sev, Type::Closed, c)) {
+        p.once(-1);
+        INFO("before Ping " << queued_before_ping << ", now " << s.queued_bytes(c));
+        REQUIRE_FALSE(Pump::find(p.sev, Type::Message, c));
+    }
     const Event* e = Pump::find(p.sev, Type::Closed, c);
     CHECK(e->code == kClosePolicy);
     CHECK(e->reason == "send queue full");
