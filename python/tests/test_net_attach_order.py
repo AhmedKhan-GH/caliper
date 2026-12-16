@@ -300,53 +300,103 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     """A late subscriber that sends SUBSCRIBE while pre-subscribe series samples sit in st.q
     (because unwatched float taps do not wake the idle pump) receives the retained backfill
     from sample 0 first, then continues live."""
-    # Keep the pump idle until the subscription, as in the registration test.
-    if sender == "native":
-        monkeypatch.setattr(_net_native, "IDLE_MS", int(HANG_S * 100 * 1000))
-    else:
-        monkeypatch.setattr(_net, "IDLE_S", HANG_S * 100)
+    from unittest.mock import patch
+
     s = serve(monkeypatch, sender)
     initial_step = caliper._CTL.n
     for step in range(5):
         caliper.step()
         caliper.series(float(step) * 0.25, "acc")
-    caliper.flush()
-
-    def pump_is_idle() -> bool:
-        return bool(s._idle if sender == "native" else s._pump_idle)
-
-    async def wait_pump_idle_and_drained() -> None:
-        loop = asyncio.get_running_loop()
-        end = loop.time() + HANG_S
-        while loop.time() < end:
-            if not s.ring.series["acc"].q and pump_is_idle():
-                return
-            await asyncio.sleep(_net.POLL_S)
-        raise AssertionError("pump did not drain initial series and return to idle")
+    release = threading.Event()
 
     async def go_stamped():
+        st = s.ring.series["acc"]
+        producer = s.producer
+        loop = asyncio.get_running_loop()
+        idle = asyncio.Event()
+        pending_at_join = loop.create_future()
+        hold_drain = False
+        real_drain = producer._pump_series
+        real_join = producer.join
+
+        def at_idle_wait():
+            nonlocal hold_drain
+            if (hold_drain or release.is_set() or st.q
+                    or not any(link.attached for link in producer.links)):
+                return
+            if s.stats()["series"].get(st.name) == 5:
+                hold_drain = True
+                loop.call_soon_threadsafe(idle.set)
+
+        def pump_series(state):
+            # A background pass can run before SUBSCRIBE reaches the producer.
+            if state is st and hold_drain and not release.is_set():
+                return False if sender == "native" else (False, False)
+            return real_drain(state)
+
+        def join(link, sub):
+            if sub.view == st.name and sub.sub == 1 and not release.is_set():
+                pending = len(st.q)
+                # The background pump and join run on the same sender thread.
+                release.set()
+                loop.call_soon_threadsafe(pending_at_join.set_result, pending)
+            return real_join(link, sub)
+
+        monkeypatch.setattr(producer, "_pump_series", pump_series)
+        monkeypatch.setattr(producer, "join", join)
+        if sender == "native":
+            nio_type = type(s.nio)
+            real_control = nio_type.control
+
+            def control(nio, timeout_ms):
+                if nio is s.nio and s._idle:
+                    at_idle_wait()
+                return real_control(nio, timeout_ms)
+
+            monkeypatch.setattr(nio_type, "control", control)
+        else:
+            wake_type = type(s._pump_wake)
+            real_wait = wake_type.wait
+
+            async def wait(wake, timeout=None):
+                if wake is s._pump_wake and s._pump_idle:
+                    at_idle_wait()
+                await real_wait(wake, timeout)
+
+            monkeypatch.setattr(wake_type, "wait", wait)
+
         url = s.stream_url
         async with connect(url, max_size=None, compression=None, ping_interval=None,
-                           close_timeout=1) as ws:
+                           open_timeout=None, close_timeout=None) as ws:
             await ws.send(w.encode(w.Hello("viewer", capabilities=[w.CAP_TIMELINES],
                                            software={"name": "test", "version": "0"})))
             while True:
-                m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
+                m = w.decode(await ws.recv())
                 if isinstance(m, w.Ping):
                     await ws.send(w.encode(w.Pong(m.nonce)))
-                if isinstance(m, w.Views) and lists("acc")(m):
+                if isinstance(m, w.Views) and m.session == s.session and lists("acc")(m):
                     break
-            await wait_pump_idle_and_drained()
-            for step in range(5, 10):
-                caliper.step()
-                caliper.series(float(step) * 0.25, "acc")
-            assert len(s.ring.series["acc"].q) == 5
+            caliper.flush()
+
+            async def subscribe_after_idle():
+                await idle.wait()
+                for step in range(5, 10):
+                    caliper.step()
+                    with patch.object(s.ring, "_wake", wraps=s.ring._wake) as wake:
+                        caliper.series(float(step) * 0.25, "acc")
+                    wake.assert_not_called()
+                assert len(st.q) == 5
+                # The cutoff is calculated after the pending samples enter history.
+                await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
+                                                   data_view={"budget": {"max_backfill": 5}})))
+                assert await pending_at_join == 5
+
             async def receive(sub, first, end):
                 import numpy as np
 
                 samples = []
                 while first + len(samples) < end:
-                    m = w.decode(await asyncio.wait_for(ws.recv(), HANG_S))
+                    m = w.decode(await ws.recv())
                     if isinstance(m, w.Ping):
                         await ws.send(w.encode(w.Pong(m.nonce)))
                     if not isinstance(m, w.Series) or m.sub != sub:
@@ -360,10 +410,10 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
                     samples.extend(vals)
                 return samples
 
-            # The cutoff is calculated after the pending samples enter history.
-            await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
-                                               data_view={"budget": {"max_backfill": 5}})))
-            assert await receive(1, 5, 10) == [float(i) * 0.25 for i in range(5, 10)]
+            # Keep the reader available for PING while the pump goes idle and joins.
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(subscribe_after_idle())
+                assert await receive(1, 5, 10) == [float(i) * 0.25 for i in range(5, 10)]
             await ws.send(w.encode(w.Subscribe(2, "acc", request_id=2)))
             retained = await receive(2, 0, 10)
 
@@ -375,6 +425,7 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     try:
         values = asyncio.run(go_stamped())
     finally:
+        release.set()
         s.close()
     assert values == [float(i) * 0.25 for i in range(11)]
 

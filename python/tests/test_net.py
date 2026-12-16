@@ -8,6 +8,7 @@ import asyncio
 import gc
 import json
 import os
+import select
 import socket
 import subprocess
 import sys
@@ -23,7 +24,7 @@ import torch.nn.functional as F
 
 import caliper
 from caliper import _net, _wire as w
-from net_helpers import confirm_attachment
+from net_helpers import RawViewer, confirm_attachment
 
 PKG = Path(caliper.__file__).resolve().parent
 websockets = pytest.importorskip("websockets")
@@ -1165,67 +1166,61 @@ def test_viewer_disconnect_detaches(server):
 DEV = "mps" if MPS else "cpu"
 
 
-def _raw_viewer(server):
-    """A WebSocket viewer on a bare socket (to reset it in the middle of a frame)."""
-    import base64
-    s = socket.create_connection(("127.0.0.1", server.port), timeout=10)
-    key = base64.b64encode(os.urandom(16)).decode()
-    s.sendall((f"GET /v3/stream?token={server.token} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\n"
-               f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-               "Sec-WebSocket-Version: 13\r\n\r\n").encode())
-    head = b""
-    while b"\r\n\r\n" not in head:
-        head += s.recv(1)
-    assert b" 101 " in head.split(b"\r\n")[0]
-    return s
+def test_viewer_resets_in_the_middle_of_a_frame(server, monkeypatch):
+    producer = server.producer
+    join = producer.join
+    disconnected = threading.Event()
 
+    def subscribe_and_show(viewer, name, tensor, data_view=None, max_rate=None):
+        def record_join(link, sub):
+            join(link, sub)
+            if sub.view == "big":
+                close = link.close
 
-def _raw_send(s, payload: bytes) -> None:
-    import struct as st
-    mask = os.urandom(4)
-    n = len(payload)
-    if n < 126:
-        hdr = bytes((0x82, 0x80 | n))
-    elif n < 65536:
-        hdr = bytes((0x82, 0x80 | 126)) + st.pack("!H", n)
-    else:
-        hdr = bytes((0x82, 0x80 | 127)) + st.pack("!Q", n)
-    m = np.frombuffer(mask * (n // 4 + 1), np.uint8)[:n]
-    s.sendall(hdr + mask + (np.frombuffer(payload, np.uint8) ^ m).tobytes())
+                def record_close():
+                    close()
+                    disconnected.set()
 
+                monkeypatch.setattr(link, "close", record_close)
+            signal.sendall(b"J")
 
-def test_viewer_resets_in_the_middle_of_a_frame(server):
-    W = torch.randn(2048, 2048, device=DEV)
-    show = lambda: caliper.show(W, name="big", rate=0)  # noqa: E731
-    s = _raw_viewer(server)
-    _raw_send(s, w.encode(w.Hello("viewer")))
-    end = time.monotonic() + 10
-    while "big" not in server.stats()["views"] and time.monotonic() < end:
-        show()
-        time.sleep(0.01)
-    _raw_send(s, w.encode(w.Subscribe(1, "big", 1, 240.0, {"budget": {"max_extent": 2048}})))
-    got = 0
-    while got < 6 << 20:                    # into the middle of a 16 MB snapshot frame
-        show()
-        got += len(s.recv(1 << 20))
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct_linger_zero())
-    s.close()                               # RST, mid-frame
-    for _ in range(50):
-        show()
-    assert _wait(lambda: not server.stats()["connections"])
+        viewer.send(w.Hello("viewer"))
+        assert isinstance(viewer.next(), w.Welcome)
+        viewer.expect(lambda m: isinstance(m, w.Views) and m.session == server.session, "attached VIEWS")
+        caliper.show(tensor, name=name, rate=0)  # The first call registers the offer.
+        viewer.expect(lambda m: isinstance(m, w.Views) and any(
+            v["name"] == name and v["sources"] for v in m.views), f"VIEWS with {name}")
+        ready, signal = socket.socketpair()
+        with ready, signal, monkeypatch.context() as hooks:
+            hooks.setattr(producer, "join", record_join)
+            viewer.send(w.Subscribe(1, name, 1, max_rate=max_rate, data_view=data_view))
+            reply = viewer.expect(lambda m: isinstance(m, w.ViewReply) and m.request_id == 1, "VIEW_REPLY")
+            assert reply.error is None
+            # VIEW_REPLY can precede the group join. Answer PINGs until the join completes.
+            while ready not in select.select([ready, viewer.s], [], [])[0]:
+                assert viewer.next() is not None, "closed before the group join"
+            assert ready.recv(1) == b"J"
+        assert server.ring.snapshot_subscriptions([name])
+        with server.ring.immediate_publish():
+            assert caliper.show(tensor, name=name, rate=0)
+
+    big = torch.randn(2048, 2048, device=DEV)
+    with RawViewer(server) as viewer:
+        subscribe_and_show(viewer, "big", big, {"budget": {"max_extent": big.shape[0]}}, max_rate=240.0)
+        viewer.reset_mid_snapshot()
+        for _ in range(50):
+            caliper.show(big, name="big", rate=0)
+
+    disconnected.wait()
+    connections = server.stats()["connections"]
+    assert not connections
+
     small = torch.randn(64, 64, device=DEV)
-
-    async def go():                         # the server serves the next viewer as before
-        async with Client(server) as c:
-            await c.subscribe(1, "small", pump=lambda: caliper.show(small, name="small", rate=0))
-            sn = await c.expect(w.Snapshot, pump=lambda: caliper.show(small, name="small", rate=0))
-            assert sn.data.array().shape == (64, 64)
-    run(go())
-
-
-def struct_linger_zero() -> bytes:
-    import struct as st
-    return st.pack("ii", 1, 0)
+    with RawViewer(server) as viewer:
+        subscribe_and_show(viewer, "small", small)
+        sn = viewer.expect(lambda m: isinstance(m, w.Snapshot) and m.view == "small" and m.sub == 1,
+                           "the small snapshot")
+        assert sn.data.array().shape == (64, 64)
 
 
 def test_shutdown_with_frames_queued(mode):

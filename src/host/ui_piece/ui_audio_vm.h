@@ -18,10 +18,14 @@ void register_ui_audio_library(lua_State* L);
 // Scoped per-frame audio mirror and outbound action collector for UiVm::frame().
 class ScopedUiAudioFrame {
 public:
-    struct State;
+    // The VM keeps the mirror and pending actions while another panel runs.
+    struct State {
+        UiVm::Impl* owner = nullptr;
+        UiAudioInfo working_audio;
+        std::vector<UiAudioAction> actions;
+    };
 
-    ScopedUiAudioFrame(UiVm::Impl* owner, const UiAudioInfo& input_audio,
-                       std::size_t max_actions = kAudioActionsPerFrameMax);
+    explicit ScopedUiAudioFrame(State& state);
     ~ScopedUiAudioFrame();
 
     ScopedUiAudioFrame(const ScopedUiAudioFrame&) = delete;

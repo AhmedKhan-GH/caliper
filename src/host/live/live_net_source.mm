@@ -705,13 +705,13 @@ public:
     bool take_scene(uint64_t key, std::vector<SceneItem>* out) override {
         NetView* v = find(key);
         if (!v || v->kind != CALIPER_NET_KIND_SCENE) return false;
-        std::deque<SceneItem> got;
+        SceneQueue::Batch got;
         {
             std::lock_guard<std::mutex> g(mu_);
             if (v->scene.items().empty()) return false;
-            v->scene.take_items(got);
+            got = v->scene.take_items();
         }
-        for (auto& it : got) out->push_back(std::move(it));
+        for (auto& it : got.items) out->push_back(std::move(it));
         return true;
     }
 

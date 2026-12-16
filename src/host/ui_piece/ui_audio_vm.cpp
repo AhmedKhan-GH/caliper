@@ -10,13 +10,6 @@
 
 namespace caliper_ui {
 
-struct ScopedUiAudioFrame::State {
-    UiVm::Impl* owner = nullptr;
-    UiAudioInfo working_audio;
-    std::vector<UiAudioAction> actions;
-    std::size_t max_actions = kAudioActionsPerFrameMax;
-};
-
 namespace {
 
 thread_local ScopedUiAudioFrame::State* t_active_audio_frame = nullptr;
@@ -65,11 +58,11 @@ void push_audio_action(lua_State* state,
                        UiVm::Impl* self,
                        ScopedUiAudioFrame::State* af,
                        UiAudioAction action) {
-    if (af->actions.size() >= af->max_actions) {
+    if (af->actions.size() >= kAudioActionsPerFrameMax) {
         self->fail_guard(
             state,
             "UI piece exceeded maximum audio actions per frame (" +
-                std::to_string(af->max_actions) + ")");
+                std::to_string(kAudioActionsPerFrameMax) + ")");
     }
     af->actions.push_back(std::move(action));
 }
@@ -226,23 +219,17 @@ void register_ui_audio_library(lua_State* L) {
     register_table_funcs(L, "audio", kAudioFuncs);
 }
 
-ScopedUiAudioFrame::ScopedUiAudioFrame(UiVm::Impl* owner,
-                                       const UiAudioInfo& input_audio,
-                                       std::size_t max_actions)
-    : prev_(t_active_audio_frame), state_(new State()) {
-    state_->owner = owner;
-    state_->working_audio = input_audio;
-    state_->max_actions = max_actions;
+ScopedUiAudioFrame::ScopedUiAudioFrame(State& state)
+    : prev_(t_active_audio_frame), state_(&state) {
     t_active_audio_frame = state_;
 }
 
 ScopedUiAudioFrame::~ScopedUiAudioFrame() {
     t_active_audio_frame = prev_;
-    delete state_;
 }
 
 std::vector<UiAudioAction> ScopedUiAudioFrame::take_actions() {
-    return state_ ? std::move(state_->actions) : std::vector<UiAudioAction>{};
+    return std::move(state_->actions);
 }
 
 }  // namespace caliper_ui
