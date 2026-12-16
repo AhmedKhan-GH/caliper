@@ -3,6 +3,7 @@
 // gives it fake hooks.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "../../tests/test_notice.h"
 
 #include "controls_state.h"
 

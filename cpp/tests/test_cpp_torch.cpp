@@ -30,6 +30,7 @@ CALIPER_GPU_TEST_MAIN()
 #  define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #  include <doctest/doctest.h>
 #endif
+#include "../../tests/test_notice.h"
 
 #include "caliper/live_net.h"
 #include "net/json.h"

@@ -2,6 +2,7 @@
 // round-trip wire decoding tests for every frame emitted by Caliper::Caliper.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "../../tests/test_notice.h"
 
 #include <caliper/caliper.hpp>
 

@@ -15,6 +15,7 @@
 #endif
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "../../tests/test_notice.h"
 
 #include <caliper/embed.hpp>
 #include <caliper/services/metrics_v1.h>
