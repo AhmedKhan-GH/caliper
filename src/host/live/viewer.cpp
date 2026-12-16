@@ -201,16 +201,19 @@ void dump_views() {
     for (int i = 0; i < st.views; ++i) {
         CaliperLiveViewStatus vs{};
         vs.struct_size = sizeof vs;
-        if (!caliper_core_live_view_status(g_core, i, &vs) || vs.seq == 0) continue;
+        // A failed scene update can advance the source sequence without new pixels.
+        if (!caliper_core_live_view_status(g_core, i, &vs) || vs.seq == 0 || vs.error[0]) continue;
         const std::string name = vs.name;
-        if (g_dumped[name] == vs.seq) continue;
+        const std::string apply = vs.apply;
         CaliperLiveViewInfo li{};
         li.struct_size = sizeof li;
         if (caliper_core_live_view_info(g_core, name.c_str(), &li) != 1) continue;
+        if (!li.seq || g_dumped[name] == li.seq) continue;
+        const std::string path = li.path;
         const std::string base = g_opt.dump_dir + "/" + name;
         bool ok = false;
         const char* ext = "";
-        if (vs.kind == CALIPER_LIVE_KIND_SERIES || vs.kind == CALIPER_LIVE_KIND_HISTOGRAM) {
+        if (li.kind == CALIPER_LIVE_KIND_SERIES || li.kind == CALIPER_LIVE_KIND_HISTOGRAM) {
             size_t count = 0;
             caliper_core_live_view_values(g_core, name.c_str(), nullptr, 0, &count);
             std::vector<float> v(count);
@@ -224,18 +227,15 @@ void dump_views() {
             ext = "rgba";
         }
         if (!ok) continue;
-        std::string path;
-        int imported = 0;
-        view_path(name.c_str(), &path, &imported);
         char js[512];
         const int n = std::snprintf(js, sizeof js,
-                                    "{\"seq\": %llu, \"kind\": %u, \"width\": %d, \"height\": %d, \"count\": %lld, "
+                                    "{\"seq\": %llu, \"kind\": %d, \"width\": %d, \"height\": %d, \"count\": %lld, "
                                     "\"path\": \"%s\", \"imported\": %d, \"file\": \"%s.%s\", \"apply\": \"%s\"}\n",
-                                    (unsigned long long)vs.seq, vs.kind, li.width, li.height, (long long)li.count,
-                                    path.c_str(), imported, name.c_str(), ext, vs.apply);
+                                    (unsigned long long)li.seq, li.kind, li.width, li.height, (long long)li.count,
+                                    path.c_str(), li.imported, name.c_str(), ext, apply.c_str());
         if (n > 0 && static_cast<size_t>(n) < sizeof js &&
             write_atomic(base + ".json", js, static_cast<size_t>(n)))
-            g_dumped[name] = vs.seq;
+            g_dumped[name] = li.seq;
     }
 }
 
