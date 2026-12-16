@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <thread>
@@ -33,6 +34,7 @@ using raw_sock = SOCKET;
 #else
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
+#  include <netinet/tcp.h>
 #  include <poll.h>
 #  include <sys/ioctl.h>
 #  include <sys/socket.h>
@@ -73,6 +75,17 @@ struct Raw {
     }
     ~Raw() {
         if (fd != RAW_BAD) raw_close(fd);
+    }
+    // The bytes the socket has received that this peer has not read.
+    size_t unread() const {
+#ifdef _WIN32
+        u_long n = 0;
+        REQUIRE(ioctlsocket(fd, FIONREAD, &n) == 0);
+#else
+        int n = 0;
+        REQUIRE(ioctl(fd, FIONREAD, &n) == 0);
+#endif
+        return (size_t)n;
     }
     void send_all(const std::string& s) {
         size_t off = 0;
@@ -735,10 +748,13 @@ static ConnId upgrade_raw(Server& s, Pump& p, Raw& r) {
     REQUIRE(r.fd != RAW_BAD);
     r.send_all(raw_upgrade(s.port()));
     size_t handled = 0;
-    REQUIRE(p.until([&] {
+    while (!Pump::find(p.sev, Type::Open)) {
+        p.once(-1);
+        // An early close before Request removes the socket without a Closed event.
+        REQUIRE(s.connections() == 1);
         accept_all(s, p, &handled);
-        return Pump::find(p.sev, Type::Open) != nullptr;
-    }));
+        REQUIRE_FALSE(Pump::find(p.sev, Type::Closed));
+    }
     return Pump::find(p.sev, Type::Open)->conn;
 }
 
@@ -782,15 +798,45 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
     Pump p{&s};
     Raw r(s.port());
     const ConnId c = upgrade_raw(s, p, r);
-    // The peer never reads: fill the socket, then the queue, to within a
-    // few bytes of its limit.
-    for (size_t n : {size_t(16) << 10, size_t(1) << 10, size_t(64), size_t(1)}) {
-        auto b = std::make_shared<const Bytes>(n, uint8_t(7));
-        while (s.send(c, b)) p.once();
+    // The peer never reads. Fill the queue until the server refuses even
+    // the smallest frame. The peer sends an empty Pong with its latest ACK
+    // and window. After that Pong, flush once with the new window. If the
+    // queue and the unread data did not change, verify the refusal again.
+    // TCP_NODELAY lets the next Ping go out without a delayed ACK.
+    const int nodelay = 1;
+    REQUIRE(setsockopt(r.fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof nodelay) == 0);
+    const std::shared_ptr<const Bytes> chunks[] = {
+        std::make_shared<const Bytes>(size_t(16) << 10, uint8_t(7)),
+        std::make_shared<const Bytes>(size_t(1) << 10, uint8_t(7)),
+        std::make_shared<const Bytes>(size_t(64), uint8_t(7)),
+        std::make_shared<const Bytes>(size_t(1), uint8_t(7)),
+    };
+    const auto& smallest = chunks[std::size(chunks) - 1];
+    const std::string empty_pong = client_frame(0x8A, "");
+    bool settled = false;
+    while (!settled && s.is_open(c)) {
+        for (const auto& b : chunks)
+            while (s.send(c, b)) p.once(0);
+        const size_t queued = s.queued_bytes(c), unread = r.unread();
+        const size_t pongs = Pump::count(p.sev, Type::Pong, c);
+        r.send_all(empty_pong);
+        while (s.is_open(c) && Pump::count(p.sev, Type::Pong, c) == pongs) p.once(-1);
+        p.once(0);
+        settled = Pump::count(p.sev, Type::Pong, c) > pongs && s.queued_bytes(c) == queued &&
+                  r.unread() == unread && !s.send(c, smallest);
     }
-    CHECK(s.queued_bytes(c) + 15 > so.max_queued_bytes);
-    r.send_all(client_frame(0x89, std::string(125, 'x')));
-    REQUIRE(p.until([&] { return Pump::find(p.sev, Type::Closed, c) != nullptr; }, 10000));   // hang guard
+    REQUIRE(settled);
+    REQUIRE(s.is_open(c));
+    CHECK(s.queued_bytes(c) <= so.max_queued_bytes);
+    const size_t queued_before_ping = s.queued_bytes(c);
+    // A server that accepts the Ping will also read the following marker.
+    // Report that outcome instead of waiting for a close that cannot come.
+    r.send_all(client_frame(0x89, std::string(125, 'x')) + client_frame(0x82, "after ping"));
+    while (!Pump::find(p.sev, Type::Closed, c)) {
+        p.once(-1);
+        INFO("before Ping " << queued_before_ping << ", now " << s.queued_bytes(c));
+        REQUIRE_FALSE(Pump::find(p.sev, Type::Message, c));
+    }
     const Event* e = Pump::find(p.sev, Type::Closed, c);
     CHECK(e->code == kClosePolicy);
     CHECK(e->reason == "send queue full");
