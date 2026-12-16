@@ -88,8 +88,9 @@ export const LIMITS = {
   maxJsonDepth: 16,
   maxEventIndices: 32768,
   handshakeTimeoutMs: 10000,
-  pingIntervalMs: 10000,
-  idleTimeoutMs: 30000,
+  pingIntervalMs: 20000,
+  pongTimeoutMs: 20000,
+  idleTimeoutMs: 30000, // Legacy default for callers.
   seriesRetainMin: 4096,
 } as const;
 

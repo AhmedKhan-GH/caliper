@@ -29,7 +29,7 @@ interface Sub {
 
 /** Initial reconnect delay in milliseconds (matches the native producer's 0.5 s base). */
 export const RECONNECT_BASE_MS = 500;
-/** Maximum reconnect delay in milliseconds (matches Wire Protocol v3 LIMITS.idleTimeoutMs, 30 s, and the native producer's 30 s cap). */
+/** Maximum reconnect delay in milliseconds (matches the native producer's 30 s cap). */
 export const RECONNECT_CAP_MS = 30_000;
 
 /** Close codes after which reconnecting cannot help. */
@@ -74,8 +74,11 @@ export class SocketClient implements StreamClient {
   private ended = false;
   private retries = 0;
   private _nextRetryDelayMs: number | null = null;
-  private lastInput = 0;
-  private pinged = false;
+  private bytesQueued = 0;
+  private helloEnd: number | null = null;
+  private handshakeDeadline: number | null = null;
+  private nextPingAt = 0;
+  private ping: { nonce: number; end: number; deadline: number | null } | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly wantSession: string | null;
@@ -267,6 +270,10 @@ export class SocketClient implements StreamClient {
     this.stopTimers();
     this.ready = false;
     this.welcomed = false;
+    this.bytesQueued = 0;
+    this.helloEnd = null;
+    this.handshakeDeadline = null;
+    this.ping = null;
     this.hub = false;
     this.attached = null;
     this.attachSent = null;
@@ -290,19 +297,18 @@ export class SocketClient implements StreamClient {
       const wasReconnecting = this.retries > 0;
       this.retries = 0;
       this._nextRetryDelayMs = null;
-      this.lastInput = performance.now();
       // 3.1: this viewer shows controls and draws linked selections.
       // 3.2 draft: scenes, so that the producer lists its scene views; audio only when explicitly opted in.
       const caps = [CAP.controls, CAP.selection, CAP.textParams, CAP.interpretation, CAP.finishedRuns, CAP_SCENES];
       if (this.wantAudio) caps.push(CAP_AUDIO);
-      this.send({ type: 'hello', role: 'viewer', capabilities: caps, software: { name: 'caliper-view', version: VERSION } });
+      this.helloEnd = this.send({
+        type: 'hello', role: 'viewer', capabilities: caps, software: { name: 'caliper-view', version: VERSION },
+      });
       this.startTimers();
       if (wasReconnecting) emit(this.listeners, 'onStatus', this.state);
     };
     ws.onmessage = (ev) => {
       if (ws !== this.ws) return;
-      this.lastInput = performance.now();
-      this.pinged = false;
       if (!(ev.data instanceof ArrayBuffer)) {
         ws.close(CLOSE.unsupportedData);
         return;
@@ -338,14 +344,33 @@ export class SocketClient implements StreamClient {
   private startTimers(): void {
     this.stopTimers();
     this.timer = setInterval(() => {
-      const idle = performance.now() - this.lastInput;
-      if (!this.welcomed && idle > LIMITS.handshakeTimeoutMs) {
-        this.ws?.close(CLOSE.handshakeTimeout);
-      } else if (idle > LIMITS.idleTimeoutMs) {
-        this.ws?.close(CLOSE.idleTimeout);
-      } else if (idle > LIMITS.pingIntervalMs && !this.pinged && this.welcomed) {
-        this.pinged = true;
-        this.send({ type: 'ping', nonce: this.nextNonce++ });
+      const ws = this.ws;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const now = performance.now();
+      // The browser reports bytes still queued. Locate the end of each tracked
+      // frame even when later messages are still in the queue.
+      const transmitted = this.bytesQueued - ws.bufferedAmount;
+      if (!this.welcomed) {
+        if (this.helloEnd !== null && transmitted >= this.helloEnd) {
+          this.helloEnd = null;
+          this.handshakeDeadline = now + LIMITS.handshakeTimeoutMs;
+        }
+        if (this.handshakeDeadline !== null && now >= this.handshakeDeadline) {
+          ws.close(CLOSE.handshakeTimeout, 'The peer did not complete the handshake.');
+        }
+      } else if (this.ping) {
+        if (this.ping.deadline === null && transmitted >= this.ping.end) {
+          this.nextPingAt = now + LIMITS.pingIntervalMs;
+          this.ping.deadline = now + LIMITS.pongTimeoutMs;
+        }
+        if (this.ping.deadline !== null && now >= this.ping.deadline) {
+          ws.close(CLOSE.idleTimeout, 'The peer did not answer the ping.');
+        }
+      } else if (now >= this.nextPingAt) {
+        const nonce = this.nextNonce;
+        this.nextNonce = (nonce + 1) >>> 0;
+        const end = this.send({ type: 'ping', nonce });
+        if (end !== null) this.ping = { nonce, end, deadline: null };
       }
     }, 1000);
   }
@@ -358,10 +383,13 @@ export class SocketClient implements StreamClient {
     this._nextRetryDelayMs = null;
   }
 
-  private send(msg: Message): void {
+  private send(msg: Message): number | null {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    ws.send(encode(msg) as Uint8Array<ArrayBuffer>);
+    if (!ws || ws.readyState !== WebSocket.OPEN) return null;
+    const frame = encode(msg) as Uint8Array<ArrayBuffer>;
+    ws.send(frame);
+    this.bytesQueued += frame.byteLength;
+    return this.bytesQueued;
   }
 
   private setState(s: ConnectionState): void {
@@ -414,6 +442,7 @@ export class SocketClient implements StreamClient {
         // The server sends SESSIONS next, and VIEWS once this viewer is attached.
         this.hub = msg.role === 'hub';
         this.welcomed = true;
+        this.nextPingAt = performance.now() + LIMITS.pingIntervalMs;
         this.capabilities = msg.capabilities;
         this.controlFlag = msg.control === true;
         if (msg.session) this.setSession(msg.session);
@@ -499,6 +528,14 @@ export class SocketClient implements StreamClient {
       case 'ping':
         this.send({ type: 'pong', nonce: msg.nonce });
         break;
+      case 'pong': {
+        const ping = this.ping;
+        if (ping && msg.nonce === ping.nonce && this.ws && this.bytesQueued - this.ws.bufferedAmount >= ping.end) {
+          if (ping.deadline === null) this.nextPingAt = performance.now() + LIMITS.pingIntervalMs;
+          this.ping = null;
+        }
+        break;
+      }
       case 'error':
         emit(this.listeners, 'onError', msg);
         break;
