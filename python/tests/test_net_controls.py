@@ -1440,3 +1440,58 @@ def test_pause_device_copy_wait_completes_or_cancels(ctl):
                 ctl.cond.notify_all()
             worker.join()
             port.detach()
+
+
+def test_step_during_device_copy_wait_retains_its_checkpoint_count(ctl):
+    from types import SimpleNamespace
+    from caliper import _net_controls
+
+    queried = threading.Event()
+    ready = threading.Event()
+    done = threading.Event()
+    errors = []
+
+    class Copy:
+        def ready(self):
+            queried.set()
+            return ready.is_set()
+
+    copy = Copy()
+    ring = SimpleNamespace(lock=threading.Lock(), pending=[copy], series={}, flush=lambda **kw: 1)
+    link = SimpleNamespace(closed=False, may_control=True)
+    server = SimpleNamespace(
+        closed=False, ring=ring, producer=SimpleNamespace(links=[link]),
+        _loop=SimpleNamespace(call_soon_threadsafe=lambda fn: None),
+    )
+    port = _net_controls.ControlsPort(server, allow=True, native=False)
+    ctl.step()
+    assert ctl.pause()
+
+    def checkpoint():
+        try:
+            ctl.step()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            queried.set()
+            done.set()
+
+    worker = threading.Thread(target=checkpoint)
+    worker.start()
+    try:
+        queried.wait()
+        assert not errors
+        assert not done.is_set()
+        reply = port.route.on_control(link, w.Control(1, w.OP_STEP, count=2).to_meta())
+        assert reply["status"] == w.STATUS_OK
+        done.wait()
+        assert not errors
+        assert ctl.state == C.RUN_STEPPING and ctl.steps_left == 2
+        assert not ready.is_set() and ring.pending == [copy]
+        ctl.step()
+        assert ctl.state == C.RUN_STEPPING and ctl.steps_left == 1
+    finally:
+        ready.set()
+        ctl._release()
+        worker.join()
+        port.detach()

@@ -423,7 +423,10 @@ void SessionImpl::init_hooks() {
         auto self = weak.lock();
         if (!self) return false;
         std::lock_guard<std::mutex> lk(self->mu_);
-        return self->net_ != nullptr;
+        if (!self->net_) return false;
+        if (self->net_->listening()) return true;
+        const auto upstream = self->net_->upstream();
+        return upstream.state == "connecting" || upstream.state == "connected" || upstream.state == "waiting";
     };
     ch.controllers_count = [weak]() -> int {
         auto self = weak.lock();

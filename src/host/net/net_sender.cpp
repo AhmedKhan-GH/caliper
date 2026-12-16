@@ -193,6 +193,9 @@ void NetSender::disconnect_upstream() {
     }
     up_cv_.notify_all();
     up_thread_.join();
+    // A disconnect can wake the reconnect wait after the loop set the state to "waiting".
+    std::lock_guard<std::mutex> g(mu_);
+    if (up_state_ != "replaced") up_state_ = "closed";
 }
 
 NetSender::UpState NetSender::upstream() {

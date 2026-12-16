@@ -507,6 +507,99 @@ TEST_CASE("connect() streams views and 3.2 piece scenes through caliper_net::Hub
     sess.close();
 }
 
+TEST_CASE("run controls: disconnect releases the last upstream route and retains a listener pause") {
+    bool keep_listener = false;
+    SUBCASE("A connect-only session loses its last route") {}
+    SUBCASE("A listener remains after upstream disconnect") { keep_listener = true; }
+
+    caliper_net::HubOptions options;
+    options.port = 0;
+    options.token = "pause-route-test-token";
+    options.allow_control = true;
+    caliper_net::Hub hub(options);
+    std::string error;
+    REQUIRE_MESSAGE(hub.listen(&error), error);
+    struct HubGuard {
+        caliper_net::Hub& hub;
+        std::thread thread;
+        ~HubGuard() { hub.stop(); if (thread.joinable()) thread.join(); }
+    } hub_guard{hub, std::thread([&] { hub.run(); })};
+    const std::string hub_url = "ws://127.0.0.1:" + std::to_string(hub.port()) + CALIPER_NET_PATH + "?" +
+                                CALIPER_NET_TOKEN_PARAM + "=" + options.token;
+
+    caliper::Session session;
+    if (keep_listener) {
+        caliper::ServeOptions serve;
+        serve.port = 0;
+        session.serve(serve);
+    }
+    session.connect(hub_url);
+    session.step(1);
+    caliper_test::TestViewer hub_viewer, local_viewer;
+    REQUIRE(hub_viewer.connect(hub_url));
+    wire::Sessions sessions;
+    REQUIRE(hub_viewer.wait_for<wire::Sessions>(&sessions, [](const wire::Sessions& listed) {
+        return !listed.list.empty();
+    }));
+    wire::Attach attach;
+    attach.session = session.session_id();
+    REQUIRE(hub_viewer.send(attach));
+    wire::Controls initial;
+    REQUIRE(hub_viewer.wait_for<wire::Controls>(&initial));
+    REQUIRE(session.pause());
+
+    std::mutex mu;
+    std::condition_variable cv;
+    bool returned = false;
+    struct TrainerGuard {
+        caliper::Session& session;
+        caliper_test::TestViewer& hub_viewer;
+        caliper_test::TestViewer& local_viewer;
+        std::thread thread;
+        ~TrainerGuard() {
+            hub_viewer.close();
+            local_viewer.close();
+            session.close();
+            if (thread.joinable()) thread.join();
+        }
+    } trainer{session, hub_viewer, local_viewer, std::thread([&] {
+        session.step(2);
+        std::lock_guard<std::mutex> lock(mu);
+        returned = true;
+        cv.notify_all();
+    })};
+    wire::Controls paused;
+    REQUIRE(hub_viewer.wait_for<wire::Controls>(&paused, [](const wire::Controls& controls) {
+        return caliper_test::controls_run_state(controls) == CALIPER_NET_RUN_PAUSED;
+    }));
+    session.disconnect();
+    if (keep_listener) {
+        wire::Welcome welcome;
+        REQUIRE(local_viewer.connect(session.stream_url(), &welcome));
+        REQUIRE(welcome.control.value_or(false));
+        wire::Controls retained;
+        REQUIRE(local_viewer.wait_for<wire::Controls>(&retained, [](const wire::Controls& controls) {
+            return caliper_test::controls_run_state(controls) == CALIPER_NET_RUN_PAUSED;
+        }));
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            CHECK_FALSE(returned);
+        }
+        wire::Control resume;
+        resume.request_id = 1;
+        resume.op = CALIPER_NET_OP_RESUME;
+        REQUIRE(local_viewer.send(resume));
+        wire::ControlReply reply;
+        REQUIRE(local_viewer.wait_for<wire::ControlReply>(&reply, [](const wire::ControlReply& outcome) {
+            return outcome.request_id == 1;
+        }));
+        REQUIRE(reply.status == CALIPER_NET_STATUS_OK);
+    }
+    std::unique_lock<std::mutex> lock(mu);
+    cv.wait(lock, [&] { return returned; });
+    CHECK_FALSE(session.paused());
+}
+
 TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
     caliper::Session sess;
     caliper::ServeOptions serve_opts;

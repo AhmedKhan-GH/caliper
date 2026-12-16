@@ -451,7 +451,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 if not abandoned:
                     self._held_announced = True
             if abandoned:
-                self._release()
+                self._release(expected_state=held_state)
                 return
             self._publish(after_data=True)
             while True:
@@ -466,7 +466,7 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                     routes = list(self.routes)
                 if finished_run is None:
                     if not routes:
-                        self._release()
+                        self._release(expected_state=held_state)
                         return
                     if not any(r._controllers() for r in routes) and not controller_notice:
                         print("Waiting for a controller. Press CTRL+C to quit.", file=sys.stderr)
@@ -536,8 +536,10 @@ class Controls(_SelectionMixin, _InterventionsMixin):
                 self.cond.wait(WAIT_POLL_S)
         return self.can_run_paused()
 
-    def _release(self) -> None:
+    def _release(self, *, expected_state=None) -> None:
         with self.lock:
+            if expected_state is not None and self.state != expected_state:
+                return
             if self.state not in (RUN_PAUSED, RUN_PAUSING, RUN_STEPPING):
                 return
             self.state = RUN_RUNNING
