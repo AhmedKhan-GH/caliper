@@ -16,6 +16,7 @@
 #include <imgui_internal.h>
 #include <implot.h>
 #include <implot_internal.h>
+#include <toml++/toml.hpp>
 
 #include <array>
 #include <atomic>
@@ -5491,6 +5492,44 @@ std::string compute_ui_piece_hash(
                 ui_obj["frame_ms"] = frame_ms;
         }
         manifest["ui"] = std::move(ui_obj);
+    }
+
+    // Keep input declaration order and omit the manifest defaults.
+    const toml::table parsed = toml::parse(piece_toml);
+    if (const auto* inputs = parsed["inputs"].as_array(); inputs && !inputs->empty()) {
+        nlohmann::json canonical_inputs = nlohmann::json::array();
+        for (const auto& node : *inputs) {
+            const auto* input = node.as_table();
+            if (!input)
+                return {};
+            nlohmann::json entry = {
+                {"name", (*input)["name"].value_or<std::string>("")},
+                {"kind", (*input)["kind"].value_or<std::string>("")},
+            };
+            if (const auto dtype = (*input)["dtype"].value_or<std::string>("f32"); dtype != "f32")
+                entry["dtype"] = dtype;
+            if (const auto rank = (*input)["rank_min"].value_or<std::int64_t>(1); rank != 1)
+                entry["rank_min"] = rank;
+            if (const auto rank = (*input)["rank_max"].value_or<std::int64_t>(8); rank != 8)
+                entry["rank_max"] = rank;
+            for (const char* key : {"element", "struct", "title"}) {
+                if (const auto value = (*input)[key].value<std::string>())
+                    entry[key] = *value;
+            }
+            if (const auto* fields = (*input)["fields"].as_array(); fields && !fields->empty()) {
+                entry["fields"] = nlohmann::json::array();
+                for (const auto& field : *fields) {
+                    const auto value = field.value<std::string>();
+                    if (!value)
+                        return {};
+                    entry["fields"].push_back(*value);
+                }
+            }
+            if ((*input)["optional"].value_or(false))
+                entry["optional"] = true;
+            canonical_inputs.push_back(std::move(entry));
+        }
+        manifest["inputs"] = std::move(canonical_inputs);
     }
 
     const std::string body = normalize_lf(ui_luau);
