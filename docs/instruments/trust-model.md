@@ -86,7 +86,7 @@ The limits of best-effort containment apply with more force on an in-process wor
 Follow these rules in every host:
 
 - Keep job code as careful as any code that runs without protection.
-- Poll `cancelled()` and return after cleanup. The host joins every worker before it destroys instrument state. No elapsed limit detaches a worker or faults the instrument child.
+- Poll `cancelled()` and return after cleanup. Caliper App joins every worker before it destroys instrument state. No elapsed limit detaches a worker or faults the instrument child.
 - Make the object that you pass as `user` outlive the job. Cancel and await all threads that the instrument owns before `on_cleanup` returns.
 
 ## Blueprint-Based Instruments
