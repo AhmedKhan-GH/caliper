@@ -377,13 +377,19 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
                 if isinstance(m, w.Views) and m.session == s.session and lists("acc")(m):
                     break
             caliper.flush()
-            await idle.wait()
-            for step in range(5, 10):
-                caliper.step()
-                with patch.object(s.ring, "_wake", wraps=s.ring._wake) as wake:
-                    caliper.series(float(step) * 0.25, "acc")
-                wake.assert_not_called()
-            assert len(st.q) == 5
+
+            async def subscribe_after_idle():
+                await idle.wait()
+                for step in range(5, 10):
+                    caliper.step()
+                    with patch.object(s.ring, "_wake", wraps=s.ring._wake) as wake:
+                        caliper.series(float(step) * 0.25, "acc")
+                    wake.assert_not_called()
+                assert len(st.q) == 5
+                # The cutoff is calculated after the pending samples enter history.
+                await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
+                                                   data_view={"budget": {"max_backfill": 5}})))
+                assert await pending_at_join == 5
 
             async def receive(sub, first, end):
                 import numpy as np
@@ -404,11 +410,10 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
                     samples.extend(vals)
                 return samples
 
-            # The cutoff is calculated after the pending samples enter history.
-            await ws.send(w.encode(w.Subscribe(1, "acc", request_id=1,
-                                               data_view={"budget": {"max_backfill": 5}})))
-            assert await pending_at_join == 5
-            assert await receive(1, 5, 10) == [float(i) * 0.25 for i in range(5, 10)]
+            # Keep the reader available for PING while the pump goes idle and joins.
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(subscribe_after_idle())
+                assert await receive(1, 5, 10) == [float(i) * 0.25 for i in range(5, 10)]
             await ws.send(w.encode(w.Subscribe(2, "acc", request_id=2)))
             retained = await receive(2, 0, 10)
 
