@@ -9,6 +9,7 @@
 // while the panel's other programs go on.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
+#include "../../../../tests/test_long_notice.h"
 
 #include "draw/draw_host.h"
 #include "draw/draw_runtime.h"

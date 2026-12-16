@@ -11,6 +11,7 @@
 // CALIPER_REQUIRE_GPU=1 (gpu_skip.h), mirroring the gfx suite.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "test_long_notice.h"
 #include "gpu_skip.h"
 
 #include <caliper/embed.h>

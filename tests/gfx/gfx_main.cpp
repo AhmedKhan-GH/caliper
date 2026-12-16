@@ -18,6 +18,7 @@
 // blit texture->shared-buffer + waitUntilCompleted (never the render path).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "../test_long_notice.h"
 #include "../gpu_skip.h"
 
 #include <GLFW/glfw3.h>

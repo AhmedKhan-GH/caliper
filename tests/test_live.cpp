@@ -13,6 +13,7 @@
 // failure under CALIPER_REQUIRE_GPU=1 (gpu_skip.h), like the embed suite.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "test_long_notice.h"
 #include "gpu_skip.h"
 
 #import <Metal/Metal.h>

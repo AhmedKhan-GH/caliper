@@ -7,6 +7,7 @@
 // REQUIRE expressions.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
+#include "test_long_notice.h"
 #include "gpu_skip.h"
 
 #include "host_services.h"
