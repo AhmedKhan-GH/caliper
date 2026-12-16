@@ -8,7 +8,6 @@ an MPS device."""
 from __future__ import annotations
 
 import os
-import time
 
 import numpy as np
 import pytest
@@ -145,16 +144,20 @@ def test_bad_requests_never_raise_on_the_training_thread(server):
             r = await c.subscribe(1, "act", {"index": {"batch": 3}}, pump=show)
             s = await c.expect(w.Snapshot, pump=show)
             assert np.array_equal(arr(s), x[3].numpy())
-            # the source shrinks: the subscription no longer fits and gets nothing, quietly
-            nonlocal_x = x[:2].clone()
-            for _ in range(20):
-                caliper.show(nonlocal_x, "act", rate=0, dims=("batch", "y", "x"))
-            assert caliper.flush(timeout=5.0) == 0
-            c.inbox.clear()
-            for _ in range(5):
-                caliper.show(nonlocal_x, "act", rate=0, dims=("batch", "y", "x"))
-            # and back: snapshots again
-            s = await c.expect(w.Snapshot, pump=show)
+            ring = server.ring
+            seq = ring.views["act"].seq
+            smaller = x[:2].clone()
+            # Give the smaller source a turn even if the training cadence is closed.
+            with ring.immediate_publish():
+                assert caliper.show(smaller, "act", rate=0, dims=("batch", "y", "x")) is False
+            await views_entry(c, "act", lambda v: any(
+                d["name"] == "batch" and d["size"] == smaller.shape[0]
+                for source in v["sources"] for d in source["dims"]))
+            assert ring.views["act"].seq == seq
+            with ring.lock:
+                assert all(p.ready() for p in ring.pending)
+            # The original subscription still receives a new snapshot when the source fits.
+            s = await c.expect(w.Snapshot, pump=show, pred=lambda m: m.sub == 1 and m.seq > seq)
             assert np.array_equal(arr(s), x[3].numpy())
     run(go())
     assert calls and all(r in (True, False) for r in calls)
@@ -203,9 +206,9 @@ def test_watch_groups_switch_source(server, device, monkeypatch):
                     f1 = net.fc1(F.max_pool2d(F.relu(net.conv1(x)), 2).flatten(1))
                 assert np.allclose(arr(s), f1.cpu().numpy(), atol=1e-6)
                 # nothing computed the sources nobody subscribed to
-                time.sleep(0.03)                        # past the subscription's 60 Hz rate
                 applied.clear()
-                step()
+                seq = server.ring.views["activations"].seq
+                await c.expect(w.Snapshot, pump=step, pred=lambda m: m.sub == 1 and m.seq > seq)
                 assert set(applied) == {"fc1"}
                 # switch the source, and add a second subscriber on another weight
                 await c.send(w.ViewRequest(2, 1, "activations",
@@ -415,9 +418,8 @@ def test_offer_and_update_fetch_only_what_is_subscribed(server):
             s = await c.expect(w.Snapshot, pump=caliper.update)
             assert np.array_equal(arr(s), tb.numpy())
             before = dict(calls)
-            for _ in range(5):
-                time.sleep(0.03)                   # past the subscription's 60 Hz rate
-                caliper.update()
+            seq = server.ring.views["probe"].seq
+            await c.expect(w.Snapshot, pump=caliper.update, pred=lambda m: m.sub == 1 and m.seq > seq)
             assert calls["a"] == before["a"] and calls["b"] > before["b"]
     run(go())
 

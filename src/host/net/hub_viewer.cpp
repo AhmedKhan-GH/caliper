@@ -342,7 +342,8 @@ void Hub::Impl::destroy_channel(Session& s, uint64_t id, const char* code, const
         auto pt = peers.find(k.conn);
         if (pt == peers.end()) continue;
         auto st = pt->second.subs.find(k.sub);
-        if (st != pt->second.subs.end() && st->second.channel == id) pt->second.subs.erase(st);
+        if (st != pt->second.subs.end() && st->second.channel == id)
+            pt->second.forget_subscription(k.sub);
     }
     for (const Waiter& w : ch.waiters) fail_waiter(s, ch.view, w, code, text);
 }
@@ -393,13 +394,17 @@ void Hub::Impl::join(Session& s, Peer& p, VSub& v, Channel& ch) {
     if (v.series) {
         v.backfill = backfill_of(ch.resolved);
         v.next = 0;
+        // Zero excludes history at subscription, not the first live value.
+        if (v.backfill == 0) {
+            auto h = s.series.find(v.view);
+            if (h != s.series.end()) v.next = h->second.end();
+            v.backfill = std::numeric_limits<uint64_t>::max();
+        }
         v.sent_any = false;
     } else {
         v.pending = ch.latest;
-        ++v.pending_n;
     }
     p.dirty = true;
-    (void)s;
 }
 
 void Hub::Impl::leave(Session& s, Peer& p, VSub& v) {
@@ -419,8 +424,7 @@ void Hub::Impl::end_vsub(Peer& p, uint32_t sub) {
     if (it == p.subs.end()) return;
     if (Session* s = session_of(p)) leave(*s, p, it->second);
     if (p.sending_scene_sub == sub) p.sending_scene.clear();
-    p.subs.erase(sub);
-    if (p.held_controls) p.dirty = true;   // it may have waited for this one
+    p.forget_subscription(sub);
 }
 
 // The viewer's request is answered by a channel that has resolved.

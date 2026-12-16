@@ -234,14 +234,9 @@ bool Hub::Impl::flush_evaluation_replies(Peer& p) {
     return true;
 }
 
-// A hub delivers a run state after the data it received before it, or
-// after 2 s, so that a paused view shows the step the run stopped at. A
-// CONTROLS for a viewer waits until each of its subscriptions has sent, or
-// replaced with a newer one, the snapshot that was pending when the
-// CONTROLS came, and has sent its series up to where they then ended. It
-// never waits for the viewer to drain: while data streams, an echo waits
-// for at most one message per subscription. kOrderWaitUs after the first
-// CONTROLS held for a viewer it goes anyway, with any newer one in its place.
+// Record the subscriptions with pending snapshots and the current end of
+// each series. A newer snapshot takes the place of the pending one. Later
+// series values do not extend the hold unless a new CONTROLS arrives.
 void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame, uint64_t points_rev) {
     if (!p.cap_controls || !frame) return;
     if (Session* s = session_of(p))
@@ -254,30 +249,26 @@ void Hub::Impl::deliver_controls(Peer& p, const SharedBytes& frame, uint64_t poi
                     need = std::max(need, h->second.end());
                 }
             } else if (v.pending) {
-                p.held_snaps[kv.first] = v.pending_n;
+                p.held_snaps[kv.first] = v.ticket;
             }
         }
     if (!p.held_controls && p.held_snaps.empty() && p.held_series.empty()) {
         offer_controls(p, frame, points_rev);
         return;
     }
-    if (!p.held_controls) {
-        p.held_since_us = now_us();
-        ++c.controls_held;
-    }
+    if (!p.held_controls) ++c.controls_held;
     p.held_controls = frame;
     p.held_controls_rev = points_rev;
     p.dirty = true;
 }
 
-// In pump(): sends a held CONTROLS once what it waits for has gone out or
-// been replaced, or its time is up.
-void Hub::Impl::release_controls(Peer& p, uint64_t now) {
+// A new subscription can reuse an old subscription number.
+void Hub::Impl::release_controls(Peer& p) {
     if (!p.held_controls) return;
     Session* s = session_of(p);
     for (auto it = p.held_snaps.begin(); it != p.held_snaps.end();) {
         auto v = p.subs.find(it->first);
-        const bool waits = v != p.subs.end() && v->second.pending && v->second.pending_n == it->second;
+        const bool waits = v != p.subs.end() && v->second.pending && v->second.ticket == it->second;
         it = waits ? std::next(it) : p.held_snaps.erase(it);
     }
     for (auto it = p.held_series.begin(); it != p.held_series.end();) {
@@ -290,9 +281,7 @@ void Hub::Impl::release_controls(Peer& p, uint64_t now) {
         }
         it = waits ? std::next(it) : p.held_series.erase(it);
     }
-    const bool waits = !p.held_snaps.empty() || !p.held_series.empty();
-    if (waits && now < p.held_since_us + kOrderWaitUs) return;
-    if (waits) ++c.controls_hold_expired;
+    if (!p.held_snaps.empty() || !p.held_series.empty()) return;
     SharedBytes frame = std::move(p.held_controls);
     const uint64_t rev = p.held_controls_rev;
     drop_held_controls(p);
@@ -304,7 +293,6 @@ void Hub::Impl::drop_held_controls(Peer& p) {
     p.held_controls_rev = 0;
     p.held_snaps.clear();
     p.held_series.clear();
-    p.held_since_us = 0;
 }
 
 // The session's latest CONTROLS as one viewer may see it, limited to its capabilities.
@@ -378,23 +366,20 @@ void Hub::Impl::stop_sending_resource(Peer& p) {
 }
 
 // ---- delivery --------------------------------------------------------------------------
-// A held CONTROLS goes right behind the data it waited for, in the same
-// send queue; until then the viewer is due again when its wait runs out.
+// Check for a canceled subscription before the next send. Then queue a
+// held CONTROLS directly after the last data message it needs.
 void Hub::Impl::pump(Peer& p, uint64_t now) {
     p.due_us = 0;
     if (p.closing) return;
-    release_controls(p, now);
+    release_controls(p);
     pump_data(p, now);
-    if (!p.held_controls) return;
-    release_controls(p, now);
-    if (!p.held_controls) return;
-    const uint64_t until = p.held_since_us + kOrderWaitUs;
-    if (!p.due_us || until < p.due_us) p.due_us = until;
+    release_controls(p);
 }
 
 // Hands the next data message of one viewer to its socket, if the last one
-// has drained: series before snapshots, the subscription that waited
-// longest first, each at most at its max_rate.
+// has drained. First serve data that a run state needs. Otherwise a
+// continuous stream of new series values can starve an earlier snapshot.
+// Within a group, serve series first, then the oldest eligible snapshot.
 void Hub::Impl::pump_data(Peer& p, uint64_t now) {
     if (has_pending_meta(p)) {
         flush_meta(p);   // control, views, sessions, and draw halves before data/resources
@@ -416,7 +401,7 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
         p.sending_scene.clear();
     }
     VSub* best = nullptr;
-    bool best_series = false;
+    bool best_required = false;
     uint64_t due_min = 0;
     VSub* scene_v = nullptr;           // 3.2 draft: the scene message to send next, if any
     bool scene_head = false;           // from the in-order queue (else a pending batch)
@@ -465,14 +450,20 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
             if (!due_min || due < due_min) due_min = due;
             continue;
         }
-        if (!best || (v.series && !best_series) ||
-            (v.series == best_series && v.last_us < best->last_us)) {
-            best = &v;
-            best_series = v.series;
+        const bool required = v.series ? p.held_series.count(v.sub) : p.held_snaps.count(v.sub);
+        if (best && required != best_required) {
+            if (!required) continue;
+        } else if (best && v.series != best->series) {
+            if (!v.series) continue;
+        } else if (best && v.last_us >= best->last_us) {
+            continue;
         }
+        best = &v;
+        best_required = required;
     }
     p.due_us = due_min;
-    if (scene_v && !(best && best->series)) {   // 3.2 draft: scenes after series, before snapshots
+    const bool send_data_first = best_required || (best && best->series);
+    if (scene_v && !send_data_first) {
         bool ok;
         if (scene_head && !scene_v->scene_first.empty()) {
             auto item = scene_v->scene_first.front();
@@ -500,7 +491,7 @@ void Hub::Impl::pump_data(Peer& p, uint64_t now) {
     // 3.2 draft: resources after series and scenes, before snapshots; the one that waited longest.
     // The parts of a version in parts go in order, one at a time; between two of them at most one
     // waiting version in one frame goes, and another version in parts waits for the end of this one.
-    if ((p.sending_resource || !p.pending_resources.empty()) && !(best && best->series)) {
+    if ((p.sending_resource || !p.pending_resources.empty()) && !send_data_first) {
         auto oldest = p.pending_resources.end(), single = p.pending_resources.end();
         for (auto it = p.pending_resources.begin(); it != p.pending_resources.end(); ++it) {
             if (oldest == p.pending_resources.end() || it->second.first < oldest->second.first) oldest = it;
