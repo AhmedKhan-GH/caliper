@@ -21,10 +21,12 @@ RELEASE_POINT = (0.33, 0.47)
 PANELS = ("draw_pad", "conv_layers", "pool_inspector", "dense_layers", "evidence")
 
 
-# Generated from the same map coefficients and Sternbild tokens as ui_vm.cpp.
+# The class_bars module uses Sternbild. Dense Layer Response uses the
+# UiThemeTokens defaults in ui_vm.h for deep, accent and line.
 # Load the data file directly. The trace fixtures need no installed Caliper.
 _colors = runpy.run_path(str(Path(__file__).resolve().parents[2] / "python/caliper/_colors_gen.py"))
 THEME = _colors["THEME_TOKENS"]
+DENSE_DEEP, DENSE_ACCENT, DENSE_LINE = (14, 15, 16), (200, 148, 82), (204, 215, 220)
 SERIES = _colors["HOUSE_PIGMENTS"] + _colors["CATEGORICAL_PALETTE"]
 LUT = {name: tuple(tuple(word.to_bytes(4, "little")[:3]) for word in _colors["COLORMAP_LUTS"][name])
        for name in ("magma", "viridis", "greys")}
@@ -393,18 +395,22 @@ def f32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def cell_centers(start, span, tiles, side, scale):
+def cell_centers(start, span, tiles, side, scale, margin=1):
     # draw_rgba_image rounds small image edges in window points before
     # rasterization. A collapsed source cell has no observable pixel.
     step = f32((f32(start + span) - f32(start)) / (tiles * side))
     edges = [math.floor(f32(f32(start) + f32(i * step)) + 0.5) for i in range(tiles * side + 1)]
     for i, (a, b) in enumerate(zip(edges, edges[1:])):
-        pixel = int((a + b) * scale / 2)
-        center = (pixel + 0.5) / scale
+        # UiImageOptions enables the one-point ImDrawList image border.
+        # Its half-point inset, half-width and AA fringe reach 1.5 points.
+        # Move the sample within the same cell if its center is covered.
         tile = i // side
-        clearance = min(center - (start + tile * span / tiles),
-                        start + (tile + 1) * span / tiles - center)
-        yield pixel, clearance if a <= center < b else 0
+        left = max(start + 1.5, start + tile * span / tiles + margin)
+        right = min(start + span - 1.5, start + (tile + 1) * span / tiles - margin)
+        first = math.floor(left * scale - 0.5) + 1
+        last = math.ceil(right * scale - 0.5) - 1
+        pixel = min(last, max(first, int((a + b) * scale / 2)))
+        yield pixel if first <= last and a <= (pixel + 0.5) / scale < b else None
 
 
 def map_pixels(image, frame, name, rect, values, columns, rows, side, palette="magma"):
@@ -419,11 +425,14 @@ def map_pixels(image, frame, name, rect, values, columns, rows, side, palette="m
         row, col = divmod(channel, columns)
         # VectorSurface strokes extend half their width plus half the AA
         # fringe. The selected conv1 outline is inset one point, width two.
-        margin = 2.5 if name == "conv1_mosaic" and channel == 0 else 1
+        xx, yy = xs[col * side:(col + 1) * side], ys[row * side:(row + 1) * side]
+        if name == "conv1_mosaic" and channel == 0:
+            xx = list(cell_centers(x, w, columns, side, sx, 2.5))[:side]
+            yy = list(cell_centers(y, h, rows, side, sy, 2.5))[:side]
         visible = False
-        for py, cy in ys[row * side:(row + 1) * side]:
-            for px, cx in xs[col * side:(col + 1) * side]:
-                if min(cx, cy) <= margin:
+        for py in yy:
+            for px in xx:
+                if px is None or py is None:
                     pixels.append(None)
                     continue
                 expected = color(palette, values[len(pixels)] / high)
@@ -458,16 +467,16 @@ def bar_pixels(image, frame, name, rect, values):
     x, y, w, h = rect
     sx, sy = frame["scale"]
     top = max(range(10), key=values.__getitem__)
-    # Stock UiThemeTokens in window points. The class label is one small
-    # line high (VectorSurface::measure_text). No label enters a sample.
-    space_1, space_2, small, row = 4, 8, 13, 21
+    # class_bars measures the 14-point Sternbild small label. The dense
+    # piece reserves UiThemeTokens.row_height instead.
+    space_1, space_2, small, row = 4, 8, 14, 21
     dense = name == "fc2_logits"
     if dense:
         # dense_layer_response/4 uses different scales on either side of zero.
         pos, neg = max(0.5, max(values)), max(0.5, -min(values))
         zero = space_2 + max(1, h - space_2 - row) * min(0.72, max(0.28, pos / (pos + neg)))
         start, end = 1, h - 14
-        background = THEME["deep"]
+        background = DENSE_DEEP
     else:
         # Vertical class_bars in ui_host_modules.cpp. A uniform row reserves
         # the badge strip only if the chart is tall enough for the badge.
@@ -487,7 +496,7 @@ def bar_pixels(image, frame, name, rect, values):
             if value >= 0:
                 height = value / pos * max(8, zero - space_2)
                 first = zero - height
-                fill, alpha = (THEME["bronze"], 255) if i == top else (THEME["parchment"], 195)
+                fill, alpha = (DENSE_ACCENT, 255) if i == top else (DENSE_LINE, 195)
             else:
                 height = -value / neg * max(8, h - row - zero)
                 first = zero

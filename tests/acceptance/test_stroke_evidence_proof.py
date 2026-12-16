@@ -11,7 +11,7 @@ from unittest.mock import Mock, call
 from stroke_evidence_live_pen import STOCK_ARGS, WINDOW_SIZE, ui_script, wait_stock_run
 from stroke_evidence_proof import (
     DRAG_POINTS, DRAG_STEPS, LUT, RELEASE_POINT, SERIES, SLOTS, THEME, Marks, ProofError, centered_ink,
-    bar_pixels, check_display, check_lane, check_release_ink, expected_pointer, motion_pair, stroke_events,
+    bar_pixels, check_display, check_lane, check_release_ink, expected_pointer, map_pixels, motion_pair, stroke_events,
 )
 
 
@@ -51,7 +51,7 @@ class Readback:
     """Independent RGB fixture with one bright cell per activation and one winning class."""
 
     regions = {
-        "digit_pad": ("draw_pad", 280, 280), "probs_bars": ("draw_pad", 216, 133),
+        "digit_pad": ("draw_pad", 280, 280), "probs_bars": ("draw_pad", 216, 134),
         "conv1_mosaic": ("conv_layers", 416, 52), "conv2_mosaic": ("conv_layers", 384, 96),
         "pool1_mosaic": ("pool_inspector", 192, 192), "zoom_channel": ("pool_inspector", 104, 104),
         "fc2_logits": ("dense_layers", 212, 109), "evidence": ("evidence", 280, 280),
@@ -82,11 +82,11 @@ class Readback:
         if name == "fc2_logits":
             if (x - 6) // 20 == k:
                 if y == 7:
-                    return (99, 78, 52)
-                return THEME["bronze"] if 8 <= y < 48 else THEME["deep"]
+                    return (107, 82, 49)
+                return (200, 148, 82) if 8 <= y < 48 else (14, 15, 16)
             if y == 88:
-                return (39, 59, 80)
-            return (61, 101, 145) if 48 <= y < 88 else THEME["deep"]
+                return (37, 58, 81)
+            return (60, 101, 145) if 48 <= y < 88 else (14, 15, 16)
         if name == "evidence":
             hot = ((x - 25) // 10, (y - 25) // 10) == (2 + k, 4)
             return LUT["viridis"][255 if hot else 0]
@@ -199,11 +199,25 @@ class MotionProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ProofError, "no online tail result"):
             motion_pair([(5, 2, False, *before), (15, 12, True, *after)], 10, 18, 1)
 
+    def test_image_border_cannot_hide_a_visible_outer_cell(self):
+        def sample(point):
+            x, y = point
+            if min(x, y, 7 - x, 7 - y) < 3:
+                return (75, 73, 69)  # The image border at two pixels per point.
+            return LUT["magma"][255 if x < 4 and y < 4 else 0]
+
+        image = Mock(getpixel=sample)
+        args = image, {"frame": 1, "scale": (2, 2)}, "zoom_channel", (0, 0, 4, 4)
+        observed = map_pixels(*args, (1, 0, 0, 0), 1, 1, 2)
+        self.assertEqual(observed[0], LUT["magma"][255])
+        with self.assertRaisesRegex(ProofError, "zoom_channel"):
+            map_pixels(*args, (0, 0, 0, 0), 1, 1, 2)
+
     def test_prediction_edge_distinguishes_a_fractional_row_from_roundoff(self):
         def bars(delta):
             probs = [0.05, 0.55 + delta, 0.05 - delta] + [0.05] * 7
             return bar_pixels(Readback(1), {"frame": 5, "scale": (1, 1)},
-                              "probs_bars", (500, 0, 216, 133), probs)
+                              "probs_bars", (500, 0, 216, 134), probs)
 
         self.assertEqual(bars(0), bars(math.ulp(0.55)))
         with self.assertRaisesRegex(ProofError, "probs_bars class 1"):
