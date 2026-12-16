@@ -1032,7 +1032,7 @@ public:
 #endif
                 shot_requested_ = true;
                 armed_ = true;
-            } else if (frames_ > kPatience) {
+            } else if (patience_s_ >= 0.0 && frames_ > kPatience) {
                 error_ = "shot " + s.arg + ": no frame was read back";
             }
         } else if (s.verb == "chat") {

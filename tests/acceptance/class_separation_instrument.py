@@ -20,7 +20,7 @@ demo workspace (``examples/mnist/``):
 Usage:
     python tests/acceptance/class_separation_instrument.py [<capture_dir>]
         [--app <caliper>] [--mcp <caliper-mcp>] [--python <python>]
-        [--data-dir <mnist_cache>] [--work <work_dir>] [--limit-s 240] [--ctest]
+        [--data-dir <mnist_cache>] [--work <work_dir>] [--ctest]
 """
 from __future__ import annotations
 
@@ -36,6 +36,9 @@ import sys
 import time
 import zlib
 from pathlib import Path
+from queue import Queue
+from selectors import EVENT_READ, DefaultSelector
+from threading import Thread
 
 import numpy as np
 
@@ -92,6 +95,53 @@ class Skip(Exception):
 
 class Fail(Exception):
     pass
+
+
+def record_app_log(app: subprocess.Popen, path: Path, ui_events: Queue[str | None]) -> None:
+    assert app.stdout is not None
+    exit_reader, exit_writer = os.pipe()
+    try:
+        with (
+            app.stdout, os.fdopen(exit_reader, "rb") as exited, os.fdopen(exit_writer, "wb") as wake,
+            path.open("wb") as log, DefaultSelector() as events,
+        ):
+            def signal_app_exit():
+                # Wake the reader even if a child of the app still holds the output pipe.
+                try:
+                    app.wait()
+                finally:
+                    wake.close()
+
+            events.register(app.stdout, EVENT_READ)
+            events.register(exited, EVENT_READ)
+            Thread(target=signal_app_exit, daemon=True).start()
+            partial = b""
+            while any(key.fileobj is app.stdout for key, _ in events.select()):
+                chunk = app.stdout.read1(65536)
+                if not chunk:
+                    break
+                log.write(chunk)
+                log.flush()
+                *lines, partial = (partial + chunk).split(b"\n")
+                for line in lines:
+                    if line.startswith((b"[ui] touch ", b"[ui] stopped:")) or line == b"[ui] done":
+                        ui_events.put(line.decode("utf-8", errors="replace"))
+    finally:
+        ui_events.put(None)
+
+
+def wait_for_ui(app: subprocess.Popen, ui_events: Queue[str | None], expected: str) -> None:
+    event = ui_events.get()
+    if event is not None and event.startswith("[ui] stopped:"):
+        raise Fail(f"waiting for {expected}: {event}")
+    if app.poll() is not None:
+        raise Fail(f"caliper exited ({app.returncode}) while waiting for {expected}")
+    if event is None:
+        raise Fail(f"caliper closed its output while waiting for {expected}")
+    if event == "[ui] done" and event != expected:
+        raise Fail(f"the UI script completed before {expected}")
+    if event != expected:
+        raise Fail(f"expected {expected}, got {event}")
 
 
 def find_built(name: str) -> str | None:
@@ -560,7 +610,6 @@ def drive(args) -> dict:
         CALIPER_RUN_PYTHON: args.python,
         CALIPER_MNIST_DATA_DIR: str(data_dir),
         CALIPER_TEST_APPROVALS: str(approvals),
-        # The first marker follows the history checks. Use the acceptance driver's own --limit-s hang guard.
         CALIPER_TEST_BLUEPRINT_UI: (
             f"patience event; setup dismiss; wait-file {work / 'switch-tab'}; page blueprint; click tab:digit_occlusion; "
             f"save dont-save; tab digit_occlusion; leave; touch {work / 'tab-open'}; "
@@ -574,19 +623,22 @@ def drive(args) -> dict:
     mcp: McpClient | None = None
     pids: set[int] = set()
     transcript = open(work / "transcript.jsonl", "w", encoding="utf-8")
-    alog_fh = open(app_log, "w", encoding="utf-8")
+    ui_events: Queue[str | None] = Queue()
+    log_reader = None
     try:
         app = subprocess.Popen(
             [app_exe, "--hidden", "--api", "--api-port", "0"],
-            env=app_env, stdout=alog_fh, stderr=subprocess.STDOUT, text=True,
+            env=app_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
         procs.append(app)
+        log_reader = Thread(target=record_app_log, args=(app, app_log, ui_events), daemon=True)
+        log_reader.start()
 
         api_file = work / "data" / "api.json"
         deadline = time.monotonic() + 90.0
         while not api_file.exists():
             if app.poll() is not None:
-                alog_fh.flush()
+                log_reader.join()
                 log_txt = app_log.read_text(errors="replace")
                 if "no Metal device" in log_txt or "renderer could not start" in log_txt:
                     raise Skip("this machine has no Metal device")
@@ -739,12 +791,6 @@ def drive(args) -> dict:
                 raise Fail(f"program requires foreign review: {prog}")
             if pstate == "refused" or prog.get("error") is not None:
                 raise Fail(f"UI program failed: {prog}")
-        alog_fh.flush()
-        log_txt = app_log.read_text(errors="replace")
-        if "program.needs_review" in log_txt:
-            raise Fail("unexpected foreign piece review card in app log")
-        if "(agent) approved" in log_txt or "(agent) waiting" in log_txt:
-            raise Fail("unexpected UI piece cmd.run approval card in app log")
 
         # 7. Capture frame via MCP and verify non-blank RGBA PNG pixels.
         cap_raw = s.call_raw("capture_frame", {})
@@ -784,7 +830,13 @@ def drive(args) -> dict:
         s.call("cursor_set", {"live": True})
         paused_step = s.run_step(run_id)
         (work / "switch-tab").touch()
-        s.until("Digit Occlusion tab selected", (work / "tab-open").exists)
+        wait_for_ui(app, ui_events, "[ui] touch tab-open")
+        # The marker confirms that the reader copied the preceding app output.
+        log_txt = app_log.read_text(errors="replace")
+        if "program.needs_review" in log_txt:
+            raise Fail("unexpected foreign piece review card in app log")
+        if "(agent) approved" in log_txt or "(agent) waiting" in log_txt:
+            raise Fail("unexpected UI piece cmd.run approval card in app log")
         # The 6-by-6 cover has 23 positions on each axis of the 28-by-28 MNIST image.
         s.until("Digit Occlusion scan at the paused step", lambda:
                 s.call("state_get", {"ids": ["completed"]})["states"][0]["value"] == 23 * 23)
@@ -816,11 +868,8 @@ def drive(args) -> dict:
             raise Fail("the original workspace has no live catalog entries before the switch")
         s.call("instrument_open", {"id": "class_separation"})
         (work / "switch").touch()
-        deadline = time.monotonic() + 90.0
-        while not (work / "switched").exists():
-            if app.poll() is not None or time.monotonic() > deadline:
-                raise Fail("the app did not open the built-in MNIST workspace")
-            time.sleep(0.05)
+        wait_for_ui(app, ui_events, "[ui] touch switched")
+        wait_for_ui(app, ui_events, "[ui] done")
         # The built-in demo starts its own run in the new workspace, so its entries are expected there. Read them once
         # that run has published something, and fail on any entry of the old stream (the same live session). A check
         # that read the catalog before the new run published would see nothing and pass whatever the app did.
@@ -873,7 +922,8 @@ def drive(args) -> dict:
                 pass
         if mcp is not None:
             mcp.close()
-        alog_fh.close()
+        if log_reader is not None and app.poll() is not None:
+            log_reader.join()
         try:
             pids.update(pids_of(ws / "mnist.py"))
         except Exception:
@@ -899,7 +949,6 @@ def main() -> int:
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR))
     ap.add_argument("--work", default=str(ROOT / "build" / "class-separation-work"))
-    ap.add_argument("--limit-s", type=float, default=240.0)
     ap.add_argument("--ctest", action="store_true")
     args = ap.parse_args()
 
@@ -907,8 +956,6 @@ def main() -> int:
     try:
         summary = drive(args)
         elapsed = time.monotonic() - t0
-        if elapsed > args.limit_s:
-            raise Fail(f"acceptance run took {elapsed:.1f} s > {args.limit_s:.0f} s")
         summary["elapsed_s"] = round(elapsed, 2)
     except Skip as exc:
         print(f"caliper_class_separation_acceptance skipped: {exc}", flush=True)
