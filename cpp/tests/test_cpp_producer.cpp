@@ -160,7 +160,7 @@ TEST_CASE("lazy GPU producer loads on PROGRAM, executes WGSL confusion kernel ov
     // Wait for initial PROGRAM_STATE reply (pending/compiled).
     wire::ProgramState ps_reply;
     REQUIRE(viewer.wait_for<wire::ProgramState>(
-        &ps_reply, [](const wire::ProgramState& ps) { return ps.request_id.value_or(0) == 1; }, 5000));
+        &ps_reply, [](const wire::ProgramState& ps) { return ps.request_id.value_or(0) == 1; }));
     INFO("ps_reply=" << ps_reply.programs.dump());
     REQUIRE(ps_reply.programs.size() == 1);
     CHECK(ps_reply.programs.at(0).find("state")->as_string() != "refused");
@@ -180,8 +180,7 @@ TEST_CASE("lazy GPU producer loads on PROGRAM, executes WGSL confusion kernel ov
             const Json* runs = item.find("runs");
             int64_t r = 0;
             return st && st->is_string() && st->as_string() == "running" && runs && runs->get_i64(&r) && r >= 1;
-        },
-        5000));
+        }));
 
     // Wait for VIEWS announcing `program.probe_confusion`.
     wire::Views prog_views;
@@ -192,8 +191,7 @@ TEST_CASE("lazy GPU producer loads on PROGRAM, executes WGSL confusion kernel ov
                 if (vi.name == "program.probe_confusion") return true;
             }
             return false;
-        },
-        5000));
+        }));
 
     // Subscribe to `program.probe_confusion` and verify exact (10, 10) confusion matrix.
     wire::Subscribe sub;
@@ -205,7 +203,7 @@ TEST_CASE("lazy GPU producer loads on PROGRAM, executes WGSL confusion kernel ov
     wire::Snapshot snap1;
     std::shared_ptr<const caliper_net::Bytes> raw1;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &snap1, [](const wire::Snapshot& s) { return s.view == "program.probe_confusion"; }, 5000, &raw1));
+        &snap1, [](const wire::Snapshot& s) { return s.view == "program.probe_confusion"; }, &raw1));
     CHECK(snap1.data.shape == std::vector<int64_t>{10, 10});
     REQUIRE(snap1.data.size == 100 * sizeof(float));
     std::array<float, 100> got1{};
@@ -233,7 +231,7 @@ TEST_CASE("lazy GPU producer loads on PROGRAM, executes WGSL confusion kernel ov
     std::shared_ptr<const caliper_net::Bytes> raw2;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
         &snap2,
-        [&](const wire::Snapshot& s) { return s.view == "program.probe_confusion" && s.seq > snap1.seq; }, 5000,
+        [&](const wire::Snapshot& s) { return s.view == "program.probe_confusion" && s.seq > snap1.seq; },
         &raw2));
     REQUIRE(snap2.data.size == 100 * sizeof(float));
     std::array<float, 100> got2{};
@@ -250,7 +248,7 @@ TEST_CASE("lazy GPU producer loads on PROGRAM, executes WGSL confusion kernel ov
     REQUIRE(viewer.send(rem));
     wire::ProgramState ps_empty;
     REQUIRE(viewer.wait_for<wire::ProgramState>(
-        &ps_empty, [](const wire::ProgramState& ps) { return ps.programs.size() == 0; }, 5000));
+        &ps_empty, [](const wire::ProgramState& ps) { return ps.programs.size() == 0; }));
 
     viewer.close();
     sess.close();

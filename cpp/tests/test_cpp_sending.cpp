@@ -28,6 +28,7 @@
 #include <fstream>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -345,8 +346,7 @@ TEST_CASE("multi-source offer and VIEW_REQUEST switch sources, indices, and mosa
 
     wire::Snapshot sn1;
     std::shared_ptr<const caliper_net::Bytes> raw1;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn1, [](const wire::Snapshot& s) { return s.view == "layers"; }, 5000,
-                                            &raw1));
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn1, [](const wire::Snapshot& s) { return s.view == "layers"; }, &raw1));
     CHECK(sn1.data.shape == std::vector<int64_t>{2, 2});
     float v1[4];
     std::memcpy(v1, sn1.data.data, sizeof(v1));
@@ -371,8 +371,7 @@ TEST_CASE("multi-source offer and VIEW_REQUEST switch sources, indices, and mosa
 
     wire::Snapshot sn2;
     std::shared_ptr<const caliper_net::Bytes> raw2;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn2, [](const wire::Snapshot& s) { return s.view == "layers"; }, 5000,
-                                            &raw2));
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn2, [](const wire::Snapshot& s) { return s.view == "layers"; }, &raw2));
     float v2[4];
     std::memcpy(v2, sn2.data.data, sizeof(v2));
     CHECK(v2[0] == doctest::Approx(10.0f));
@@ -393,8 +392,7 @@ TEST_CASE("multi-source offer and VIEW_REQUEST switch sources, indices, and mosa
     CHECK(vr3.error.is_null());
     wire::Snapshot sn3;
     std::shared_ptr<const caliper_net::Bytes> raw3;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn3, [](const wire::Snapshot& s) { return s.view == "layers"; }, 5000,
-                                            &raw3));
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn3, [](const wire::Snapshot& s) { return s.view == "layers"; }, &raw3));
     CHECK(sn3.tile.is_object());
     CHECK(sn3.data.shape == std::vector<int64_t>{2, 4});  // 1x2 tiles of 2x2
 
@@ -412,8 +410,7 @@ TEST_CASE("multi-source offer and VIEW_REQUEST switch sources, indices, and mosa
     CHECK(vr4.error.is_null());
     wire::Snapshot sn4;
     std::shared_ptr<const caliper_net::Bytes> raw4;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn4, [](const wire::Snapshot& s) { return s.view == "layers"; }, 5000,
-                                            &raw4));
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn4, [](const wire::Snapshot& s) { return s.view == "layers"; }, &raw4));
     CHECK(sn4.data.shape == std::vector<int64_t>{2, 3});
     float v4[6];
     std::memcpy(v4, sn4.data.data, sizeof(v4));
@@ -480,7 +477,7 @@ TEST_CASE("connect() streams views and 3.2 piece scenes through caliper_net::Hub
 
     wire::Sessions sessions;
     REQUIRE(viewer.wait_for<wire::Sessions>(
-        &sessions, [&](const wire::Sessions& s) { return !s.list.empty(); }, 5000));
+        &sessions, [&](const wire::Sessions& s) { return !s.list.empty(); }));
     const std::string sid = sessions.list[0].identity.id;
     CHECK(sid == sess.session_id());
 
@@ -499,8 +496,7 @@ TEST_CASE("connect() streams views and 3.2 piece scenes through caliper_net::Hub
 
     wire::Snapshot sn;
     std::shared_ptr<const caliper_net::Bytes> raw;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn, [](const wire::Snapshot& s) { return s.view == "weights"; }, 5000,
-                                            &raw));
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn, [](const wire::Snapshot& s) { return s.view == "weights"; }, &raw));
     float vals[4];
     std::memcpy(vals, sn.data.data, sizeof(vals));
     CHECK(vals[0] == doctest::Approx(7.0f));
@@ -626,6 +622,9 @@ TEST_CASE("Scene packs all 3.2 piece primitives and clear removes state") {
 }
 
 TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/step/resume, grace, control=false, items") {
+    std::mutex sel_mu;
+    std::condition_variable sel_cv;
+    std::optional<std::vector<int64_t>> last_sel;
     caliper::Session sess;
     caliper::ServeOptions serve_opts;
     serve_opts.port = 0;
@@ -659,25 +658,13 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         return std::string("done-2");
     });
 
-    std::mutex sel_mu;
-    std::vector<int64_t> last_sel;
-    // The session sends SELECTION before it calls on_select on its own thread.
-    // Wait for the callback with the hang guard of the test viewer.
-    auto selected = [&](const std::vector<int64_t>& want) {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
-        for (;;) {
-            {
-                std::lock_guard<std::mutex> lk(sel_mu);
-                if (last_sel == want) return true;
-            }
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    };
     caliper::ItemSpaceOptions sp_opts;
     sp_opts.on_select = [&](const std::vector<int64_t>& ids) {
-        std::lock_guard<std::mutex> lk(sel_mu);
-        last_sel = ids;
+        {
+            std::lock_guard<std::mutex> lk(sel_mu);
+            last_sel = ids;
+        }
+        sel_cv.notify_one();
     };
     auto sp = sess.items("batch", sp_opts);
     caliper::SeriesOptions loss_opts;
@@ -824,7 +811,12 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
             &sm, [](const wire::Selection& s) { return s.space == "batch" && s.items.size() == 2; }));
         CHECK(caliper_test::json_i64_vec(sm.items) == std::vector<int64_t>{2, 7});
         CHECK(sp.selection() == std::vector<int64_t>{2, 7});
-        CHECK(selected({2, 7}));
+        // The viewer can receive SELECTION before on_select runs.
+        {
+            std::unique_lock<std::mutex> lk(sel_mu);
+            sel_cv.wait(lk, [&] { return last_sel.has_value(); });
+            CHECK(*last_sel == std::vector<int64_t>{2, 7});
+        }
 
         sp.select({4, 9});
         wire::Selection sm2;
@@ -842,14 +834,17 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         std::condition_variable step_cv;
         struct TrainerGuard {
             std::atomic<bool>& stop;
-            caliper::Session& s;
+            caliper::Session& session;
+            caliper_test::TestViewer& viewer;
             std::thread t;
             ~TrainerGuard() {
                 stop.store(true);
-                s.resume();
-                if (t.joinable()) t.join();
+                viewer.close();
+                // Session close stops the control pump and releases a paused step.
+                session.close();
+                t.join();
             }
-        } trainer{stop_train, sess, std::thread([&]() {
+        } trainer{stop_train, sess, viewer, std::thread([&]() {
                       while (!stop_train.load()) {
                           in_step.store(true, std::memory_order_release);
                           sess.step();
@@ -862,18 +857,26 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
                       }
                   })};
 
+        auto accept = [&](const wire::Control& control) {
+            REQUIRE(viewer.send(control));
+            wire::ControlReply reply;
+            REQUIRE(viewer.wait_for<wire::ControlReply>(
+                &reply, [&](const wire::ControlReply& r) { return r.request_id == control.request_id; }));
+            REQUIRE(reply.status == CALIPER_NET_STATUS_OK);
+        };
         wire::Control cp;
         cp.request_id = 30;
         cp.op = CALIPER_NET_OP_PAUSE;
-        REQUIRE(viewer.send(cp));
+        accept(cp);
         wire::Controls paused_ctl;
         REQUIRE(viewer.wait_for<wire::Controls>(
             &paused_ctl,
-            [](const wire::Controls& c) { return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED; },
-            3000));
+            [](const wire::Controls& c) { return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED; }));
         CHECK(sess.paused());
         CHECK(in_step.load(std::memory_order_acquire));
         const int at_pause = steps_done.load(std::memory_order_acquire);
+        const auto paused_step = caliper_test::controls_run_step(paused_ctl);
+        REQUIRE(paused_step.has_value());
 
         // Service a live parameter update while paused to confirm the trainer is blocked inside wait_while_paused()
         // without advancing steps_done.
@@ -882,18 +885,22 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         set_while_paused.op = CALIPER_NET_OP_SET;
         set_while_paused.name = "flag";
         set_while_paused.value = Json(false);
-        REQUIRE(viewer.send(set_while_paused));
-        wire::ControlReply set_rep;
-        REQUIRE(viewer.wait_for<wire::ControlReply>(
-            &set_rep, [](const wire::ControlReply& r) { return r.request_id == 301; }, 3000));
-        CHECK(set_rep.status == CALIPER_NET_STATUS_OK);
+        accept(set_while_paused);
         wire::Controls applied_ctl;
         REQUIRE(viewer.wait_for<wire::Controls>(
             &applied_ctl,
-            [&](const wire::Controls& c) {
-                return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED && flag.value() == false;
-            },
-            3000));
+            [](const wire::Controls& c) {
+                if (caliper_test::controls_run_state(c) != CALIPER_NET_RUN_PAUSED) return false;
+                for (const auto& param : c.params.items()) {
+                    const auto* name = param.find("name");
+                    const auto* value = param.find("value");
+                    if (name && name->as_string() == "flag" && !param.find("pending") &&
+                        value && value->is_bool() && !value->as_bool()) return true;
+                }
+                return false;
+            }));
+        CHECK(caliper_test::controls_run_step(applied_ctl) == paused_step);
+        CHECK_FALSE(flag.value());
         CHECK(steps_done.load(std::memory_order_acquire) == at_pause);
 
         // Advance exactly 2 steps while paused
@@ -901,28 +908,26 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         cst.request_id = 31;
         cst.op = CALIPER_NET_OP_STEP;
         cst.count = 2;
-        REQUIRE(viewer.send(cst));
+        accept(cst);
         wire::Controls repaused;
         REQUIRE(viewer.wait_for<wire::Controls>(
             &repaused,
             [&](const wire::Controls& c) {
+                const auto step = caliper_test::controls_run_step(c);
                 return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED &&
-                       steps_done.load(std::memory_order_acquire) >= at_pause + 2;
-            },
-            3000));
+                       step && *step > *paused_step;
+            }));
+        CHECK(caliper_test::controls_run_step(repaused) == *paused_step + 2);
         CHECK(steps_done.load(std::memory_order_acquire) == at_pause + 2);
 
         // Disconnect viewer while paused -> auto-resumes after 150ms release grace
         viewer.close();
         {
             std::unique_lock<std::mutex> lk(step_mu);
-            REQUIRE(step_cv.wait_for(lk, std::chrono::milliseconds(2000),
-                                     [&] { return steps_done.load(std::memory_order_acquire) > at_pause + 2; }));
+            step_cv.wait(lk, [&] { return steps_done.load(std::memory_order_acquire) > at_pause + 2; });
         }
         CHECK(steps_done.load(std::memory_order_acquire) > at_pause + 2);
     }
-
-    sess.close();
 
     // control = false refuses CONTROL with forbidden
     {
@@ -935,7 +940,7 @@ TEST_CASE("run controls: param validation, checkpoint timing, actions, pause/ste
         auto p = ro.param("x", 1.0);
         caliper_test::TestViewer v2;
         wire::Welcome w;
-        REQUIRE(v2.connect(ro.stream_url(), 5000, &w));
+        REQUIRE(v2.connect(ro.stream_url(), &w));
         CHECK(w.control.value_or(true) == false);
 
         wire::Control c;
@@ -1050,7 +1055,7 @@ TEST_CASE("regression: non-square HWC/CHW images, range slice data_view, and 4-D
         wire::Snapshot full;
         std::shared_ptr<const caliper_net::Bytes> raw_full;
         REQUIRE(viewer.wait_for<wire::Snapshot>(
-            &full, [&](const wire::Snapshot& s) { return s.sub == sub_id && s.view == view_name; }, 5000, &raw_full));
+            &full, [&](const wire::Snapshot& s) { return s.sub == sub_id && s.view == view_name; }, &raw_full));
         CHECK(full.kind == CALIPER_NET_KIND_IMAGE);
         CHECK(full.data.dtype == CALIPER_NET_DTYPE_U8);
         REQUIRE(full.data.shape == std::vector<int64_t>{H, W, 4});
@@ -1087,7 +1092,7 @@ TEST_CASE("regression: non-square HWC/CHW images, range slice data_view, and 4-D
 
         wire::ViewReply rep;
         REQUIRE(viewer.wait_for<wire::ViewReply>(
-            &rep, [&](const wire::ViewReply& r) { return r.request_id == req_base + 1; }, 5000));
+            &rep, [&](const wire::ViewReply& r) { return r.request_id == req_base + 1; }));
         CHECK(rep.error.is_null());
 
         wire::Snapshot sliced;
@@ -1097,7 +1102,7 @@ TEST_CASE("regression: non-square HWC/CHW images, range slice data_view, and 4-D
             [&](const wire::Snapshot& s) {
                 return s.sub == sub_id && s.view == view_name && s.data.shape == std::vector<int64_t>{4, 6, 4};
             },
-            5000, &raw_sl));
+            &raw_sl));
         REQUIRE(sliced.data.size == static_cast<size_t>(4 * 6 * 4));
         for (int y = 0; y < 4; ++y) {
             for (int x = 0; x < 6; ++x) {
@@ -1129,7 +1134,7 @@ TEST_CASE("regression: non-square HWC/CHW images, range slice data_view, and 4-D
     wire::Snapshot bsnap;
     std::shared_ptr<const caliper_net::Bytes> raw_b;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &bsnap, [](const wire::Snapshot& s) { return s.sub == 3 && s.view == "img_batch"; }, 5000, &raw_b));
+        &bsnap, [](const wire::Snapshot& s) { return s.sub == 3 && s.view == "img_batch"; }, &raw_b));
     REQUIRE(bsnap.data.shape == std::vector<int64_t>{H, W, 4});
     const auto c00 = px_rgb(0, 0);
     CHECK(bsnap.data.data[0] == static_cast<uint8_t>(c00[0] + 1));
@@ -1181,13 +1186,13 @@ TEST_CASE("regression: 0-D scalar and 1-D vector show() work over network and lo
     s0.request_id = 1;
     REQUIRE(viewer.send(s0));
     wire::ViewReply r0;
-    REQUIRE(viewer.wait_for<wire::ViewReply>(&r0, [](const wire::ViewReply& r) { return r.request_id == 1; }, 5000));
+    REQUIRE(viewer.wait_for<wire::ViewReply>(&r0, [](const wire::ViewReply& r) { return r.request_id == 1; }));
     CHECK(r0.error.is_null());
 
     wire::Snapshot snap0;
     std::shared_ptr<const caliper_net::Bytes> raw0;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &snap0, [](const wire::Snapshot& s) { return s.view == "scalar0"; }, 5000, &raw0));
+        &snap0, [](const wire::Snapshot& s) { return s.view == "scalar0"; }, &raw0));
     REQUIRE(snap0.data.shape == std::vector<int64_t>{1, 1});
     float got0 = 0.0f;
     std::memcpy(&got0, snap0.data.data, sizeof(float));
@@ -1199,13 +1204,13 @@ TEST_CASE("regression: 0-D scalar and 1-D vector show() work over network and lo
     s1.request_id = 2;
     REQUIRE(viewer.send(s1));
     wire::ViewReply r1;
-    REQUIRE(viewer.wait_for<wire::ViewReply>(&r1, [](const wire::ViewReply& r) { return r.request_id == 2; }, 5000));
+    REQUIRE(viewer.wait_for<wire::ViewReply>(&r1, [](const wire::ViewReply& r) { return r.request_id == 2; }));
     CHECK(r1.error.is_null());
 
     wire::Snapshot snap1;
     std::shared_ptr<const caliper_net::Bytes> raw1;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &snap1, [](const wire::Snapshot& s) { return s.view == "vec1"; }, 5000, &raw1));
+        &snap1, [](const wire::Snapshot& s) { return s.view == "vec1"; }, &raw1));
     REQUIRE(snap1.data.shape == std::vector<int64_t>{1, 5});
     float got1[5];
     std::memcpy(got1, snap1.data.data, sizeof(got1));
@@ -1425,8 +1430,7 @@ TEST_CASE("show() reconciles stale subscriber data_view on rank/shape change wit
 
     wire::Snapshot sn1;
     std::shared_ptr<const caliper_net::Bytes> raw1;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn1, [](const wire::Snapshot& s) { return s.view == "conv1.act"; },
-                                            5000, &raw1));
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&sn1, [](const wire::Snapshot& s) { return s.view == "conv1.act"; }, &raw1));
     CHECK(sn1.data.shape.size() == 2);
     const uint64_t seq1 = sn1.seq;
 
@@ -1442,7 +1446,7 @@ TEST_CASE("show() reconciles stale subscriber data_view on rank/shape change wit
     wire::Snapshot sn2;
     std::shared_ptr<const caliper_net::Bytes> raw2;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &sn2, [&](const wire::Snapshot& s) { return s.view == "conv1.act" && s.seq > seq1; }, 5000, &raw2));
+        &sn2, [&](const wire::Snapshot& s) { return s.view == "conv1.act" && s.seq > seq1; }, &raw2));
     CHECK(sn2.data.shape == std::vector<int64_t>{4, 4});
     const uint64_t seq2 = sn2.seq;
 
@@ -1456,7 +1460,7 @@ TEST_CASE("show() reconciles stale subscriber data_view on rank/shape change wit
     wire::Snapshot sn3;
     std::shared_ptr<const caliper_net::Bytes> raw3;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &sn3, [&](const wire::Snapshot& s) { return s.view == "conv1.act" && s.seq > seq2; }, 5000, &raw3));
+        &sn3, [&](const wire::Snapshot& s) { return s.view == "conv1.act" && s.seq > seq2; }, &raw3));
     CHECK(sn3.data.shape == std::vector<int64_t>{3, 5});
 
     viewer.close();
@@ -1464,89 +1468,92 @@ TEST_CASE("show() reconciles stale subscriber data_view on rank/shape change wit
 }
 
 TEST_CASE("regression: ControlsState::step() periodically broadcasts run.step and flushes trailing steps") {
-    auto run_step = [](const wire::Controls& c) -> std::optional<int64_t> {
-        const auto* sv = c.run.find("step");
-        int64_t v = 0;
-        if (sv && sv->is_int() && sv->get_i64(&v)) return v;
-        return std::nullopt;
-    };
-
     caliper::Session sess;
     caliper::ServeOptions so;
     so.port = 0;
     so.script = "periodic_step_report_test";
     sess.serve(so);
 
+    // The viewer closes before the future joins its worker on assertion failure.
+    std::future<int64_t> close_done;
     caliper_test::TestViewer viewer;
     REQUIRE(viewer.connect(sess.stream_url()));
 
     wire::Controls init_ctl;
     REQUIRE(viewer.wait_for<wire::Controls>(&init_ctl));
     CHECK(caliper_test::controls_run_state(init_ctl) == CALIPER_NET_RUN_NONE);
-    CHECK_FALSE(run_step(init_ctl).has_value());
+    CHECK_FALSE(caliper_test::controls_run_step(init_ctl).has_value());
 
-    // 1. First step transitions NONE -> RUNNING and immediately broadcasts step 1.
-    sess.step();
-    wire::Controls ctl1;
-    REQUIRE(viewer.wait_for<wire::Controls>(
-        &ctl1,
-        [&](const wire::Controls& c) {
-            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 1;
-        },
-        3000));
+    int64_t last_step = 0;
+    auto check_step = [&](const wire::Controls& ctl, int64_t target) {
+        REQUIRE(caliper_test::controls_run_state(ctl) == CALIPER_NET_RUN_RUNNING);
+        const auto step = caliper_test::controls_run_step(ctl);
+        REQUIRE(step.has_value());
+        REQUIRE(*step > last_step);
+        REQUIRE(*step <= target);
+        last_step = *step;
+    };
+    auto expect_step = [&](int64_t target) {
+        while (last_step < target) {
+            wire::Controls ctl;
+            REQUIRE(viewer.wait_for<wire::Controls>(&ctl));
+            check_step(ctl, target);
+        }
+    };
 
-    // 2. Subsequent steps >= 100 ms apart periodically broadcast advancing run.step values.
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
-    sess.step();
-    wire::Controls ctl2;
-    REQUIRE(viewer.wait_for<wire::Controls>(
-        &ctl2,
-        [&](const wire::Controls& c) {
-            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 2;
-        },
-        3000));
+    // Wait for each report before the next step can replace it in the sender queue.
+    for (int64_t step : {1, 2, 3}) {
+        sess.step();
+        expect_step(step);
+    }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
-    sess.step();
-    wire::Controls ctl3;
-    REQUIRE(viewer.wait_for<wire::Controls>(
-        &ctl3,
-        [&](const wire::Controls& c) {
-            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 3;
-        },
-        3000));
-
-    // 3. Tight burst of steps 4..13 inside <100 ms: no further step() calls, yet pump tick
-    // flushes the trailing unreported step 13 once the 100 ms interval elapses.
+    // The pump can report the last step with no further step() call.
     for (int i = 0; i < 10; ++i) sess.step();
     CHECK(sess.current_step() == 13);
+    expect_step(13);
 
-    wire::Controls flushed_ctl;
-    REQUIRE(viewer.wait_for<wire::Controls>(
-        &flushed_ctl,
-        [&](const wire::Controls& c) {
-            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 13;
-        },
-        3000));
+    // The request resets the producer's idle timer without a Controls update.
+    // Read through the next heartbeat after the reply and check for duplicate reports.
+    wire::ViewRequest idle_probe;
+    idle_probe.request_id = 1;
+    idle_probe.sub = 1;
+    idle_probe.view = "unused";
+    REQUIRE(viewer.send(idle_probe));
+    bool saw_probe_reply = false;
+    for (;;) {
+        caliper_test::ReceivedFrame frame;
+        REQUIRE(viewer.wait_for_any(&frame));
+        REQUIRE_FALSE(std::holds_alternative<wire::Controls>(frame.msg));
+        if (const auto* reply = std::get_if<wire::ViewReply>(&frame.msg)) {
+            REQUIRE(reply->request_id == idle_probe.request_id);
+            REQUIRE(reply->error.is_object());
+            const auto* code = reply->error.find("code");
+            REQUIRE(code != nullptr);
+            CHECK(code->as_string() == CALIPER_NET_ERR_UNKNOWN_SUBSCRIPTION);
+            saw_probe_reply = true;
+        }
+        if (saw_probe_reply && std::holds_alternative<wire::Ping>(frame.msg)) break;
+    }
 
-    // Once step 13 is reported, idling with no new step advances emits no duplicate CONTROLS.
-    wire::Controls unexpected_ctl;
-    CHECK_FALSE(viewer.wait_for<wire::Controls>(&unexpected_ctl, nullptr, 220));
-
-    // 4. Trailing unreported steps immediately before Session::close() are flushed before shutdown.
-    for (int i = 0; i < 5; ++i) sess.step();
-    CHECK(sess.current_step() == 18);
-    sess.close();
-
-    wire::Controls final_ctl;
-    REQUIRE(viewer.wait_for<wire::Controls>(
-        &final_ctl,
-        [&](const wire::Controls& c) {
-            return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_RUNNING && run_step(c) == 18;
-        },
-        3000));
-
+    // Close flushes the queue before Bye while the viewer reads the final frames.
+    close_done = std::async(std::launch::async, [&] {
+        for (int i = 0; i < 5; ++i) sess.step();
+        const auto final_step = sess.current_step();
+        sess.close();
+        return final_step;
+    });
+    for (;;) {
+        caliper_test::ReceivedFrame frame;
+        REQUIRE(viewer.wait_for_any(&frame));
+        if (const auto* ctl = std::get_if<wire::Controls>(&frame.msg)) check_step(*ctl, 18);
+        if (const auto* bye = std::get_if<wire::Bye>(&frame.msg)) {
+            CHECK(bye->reason == CALIPER_NET_BYE_SHUTDOWN);
+            break;
+        }
+    }
+    CHECK(last_step == 18);
     viewer.close();
+    CHECK(close_done.get() == 18);
 }
 #endif
 
