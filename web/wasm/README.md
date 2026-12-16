@@ -180,13 +180,13 @@ The Spark measured the release files on 16 December 2026. Emscripten 6.0.13 buil
 
 | File | Raw | gzip -9 | Brotli 11 |
 |---|---|---|---|
-| `caliper-views.wasm` | 9,652,344 B | 3,507,853 B | 2,477,447 B |
-| `caliper-views.js` | 38,437 B | 14,434 B | 12,616 B |
+| `caliper-views.wasm` | 9,653,815 B | 3,508,487 B | 2,478,886 B |
+| `caliper-views.js` | 38,437 B | 14,431 B | 12,629 B |
 | `caliper-views-loader.js` | 22,851 B | 6,695 B | 5,756 B |
 
 With Brotli, the page downloads the module once and transfers about 2.5 MB. All views on that page use the same download.
 The earlier build without the instrument page and blueprint runtime was 8,188,709 bytes.
-The current module adds 1,463,635 bytes relative to that build, or 542,122 bytes with gzip and 366,542 bytes with Brotli.
+The current module adds 1,465,106 bytes relative to that build, or 542,756 bytes with gzip and 367,981 bytes with Brotli.
 The difference includes other changes between the two builds.
 
 ### Earlier View Measurements
