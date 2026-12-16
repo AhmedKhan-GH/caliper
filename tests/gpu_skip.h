@@ -27,6 +27,7 @@
 #include "../src/host/env_gen.h"
 
 #include <doctest/doctest.h>
+#include "test_long_notice.h"   // every GPU test main also prints the long-test notice
 
 #include <atomic>
 #include <cstdio>
