@@ -60,7 +60,9 @@ Actions run on the training thread inside `caliper.step()` right after pending p
 
 ## Checkpoints and Pausing
 
-Call `caliper.step(step_idx)` once per batch on the training thread. When a viewer clicks **Pause** or **Step**, `caliper.step()` flushes current-step snapshots and waits. The wait ends when the viewer resumes, steps, closes the server, or disconnects for 10 seconds. Note that `caliper.watch(model, optimizer)` calls `caliper.step()` automatically via an optimizer step pre-hook, so do not call `caliper.step()` manually alongside `caliper.watch(model, optimizer)`.
+Call `caliper.step(step_idx)` once per batch on the training thread. When a viewer clicks **Pause** or **Step**, `caliper.step()` flushes current-step snapshots and waits. A disconnect alone does not resume the run. The wait ends when a controller resumes or steps the run, or when the last control route closes.
+
+`caliper.watch(model, optimizer)` calls `caliper.step()` before each optimizer step. If you use `caliper.watch(model, optimizer)`, omit the manual call to `caliper.step()`.
 
 A script can also pause itself at the next checkpoint, for example when the MNIST loss becomes non-finite:
 
