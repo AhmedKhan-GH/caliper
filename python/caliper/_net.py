@@ -202,9 +202,12 @@ class _EvaluationPublication:
     missed: frozenset
 
 
+_OWNED_SINGLE_PREFIX = _interpret_protocol.EVAL_OWNED_SINGLE_VIEW + "."
+
+
 def _full_occlusion_id(name, args) -> str | None:
     # The model service packs the evaluated frame on the CPU before it shows either alias.
-    if not name.startswith(_interpret_protocol.EVAL_OWNED_SINGLE_VIEW + ".") or args is None:
+    if not name.startswith(_OWNED_SINGLE_PREFIX) or args is None:
         return None
     frame = args[0]
     if (getattr(getattr(frame, "device", None), "type", None) != "cpu"
@@ -256,8 +259,14 @@ class _DeliveryRing(NetRing):
             return ((self._scoped_call is not None and self._scoped_call[0] == name)
                     or (result is not None and result.view_id == view.id))
 
+    def due(self, name: str, interval: float, now: float) -> bool:
+        # An unchanged offer can precede the first subscription. Each immediate
+        # result still needs its own publication record before control success.
+        return (super().due(name, interval, now)
+                or (name.startswith(_OWNED_SINGLE_PREFIX) and self._is_immediate()))
+
     def take_call(self, name, plan, now, args) -> bool:
-        if not name.startswith(_interpret_protocol.EVAL_OWNED_SINGLE_VIEW + "."):
+        if not name.startswith(_OWNED_SINGLE_PREFIX):
             return super().take_call(name, plan, now, args)
         eval_id = _full_occlusion_id(name, args) if self._is_immediate() else None
         if eval_id is None:
