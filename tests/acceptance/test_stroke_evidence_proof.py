@@ -4,8 +4,10 @@ from __future__ import annotations
 import copy
 from itertools import chain
 import math
+from pathlib import Path
 import unittest
 
+from stroke_evidence_live_pen import ui_script
 from stroke_evidence_proof import (
     DRAG_POINTS, DRAG_STEPS, LUT, RELEASE_POINT, SERIES, SLOTS, THEME, Marks, ProofError, centered_ink,
     bar_pixels, check_display, check_lane, check_release_ink, expected_pointer, motion_pair, stroke_events,
@@ -127,6 +129,21 @@ def result_frame(number, k, image, verified, *, held=False, background=0.0):
 
 
 class MotionProofTests(unittest.TestCase):
+    def test_all_ui_markers_use_the_private_work_directory(self):
+        work = Path("/private/pen-run")
+        for comparison in (None, "solo", "stock"):
+            with self.subTest(comparison=comparison):
+                steps = ui_script(comparison, work).split("; ")
+                markers = [s for s in steps if s.startswith(("touch ", "wait-file "))]
+                self.assertEqual(markers, [
+                    f"touch {work}/booted", f"wait-file {work}/live-go", f"wait-file {work}/live-settled",
+                    f"touch {work}/scrub-ready", f"wait-file {work}/scrub-done", f"touch {work}/finished-ready",
+                    f"wait-file {work}/finished-go", f"wait-file {work}/finished-settled",
+                ])
+        for invalid in ("relative", "/private/pen run", "/private/pen;quit"):
+            with self.assertRaises(ProofError):
+                ui_script(None, Path(invalid))
+
     def test_stale_b_under_c_after_real_early_change(self):
         verified = {}
         early = result_frame(5, 1, Readback(1), verified)

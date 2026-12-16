@@ -33,7 +33,11 @@ EVAL_EVENTS = ("pen.queue", "pen.send", "pen.receive", "pen.checkpoint", "pen.fu
                "pen.occlusion", "pen.sync.occlusion", "pen.copy", "pen.stage", "pen.sender", "pen.receiver", "pen.ready")
 
 
-def ui_script(comparison):
+def ui_script(comparison, work):
+    # The app changes directories on launch. The UI driver reads the touch
+    # filename as one word and separates commands with semicolons.
+    if not work.is_absolute() or any(c.isspace() or c == ";" for c in str(work)):
+        raise ProofError("UI markers need an absolute work path without whitespace or semicolons")
     script = [
         "patience event", "setup until offered", "setup skip cli", "setup install python",
         "setup until done", "setup install feature examples", "setup until done", "setup dismiss",
@@ -43,24 +47,24 @@ def ui_script(comparison):
         script += ["tabs stroke_evidence"]
     else:
         script += [f"tabs {','.join(STOCK_TABS)}", "tab class_separation", "cards 0", "click tab:stroke_evidence"]
-    script += ["tab stroke_evidence", "pen ready", "touch booted"]
+    script += ["tab stroke_evidence", "pen ready", f"touch {work / 'booted'}"]
     panel = "panel:draw_pad"
     a, b, c = [f"{panel} {x} {y}" for x, y in DRAG_POINTS]
     release_x, release_y = RELEASE_POINT
     for phase in ("live", "finished"):
         script += [
-            f"wait-file {phase}-go", f"pen {phase}",
+            f"wait-file {work / (phase + '-go')}", f"pen {phase}",
             f"drag {a} to {b} then {c} steps {DRAG_STEPS} hold",
             f"release {panel} {release_x} {release_y}", "leave",
-            f"wait-file {phase}-settled", "pen off",
+            f"wait-file {work / (phase + '-settled')}", "pen off",
         ]
         if phase == "live":
-            script += ["pen scrub", "touch scrub-ready", "wait-file scrub-done", "pen off",
-                       "click ui:draw_pad:Clear", "leave"]
+            script += ["pen scrub", f"touch {work / 'scrub-ready'}", f"wait-file {work / 'scrub-done'}",
+                       "pen off", "click ui:draw_pad:Clear", "leave"]
             if comparison == "stock":
                 script += ["click tab:class_separation", "tab class_separation",
                            "click tab:stroke_evidence", "tab stroke_evidence", "pen ready"]
-            script += ["touch finished-ready"]
+            script += [f"touch {work / 'finished-ready'}"]
     return "; ".join([*script, "quit"])
 
 
@@ -476,7 +480,7 @@ def drive(args):
     (work / "user").mkdir(mode=0o700)
     approvals = work / "approvals.txt"
     approvals.touch()
-    script = ui_script(args.comparison)
+    script = ui_script(args.comparison, work)
     (captures / "gesture.txt").write_text(script + "\n")
     (captures / "frames.tsv").touch()
     (captures / "load.tsv").touch()
