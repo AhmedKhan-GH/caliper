@@ -8,6 +8,7 @@ import asyncio
 import gc
 import json
 import os
+import select
 import socket
 import subprocess
 import sys
@@ -1168,34 +1169,36 @@ DEV = "mps" if MPS else "cpu"
 def test_viewer_resets_in_the_middle_of_a_frame(server, monkeypatch):
     producer = server.producer
     join = producer.join
-    joined = threading.Event()
     disconnected = threading.Event()
 
-    def record_join(link, sub):
-        join(link, sub)
-        if sub.view == "big":
-            close = link.close
-
-            def record_close():
-                close()
-                disconnected.set()
-
-            monkeypatch.setattr(link, "close", record_close)
-        joined.set()
-
-    monkeypatch.setattr(producer, "join", record_join)
-
     def subscribe_and_show(viewer, name, tensor, data_view=None, max_rate=None):
+        def record_join(link, sub):
+            join(link, sub)
+            if sub.view == "big":
+                close = link.close
+
+                def record_close():
+                    close()
+                    disconnected.set()
+
+                monkeypatch.setattr(link, "close", record_close)
+            signal.sendall(b"J")
+
         viewer.send(w.Hello("viewer"))
         viewer.expect(lambda m: isinstance(m, w.Views) and m.session == server.session, "attached VIEWS")
         caliper.show(tensor, name=name, rate=0)  # The first call registers the offer.
         viewer.expect(lambda m: isinstance(m, w.Views) and any(
             v["name"] == name and v["sources"] for v in m.views), f"VIEWS with {name}")
-        joined.clear()
-        viewer.send(w.Subscribe(1, name, 1, max_rate=max_rate, data_view=data_view))
-        reply = viewer.expect(lambda m: isinstance(m, w.ViewReply) and m.request_id == 1, "VIEW_REPLY")
-        assert reply.error is None
-        joined.wait()  # VIEW_REPLY can precede the group join.
+        ready, signal = socket.socketpair()
+        with ready, signal, monkeypatch.context() as hooks:
+            hooks.setattr(producer, "join", record_join)
+            viewer.send(w.Subscribe(1, name, 1, max_rate=max_rate, data_view=data_view))
+            reply = viewer.expect(lambda m: isinstance(m, w.ViewReply) and m.request_id == 1, "VIEW_REPLY")
+            assert reply.error is None
+            # VIEW_REPLY can precede the group join. Answer PINGs until the join completes.
+            while ready not in select.select([ready, viewer.s], [], [])[0]:
+                assert viewer.next() is not None, "closed before the group join"
+            assert ready.recv(1) == b"J"
         assert server.ring.snapshot_subscriptions([name])
         with server.ring.immediate_publish():
             assert caliper.show(tensor, name=name, rate=0)
