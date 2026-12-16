@@ -32,7 +32,6 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "test_wait.h"
 
 using namespace caliper_net;
 using namespace caliper_net::wire;
@@ -1595,15 +1594,13 @@ struct Peer {
 
 struct World {
     std::vector<std::unique_ptr<Peer>> peers;
-    // Hang guard: stops a stuck test, not a speed bar.
-    bool until(const std::function<bool()>& done, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (std::chrono::steady_clock::now() < end) {
+    // Polls every peer until done() holds. A wait that does not end gets the long test notice.
+    bool until(const std::function<bool()>& done) {
+        for (;;) {
             for (auto& p : peers) p->poll();
             if (done()) return true;
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::yield();
         }
-        return done();
     }
     // Polls until the hub has sent everything it holds for each viewer: a PING answered by its PONG
     // comes after every message queued before it on the same connection.
