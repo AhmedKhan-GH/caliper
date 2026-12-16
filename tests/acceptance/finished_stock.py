@@ -762,8 +762,9 @@ def main(args) -> dict:
     app_path, mcp_path = packaged_app(args, work)
     app = mcp = None
     try:
+        # The API startup message on stdout contains credentials.
         app = subprocess.Popen([str(app_path), "--hidden", "--api", "--api-port", "0"], env=env,
-                               stdout=app_fh, stderr=subprocess.STDOUT)
+                               stdout=subprocess.DEVNULL, stderr=app_fh)
         api = work / "data/api.json"
         end = time.monotonic() + 90
         while not api.exists():
