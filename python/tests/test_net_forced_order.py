@@ -150,9 +150,9 @@ def test_one_shot_call_before_the_attachment(body, monkeypatch):
 
     real_start = _net.Link.start
 
-    def start(link):
-        held.append(gate.wait(HANG_S))
-        return real_start(link)
+    def start(link, capabilities):
+        held.append(gate.wait())
+        return real_start(link, capabilities)
 
     real_attached = s.transport.attached
 
