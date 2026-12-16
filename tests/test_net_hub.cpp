@@ -2236,10 +2236,7 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
         if (const size_t r = app.text.find("[renderer] "); r != std::string::npos &&
             app.text.find('\n', r) != std::string::npos && app.text.find("[renderer] metal") == std::string::npos)
             break;
-        if (::waitpid(app.pid, &app.status, WNOHANG) == app.pid) {
-            app.pid = -1;
-            break;
-        }
+        if (app.exited()) break;
         if (std::chrono::steady_clock::now() - last_snap > std::chrono::milliseconds(50)) {
             p->snapshot(fill += 0.01f);
             p->append({fill});
@@ -2290,7 +2287,7 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
         }
     }
     out.ran = app.text.find("[renderer] metal") != std::string::npos;
-    if (app.pid > 0) {
+    if (!app.exited()) {
         app.stop();
         const int code = app.wait();
         CHECK_MESSAGE(code == 0, "exit " << code << ", signal " << (WIFSIGNALED(app.status) ? WTERMSIG(app.status) : 0)

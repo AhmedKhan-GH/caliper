@@ -2031,8 +2031,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
 
     // SIGTERM closes the hidden window as a click would; the session closes
     // its journal and its database before the process ends.
-    REQUIRE(p.pid > 0);
-    p.stop();
+    REQUIRE(p.stop());   // the app still runs when the test stops it
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find("[session] workspace " + ws + " (--workspace) opened in ") != std::string::npos);
     CHECK(p.text.find("[session] command loader.run (ui)") != std::string::npos);

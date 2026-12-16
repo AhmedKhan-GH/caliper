@@ -1712,11 +1712,21 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
         REQUIRE(prod.connect("ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person));
         while (!prod.welcomed && !prod.closed) prod.pump(10);
         REQUIRE(prod.welcomed);
+        // The viewer writes the heat view to its dump folder at each new update. After the first
+        // one, SIGTERM ends it gracefully, and it prints what it received.
+        const std::string dump = t.str("viewer-dump");
+        fs::create_directories(dump);
         Proc v;
         REQUIRE(v.start(viewer, {"--headless", "--url", "ws://127.0.0.1:" + std::to_string(port) + "/v3/stream?token=" + person,
-                                 "--exit-after", "3", "--stats", "--data-dir", t.str("viewer-data")}, {}));
-        // The viewer exits by itself after three updates (--exit-after), while the producer serves it.
-        while (!v.exited()) {
+                                 "--stats", "--data-dir", t.str("viewer-data"), "--dump-dir", dump}, {}));
+        const std::string heat = dump + "/heat.json";
+        while (!fs::exists(heat) && !v.exited() && !prod.closed) {
+            prod.pump(5);
+            v.read_some(0);
+        }
+        REQUIRE_MESSAGE(fs::exists(heat), v.text);
+        REQUIRE(v.stop());
+        while (!v.exited() && !prod.closed) {   // the producer serves the viewer until it ends
             prod.pump(5);
             v.read_some(0);
         }
@@ -1749,8 +1759,7 @@ TEST_CASE("api: caliper shot --api serves every endpoint as a process and stops 
 
     // SIGTERM ends the frames; the shot writes its image of the instrument it
     // shows and leaves neither the API file nor a listening socket.
-    REQUIRE(p.pid > 0);
-    p.stop();
+    REQUIRE(p.stop());   // the app still runs when the test stops it
     CHECK(p.wait() == 0);
 #ifndef CALIPER_TESTS_NO_TORCH_INSTRUMENTS
     const std::string expected_shot_id = "ai.caliperapp.mnist";
@@ -1947,8 +1956,7 @@ TEST_CASE("api: the hidden app serves every endpoint through its window and stop
 
     // SIGTERM closes the hidden window as a click would: the teardown runs, the
     // API file goes, nothing listens, no layout was written.
-    REQUIRE(p.pid > 0);
-    p.stop();
+    REQUIRE(p.stop());   // the app still runs when the test stops it
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK_FALSE(fs::exists(api_file));
     CHECK_FALSE(fs::exists(fs::path(data) / "imgui.ini"));
@@ -2017,8 +2025,7 @@ TEST_CASE("api: the hidden app serves with a relative --api-token-file from anot
     const uint16_t port = (uint16_t)port64;
     CHECK(http(port, "GET", "/v0/info", bearer(person)).status == 200);   // the file's token is the session token
 
-    REQUIRE(p.pid > 0);
-    p.stop();
+    REQUIRE(p.stop());   // the app still runs when the test stops it
     CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find(person) == std::string::npos);   // never in its standard output or error
 }

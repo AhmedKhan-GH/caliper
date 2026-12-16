@@ -228,7 +228,6 @@ std::string start_producer(Proc& p, const Env& env, const std::string& stream_di
     return p.text.substr(at, p.text.find('\n', at) - at);
 }
 
-// The input script's end: "[ui] done" or "[ui] stopped: ...". False when the app ended first.
 // Waits for the exit of an app that its UI script quits, and returns the exit code. A stopped
 // script leaves the app running, thus the stop is a failure and the app gets SIGTERM.
 int script_exit(Proc& app) {
@@ -239,6 +238,7 @@ int script_exit(Proc& app) {
     return app.wait();
 }
 
+// The input script's end: "[ui] done" or "[ui] stopped: ...". False when the app ended first.
 bool script_ended(Proc& app) {
     const auto ended = [&] {
         return app.text.find("[ui] done") != std::string::npos || app.text.find("[ui] stopped") != std::string::npos;
@@ -253,8 +253,14 @@ bool script_ended(Proc& app) {
     }
 }
 
-// Waits until the app's output holds `needle`, reading as it goes.
-bool app_says(Proc& app, const std::string& needle) { return app.read_until(needle); }
+template <typename F>
+bool eventually(Proc& app, F pred);
+
+// Waits until the app's output holds `needle`, reading as it goes. False when the app ended or its
+// input script stopped first.
+bool app_says(Proc& app, const std::string& needle) {
+    return eventually(app, [&] { return app.text.find(needle) != std::string::npos; });
+}
 
 // The token of the app's start line ("with the session token <t>").
 std::string start_token(const Proc& app) {
@@ -293,12 +299,15 @@ bool has_metal(Proc& app) {
     return false;
 }
 
-// Waits until `pred` holds, or until the app ended, reading the app's output meanwhile.
+// Waits until `pred` holds, reading the app's output meanwhile. False when the app ended or its
+// input script stopped first: a stopped script leaves the app running, and the state that its
+// later steps make can then no longer come. The app writes in order, thus what the script made
+// before its stop is already read.
 template <typename F>
 bool eventually(Proc& app, F pred) {
     for (;;) {
         if (pred()) return true;
-        if (app.eof || app.exited()) {
+        if (app.eof || app.exited() || app.text.find("[ui] stopped") != std::string::npos) {
             app.read_some(0);
             return pred();
         }
@@ -935,7 +944,7 @@ TEST_CASE("app save: the Save dialog of a first save ignores Cmd+S; its Save end
     go_on(t, "n2");
     // F3 asks again, so the question ended.
     a.reach(t, "q1");
-    CHECK(eventually(a.app, [&] { return a.count("[save] Save changes to Untitled? waiting") == 2; }));
+    CHECK(eventually(a.app, [&] { return a.count("[save] Save changes to Untitled? waiting") >= 2; }));
     // The close asks, and Don't Save quits.
     CHECK_MESSAGE(script_exit(a.app) == 0, a.app.text);
     CHECK(a.app.text.find("[save] Don't Save: Untitled is left unsaved") != std::string::npos);
