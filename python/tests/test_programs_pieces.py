@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import hashlib
+import os
 import threading
 
 import numpy as np
@@ -26,7 +27,7 @@ from caliper import _programs as P
 from caliper import _wire as w
 
 from author_gpu import cuda_only, device_tensor, native_device as device  # noqa: F401
-from test_net_controls import ctl, make_server, mode, server  # noqa: F401
+from test_net_controls import MODES, ctl, make_server, mode, server  # noqa: F401
 
 
 def _arc_model(target):
@@ -840,7 +841,10 @@ def _has_program_state(frames):
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("mode", ["python", "native"], indirect=True)
+# The shared fixture skips an optional native sender. A required run must
+# exercise both paths and verify the server type in make_server.
+@pytest.mark.parametrize("mode", ["python", "native"] if os.getenv("CALIPER_REQUIRE_GPU") == "1" else MODES,
+                         indirect=True)
 def test_both_senders_relay_the_draw_half_and_send_resources_to_viewers_with_resources(
         device, server, watching, monkeypatch):
     torch.manual_seed(0)

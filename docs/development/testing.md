@@ -315,6 +315,8 @@ The installed app uses Metal and MPS on a Mac. On the GB10, it uses Vulkan and C
 | Mac | `Caliper.app/Contents/MacOS/caliper` |
 | GB10 | `bin/caliper` in the installation prefix |
 
+On a Mac, set `CALIPER_DATA_DIR` to the runtime folder if the installation uses a custom prefix. The default folder is `~/Library/Application Support/Caliper`. The driver checks the installed Python package and gives the app a separate data folder.
+
 Use a Python interpreter with `tomllib` and a complete MNIST cache. Set `CALIPER_MNIST_DATA_DIR` to the folder that contains `MNIST/raw`. Run this command from the source folder.
 
 ```sh

@@ -294,8 +294,22 @@ def main():
     app = args.app.expanduser().resolve(strict=True)
     if GPU == "mps":
         resources = app.parent.parent / "Resources"
-        if not any((resources / "python").glob("caliper-*.whl")):
+        wheel = next((resources / "python").glob("caliper-*.whl"), None)
+        if wheel is None:
             raise Failure(f"The packaged Caliper wheel is missing from {resources}")
+        # The installer uses the original data root. The new session uses
+        # a private one. Keep the venv path even when python is a symlink.
+        root = Path(os.getenv("CALIPER_DATA_DIR") or Path.home() / "Library/Application Support/Caliper")
+        python = root.expanduser().absolute() / "venv/bin/python"
+        if not python.is_file():
+            raise Failure(f"The installed Python runtime is missing from {root}")
+        probe = subprocess.run([str(python), "-IB", "-c",
+            "import caliper, caliper._producer, caliper._netio, sys; "
+            "from importlib.metadata import version; from pathlib import Path; "
+            "assert Path(caliper.__file__).is_relative_to(sys.prefix); print(version('caliper'))"],
+            capture_output=True, text=True)
+        if probe.returncode or probe.stdout.strip() != wheel.name.split("-")[1]:
+            raise Failure(f"The installed runtime at {root} does not match {wheel.name}: {probe.stderr.strip()}")
     elif GPU == "cuda":
         if not os.environ.get("DISPLAY"):
             raise Failure("Run this driver in the Linux desktop session with DISPLAY set")
@@ -337,6 +351,8 @@ def main():
         env.pop(name, None)
     env.update(CALIPER_DATA_DIR=str(data), CALIPER_USER_INSTRUMENTS_DIR=str(work / "instruments"),
                CALIPER_MNIST_DATA_DIR=str(mnist_data), CALIPER_AGENT_OFFLINE="1", CALIPER_LOAD_LOG="/dev/stderr")
+    if GPU == "mps":
+        env["CALIPER_RUN_PYTHON"] = str(python)
     print(f"Acceptance files are in {work}", flush=True)
     token = secrets.token_urlsafe()
     with tempfile.NamedTemporaryFile(mode="w", dir=work) as token_file:
