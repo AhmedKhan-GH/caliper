@@ -310,7 +310,6 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
     for step in range(5):
         caliper.step()
         caliper.series(float(step) * 0.25, "acc")
-    caliper.flush()
 
     def pump_is_idle() -> bool:
         return bool(s._idle if sender == "native" else s._pump_idle)
@@ -336,6 +335,7 @@ def test_late_series_subscriber_reads_unpumped_retained_history_first(sender, mo
                     await ws.send(w.encode(w.Pong(m.nonce)))
                 if isinstance(m, w.Views) and lists("acc")(m):
                     break
+            caliper.flush()
             await wait_pump_idle_and_drained()
             for step in range(5, 10):
                 caliper.step()
