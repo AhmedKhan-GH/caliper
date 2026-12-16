@@ -6,6 +6,7 @@ import math
 import os
 import subprocess
 import sys
+import time as _time
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ import pytest
 import torch
 
 import caliper
+from caliper import _audio
 from caliper import _wire as w
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,10 +90,14 @@ class _AudioClient:
             self.url, max_size=None, compression=None, ping_interval=None, close_timeout=1,
             open_timeout=None,
         ).__aenter__()
-        await self.send(w.Hello(w.ROLE_VIEWER, self.capabilities, {"name": "test", "version": "0"}))
-        self.welcome = await self.expect(w.Welcome)
-        await self.expect(w.Sessions)
-        v = await self.expect(w.Views)
+        try:
+            await self.send(w.Hello(w.ROLE_VIEWER, self.capabilities, {"name": "test", "version": "0"}))
+            self.welcome = await self.expect(w.Welcome)
+            await self.expect(w.Sessions)
+            v = await self.expect(w.Views)
+        except BaseException:
+            self.ws.transport.abort()           # __aexit__ does not run after a failed handshake
+            raise
         self.views = v.views
         return self
 
@@ -328,7 +334,8 @@ try:
     assert "torch" not in sys.modules, "torch imported during caliper.audio publish"
 
     async def verify():
-        async with connect(s.stream_url, max_size=None, compression=None, open_timeout=None) as ws:
+        async with connect(s.stream_url, max_size=None, compression=None, ping_interval=None,
+                           open_timeout=None) as ws:
             await ws.send(w.encode(w.Hello(w.ROLE_VIEWER, [w.CAP_AUDIO, w.CAP_TIMELINES])))
             welcome = w.decode(await ws.recv())
             assert isinstance(welcome, w.Welcome) and w.CAP_AUDIO in welcome.capabilities
@@ -468,10 +475,26 @@ def test_rate_limit_and_no_route_when_enabled(isolated_env, monkeypatch):
     assert caliper.audio("no_route", pcm, 16000) is False
     assert len(caliper._routes) == 0
 
+    class Clock:
+        """The time module with a perf_counter that the test sets, thus the rate limit is checked
+        on known times and not on the speed of the calls."""
+        now = 1000.0
+
+        def perf_counter(self):
+            return self.now
+
+        def __getattr__(self, name):
+            return getattr(_time, name)
+
+    clock = Clock()
+    monkeypatch.setattr(_audio, "time", clock)
     s = caliper.serve(port=0)
     try:
         assert caliper.audio("paced", pcm, 16000, rate=2.0) is True
+        clock.now += 0.25                       # within the 0.5 s interval of 2 Hz
         assert caliper.audio("paced", pcm, 16000, rate=2.0) is False
+        clock.now += 0.25                       # the interval ends
+        assert caliper.audio("paced", pcm, 16000, rate=2.0) is True
         assert caliper.audio("unpaced", pcm, 16000, rate=0) is True
         assert caliper.audio("unpaced", pcm, 16000, rate=0) is True
     finally:

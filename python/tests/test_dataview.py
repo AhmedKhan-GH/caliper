@@ -628,7 +628,11 @@ def test_registry_under_concurrent_requests():
     for t in threads:
         t.start()
     try:
-        for _ in range(3000):
+        n = 0
+        # At least 3000 passes, and on until a request got through: the requesters may not have
+        # run yet on a busy host.
+        while n < 3000 or not (accepted[0] or errors):
+            n += 1
             out, p = reg.prepare(e, x)
             v = out[0, 0].item()
             assert (out == v).all()

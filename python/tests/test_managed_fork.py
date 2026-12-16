@@ -262,10 +262,10 @@ def _start(tmp_path, name, interventions=None, resume=None, parent=None):
         env["CALIPER_RUN_RESUME"] = str(resume)
     if parent is not None:
         env["CALIPER_RUN_PARENT"] = parent
-    proc = subprocess.Popen([sys.executable, str(src)], env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT)
-    out, _ = proc.communicate()
-    return run_dir, proc.returncode, out.decode(errors="replace")
+    # run() kills and reaps the script when the test ends with an exception.
+    proc = subprocess.run([sys.executable, str(src)], env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT)
+    return run_dir, proc.returncode, proc.stdout.decode(errors="replace")
 
 
 def test_a_fork_ablates_a_head_before_its_first_step(tmp_path):

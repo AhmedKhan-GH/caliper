@@ -63,7 +63,8 @@ def test_wait_subscribed_returns_once_the_viewer_holds_the_scene(server):
         assert route_of(server.ring).watched("landscape")
     finally:
         server.close()
-        assert view.wait() == 0
+        code = view.wait()                      # the viewer ends when the server closes
+    assert code == 0
 
 
 def test_wait_subscribed_raises_when_the_viewer_ends_first(server):
