@@ -11,7 +11,7 @@ def app_env(root, steps):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CALIPER_")}
     env.update(CALIPER_DATA_DIR=str(root / "data"), CALIPER_USER_INSTRUMENTS_DIR=str(root / "user"),
                CALIPER_AGENT_OFFLINE="1",
-               CALIPER_TEST_BLUEPRINT_UI=steps, CALIPER_TEST_BLUEPRINT_UI_SHOTS=str(root))
+               CALIPER_TEST_BLUEPRINT_UI=f"patience event; {steps}", CALIPER_TEST_BLUEPRINT_UI_SHOTS=str(root))
     return env
 
 

@@ -492,7 +492,7 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     start_producer(second, env, t.str("data"));
     REQUIRE(fs::exists(t.str("data/streams/" + std::to_string(second.pid) + ".json")));
     const std::string script =
-        "page live;wait-file " + t.str("held") +
+        "patience event;page live;wait-file " + t.str("held") +
         ";click page:home;page landing;key f4;item session:attach present;worker busy;key enter;page landing;"
         "key f5;page live;worker busy;click page:detach;page landing;worker busy;touch " + t.str("detached") +
         ";worker idle;page landing;touch " + t.str("idle");
