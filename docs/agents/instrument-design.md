@@ -52,11 +52,13 @@ Raw `canvas.input` and `canvas.local_pointer` remain available for gestures that
 
 Connect motion directly to state, picks, the cursor, or model evaluation. A deferred Apply button prevents immediate feedback. Use `cmd.run` for commands that need the command queue. Use direct state and pick calls for continuous visual updates.
 
-### Same-Frame Linked View
+[](){#same-frame-linked-view}
+
+### Linked Views
 
 Give related marks the same key space and row key. Source-bound marks use their source as the default key space. `picks.hovered` and `picks.selection` expose the shared result and its version. Update dependent geometry when the version changes.
 
-Use `state.set` for a shared parameter and `cursor.set` for a shared step. A source transform can slice data with `{ state = "selected_digit" }`. All companion views must reflect the same input event. Gesture replay checks the visible result in the frame of that event.
+Use `state.set` for a shared parameter and `cursor.set` for a shared step. A source transform can slice data with `{ state = "selected_digit" }`. Live companion panels read accepted updates on their next eligible draw. Offscreen gesture replay checks the visible result in the frame of the input event. See [Complete Frames](../development/ui-pieces.md#complete-frames).
 
 The native check does not establish browser parity. In Caliper Web, `ctx.viewer_only` is true and `cmd.run` sends no commands. Thus an instrument that needs `run.eval` needs Caliper App. Check browser behavior separately before you promise it.
 

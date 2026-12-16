@@ -2,6 +2,7 @@
 #include "web_ui_piece.h"
 #include "audio/audio_gate.h"
 #include "draw/key_mask.h"
+#include "ui_piece/ui_imgui_internal.h"
 
 #include "caliper_codes.gen.h"
 #include "web_programs.h"
@@ -324,14 +325,37 @@ std::map<std::string, caliper_ui::UiResourceData> decode_resources_map(const nlo
 
 }  // namespace
 
+// A viewport can borrow a feed at scene.begin and read it at scene.finish
+// on a later tick. Keep its address stable and pin the inputs on the first
+// break. An uninterrupted frame still uses the normal WebGPU resource path.
+struct WebUiPieceController::FrameFeed final : caliper_draw::DrawFeed {
+    explicit FrameFeed(caliper_draw::DrawFeed& feed) : live(feed) {}
+    caliper_draw::DrawFeed& live;
+    std::shared_ptr<caliper_draw::DrawFeed> pinned;
+
+    caliper_draw::DrawFeed& current() const { return pinned ? *pinned : live; }
+    std::uint64_t revision() const override { return current().revision(); }
+    std::vector<caliper_draw::PanelProgram> programs() const override { return current().programs(); }
+    std::vector<caliper::BoundSource> sources() const override { return current().sources(); }
+    std::shared_ptr<caliper_draw::DrawFeed> snapshot() const override {
+        return pinned ? pinned : live.snapshot();
+    }
+    void frame(caliper_draw::DrawRuntime& runtime, caliper_draw::FrameInputs* inputs) override {
+        current().frame(runtime, inputs);
+    }
+    void status(const caliper_draw::DrawRuntime& runtime) override {
+        if (revision() == live.revision()) live.status(runtime);
+    }
+};
+
 WebUiPieceController::WebUiPieceController() {
     host_.set_scene_provider(&scene_host_);
     rebuild_stats(nullptr);
 }
 
 WebUiPieceController::~WebUiPieceController() {
-    host_.set_scene_provider(nullptr);
     reset_gpu();
+    host_.set_scene_provider(nullptr);
 }
 
 void WebUiPieceController::set_panel_id(std::string panel_id) {
@@ -347,13 +371,40 @@ void WebUiPieceController::configure_gpu(caliper_gfx::Backend* gfx,
     }
     web_programs_ = web_programs;
     scene_host_.set_backend(gfx, programs);
-    scene_host_.set_draw_feed_resolver([web_programs](const std::string& pid) -> caliper_draw::DrawFeed* {
-        return web_programs ? web_programs->feed(pid) : nullptr;
+    scene_host_.set_draw_feed_resolver([this](const std::string& pid) -> caliper_draw::DrawFeed* {
+        if (!web_programs_) return nullptr;
+        auto& feed = feeds_[pid];
+        if (!feed) {
+            feed = std::make_unique<FrameFeed>(*web_programs_->feed(pid));
+            // A program that first arrived after the snapshot belongs to the next draw.
+            if (activity_ && activity_->running)
+                feed->pinned = std::make_shared<caliper_draw::RetainedDrawFeed>();
+        }
+        return feed.get();
     });
 }
 
-void WebUiPieceController::reset_gpu() {
+void WebUiPieceController::reset_piece() {
+    // The suspended backend must recover before its scene, input or feeds go away.
+    host_.reset_frames();
+    active_input_.reset();
+    pending_states_.reset();
+    activity_.reset();
     scene_host_.reset();
+    feeds_.clear();
+    key_spaces_.clear();
+    hover_explicit_.clear();
+    hovered_ = nullptr;
+    displayed_masks_.clear();
+    picks_global_version_ = 0;
+    picks_next_seq_ = 0;
+    last_output_ = {};
+    rendered_frames_ = 0;
+    has_drawn_ = false;
+}
+
+void WebUiPieceController::reset_gpu() {
+    reset_piece();
     scene_host_.set_draw_feed_resolver({});
     scene_host_.set_backend(nullptr, nullptr);
     web_programs_ = nullptr;
@@ -367,20 +418,13 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
     if (j.is_discarded()) return false;
 
     if (j.is_null()) {
-        scene_host_.reset();
+        reset_piece();
         has_piece_ = false;
         program_id_.clear();
         piece_hash_.clear();
         piece_state_.clear();
         piece_source_.clear();
         params_.clear();
-        key_spaces_.clear();
-        hover_explicit_.clear();
-        picks_global_version_ = 0;
-        picks_next_seq_ = 0;
-        last_output_ = {};
-        rendered_frames_ = 0;
-        has_drawn_ = false;
         rebuild_stats(nullptr);
         return true;
     }
@@ -415,6 +459,7 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
 
     const bool changed_piece = !has_piece_ || id != program_id_ || hash != piece_hash_ ||
                                state != piece_state_ || source != piece_source_;
+    if (has_piece_ && changed_piece) reset_piece();
     program_id_ = id;
     piece_hash_ = hash;
     piece_state_ = state;
@@ -444,11 +489,6 @@ bool WebUiPieceController::feed_piece(const char* piece_json) {
         host_.set_piece(id, hash, source, limits);
     }
 
-    if (changed_piece) {
-        last_output_ = {};
-        rendered_frames_ = 0;
-        has_drawn_ = false;
-    }
     rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
     return true;
 }
@@ -739,17 +779,7 @@ std::string WebUiPieceController::cursor_json() const {
     return cursor_info_json(cursor_).dump();
 }
 
-bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt, float pixel_scale,
-                                std::vector<caliper_ui::UiStateWrite>* state_writes_out,
-                                std::optional<caliper_ui::UiPickWrite>* pick_write_out,
-                                std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out,
-                                std::vector<caliper_ui::UiAudioAction>* audio_actions_out) {
-    if (state_writes_out) state_writes_out->clear();
-    if (pick_write_out) pick_write_out->reset();
-    if (cursor_writes_out) cursor_writes_out->clear();
-    if (audio_actions_out) audio_actions_out->clear();
-    if (!has_piece_) return false;
-
+caliper_ui::UiFrameInput WebUiPieceController::frame_input(ImVec2 content_min, ImVec2 content_max, float dt) {
     caliper_ui::UiFrameInput input;
     input.bound_sources = bound_sources_;
     input.source_revision = source_revision_;
@@ -827,12 +857,86 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
             }
         }
     }
+    return input;
+}
 
-    scene_host_.set_key_spaces(&input.key_spaces);
-    scene_host_.set_pixel_scale(pixel_scale);
-    const caliper_ui::UiLookColors look = caliper_ui::sternbild_ui_look();
-    caliper_ui::UiPanelDrawOutput out = host_.draw(content_min, content_max, input, look);
-    scene_host_.set_key_spaces(nullptr);
+bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt, float pixel_scale,
+                                std::vector<caliper_ui::UiStateWrite>* state_writes_out,
+                                std::optional<caliper_ui::UiPickWrite>* pick_write_out,
+                                std::vector<caliper_ui::UiCursorWrite>* cursor_writes_out,
+                                std::vector<caliper_ui::UiAudioAction>* audio_actions_out) {
+    if (state_writes_out) state_writes_out->clear();
+    if (pick_write_out) pick_write_out->reset();
+    if (cursor_writes_out) cursor_writes_out->clear();
+    if (audio_actions_out) audio_actions_out->clear();
+    if (!has_piece_) return false;
+    if (content_max.x <= content_min.x || content_max.y <= content_min.y) {
+        // A collapsed canvas keeps the current draw and takes no new snapshot.
+        host_.draw(content_min, content_max, {}, {});
+        return false;
+    }
+
+    const bool resuming = active_input_.has_value();
+    if (!resuming) {
+        active_input_ = frame_input(content_min, content_max, dt);
+        scene_host_.set_key_spaces(&active_input_->key_spaces);
+        scene_host_.set_pixel_scale(pixel_scale);
+    }
+    const auto look = caliper_ui::sternbild_ui_look();
+    auto out = host_.draw(content_min, content_max, *active_input_, look);
+
+    // An upload can defer the writes of a draw with complete sources. Promotion
+    // keeps its private ImGui frame. A new draw, even a scan pass, advances it.
+    auto& writes = out.state_writes;
+    const bool may_defer = out.loading && out.source_gate.total > 0 && out.source_gate.complete();
+    if (may_defer || (pending_states_ && !writes.empty())) {
+        const caliper_ui::UiPieceContextScope piece(host_);
+        const int frame = ImGui::GetFrameCount();
+        if (pending_states_ && pending_states_->frame != frame) pending_states_.reset();
+        if (may_defer && !pending_states_)
+            pending_states_ = PendingStates{frame, std::move(active_input_->states)};
+    }
+
+    // Filter before the first local write so repeated writes see the same page input.
+    if (!writes.empty() && (resuming || pending_states_)) {
+        const auto& input = pending_states_ ? pending_states_->states : active_input_->states;
+        const auto changed = [&](const caliper_ui::UiStateWrite& write) {
+            const auto before = input.find(write.id);
+            const auto now = states_.find(write.id);
+            if (before == input.end()) return now != states_.end();
+            return now == states_.end() || *before != *now;
+        };
+        writes.erase(std::remove_if(writes.begin(), writes.end(), changed), writes.end());
+    }
+    if (!out.loading) pending_states_.reset();
+
+    if (out.running) {
+        if (web_programs_ && (!activity_ || !activity_->running)) {
+            // Include panels that the script might first use after a break.
+            for (const auto& panel : web_programs_->panels()) {
+                auto& feed = feeds_[panel];
+                if (!feed) feed = std::make_unique<FrameFeed>(*web_programs_->feed(panel));
+            }
+            for (auto& [_, feed] : feeds_) feed->pinned = feed->live.snapshot();
+        }
+    } else {
+        scene_host_.set_key_spaces(nullptr);
+        active_input_.reset();
+        for (auto& [_, feed] : feeds_) feed->pinned.reset();
+    }
+    if (out.running || out.stopped) {
+        if (out.stopped && (!activity_ || !activity_->stopped)) {
+            key_spaces_.clear();
+            hover_explicit_.clear();
+            hovered_ = nullptr;
+            displayed_masks_.clear();
+        }
+        activity_ = std::move(out);
+        const std::string prev = stats_json_;
+        rebuild_stats(has_drawn_ ? &last_output_ : nullptr);
+        return stats_json_ != prev;
+    }
+    activity_.reset();
 
     if (!out.state_writes.empty()) {
         if (!states_.is_object()) states_ = nlohmann::json::object();
@@ -1055,8 +1159,9 @@ bool WebUiPieceController::draw(ImVec2 content_min, ImVec2 content_max, float dt
 
 void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* out) {
     nlohmann::json widgets = nlohmann::json::array();
-    if (out) {
-        for (const auto& w : out->widgets) {
+    const auto* displayed = activity_ ? &*activity_ : out;
+    if (displayed) {
+        for (const auto& w : displayed->widgets) {
             widgets.push_back({
                 {"kind", w.kind},
                 {"label", w.label},
@@ -1067,7 +1172,8 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
 
     const caliper_ui::UiDiagnostic& diag = out ? out->error : host_.diagnostic();
     const bool error_card = out ? out->error_card : !diag.ok();
-    const char* state_str = !has_piece_ ? "waiting" : error_card ? "error" :
+    const char* state_str = !has_piece_ ? "waiting" :
+        activity_ ? (activity_->stopped ? "stopped" : "held") : error_card ? "error" :
         out && out->empty_state ? "empty" : out && out->loading ? "loading" : "ready";
     const std::uint64_t frames = out ? std::max(out->frames, rendered_frames_) : rendered_frames_;
     const std::string pick_key = !panel_id_.empty() ? panel_id_ : program_id_;
@@ -1098,8 +1204,9 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"sourcesReady", out ? out->source_gate.ready : 0},
         {"sourcesBound", out ? out->source_gate.total : 0},
         {"partialFrame", out && out->partial_frame},
-        {"keptLastGoodFrame", out && out->kept_last_good_frame},
-        {"heldMark", out && out->held_mark},
+        {"keptLastGoodFrame", displayed && displayed->kept_last_good_frame},
+        {"heldMark", displayed && displayed->held_mark},
+        {"elapsedMs", displayed ? displayed->elapsed_ms : 0.0},
         {"shownStep", out && out->shown_step ? nlohmann::json(*out->shown_step) : nlohmann::json(nullptr)},
         {"stateValues", states_.is_object() ? states_ : nlohmann::json::object()},
         {"cursorState", cursor_info_json(cursor_)},
@@ -1107,12 +1214,15 @@ void WebUiPieceController::rebuild_stats(const caliper_ui::UiPanelDrawOutput* ou
         {"selections", selections_.is_object() ? selections_ : nlohmann::json::object()},
         {"widgets", std::move(widgets)},
     };
-    s["pickMasks"] = nlohmann::json::object();
-    if (const auto* masks = scene_host_.key_masks())
-        for (const auto& [name, mask] : masks->spaces())
-            s["pickMasks"][name] = {{"version", mask.version}, {"snapshotVersion", mask.snapshot->version},
-                {"count", mask.snapshot->count}, {"convergenceFrames", mask.convergence_frames},
-                {"selectionVersion", mask.selection_version}};
+    if (!activity_) {
+        displayed_masks_.clear();
+        if (const auto* masks = scene_host_.key_masks())
+            for (const auto& [name, mask] : masks->spaces())
+                displayed_masks_[name] = {{"version", mask.version}, {"snapshotVersion", mask.snapshot->version},
+                    {"count", mask.snapshot->count}, {"convergenceFrames", mask.convergence_frames},
+                    {"selectionVersion", mask.selection_version}};
+    }
+    s["pickMasks"] = displayed_masks_;
     stats_json_ = s.dump();
 }
 

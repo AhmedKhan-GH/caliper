@@ -64,6 +64,8 @@ Every thread in Caliper owns a fixed set of objects, and cross-thread handoffs m
 
 The desktop frame thread holds exclusive ownership of `CaliperApp` (`src/main.cpp`), `BlueprintRuntime`, `DrawRuntime`, `SceneView`, `ScenePieces`, `caliper_gfx::Backend`, and `caliper_live::Source`. It executes zero file I/O, network waits, SQL scans, or model waits. Within `caliper_gfx`, only asynchronous GPU completion handlers run on driver threads to record finished serials. `AppSession::frame()` enforces its 4 ms command drain budget on this thread. When `worker_busy()` reports an active `JobSystem` loader task, the frame thread skips session access completely.
 
+Each live UI piece in Caliper App has a worker thread that owns its Luau VM and private UI context. The frame thread sends input and source snapshots, owns the renderer, and replays complete frames. Caliper Web runs live pieces in slices on the main thread of the page. It replays complete frames between slices. Offscreen tools such as `panel.render` and `blueprint.check` run synchronously with a Luau step guard. See [UI Pieces](ui-pieces.md#complete-frames).
+
 Background host threads stay isolated behind narrow mutexes or thread-safe queues. `Hub` runs one asynchronous `poll(2)` loop, and `ApiServer` adds one PNG encoder thread so `capture.frame` never delays the hub or frame loop. `ModelRunner` runs one poll thread and guards its run table with one mutex. Each `RunConnection` belongs exclusively to the runner thread except for thread-safe `wake()`.
 
 Other host subsystems use small dedicated threads for I/O and DuckDB summaries. `AcpClient` runs dedicated JSON-RPC reader, writer, and stderr threads that push `AcpEvent` values into a bounded queue polled on the frame thread. `MetricsCatalog` refreshes DuckDB series summaries on its own thread every 250 ms by default. `NetSource` copies wire snapshots into its four-slot Metal buffer ring on a network thread and takes its slot mutex only across index swaps.
@@ -75,6 +77,8 @@ Additional daemon threads handle shared-memory publication (`caliper.publish`), 
 | Thread | Owner | Responsibility | Synchronization |
 |---|---|---|---|
 | Desktop frame thread | `CaliperApp` (`src/main.cpp`) | Window events, ImGui, `BlueprintRuntime`, `SceneView`, `DrawRuntime`, `caliper_gfx::Backend`, 4 ms drain | Single-thread owner, skips session while `worker_busy()` |
+| Native UI piece thread | `UiLivePanel` (`src/host/ui_piece/ui_piece_live.cpp`) | Luau VM, private UI context, module load, and draw | Receives input and source snapshots, returns complete frame results |
+| Browser page thread | Caliper Web | Browser events, Luau slices, and WebGPU replay | Keeps each private context across slices |
 | Host job workers | `JobSystem` (`src/host/job_system.h`) | `data.import`, `data.query`, `loader.run`, instrument `caliper.jobs.v1` tasks | One queued loader job at a time, future delivers result |
 | Wire hub thread | `Hub` (`src/host/net/hub.cpp`) | Asynchronous `poll(2)` over WebSocket streams and HTTP endpoints | Single-thread socket owner, thread-safe `respond()` and `stop()` |
 | Capture encoder thread | `ApiServer` (`src/host/api/api_server.cpp`) | Off-frame RGBA8 to PNG conversion for `/v0/capture.png` and `capture.frame` | Mutex-guarded capture queue, answers through `Hub::respond()` |
