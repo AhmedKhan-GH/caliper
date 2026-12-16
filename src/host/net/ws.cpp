@@ -593,7 +593,7 @@ public:
     // ---- sending ------------------------------------------------------------------------
     bool can_send() const { return phase_ == Phase::Open; }
 
-    bool send_message(SharedBytes msg, bool binary) {
+    bool send_message(SharedBytes msg, bool binary, const std::shared_ptr<SendReceipt>& receipt = {}) {
         if (!can_send() || !msg) return false;
         const size_t n = msg->size();
         if (out_bytes_ + n + 14 > opt_.max_queued_bytes) return false;
@@ -608,6 +608,7 @@ public:
             off += len;
             first = false;
         } while (off < n);
+        out_.back().receipt = receipt;
         ++out_msgs_;
         return true;
     }
@@ -736,6 +737,7 @@ public:
                 if (w > 0 && http_output_)
                     deadline_ms_ = monotonic_ms() + (uint64_t)opt_.write_timeout_ms;
             }
+            if (o.receipt) o.receipt->sent_at = std::chrono::steady_clock::now();
             if (o.ends_message) --out_msgs_;
             if (o.close_frame && phase_ == Phase::Closing)
                 deadline_ms_ = monotonic_ms() + (uint64_t)peer_close_timeout_ms_;
@@ -783,6 +785,7 @@ private:
         bool data = false;     // a data frame (dropped by a failing close)
         bool ends_message = false;
         bool close_frame = false;
+        std::shared_ptr<SendReceipt> receipt;
     };
 
     void drop_socket() {
@@ -1500,6 +1503,11 @@ bool Server::send(ConnId c, SharedBytes msg, bool binary) {
     return k && k->send_message(std::move(msg), binary);
 }
 
+bool Server::send(ConnId c, SharedBytes msg, const std::shared_ptr<SendReceipt>& receipt) {
+    Conn* k = find(c);
+    return k && k->send_message(std::move(msg), true, receipt);
+}
+
 bool Server::send(ConnId c, const void* data, size_t n, bool binary) {
     const uint8_t* p = static_cast<const uint8_t*>(data);
     return send(c, std::make_shared<const Bytes>(p, p + n), binary);
@@ -1674,6 +1682,10 @@ bool Client::send(const void* data, size_t n, bool binary) {
 
 bool Client::send(SharedBytes msg, bool binary) {
     return conn_ && conn_->send_message(std::move(msg), binary);
+}
+
+bool Client::send(SharedBytes msg, const std::shared_ptr<SendReceipt>& receipt) {
+    return conn_ && conn_->send_message(std::move(msg), true, receipt);
 }
 
 bool Client::ping(const std::string& payload) {

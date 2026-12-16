@@ -350,8 +350,10 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
     }
     switch (p.role) {
         case Peer::Role::None:
-            if (auto* h = std::get_if<wire::Hello>(&m)) on_hello(p, *h);
-            else if (std::holds_alternative<wire::Bye>(m)) close(conn, CALIPER_NET_CLOSE_NORMAL, "bye");
+            if (auto* h = std::get_if<wire::Hello>(&m)) {
+                on_hello(p, *h);
+                p.heartbeat.start(monotonic_ms(), opt.ping_interval_ms);
+            } else if (std::holds_alternative<wire::Bye>(m)) close(conn, CALIPER_NET_CLOSE_NORMAL, "bye");
             else
                 fatal(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, CALIPER_NET_ERR_BAD_REQUEST,
                       "the first message is hello");
@@ -369,10 +371,15 @@ void Hub::Impl::log_close(const Event& e) {
     const char* name = role == Peer::Role::Producer ? "producer" :
                        role == Peer::Role::Viewer ? "viewer" :
                        role == Peer::Role::Retired ? "retired" : "pending";
-    // Peer reasons can contain private data. Log only transport fields.
+    // Peer reasons can contain private data. Add only our fixed timeout messages.
+    std::string timeout;
+    if (e.initiated_here && e.code == CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT)
+        timeout = std::string(" ") + kPeerHandshakeTimeout;
+    if (e.initiated_here && e.code == CALIPER_NET_CLOSE_IDLE_TIMEOUT)
+        timeout = std::string(" ") + kPeerPongTimeout;
     log("connection " + std::to_string(e.conn) + " closed: role=" + name +
         " code=" + std::to_string(e.code) +
-        " local=" + (e.initiated_here ? "true" : "false"));
+        " local=" + (e.initiated_here ? "true" : "false") + timeout);
 }
 
 void Hub::Impl::on_closed(ConnId conn) {
@@ -445,19 +452,16 @@ void Hub::Impl::tick() {
         if (p.closing) continue;
         if (p.role == Peer::Role::None) {
             if (ms - p.opened_ms >= (uint64_t)opt.handshake_timeout_ms)
-                close(p.conn, CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, "no hello");
+                close(p.conn, CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, kPeerHandshakeTimeout);
             continue;
         }
-        if (p.role == Peer::Role::Retired) continue;
-        const uint64_t last = server.last_input_ms(p.conn);
-        if (ms - last >= (uint64_t)opt.idle_timeout_ms) {
-            close(p.conn, CALIPER_NET_CLOSE_IDLE_TIMEOUT, "idle");
-        } else if (ms - last >= (uint64_t)opt.ping_interval_ms && p.pinged_at != last) {
-            std::vector<uint8_t> pb;
-            if (wire::encode(wire::Ping{++p.nonce}, &pb) && can_queue(p.conn, pb.size())) {
-                p.pinged_at = last;
-                server.send(p.conn, std::make_shared<const Bytes>(std::move(pb)));
-            }
+        if (p.role == Peer::Role::Retired || !server.is_open(p.conn)) continue;
+        if (p.heartbeat.expired(ms, opt.idle_timeout_ms)) {
+            close(p.conn, CALIPER_NET_CLOSE_IDLE_TIMEOUT, kPeerPongTimeout);
+        } else if (p.heartbeat.due(ms)) {
+            p.heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {
+                return can_queue(p.conn, frame->size()) && server.send(p.conn, std::move(frame), receipt);
+            });
         }
     }
     // CONTROL requests whose answer never came (3.1).
