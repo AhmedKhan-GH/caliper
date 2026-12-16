@@ -50,7 +50,8 @@ def locked_recent(app_path, retry):
         chosen = root / "chosen"
         marker = root / "frame"
         released = root / "released"
-        steps = f"page landing; click empty:open-project; landing choose {chosen}; touch {marker}; "
+        steps = (f"page landing; landing section projects; click empty:open-project; "
+                 f"landing choose {chosen}; touch {marker}; ")
         if retry:
             steps += f"wait-file {released}; landing recent chosen:OPEN,initial; "
         steps += "quit"
@@ -77,6 +78,9 @@ def locked_recent(app_path, retry):
                     assert marker.exists(), "".join(log)
                     assert app.wait() == 0, "".join(log)
                     assert any(line.rstrip() == "[ui] done" for line in log), "".join(log)
+                    # The app selects the workspace even if its Builder session is unavailable.
+                    workspace = f"[session] workspace not opened: {chosen}: "
+                    assert any(line.startswith(workspace) for line in log), "".join(log)
                     if retry:
                         records = json.loads(recent.read_text())
                         assert any(Path(p["path"]) == chosen for p in records["projects"]), records
@@ -96,7 +100,8 @@ def main():
             (root / name).mkdir()
         chosen = root / "chosen"
         run(sys.argv[1], root,
-            f"page landing; landing recent initial:OPEN; click button:open-project; landing choose {chosen}; "
+            f"page landing; landing section projects; landing recent initial:OPEN; "
+            f"click button:open-project; landing choose {chosen}; "
             "landing recent chosen:OPEN,initial; page landing; quit", "--workspace", str(root / "initial"))
         records = json.loads((root / "data/recent-projects.json").read_text())
         assert any(Path(p["path"]) == chosen for p in records["projects"]), records

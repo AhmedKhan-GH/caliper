@@ -1388,26 +1388,32 @@ private:
             error_ = "click " + name + ": ImGui rejected the " + (down ? "press" : "release");
     }
 
-    // A point of a builder item: fractions of it, or pixels from its far
-    // edge for a negative value.
+    // A point of a named item: fractions of it, or pixels from its far edge for a negative value.
     bool item_point(BlueprintPage& page, const std::string& name, float fx, float fy, float* x, float* y) {
-#if CALIPER_WITH_BUILDER
-        BuilderPane* b = page.builder();
-        BlueprintRect r;
-        float pr[4];
+        float rect[4];
+        auto& [left, top, width, height] = rect;
         if (auto it = page_items_.find(name); (page_ == "live" || page_ == "instrument") && it != page_items_.end()) {
             const ImRect& item = it->second.rect;
-            r = BlueprintRect{item.Min.x, item.Min.y, item.GetWidth(), item.GetHeight()};
-        } else if ((page_ == "landing" && landing_ && landing_->item_rect(name, pr)) || page.item_rect(name, pr))
-            r = BlueprintRect{pr[0], pr[1], pr[2], pr[3]};
-        else if (!b || !b->item_rect(name, &r)) return false;
-        *x = std::round(fx < 0.0f ? r.right() + fx : fx > 1.0f ? r.x + fx : r.x + r.w * fx);
-        *y = std::round(fy < 0.0f ? r.bottom() + fy : fy > 1.0f ? r.y + fy : r.y + r.h * fy);
-        return true;
+            left = item.Min.x;
+            top = item.Min.y;
+            width = item.GetWidth();
+            height = item.GetHeight();
+        } else if (!((page_ == "landing" && landing_ && landing_->item_rect(name, rect)) || page.item_rect(name, rect))) {
+#if CALIPER_WITH_BUILDER
+            BuilderPane* b = page.builder();
+            BlueprintRect item;
+            if (!b || !b->item_rect(name, &item)) return false;
+            left = item.x;
+            top = item.y;
+            width = item.w;
+            height = item.h;
 #else
-        (void)page, (void)name, (void)fx, (void)fy, (void)x, (void)y;
-        return false;
+            return false;
 #endif
+        }
+        *x = std::round(fx < 0.0f ? (left + width) + fx : fx > 1.0f ? left + fx : left + width * fx);
+        *y = std::round(fy < 0.0f ? (top + height) + fy : fy > 1.0f ? top + fy : top + height * fy);
+        return true;
     }
 
     static size_t undo_steps(AppSession& app) {
