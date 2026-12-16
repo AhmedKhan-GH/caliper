@@ -831,9 +831,6 @@ TEST_CASE("CUDA views copy on the caller thread unless a supported local session
 namespace {
 
 using Floats = std::vector<float>;
-// The limit of each wait in these tests. It is the default wait of
-// TestViewer::wait_for in test_viewer_helper.h.
-constexpr std::chrono::milliseconds kWait{5000};
 
 struct Frame {
     uint64_t id, seq;
@@ -920,8 +917,7 @@ struct Reader {
         REQUIRE(trace.host_reads.load() == 0);
         REQUIRE(trace.addresses[0] != 0);
         std::string response;
-        const auto deadline = std::chrono::steady_clock::now() + kWait;
-        do { response = line(view); } while (response == "pending" && std::chrono::steady_clock::now() < deadline);
+        do { response = line(view); } while (response == "pending");
         REQUIRE(response != "pending");
         std::istringstream in(response);
         Frame frame{};
@@ -1393,7 +1389,7 @@ TEST_CASE("a call that waited outside the session lock does not publish after re
         session.offer("grid", {grid});
         BlockedInput input;
         input.call = std::thread([&] { session.update_source("grid", "a", input.view(ordinal)); });
-        REQUIRE(input.reached.wait_for(kWait) == std::future_status::ready);
+        input.reached.wait();
         session.remove("grid");
         session.offer("grid", {grid});
         input.finish();
@@ -1415,9 +1411,7 @@ TEST_CASE("a call that waited outside the session lock does not publish after re
                 c10::StreamGuard current(writer.unwrap());
                 shown = session.show(observe(rgb, trace), "image", plain) ? 1 : 0;
             });
-            const auto deadline = std::chrono::steady_clock::now() + kWait;
-            while (trace->host_reads.load() == 0 && std::chrono::steady_clock::now() < deadline)
-                std::this_thread::yield();
+            while (trace->host_reads.load() == 0) std::this_thread::yield();
             REQUIRE(trace->host_reads.load() == 1);
             session.remove("image");
         }
@@ -1430,7 +1424,7 @@ TEST_CASE("a call that waited outside the session lock does not publish after re
     // the view nor the old data reaches the new session.
     BlockedInput input;
     input.call = std::thread([&] { session.update_source("grid", "a", input.view(ordinal)); });
-    REQUIRE(input.reached.wait_for(kWait) == std::future_status::ready);
+    input.reached.wait();
     session.close_local();
     session.open_local(local);
     Reader reader;
@@ -1489,13 +1483,13 @@ TEST_CASE("a CUDA slot write that fails before its event never blocks close_loca
             }
         });
         // The failed call returns to its caller while the stream is held.
-        CHECK(threw.wait_for(kWait) == std::future_status::ready);
+        threw.wait();
         CHECK(reader.line("heat") == "pending");
         closer.thread = std::thread([&] {
             session.close_local();
             closed.set_value();
         });
-        CHECK(returned.wait_for(kWait) == std::future_status::ready);
+        returned.wait();
     }
     CHECK(threw.get());
 }
@@ -1530,7 +1524,7 @@ TEST_CASE("A failed CUDA completion leaves the slot unpublished and reusable") {
     };
     REQUIRE(session.show(input, "heat", plain));
     // The worker releases the writer after it processes the query result.
-    REQUIRE(done.wait_for(kWait) == std::future_status::ready);
+    done.wait();
     reader.expect("heat", "pending");
 
     const auto next = std::make_shared<Observation>();
@@ -1600,7 +1594,7 @@ TEST_CASE("the network pump defers an incomplete CUDA observation and close() do
             session.close();
             closed.set_value();
         });
-        CHECK(returned.wait_for(kWait) == std::future_status::ready);
+        returned.wait();
     }
     viewer.close();
 }

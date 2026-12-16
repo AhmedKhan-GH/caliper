@@ -89,7 +89,10 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
     // for a viewer's PAUSE and is held between the build and the hand-off until the trainer thread has set
     // "paused" (the data_pending hook runs after that and before the trainer publishes). When the trainer could
     // hand "paused" off first, the stale "pausing" arrived last and the viewer showed "pausing" for a paused run
-    // (caliper_cpp_sending_tests, CI run 47525282639).
+    // (caliper_cpp_sending_tests, CI run 47525282639). With the publish lock the order is fixed and the test cannot
+    // fail. Without it, the released pump and the trainer race for the test's lock after data_pending, thus the
+    // test finds the old order only in the runs where the trainer hands "paused" off first: 40 of 200 runs on one
+    // Spark core against a library without the publish lock of broadcast_controls.
     std::mutex mu;
     std::condition_variable cv;
     std::vector<std::string> delivered;
@@ -208,6 +211,7 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
         int waits = 0;
         bool held = false;
         bool released = false;
+        bool pump_returned = false;
     };
     auto hold = std::make_shared<Hold>();
     std::mutex mu;
@@ -263,10 +267,15 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
         items.push(uint64_t{1});
         ev.detail.set("items", std::move(items));
         cs->on_select_event(ev);
+        std::lock_guard<std::mutex> lk(hold->mu);
+        hold->pump_returned = true;
+        hold->cv.notify_all();
     });
     {
+        // A pump that returns without the details wait fails the test and does not hold it.
         std::unique_lock<std::mutex> lk(hold->mu);
-        hold->cv.wait(lk, [&] { return hold->held; });
+        hold->cv.wait(lk, [&] { return hold->held || hold->pump_returned; });
+        REQUIRE(hold->held);
     }
     cs->script_select(*space, {2});  // the newer selection, set and handed off while the pump is held
     {

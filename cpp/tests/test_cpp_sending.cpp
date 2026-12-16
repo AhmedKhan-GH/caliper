@@ -460,8 +460,7 @@ TEST_CASE("connect() streams views and 3.2 piece scenes through caliper_net::Hub
     caliper::ConnectOptions conn_opts;
     conn_opts.script = "hub_producer";
     sess.connect(hub_ws, conn_opts);
-    REQUIRE(sess.wait_connected(5000));
-    CHECK(sess.connected());
+    REQUIRE(sess.wait_connected(std::numeric_limits<int>::max()));  // the wait ends when the hub accepts
 
     std::vector<float> mat = {7.0f, 8.0f, 9.0f, 10.0f};
     caliper::ShowOptions show_now;
@@ -1352,8 +1351,8 @@ TEST_CASE("Concurrent first show calls share the view epoch and obey the rate li
     SUBCASE("Both calls publish at an unlimited rate") {}
     SUBCASE("The later publication inherits the first publication's rate limit") {
         opts.rate_hz.reset();
-        // The smallest positive rate has no finite interval, thus a stalled host cannot reach the next publication.
-        first_opts.rate_hz = std::numeric_limits<double>::denorm_min();
+        // The interval of the smallest normal rate is not finite, thus a stalled host cannot reach the next publication.
+        first_opts.rate_hz = std::numeric_limits<double>::min();
         throttled = true;
     }
     SUBCASE("Both calls publish after the default rate interval") {

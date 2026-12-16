@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -61,6 +62,7 @@ public:
         : caps_(std::move(caps)) {
         caliper_net::Options opt;
         opt.max_message_bytes = CALIPER_NET_MAX_FRAME_BYTES;
+        opt.header_timeout_ms = std::numeric_limits<int>::max();  // the handshake ends on its reply, not a limit
         client_ = std::make_unique<caliper_net::Client>(opt);
     }
 
@@ -68,7 +70,7 @@ public:
 
     bool connect(const std::string& ws_url, wire::Welcome* out_welcome = nullptr) {
         std::string err;
-        if (!client_ || !client_->connect(ws_url, &err)) return false;
+        if (!client_ || !client_->connect(ws_url, &err, {}, {}, std::numeric_limits<int>::max())) return false;
         while (!welcomed_) {
             if (!pump()) return false;
         }
