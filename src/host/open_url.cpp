@@ -24,7 +24,7 @@ extern char** environ;
 
 namespace caliper_host {
 
-#ifdef __linux__
+#ifdef CALIPER_HAVE_LINUX_OPEN_URL
 bool open_browser_redirect(const std::string& url, std::string* why);
 #endif
 
@@ -146,8 +146,12 @@ bool open_with_platform(const std::string& url, std::string* why) {
         return false;
     }
     return true;
-#elif defined(__linux__)
+#elif defined(CALIPER_HAVE_LINUX_OPEN_URL)
     return open_browser_redirect(url, why);
+#elif defined(__linux__)
+    (void)url;
+    if (why) *why = "This Linux build has no browser handoff support";
+    return false;
 #else
     (void)url;
     if (why)
