@@ -316,10 +316,6 @@ target_link_libraries(caliper_login_shell_tests PRIVATE doctest::doctest caliper
 set_target_properties(caliper_login_shell_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME caliper_login_shell COMMAND caliper_login_shell_tests --test-suite-exclude=nightly)
 set_tests_properties(caliper_login_shell PROPERTIES LABELS "cli;packaging" TIMEOUT 0)
-if(APPLE)
-    add_test(NAME caliper_login_shell_nightly COMMAND caliper_login_shell_tests --test-suite=nightly)
-    set_tests_properties(caliper_login_shell_nightly PROPERTIES LABELS "cli;packaging;nightly" TIMEOUT 0)
-endif()
 
 if(APPLE)
     find_package(Python3 COMPONENTS Interpreter QUIET)

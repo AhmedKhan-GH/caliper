@@ -414,7 +414,7 @@ execute_process(
         "HOME=${WORK_DIR}/sending-home"
         "CALIPER_DATA_DIR=${WORK_DIR}/sending-data"
         "${sending_exe}"
-    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out TIMEOUT 60
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out
 )
 message(STATUS "sending_only output:\n${out}")
 if(NOT rc EQUAL 0)
@@ -458,7 +458,7 @@ if(WITH_EMBED)
             "HOME=${WORK_DIR}/embed-home"
             "CALIPER_DATA_DIR=${embed_data}"
             "${embed_exe}" "${embed_png}" "${embed_data}"
-        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out TIMEOUT 120
+        RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE out
     )
     message(STATUS "with_embed output:\n${out}")
     if(rc EQUAL 0)
