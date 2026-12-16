@@ -2315,6 +2315,7 @@ def test_control_queue_is_bounded_for_a_peer_that_never_reads(server, mode, monk
         retired = Future()
         peak = 0
         held = False
+        welcomed = False
         peer_close = None
         close = _net.Link.close
 
@@ -2353,6 +2354,7 @@ def test_control_queue_is_bounded_for_a_peer_that_never_reads(server, mode, monk
                 try:
                     await ws.send(w.encode(w.Hello("viewer", software={"name": "flood", "version": "0"})))
                     viewer.welcome = await viewer.expect(w.Welcome)
+                    welcomed = True
                     await confirm_attachment(viewer)
                     reply = await viewer.subscribe(1, "w", pump=show)
                     assert reply.error is None, reply.error
@@ -2392,7 +2394,8 @@ def test_control_queue_is_bounded_for_a_peer_that_never_reads(server, mode, monk
                     if peer_close is None:
                         ws.transport.abort()
                     await ws.wait_closed()
-                    if viewer.welcome is not None:
+                    # An early close may follow native ownership without a delivered WELCOME.
+                    if welcomed or server.counters.get("connections", 0):
                         await asyncio.wrap_future(retired)
 
         stats = server.stats()
