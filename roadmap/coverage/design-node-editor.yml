@@ -3,7 +3,7 @@ title: Node Editor plan page
 kind: page
 source: design/node-editor.md
 ref: main
-summary: The Milestone M19 plan page design/node-editor.md specifying the off-by-default Blueprint v4 node graph editor in Caliper App.
+summary: The M19 plan for the Version 4 blueprint graph editor in Caliper App.
 not_features:
 - Library Comparison
 - Build Plan
@@ -21,7 +21,7 @@ entries:
   ids:
   - SPC-10
 - heading: Feature Gate and Access
-  item: Gate the Graph view and Command-G shortcut behind CALIPER_NODE_EDITOR (off by default) inside Build mode.
+  item: Show the Graph view in Build mode by default. Set CALIPER_NODE_EDITOR to 0 to hide it.
   ids:
   - SPC-10
 - heading: Blueprint Nodes and Edges
