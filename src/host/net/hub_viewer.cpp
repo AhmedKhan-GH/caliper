@@ -144,6 +144,7 @@ void Hub::Impl::detach_all(Peer& p) {
     auto it = sessions.find(p.attached);
     if (it != sessions.end()) {
         it->second.viewers.erase(p.conn);
+        for (auto& offer : it->second.paired_views) offer.second.erase(p.conn);
         it->second.evaluation_replies_waiting -= p.evaluation_replies.size();
         auto& routes = it->second.routes;
         for (auto rt = routes.begin(); rt != routes.end();) {
@@ -740,8 +741,9 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
     route.name = ctl.name;
     route.deadline_ms = monotonic_ms() + kReplyWaitMs;
     if (full_occlusion) {
-        const auto& key = ctl.interpretation.find("params")->find("key")->as_string();
-        route.evaluation_view = kOwnedSingleEvalPrefix + key;
+        const auto& params = *ctl.interpretation.find("params");
+        route.evaluation_view = kOwnedSingleEvalPrefix + params.find("key")->as_string();
+        route.evaluation_id = params.find("eval_id")->as_string();
     }
     wire::Control fwd = ctl;   // only the keys of its op; never `args`
     fwd.request_id = up;
@@ -752,7 +754,11 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         refuse(CALIPER_NET_ERR_LIMIT, "the producer send queue is busy; try again");
         return;
     }
-    s->routes[up] = route;
+    if (full_occlusion) {
+        auto offer = s->paired_views.find(route.evaluation_view);
+        if (offer != s->paired_views.end()) offer->second.erase(p.conn);
+    }
+    s->routes[up] = std::move(route);
     ++p.controls_waiting;
     ++c.controls_forwarded;
 }

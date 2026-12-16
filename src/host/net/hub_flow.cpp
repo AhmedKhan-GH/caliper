@@ -639,12 +639,8 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
     const size_t frame_bytes = head.size() + tail_len;
     if (p.cap_eval_full_occlude && is_owned_single_eval(v.view) &&
         (!encoded || (server.queued_bytes(p.conn) == 0 && !can_queue(p.conn, frame_bytes)))) {
-        const Session* s = session_of(p);
-        const bool paired = s && (s->paired_views.count(v.view) ||
-            std::any_of(s->routes.begin(), s->routes.end(), [&](const auto& entry) {
-                return entry.second.evaluation_view == v.view;
-            }));
-        if (paired) {
+        Session* s = session_of(p);
+        if (s && s->finish_evaluation(p.conn, v.view, snap->evaluation_id)) {
             wire::Error error;
             error.code = CALIPER_NET_ERR_LIMIT;
             error.message = "the hub could not send the evaluation snapshot";
@@ -664,6 +660,9 @@ bool Hub::Impl::send_snapshot(Peer& p, VSub& v) {
         !server.send(p.conn, std::move(head), snap->frame, snap->tail, tail_len)) {
         ++c.backpressured;
         return false;
+    }
+    if (!snap->evaluation_id.empty() && p.cap_eval_full_occlude) {
+        if (Session* s = session_of(p)) s->finish_evaluation(p.conn, v.view, snap->evaluation_id);
     }
     v.pending.reset();
     ++c.snapshots_out;

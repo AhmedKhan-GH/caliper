@@ -62,6 +62,7 @@ inline std::string canon(const Json& j) { return j.is_object() ? j.dump() : std:
 struct Snap {
     SharedBytes frame;
     Json meta;                       // the metadata, "sections" included
+    std::string evaluation_id;       // read once from an owned frame, shared by its viewers
     std::vector<uint32_t> lens;      // section lengths
     std::vector<wire::Section> sections;
     size_t tail = 0;                 // offset of the first section in `frame`
@@ -198,6 +199,7 @@ struct ControlRoute {
     std::optional<std::string> name;
     uint64_t deadline_ms = 0;        // dropped with `timeout` after this
     std::string evaluation_view;    // the offer promised by a paired terminal success
+    std::string evaluation_id;      // cleared if data reaches the viewer before the reply
 };
 
 struct EvaluationReply {
@@ -243,7 +245,10 @@ struct Session {
     Json views = Json::array();
     uint64_t views_revision = 0;
     std::map<std::string, ViewInfo> view_index;
-    std::set<std::string> paired_views;   // current offers promised on this producer connection
+    // Each promised offer survives until replacement. Each attached viewer
+    // can await one result on that lane, even before its first SUBSCRIBE.
+    std::map<std::string, std::map<ConnId, std::string>> paired_views;
+    bool finish_evaluation(ConnId viewer, const std::string& view, const std::string& evaluation_id);
     std::map<uint64_t, Channel> channels;
     std::map<uint32_t, uint64_t> by_up_sub, by_up_request;
     std::map<std::string, History> series;   // by view name

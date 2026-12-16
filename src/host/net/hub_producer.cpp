@@ -8,6 +8,7 @@
 #include "net/ws.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -183,7 +184,7 @@ void Hub::Impl::retire_paired_views(Session& s) {
     for (const auto& entry : s.channels)
         if (s.paired_views.count(entry.second.view)) channels.push_back(entry.first);
     for (uint64_t id : channels) destroy_channel(s, id);
-    for (const auto& view : s.paired_views) s.view_index.erase(view);
+    for (const auto& view : s.paired_views) s.view_index.erase(view.first);
     Json list = Json::array();
     for (const Json& entry : s.views.items())
         if (!s.paired_views.count(entry.find("name")->as_string())) list.push(entry);
@@ -481,7 +482,8 @@ void Hub::Impl::producer_control_reply(Session& s, const wire::ControlReply& m) 
             answer_route(route, CALIPER_NET_ERR_UNKNOWN_VIEW, "the producer did not offer the evaluation view");
             return;
         }
-        s.paired_views.insert(route.evaluation_view);
+        auto& waiting = s.paired_views[route.evaluation_view];
+        if (!route.evaluation_id.empty()) waiting[route.viewer] = route.evaluation_id;
         if (!v.closing) {
             if (v.sent_views_revision != s.views_revision) v.pending_views = true;
             v.evaluation_replies.push_back({std::move(route), std::move(r), s.producer, offer->second.id});
@@ -633,8 +635,8 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
         }
     }
     for (auto it = s.paired_views.begin(); it != s.paired_views.end();) {
-        const auto vi = index.find(*it);
-        if (vi == index.end() || vi->second.id != s.view_index.at(*it).id ||
+        const auto vi = index.find(it->first);
+        if (vi == index.end() || vi->second.id != s.view_index.at(it->first).id ||
             vi->second.kind != CALIPER_NET_KIND_HEATMAP)
             it = s.paired_views.erase(it);
         else
@@ -780,6 +782,56 @@ void Hub::Impl::producer_reply(Session& s, const wire::ViewReply& m) {
     settle(s, id);
 }
 
+// The first float counts JSON bytes, one per float. As in LiveCatalog,
+// recover the ID independently of the rank, roles and step.
+static std::string snapshot_evaluation_id(const wire::Section* data) {
+    if (!data || data->encoding != CALIPER_NET_ENCODING_RAW || data->dtype != CALIPER_NET_DTYPE_F32 ||
+        data->size < sizeof(float)) return {};
+    const auto at = [&](size_t i) {
+        float value;
+        std::memcpy(&value, data->data + i * sizeof(value), sizeof(value));
+        return value;
+    };
+    const float n = at(0);
+    if (!std::isfinite(n) || n < 1 || n > CALIPER_NET_MAX_META_BYTES || n != std::floor(n) ||
+        static_cast<size_t>(n) >= data->size / sizeof(float)) return {};
+    std::string text(static_cast<size_t>(n), ' ');
+    for (size_t i = 0; i < text.size(); ++i) {
+        const float byte = at(i + 1);
+        if (!std::isfinite(byte) || byte < 0 || byte > 255 || byte != std::floor(byte)) return {};
+        text[i] = static_cast<char>(static_cast<unsigned char>(byte));
+    }
+    Json header;
+    if (!Json::parse(text.data(), text.size(), &header, nullptr)) return {};
+    const auto* id = header.find("id");
+    if (!id || !id->is_string() || id->as_string().size() != 32 ||
+        id->as_string().find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+    return id->as_string();
+}
+
+// Data and control can arrive in either order. An unreadable ID on a
+// broken subscription ends the wait. A readable foreign ID never does.
+bool Session::finish_evaluation(ConnId viewer, const std::string& view, const std::string& evaluation_id) {
+    auto offer = paired_views.find(view);
+    if (offer != paired_views.end()) {
+        auto& waiting = offer->second;
+        auto it = waiting.find(viewer);
+        if (it != waiting.end() && (evaluation_id.empty() || it->second == evaluation_id)) {
+            waiting.erase(it);
+            return true;
+        }
+    }
+    for (auto& entry : routes) {
+        auto& route = entry.second;
+        if (route.viewer == viewer && route.evaluation_view == view && !route.evaluation_id.empty() &&
+            (evaluation_id.empty() || route.evaluation_id == evaluation_id)) {
+            route.evaluation_id.clear();
+            return true;
+        }
+    }
+    return false;
+}
+
 // A producer refuses one subscription generation. Confirmed viewers get
 // their own scoped ERROR. Pending subscribers get their initial VIEW_REPLY.
 void Hub::Impl::producer_snapshot_error(Session& s, const wire::Error& error) {
@@ -816,6 +868,8 @@ void Hub::Impl::producer_snapshot(Session& s, wire::DecodeResult& r, const wire:
         (m.view != ch->view || m.kind != ch->kind))
         return;
     auto snap = std::make_shared<Snap>();
+    if (s.eval_full_occlude_cap && is_owned_single_eval(ch->view))
+        snap->evaluation_id = snapshot_evaluation_id(&m.data);
     snap->frame = std::move(buf);
     snap->meta = std::move(r.frame.meta);
     for (const auto& sec : r.frame.sections) snap->lens.push_back((uint32_t)sec.size);
