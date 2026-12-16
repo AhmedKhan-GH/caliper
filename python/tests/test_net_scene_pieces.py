@@ -111,6 +111,14 @@ class Viewer:
         await self.ws.send(w.encode(w.Subscribe(sub, view, 100 + sub, None, None)))
         reply = await self.next(lambda m: isinstance(m, w.ViewReply) and m.request_id == 100 + sub)
         assert reply.error is None, reply
+        # The reply can come before the producer watches the scene. The reset state of the
+        # subscription comes after the watch. Thus a batch logged after it reaches the viewer.
+        i = next(k for k, m in enumerate(self.got) if m is reply)
+        while not any(isinstance(m, w.SceneClear) and m.sub == sub and m.reset and m.state
+                      for m in self.got[i + 1:]):
+            m = await self._recv()
+            if m is not None:
+                self.got.append(m)
 
     async def update(self, path, part="points", state=None):
         return await self.next(lambda m: isinstance(m, w.SceneUpdate) and m.path == path and m.part == part
@@ -159,9 +167,6 @@ def test_points_in_the_piece_form_reach_a_viewer(server, device):
         async with Viewer(server) as v:
             assert w.CAP_SCENE_PIECES in v.welcome.capabilities
             await v.subscribe(1, "world")
-            # The reply can come before the producer watches the scene. The reset state of
-            # the subscription comes after it, thus a batch logged then reaches the viewer.
-            await v.state(1, 0)
             assert sc.points("cloud", pos, values=vals, cmap="magma", vmin=0.0, vmax=1.0)
             u = await v.update("cloud")
             r = expect_piece(v, u, {"positions": pos.cpu().numpy(), "values": vals.cpu().numpy()})
@@ -186,8 +191,6 @@ def test_each_color_source_radii_and_2d_give_their_bytes(server):
         async with Viewer(server) as v:
             await v.subscribe(1, "world")
             await v.subscribe(2, "flat")
-            await v.state(1, 0)
-            await v.state(2, 0)
             assert sc.points("rgba", pos, colors=rgba, radii=radii)
             assert sc.points("ids", pos, class_ids=ids, radii=0.5)
             assert sc.points("plain", pos)
@@ -255,7 +258,6 @@ def test_a_version_above_8_mib_goes_in_parts(server):
     async def body():
         async with Viewer(server) as v:
             await v.subscribe(1, "world")
-            await v.state(1, 0)
             # the default scene data view samples above 100,000 points: a data view of more is not
             # built, thus the batch arrives sampled by stride, in the piece form
             assert sc.points("big", pos)
@@ -299,7 +301,6 @@ def test_color_and_grey_images_in_the_piece_form(server):
     async def body():
         async with Viewer(server) as v:
             await v.subscribe(1, "flat")
-            await v.state(1, 0)
             assert flat.image("rgb", rgb, opacity=0.5)
             assert flat.image("grey", grey)
             for path, h, wd, ch in (("rgb", 5, 7, 4), ("grey", 4, 6, 1)):
@@ -408,6 +409,7 @@ def test_point_colors_preserve_class_ids_for_labels(server, device):
     async def body():
         async with ArrayViewer(server) as viewer:
             await viewer.subscribe(1, "labels")
+            await viewer.state(1, 0)            # the producer watches the scene after this state
             assert scene.points("points", positions, colors=colors, class_ids=ids)
             update = await viewer.update("points")
             np.testing.assert_array_equal(update.arrays["class_ids"].array(), ids.cpu().numpy())
@@ -519,7 +521,6 @@ def test_scene_batch_over_64_mib_streams_in_resource_parts(server):
     async def body():
         async with Viewer(server) as v:
             await v.subscribe(1, "large_image")
-            await v.state(1, 0)
             assert sc.image("frame", img) is True
             u = await v.update("frame", "image")
             assert u.program is not None and w.scene_program_id(u.program)
