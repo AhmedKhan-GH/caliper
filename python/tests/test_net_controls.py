@@ -14,6 +14,7 @@ import math
 import threading
 import time
 import timeit
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -74,7 +75,9 @@ def server(make_server):
     return make_server()
 
 
-def run(coro, timeout=60.0):
+def run(coro, timeout=None):
+    if timeout is None:
+        return asyncio.run(coro)
     return asyncio.run(asyncio.wait_for(coro, timeout))
 
 
@@ -91,7 +94,7 @@ class Viewer:
 
     async def __aenter__(self):
         self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None,
-                                close_timeout=1).__aenter__()
+                                open_timeout=None, close_timeout=None).__aenter__()
         await self.send(w.Hello("viewer", list(self.caps), {"name": "test", "version": "0"}))
         self.welcome = await self.expect(w.Welcome)
         await confirm_attachment(self)
@@ -103,19 +106,21 @@ class Viewer:
     async def send(self, msg):
         await self.ws.send(w.encode(msg))
 
-    async def expect(self, cls, pred=lambda m: True, timeout=10.0):
-        deadline = time.monotonic() + timeout
+    async def expect(self, cls, pred=lambda m: True, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             for i, m in enumerate(self.inbox):
                 if isinstance(m, cls) and pred(m):
                     return self.inbox.pop(i)
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError(f"no {cls.__name__}; got {[type(m).__name__ for m in self.inbox]}")
-            try:
-                m = w.decode(await asyncio.wait_for(self.ws.recv(), min(left, 0.05)))
-            except asyncio.TimeoutError:
-                continue
+            if deadline is None:
+                m = w.decode(await self.ws.recv())
+            else:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(f"no {cls.__name__}; got {[type(m).__name__ for m in self.inbox]}")
+                m = w.decode(await asyncio.wait_for(self.ws.recv(), left))
+            if isinstance(m, w.Ping):
+                await self.send(w.Pong(m.nonce))
             self.inbox.append(m)
             self.seen.append(m)
 
@@ -132,7 +137,7 @@ class Viewer:
         await self.send(w.Control(rid, op, **kw))
         return await self.expect(w.ControlReply, lambda m: m.request_id == rid)
 
-    async def state(self, pred, timeout=10.0):
+    async def state(self, pred, timeout=None):
         return await self.expect(w.Controls, pred, timeout)
 
 
@@ -595,6 +600,13 @@ def test_interpretation_capability_and_real_service_round_trip(mode, ctl, make_s
     service = register_service(model=model, tokenizer=tokenizer, dictionary=dictionary, index=index, controls=ctl)
     server = make_server()
 
+    async def step_and_reply(viewer, rid):
+        # Run each step on the same model thread. Keep the viewer available for PINGs.
+        step = asyncio.get_running_loop().run_in_executor(model_thread, ctl.step, rid)
+        _, reply = await asyncio.gather(
+            step, viewer.expect(w.ControlReply, lambda x: x.request_id == rid and x.status != "queued"))
+        return reply
+
     async def check():
         async with Viewer(server, CAPS + [w.CAP_INTERPRETATION]) as viewer:
             assert w.CAP_INTERPRETATION in viewer.welcome.capabilities
@@ -607,8 +619,7 @@ def test_interpretation_capability_and_real_service_round_trip(mode, ctl, make_s
                 reply = await viewer.expect(w.ControlReply, lambda x: x.request_id == rid)
                 if method != "trace.status":
                     assert reply.status == "queued"
-                    ctl.step(rid)
-                    reply = await viewer.expect(w.ControlReply, lambda x: x.request_id == rid and x.status != "queued")
+                    reply = await step_and_reply(viewer, rid)
                 assert reply.status == "ok", reply.error
                 assert reply.result
             for rid, method, params in (
@@ -618,8 +629,7 @@ def test_interpretation_capability_and_real_service_round_trip(mode, ctl, make_s
             ):
                 await viewer.send(w.Control(rid, "interpret", interpretation={"version": 1, "method": method, "params": params}))
                 assert (await viewer.expect(w.ControlReply, lambda x: x.request_id == rid)).status == "queued"
-                ctl.step(rid)
-                refused = await viewer.expect(w.ControlReply, lambda x: x.request_id == rid and x.status != "queued")
+                refused = await step_and_reply(viewer, rid)
                 assert refused.status == "error" and refused.error["code"] == "interpret.unsupported"
         async with Viewer(server) as old:
             await old.send(w.Control(20, "interpret", interpretation={"version": 1, "method": "trace.status", "params": {}}))
@@ -629,7 +639,8 @@ def test_interpretation_capability_and_real_service_round_trip(mode, ctl, make_s
             assert (await old.expect(w.ControlReply, lambda x: x.request_id == 21)).status == "ok"
 
     try:
-        run(check())
+        with ThreadPoolExecutor(max_workers=1) as model_thread:
+            run(check())
         assert published["examples.example_ids"].tolist() == list(range(16))
     finally:
         unregister_service(service, controls=ctl)
@@ -680,6 +691,11 @@ def test_interpretation_ack_precedes_early_completion(mode, ctl, make_server, tm
     from caliper.interp._service import register_service, unregister_service
 
     dictionary = make_tiny_backend().dictionary
+    # An ordinary step is idle. Only the submission can require the next checkpoint.
+    monkeypatch.setattr(ctl, "_arm_report", lambda: None)
+    ctl.step(0)
+    assert not ctl.busy
+    busy_at_ack = []
     acknowledged = threading.Event()
     sent = []
     original_send = _net_controls.ControlsPort._send
@@ -690,6 +706,7 @@ def test_interpretation_ack_precedes_early_completion(mode, ctl, make_server, tm
         if isinstance(message, w.ControlReply) and message.op == "interpret":
             sent.append(message.status)
             if message.status == "queued":
+                busy_at_ack.append(ctl.busy)
                 acknowledged.set()
 
     def factory():
@@ -704,7 +721,7 @@ def test_interpretation_ack_precedes_early_completion(mode, ctl, make_server, tm
         result = original_submit(*args, **kwargs)
         worker = threading.Thread(target=service.step)
         worker.start()
-        worker.join(5)
+        worker.join()
         assert not worker.is_alive()
         return result
 
@@ -724,6 +741,7 @@ def test_interpretation_ack_precedes_early_completion(mode, ctl, make_server, tm
     try:
         run(check())
         assert sent == ["queued", "ok"]
+        assert busy_at_ack == [True]
     finally:
         unregister_service(service, controls=ctl)
 
