@@ -357,7 +357,7 @@ TEST_CASE("app live: F4 lists a caliper.serve() stream from its stream file, and
     Proc app;
     REQUIRE(app.start(env.exe, {"--hidden", "--instruments", env.instruments, "--workspace", t.str("ws")},
                       app_env(env, t,
-                              "page landing;key f4;item session:attach present;shot " + list_shot +
+                              "patience event;page landing;key f4;item session:attach present;shot " + list_shot +
                                   ";key enter;page live;item page:detach present;shot " +
                                   live_shot + ";quit",
                               shots)));
@@ -397,7 +397,8 @@ TEST_CASE("app live: the stream stays attached across Home and the blueprint pag
     const std::string back_shot = shot_name(env, "home-attached");
     const std::string live_shot = shot_name(env, "live-detach");
     const std::string script =
-        "page live;click page:home;page landing;item command:live present;shot " + back_shot + ";touch " + t.str("home") +
+        "patience event;page live;click page:home;page landing;item command:live present;shot " + back_shot +
+        ";touch " + t.str("home") +
         ";wait-file " + t.str("blueprint-ready") + ";page blueprint;click page:home;page landing;touch " + t.str("home2") +
         ";wait-file " + t.str("back") + ";click page:home;page landing;key f5;page live;item page:detach present;shot " + live_shot + ";touch " +
         t.str("live2") + ";wait-file " + t.str("detach") + ";click page:detach;page landing;touch " + t.str("detached");
@@ -529,7 +530,8 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     const auto f5 = app.text.find("[ui] pressed f5\n", enter);
     const auto detached = app.text.find("[live] detached" + first_producer, attached);
     const auto clicked = app.text.find("[ui] clicked page:detach\n");
-    CHECK_MESSAGE((attached < enter && enter < deferred && deferred < f5 && f5 < detached && detached < clicked),
+    CHECK_MESSAGE((attached < enter && enter < deferred && deferred < f5 && f5 < detached && detached < clicked &&
+                   clicked != std::string::npos),
                   "Expected first attach, Enter, stream deferral, F5, first detach, and Detach click confirmation in order");
     app.stop();
     CHECK_MESSAGE(app.wait() == 0, app.text);
@@ -552,7 +554,7 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     Proc first;
     const std::string link = start_producer(first, env);
     const std::string ended_shot = shot_name(env, "home-ended");
-    const std::string script = "page live;click page:home;page landing;wait-file " + t.str("second-ready") +
+    const std::string script = "patience event;page live;click page:home;page landing;wait-file " + t.str("second-ready") +
                                ";key f4;item session:attach present;key enter;page live;"
                                "click page:home;page landing;touch " +
                                t.str("home") + ";wait-file " + t.str("ended") + ";shot " + ended_shot +
@@ -623,7 +625,7 @@ TEST_CASE("app live: a second attach that fails leaves the attached stream attac
     fs::create_directories(t.str("user-instruments"));
     Proc producer;
     const std::string link = start_producer(producer, env);
-    const std::string script = "page live;click page:home;page landing;wait-file " + t.str("r0") +
+    const std::string script = "patience event;page live;click page:home;page landing;wait-file " + t.str("r0") +
                                ";key f4;item session:attach present;key enter;touch " + t.str("r1");
     Proc app;
     REQUIRE(app.start(env.exe,
@@ -727,7 +729,8 @@ TEST_CASE("app live: files dropped on the live page start a new blueprint beside
     // A drop on the live page; then, with the new blueprint unsaved, a second drop
     // from the live page goes into it; saved, a third drop starts another.
     const std::string script =
-        "page live;drop " + t.str("runs_a.csv") + ";page blueprint;pane source table:runs_a;pane source live:attn.entropy;" +
+        "patience event;page live;drop " + t.str("runs_a.csv") +
+        ";page blueprint;pane source table:runs_a;pane source live:attn.entropy;" +
         "shot " + drop_shot + ";touch " + t.str("first") + ";click page:home;page landing;key f5;page live;drop " +
         t.str("runs_b.csv") + ";page blueprint;pane source table:runs_b;touch " + t.str("second") + ";wait-file " +
         t.str("saved") + ";click page:home;page landing;click command:live;page live;drop " + t.str("runs_c.csv") +
@@ -1064,7 +1067,7 @@ TEST_CASE("app save: opening another instrument from its tab over unsaved change
     fs::create_directories(t.str("user-instruments"));
     const std::string shots = env.shots.empty() ? t.str("") : env.shots;
     const std::string home = "click page:home;page landing;";
-    const std::string script = "wait-file " + t.str("b0") + ";page blueprint;click tab:two;save until;touch " +
+    const std::string script = "patience event;wait-file " + t.str("b0") + ";page blueprint;click tab:two;save until;touch " +
                                t.str("b1") + ";save save;page blueprint;tab two;touch " + t.str("b2") + ";wait-file " +
                                t.str("b2go") + ";" + home + "key enter;page blueprint;tab two;touch " + t.str("b3");
     SaveApp a;
