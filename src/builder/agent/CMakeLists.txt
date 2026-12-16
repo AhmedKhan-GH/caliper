@@ -72,7 +72,8 @@ caliper_builder_add_tests(agent SOURCES tests/test_key_store.cpp LIBS caliper_bu
 # The Linux store against a private Secret Service: gnome-keyring-daemon on a
 # private D-Bus session bus (GLib's GTestDBus), with private folders
 # (tests/test_secret_service_store.cpp). It needs dbus-daemon and gnome-keyring,
-# and says it is skipped without them.
+# and says it is skipped without them. GTestDBus starts the dbus-daemon of
+# G_TEST_DBUS_DAEMON.
 if(BUILD_TESTS AND _agent_secret_service)
     find_program(CALIPER_DBUS_DAEMON dbus-daemon)
     find_program(CALIPER_GNOME_KEYRING_DAEMON gnome-keyring-daemon)
@@ -82,6 +83,8 @@ if(BUILD_TESTS AND _agent_secret_service)
             LIBS caliper_builder_agent PkgConfig::CALIPER_AGENT_TEST_GIO)
         target_compile_definitions(caliper_builder_agent_secret_service_tests PRIVATE
             CALIPER_GNOME_KEYRING_DAEMON="${CALIPER_GNOME_KEYRING_DAEMON}")
+        set_tests_properties(builder_agent_secret_service PROPERTIES
+            ENVIRONMENT "G_TEST_DBUS_DAEMON=${CALIPER_DBUS_DAEMON}")
     else()
         add_test(NAME builder_agent_secret_service
             COMMAND ${CMAKE_COMMAND} -E echo
