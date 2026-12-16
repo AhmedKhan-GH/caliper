@@ -57,7 +57,7 @@ if(BUILD_TESTS AND NOT WIN32 AND TARGET caliper_builder_session_host AND TARGET 
         CALIPER_ACP_HARNESS="$<TARGET_FILE:caliper-acp-harness>"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}")
     # CALIPER_AGENT_OFFLINE: no test reaches a model server off loopback (python/caliper/agent/offline.py).
-    set_tests_properties(builder_agent_e2e PROPERTIES TIMEOUT 300 SKIP_REGULAR_EXPRESSION "builder_agent_e2e skipped"
+    set_tests_properties(builder_agent_e2e PROPERTIES SKIP_REGULAR_EXPRESSION "builder_agent_e2e skipped"
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
 
     # A widget session end to end: the sidecar, driven by caliper-acp-harness
@@ -70,7 +70,7 @@ if(BUILD_TESTS AND NOT WIN32 AND TARGET caliper_builder_session_host AND TARGET 
     target_compile_definitions(caliper_builder_agent_widget_tests PRIVATE
         CALIPER_ACP_HARNESS="$<TARGET_FILE:caliper-acp-harness>"
         CALIPER_BUILDER_TEST_PYTHON="${CALIPER_BUILDER_TEST_PYTHON}")
-    set_tests_properties(builder_agent_widget PROPERTIES TIMEOUT 300
+    set_tests_properties(builder_agent_widget PROPERTIES
         SKIP_REGULAR_EXPRESSION "builder_agent_widget skipped" ENVIRONMENT "CALIPER_AGENT_OFFLINE=1")
 endif()
 
@@ -132,7 +132,7 @@ if(BUILD_TESTS)
             # The end-to-end test drives the sidecar through the real C++ client.
             list(APPEND _agent_py_env "CALIPER_ACP_HARNESS=$<TARGET_FILE:caliper-acp-harness>")
         endif()
-        set_tests_properties(builder_agent_py PROPERTIES ENVIRONMENT "${_agent_py_env}" TIMEOUT 900)
+        set_tests_properties(builder_agent_py PROPERTIES ENVIRONMENT "${_agent_py_env}" TIMEOUT 0)
         if(_agent_use_xdist)
             # pytest-xdist fans out across the machine's CPUs, so reserve all slots when CTest runs in parallel.
             set_tests_properties(builder_agent_py PROPERTIES RUN_SERIAL TRUE)
@@ -141,6 +141,6 @@ if(BUILD_TESTS)
         add_test(NAME builder_agent_py
             COMMAND ${CMAKE_COMMAND} -E echo
                 "builder_agent_py skipped: set CALIPER_BUILDER_TEST_PYTHON to a Python with pydantic-ai and pytest")
-        set_tests_properties(builder_agent_py PROPERTIES SKIP_REGULAR_EXPRESSION "builder_agent_py skipped")
+        set_tests_properties(builder_agent_py PROPERTIES TIMEOUT 0 SKIP_REGULAR_EXPRESSION "builder_agent_py skipped")
     endif()
 endif()

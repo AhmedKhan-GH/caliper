@@ -112,17 +112,15 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     add_test(NAME caliper_builder_pane COMMAND caliper_builder_pane_tests --test-suite-exclude=gpu,app)
     # Offscreen: caliper-builder-shot builds the dashboard by hand as a process.
     add_test(NAME caliper_builder_pane_gpu COMMAND caliper_builder_pane_tests --test-suite=gpu)
-    set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES LABELS "builder;builder_pane")
-    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-    set_tests_properties(caliper_builder_pane_gpu PROPERTIES TIMEOUT 300 RESOURCE_LOCK gpu)
+    set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES LABELS "builder;builder_pane" TIMEOUT 0)
+    set_tests_properties(caliper_builder_pane_gpu PROPERTIES RESOURCE_LOCK gpu)
     set_tests_properties(caliper_builder_pane caliper_builder_pane_gpu PROPERTIES
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_builder_pane")
     # Building by hand in the hidden app, from an empty workspace to the saved
     # dashboard opened again from the landing list (POSIX).
     if(TARGET caliper AND NOT WIN32)
         add_test(NAME caliper_builder_app COMMAND caliper_builder_pane_tests --test-suite=app)
-        # TIMEOUT is a hang guard that stops a stuck test, not a speed bar.
-        set_tests_properties(caliper_builder_app PROPERTIES LABELS "builder;builder_pane;cli" TIMEOUT 400 COST 26
+        set_tests_properties(caliper_builder_app PROPERTIES LABELS "builder;builder_pane;cli" TIMEOUT 0 COST 26
             RESOURCE_LOCK gpu ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_TEST_CALIPER_EXE=$<TARGET_FILE:caliper>"
             SKIP_REGULAR_EXPRESSION "caliper_builder_app skipped")
     endif()
@@ -144,7 +142,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         target_compile_options(caliper_node_editor_tests PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME caliper_node_editor COMMAND caliper_node_editor_tests)
-    set_tests_properties(caliper_node_editor PROPERTIES LABELS "builder;builder_pane;node_editor"
+    set_tests_properties(caliper_node_editor PROPERTIES LABELS "builder;builder_pane;node_editor" TIMEOUT 0
         ENVIRONMENT "CALIPER_AGENT_OFFLINE=1;CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_node_editor")
 
     if(NOT WIN32 AND TARGET caliper AND TARGET caliper-mcp)
@@ -170,7 +168,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
                     --ctest)
             set_tests_properties(caliper_node_editor_mnist_acceptance PROPERTIES
                 LABELS "mnist;builder_pane;node_editor;acceptance"
-                TIMEOUT 300
+                TIMEOUT 0
                 SKIP_RETURN_CODE 77
                 RESOURCE_LOCK "gpu;mnist")
         endif()

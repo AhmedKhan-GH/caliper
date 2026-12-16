@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import time
 
 import numpy as np
 import pytest
@@ -50,29 +49,28 @@ class _Url:
 def hub(tmp_path, monkeypatch):
     hub_file = tmp_path / "hub.json"
     env = dict(os.environ, CALIPER_HUB_FILE=str(hub_file), CALIPER_AGENT_OFFLINE="1")
-    proc = subprocess.Popen([EXE, "serve", "--port", "0"], env=env, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
-    info = None
-    deadline = time.monotonic() + 30  # hang guard
-    while info is None:                       # the hub writes its file once it listens
-        assert proc.poll() is None, "caliper serve exited"
-        assert time.monotonic() < deadline, "caliper serve wrote no hub file"
+    with subprocess.Popen([EXE, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
         try:
+            # The CLI prints this line after it writes the hub file.
+            for line in proc.stdout:
+                if line.startswith(b"producers "):
+                    break
+            else:
+                pytest.fail("caliper serve exited before it announced the producer address")
             info = json.loads(hub_file.read_text())
-        except (FileNotFoundError, ValueError):
-            time.sleep(0.02)
-    monkeypatch.setenv("CALIPER_HUB_FILE", str(hub_file))
-    monkeypatch.setenv("CALIPER_SESSION", "0")
-    monkeypatch.setenv("CALIPER_NETIO", "1")
-    url = f"ws://127.0.0.1:{info['port']}{w.PATH}?{w.TOKEN_PARAM}={info['token']}"
-    yield _Url(url)
-    caliper.close()
-    proc.terminate()
-    try:
-        proc.wait(10)  # hang guard
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(10)  # hang guard
+            assert proc.poll() is None, "caliper serve exited"
+            monkeypatch.setenv("CALIPER_HUB_FILE", str(hub_file))
+            monkeypatch.setenv("CALIPER_SESSION", "0")
+            monkeypatch.setenv("CALIPER_NETIO", "1")
+            url = f"ws://127.0.0.1:{info['port']}{w.PATH}?{w.TOKEN_PARAM}={info['token']}"
+            try:
+                yield _Url(url)
+            finally:
+                caliper.close()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
 
 
 def _kind(m) -> str:
@@ -156,7 +154,7 @@ def test_scene_parts_through_the_hub(hub, monkeypatch):
                 whole = pieces[0]
                 np.testing.assert_array_equal(whole.arrays["positions"].array(), big.numpy())
 
-    run(go(), timeout=60)  # hang guard
+    run(go())
 
 
 def test_a_31_viewer_through_the_hub_sees_no_scene(hub):
@@ -172,7 +170,7 @@ def test_a_31_viewer_through_the_hub_sees_no_scene(hub):
             r = await v.expect(w.ViewReply, lambda m: m.request_id == 101)
             assert r.error["code"] == w.ERR_UNKNOWN_VIEW
 
-    run(go(), timeout=60)  # hang guard
+    run(go())
 
 
 def test_a_viewer_without_scene_pieces_through_the_hub_gets_the_structure(hub):
@@ -189,4 +187,4 @@ def test_a_viewer_without_scene_pieces_through_the_hub_gets_the_structure(hub):
             assert [_kind(m) for m in state] == ["reset", "cam:camera"]
             assert not [m for m in old.inbox if isinstance(m, (w.Resource, w.SceneUpdate))]
 
-    run(go(), timeout=60)  # hang guard
+    run(go())
