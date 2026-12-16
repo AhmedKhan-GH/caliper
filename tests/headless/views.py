@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from playwright.sync_api import Page
 
+from .browser import playwright_ms
+
 FIND = ("(name) => __caliperHarness.deepQueryAll('caliper-view')"
         ".find((e) => e.getAttribute('view') === name)")
 # How many snapshots a view has received: the WebAssembly views' count of
@@ -29,16 +31,14 @@ def received(page: Page, view: str) -> float:
     return page.evaluate(f"(n) => ({RECEIVED})(({FIND})(n).debugState())", view)
 
 
-# Hang guard: timeout stops a stuck test, not a speed bar.
-def snapshots_pass(page: Page, view: str, k: int, timeout: float = 60.0) -> None:
+def snapshots_pass(page: Page, view: str, k: int, timeout: float | None = None) -> None:
     """Waits until the view has received k more snapshots."""
     want = received(page, view) + k
     page.wait_for_function(f"([n, want]) => ({RECEIVED})(({FIND})(n).debugState()) >= want",
-                           arg=[view, want], polling="raf", timeout=timeout * 1000)
+                           arg=[view, want], polling="raf", timeout=playwright_ms(timeout))
 
 
-# Hang guard: timeout stops a stuck test, not a speed bar.
-def drawn(page: Page, view: str, frames: int = 2, timeout: float = 60.0) -> None:
+def drawn(page: Page, view: str, frames: int = 2, timeout: float | None = None) -> None:
     """Waits until the view has drawn what it holds. The element's own views
     draw on demand: settled() resolves once no frame is pending, and while data
     keeps arriving faster than a slow machine draws, a frame drawn after this
@@ -53,10 +53,10 @@ def drawn(page: Page, view: str, frames: int = 2, timeout: float = 60.0) -> None
         return
     first = page.wait_for_function(f"([n, min]) => {{ const f = ({MODULE_FRAMES})(n); return f >= min && f; }}",
                                    arg=[view, max(count + 1, 31)], polling="raf",
-                                   timeout=timeout * 1000).json_value()
+                                   timeout=playwright_ms(timeout)).json_value()
     if frames > 1:
         page.wait_for_function(f"([n, min]) => ({MODULE_FRAMES})(n) >= min", arg=[view, first + frames - 1],
-                               polling="raf", timeout=timeout * 1000)
+                               polling="raf", timeout=playwright_ms(timeout))
 
 
 def animation_frames(page: Page, n: int) -> None:

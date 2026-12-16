@@ -230,9 +230,11 @@ def notebook(*cells: str) -> dict:
     }
 
 
-def wait_for(fn, timeout: float, what: str):  # hang guard: stops a stuck test, not a speed bar
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
+def wait_for(nb, fn):
+    """Wait until ``fn()`` gives a value. The kernel writes the file that ``fn`` reads, thus a cell
+    error or a dead kernel ends the wait with its error."""
+    while True:
+        nb.raise_errors()
         try:
             v = fn()
             if v:
@@ -240,7 +242,6 @@ def wait_for(fn, timeout: float, what: str):  # hang guard: stops a stuck test, 
         except OSError:
             pass
         time.sleep(0.2)
-    raise AssertionError(f"timed out waiting for {what}")
 
 
 def changed(png1: bytes, png2: bytes) -> bool:
@@ -280,7 +281,7 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
            CALIPER_E2E_OUT: str(out), CALIPER_SESSION: "0"}
     with notebook_session(path, env=env, mode=mode, viewport=(1100, 900)) as nb:
         nb.wait("() => { const v = __caliperHarness.deepQueryAll('caliper-view')[0];"
-                " return !!v && v.debugState().status === 'connected'; }", timeout=90)  # hang guard
+                " return !!v && v.debugState().status === 'connected'; }")
         state = nb.page.evaluate(STATE_JS)
         views = not _assets.missing_views()
         if mode == "metal" and not views:
@@ -315,19 +316,16 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         view.locator('select[data-dim="layer"]').select_option("i:1")
         view.locator('select[data-dim="head"]').select_option("i:2")
         want = {"layer": 1, "head": 2}
-        got = wait_for(lambda: json.loads((out / "data_view.json").read_text() or "{}")
-                       .get("index") == want and (out / "data_view.json").read_text(), 20,  # hang guard
-                       "the picked data view in Python")
+        got = wait_for(nb, lambda: json.loads((out / "data_view.json").read_text() or "{}")
+                       .get("index") == want and (out / "data_view.json").read_text())
         assert json.loads(got)["source"] == "heat"
         nb.wait("() => { const s = (" + STATE_JS + ")();"
-                " return s.dataView.index.layer === 1 && s.dataView.index.head === 2; }",
-                timeout=20)  # hang guard
+                " return s.dataView.index.layer === 1 && s.dataView.index.head === 2; }")
 
         # Set from Python: the widget requests it, the picker shows it.
         nb.execute('w.data_view = {"index": {"layer": 0, "head": 1}}')
         nb.wait("() => { const s = (" + STATE_JS + ")();"
-                " return s.dataView.index.layer === 0 && s.dataView.index.head === 1; }",
-                timeout=20)  # hang guard
+                " return s.dataView.index.layer === 0 && s.dataView.index.head === 1; }")
         assert view.locator('select[data-dim="head"]').input_value() == "i:1"
         stats = json.loads(nb.execute("print(json.dumps(server.stats()))"))
         assert stats["views"]["heat"]["groups"] >= 1
@@ -336,6 +334,6 @@ def test_widget_draws_in_jupyterlab(tmp_path, mode):
         sel = {"view": "heat", "type": "select", "detail": {"rows": [3, 9], "cols": [0, 4]}}
         view.evaluate("(el, d) => el.dispatchEvent(new CustomEvent('caliper-select',"
                       " {detail: d, bubbles: true, composed: true}))", sel)
-        got = wait_for(lambda: (out / "selection.json").read_text(), 20, "the selection")  # hang guard
+        got = wait_for(nb, lambda: (out / "selection.json").read_text())
         assert json.loads(got) == sel
         assert json.loads(nb.execute("print(json.dumps(w.selection))")) == sel

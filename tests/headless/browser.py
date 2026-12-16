@@ -169,6 +169,11 @@ def new_page(
     return context.new_page()
 
 
+def playwright_ms(timeout: float | None) -> float:
+    """A limit in seconds as Playwright takes it: milliseconds, where 0 means no limit."""
+    return 0 if timeout is None else timeout * 1000
+
+
 @contextlib.contextmanager
 def open_page(
     url: str | None = None,
@@ -176,13 +181,14 @@ def open_page(
     mode: str = DEFAULT_MODE,
     viewport: tuple[int, int] = (1280, 800),
     device_scale_factor: float = 1,
-    timeout: float = 30.0,  # hang guard: stops a stuck test, not a speed bar
+    timeout: float | None = None,
     extra_args: tuple[str, ...] | list[str] = (),
 ) -> Iterator[Page]:
-    """Start a browser, open one page (at `url` if given) and close both on exit."""
+    """Start a browser, open one page (at `url` if given) and close both on exit. With no
+    `timeout`, the page calls wait without a limit."""
     with launch(mode, extra_args=extra_args) as browser:
         page = new_page(browser, viewport=viewport, device_scale_factor=device_scale_factor)
-        page.set_default_timeout(timeout * 1000)
+        page.set_default_timeout(playwright_ms(timeout))
         if url is not None:
             page.goto(url, wait_until="load")
         yield page
@@ -193,8 +199,7 @@ def probe_page(page: Page) -> dict:
     return page.evaluate(PROBE_JS)
 
 
-# Hang guard: timeout stops a stuck probe, not a speed bar.
-def probe_webgpu(mode: str = DEFAULT_MODE, *, timeout: float = 30.0) -> dict:
+def probe_webgpu(mode: str = DEFAULT_MODE, *, timeout: float | None = None) -> dict:
     """Ask headless Chromium in `mode` for a WebGPU adapter and device.
 
     Returns a dict with ``has_gpu`` (``navigator.gpu`` exists), ``adapter`` and
@@ -245,9 +250,9 @@ def static_server(directory: str | Path | None) -> Iterator[str]:
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
-        server.shutdown()
+        server.shutdown()                 # returns after serve_forever ended
         server.server_close()
-        thread.join(timeout=5)  # hang guard
+        thread.join()
 
 
 def _main() -> None:

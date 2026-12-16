@@ -48,7 +48,7 @@ Probe WebGPU in every mode, and run the self-tests:
 .venv/bin/python -m pytest tests/headless
 ```
 
-Both screenshot commands print pixel statistics as JSON. The notebook command also prints what WebGPU offers inside the JupyterLab page and JupyterLab's Content-Security-Policy. Common options are `--wait-for` (a CSS selector or a JavaScript predicate such as `"() => window.ready === true"`), `--nonblank` (a selector whose elements must all be non-blank), `--mode`, `--viewport 1280x800`, `--scale 2`, `--settle` and `--timeout`. The notebook command adds `--frontend lab|notebook`, `--theme light|dark`, `--idle`, `--python` and `--env NAME=VALUE`.
+Both screenshot commands print pixel statistics as JSON. The notebook command also prints what WebGPU offers inside the JupyterLab page and JupyterLab's Content-Security-Policy. Common options are `--wait-for` (a CSS selector or a JavaScript predicate such as `"() => window.ready === true"`), `--nonblank` (a selector whose elements must all be non-blank), `--mode`, `--viewport 1280x800`, `--scale 2`, `--settle` and `--timeout`. Without `--timeout`, a command waits for its conditions with no time limit. The notebook command adds `--frontend lab|notebook`, `--theme light|dark`, `--idle`, `--python` and `--env NAME=VALUE`.
 
 ## Python API
 
@@ -70,13 +70,14 @@ A test that needs more than one screenshot uses the session:
 with notebook_session(notebook_path, env={"STEPS": "500"}) as nb:
     nb.wait(nonblank="caliper-view canvas")
     first = nb.page.locator("caliper-view canvas").screenshot()
-    nb.page.wait_for_timeout(500)
+    snapshots_pass(nb.page, "loss", 3)        # three more snapshots arrive (tests/headless/views.py)
+    drawn(nb.page, "loss")
     second = nb.page.locator("caliper-view canvas").screenshot()
     assert png_difference(first, second) > 0.05
     nb.screenshot(out_dir / "demo.png", outputs=True)
 ```
 
-`NotebookSession.wait()` fails at once with `NotebookCellError` when a cell raises. `wait(idle=True)` waits until every cell has run. `session.server.root` is the server's root folder, which is also the kernel's working folder, so a test can read files the notebook wrote or create a file the notebook polls for.
+`NotebookSession.wait()` fails at once with `NotebookCellError` when a cell raises, and with an error when the kernel dies. A test waits for the event that it needs and gives no time limit. `wait(idle=True)` waits until every cell has run. `session.server.root` is the server's root folder, which is also the kernel's working folder, so a test can read files the notebook wrote or create a file the notebook polls for.
 
 Playwright's CSS selectors search open shadow roots, so `"caliper-view canvas"` finds a canvas inside the element's shadow root. Closed shadow roots cannot be searched. JavaScript predicates can call `__caliperHarness.deepQueryAll(selector)`, which searches open shadow roots too. It matches the selector inside each root separately, so `deepQueryAll('canvas')` finds a canvas inside a shadow root, while `deepQueryAll('caliper-view canvas')` does not.
 
