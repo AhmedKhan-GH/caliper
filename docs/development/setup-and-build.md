@@ -185,7 +185,9 @@ sudo apt-get install build-essential cmake ninja-build git pkg-config \
   libsecret-1-dev
 ```
 
-The agent key store uses the headers of libsecret 0.19 or later from `libsecret-1-dev`. The app loads libsecret at run time when the system has it. Configure with `-DCALIPER_WITH_SECRET_SERVICE=OFF` to build without libsecret, and the app then keeps no key. The key store tests also need `gnome-keyring` and `dbus-daemon`, and CTest skips them without these packages.
+The agent key store uses the headers of libsecret 0.19 or later from `libsecret-1-dev`. The app loads libsecret at run time when the system has it. Configure with `-DCALIPER_WITH_SECRET_SERVICE=OFF` to build without libsecret, and the app then keeps no key.
+
+Only the `builder_agent_secret_service` test needs the `gnome-keyring` and `dbus-daemon` packages. If either daemon is missing at configuration time, CTest reports this test as skipped. With `CALIPER_WITH_SECRET_SERVICE=OFF`, CMake omits this test. The `builder_agent` tests run in both builds.
 
 Install Rust and `uv` and make both tools available on your path. Create a Python 3.12 environment after you initialize the submodules on a fresh checkout.
 

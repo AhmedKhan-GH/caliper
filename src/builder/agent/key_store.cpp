@@ -80,6 +80,9 @@ protected:
     static Error unsupported() {
 #ifdef _WIN32
         return {caliper_codes::kKeystoreUnsupported, "Keeping a key in the Windows Credential Manager is planned but not built yet."};
+#elif defined(__linux__) && !defined(__ANDROID__)
+        return {caliper_codes::kKeystoreUnsupported,
+                "This build of Caliper disables the Secret Service key store."};
 #else
         return {caliper_codes::kKeystoreUnsupported, "This system has no credential store that Caliper supports yet."};
 #endif

@@ -85,9 +85,9 @@ Each provider keeps its own key, thus an OpenAI key leaves your Claude key uncha
 
 The app stores each key in the macOS Keychain under the service `caliper.agent-keys`. Your Mac must stay unlocked to read it, and the app never synchronizes it to other devices. Each item uses the preset name (`anthropic`, `openai`, `gemini`, or `openrouter`), or the address for a Custom server. The app never writes a key to a file, log, workspace, or journal. When the app starts Caliper AI, it passes the key in the process environment, and the agent sends it only to the provider endpoint.
 
-On Linux, the app stores each key in the Secret Service of the desktop, for example GNOME Keyring. The item has the same service, account and label as on the Mac. The desktop asks for the keyring password when the keyring is locked.
+On Linux, Caliper needs libsecret 0.19 or later and a desktop Secret Service to save a key. The item has the same service, account and label as on the Mac. If the keyring is locked, the desktop can ask you to unlock it.
 
-The Keychain controls access for each app, but the Secret Service does not. Thus any program of the same user can read the item while the keyring is unlocked. GNOME keeps the login keyring unlocked for the whole session. The app needs libsecret 0.19 or later and a Secret Service, and without them it cannot save a key.
+The macOS Keychain controls access for each app. On Linux, the Secret Service provider decides which apps can read a key. With GNOME Keyring, other apps with your user privileges can read the key while the keyring is unlocked. By default, KeePassXC asks for your permission before it gives an app access to a key.
 
 ## Model Choice
 
