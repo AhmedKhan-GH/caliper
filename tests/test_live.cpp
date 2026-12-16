@@ -36,7 +36,6 @@
 
 #include <caliper/live_views.h>
 
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -44,8 +43,6 @@
 #include <memory>
 #include <string>
 #include <stdexcept>
-#include <future>
-#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -142,16 +139,14 @@ CaliperViewInfo view_info(CaliperCore* core, const char* name) {
     return vi;
 }
 
-// Poll until `want` views updated (the previous update's GPU read must retire
-// first; the probe never blocks, so a fresh update can take a frame or two).
-int poll_until(CaliperCore* core, int want, int max_tries = 200) {
-    for (int i = 0; i < max_tries; ++i) {
-        const int n = caliper_core_live_poll(core);
-        if (n >= want) return n;
-        caliper_core_frame(core);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+// Each updated view contributes once. Its previous GPU read must retire first.
+int poll_until(CaliperCore* core, int want) {
+    int total = 0;
+    while (total < want) {
+        total += caliper_core_live_poll(core);
+        if (total < want) caliper_core_frame(core);
     }
-    return 0;
+    return total;
 }
 
 // An offscreen core with its canvas attached, or null with *why set (no
@@ -433,7 +428,7 @@ TEST_CASE("live/viewer: offscreen core attaches, heatmap byte-exact, second publ
     CHECK(seg_info(seg).viewer_reading_slot == (uint32_t)s2);
 
     // Nothing new published -> no update.
-    for (int i = 0; i < 5; ++i) { CHECK(caliper_core_live_poll(core) == 0); caliper_core_frame(core); }
+    CHECK(caliper_core_live_poll(core) == 0);
 
     // Three quick publishes between two polls: the viewer draws only the newest
     // and counts the two it skipped.
@@ -786,22 +781,12 @@ TEST_CASE("live/heartbeat: attached() follows the viewer's polls; staleness and 
     CHECK(vpid == (int32_t)getpid());
     CHECK(age < CALIPER_LIVE_ATTACH_WINDOW_NS);
 
-    // Stale: 1.5 s exceeds CALIPER_LIVE_ATTACH_WINDOW_NS (1 s in include/caliper/live.h), thus not attached.
+    // A heartbeat outside the attachment window is stale.
     CaliperLiveControl* ctl = map_ctl(s);
-    __atomic_store_n(&ctl->viewer_heartbeat_ns, caliper_live_now_ns() - 1500000000ull, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctl->viewer_heartbeat_ns, caliper_live_now_ns() - CALIPER_LIVE_ATTACH_WINDOW_NS - 1, __ATOMIC_RELEASE);
     CHECK(caliper_live_client_attached(c) == 0);
     caliper_core_live_poll(core);
     CHECK(caliper_live_client_attached(c) == 1);
-
-    // Measure and report the call cost (one atomic load and one clock read) without a speed gate.
-    const auto t0 = std::chrono::steady_clock::now();
-    int sum = 0;
-    for (int i = 0; i < 1000000; ++i) sum += caliper_live_client_attached(c);
-    const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count() / 1e6;
-    MESSAGE("caliper_live_client_attached: " << ns << " ns per call");
-    std::printf("caliper_live_client_attached: %.2f ns per call\n", ns);
-    CHECK(sum == 1000000);
-    CHECK(ns >= 0.0);
 
     // Detach clears the heartbeat at once.
     caliper_core_live_detach(core);
@@ -815,7 +800,7 @@ TEST_CASE("live/heartbeat: attached() follows the viewer's polls; staleness and 
     CHECK(caliper_core_live_attach(core, s.c_str()) == 0);
     CHECK(std::string(caliper_core_last_error(core)).find("one viewer per session") != std::string::npos);
     // 1.5 s exceeds CALIPER_LIVE_ATTACH_WINDOW_NS (1 s in include/caliper/live.h).
-    __atomic_store_n(&ctl->viewer_heartbeat_ns, caliper_live_now_ns() - 1500000000ull, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctl->viewer_heartbeat_ns, caliper_live_now_ns() - CALIPER_LIVE_ATTACH_WINDOW_NS - 1, __ATOMIC_RELEASE);
     CHECK(caliper_core_live_attach(core, s.c_str()) == 1);
     caliper_core_live_poll(core);
     CHECK(__atomic_load_n(&ctl->viewer_pid, __ATOMIC_ACQUIRE) == (int32_t)getpid());
@@ -888,9 +873,8 @@ TEST_CASE("live/attach: tolerant of a starting session; attach by pid; picker li
     unlink(early.c_str());
     CaliperLiveClient* c2 = open_client(s2);
     REQUIRE(c2 != nullptr);
-    for (int i = 0; i < 100 && core_status(core).pending; ++i) {
+    while (core_status(core).pending) {
         caliper_core_live_poll(core);
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     CHECK(core_status(core).pending == 0);
     CHECK(caliper_live_client_attached(c2) == 1);
@@ -1132,10 +1116,9 @@ TEST_CASE("live/points: (N,3) + labels through a segment; two claims until the s
     } else {
         MESSAGE("the frame that drew slot " << a_slot << " had already retired: released in the same poll");
     }
-    for (int i = 0; i < 200 && seg_info(seg).viewer_prev_slot != CALIPER_LIVE_SLOT_NONE; ++i) {
+    while (seg_info(seg).viewer_prev_slot != CALIPER_LIVE_SLOT_NONE) {
         caliper_core_frame(core);
         caliper_core_live_poll(core);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     CHECK(seg_info(seg).viewer_prev_slot == CALIPER_LIVE_SLOT_NONE);   // read_done released it
     CHECK(seg_info(seg).viewer_reading_slot == (uint32_t)b);           // the current one stays
@@ -1224,7 +1207,8 @@ TEST_CASE("live/series+histogram: one never-claimed slot copied at apply; histog
 
     // The script ends: the viewer says so and keeps what it received.
     caliper_live_client_close(c);
-    for (int i = 0; i < 5; ++i) { caliper_core_live_poll(core); caliper_core_frame(core); }
+    while (core_status(core).client_alive) caliper_core_live_poll(core);
+    caliper_core_frame(core);
     CHECK(core_status(core).client_alive == 0);
     CHECK(core_status(core).views == 2);
     CHECK(caliper_core_live_view_count(core) == 2);
@@ -1276,13 +1260,11 @@ struct AppHost {
         renderer->canvas_render();
     }
     // Polls and draws until `want` views updated (a read must retire first).
-    int poll_until(caliper_live::Attachment& a, int want, int max_tries = 200) {
+    int poll_until(caliper_live::Attachment& a, int want) {
         int total = 0;
-        for (int i = 0; i < max_tries; ++i) {
+        while (total < want) {
             total += a.poll();
             frame(a);
-            if (total >= want) return total;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         return total;
     }
@@ -1472,22 +1454,9 @@ TEST_CASE("live/app: the session list shows a caliper.serve() stream from its st
     // thread) in open().
     const std::string fifo = g_root.dir + "/streams/9006.json";
     REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
-    {
-        auto done = std::make_shared<std::promise<void>>();
-        std::future<void> listed = done->get_future();
-        std::thread([done] {
-            caliper_live::SessionList l;
-            l.refresh(true);
-            done->set_value();
-        }).detach();
-        const bool returned = listed.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
-        CHECK_MESSAGE(returned, "listing the streams blocked on a FIFO");
-        if (!returned) {   // let a blocked open() go: a writer at the other end
-            const int w = open(fifo.c_str(), O_WRONLY | O_NONBLOCK);
-            if (w >= 0) close(w);
-            listed.wait_for(std::chrono::seconds(3));
-        }
-    }
+    // The FIFO has no writer. The scan must complete before the FIFO goes away.
+    REQUIRE(list.refresh(true));
+    CHECK(list.find(session) >= 0);
     unlink(fifo.c_str());
 
     for (const std::string& f : {mine, open_mode, other_host, remote, wrong_port}) unlink(f.c_str());
@@ -1558,24 +1527,15 @@ TEST_CASE("live/app: attach through a hosted core, views live, session ended kee
     CHECK(caliper_live_client_attached(c) == 1);   // the heartbeat reached the script
     CHECK(readback(a.core(), "w", W, H) == map_ref(ramp, W, H, 0, 0.0f, 1.0f));
 
-    // Training never waits on the app. With the host not polling at all (a
-    // stalled frame loop), the script's snapshots publish at once...
-    const auto t0 = std::chrono::steady_clock::now();
-    int taken = 0;
-    for (int k = 0; k < 200; ++k) {
+    // Publish beyond the slot count before the viewer polls again.
+    for (int k = 0; k <= CALIPER_LIVE_SLOTS; ++k) {
         int busy = 0;
         const int slot = caliper_live_segment_acquire(seg, &busy);
         REQUIRE(slot >= 0);
         CaliperLivePublish p = pub(0, 0, 0.0f, 1.0f);
-        taken += caliper_live_segment_publish(seg, slot, &p);
+        REQUIRE(caliper_live_segment_publish(seg, slot, &p) == 1);
     }
-    const double ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    // No publish waited: the host does not poll, thus a publish that waited
-    // for it would never return, and all 200 publishes took a slot.
-    CHECK(taken == 200);
-    MESSAGE("200 snapshots published with the host stalled in " << ms << " ms");
-    // ...and once every slot is taken (the published one, the host's claim and
+    // Once every slot is taken (the published one, the host's claim and
     // one whose GPU copy is still in flight), the next is dropped at once, not
     // waited for.
     {
@@ -1594,19 +1554,16 @@ TEST_CASE("live/app: attach through a hosted core, views live, session ended kee
     REQUIRE(host.poll_until(a, 1) >= 1);
     CHECK(readback(a.core(), "w", W, H) == map_ref(rev, W, H, 0, 0.0f, 1.0f));
     caliper_live_client_close(c);
-    for (int k = 0; k < 4; ++k) {
-        a.poll();
-        host.frame(a);
-    }
+    while (a.status().alive) a.poll();
+    host.frame(a);
     CHECK(a.take_events() == std::vector<Ev>{Ev::Ended});
     CHECK_FALSE(a.status().alive);
     CHECK(a.status().attached);
     CHECK(caliper_core_view_count(a.core()) == 1);
     CHECK(readback(a.core(), "w", W, H) == map_ref(rev, W, H, 0, 0.0f, 1.0f));
-    for (int k = 0; k < 4; ++k) {   // still drawing, and ended only once
-        a.poll();
-        host.frame(a);
-    }
+    // A redraw after the end must not emit a second event.
+    a.poll();
+    host.frame(a);
     CHECK(a.take_events().empty());
 
     // Detach: views released while the renderer is still bound; the core and

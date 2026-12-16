@@ -230,7 +230,7 @@ public:
             }
             const auto* v = core ? caliper_live_views::find(core, s.a.c_str()) : nullptr;
             const auto* scene = drawn_scene(v);
-            if (!scene) return;
+            if (!scene || !scene->has_current_picture()) return;
             do {
                 if (!scene->tree().find(path)) return;
             } while (paths >> path);
@@ -251,18 +251,19 @@ public:
                 fail("scene-changed needs a new where after scene '" + view + "' reopened");
                 return;
             }
-            // The app applies messages before feed() and draws the views afterward.
-            // Track the last render seen while the view still has the old data.
-            if (v->updates == before->second.updates) before->second.generation = scene->generation();
-            else if (scene->generation() != before->second.generation) next("scene-changed " + view);
+            if (v->scene_drawn_updates > before->second.updates && scene->has_current_picture())
+                next("scene-changed " + view);
             return;
         }
         if (s.verb == "where") {
             const std::string view = s.a + (s.b.empty() ? "" : " " + s.b);
             const caliper_live_views::View* v = core ? caliper_live_views::find(core, view.c_str()) : nullptr;
             if (!v || !v->geo_valid || v->updates == 0) return;
-            if (const auto* scene = caliper_live_views::scene_view(*v))
-                scene_where_[view] = {scene->serial(), v->updates, scene->generation()};
+            if (v->kind == caliper_live_views::kKindScene) {
+                const auto* scene = drawn_scene(v);
+                if (!scene || !v->scene_drawn_updates) return;
+                scene_where_[view] = {scene->serial(), v->scene_drawn_updates};
+            }
             char buf[160];
             std::snprintf(buf, sizeof buf, "where %s area %.2f %.2f %.2f %.2f scale %.3f", view.c_str(), v->geo_area[0],
                           v->geo_area[1], v->geo_area[2], v->geo_area[3], io.DisplayFramebufferScale.x);
@@ -320,7 +321,7 @@ public:
         }
         if (s.verb == "pick" || s.verb == "hover" || s.verb == "rect") {
             // The view's name is one word here; the fractions follow it.
-            const auto* v = core ? caliper_live_views::find(core, s.a.c_str()) : nullptr;
+            auto* v = core ? caliper_live_views::find(core, s.a.c_str()) : nullptr;
             if (phase_ == 0) {
                 if (!v || !v->geo_valid || v->geo_area[2] < 8.0f || v->geo_area[3] < 8.0f) return;
                 std::stringstream fr(s.b);
@@ -349,16 +350,30 @@ public:
             }
             if (s.verb == "pick") {
                 if (!v) return;
+                using caliper_scene::PickResult;
                 const bool scene = v->kind == caliper_live_views::kKindScene;
                 if (phase_ == 1) {
                     io.AddMouseButtonEvent(0, true);
                     phase_ = 2;
                 } else if (phase_ == 2) {
                     if (!io.MouseDown[0] || (scene && !v->gesture.down)) return;
+                    if (scene) {
+                        v->scene_retry_click = true;
+                        if (v->scene_click != PickResult::Pending) v->scene_click = PickResult::None;
+                    }
                     io.AddMouseButtonEvent(0, false);
                     phase_ = 3;
-                } else if (!io.MouseDown[0] && (!scene || (!v->gesture.down && !v->scene_click))) {
-                    // The scene can finish the readback in the same draw that takes the release.
+                } else if (!io.MouseDown[0]) {
+                    if (scene) {
+                        const auto result = v->scene_click;
+                        if (v->gesture.down || result == PickResult::Pending || result == PickResult::Dropped) return;
+                        v->scene_retry_click = false;
+                        if (result != PickResult::Hit) {
+                            fail("pick in " + s.a + " at " + where() +
+                                 (result == PickResult::Miss ? " missed" : " could not start a readback"));
+                            return;
+                        }
+                    }
                     next("pick in " + s.a + " at " + where());
                 }
                 return;
@@ -391,15 +406,13 @@ private:
         std::string verb, a, b;
     };
     struct SceneWhere {
-        uint64_t serial, updates, generation;
+        uint64_t serial, updates;
     };
 
     static const caliper_live_views::SceneView* drawn_scene(const caliper_live_views::View* v) {
         if (!v || !v->geo_valid) return nullptr;
         const auto* scene = caliper_live_views::scene_view(*v);
-        if (!scene || scene->generation() == 0 || !scene->has_target() || !scene->width() || !scene->height())
-            return nullptr;
-        return scene;
+        return scene && scene->has_complete_picture() ? scene : nullptr;
     }
 
     // A drag across a scene panel of the blueprint page: phase 0 places the pointer, 1 presses,

@@ -122,8 +122,7 @@ def run(a):
         for s in steps:
             name = s["step"]
             if "capture" in s:
-                aout.wait_for(r"^\[ui\] panel world draws its scene$", "the world panel drew its scene",
-                              refused="[ui] stopped")
+                gp.wait_scene(aout, "world")
                 r = mcp.call("capture_frame", {})
                 if r.get("isError"):
                     raise Fail(f"{name}: capture_frame failed: {r}")
