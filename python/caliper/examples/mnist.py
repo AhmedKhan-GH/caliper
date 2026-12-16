@@ -637,7 +637,9 @@ def main(argv: list[str] | None = None) -> int:
     startup_versions = {}
     previous_server = caliper._server
     try:
-        if sys.platform == "linux" and device.type == "cuda" and args.mode == "app" and managed is not None:
+        # The model runner starts a managed run in the default mode none, and the demo uses the mode app. Both
+        # modes train on this thread, which owns the CUDA storage that the app's programs import.
+        if sys.platform == "linux" and device.type == "cuda" and args.mode in ("none", "app") and managed is not None:
             # The offered Class Separation logits keep their initial values until the first subscriber.
             probe_buffers = _cuda_probe_copies(publications)
         _publish_many(probe_buffers if probe_buffers is not None else publications, versions=startup_versions)
