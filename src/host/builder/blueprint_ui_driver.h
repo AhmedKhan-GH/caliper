@@ -285,8 +285,10 @@ public:
     // Whether no press of a step waits for its release in the next frame.
     bool released() const { return held_keys_.empty() && !mouse_down_ && !right_down_; }
     bool quit() const { return quit_; }
+    bool records_pen() const {
+        return std::any_of(steps_.begin(), steps_.end(), [](const auto& step) { return step.verb == "pen"; });
+    }
     const std::string& pen_phase() const { return pen_phase_; }
-    const std::string& shots() const { return shots_; }
     const std::string& error() const { return error_; }
     std::vector<std::string> take_log() {
         std::vector<std::string> out;
