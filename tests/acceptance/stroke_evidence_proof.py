@@ -381,10 +381,15 @@ def pooled(values, width):
                  for y in range(0, len(values), 2 * width) for i in range(y, y + width, 2))
 
 
+def f32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
 def cell_centers(start, span, tiles, side, scale):
     # draw_rgba_image rounds small image edges in window points before
     # rasterization. A collapsed source cell has no observable pixel.
-    edges = [math.floor(start + i * span / (tiles * side) + 0.5) for i in range(tiles * side + 1)]
+    step = f32((f32(start + span) - f32(start)) / (tiles * side))
+    edges = [math.floor(f32(f32(start) + f32(i * step)) + 0.5) for i in range(tiles * side + 1)]
     for i, (a, b) in enumerate(zip(edges, edges[1:])):
         pixel = int((a + b) * scale / 2)
         center = (pixel + 0.5) / scale
@@ -479,26 +484,30 @@ def bar_pixels(image, frame, name, rect, values):
                 height = -value / neg * max(8, h - row - zero)
                 first = zero
                 fill, alpha = SERIES[0], 210
-            last = first + max(1.5, height)
+            height = max(1.5, height)
         else:
             slot = (w - 2 * space_2) / 10
             center = space_2 + (i + 0.5) * slot - space_1 / 2
-            first, last = end - value * (end - start), end
+            height = value * (end - start)
+            first = end - height
             fill, alpha = THEME["bronze"] if i == top else SERIES[i], 255
+        # l_canvas_rect_filled casts the origin and height separately.
+        # clean_contour_for_fill drops coincident vertices (kDupSq).
+        last = f32(y + f32(f32(first) + f32(height))) - y
+        first = f32(y + f32(first)) - y
+        collapsed = (last - first)**2 <= 1e-10
         px = int((x + center) * sx)
         for py in range(math.ceil((y + start) * sy - 0.5), math.ceil((y + end) * sy - 0.5)):
             at = (py + 0.5) / sy - y
             if dense and abs(at - zero) <= 1:
                 pixels.append(None)
                 continue
-            # emit_fill adds a one-point outer AA fringe to each edge.
-            # Only the flat interior and unobscured background are marks.
+            # emit_fill fades only alpha across a one-point outer fringe.
+            # Even a subpixel change can move this edge. Bound a noninteger
+            # BGRA8 blend by its adjacent bytes. Opaque marks must be exact.
             distance = max(first - at, at - last)
-            if 0 < distance < 1:
-                pixels.append(None)
-                continue
-            expected = background if distance >= 1 else tuple(
-                (fg * alpha + bg * (255 - alpha)) / 255 for fg, bg in zip(fill, background))
+            opacity = 0 if collapsed else alpha * max(0, min(1, 1 - distance))
+            expected = tuple((fg * opacity + bg * (255 - opacity)) / 255 for fg, bg in zip(fill, background))
             got = image.getpixel((px, py))
             if any(not math.floor(v) <= c <= math.ceil(v) for c, v in zip(got, expected)):
                 raise ProofError(f"frame {frame['frame']}: {name} class {i} differs at ({px}, {py})")
