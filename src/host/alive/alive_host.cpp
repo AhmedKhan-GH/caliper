@@ -633,6 +633,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     }
 
     if (!is_remote_stream && !eff_load_log_path.empty() &&
+        !launch_log_.first_step_arrived() &&
         (launch_log_.has_launch() || in.app_launch_inflight || managed_starting_or_live)) {
         launch_log_.poll_load_log_file(eff_load_log_path, steady_now);
     }
@@ -1191,6 +1192,10 @@ void AliveHost::draw_tab_loss_tooltip(std::string_view tab_id, bool is_selected)
 AliveHost& alive_host() {
     static AliveHost host;
     return host;
+}
+
+void set_host_build_mode(bool build_mode) {
+    alive_host().set_build_mode(build_mode);
 }
 
 void draw_host_header_alive_items(float right_edge_x, std::map<std::string, ImRect>* items) {

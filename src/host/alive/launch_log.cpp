@@ -378,6 +378,12 @@ bool LaunchLog::ingest_tsv_line(std::string_view line) {
     }
     if (start_ns <= 0 || end_ns < start_ns) return false;
 
+    if (first_step_arrived_) {
+        // Well-formed post-first-step M27 row (e.g. later WGSL compile/install/warmup during the run):
+        // keep the completed launch record immutable while still reporting a valid 7-column TSV row.
+        return true;
+    }
+
     note_timestamp(start_ns);
 
     if (stage_name == "launch.python") {

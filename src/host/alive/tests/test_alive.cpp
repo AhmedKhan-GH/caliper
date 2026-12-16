@@ -3128,3 +3128,178 @@ TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and w
     CHECK(ui.errors.empty());
     host.reset();
 }
+
+TEST_CASE("AliveHost: launch.tsv freezes after first step and mid-frame set_host_build_mode sync") {
+    AliveHost& host = alive_host();
+    host.reset();
+
+    caliper_host::DeviceInfo mac_dev;
+    mac_dev.kind = CALIPER_DEV_METAL;
+    mac_dev.name = "Apple M4 Max";
+
+    const fs::path tmp = fresh_test_dir("alive-host-launch-tsv-freeze");
+    const fs::path launch_tsv = tmp / "launch.tsv";
+
+    // 1. Same-chunk and subsequent-poll launch.tsv immutability after launch.first_step.
+    // Launch spans 10.0 s .. 15.0 s (5.0 s total); post-step rows arrive +300 s later
+    // inside the very same initial chunk with new WGSL program IDs.
+    const std::string initial_tsv =
+        "launch.python\tready\t10000000000\t10500000000\t-1\t700\t1\n"
+        "launch.device_warmup\tmps\t11000000000\t12500000000\t-1\t700\t1\n"
+        "run.compile\tprog_initial\t13000000000\t13500000000\t-1\t700\t1\n"
+        "run.install\tprog_initial\t13500000000\t14000000000\t-1\t700\t1\n"
+        "launch.first_step\tstep=1\t14500000000\t15000000000\t1\t700\t1\n"
+        "run.warmup\tmps\t315000000000\t315500000000\t42\t700\t1\n"
+        "run.compile\tprog_late_a\t315500000000\t316000000000\t42\t700\t1\n"
+        "run.install\tprog_late_a\t316000000000\t316500000000\t42\t700\t1\n"
+        "run.inventory\tprog_late_a,prog_late_b\t316500000000\t317000000000\t42\t700\t1\n";
+    write_bytes(launch_tsv, initial_tsv);
+
+    AliveHostFrameInput tsv_in;
+    tsv_in.steady_now_ns = 15 * kNsPerSec;
+    tsv_in.wall_now_ns = 1'765'000'000LL * kNsPerSec;
+    tsv_in.renderer_name = "metal";
+    tsv_in.device = &mac_dev;
+    tsv_in.workspace_dir = (tmp / "ws-tsv").u8string();
+    tsv_in.app_launch_inflight = false;
+    tsv_in.managed_run_id = "run-tsv-freeze-1";
+    tsv_in.managed_run_state = "running";
+    tsv_in.load_log_path = launch_tsv.u8string();
+    tsv_in.attached = true;
+    tsv_in.producer_alive = true;
+    tsv_in.live_run_state = "running";
+    tsv_in.live_step = 1;
+    tsv_in.live_views = {ObservedLiveView{"loss", 1, 1, 0, std::nullopt}};
+    host.sync(tsv_in);
+
+    REQUIRE(host.launch_log().has_launch());
+    REQUIRE(host.launch_log().first_step_arrived());
+    REQUIRE(host.launch_log().complete());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().launch_start_ns() == 10'000'000'000LL);
+    CHECK(host.launch_log().total_elapsed_seconds(320 * kNsPerSec) == doctest::Approx(5.0));
+    CHECK(host.launch_log().one_line_summary(320 * kNsPerSec) == "First step ready \xC2\xB7 5.0 s");
+
+    const LaunchStageEntry& warmup_s1 = host.launch_log().stage(LaunchStageKey::device_warmup);
+    CHECK(warmup_s1.state == LaunchStageState::done);
+    CHECK(warmup_s1.detail.empty());
+    CHECK(warmup_s1.start_ns == 11'000'000'000LL);
+    CHECK(warmup_s1.end_ns == 12'500'000'000LL);
+
+    const LaunchStageEntry& gpu_s1 = host.launch_log().stage(LaunchStageKey::gpu_programs);
+    CHECK(gpu_s1.state == LaunchStageState::done);
+    CHECK(gpu_s1.detail == "1 program");
+    CHECK(gpu_s1.start_ns == 13'000'000'000LL);
+    CHECK(gpu_s1.end_ns == 14'000'000'000LL);
+
+    const LaunchStageEntry& first_step_s1 = host.launch_log().stage(LaunchStageKey::first_step);
+    CHECK(first_step_s1.state == LaunchStageState::done);
+    CHECK(first_step_s1.detail == "step 1");
+    CHECK(first_step_s1.start_ns == 14'500'000'000LL);
+    CHECK(first_step_s1.end_ns == 15'000'000'000LL);
+
+    const auto frozen_stages = host.launch_log().stages();
+    const std::uint64_t frozen_offset = host.launch_log().file_offset();
+    CHECK(frozen_offset == initial_tsv.size());
+
+    // Append additional post-step rows and run a subsequent AliveHost::sync frame.
+    append_bytes(launch_tsv,
+                 "run.warmup\tmps\t615000000000\t615500000000\t99\t700\t1\n"
+                 "run.compile\tprog_late_c\t615500000000\t616000000000\t99\t700\t1\n"
+                 "run.install\tprog_late_c\t616000000000\t616500000000\t99\t700\t1\n"
+                 "run.inventory\tprog_late_c,prog_late_d\t616500000000\t617000000000\t99\t700\t1\n");
+
+    tsv_in.steady_now_ns = 620 * kNsPerSec;
+    tsv_in.wall_now_ns += 605 * kNsPerSec;
+    tsv_in.live_step = 99;
+    tsv_in.live_views = {ObservedLiveView{"loss", 99, 99, 0, std::nullopt}};
+    host.sync(tsv_in);
+
+    // AliveHost::sync must not poll launch.tsv again once first_step_arrived() is true.
+    CHECK(host.launch_log().file_offset() == frozen_offset);
+    CHECK(host.launch_log().launch_start_ns() == 10'000'000'000LL);
+    CHECK(host.launch_log().total_elapsed_seconds(620 * kNsPerSec) == doctest::Approx(5.0));
+    CHECK(host.launch_log().one_line_summary(620 * kNsPerSec) == "First step ready \xC2\xB7 5.0 s");
+    for (std::size_t i = 0; i < LaunchLog::kStageCount; ++i) {
+        CHECK(host.launch_log().stages()[i].state == frozen_stages[i].state);
+        CHECK(host.launch_log().stages()[i].label == frozen_stages[i].label);
+        CHECK(host.launch_log().stages()[i].detail == frozen_stages[i].detail);
+        CHECK(host.launch_log().stages()[i].start_ns == frozen_stages[i].start_ns);
+        CHECK(host.launch_log().stages()[i].end_ns == frozen_stages[i].end_ns);
+    }
+
+    // Direct ingest_tsv_line after first_step_arrived still returns true for well-formed 7-column rows
+    // without mutating launch_start_ns or any stage.
+    CHECK(host.launch_log().ingest_tsv_line("run.compile\tprog_late_e\t5000000000\t5500000000\t100\t700\t1"));
+    CHECK(host.launch_log().launch_start_ns() == 10'000'000'000LL);
+    CHECK(host.launch_log().total_elapsed_seconds(620 * kNsPerSec) == doctest::Approx(5.0));
+    for (std::size_t i = 0; i < LaunchLog::kStageCount; ++i) {
+        CHECK(host.launch_log().stages()[i].state == frozen_stages[i].state);
+        CHECK(host.launch_log().stages()[i].label == frozen_stages[i].label);
+        CHECK(host.launch_log().stages()[i].detail == frozen_stages[i].detail);
+        CHECK(host.launch_log().stages()[i].start_ns == frozen_stages[i].start_ns);
+        CHECK(host.launch_log().stages()[i].end_ns == frozen_stages[i].end_ns);
+    }
+
+    // 2. Mid-frame set_host_build_mode(true/false) after AliveHost::sync (bar:build click in BlueprintPage::draw).
+    host.reset();
+    HeadlessImGuiHarness ui;
+    const ImRect work_area(ImVec2(0.0f, 48.0f), ImVec2(1280.0f, 770.0f));
+
+    AliveHostFrameInput build_in;
+    build_in.steady_now_ns = 20 * kNsPerSec;
+    build_in.wall_now_ns = 1'765'000'020LL * kNsPerSec;
+    build_in.renderer_name = "metal";
+    build_in.device = &mac_dev;
+    build_in.workspace_dir = (tmp / "ws-midframe").u8string();
+    build_in.build_mode = false;
+    build_in.app_launch_inflight = true;
+    build_in.managed_run_id = "run-midframe-build-1";
+    build_in.managed_run_state = "starting";
+    build_in.attached = true;
+    build_in.live_pending = true;
+    build_in.producer_alive = false;
+    host.sync(build_in);
+
+    REQUIRE(host.launch_log().has_launch());
+    REQUIRE(host.launch_log().should_show_content_bar());
+    CHECK_FALSE(host.build_mode());
+
+    // Enter Build Mode mid-frame after AliveHost::sync: zero vertices and zero alive:launch-details items.
+    set_host_build_mode(true);
+    CHECK(host.build_mode());
+    std::map<std::string, ImRect> enter_build_items;
+    ui.frame([&]() {
+        draw_host_launch_log_overlay(work_area, &enter_build_items);
+    });
+    CHECK(enter_build_items.empty());
+    CHECK(enter_build_items.count("alive:launch-details") == 0);
+    REQUIRE(ImGui::GetDrawData() != nullptr);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount == 0);
+
+    // Sync with build_mode=true, then exit Build Mode mid-frame: immediate same-frame overlay restoration.
+    build_in.steady_now_ns = 21 * kNsPerSec;
+    build_in.wall_now_ns += 1 * kNsPerSec;
+    build_in.build_mode = true;
+    host.sync(build_in);
+    CHECK(host.build_mode());
+
+    set_host_build_mode(false);
+    CHECK_FALSE(host.build_mode());
+    std::map<std::string, ImRect> exit_build_items;
+    ui.frame([&]() {
+        draw_host_launch_log_overlay(work_area, &exit_build_items);
+    });
+    REQUIRE(exit_build_items.count("alive:launch-details") == 1);
+    const ImRect& restored_bb = exit_build_items.at("alive:launch-details");
+    CHECK(restored_bb.GetWidth() > 0.0f);
+    CHECK(restored_bb.GetHeight() > 0.0f);
+    REQUIRE(ImGui::GetDrawData() != nullptr);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+
+    CHECK(ui.errors.empty());
+    host.reset();
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}

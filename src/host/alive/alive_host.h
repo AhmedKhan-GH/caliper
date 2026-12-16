@@ -107,6 +107,8 @@ public:
     void reset();
 
     bool has_synced() const { return has_synced_; }
+    void set_build_mode(bool build_mode) { build_mode_ = build_mode; }
+    bool build_mode() const { return build_mode_; }
     std::int64_t steady_now_ns() const { return last_steady_now_ns_; }
     std::int64_t wall_now_ns() const { return last_wall_now_ns_; }
 
@@ -189,6 +191,7 @@ private:
 
 AliveHost& alive_host();
 
+void set_host_build_mode(bool build_mode);
 void draw_host_header_alive_items(float right_edge_x, std::map<std::string, ImRect>* items = nullptr);
 void draw_host_alive_status_items(std::map<std::string, ImRect>* items = nullptr);
 void draw_host_launch_log_overlay(const ImRect& work_area, std::map<std::string, ImRect>* items = nullptr);
@@ -211,6 +214,7 @@ struct TabMark {
     std::string loss_tooltip;
 };
 
+inline void set_host_build_mode(bool) {}
 inline void draw_host_header_alive_items(float, std::map<std::string, ImRect>* = nullptr) {}
 inline void draw_host_alive_status_items(std::map<std::string, ImRect>* = nullptr) {}
 inline void draw_host_launch_log_overlay(const ImRect&, std::map<std::string, ImRect>* = nullptr) {}

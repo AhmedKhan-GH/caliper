@@ -1517,11 +1517,14 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         im.new_instrument();
     im.draw_blueprint();
-    const ImRect overlay_area =
-        (im.launch_overlay_area.GetWidth() > 0.0f && im.launch_overlay_area.GetHeight() > 0.0f)
-            ? im.launch_overlay_area
-            : work_area();
-    caliper_alive::draw_host_launch_log_overlay(overlay_area, &im.items);
+    caliper_alive::set_host_build_mode(im.building());
+    if (!im.building()) {
+        const ImRect overlay_area =
+            (im.launch_overlay_area.GetWidth() > 0.0f && im.launch_overlay_area.GetHeight() > 0.0f)
+                ? im.launch_overlay_area
+                : work_area();
+        caliper_alive::draw_host_launch_log_overlay(overlay_area, &im.items);
+    }
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
