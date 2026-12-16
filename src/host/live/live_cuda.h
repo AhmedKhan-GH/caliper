@@ -39,9 +39,10 @@ std::unique_ptr<Source> open_cuda_source(const std::string& session, const std::
 // valid until destruction, which drains unfinished work. Each read keeps its
 // claim and the reader lock until destruction, also after the source goes. A
 // failed drain pins the claim, both mappings and the lock for the rest of the
-// process.
+// process. A null read with an empty error means no newer snapshot was
+// available to claim. Retry on the next poll. Other failures set the error.
 using CudaSubmit = std::function<bool(const CudaSlot&, void* stream)>;
 std::unique_ptr<CudaRead> read_cuda(Source& source, uint64_t key, uint64_t after_seq,
-                                    void* stream, const CudaSubmit& submit);
+                                    void* stream, const CudaSubmit& submit, std::string* error = nullptr);
 
 }  // namespace caliper_live
