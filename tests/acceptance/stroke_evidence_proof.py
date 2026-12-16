@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
+import runpy
 import struct
+from typing import NamedTuple
 
 
 class ProofError(Exception):
@@ -16,6 +19,15 @@ DRAG_STEPS = 45
 DRAG_POINTS = ((0.24, 0.14), (0.78, 0.14), (0.44, 0.38))
 RELEASE_POINT = (0.33, 0.47)
 PANELS = ("draw_pad", "conv_layers", "pool_inspector", "dense_layers", "evidence")
+
+
+# Generated from the same map coefficients and Sternbild tokens as ui_vm.cpp.
+# Load the data file directly. The trace fixtures need no installed Caliper.
+_colors = runpy.run_path(str(Path(__file__).resolve().parents[2] / "python/caliper/_colors_gen.py"))
+THEME = _colors["THEME_TOKENS"]
+SERIES = _colors["HOUSE_PIGMENTS"] + _colors["CATEGORICAL_PALETTE"]
+LUT = {name: tuple(tuple(word.to_bytes(4, "little")[:3]) for word in _colors["COLORMAP_LUTS"][name])
+       for name in ("magma", "viridis", "greys")}
 
 
 def centered_ink(raw):
@@ -68,19 +80,46 @@ def has_tail_ink(edit):
                for row, value in enumerate(edit["raw"]))
 
 
-def check_ink_pixels(image, canvas, logical_size, raw):
-    """Compare raw pad cell centers to the frame after the pointer leaves."""
-    x, y, w, h = canvas
-    sx, sy = image.width / logical_size[0], image.height / logical_size[1]
-    for i, v in enumerate(raw):
+def canvas(image, frame, panel, name):
+    rect = frame["panels"][panel]["canvases"].get(name)
+    sx, sy = frame["scale"]
+    if rect:
+        x, y, w, h = rect
+        if (sx > 0 and sy > 0 and 0 <= x < x + w <= image.width / sx
+                and 0 <= y < y + h <= image.height / sy):
+            return rect
+    raise ProofError(f"frame {frame['frame']}: {panel}/{name} has no valid rendered bounds")
+
+
+def color(palette, fraction):
+    # evaluate_ui_colormap and decode_ui_image round halves up.
+    return LUT[palette][int(max(0, min(1, fraction)) * 255 + 0.5)]
+
+
+def check_ink_pixels(image, frame, held_digit=None):
+    """Digit Canvas 6 draws raw live ink and the centered digit on a held replay."""
+    x, y, w, h = canvas(image, frame, "draw_pad", "digit_pad")
+    sx, sy = frame["scale"]
+    ink = frame["raw"] if held_digit is None else held_digit
+    if len(ink) != PAD_SIDE**2 or not all(0 <= v <= 1 for v in ink):
+        raise ProofError("invalid displayed Digit Canvas values")
+    for i, v in enumerate(ink):
         row, col = divmod(i, PAD_SIDE)
-        # The center excludes cell edges, the grid, and the center crosshair.
-        px = int((x + (col + 0.5) * w / PAD_SIDE) * sx)
-        py = int((y + (row + 0.5) * h / PAD_SIDE) * sy)
-        got = image.getpixel((px, py))[:3]
-        expected = round(v * 255)
-        if max(abs(ch - expected) for ch in got) > 1:
-            raise ProofError(f"settled Digit Canvas cell ({col}, {row}) differs from raw ink")
+
+        def sample(dx, dy):
+            return image.getpixel((int((x + (col + dx) * w / PAD_SIDE) * sx),
+                                   int((y + (row + dy) * h / PAD_SIDE) * sy)))
+
+        expected = color("greys", v)
+        got = sample(0.5, 0.5)
+        if got == expected:
+            continue
+        # The brush ring is colored. If it covers the center, require an
+        # uncovered gray pixel in this cell, away from the grid and crosshair.
+        if (held_digit is None and len(set(got)) > 1 and
+                any(sample(dx, dy) == expected for dx in (0.25, 0.75) for dy in (0.25, 0.75))):
+            continue
+        raise ProofError(f"frame {frame['frame']}: Digit Canvas cell ({col}, {row}) differs from the ink")
 
 
 SLOTS = {
@@ -239,6 +278,16 @@ def close_values(got, want, tolerance=1e-6):
     )
 
 
+class Marks(NamedTuple):
+    probabilities: tuple
+    conv1: tuple
+    conv2: tuple
+    pool: tuple
+    zoom: tuple
+    logits: tuple
+    evidence: tuple
+
+
 def shown_values(frame, request, read):
     """Compare the exact values used by the five result regions."""
     params = {panel: frame["panels"][panel]["states"] for panel in PANELS}
@@ -248,36 +297,42 @@ def shown_values(frame, request, read):
             if params[panel].get(key) != expected:
                 raise ProofError(f"{panel}: unexpected visible {key}")
 
-    def tensor(panel, slot, count):
-        entry = panel_slots(frame, panel)[slot]
-        values = read(entry)
-        if len(values) != count or not all(math.isfinite(value) for value in values):
-            raise ProofError(f"{panel}/{slot}: invalid displayed tensor")
-        return values
+    square = request["square"]
+    if square not in (1, 3, 5, 6) or params["evidence"].get("square_size") != square:
+        raise ProofError("visible Square does not match the submitted occlusion request")
+    # The same shape and shared-role checks as finished_stock.stroke_evidence_result.
+    shapes = {
+        "eval_result": [1, 795], "eval_input": [28, 28], "eval_probs": [1, 10],
+        "eval_conv1": [32, 26, 26], "eval_conv2": [64, 24, 24], "eval_pool1": [64, 12, 12],
+        "eval_fc1_pre": [1, 128], "eval_fc1": [1, 128], "eval_fc2": [1, 10],
+        "eval_reply": [1 + (29 - square)**2, 12],
+    }
+    tensors = {}
+    for panel, names in SLOTS.items():
+        for name in names:
+            entry = panel_slots(frame, panel)[name]
+            if entry.get("shape") != shapes[name] or "offset" not in entry:
+                raise ProofError(f"{panel}/{name}: invalid or missing displayed tensor")
+            values = read(entry)
+            if len(values) != math.prod(shapes[name]) or not all(map(math.isfinite, values)):
+                raise ProofError(f"{panel}/{name}: invalid displayed tensor")
+            if tensors.setdefault(name, values) != values:
+                raise ProofError(f"{panel}/{name}: the displayed regions disagree on the tensor")
 
-    row = tensor("draw_pad", "eval_result", 795)
+    row = tensors["eval_result"]
     if row[0] != request["step"] or not close_values(row[1:785], request["input"]):
         raise ProofError("displayed classification has a different step or input")
-    if any(tensor(panel, "eval_result", 795) != row for panel in PANELS[1:]):
-        raise ProofError("the displayed regions disagree on the classification data")
-    if not close_values(tensor("draw_pad", "eval_input", 784), row[1:785]):
+    if not close_values(tensors["eval_input"], row[1:785]):
         raise ProofError("displayed input role disagrees with the classification digit")
     probs = row[785:]
     if (not all(0 <= p <= 1 for p in probs) or abs(sum(probs) - 1) > 1e-5 or
-            not close_values(probs, tensor("draw_pad", "eval_probs", 10), 1e-7)):
+            not close_values(probs, tensors["eval_probs"], 1e-7)):
         raise ProofError("displayed classification probabilities are invalid")
     target_choice = params["evidence"].get("target_class")
     if target_choice != -1:
         raise ProofError("the stock stroke must use the displayed prediction as its target")
     target = max(range(10), key=probs.__getitem__)
-    square = request["square"]
-    if square not in (1, 3, 5, 6) or params["evidence"].get("square_size") != square:
-        raise ProofError("visible Square does not match the submitted occlusion request")
-    side = 29 - square
-    entry = panel_slots(frame, "evidence")["eval_reply"]
-    if entry["shape"] != [1 + side**2, 12]:
-        raise ProofError("occlusion shape does not match visible Square")
-    evidence = tensor("evidence", "eval_reply", (1 + side**2) * 12)
+    evidence = tensors["eval_reply"]
     for i in range(0, len(evidence), 12):
         values = evidence[i + 2:i + 12]
         if evidence[i] != 1 or evidence[i + 1] != request["step"] or (
@@ -286,15 +341,14 @@ def shown_values(frame, request, read):
             raise ProofError("the displayed occlusion row has invalid tag, step or log probabilities")
     if not close_values(tuple(math.exp(value) for value in evidence[2:12]), probs, 1e-5):
         raise ProofError("the occlusion baseline differs from the displayed classification")
-    conv = tensor("conv_layers", "eval_conv1", 32 * 26**2)
-    zoom = tensor("pool_inspector", "eval_conv1", 32 * 26**2)[:26**2]
-    if zoom != conv[:26**2]:
-        raise ProofError("visible channel detail differs from the selected convolution channel")
-    return (
-        probs, conv, tensor("pool_inspector", "eval_pool1", 64 * 12**2), tuple(max(0, value) for value in zoom),
-        tensor("dense_layers", "eval_fc2", 10),
-        tuple(math.exp(value) for value in evidence[14 + target::12]),
+    conv1 = tensors["eval_conv1"]
+    digit = tuple(max(0, min(1, v * MNIST_STD + MNIST_MEAN)) for v in row[1:785])
+    marks = Marks(
+        probs, conv1, tensors["eval_conv2"], tensors["eval_pool1"],
+        tuple(max(0, value) for value in conv1[:26**2]), tensors["eval_fc2"],
+        tuple(min(1, math.exp(value)) for value in evidence[14 + target::12]),
     )
+    return marks, digit
 
 
 def motion_pair(samples, tail_start, last_move, press):
@@ -321,56 +375,171 @@ def pixels_changed(before, after):
     )
 
 
-def result_pixels(image, frame, square):
-    """Sample data marks in the exact renderer readback."""
-    scale_x, scale_y = frame["scale"]
+def pooled(values, width):
+    """conv_layer_maps/4 takes the positive maximum of each 2 by 2 block."""
+    return tuple(max(0, values[i], values[i + 1], values[i + width], values[i + width + 1])
+                 for y in range(0, len(values), 2 * width) for i in range(y, y + width, 2))
 
-    def crop(panel, name):
-        x, y, w, h = frame["panels"][panel]["canvases"][name]
-        rect = (round(x * scale_x), round(y * scale_y), round((x + w) * scale_x), round((y + h) * scale_y))
-        if not (0 <= rect[0] < rect[2] <= image.width and 0 <= rect[1] < rect[3] <= image.height):
-            raise ProofError(f"{panel}/{name} has no valid rendered bounds")
-        return image.crop(rect)
 
-    def mosaic(panel, name, columns, rows):
-        img = crop(panel, name)
-        # Interior samples avoid grid lines, channel outlines and the outer rule.
-        positions = (0.25, 0.375, 0.5, 0.625, 0.75)
-        return tuple(img.getpixel((int((col + dx) * img.width / columns),
-                                   int((row + dy) * img.height / rows)))
-                     for row in range(rows) for col in range(columns)
-                     for dy in positions for dx in positions)
+def cell_centers(start, span, tiles, side, scale):
+    # draw_rgba_image rounds small image edges in window points before
+    # rasterization. A collapsed source cell has no observable pixel.
+    edges = [math.floor(start + i * span / (tiles * side) + 0.5) for i in range(tiles * side + 1)]
+    for i, (a, b) in enumerate(zip(edges, edges[1:])):
+        pixel = int((a + b) * scale / 2)
+        center = (pixel + 0.5) / scale
+        tile = i // side
+        clearance = min(center - (start + tile * span / tiles),
+                        start + (tile + 1) * span / tiles - center)
+        yield pixel, clearance if a <= center < b else 0
 
-    def bars(panel, name, side, top, bottom):
-        img = crop(panel, name)
-        # The class labels sit below this crop. The digit, step and progress
-        # banner sit in a different canvas. For logits, remove the zero line
-        # wherever it spans the chart.
-        left = round(side * scale_x)
-        right = img.width - left
-        first_y, last_y = round(top * scale_y), img.height - round(bottom * scale_y)
-        if left >= right or first_y >= last_y:
-            raise ProofError(f"{panel}/{name} has no visible bar area")
-        signature = []
-        for y in range(first_y, last_y):
-            pixels = tuple(img.getpixel((x, y)) for x in range(left, right))
-            if panel == "dense_layers" and len(set(pixels)) == 1:
-                signature.append(None)
+
+def map_pixels(image, frame, name, rect, values, columns, rows, side, palette="magma"):
+    """Compare visible cells in channel order, independent of grid and outline pixels."""
+    x, y, w, h = rect
+    sx, sy = frame["scale"]
+    xs = list(cell_centers(x, w, columns, side, sx))
+    ys = list(cell_centers(y, h, rows, side, sy))
+    high = max(1e-5, max(values)) if palette == "magma" else 1
+    pixels = []
+    for channel in range(columns * rows):
+        row, col = divmod(channel, columns)
+        # VectorSurface strokes extend half their width plus half the AA
+        # fringe. The selected conv1 outline is inset one point, width two.
+        margin = 2.5 if name == "conv1_mosaic" and channel == 0 else 1
+        visible = False
+        for py, cy in ys[row * side:(row + 1) * side]:
+            for px, cx in xs[col * side:(col + 1) * side]:
+                if min(cx, cy) <= margin:
+                    pixels.append(None)
+                    continue
+                expected = color(palette, values[len(pixels)] / high)
+                got = image.getpixel((px, py))
+                if got != expected:
+                    raise ProofError(f"frame {frame['frame']}: {name} pixel ({px}, {py}) "
+                                     f"is {got}, expected {expected}")
+                pixels.append(got)
+                visible = True
+        if not visible:
+            raise ProofError(f"frame {frame['frame']}: {name} has no visible cells in channel {channel}")
+    return tuple(pixels)
+
+
+def evidence_pixels(image, frame, square, values, digit):
+    # stroke_evidence/3 normalizes the selected column *after* exponentiation.
+    # The flat case is the top of Viridis, even when the probability is low.
+    low, high = min(values), max(values)
+    span = high - low
+    normalized = [1 if span < 4 * 2**-23 else (v - low) / span for v in values]
+    x, y, w, h = canvas(image, frame, "evidence", "evidence")
+    side, offset = 29 - square, (square - 1) / 2
+    rect = x + offset * w / 28, y + offset * h / 28, side * w / 28, side * h / 28
+    x, y, w, h = canvas(image, frame, "evidence", "scale")
+    thumb = min(h * 0.3, w)
+    map_pixels(image, frame, "thumbnail", (x, y + h - thumb, thumb, thumb), digit, 1, 1, 28, "greys")
+    return map_pixels(image, frame, "evidence", rect, normalized, 1, 1, side, "viridis")
+
+
+def bar_pixels(image, frame, name, rect, values):
+    """Read every class down its center, including the blank part of its track."""
+    x, y, w, h = rect
+    sx, sy = frame["scale"]
+    top = max(range(10), key=values.__getitem__)
+    # Stock UiThemeTokens in window points. The class label is one small
+    # line high (VectorSurface::measure_text). No label enters a sample.
+    space_1, space_2, small, row = 4, 8, 13, 21
+    dense = name == "fc2_logits"
+    if dense:
+        # dense_layer_response/4 uses different scales on either side of zero.
+        pos, neg = max(0.5, max(values)), max(0.5, -min(values))
+        zero = space_2 + max(1, h - space_2 - row) * min(0.72, max(0.28, pos / (pos + neg)))
+        start, end = 1, h - 14
+        background = THEME["deep"]
+    else:
+        # Vertical class_bars in ui_host_modules.cpp. A uniform row reserves
+        # the badge strip only if the chart is tall enough for the badge.
+        start = space_2
+        inner = h - 2 * space_2
+        if max(values) - min(values) <= 1e-12 and inner >= small + 2 + max(small + 4, 16) + 4:
+            start += small + 2 + 4
+        end = h - space_2 - small - space_1
+        background = THEME["plate"]
+    if end <= start:
+        raise ProofError(f"{name} has no visible bar area")
+
+    pixels = []
+    for i, value in enumerate(values):
+        if dense:
+            center = 6 + (i + 0.5) * (w - 12) / 10
+            if value >= 0:
+                height = value / pos * max(8, zero - space_2)
+                first = zero - height
+                fill, alpha = (THEME["bronze"], 255) if i == top else (THEME["parchment"], 195)
             else:
-                signature.append(pixels)
-        return tuple(signature)
+                height = -value / neg * max(8, h - row - zero)
+                first = zero
+                fill, alpha = SERIES[0], 210
+            last = first + max(1.5, height)
+        else:
+            slot = (w - 2 * space_2) / 10
+            center = space_2 + (i + 0.5) * slot - space_1 / 2
+            first, last = end - value * (end - start), end
+            fill, alpha = THEME["bronze"] if i == top else SERIES[i], 255
+        px = int((x + center) * sx)
+        for py in range(math.ceil((y + start) * sy - 0.5), math.ceil((y + end) * sy - 0.5)):
+            at = (py + 0.5) / sy - y
+            if dense and abs(at - zero) <= 1:
+                pixels.append(None)
+                continue
+            # emit_fill adds a one-point outer AA fringe to each edge.
+            # Only the flat interior and unobscured background are marks.
+            distance = max(first - at, at - last)
+            if 0 < distance < 1:
+                pixels.append(None)
+                continue
+            expected = background if distance >= 1 else tuple(
+                (fg * alpha + bg * (255 - alpha)) / 255 for fg, bg in zip(fill, background))
+            got = image.getpixel((px, py))
+            if any(not math.floor(v) <= c <= math.ceil(v) for c, v in zip(got, expected)):
+                raise ProofError(f"frame {frame['frame']}: {name} class {i} differs at ({px}, {py})")
+            pixels.append(got)
+    if not any(pixels):
+        raise ProofError(f"{name} has no unobscured pixels")
+    return tuple(pixels)
 
-    heatmap = crop("evidence", "evidence")
-    side = 29 - square
-    offset = (square - 1) / 2
-    evidence = tuple(heatmap.getpixel((int((offset + x + 0.5) * heatmap.width / 28),
-                                       int((offset + y + 0.5) * heatmap.height / 28)))
-                     for y in range(side) for x in range(side))
-    return (
-        bars("draw_pad", "probs_bars", 8, 8, 24),
-        mosaic("conv_layers", "conv1_mosaic", 16, 2),
-        mosaic("pool_inspector", "pool1_mosaic", 8, 8),
-        mosaic("pool_inspector", "zoom_channel", 1, 1),
-        bars("dense_layers", "fc2_logits", 8, 4, 24),
-        evidence,
+
+def result_pixels(image, frame, square, marks, digit):
+    """Check each result mark in the actual readback before it can count as motion."""
+    def rect(panel, name):
+        return canvas(image, frame, panel, name)
+
+    return Marks(
+        bar_pixels(image, frame, "probs_bars", rect("draw_pad", "probs_bars"), marks.probabilities),
+        map_pixels(image, frame, "conv1_mosaic", rect("conv_layers", "conv1_mosaic"),
+                   pooled(marks.conv1, 26), 16, 2, 13),
+        map_pixels(image, frame, "conv2_mosaic", rect("conv_layers", "conv2_mosaic"),
+                   pooled(marks.conv2, 24), 16, 4, 12),
+        map_pixels(image, frame, "pool1_mosaic", rect("pool_inspector", "pool1_mosaic"),
+                   marks.pool, 8, 8, 12),
+        map_pixels(image, frame, "zoom_channel", rect("pool_inspector", "zoom_channel"),
+                   marks.zoom, 1, 1, 26),
+        bar_pixels(image, frame, "fc2_logits", rect("dense_layers", "fc2_logits"), marks.logits),
+        evidence_pixels(image, frame, square, marks.evidence, digit),
     )
+
+
+def check_display(image, frame, request, read, verified, *, held=False):
+    """Check the current readback even when the same result appeared earlier."""
+    if not request:
+        if frame["displayed"] or "probs_bars" in frame["panels"]["draw_pad"]["canvases"]:
+            raise ProofError(f"frame {frame['frame']}: prediction without a displayed request")
+        check_ink_pixels(image, frame)
+        return
+    identity, step = shown_result(frame)
+    if (identity, step) != (request["id"], request["step"]):
+        raise ProofError(f"frame {frame['frame']}: the displayed result differs from the request")
+    marks, digit = shown_values(frame, request, read)
+    if verified.setdefault(identity, (request, marks, digit)) != (request, marks, digit):
+        raise ProofError(f"frame {frame['frame']}: displayed data changed for the same result")
+    check_ink_pixels(image, frame, digit if held else None)
+    return marks, result_pixels(image, frame, request["square"], marks, digit)

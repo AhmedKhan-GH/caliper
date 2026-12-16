@@ -17,9 +17,9 @@ import sys
 import tempfile
 
 from stroke_evidence_proof import (
-    DRAG_POINTS, DRAG_STEPS, RELEASE_POINT, ProofError, check_ink_pixels,
-    check_input, check_lane, check_release_ink, has_tail_ink, motion_pair, result_pixels,
-    shown_result, shown_values, stroke_events,
+    DRAG_POINTS, DRAG_STEPS, RELEASE_POINT, ProofError, check_display,
+    check_input, check_lane, check_release_ink, has_tail_ink, motion_pair,
+    shown_result, stroke_events,
 )
 
 
@@ -290,7 +290,7 @@ def control_scrub(trace, session, live_final):
         if rows:
             frame = rows[-1]
             if (frame["cursor_live"] is live and (live or frame["cursor_step"] == position)
-                    and frame["displayed"] == result):
+                    and frame["displayed"] == result and not frame["sources"]["draw_pad"]["held"]):
                 return frame
         return None
 
@@ -344,14 +344,15 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
             data = tensors.read(4 * count)
             if len(data) != 4 * count:
                 raise ProofError("displayed tensor is missing from pen.f32")
-            return struct.unpack(f"<{count}f", data)
+            # Keep the frozen activations compact while comparing later replays.
+            return memoryview(data).cast("f") if sys.byteorder == "little" else struct.unpack(f"<{count}f", data)
 
         for phase, (press, tail, last_move, up, final) in bounds.items():
             frames = trace.rows[phase]
             retained = bounds["live"][-1] if stock_return and phase == "finished" else None
             revisions, requests, first = check_lane(frames, frames[0]["submitted"], retained=retained)
             indexed = {frame["frame"]: frame for frame in frames}
-            readbacks = [readback_path(captures, frame).name for frame in frames]
+            readbacks = []
             samples, eval_timings, verified = [], {}, {}
             if retained and frames[0]["displayed"]:
                 identity = retained["displayed"]
@@ -367,16 +368,14 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
                     identity != final["displayed"] or frame["revision"] != final["revision"] or frame["active"]
                 ):
                     raise ProofError(f"{phase}: a settled display changed before the capture ended")
-                if not identity:
-                    continue
-                request = requests[identity] if identity in requests else verified[identity][0]
-                values = shown_values(frame, request, read)
-                if verified.setdefault(identity, (request, values))[1] != values:
-                    raise ProofError(f"frame {frame['frame']}: displayed data changed for the same result")
-                pixels = result_pixels(image_for(captures, frame), frame, request["square"])
+                request = requests.get(identity)
+                if identity and not request:
+                    request = verified[identity][0]
+                sample = check_display(image_for(captures, frame), frame, request, read, verified)
+                readbacks.append(frame["image"])
                 if first.get(identity) is frame:
                     edit = revisions[request["revision"]]
-                    samples.append((frame["frame"], edit["frame"], has_tail_ink(edit), values, pixels))
+                    samples.append((frame["frame"], edit["frame"], has_tail_ink(edit), *sample))
             for identity, request in requests.items():
                 edit = revisions[request["revision"]]
                 shown = first.get(identity)
@@ -409,15 +408,11 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
             settled_id = final["displayed"]
             if settled_id != next(reversed(requests)) or settled_id not in verified:
                 raise ProofError(f"{phase}: newest admitted result did not settle")
-            request, _ = verified[settled_id]
+            request = requests[settled_id]
             if request["revision"] != final["revision"]:
                 raise ProofError(f"{phase}: the release revision did not reach the displayed result")
             check_input(final["raw"], request["input"])
-            image = image_for(captures, final)
-            logical_size = [size / scale for size, scale in zip(final["size"], final["scale"])]
-            check_ink_pixels(image, final["panels"]["draw_pad"]["canvases"]["digit_pad"],
-                             logical_size, final["raw"])
-            image.save(captures / f"{phase}-settled.png")
+            image_for(captures, final).save(captures / f"{phase}-settled.png")
             for index, number in enumerate(motion, 1):
                 image_for(captures, indexed[number]).save(captures / f"{phase}-motion-{index}.png")
             if phase == "live":
@@ -434,21 +429,26 @@ def verify(captures, trace, bounds, scrub, *, stock_return=False):
                                   for number in indexed if str(number) in timings},
             }
 
-        scrub_count = bounds["live"][-1]["submitted"]
+        live_final = bounds["live"][-1]
+        held = False
         previous = None
         for frame in trace.rows["scrub"]:
             if previous and frame["frame"] != previous["frame"] + 1:
                 raise ProofError("display trace has a gap during the control scrub")
             previous = frame
-            if frame["submitted"] != scrub_count or frame["active"] or frame["waiting"] is not None:
+            if frame["submitted"] != live_final["submitted"] or frame["active"] or frame["waiting"] is not None:
                 raise ProofError("the control scrub sent another evaluation")
-            identity, step = shown_result(frame)
-            if identity not in training_results:
-                raise ProofError("the control scrub lost the retained result")
-            request, values = training_results[identity]
-            if step != request["step"] or shown_values(frame, request, read) != values:
-                raise ProofError(f"frame {frame['frame']}: control scrub showed different result data")
-            result_pixels(image_for(captures, frame), frame, request["square"])
+            if frame["raw"] != live_final["raw"] or frame["revision"] != live_final["revision"]:
+                raise ProofError("the control scrub changed the live ink")
+            # The session cursor can move before the new body replaces the
+            # last replay. Use the pad's actual publication for that switch.
+            if not frame["sources"]["draw_pad"]["held"]:
+                held = not frame["cursor_live"]
+            selected = scrub[0] if held else live_final
+            request = training_results[selected["displayed"]][0]
+            check_display(image_for(captures, frame), frame, request, read, training_results, held=held)
+            if (frame is scrub[0] and not held) or (frame is scrub[1] and held):
+                raise ProofError("the control scrub did not display the requested pad")
         for label, frame in zip(("held", "restored"), scrub):
             identity, _ = shown_result(frame)
             image_for(captures, frame).save(captures / f"scrub-{label}.png")
