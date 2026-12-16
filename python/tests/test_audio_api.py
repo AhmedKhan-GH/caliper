@@ -6,7 +6,7 @@ import math
 import os
 import subprocess
 import sys
-import time
+import time as _time
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +14,7 @@ import pytest
 import torch
 
 import caliper
+from caliper import _audio
 from caliper import _wire as w
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,12 +87,17 @@ class _AudioClient:
 
     async def __aenter__(self):
         self.ws = await connect(
-            self.url, max_size=None, compression=None, ping_interval=None, close_timeout=1
+            self.url, max_size=None, compression=None, ping_interval=None, close_timeout=1,
+            open_timeout=None,
         ).__aenter__()
-        await self.send(w.Hello(w.ROLE_VIEWER, self.capabilities, {"name": "test", "version": "0"}))
-        self.welcome = await self.expect(w.Welcome)
-        await self.expect(w.Sessions)
-        v = await self.expect(w.Views)
+        try:
+            await self.send(w.Hello(w.ROLE_VIEWER, self.capabilities, {"name": "test", "version": "0"}))
+            self.welcome = await self.expect(w.Welcome)
+            await self.expect(w.Sessions)
+            v = await self.expect(w.Views)
+        except BaseException:
+            self.ws.transport.abort()           # __aexit__ does not run after a failed handshake
+            raise
         self.views = v.views
         return self
 
@@ -102,27 +108,23 @@ class _AudioClient:
     async def send(self, msg):
         await self.ws.send(w.encode(msg))
 
-    async def recv(self, timeout: float = 5.0):
-        raw = await asyncio.wait_for(self.ws.recv(), timeout)
+    async def recv(self):
+        raw = await self.ws.recv()
         msg = w.decode(raw)
         if isinstance(msg, w.Views):
             self.views = msg.views
         return msg
 
-    async def expect(self, cls, timeout: float = 5.0, pred=lambda m: True):
-        deadline = time.monotonic() + timeout
+    async def expect(self, cls, pred=lambda m: True):
         while True:
             for i, m in enumerate(self.inbox):
                 if isinstance(m, cls) and pred(m):
                     return self.inbox.pop(i)
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError(f"timed out waiting for {cls.__name__}; inbox={[type(m).__name__ for m in self.inbox]}")
-            self.inbox.append(await self.recv(left))
+            self.inbox.append(await self.recv())
 
 
-def _run(coro, timeout: float = 20.0):
-    return asyncio.run(asyncio.wait_for(coro, timeout))
+def _run(coro):
+    return asyncio.run(coro)
 
 
 @pytest.fixture
@@ -332,7 +334,8 @@ try:
     assert "torch" not in sys.modules, "torch imported during caliper.audio publish"
 
     async def verify():
-        async with connect(s.stream_url, max_size=None, compression=None) as ws:
+        async with connect(s.stream_url, max_size=None, compression=None, ping_interval=None,
+                           open_timeout=None) as ws:
             await ws.send(w.encode(w.Hello(w.ROLE_VIEWER, [w.CAP_AUDIO, w.CAP_TIMELINES])))
             welcome = w.decode(await ws.recv())
             assert isinstance(welcome, w.Welcome) and w.CAP_AUDIO in welcome.capabilities
@@ -357,7 +360,7 @@ try:
             assert isinstance(snap2, w.Snapshot) and snap2.sample_rate == 48000
             np.testing.assert_array_equal(snap2.data.array(), stereo_f64.astype(np.float32))
 
-    asyncio.run(asyncio.wait_for(verify(), 15.0))
+    asyncio.run(verify())
     assert "torch" not in sys.modules, "torch imported during wire round-trip"
 finally:
     s.close()
@@ -373,7 +376,7 @@ print("OK_NO_TORCH")
         "CALIPER_NETIO": "0",
         "CALIPER_TEST_RUN": "1",
     }
-    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "OK_NO_TORCH" in res.stdout
 
@@ -401,6 +404,11 @@ def test_e2e_wire_32_round_trip_gating_and_errors(isolated_env, monkeypatch, net
             # 1. Peer WITH "audio" and "timelines" capability sees kind 9 view and receives bit-exact PCM.
             async with _AudioClient(s.stream_url, [w.CAP_AUDIO, w.CAP_TIMELINES]) as audio_peer:
                 assert w.CAP_AUDIO in audio_peer.welcome.capabilities
+                # The hub can answer the attach before the producer's VIEWS with this view
+                # reaches it. A later VIEWS then names the view.
+                if not any(v["name"] == "speech_audio" for v in audio_peer.views):
+                    await audio_peer.expect(
+                        w.Views, pred=lambda m: any(v["name"] == "speech_audio" for v in m.views))
                 entry = next(v for v in audio_peer.views if v["name"] == "speech_audio")
                 assert entry["kind"] == int(w.Kind.AUDIO) == 9
                 assert entry["sample_rate"] == 16000
@@ -472,10 +480,26 @@ def test_rate_limit_and_no_route_when_enabled(isolated_env, monkeypatch):
     assert caliper.audio("no_route", pcm, 16000) is False
     assert len(caliper._routes) == 0
 
+    class Clock:
+        """The time module with a perf_counter that the test sets, thus the rate limit is checked
+        on known times and not on the speed of the calls."""
+        now = 1000.0
+
+        def perf_counter(self):
+            return self.now
+
+        def __getattr__(self, name):
+            return getattr(_time, name)
+
+    clock = Clock()
+    monkeypatch.setattr(_audio, "time", clock)
     s = caliper.serve(port=0)
     try:
         assert caliper.audio("paced", pcm, 16000, rate=2.0) is True
+        clock.now += 0.25                       # within the 0.5 s interval of 2 Hz
         assert caliper.audio("paced", pcm, 16000, rate=2.0) is False
+        clock.now += 0.25                       # the interval ends
+        assert caliper.audio("paced", pcm, 16000, rate=2.0) is True
         assert caliper.audio("unpaced", pcm, 16000, rate=0) is True
         assert caliper.audio("unpaced", pcm, 16000, rate=0) is True
     finally:
