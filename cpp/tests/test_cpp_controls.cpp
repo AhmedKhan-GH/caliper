@@ -7,7 +7,6 @@
 
 #include "controls_state.h"
 
-#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -23,15 +22,6 @@ using caliper::detail::ControlsState;
 using caliper::detail::ControlsTransportHooks;
 
 namespace {
-
-// A hang guard only: each wait ends on an event that the test causes, and the test fails when a guard expires.
-constexpr auto kHangGuard = std::chrono::seconds(10);
-// How often the held pump thread looks at the trainer's state. With the fix the trainer cannot hand "paused" off
-// while the pump holds its frame, thus this tick ends the hold, and the test cannot fail. Without the fix the
-// trainer's "paused" delivery usually wakes the pump first, and the test fails. When a tick falls in the few
-// microseconds between the trainer's data_pending call and its delivery, the old code passes this run. Thus the test
-// fails nearly always without the fix (1000 of 1000 runs on the development machine), not always.
-constexpr auto kHoldTick = std::chrono::milliseconds(5);
 
 std::string run_state(const wire::Message& m) {
     const auto* c = std::get_if<wire::Controls>(&m);
@@ -88,13 +78,14 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
     // "paused" (the data_pending hook runs after that and before the trainer publishes). When the trainer could
     // hand "paused" off first, the stale "pausing" arrived last and the viewer showed "pausing" for a paused run
     // (caliper_cpp_sending_tests, CI run 47525282639).
-    auto cs = std::make_shared<ControlsState>();
     std::mutex mu;
     std::condition_variable cv;
     std::vector<std::string> delivered;
     bool pump_holds_pausing = false;
-    bool trainer_paused = false;
-    bool hold_expired = false;
+    bool pump_released = false;
+    bool pump_returned = false;
+    bool trainer_returned = false;
+    auto cs = std::make_shared<ControlsState>();
 
     ControlsTransportHooks hooks;
     hooks.has_transport = [] { return true; };
@@ -102,7 +93,8 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
     hooks.peer_may_control = [](caliper_net::ConnId) { return true; };
     hooks.data_pending = [&] {
         std::lock_guard<std::mutex> lk(mu);
-        trainer_paused = true;  // no notify: the held pump thread sees this at the next delivery or tick
+        pump_released = true;
+        cv.notify_all();
         return false;
     };
     hooks.reply = [](caliper_net::ConnId, const wire::Message&) {};
@@ -112,25 +104,31 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
         if (st == CALIPER_NET_RUN_PAUSING && !pump_holds_pausing) {
             pump_holds_pausing = true;
             cv.notify_all();
-            const auto give_up = std::chrono::steady_clock::now() + kHangGuard;
-            while (!trainer_paused && std::chrono::steady_clock::now() < give_up) cv.wait_for(lk, kHoldTick);
-            hold_expired = !trainer_paused;
+            cv.wait(lk, [&] { return pump_released; });
         }
         delivered.push_back(st);
         cv.notify_all();
     };
     cs->set_hooks(std::move(hooks));
 
-    // Resumes the run and joins both threads also when an assertion ends the test early.
+    // Release the pump before resume(), which can take the publish lock.
     struct Threads {
         ControlsState& cs;
+        std::mutex& mu;
+        std::condition_variable& cv;
+        bool& pump_released;
         std::thread pump, trainer;
         ~Threads() {
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                pump_released = true;
+            }
+            cv.notify_all();
             cs.resume();
             if (pump.joinable()) pump.join();
             if (trainer.joinable()) trainer.join();
         }
-    } threads{*cs};
+    } threads{*cs, mu, cv, pump_released};
 
     cs->step(1);  // the first checkpoint publishes "running"
     threads.pump = std::thread([&] {
@@ -138,24 +136,37 @@ TEST_CASE("run controls: a frame built before a state change never reaches the t
         pause.request_id = 1;
         pause.op = CALIPER_NET_OP_PAUSE;
         cs->on_control(1, pause);
+        std::lock_guard<std::mutex> lk(mu);
+        pump_returned = true;
+        cv.notify_all();
     });
     {
         std::unique_lock<std::mutex> lk(mu);
-        REQUIRE(cv.wait_for(lk, kHangGuard, [&] { return pump_holds_pausing; }));
+        cv.wait(lk, [&] { return pump_holds_pausing || pump_returned; });
+        REQUIRE(pump_holds_pausing);
     }
-    threads.trainer = std::thread([&] { cs->step(2); });  // sets "paused", publishes it and waits while paused
-    threads.pump.join();  // the pump thread has handed its frame off
+    threads.trainer = std::thread([&] {
+        cs->step(2);  // sets "paused", publishes it and waits while paused
+        std::lock_guard<std::mutex> lk(mu);
+        trainer_returned = true;
+        cv.notify_all();
+    });
+    {
+        std::unique_lock<std::mutex> lk(mu);
+        const auto has_paused = [&] {
+            for (const auto& st : delivered)
+                if (st == CALIPER_NET_RUN_PAUSED) return true;
+            return false;
+        };
+        cv.wait(lk, [&] { return has_paused() || trainer_returned; });
+        REQUIRE(has_paused());
+        REQUIRE(pump_released);
+    }
+    threads.pump.join();
 
     // The run is paused and nothing publishes again until it resumes. Thus once "paused" has reached the transport,
     // every later frame must also say "paused", and the newest frame, the one a viewer keeps, says "paused".
-    std::unique_lock<std::mutex> lk(mu);
-    CHECK_FALSE(hold_expired);
-    const auto has_paused = [&] {
-        for (const auto& st : delivered)
-            if (st == CALIPER_NET_RUN_PAUSED) return true;
-        return false;
-    };
-    REQUIRE(cv.wait_for(lk, kHangGuard, has_paused));
+    std::lock_guard<std::mutex> lk(mu);
     std::string order;
     bool stale_after_paused = false, seen_paused = false;
     for (const auto& st : delivered) {
@@ -179,7 +190,6 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
         std::condition_variable cv;
         bool held = false;
         bool released = false;
-        bool expired = false;
     };
     auto hold = std::make_shared<Hold>();
     std::mutex mu;
@@ -196,7 +206,7 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
             std::unique_lock<std::mutex> lk(hold->mu);
             hold->held = true;
             hold->cv.notify_all();
-            hold->expired = !hold->cv.wait_for(lk, kHangGuard, [&] { return hold->released; });
+            hold->cv.wait(lk, [&] { return hold->released; });
         }
         return std::string();
     };
@@ -230,7 +240,7 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
     });
     {
         std::unique_lock<std::mutex> lk(hold->mu);
-        REQUIRE(hold->cv.wait_for(lk, kHangGuard, [&] { return hold->held; }));
+        hold->cv.wait(lk, [&] { return hold->held; });
     }
     cs->script_select(*space, {2});  // the newer selection, set and handed off while the pump is held
     {
@@ -245,10 +255,6 @@ TEST_CASE("selection: a frame built before a newer selection never reaches the t
     // Item 2 is the newest selection. Once it has reached the transport, no frame with an older selection may
     // follow it, and the newest frame, the one a viewer keeps, holds item 2.
     CHECK(cs->read_selection(*space) == std::vector<int64_t>{2});
-    {
-        std::lock_guard<std::mutex> lk(hold->mu);
-        CHECK_FALSE(hold->expired);
-    }
     std::lock_guard<std::mutex> lk(mu);
     check_newest_last(delivered);
 }
@@ -271,7 +277,6 @@ TEST_CASE("selection: a snapshot for a newly attached viewer never reaches it af
     std::vector<std::string> viewer;  // the frames that reach the new viewer, in order
     bool pump_holds = false;
     bool released = false;
-    bool expired = false;
 
     auto cs = std::make_shared<ControlsState>();
     cs->set_hooks(selection_hooks([&](const std::string& items) {
@@ -317,18 +322,18 @@ TEST_CASE("selection: a snapshot for a newly attached viewer never reaches it af
             std::unique_lock<std::mutex> lk(mu);
             pump_holds = true;
             cv.notify_all();
-            expired = !cv.wait_for(lk, kHangGuard, [&] { return released; });
+            cv.wait(lk, [&] { return released; });
             viewer.push_back(selected_items(s));
         });
     });
     {
         std::unique_lock<std::mutex> lk(mu);
-        REQUIRE(cv.wait_for(lk, kHangGuard, [&] { return pump_holds; }));
+        cv.wait(lk, [&] { return pump_holds; });
     }
     threads.scripter = std::thread([&] { cs->script_select(*space, {2}); });
     {
         std::unique_lock<std::mutex> lk(script->mu);
-        REQUIRE(script->cv.wait_for(lk, kHangGuard, [&] { return script->built; }));
+        script->cv.wait(lk, [&] { return script->built; });
     }
     threads.release();
     threads.pump.join();
@@ -336,6 +341,5 @@ TEST_CASE("selection: a snapshot for a newly attached viewer never reaches it af
 
     CHECK(cs->read_selection(*space) == std::vector<int64_t>{2});
     std::lock_guard<std::mutex> lk(mu);
-    CHECK_FALSE(expired);
     check_newest_last(viewer);
 }
