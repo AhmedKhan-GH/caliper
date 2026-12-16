@@ -32,7 +32,6 @@
 #include <random>
 #include <string>
 #include <vector>
-#include "test_wait.h"
 
 using namespace caliper_net;
 using namespace caliper_net::wire;
@@ -1547,7 +1546,7 @@ struct Peer {
     caliper_net::Client client;
     std::vector<std::string> caps;
     bool producer = false;
-    bool open = false, welcomed = false;
+    bool open = false, welcomed = false, closed = false;
     std::deque<std::pair<std::shared_ptr<caliper_net::Bytes>, Message>> inbox;
 
     void send(const Message& m) {
@@ -1571,6 +1570,8 @@ struct Peer {
                     h.session = id.to_json();
                 }
                 send(h);
+            } else if (e.type == caliper_net::Event::Type::Closed) {
+                closed = true;
             } else if (e.type == caliper_net::Event::Type::Message) {
                 auto buf = std::make_shared<caliper_net::Bytes>(std::move(e.data));
                 Message m;
@@ -1595,15 +1596,13 @@ struct Peer {
 
 struct World {
     std::vector<std::unique_ptr<Peer>> peers;
-    // Hang guard: stops a stuck test, not a speed bar.
-    bool until(const std::function<bool()>& done, int ms = 5000) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (std::chrono::steady_clock::now() < end) {
+    // Polls every peer until done() holds. A wait that does not end gets the long test notice.
+    bool until(const std::function<bool()>& done) {
+        for (;;) {
             for (auto& p : peers) p->poll();
             if (done()) return true;
-            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            std::this_thread::yield();
         }
-        return done();
     }
     // Polls until the hub has sent everything it holds for each viewer: a PING answered by its PONG
     // comes after every message queued before it on the same connection.
@@ -1614,18 +1613,21 @@ struct World {
         p.producer = producer;
         std::string err;
         REQUIRE_MESSAGE(p.client.connect(h.url(), &err), err);
-        if (producer) REQUIRE(until([&] { return p.welcomed; }));
-        else REQUIRE(until([&] { return !p.all<Views>().empty() && p.all<Views>().back()->session; }));
+        if (producer) REQUIRE(until([&] { return p.welcomed || p.closed; }));
+        else REQUIRE(until([&] { return p.closed || (!p.all<Views>().empty() && p.all<Views>().back()->session); }));
+        REQUIRE_FALSE(p.closed);
         return p;
     }
     void settle(Peer& v) {
         const uint32_t nonce = 4242 + (uint32_t)v.inbox.size();
         v.send(Ping{nonce});
         REQUIRE(until([&] {
+            if (v.closed) return true;
             for (auto* x : v.all<Pong>())
                 if (x->nonce == nonce) return true;
             return false;
         }));
+        REQUIRE_FALSE(v.closed);
     }
 };
 

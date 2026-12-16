@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+import threading
 import time
 import warnings
 
@@ -30,7 +31,7 @@ import torch
 
 import caliper
 from caliper import _net_scene, _scene, _wire as w
-from net_helpers import RawViewer, confirm_attachment, views_entry
+from net_helpers import RawViewer, close_viewer, confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -57,14 +58,23 @@ def _forget_scenes():
 def server(request, monkeypatch):
     monkeypatch.setenv("CALIPER_SESSION", "0")
     monkeypatch.setenv("CALIPER_NETIO", "1" if request.param == "native" else "0")
-    s = caliper.serve(port=0)
-    assert (type(s).__name__ == "NativeServer") == (request.param == "native")
-    yield s
-    s.close()
+    with caliper.serve(port=0) as s:
+        assert (type(s).__name__ == "NativeServer") == (request.param == "native")
+        yield s
 
 
-def run(coro, timeout=30.0):
-    return asyncio.run(asyncio.wait_for(coro, timeout))
+def run(coro):
+    return asyncio.run(coro)
+
+
+async def recv_message(ws, session=None):
+    m = w.decode(await ws.recv())
+    assert not isinstance(m, (w.Error, w.Bye)), m
+    if isinstance(m, w.Sessions) and session is not None:
+        assert any(s["id"] == session and s["state"] == w.SESSION_LIVE for s in m.sessions), m
+    if type(m) is w.Ping:
+        await ws.send(w.encode(w.Pong(m.nonce)))
+    return m
 
 
 class Viewer:
@@ -73,6 +83,7 @@ class Viewer:
 
     def __init__(self, server, caps=(w.CAP_SCENES, w.CAP_SCENE_PIECES)):
         self.url = server.stream_url
+        self.session = None
         self.caps = list(caps)
         self.inbox: list = []
         self.views: dict = {}
@@ -82,18 +93,25 @@ class Viewer:
 
     async def __aenter__(self):
         self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None,
-                                close_timeout=1).__aenter__()
-        await self.ws.send(w.encode(w.Hello("viewer", self.caps)))
-        self.welcome = await self.expect(w.Welcome)
-        await confirm_attachment(self)
+                                open_timeout=None, close_timeout=None)
+        try:
+            await self.ws.send(w.encode(w.Hello("viewer", self.caps)))
+            self.welcome = await self.expect(w.Welcome)
+            await confirm_attachment(self)
+        except BaseException:
+            await close_viewer(self.ws, failed=True)
+            raise
         return self
 
     async def __aexit__(self, *exc):
-        await self.ws.close()
+        await close_viewer(self.ws, failed=exc[0] is not None)
 
-    async def recv(self, timeout):
-        m = w.decode(await asyncio.wait_for(self.ws.recv(), timeout))
+    async def recv(self):
+        m = await recv_message(self.ws, self.session)
         if isinstance(m, w.Views):
+            if self.session is not None:
+                assert m.session == self.session
+            self.session = m.session
             self.views = {v["name"]: v for v in m.views}
         dims = 3
         if isinstance(m, w.SceneUpdate):
@@ -103,32 +121,28 @@ class Viewer:
             dims = 2 if info.get("space") == "2d" or pixel_space else 3
         return self.pieces.take(m, dims)
 
-    async def expect(self, cls, pred=lambda m: True, timeout=10.0):
-        deadline = time.monotonic() + timeout
+    async def expect(self, cls, pred=lambda m: True):
         while True:
             for i, m in enumerate(self.inbox):
                 if isinstance(m, cls) and pred(m):
                     return self.inbox.pop(i)
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise TimeoutError(f"no {cls.__name__}; got {[type(m).__name__ for m in self.inbox]}")
-            try:
-                self.inbox.append(await self.recv(left))
-            except asyncio.TimeoutError:
-                pass
+            self.inbox.append(await self.recv())
 
-    async def subscribe(self, sub, view, max_rate=None, data_view=None):
+    async def subscribe(self, sub, view, max_rate=None, data_view=None, *, expect_error=False):
         if view not in self.views:
             await self.expect(w.Views, lambda m: any(v["name"] == view for v in m.views))
         await self.send(w.Subscribe(sub, view, 100 + sub, max_rate, data_view))
-        return await self.expect(w.ViewReply, lambda m: m.request_id == 100 + sub)
+        reply = await self.expect(w.ViewReply, lambda m: m.request_id == 100 + sub)
+        if not expect_error:
+            assert reply.error is None, reply
+        return reply
 
     async def send(self, msg):
         await self.ws.send(w.encode(msg))
 
-    async def update(self, path, part=None, timeout=10.0):
+    async def update(self, path, part=None):
         return await self.expect(w.SceneUpdate, lambda m: m.path == path and
-                                 (part is None or m.part == part), timeout)
+                                 (part is None or m.part == part))
 
     async def state(self, sub, n):
         """The scene's state for subscription ``sub``: the reset, then its ``n`` updates,
@@ -139,15 +153,6 @@ class Viewer:
         out = [await self.expect(w.SceneUpdate, lambda m: m.sub == sub and m.state) for _ in range(n)]
         assert not [m for m in self.inbox if isinstance(m, w.SceneUpdate) and m.sub == sub and m.state]
         return out
-
-
-async def until(pred, timeout=10.0):
-    """Wait for published state: ``pred`` read every 2 ms until it holds."""
-    end = time.monotonic() + timeout
-    while not pred():
-        if time.monotonic() > end:
-            raise TimeoutError("the state the test waits for was not published")
-        await asyncio.sleep(0.002)
 
 
 class Clock:
@@ -274,7 +279,7 @@ def test_points_and_segments_over_the_budget_are_sampled_by_stride(server):
             await v.subscribe(1, "big")
             await v.state(1, 0)
             sc.points("cloud", pos, values=torch.arange(n, dtype=torch.float32))
-            m = await v.update("cloud", timeout=20)
+            m = await v.update("cloud")
             size = w.DEFAULT_MAX_POINTS
             assert m.axes == [{"dim": "point", "start": 0, "step": 1, "count": n, "size": size}]
             rows = np.arange(size, dtype=np.int64) * n // size
@@ -282,7 +287,7 @@ def test_points_and_segments_over_the_budget_are_sampled_by_stride(server):
             np.testing.assert_array_equal(arr(m, "positions"), pos.numpy()[rows])
             seg = torch.arange(2 * n * 3, dtype=torch.float32).reshape(2 * n, 3)
             sc.lines("edges", seg)                                     # n segments
-            e = await v.update("edges", timeout=20)
+            e = await v.update("edges")
             size = w.SCENE_DEFAULT_MAX_ITEMS
             assert e.axes == [{"dim": "segment", "start": 0, "step": 1, "count": n, "size": size}]
             keep = np.arange(size, dtype=np.int64) * n // size
@@ -387,13 +392,20 @@ def test_unwatched_batches_cost_no_snapshot(server):
     assert _scene.SCENES["idle"].counters.get("taken", 0) == 0
 
 
-def test_max_rate_applies_to_each_entity_part(server):
-    """A subscription's max_rate holds each entity part to one batch per 1/max_rate, and the
-    batches logged meanwhile wait as one, the newest. Nothing here depends on how fast the
-    machine is: the slow subscription's interval (1,000 s) is far longer than the test, so
-    after its first batch of each part the 39 that follow can only wait as one; the paced one
-    (4 a second) receives each part in order, the newest last, and every batch it does not
-    receive was replaced by a newer one."""
+def test_max_rate_applies_to_each_entity_part(server, monkeypatch):
+    """The slow subscription stays inside its first interval. Each part
+    keeps its newest batch. The paced subscription delivers in order."""
+    slow_rate = 2
+    interval = 1 / slow_rate
+    now_slow = 0.0
+    next_item = _net_scene.SubQueue.next_item
+
+    def next_at_subscription_time(q, now):
+        if q.view == "pace" and q.sub == 2:
+            now = now_slow
+        return next_item(q, now)
+
+    monkeypatch.setattr(_net_scene.SubQueue, "next_item", next_at_subscription_time)
     sc = caliper.scene("pace", rate=0)
     route = _net_scene.route_of(server.ring)
 
@@ -401,9 +413,10 @@ def test_max_rate_applies_to_each_entity_part(server):
         return float(arr(m, "positions")[0, 0])
 
     async def body():
+        nonlocal now_slow
         async with Viewer(server) as paced, Viewer(server) as slow:
             await paced.subscribe(1, "pace", max_rate=4)
-            await slow.subscribe(2, "pace", max_rate=0.001)
+            await slow.subscribe(2, "pace", max_rate=slow_rate)
             await paced.state(1, 0)
             await slow.state(2, 0)
             for p in ("a", "b"):
@@ -411,6 +424,7 @@ def test_max_rate_applies_to_each_entity_part(server):
             for v in (paced, slow):                                   # the first goes at once
                 for p in ("a", "b"):
                     assert value(await v.update(p)) == 0.0
+            now_slow = math.nextafter(interval, 0.0)
             for i in range(1, 40):
                 for p in ("a", "b"):
                     assert sc.points(p, torch.full((1, 3), float(i)))
@@ -423,13 +437,24 @@ def test_max_rate_applies_to_each_entity_part(server):
             links = {sub: (link, q) for (link, sub), q in route.subs["pace"].items()}
             link, q = links[2]
 
-            def newest_waits():
-                return all(k in q.pending and float(q.pending[k].arrays["positions"][0, 0]) == 39.0
-                           for k in (("a", w.PART_POINTS), ("b", w.PART_POINTS)))
-
-            await until(newest_waits)                         # the slow one's 39 wait as one
+            # The pump offers a batch to both queues before either can send it.
+            assert set(q.pending) == {("a", w.PART_POINTS), ("b", w.PART_POINTS)}
+            assert all(float(batch.arrays["positions"][0, 0]) == 39.0 for batch in q.pending.values())
             assert link.stats["scene_superseded"] == 2 * 38
             assert links[1][0].stats["scene_superseded"] == 80 - len(got["a"]) - len(got["b"])
+
+            # Advance this queue to the first instant at which it may send.
+            assert q.interval == interval
+            assert set(q.last.values()) == {0.0}
+            now_slow = interval
+            if hasattr(server, "nio"):
+                server.nio.wake()
+            else:
+                server._loop.call_soon_threadsafe(link.wake.set)
+            for part in ("a", "b"):
+                assert value(await slow.update(part)) == 39.0
+            assert q.last == {("a", w.PART_POINTS): interval, ("b", w.PART_POINTS): interval}
+            assert not q.pending
     run(body())
 
 
@@ -446,7 +471,7 @@ def test_a_viewer_without_scenes_sees_none(server):
             views = await v.expect(w.Views, lambda m: any(x["name"] == "loss" for x in m.views))
             assert "hidden" not in {x["name"] for x in views.views}
             v.views["hidden"] = {}
-            r = await v.subscribe(1, "hidden")
+            r = await v.subscribe(1, "hidden", expect_error=True)
             assert r.error["code"] == w.ERR_UNKNOWN_VIEW
     run(body())
 
@@ -744,11 +769,17 @@ class TinyLandscape:
         return len(self.points)
 
 
-def test_the_demo_sequence_runs(server):
+def test_the_demo_sequence_runs(server, request, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(_scene, "time", clock)
+    path_rate = 10
     scene = caliper.scene("landscape", up="+z", units="")
     every = caliper.param("every", 5, min=1, max=5000, help="steps between refits")
+    request.addfinalizer(every.remove)
     span = caliper.param("span", 1.0, min=0.05, max=4.0, log=True, help="the box's half-width")
+    request.addfinalizer(span.remove)
     directions = caliper.param("directions", "path", choices=["path", "random"], help="the plane")
+    request.addfinalizer(directions.remove)
     land = TinyLandscape()
     assert scene.lines("", land.frame, static=True)       # the box and the floor grid, once
     asked = []
@@ -756,6 +787,8 @@ def test_the_demo_sequence_runs(server):
     @caliper.action("surface now", help="refits now")
     def surface_now():
         asked.append(True)
+
+    request.addfinalizer(surface_now.remove)
 
     async def body():
         async with Viewer(server, caps=(w.CAP_SCENES, w.CAP_SCENE_PIECES, w.CAP_CONTROLS)) as v:
@@ -773,9 +806,9 @@ def test_the_demo_sequence_runs(server):
                     caliper.series(share, name="plane share")
                 if land.ready:
                     scene.lines("path", land.path, strip_lengths=[land.path_length],
-                                colors=(235, 235, 235), rate=10)
-                    scene.points("current", p[None], colors=(255, 80, 80), rate=10)
-                await asyncio.sleep(0.02)
+                                colors=(235, 235, 235), rate=path_rate)
+                    scene.points("current", p[None], colors=(255, 80, 80), rate=path_rate)
+                clock.now += 1 / path_rate
             m = await v.update("surface", "mesh")
             assert arr(m, "positions").shape == (1681, 3) and arr(m, "indices").shape == (3200, 3)
             assert int(arr(m, "indices").max()) < 1681
@@ -789,11 +822,9 @@ def test_the_demo_sequence_runs(server):
                 ("", "lines"), ("surface", "mesh"), ("path", "lines"), ("current", "points")}
     run(body())
     pytest.importorskip("anywidget")
-    assert caliper.widget("landscape", "scene", height=480).kind == "scene"
-    every.remove()
-    span.remove()
-    directions.remove()
-    surface_now.remove()
+    widget = caliper.widget("landscape", "scene", height=480)
+    request.addfinalizer(widget.close)
+    assert widget.kind == "scene"
 
 
 # ---------------------------------------------------------------------------
@@ -850,7 +881,8 @@ def test_a_viewer_without_scenes_gets_unknown_view_whatever_its_data_view(server
         async with Viewer(server, caps=()) as v:
             await v.expect(w.Views, lambda m: any(x["name"] == "loss" for x in m.views))
             v.views["hidden"] = {}
-            r = await v.subscribe(1, "hidden", data_view={"entities": {"include": ["a/**"], "exclude": []}})
+            r = await v.subscribe(1, "hidden", expect_error=True,
+                                  data_view={"entities": {"include": ["a/**"], "exclude": []}})
             assert r.error["code"] == w.ERR_UNKNOWN_VIEW
     run(body())
 
@@ -863,19 +895,19 @@ def test_a_hello_without_capabilities_is_a_3_1_viewer(server):
 
     async def body():
         async with connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
-                           close_timeout=1) as ws:
+                           open_timeout=None, close_timeout=None) as ws:
             await ws.send(w.encode_frame(w.MsgType.HELLO, {"role": w.ROLE_VIEWER}))
-            welcome = w.decode(await asyncio.wait_for(ws.recv(), 10))
+            welcome = await recv_message(ws)
             assert isinstance(welcome, w.Welcome) and welcome.role == w.ROLE_PRODUCER
             names: set = set()
             while "loss" not in names:
-                m = w.decode(await asyncio.wait_for(ws.recv(), 10))
+                m = await recv_message(ws)
                 if isinstance(m, w.Views):
                     names = {x["name"] for x in m.views}
             assert "hidden" not in names
             await ws.send(w.encode(w.Subscribe(1, "hidden", 101, None, None)))
             while True:
-                m = w.decode(await asyncio.wait_for(ws.recv(), 10))
+                m = await recv_message(ws)
                 if isinstance(m, w.ViewReply) and m.request_id == 101:
                     break
             assert m.error["code"] == w.ERR_UNKNOWN_VIEW
@@ -979,17 +1011,42 @@ def _native_scene_frames(server, big_mib: float, waiting_mib: float) -> None:
         assert sc.mesh("big", torch.zeros(n, 3)) is True
         m = v.expect(lambda m: isinstance(m, w.SceneUpdate) and m.path == "big", "the big mesh")
         assert arr(m, "positions").shape == (n, 3)
-        # The viewer stops reading while three frames go out.
-        links = list(server.producer.links)
-        sent = sum(ln.stats["scenes_sent"] for ln in links)
-        n = mesh_rows(waiting_mib)
-        for path in ("a", "b", "c"):
-            assert sc.mesh(path, torch.full((n, 3), 0.5)) is True
-        end = time.monotonic() + 20
-        while sum(ln.stats["scenes_sent"] for ln in links) < sent + 3 and time.monotonic() < end:
-            time.sleep(0.005)
+        # The viewer resumes at the native backlog limit. On a socket
+        # that accepts all writes, it resumes after the last mesh instead.
+        route = _net_scene.route_of(server.ring)
+        link, = server.producer.links
+        queue = link.scenes.subs[1]
+        paths = ("a", "b", "c")
+        ready = threading.Event()
+        pump = route.pump_native
+        close = link.close
+
+        def observe(links, now):
+            wait = pump(links, now)
+            if (link.p.nio.queued(link.conn) >= _net_scene.NATIVE_BACKLOG
+                    or link.stats["scenes_refused"]
+                    or (not queue.pieces and all((p, w.PART_MESH) in queue.last for p in paths))):
+                ready.set()
+            return wait
+
+        def disconnected():
+            ready.set()
+            close()
+
+        with pytest.MonkeyPatch.context() as hooks:
+            hooks.setattr(route, "pump_native", observe)
+            hooks.setattr(link, "close", disconnected)
+            # The pump removes the link before it calls close. A disconnect
+            # that used the old method is already visible here.
+            assert link in server.producer.links
+            n = mesh_rows(waiting_mib)
+            for path in paths:
+                assert sc.mesh(path, torch.full((n, 3), 0.5)) is True
+            ready.wait()
+            assert link in server.producer.links
+            assert not link.stats["scenes_refused"]
         got = []
-        while len(got) < 3:
+        for _ in paths:
             m = v.expect(lambda m: isinstance(m, w.SceneUpdate), "the waiting meshes")
             got.append(m.path)
             assert arr(m, "positions").shape == (n, 3)

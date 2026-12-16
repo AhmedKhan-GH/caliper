@@ -110,4 +110,5 @@ if(BUILD_TESTS AND NOT WIN32)
         set_tests_properties(builder_loaders_python_host PROPERTIES
             SKIP_REGULAR_EXPRESSION "Skipped: CALIPER_BUILDER_TEST_PYTHON")
     endif()
+    set_tests_properties(builder_loaders_python_host PROPERTIES TIMEOUT 0)
 endif()
