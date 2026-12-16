@@ -991,7 +991,7 @@ void AcceptedEvaluations::replace(Record record) {
     records.push_back(std::move(record));
 }
 
-bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& run) {
+bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& run, const Live& current) {
     auto* source = dynamic_cast<StepHistory*>(&history);
     if (!source || !full.depth || !scores.depth || full.catalog == scores.catalog ||
         !is_owned_evaluation_catalog(full.catalog) || !is_owned_evaluation_catalog(scores.catalog)) return false;
@@ -1000,35 +1000,47 @@ bool AcceptedEvaluations::claim(StepHistorySource& history, const std::string& r
     if (h.run != run) return false;
     auto* ring = h.raw_ring(scores.catalog);
     if (!ring || !ring->raw_view) return false;
-    if (ring->accepted) return ring->accepted->full.catalog == full.catalog;
-    ring->accepted = AcceptedEvaluations{full, scores, std::move(records)};
+    if (ring->accepted) {
+        if (ring->accepted->full.catalog != full.catalog) return false;
+        ring->accepted->live = current;
+        return true;
+    }
+    ring->accepted = AcceptedEvaluations{full, scores, std::move(records), current};
     h.update_pairs();
     return true;
 }
 
-void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& run, Record record) const {
+void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& run, Record record,
+                                 const Live& current, bool stamped) const {
     auto* source = dynamic_cast<StepHistory*>(&history);
     if (!source) return;
     auto& h = *source->impl_;
     std::lock_guard<std::mutex> lock(h.mutex);
-    if (h.run != run || !h.retains(full, record.full_step) ||
-        (!record.combined() && !h.retains(scores, record.scores_step))) return;
-    auto& list = h.rings.at(scores.catalog).accepted;
+    const auto ring = h.rings.find(scores.catalog);
+    if (h.run != run || ring == h.rings.end()) return;
+    auto& list = ring->second.accepted;
     if (!list || list->full.catalog != full.catalog) return;
+    list->live = current;
+    if (!stamped || !h.retains(full, record.full_step) ||
+        (!record.combined() && !h.retains(scores, record.scores_step))) return;
     list->replace(std::move(record));
     h.update_pairs();
 }
 
 std::optional<AcceptedEvaluations::Selection> AcceptedEvaluations::select(
-    const StepHistorySource& history, const std::string& catalog, std::int64_t cursor) {
+    const StepHistorySource& history, const std::string& catalog, std::optional<std::int64_t> cursor) {
     const auto* source = dynamic_cast<const StepHistory*>(&history);
     if (!source) return {};
     const auto& h = *source->impl_;
     std::lock_guard<std::mutex> lock(h.mutex);
     const auto* list = h.accepted_for(catalog);
     if (!list) return {};
+    if (!cursor) {
+        if (auto current = list->live.lock()) return *current;
+        return {};
+    }
     Selection selected{list->full.catalog, list->scores.catalog, {}};
-    if (const auto* record = list->at(cursor)) selected.pair = *record;
+    if (const auto* record = list->at(*cursor)) selected.pair = *record;
     return selected;
 }
 

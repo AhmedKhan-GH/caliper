@@ -24,16 +24,22 @@ struct AcceptedEvaluations {
     void replace(Record record);
     const Record* at(std::int64_t cursor) const;
 
-    bool claim(StepHistorySource& history, const std::string& run);
-    void accept(StepHistorySource& history, const std::string& run, Record record) const;
-
     struct Selection {
         std::string full, scores;
         std::optional<Record> pair;
     };
+    // The controller owns the immutable live snapshot. It can differ from
+    // the newest retained step after Clear or an unstamped result.
+    using Live = std::shared_ptr<const Selection>;
+    std::weak_ptr<const Selection> live{};
+
+    bool claim(StepHistorySource& history, const std::string& run, const Live& current);
+    void accept(StepHistorySource& history, const std::string& run, Record record,
+                const Live& current, bool stamped) const;
+
     // No selection means that this catalog still uses raw history.
     static std::optional<Selection> select(const StepHistorySource& history, const std::string& catalog,
-                                           std::int64_t cursor);
+                                           std::optional<std::int64_t> cursor);
 };
 
 }  // namespace caliper_builder

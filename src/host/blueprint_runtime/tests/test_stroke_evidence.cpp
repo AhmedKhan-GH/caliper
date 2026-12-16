@@ -341,6 +341,76 @@ TEST_CASE("Stroke Evidence resolves original and refreshed held pairs from accep
     CHECK(read().slots.empty());
 }
 
+TEST_CASE("Live Stroke Evidence resolves the accepted publication across every panel") {
+    const auto bp = instrument(true);
+    const auto group = Bindings::from(bp).value();
+    auto opened = cb::Session::open(blueprint_test::fresh_dir("stroke-live-selection"));
+    REQUIRE_MESSAGE(opened.error.ok(), opened.error.message);
+    auto& session = *opened.session;
+    auto& raw = session.history();
+    raw.configure(bp);
+    auto live = std::make_shared<exemplar_test::SyntheticMnistLiveSource>();
+    auto& sources = session.data_sources();
+    REQUIRE(sources.set(cb::CatalogKind::live, live));
+    History saved(group, raw);
+    REQUIRE(saved.claim(raw.run()));
+    auto a = full(id('a'), 0, 0, {}, false, 6);
+    auto b = full(id('b'), 0, 1, {}, false, 3);
+    raw.append_view(group.full.catalog, 0, a);
+    live->set_tensor(group.full.catalog, a);
+    cb::ChainContext ctx{nullptr, &raw, 0, true};
+    auto verify = [&](const Selection& expected) {
+        for (const auto& panel : group.programs) {
+            const auto data = cb::resolve_panel(bp, panel.first, session.store(), {}, &sources, &ctx);
+            REQUIRE_MESSAGE(data.error.ok(), data.error.message);
+            CHECK(data.generation == cb::panel_generation(bp, panel.first, sources, &ctx));
+            std::set<std::string> seen;
+            for (const auto& slot : data.slots) {
+                if (slot.slot == "conv1_filters") continue;
+                REQUIRE(expected);
+                REQUIRE(slot.slot != "eval_reply_legacy");
+                seen.insert(slot.slot);
+                CHECK(slot.evaluation_id == expected->full->id);
+                CHECK(slot.parent_evaluation.empty());
+                if (expected->full->step < 0) CHECK_FALSE(slot.snapshot_step);
+                else CHECK(slot.snapshot_step == expected->full->step);
+                const auto& original = slot.slot == "eval_reply" ? expected->scores.tensor :
+                                       expected->full->slots.at(slot.slot);
+                REQUIRE(slot.tensor.shape() == original.shape());
+                REQUIRE(slot.tensor.nbytes() == original.nbytes());
+                CHECK(std::memcmp(slot.tensor.data(), original.data(), original.nbytes()) == 0);
+            }
+            if (expected) {
+                CHECK(seen.count("eval_result"));
+                if (panel.first == group.evidence) CHECK(seen.count("eval_reply"));
+                for (const auto& binding : bp.find_panel(panel.first)->bind)
+                    if (binding.first != "conv1_filters" && binding.first != "eval_reply_legacy")
+                        CHECK(seen.count(binding.first));
+            }
+        }
+    };
+    verify({});
+    auto first = match(read_full(a), a);
+    REQUIRE(first);
+    saved.publish(raw.run(), *first);
+    raw.append_view(group.full.catalog, 0, b);
+    live->set_tensor(group.full.catalog, b);
+    verify(first);
+    ctx.cursor_live = false;
+    verify(first);
+    auto unstamped = full(id('c'), -1, 2, {}, false, 5);
+    auto current = match(read_full(unstamped, true), unstamped);
+    REQUIRE(current);
+    saved.publish(raw.run(), *current, false);
+    verify(first);
+    ctx.cursor_live = true;
+    verify(current);
+    REQUIRE(saved.claim(raw.run()));
+    verify({});
+    ctx.cursor_live = false;
+    verify(first);
+}
+
 TEST_CASE("Stroke Evidence releases displaced bytes when the pair exceeds the history budget") {
     auto bp = instrument();
     for (auto& source : bp.sources)

@@ -54,11 +54,11 @@ Selection match(Parent full, const caliper_builder::TensorData& frame);
 class History {
 public:
     History(const Bindings& group, caliper_builder::StepHistorySource& source)
-        : source_(source), baseline_{group.full, group.scores, {}} {}
+        : source_(source), baseline_{group.full, group.scores, {}}, combined_(group.combined) {}
     void refresh(const Bindings& bindings, caliper_builder::DataSources* sources = nullptr);
-    bool claim(const std::string& run);
+    bool claim(const std::string& run, const Selection& current = {});
     void accept(Selection pair);
-    void publish(const std::string& run, const Pair& pair);
+    void publish(const std::string& run, const Pair& pair, bool stamped = true);
     Selection at(std::int64_t cursor, const Selection& current = {}) const;
 
 private:
@@ -66,6 +66,10 @@ private:
     using Ring = std::map<std::int64_t, caliper_builder::TensorData>;
     Ring parents_, children_;
     caliper_builder::AcceptedEvaluations baseline_;
+    bool combined_;
+    using Live = caliper_builder::AcceptedEvaluations::Live;
+    Live live_;
+    Live snapshot(const Pair* pair) const;
 };
 
 // A receipt stays with the exact submitted command through the existing

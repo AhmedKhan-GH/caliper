@@ -313,16 +313,20 @@ Error select_evaluation(const Chain& chain, ChainValue& value) {
     return {};
 }
 
-// Pin both halves for one held UI response. Only catalogs claimed by
+// Pin both halves for one UI response. Only catalogs claimed by
 // the native pair owner have a selection, which can itself be empty.
 struct HeldEvaluations {
     std::optional<AcceptedEvaluations::Selection> selected;
 
     bool matches(const Chain& chain, const ChainContext* ctx) {
-        if (!ctx || !ctx->history || ctx->cursor_live || chain.evaluation_role.empty() ||
+        if (!ctx || !ctx->history || chain.evaluation_role.empty() ||
             chain.path.size() != 1 || !chain.path.front()->transforms.empty() ||
             chain.path.front()->history.value_or(0) <= 0) return false;
-        if (!selected) selected = AcceptedEvaluations::select(*ctx->history, chain.catalog, ctx->cursor_step);
+        if (!selected) {
+            std::optional<std::int64_t> cursor;
+            if (!ctx->cursor_live) cursor = ctx->cursor_step;
+            selected = AcceptedEvaluations::select(*ctx->history, chain.catalog, cursor);
+        }
         return selected && (chain.catalog == selected->full || chain.catalog == selected->scores);
     }
 
@@ -841,7 +845,8 @@ private:
                 v.snapshot_step = static_cast<std::int64_t>(v.steps.element(v.steps.numel() - 1));
             if (Error err = run_steps(steps, *window + 1, v)) return err;
             g = served_generation(chain);
-        } else if (chain_.history && !chain_.cursor_live && chain.kind == RootKind::served_tensor && !newest_reply) {
+        } else if (chain_.history && chain.kind == RootKind::served_tensor && !newest_reply &&
+                   (!chain_.cursor_live || (keep_ui_frame && held_.matches(chain, &chain_)))) {
             const blueprint::Source* keeper = nullptr;
             for (auto it = chain.path.rbegin(); it != chain.path.rend() && !keeper; ++it)
                 if (history_depth(blueprint_, **it) > 0) keeper = *it;
@@ -871,6 +876,10 @@ private:
                 v.tensor = std::move(kept->second);
                 v.step = kept->first;
                 if (Error err = select_evaluation(chain, v)) return err;
+                if (chain_.cursor_live) {
+                    v.step.reset();
+                    if (v.snapshot_step && *v.snapshot_step < 0) v.snapshot_step.reset();
+                }
                 if (Error err = run_steps(steps, first_transform, v)) return err;
                 g = served_generation(chain);
             } else {

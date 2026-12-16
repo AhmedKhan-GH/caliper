@@ -166,16 +166,29 @@ static cb::AcceptedEvaluations::Record record(const Pair& pair) {
     return {pair.full->step, *pair.scores.step, pair.full->id, pair.scores.id, pair.full->frame, pair.frame};
 }
 
-bool History::claim(const std::string& run) {
-    if (!baseline_.claim(source_, run)) return false;
+History::Live History::snapshot(const Pair* pair) const {
+    if (!combined_) return {};
+    auto current = std::make_shared<cb::AcceptedEvaluations::Selection>();
+    current->full = baseline_.full.catalog;
+    current->scores = baseline_.scores.catalog;
+    if (pair) current->pair = record(*pair);
+    return current;
+}
+
+bool History::claim(const std::string& run, const Selection& current) {
+    auto next = snapshot(current.get());
+    if (!baseline_.claim(source_, run, next)) return false;
+    live_ = std::move(next);
     parents_.clear();
     children_.clear();
     baseline_.records.clear();
     return true;
 }
 
-void History::publish(const std::string& run, const Pair& pair) {
-    baseline_.accept(source_, run, record(pair));
+void History::publish(const std::string& run, const Pair& pair, bool stamped) {
+    auto next = snapshot(&pair);
+    baseline_.accept(source_, run, record(pair), next, stamped);
+    live_ = std::move(next);
 }
 
 void History::accept(Selection pair) {
@@ -511,7 +524,7 @@ void Controller::accept_scores() {
         full_.reset();
         problem_.clear();
     }
-    if (received_->stamped) history_.publish(received_->run, *received_->pair);
+    history_.publish(received_->run, *received_->pair, received_->stamped);
     live_ = std::move(received_->pair);
     scored_latest_ = received_->latest;
     received_.reset();
@@ -838,8 +851,10 @@ void Controller::accept_input(bool followed) {
     has_ink_ = std::any_of(pixels_.begin(), pixels_.end(), [](float v) { return v > 0; });
     if (!has_ink_ || edit.action == "stamp" || edit.action == "center" || edit.action == "cancel") {
         replace();
-        if (!has_ink_) live_.reset();
-        else if (!followed && !bindings.combined) live_ = shown_;
+        if (!has_ink_) {
+            live_.reset();
+            if (bindings.combined) history_.claim(source_.run());
+        } else if (!followed && !bindings.combined) live_ = shown_;
         next_ = shown_;
         wanted = current;
     }
@@ -905,7 +920,7 @@ std::optional<Request> Controller::submit(const std::string& panel) {
     auto& intent = child ? child_ : waiting_;
     if (lane || !intent) return {};
     if (child && (evidence_stopped_ || !needs_scores() || intent->parent_evaluation != work_->id)) return {};
-    if (!history_.claim(intent->evaluation_run)) return {};
+    if (!history_.claim(intent->evaluation_run, live_)) return {};
     Request request{std::move(*intent), std::make_shared<std::optional<bool>>()};
     intent.reset();
     lane = Flight{request, child ? work_ : Parent{}, cursor_.latest, {}};
