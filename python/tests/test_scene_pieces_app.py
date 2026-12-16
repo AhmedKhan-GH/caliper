@@ -53,9 +53,9 @@ def scene_where(app):
 
 def area_of(png, where):
     img = read_png(png)
-    k = img.shape[1] / 1280
-    ax, ay, aw, ah = (int(round(v * k)) for v in where.area)
-    return img[ay:ay + ah, ax:ax + aw]
+    scale = where.capture_scale(img)
+    ax, ay, aw, ah = np.rint(where.area * np.tile(scale, 2)).astype(int)
+    return img[ay:ay + ah, ax:ax + aw], scale
 
 
 def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
@@ -88,16 +88,17 @@ def test_the_piece_form_draws_as_the_per_shape_parts(monkeypatch):
                 app.require_renderer(renderer)
                 where = scene_where(app)
                 png = app.capture()
-                area = area_of(png, where)
+                area, scale = area_of(png, where)
                 keep(f"scene-pieces-{name}.png", png)
-                frames[name] = (area, where)
-        (a, wa), (b, wb) = frames["form"], frames["parts"]
+                frames[name] = (area, where, scale)
+        (a, wa, scale), (b, wb, other_scale) = frames["form"], frames["parts"]
+        assert np.array_equal(scale, other_scale)
         assert (wa.target_px, wa.distance, wa.azimuth, wa.elevation) == (wb.target_px, wb.distance, wb.azimuth,
                                                                          wb.elevation)
         assert a.shape == b.shape
         assert (wa.area, wa.scale, wa.scale_bar) == (wb.area, wb.scale, wb.scale_bar)
-        origin = np.rint(np.asarray(wa.area[:2]) * wa.scale).astype(int)
-        band = np.rint(np.asarray(wa.scale_bar) * wa.scale).astype(int) - np.tile(origin, 2)
+        origin = np.rint(np.asarray(wa.area[:2]) * scale).astype(int)
+        band = np.rint(np.asarray(wa.scale_bar) * np.tile(scale, 2)).astype(int) - np.tile(origin, 2)
         x0, y0, x1, y1 = band
         assert 0 <= x0 < x1 <= a.shape[1] and 0 <= y0 < y1 <= a.shape[0]
         scene_drawn = np.any(a != a[0, 0], axis=-1)
