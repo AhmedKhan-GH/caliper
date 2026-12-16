@@ -6,10 +6,9 @@
 // Only a link of this machine's loopback API is opened:
 // http://127.0.0.1:<port>/v0/blueprint?..., of the characters a link of the
 // viewer holds, so nothing else can reach the browser through it. The link
-// carries a single-use launch code, thus it never goes on a command line,
-// where every local user can read it: macOS opens it in this process through
-// Launch Services (LSOpenCFURLRef), with no child process, and the other
-// platforms refuse in this beta. The call does not wait for the browser.
+// carries a single-use launch code. macOS uses Launch Services, and Linux
+// sends a private redirect file to the desktop portal. The call returns
+// after the handoff, without waiting for the browser.
 // ============================================================================
 #include <string>
 #include <vector>
@@ -34,9 +33,8 @@ bool viewer_instrument_id(const std::string& id);
 // started. Not on Windows.
 bool spawn_detached(const std::vector<std::string>& argv, std::string* why);
 
-// Opens `url` in the default browser; false, with the reason, when the link
-// is not one viewer_link_openable() takes, the browser cannot be started, or
-// the platform is not macOS.
+// Hands `url` to the default browser on macOS or Linux. Returns false with
+// a reason if validation or handoff fails, or if the platform has no opener.
 bool open_in_default_browser(const std::string& url, std::string* why);
 
 // What open_in_default_browser() hands a checked link to. A test sets its own,
