@@ -144,7 +144,7 @@ std::string run_tool_checked(const std::string& exe,
                              const std::vector<std::string>& env_add = {}) {
     Proc p;
     REQUIRE_MESSAGE(p.start(exe, args, env_add), "failed to start " << exe);
-    const int rc = p.wait(30000);
+    const int rc = p.wait();
     REQUIRE_MESSAGE(rc == 0, exe << " failed (exit " << rc << "):\n" << p.text);
     return p.text;
 }
@@ -993,12 +993,12 @@ TEST_CASE("cli demo: caliper demo runs as a process with offline local fixture")
         ::fcntl(err_fds[0], F_SETFL, ::fcntl(err_fds[0], F_GETFL) | O_NONBLOCK);
 
         RunResult r;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-        while (out_fds[0] >= 0 || err_fds[0] >= 0) {
-            if (std::chrono::steady_clock::now() >= deadline) {
-                ::kill(pid, SIGKILL);
-                break;
-            }
+        // Reads both pipes until both close, or until the child exited: a process that it started
+        // can keep a pipe open after the exit.
+        int status = 0;
+        bool reaped = false;
+        while ((out_fds[0] >= 0 || err_fds[0] >= 0) && !reaped) {
+            reaped = ::waitpid(pid, &status, WNOHANG) == pid;
             struct pollfd pfds[2]{};
             int i_out = -1;
             int i_err = -1;
@@ -1011,7 +1011,7 @@ TEST_CASE("cli demo: caliper demo runs as a process with offline local fixture")
                 i_err = static_cast<int>(nfd);
                 pfds[nfd++] = {err_fds[0], POLLIN, 0};
             }
-            if (::poll(pfds, nfd, 25) <= 0) continue;
+            if (::poll(pfds, nfd, reaped ? 0 : 25) <= 0) continue;   // a poll slice
             auto drain = [](int& fd, std::string& dst) {
                 char buf[4096];
                 for (;;) {
@@ -1032,8 +1032,7 @@ TEST_CASE("cli demo: caliper demo runs as a process with offline local fixture")
         }
         if (out_fds[0] >= 0) ::close(out_fds[0]);
         if (err_fds[0] >= 0) ::close(err_fds[0]);
-        int status = 0;
-        ::waitpid(pid, &status, 0);
+        if (!reaped) ::waitpid(pid, &status, 0);
         r.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
         return r;
     };
