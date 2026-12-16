@@ -251,10 +251,6 @@ std::string run_state_text(const Controls& c) {
 }
 
 // ---- RunControls ------------------------------------------------------------------------------
-// The interpretation requests, run.eval included, whose replies RunControls retains; the most run.eval
-// keys in flight at one time (limit live_interpretations_max).
-constexpr std::size_t kMaxInterpretations = 64;
-
 void RunControls::reset() {
     const uint32_t epoch = text_epoch_ + 1;
     *this = RunControls();

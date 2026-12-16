@@ -1,5 +1,8 @@
 #include "catalog_providers/live_catalog.h"
 
+#include "../../builder/load_log.h"
+#include <caliper_builder/session/evaluation_scope.h>
+#include <cmath>
 #include "../../caliper_codes.gen.h"
 #include "catalog_providers/catalog_util.h"
 
@@ -237,7 +240,263 @@ LiveCatalog::ViewFrame frame_shape_of(CaliperCore* core, const caliper_live_view
     }
 }
 
+using Delivery = caliper_live::EvaluationEvent;
+
+struct EvaluationHeader {
+    std::string id;
+    std::optional<std::int64_t> step;
+    bool paired = false;
+};
+
+// The data section can be unaligned and the enclosing snapshot can have
+// failed validation. Read only the bounded header, independent of its shape.
+EvaluationHeader evaluation_header(const std::uint8_t* data, std::size_t size) {
+    if (!data || size < sizeof(float)) return {};
+    const auto at = [data](std::size_t i) {
+        float value;
+        std::memcpy(&value, data + i * sizeof(value), sizeof(value));
+        return value;
+    };
+    const float n = at(0);
+    if (!std::isfinite(n) || n < 1 || n > CALIPER_NET_MAX_META_BYTES || n != std::floor(n) ||
+        static_cast<std::size_t>(n) >= size / sizeof(float)) return {};
+    std::string text(static_cast<std::size_t>(n), ' ');
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const float value = at(i + 1);
+        if (!std::isfinite(value) || value < 0 || value > 255 || value != std::floor(value)) return {};
+        text[i] = static_cast<char>(static_cast<unsigned char>(value));
+    }
+    caliper_net::Json root;
+    if (!caliper_net::Json::parse(text.data(), text.size(), &root, nullptr)) return {};
+    const auto* id = root.find("id");
+    if (!id || !id->is_string() || id->as_string().size() != 32 ||
+        id->as_string().find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+    EvaluationHeader h;
+    h.id = id->as_string();
+    std::int64_t step;
+    if (const auto* v = root.find("step"); v && v->get_i64(&step)) h.step = step;
+    if (const auto* views = root.find("views"); views && views->is_array())
+        for (const auto& role : views->items())
+            if (role.is_array() && role.size() && role.at(0).as_string() == "occlusion") h.paired = true;
+    return h;
+}
+
+bool owned_frame(const std::string& name) {
+    return name.rfind("eval.own1.", 0) == 0 || name.rfind("eval.owned.", 0) == 0;
+}
+
+struct Watch final : EvaluationWatch, caliper_live::EvaluationControl {
+    mutable std::mutex mutex;
+    EvaluationOutcome outcome;
+    std::string id, attachment, panel;
+    bool retired = false, confirmed = false;
+
+    EvaluationOutcome read() const override {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto copy = outcome;
+        if (!confirmed || retired || !copy.error.empty()) copy.frame = {};
+        return copy;
+    }
+    void retire() override {
+        std::lock_guard<std::mutex> lock(mutex);
+        retired = true;
+        outcome.frame = {};
+    }
+    bool active() const override {
+        std::lock_guard<std::mutex> lock(mutex);
+        return !retired;
+    }
+    bool can_issue(std::uint64_t connection) const override {
+        std::lock_guard<std::mutex> lock(mutex);
+        return !retired && connection == outcome.connection && outcome.error.empty() && !outcome.terminal;
+    }
+    void reserve(std::uint32_t request) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        outcome.request_id = request;
+    }
+    void reject(const std::string& why) {  // caller holds mutex
+        if (outcome.error.empty()) outcome.error = why;
+        outcome.frame = {};
+    }
+    void finish(bool success, const std::string& message) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (outcome.terminal) return;
+        outcome.terminal = success;
+        if (!success) reject(message.empty() ? "The evaluation failed." : message);
+        else if (!outcome.sub) reject("The model did not offer the evaluation.");
+    }
+    void bind(const Delivery& e) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!outcome.error.empty() || retired) return;
+        if (e.kind == Delivery::Removed || e.kind == Delivery::Refused || e.kind == Delivery::Broken ||
+            (outcome.sub && (outcome.sub != e.sub || outcome.view != e.view))) {
+            reject("The evaluation subscription ended.");
+            return;
+        }
+        outcome.view = e.view;
+        outcome.sub = e.sub;
+        confirmed = e.kind == Delivery::Open;
+    }
+};
+
 }  // namespace
+
+// One attachment. The receiver serializes offer changes with admission.
+// Never keep a section, a slot or a borrowed pointer in a route.
+struct LiveCatalog::Evaluations {
+    std::mutex mutex;
+    std::string run;
+    std::uint64_t connection = 0, revision = 0, initial = 0;
+    bool supported = false;
+    struct Route {
+        Delivery event;
+        std::uint64_t revision;
+    };
+    std::map<std::string, Route> offers;
+    std::map<std::string, std::weak_ptr<Watch>> watches;
+
+    std::shared_ptr<Watch> find(const std::string& name) const {
+        const auto it = watches.find(name);
+        return it == watches.end() ? nullptr : it->second.lock();
+    }
+
+    void update(const Delivery& e) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (e.kind == Delivery::Connection) {
+            if (connection == e.connection && supported == e.supported) return;
+            if (connection != e.connection || !e.supported) {
+                for (auto& pair : watches) {
+                    if (auto w = pair.second.lock()) {
+                        std::lock_guard<std::mutex> guard(w->mutex);
+                        w->reject(connection != e.connection ? "The evaluation connection closed."
+                                                            : kLiveEvaluationUnsupported);
+                        if (connection != e.connection && !w->outcome.terminal) w->outcome.terminal = false;
+                    }
+                }
+                watches.clear();
+            }
+            if (connection != e.connection) offers.clear();
+            connection = e.connection;
+            supported = e.supported;
+            initial = ++revision;
+            return;
+        }
+        if (!connection || connection != e.connection) return;
+        const auto it = offers.find(e.name);
+        if (e.kind != Delivery::Pending && (it == offers.end() || it->second.event.view != e.view ||
+                                        it->second.event.sub != e.sub)) return;
+        if (auto w = find(e.name)) w->bind(e);
+        if (e.kind == Delivery::Removed) offers.erase(it);
+        else offers.insert_or_assign(e.name, Route{e, ++revision});
+    }
+
+    EvaluationRoute route(const std::string& name) const {
+        const auto it = offers.find(name);
+        const bool absent = it == offers.end();
+        return {supported, supported && (absent || it->second.event.kind != Delivery::Refused),
+                connection, absent ? initial : it->second.revision};
+    }
+};
+
+void LiveCatalog::connect_evaluations(caliper_live::Retention& sink, const std::string& run) {
+    auto records = std::make_shared<Evaluations>();
+    records->run = run;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        evaluations_ = records;
+    }
+    sink.evaluation_control = [records](const std::string& name, const std::string& id) {
+        std::lock_guard<std::mutex> lock(records->mutex);
+        const auto w = records->find(name);
+        return w && w->id == id && w->can_issue(records->connection) ? w : nullptr;
+    };
+    sink.evaluation = [this, records](const Delivery& e) {
+        if (e.kind != Delivery::Packet) {
+            records->update(e);
+            return true;
+        }
+        const auto start = caliper_load::now();
+        if (!e.data || e.data->encoding != CALIPER_NET_ENCODING_RAW || e.data->dtype != CALIPER_NET_DTYPE_F32)
+            return false;
+        const auto h = evaluation_header(e.data->data, e.data->size);
+        if (h.id.empty()) return false;
+        std::shared_ptr<Watch> watch;
+        {
+            std::lock_guard<std::mutex> lock(records->mutex);
+            const auto it = records->offers.find(e.name);
+            if (e.connection != records->connection || it == records->offers.end() ||
+                it->second.event.view != e.view || it->second.event.sub != e.sub) return true;
+            watch = records->find(e.name);
+        }
+        const bool match = watch && watch->id == h.id;
+        TensorData frame;
+        if (e.snapshot && (match || e.snapshot->step != INT64_MIN))
+            frame = retain_snapshot(e.name, *e.snapshot);
+        if (!match) return true;
+        std::lock_guard<std::mutex> lock(watch->mutex);
+        auto& out = watch->outcome;
+        if (watch->retired || !out.error.empty() || out.frame.valid()) return true;
+        out.seq = e.seq;
+        out.received_ns = caliper_load::now();
+        if (!e.snapshot || !frame.valid() || !h.paired || !h.step ||
+            (e.snapshot->step != INT64_MIN && *h.step != e.snapshot->step)) {
+            watch->reject("The model result was lost or invalid.");
+            return true;
+        }
+        if (e.snapshot->step != INT64_MIN) out.stamp = e.snapshot->step;
+        out.frame = std::move(frame);
+        if (caliper_load::file) caliper_load::record("pen.receiver", h.id, start, out.received_ns, *h.step);
+        return true;
+    };
+}
+
+EvaluationRoute LiveCatalog::route(const std::string& lane) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!evaluations_) return {};
+    std::lock_guard<std::mutex> guard(evaluations_->mutex);
+    return evaluations_->route("eval.own1." + lane);
+}
+
+std::shared_ptr<EvaluationWatch> LiveCatalog::watch(const CommandInvocation& inv) {
+    if (inv.name != "run.eval" || inv.evaluation_owner.empty() || inv.source_panel.empty() ||
+        inv.evaluation_attachment.empty() || inv.evaluation_id.empty() || !inv.args.contains("expand") ||
+        !inv.args.contains("reply") || inv.args.at("reply") != "full") return {};
+    const auto name = "eval.own1." + evaluation_lane(inv.evaluation_owner, inv.args.value("key", std::string()), false);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!evaluations_) return {};
+    auto& r = *evaluations_;
+    std::lock_guard<std::mutex> guard(r.mutex);
+    const std::string suffix = "/" + std::to_string(r.connection);
+    if (inv.evaluation_run != r.run || !r.route(name).available ||
+        inv.evaluation_attachment.size() < suffix.size() ||
+        inv.evaluation_attachment.compare(inv.evaluation_attachment.size() - suffix.size(), suffix.size(), suffix))
+        return {};
+    for (auto it = r.watches.begin(); it != r.watches.end();) {
+        const auto w = it->second.lock();
+        if (!w || !w->active()) it = r.watches.erase(it);
+        else ++it;
+    }
+    if (r.watches.count(name) || r.watches.size() >= caliper_live::kMaxInterpretations) return {};
+    auto w = std::make_shared<Watch>();
+    w->id = inv.evaluation_id;
+    w->panel = inv.source_panel;
+    w->attachment = inv.evaluation_attachment;
+    w->outcome.connection = r.connection;
+    const auto it = r.offers.find(name);
+    if (it != r.offers.end() && it->second.event.kind != Delivery::Broken) w->bind(it->second.event);
+    r.watches[name] = w;
+    return w;
+}
+
+bool LiveCatalog::admits(const CommandInvocation& inv, const std::string& lane) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!evaluations_) return false;
+    auto& r = *evaluations_;
+    std::lock_guard<std::mutex> guard(r.mutex);
+    const auto w = r.find("eval.own1." + lane);
+    return w && r.run == inv.evaluation_run && w->id == inv.evaluation_id && w->panel == inv.source_panel &&
+           w->attachment == inv.evaluation_attachment && w->can_issue(r.connection);
+}
 
 LiveCatalog::LiveCatalog() : LiveCatalog(Options{}) {}
 LiveCatalog::LiveCatalog(Options options) : options_(std::move(options)) {}
@@ -369,8 +628,10 @@ void LiveCatalog::refresh_probe() {
     ++served_version_;
 }
 
-void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
-    if (!options_.history || snapshot.step == INT64_MIN || !snapshot.host_base) return;
+TensorData LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::Snapshot& snapshot) {
+    if (!snapshot.host_base || snapshot.ndim < 0 || snapshot.ndim > 4) return {};
+    const bool owned = owned_frame(name);
+    if (!owned && (!options_.history || snapshot.step == INT64_MIN)) return {};
     if (snapshot.kind == CALIPER_LIVE_KIND_AUDIO) {
         if (snapshot.dtype != CALIPER_DT_F32 || snapshot.ndim != 2 || snapshot.shape[0] < 1 ||
             snapshot.shape[0] > static_cast<std::int64_t>(CALIPER_NET_AUDIO_MAX_FRAMES) ||
@@ -378,7 +639,7 @@ void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::S
             snapshot.shape[1] > static_cast<std::int64_t>(CALIPER_NET_AUDIO_MAX_CHANNELS) ||
             snapshot.sample_rate < CALIPER_NET_AUDIO_MIN_RATE_HZ ||
             snapshot.sample_rate > CALIPER_NET_AUDIO_MAX_RATE_HZ)
-            return;
+            return {};
     }
     ViewFrame f;
     f.name = name;
@@ -404,9 +665,18 @@ void LiveCatalog::retain_snapshot(const std::string& name, const caliper_live::S
             f.dims.push_back(snapshot.map->axes[i].dim);
         }
     }
-    if (shape_bytes(f.dtype, f.shape) > options_.max_view_bytes) return;
+    if (shape_bytes(f.dtype, f.shape) > options_.max_view_bytes) return {};
     auto copied = copy_payload(f);
-    if (!copied.error) options_.history->append_view(make_catalog_id(CatalogKind::live, name), snapshot.step, copied.tensor, false, f.kind, f.dims);
+    if (copied.error) return {};
+    if (options_.history && snapshot.step != INT64_MIN) {
+        if (owned) {
+            const auto header = evaluation_header(f.data, f.payload_bytes);
+            if (header.paired && header.step != snapshot.step) return {};
+        }
+        options_.history->append_view(make_catalog_id(CatalogKind::live, name), snapshot.step, copied.tensor,
+                                       false, f.kind, f.dims);
+    }
+    return copied.tensor;
 }
 
 void LiveCatalog::restore() {
@@ -593,7 +863,12 @@ void LiveCatalog::apply(bool attached, const std::string& session, const std::ve
                                 break;
                             }
                     }
-                    if (!v.step && options_.run_step) v.step = options_.run_step();
+                    // An unstamped combined result is live only. Both aliases
+                    // must preserve absence, even during a held checkpoint.
+                    const auto header = owned_frame(f.name) ? evaluation_header(f.data, f.payload_bytes)
+                                                           : EvaluationHeader{};
+                    if (header.paired && header.step != v.step) v.step.reset();
+                    if (!v.step && !header.paired && options_.run_step) v.step = options_.run_step();
                 }
             }
             while (!v.arrivals.empty() && t - v.arrivals.front() > options_.rate_window_ns) v.arrivals.pop_front();

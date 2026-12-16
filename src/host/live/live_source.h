@@ -131,6 +131,31 @@ struct ControlAccess {
     bool allowed = false;
     std::string why;
 };
+// Shared bound for interpretation results, watches and terminal reservations.
+inline constexpr std::size_t kMaxInterpretations = 64;
+
+// The receiver needs no builder, VM or renderer on its thread. The active
+// registration stays with the exact command through deferred dispatch.
+struct EvaluationControl {
+    virtual ~EvaluationControl() = default;
+    virtual bool active() const = 0;
+    virtual bool can_issue(uint64_t connection) const = 0;
+    virtual void reserve(uint32_t request) = 0;
+    virtual void finish(bool success, const std::string& message) = 0;
+};
+
+struct EvaluationEvent {
+    enum Kind { Connection, Pending, Open, Refused, Broken, Removed, Packet } kind;
+    uint64_t connection = 0;
+    std::string name;
+    uint64_t view = 0;
+    uint32_t sub = 0;
+    bool supported = false;
+    uint64_t seq = 0;
+    const caliper_net::wire::Section* data = nullptr;   // borrowed during Packet
+    const Snapshot* snapshot = nullptr;                // null for a lost packet
+};
+
 // One CONTROL_REPLY, with the request id that send_control returned.
 struct ControlReply {
     uint32_t request_id = 0;
@@ -197,9 +222,15 @@ struct Retention {
     std::function<void(const std::string&, const std::string&, std::uint64_t, std::uint64_t, std::uint64_t,
                        const std::vector<float>&,
                        const std::vector<std::int64_t>&)> series;
+    // False for a packet whose evaluation cannot be identified.
+    std::function<bool(const EvaluationEvent&)> evaluation;
+    std::function<std::shared_ptr<EvaluationControl>(const std::string&, const std::string&)> evaluation_control;
     std::function<void(const ReceivedResource&)> resource;
     void close() {
         std::lock_guard<std::mutex> lock(mutex);
+        if (evaluation) evaluation({EvaluationEvent::Connection, 0, {}});
+        evaluation = {};
+        evaluation_control = {};
         session = {};
         snapshot = {};
         series = {};
