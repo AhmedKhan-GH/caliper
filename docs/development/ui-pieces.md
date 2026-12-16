@@ -923,7 +923,7 @@ cmd.run("run.eval", {
 
 The built-in MNIST workspace (`examples/mnist/`) ships five blueprint instruments in `examples/mnist/instruments/` backed by versioned pieces in `examples/mnist/pieces/`:
 
-1. **Class Separation** uses `mnist_class_axes@5` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@4` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#class-separation)
+1. **Class Separation** uses `mnist_class_axes@7` for the GPU scene, class handles, and cursor controls. The scene uses `points@1` and `lines@1`. The `mnist_digit_inspector@4` piece shows each digit, its class scores, the confusion matrix, and the metric curves. [MNIST](../examples/mnist.md#class-separation)
 2. **Stroke Evidence** uses `digit_draw_pad@6` for the digit and prediction. It uses `conv_layer_maps@4`, `pool_and_channel_detail@4`, and `dense_layer_response@4` for the activations. The evidence map uses `stroke_evidence@3`. The five pieces share one complete `run.eval` result. The blueprint uses `history = 64` for each evaluation source, including the legacy scores source. [MNIST](../examples/mnist.md#stroke-evidence)
 3. **Decision Boundary** (`examples/mnist/instruments/decision_boundary/decision_boundary.blueprint.toml`, [MNIST](../examples/mnist.md#decision-boundary)): Combines two WGSL programs (`probe_digit_bank` and `probe_digit_meta`) with `morph_digit_selector@3` and `morph_boundary_stage@5` to trace class flips across probe digits.
 4. **Digit Occlusion** ([MNIST](../examples/mnist.md#digit-occlusion)): Moves an occlusion square over a probe digit and shows the linked class scores through `run.eval`.

@@ -6369,6 +6369,7 @@ TEST_CASE("ui_lint: Class Separation, Stroke Evidence, and Decision Boundary pie
         {"mnist_class_axes", "1"},
         {"mnist_class_axes", "4"},
         {"mnist_class_axes", "5"},
+        {"mnist_class_axes", "7"},
         {"mnist_digit_inspector", "1"},
         {"digit_draw_pad", "1"},
         {"conv_layer_maps", "1"},

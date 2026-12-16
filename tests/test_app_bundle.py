@@ -150,6 +150,8 @@ class AppBundleTest(unittest.TestCase):
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "4" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "5" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "5" / "ui.luau",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "7" / "piece.toml",
+            contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_class_axes" / "7" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "piece.toml",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "1" / "ui.luau",
             contents / "Resources" / "examples" / "mnist" / "pieces" / "mnist_digit_inspector" / "3" / "piece.toml",

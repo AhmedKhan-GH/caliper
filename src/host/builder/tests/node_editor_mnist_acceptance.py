@@ -13,13 +13,12 @@ Linux) MNIST training run streams live tensors:
    views (loss, accuracy, probe.class_separation.{logits,labels,images},
    conv1.filters, fc1.weight.hist) and advancing steps (>= 3).
 3. Enters Build -> Graph mode in the hidden app, verifies live Node Editor
-   badges and pins are drawn, performs a real mouse pin-to-pin drag from
-   source:accuracy_history.out to panel:live_curve.y, clicks the inline live
-   state increment button on state:selected_digit, and captures an offscreen
-   PNG screenshot (live_mnist_wired.png).
+   badges and pins are drawn, clicks the inline Trail checkbox, and drags the
+   accuracy_history output pin to the live_curve y input. It captures the
+   graph in live_mnist_wired.png.
 4. Verifies via MCP while MNIST keeps advancing steps that live_curve hot-reloaded
    and streams live advancing points for both loss_history and accuracy_history,
-   state:selected_digit incremented to 260, and both MNIST UI pieces stay ready.
+   the projected trail appears and disappears at a held step, and both MNIST UI pieces stay ready.
 5. Triggers Undo (Cmd+Z) and verifies live_curve reverts live, triggers Redo
    (Shift+Cmd+Z) and verifies accuracy_history returns live, triggers Save, and
    verifies the saved .blueprint.toml round-trips losslessly on disk.
@@ -32,6 +31,8 @@ CALIPER_REQUIRE_GPU=1.
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import os
 import shutil
@@ -304,16 +305,24 @@ def panel_y_bindings(bp_toml: str, panel_id: str) -> list[str]:
     raise Fail(f"panel {panel_id} not found in blueprint")
 
 
-def check_ui_panel_ready(s: AgentSession, panel_id: str, expected_digit: int | None = None) -> None:
+def check_ui_panel_ready(s: AgentSession, panel_id: str) -> None:
     pd = s.call("panel_data", {"panel": panel_id})
     data = pd.get("data") or {}
     uip = data.get("ui_piece")
     if not isinstance(uip, dict) or uip.get("state") != "ready" or uip.get("error") is not None:
         raise Fail(f"panel {panel_id} not ready: {json.dumps(pd)[:500]}")
-    if expected_digit is not None:
-        states = data.get("states") or {}
-        if states.get("selected_digit") != expected_digit:
-            raise Fail(f"panel {panel_id} expected selected_digit == {expected_digit}, got {states}")
+
+
+def projection_plot(s: AgentSession) -> bytes:
+    from PIL import Image
+
+    result = s.call_raw("panel_render", {"id": "class_projection", "width": 960, "height": 600})
+    image = next((item["data"] for item in result.get("content", []) if item["type"] == "image"), None)
+    if image is None:
+        raise Fail("Class-Axis Projection render did not return an image")
+    with Image.open(io.BytesIO(base64.b64decode(image))) as frame:
+        # Exclude the checkbox and controls above the plot.
+        return frame.crop((0, frame.height // 3, frame.width, frame.height)).convert("RGB").tobytes()
 
 
 def drive(args) -> dict:
@@ -400,7 +409,9 @@ def drive(args) -> dict:
         app_log = work / "app.log"
 
         gate_enter_graph = work / "gate-enter-graph"
+        gate_connect = work / "gate-connect"
         gate_wired_done = work / "gate-wired-done"
+        gate_clear_trail = work / "gate-clear-trail"
         gate_undo = work / "gate-undo"
         gate_undone = work / "gate-undone"
         gate_redo = work / "gate-redo"
@@ -418,13 +429,16 @@ def drive(args) -> dict:
             "item graph:node:catalog:live:loss present",
             "item graph:pin:source:accuracy_history:out present",
             "item graph:pin:panel:live_curve:y present",
-            "item graph:live:state:selected_digit:inc present",
+            "item graph:live:state:show_trail:toggle present",
+            "click graph:live:state:show_trail:toggle",
+            f"wait-file {gate_connect}",
             "drag graph:pin:source:accuracy_history:out to graph:pin:panel:live_curve:y steps 10",
-            "click graph:live:state:selected_digit:inc",
             "leave",
             "wait 3",
             "shot live_mnist_wired",
             f"touch {gate_wired_done}",
+            f"wait-file {gate_clear_trail}",
+            "click graph:live:state:show_trail:toggle",
             f"wait-file {gate_undo}",
             "key cmd+z",
             "wait 2",
@@ -446,7 +460,8 @@ def drive(args) -> dict:
             CALIPER_HIDDEN: "1",
             CALIPER_DATA_DIR: str(work / "data"),
             CALIPER_USER_INSTRUMENTS_DIR: str(work / "user"),
-            CALIPER_WINDOW_SIZE: "1600x1100",
+            # Keep the detached Trail node below the live sources in view.
+            CALIPER_WINDOW_SIZE: "1600x1600",
             CALIPER_WORKSPACE: str(ws),
             CALIPER_RUN_PYTHON: args.python,
             CALIPER_MNIST_DATA_DIR: str(data_dir),
@@ -543,9 +558,21 @@ def drive(args) -> dict:
 
         initial_step = s.until("live MNIST views and steps >= 3", live_streams_and_steps_ready, 120.0)
 
-        # 3. Enter Build -> Graph mode, wire accuracy_history -> live_curve.y by mouse drag,
-        #    increment selected_digit inline, and capture live_mnist_wired.png!
+        def trail_enabled():
+            states = s.call("state_get", {"ids": ["show_trail"]}).get("states", [])
+            return next((st.get("value") for st in states if st["id"] == "show_trail"), None)
+
+        # 3. Enable Trail in the live graph before rewiring the curve.
+        if trail_enabled() is not False:
+            raise Fail("Trail must start off")
+        s.call("cursor_set", {"step": initial_step})
+        check_ui_panel_ready(s, "class_projection")
+        plot_without_trail = projection_plot(s)
         gate_enter_graph.touch()
+        s.until("inline Trail is on", lambda: trail_enabled() is True, 30.0)
+        if projection_plot(s) == plot_without_trail:
+            raise Fail("Enabling Trail did not change the projection plot")
+        gate_connect.touch()
         s.until("Node Editor live pin drag, inline state click, and capture finished",
                 lambda: gate_wired_done.exists() or app.poll() is not None,
                 args.limit_s)
@@ -559,13 +586,13 @@ def drive(args) -> dict:
         if y_wired != ["loss_history", "accuracy_history"]:
             raise Fail(f"expected live_curve.bind.y == ['loss_history', 'accuracy_history'], got: {y_wired}")
 
-        # Verify inline state button updated selected_digit from 259 -> 260 live!
-        states = {
-            st["id"]: st.get("value")
-            for st in s.call("state_get", {"ids": ["selected_digit"]}).get("states", [])
-        }
-        if states.get("selected_digit") != 260:
-            raise Fail(f"expected selected_digit == 260 after inline + click, got: {states}")
+        if trail_enabled() is not True:
+            raise Fail("Class Separation lost the Trail state after rewiring")
+        gate_clear_trail.touch()
+        s.until("inline Trail is off", lambda: trail_enabled() is False, 30.0)
+        if projection_plot(s) != plot_without_trail:
+            raise Fail("Disabling Trail did not restore the projection plot")
+        s.call("cursor_set", {"live": True})
 
         # Verify live MNIST run stays responsive and advances >= 2 more steps after rewiring!
         step_after_wire = int((s.call("cursor_get", {}).get("cursor") or {}).get("latest") or 0)
@@ -587,8 +614,8 @@ def drive(args) -> dict:
             return by_bind
 
         wired_lines = s.until("live_curve hot-reloaded and advances both MNIST streams", advancing_dual_lines, 90.0)
-        for pid in ("class_projection", "digit_inspector"):
-            check_ui_panel_ready(s, pid, expected_digit=260)
+        check_ui_panel_ready(s, "class_projection")
+        check_ui_panel_ready(s, "digit_inspector")
 
         # 4. Trigger Undo (Cmd+Z) and verify the wire reverts live!
         gate_undo.touch()
@@ -641,7 +668,7 @@ def drive(args) -> dict:
         ctrl_ids = {c.get("id") for c in parsed.get("control", [])}
         if not {"class_axes_ui", "digit_inspector_ui"}.issubset(prog_ids):
             raise Fail(f"saved blueprint lost original [[program]] entries: {prog_ids}")
-        if not {"selected_digit", "grand_tour_rotation", "projection_space"}.issubset(state_ids):
+        if not {"selected_digit", "show_trail", "projection_space"}.issubset(state_ids):
             raise Fail(f"saved blueprint lost original [[state]] entries: {state_ids}")
         if not {"step_transport", "run_pause_btn"}.issubset(ctrl_ids):
             raise Fail(f"saved blueprint lost original [[control]] entries: {ctrl_ids}")
@@ -684,7 +711,7 @@ def drive(args) -> dict:
             "step_after_wire": step_after_wire,
             "accuracy_points": wired_lines["accuracy_history"]["count"],
             "loss_points": wired_lines["loss_history"]["count"],
-            "selected_digit": 260,
+            "trail_rendered": True,
             "screenshot": str(shot_dst),
             "screenshot_size": [w, h],
             "distinct_colors": distinct,
