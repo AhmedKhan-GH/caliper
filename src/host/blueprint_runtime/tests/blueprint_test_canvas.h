@@ -19,12 +19,27 @@
 
 namespace blueprint_test {
 
+namespace detail {
+
+inline bool canvas_tried = false;
+
+inline std::unique_ptr<caliper_host::BlueprintOffscreen>& canvas_owner() {
+    static std::unique_ptr<caliper_host::BlueprintOffscreen> c;
+    return c;
+}
+
+}  // namespace detail
+
+// Release the canvas before process exit. The guard keeps the owner lazy.
+inline void reset_canvas() {
+    if (detail::canvas_tried) detail::canvas_owner().reset();
+}
+
 // One canvas per test process, made on first use; null without a GPU.
 inline caliper_host::BlueprintOffscreen* canvas() {
-    static std::unique_ptr<caliper_host::BlueprintOffscreen> c;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
+    auto& c = detail::canvas_owner();
+    if (!detail::canvas_tried) {
+        detail::canvas_tried = true;
         std::string why;
         c = caliper_host::BlueprintOffscreen::create(640, 400, 1.0f, &why);
         if (c) {
