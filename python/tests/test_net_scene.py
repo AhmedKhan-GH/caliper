@@ -31,7 +31,7 @@ import torch
 
 import caliper
 from caliper import _net_scene, _scene, _wire as w
-from net_helpers import RawViewer, confirm_attachment, views_entry
+from net_helpers import RawViewer, close_viewer, confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -65,20 +65,6 @@ def server(request, monkeypatch):
 
 def run(coro):
     return asyncio.run(coro)
-
-
-async def close_viewer(ws, failed):
-    if failed:
-        # The peer need not read or answer a close frame after a failed check.
-        ws.transport.abort()
-        await ws.wait_closed()
-        return
-    closing = asyncio.create_task(ws.close())
-    try:
-        async for _ in ws:
-            pass
-    finally:
-        await closing
 
 
 async def recv_message(ws, session=None):
