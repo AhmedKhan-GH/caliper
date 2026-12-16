@@ -1210,7 +1210,7 @@ void NetSender::on_message(Link& l, Event& e) {
             return;
         }
         l.helloed = true;
-        l.heartbeat.start(monotonic_ms(), ping_ms_);
+        l.heartbeat.start(monotonic_ms());
         l.cap_text_params = controls_ && announces(h->capabilities, CALIPER_NET_CAP_TEXT_PARAMS);
         l.cap_interpretation = interpretation_ && announces(h->capabilities, CALIPER_NET_CAP_INTERPRETATION);
         l.cap_controls = controls_ && announces(h->capabilities, CALIPER_NET_CAP_CONTROLS);
@@ -1274,7 +1274,7 @@ void NetSender::on_message(Link& l, Event& e) {
         l.pong_pending = true;
         l.pong_nonce = p->nonce;
     } else if (auto* pong = std::get_if<wire::Pong>(&m)) {
-        l.heartbeat.pong(pong->nonce, ping_ms_);
+        l.heartbeat.pong(pong->nonce);
     } else if (std::holds_alternative<wire::Unknown>(m)) {
     } else if (auto* a = std::get_if<wire::Attach>(&m)) {
         l.follows_default = false;
@@ -1432,7 +1432,7 @@ void NetSender::timer(Link& l, uint64_t now) {
     }
     if (l.heartbeat.expired(now, pong_ms_)) {
         xclose(l, CALIPER_NET_CLOSE_IDLE_TIMEOUT, kPeerPongTimeout);
-    } else if (l.heartbeat.due(now)) {
+    } else if (l.heartbeat.due(now, ping_ms_)) {
         l.heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {
             if (!push_control(l, std::move(frame))) return false;
             l.control.back().receipt = receipt;
@@ -1664,7 +1664,7 @@ void NetSender::up_loop() {
                     l.upstream = true;
                     l.helloed = true;
                     l.follows_default = false;
-                    l.heartbeat.start(monotonic_ms(), ping_ms_);
+                    l.heartbeat.start(monotonic_ms());
                     l.cap_text_params = controls_ && announces(w->capabilities, CALIPER_NET_CAP_TEXT_PARAMS);
                     l.cap_interpretation =
                         interpretation_ && announces(w->capabilities, CALIPER_NET_CAP_INTERPRETATION);

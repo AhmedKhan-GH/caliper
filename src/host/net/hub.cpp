@@ -352,7 +352,7 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
         case Peer::Role::None:
             if (auto* h = std::get_if<wire::Hello>(&m)) {
                 on_hello(p, *h);
-                p.heartbeat.start(monotonic_ms(), opt.ping_interval_ms);
+                p.heartbeat.start(monotonic_ms());
             } else if (std::holds_alternative<wire::Bye>(m)) close(conn, CALIPER_NET_CLOSE_NORMAL, "bye");
             else
                 fatal(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, CALIPER_NET_ERR_BAD_REQUEST,
@@ -458,7 +458,7 @@ void Hub::Impl::tick() {
         if (p.role == Peer::Role::Retired || !server.is_open(p.conn)) continue;
         if (p.heartbeat.expired(ms, opt.idle_timeout_ms)) {
             close(p.conn, CALIPER_NET_CLOSE_IDLE_TIMEOUT, kPeerPongTimeout);
-        } else if (p.heartbeat.due(ms)) {
+        } else if (p.heartbeat.due(ms, opt.ping_interval_ms)) {
             p.heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {
                 return can_queue(p.conn, frame->size()) && server.send(p.conn, std::move(frame), receipt);
             });

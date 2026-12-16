@@ -11,11 +11,11 @@ inline constexpr char kPeerPongTimeout[] = "The peer did not answer the ping.";
 // One application PING at a time. A queued PING has no response deadline.
 class PeerHeartbeat {
 public:
-    void start(uint64_t now, int interval_ms) {
-        next_ping_ms_ = now + static_cast<uint64_t>(interval_ms);
-    }
+    void start(uint64_t now) { interval_start_ms_ = now; }
 
-    bool due(uint64_t now) const { return !ping_ && now >= next_ping_ms_; }
+    bool due(uint64_t now, int interval_ms) const {
+        return !ping_ && now >= interval_start_ms_ && now - interval_start_ms_ >= static_cast<uint64_t>(interval_ms);
+    }
 
     template <class Send>
     void send_ping(Send&& send) {
@@ -34,10 +34,10 @@ public:
         return sent && now >= *sent && now - *sent >= static_cast<uint64_t>(timeout_ms);
     }
 
-    std::optional<std::chrono::steady_clock::time_point> pong(uint32_t nonce, int interval_ms) {
+    std::optional<std::chrono::steady_clock::time_point> pong(uint32_t nonce) {
         if (!ping_ || nonce != nonce_ || !ping_->sent_at) return std::nullopt;
         const auto sent = ping_->sent_at;
-        start(*ping_->sent_ms(), interval_ms);
+        interval_start_ms_ = *ping_->sent_ms();
         ping_.reset();
         return sent;
     }
@@ -45,7 +45,7 @@ public:
     void discard_ping() { ping_.reset(); }
 
 private:
-    uint64_t next_ping_ms_ = 0;
+    uint64_t interval_start_ms_ = 0;
     uint32_t nonce_ = 0;
     std::shared_ptr<SendReceipt> ping_;
 };

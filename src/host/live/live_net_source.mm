@@ -1099,7 +1099,7 @@ private:
                     client_->close(CALIPER_NET_CLOSE_HANDSHAKE_TIMEOUT, caliper_net::kPeerHandshakeTimeout);
             } else if (heartbeat_.expired(now, CALIPER_NET_PONG_TIMEOUT_MS)) {
                 client_->close(CALIPER_NET_CLOSE_IDLE_TIMEOUT, caliper_net::kPeerPongTimeout);
-            } else if (heartbeat_.due(now)) {
+            } else if (heartbeat_.due(now, CALIPER_NET_PING_INTERVAL_MS)) {
                 heartbeat_.send_ping([&](SharedBytes frame, const auto& receipt) {
                     return client_->send(std::move(frame), receipt);
                 });
@@ -1262,7 +1262,7 @@ private:
         else if (auto* vr = std::get_if<wire::ViewReply>(&m)) on_view_reply(*vr);
         else if (auto* pi = std::get_if<wire::Ping>(&m)) send(wire::Pong{pi->nonce});
         else if (auto* po = std::get_if<wire::Pong>(&m)) {
-            if (auto sent = heartbeat_.pong(po->nonce, CALIPER_NET_PING_INTERVAL_MS)) {
+            if (auto sent = heartbeat_.pong(po->nonce)) {
                 const auto elapsed = std::chrono::steady_clock::now() - *sent;
                 std::lock_guard<std::mutex> g(mu_);
                 rtt_ms_ = std::chrono::duration<double, std::milli>(elapsed).count();
@@ -1395,7 +1395,7 @@ private:
 
     void on_welcome(const wire::Welcome& w) {
         welcomed_ = true;
-        heartbeat_.start(monotonic_ms(), CALIPER_NET_PING_INTERVAL_MS);
+        heartbeat_.start(monotonic_ms());
         wire::Identity id;
         if (wire::Identity::parse(w.session, &id)) remember_identity(id);
         std::lock_guard<std::mutex> g(mu_);

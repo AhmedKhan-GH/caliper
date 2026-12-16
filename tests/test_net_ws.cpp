@@ -396,8 +396,8 @@ TEST_CASE("net/ws: a heartbeat deadline waits for its frame to leave the queue")
     REQUIRE(pair.server.send(pair.conn, payload));
 
     PeerHeartbeat heartbeat;
-    heartbeat.start(0, CALIPER_NET_PING_INTERVAL_MS);
-    REQUIRE(heartbeat.due(CALIPER_NET_PING_INTERVAL_MS));
+    heartbeat.start(0);
+    REQUIRE(heartbeat.due(CALIPER_NET_PING_INTERVAL_MS, CALIPER_NET_PING_INTERVAL_MS));
     std::shared_ptr<SendReceipt> ping_sent;
     heartbeat.send_ping([&](SharedBytes frame, const auto& receipt) {
         ping_sent = receipt;
@@ -431,11 +431,11 @@ TEST_CASE("net/ws: a heartbeat deadline waits for its frame to leave the queue")
     const uint64_t deadline = sent + CALIPER_NET_PONG_TIMEOUT_MS;
 
     CHECK_FALSE(heartbeat.expired(deadline - 1, CALIPER_NET_PONG_TIMEOUT_MS));
-    CHECK_FALSE(heartbeat.pong(ping->nonce + 1, CALIPER_NET_PING_INTERVAL_MS).has_value());
+    CHECK_FALSE(heartbeat.pong(ping->nonce + 1).has_value());
     CHECK(heartbeat.expired(deadline, CALIPER_NET_PONG_TIMEOUT_MS));
-    CHECK(heartbeat.pong(ping->nonce, CALIPER_NET_PING_INTERVAL_MS).has_value());
+    CHECK(heartbeat.pong(ping->nonce).has_value());
     CHECK_FALSE(heartbeat.expired(deadline, CALIPER_NET_PONG_TIMEOUT_MS));
-    CHECK(heartbeat.due(sent + CALIPER_NET_PING_INTERVAL_MS));
+    CHECK(heartbeat.due(sent + CALIPER_NET_PING_INTERVAL_MS, CALIPER_NET_PING_INTERVAL_MS));
 }
 
 TEST_CASE("net/ws: close preserves queued messages in both directions") {
