@@ -106,7 +106,8 @@ namespace {
 constexpr std::size_t kMaxHeaders = 100;
 constexpr int kMaxJsonDepth = 64;
 constexpr std::size_t kMaxDrainBytes = std::size_t(8) << 20;
-constexpr int kDrainMs = 2000;
+constexpr int kDrainIdleMs = 5000;
+constexpr int kDrainMs = 30000;
 
 std::int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -166,9 +167,9 @@ Response json_response(const json& value) {
     return r;
 }
 
-// Writes all of `data` within the time limit.
+// Writes `data` with a time limit between byte transfers. The socket is nonblocking.
 bool write_all(int fd, const std::string& data, int timeout_ms) {
-    const std::int64_t deadline = now_ms() + timeout_ms;
+    std::int64_t deadline = now_ms() + timeout_ms;
     std::size_t sent = 0;
     while (sent < data.size()) {
         const std::int64_t left = deadline - now_ms();
@@ -183,10 +184,12 @@ bool write_all(int fd, const std::string& data, int timeout_ms) {
 #endif
         const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, flags);
         if (n < 0) {
-            if (errno == EINTR || errno == EAGAIN) continue;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
             return false;
         }
+        if (n == 0) return false;
         sent += static_cast<std::size_t>(n);
+        deadline = now_ms() + timeout_ms;
     }
     return true;
 }
@@ -307,7 +310,7 @@ struct CommandServer::Impl {
         return n;
     }
 
-    void send_response(int fd, const Response& r) {
+    bool send_response(int fd, const Response& r) {
         std::string head = "HTTP/1.1 " + std::to_string(r.status) + " " + reason(r.status) + "\r\n";
         head += "Content-Type: application/json\r\n";
         head += "Content-Length: " + std::to_string(r.body.size()) + "\r\n";
@@ -315,28 +318,31 @@ struct CommandServer::Impl {
         head += r.hold ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
         for (const auto& [k, v] : r.headers) head += k + ": " + v + "\r\n";
         head += "\r\n";
-        write_all(fd, head + r.body, options.write_timeout_ms);
+        const bool sent = write_all(fd, head + r.body, options.write_timeout_ms);
         served.fetch_add(1);
+        return sent;
     }
 
-    // Ends a connection: no more writes, then what the client still sends is
-    // read and dropped for a moment, so that closing does not reset the
-    // connection before the client has read the response.
+    // Ends writes, then drains unread input within the idle and total limits.
+    // This lets the client read the response before the connection closes.
     void finish(int fd) {
         ::shutdown(fd, SHUT_WR);
         const std::int64_t deadline = now_ms() + kDrainMs;
+        std::int64_t idle_deadline = now_ms() + kDrainIdleMs;
         std::size_t drained = 0;
         char buf[16384];
         while (drained < kMaxDrainBytes) {
-            const std::int64_t left = deadline - now_ms();
+            const std::int64_t left = std::min(deadline, idle_deadline) - now_ms();
             if (left <= 0) break;
             pollfd p{fd, POLLIN, 0};
             const int r = ::poll(&p, 1, static_cast<int>(left));
             if (r < 0 && errno == EINTR) continue;
             if (r <= 0) break;
             const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             if (n <= 0) break;
             drained += static_cast<std::size_t>(n);
+            idle_deadline = now_ms() + kDrainIdleMs;
         }
         ::close(fd);
     }
@@ -357,7 +363,7 @@ struct CommandServer::Impl {
             if (r == 0) return 408;
             if (r < 0) return 0;
             const ssize_t n = ::recv(fd, chunk, sizeof chunk, 0);
-            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             if (n <= 0) return 0;
             buf.append(chunk, static_cast<std::size_t>(n));
             end = buf.find("\r\n\r\n");
@@ -447,10 +453,10 @@ struct CommandServer::Impl {
         return false;
     }
 
-    // Reads the rest of a body of `length` bytes; false on a timeout or a
-    // client that went away.
+    // Reads the rest of a body of `length` bytes. Each byte transfer restarts
+    // the interval. Returns false on a timeout or a client that went away.
     bool read_body(int fd, Request& req, std::size_t length) {
-        const std::int64_t deadline = now_ms() + options.body_timeout_ms;
+        std::int64_t deadline = now_ms() + options.body_timeout_ms;
         char chunk[16384];
         while (req.body.size() < length) {
             const std::int64_t left = deadline - now_ms();
@@ -460,9 +466,10 @@ struct CommandServer::Impl {
             if (r < 0 && errno == EINTR) continue;
             if (r <= 0) return false;
             const ssize_t n = ::recv(fd, chunk, std::min(sizeof chunk, length - req.body.size()), 0);
-            if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
             if (n <= 0) return false;
             req.body.append(chunk, static_cast<std::size_t>(n));
+            deadline = now_ms() + options.body_timeout_ms;
         }
         if (req.body.size() > length) req.body.resize(length);
         return true;
@@ -600,17 +607,21 @@ struct CommandServer::Impl {
                 return;
             }
             if (status != 200) {
-                send_response(fd, error_response(status, status == 431 ? "The request head is too large."
-                                                          : status == 408 ? "The request did not arrive in time."
-                                                                          : "The request is malformed."));
-                finish(fd);
+                const Response response = error_response(status, status == 431 ? "The request head is too large."
+                                                                 : status == 408 ? "The request did not arrive in time."
+                                                                                 : "The request is malformed.");
+                const bool sent = send_response(fd, response);
+                if (sent) finish(fd);
+                else ::close(fd);
                 return;
             }
             const Response response = handle(fd, req);
-            send_response(fd, response);
+            const bool sent = send_response(fd, response);
             if (response.hold) {
-                pollfd sockets[] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
-                while (!stopping.load() && ::poll(sockets, 2, -1) < 0 && errno == EINTR) {}
+                if (sent) {
+                    pollfd sockets[] = {{fd, POLLIN, 0}, {wake[0], POLLIN, 0}};
+                    while (!stopping.load() && ::poll(sockets, 2, -1) < 0 && errno == EINTR) {}
+                }
                 std::lock_guard<std::mutex> lock(connections_mutex);
                 for (auto it = connections.begin(); it != connections.end(); ++it) {
                     if (it->credential != response.body) continue;
@@ -619,10 +630,11 @@ struct CommandServer::Impl {
                     break;
                 }
             }
-            finish(fd);
+            if (sent) finish(fd);
+            else ::close(fd);
         } catch (const std::exception&) {
-            send_response(fd, error_response(503, "The request could not be served."));
-            finish(fd);
+            if (send_response(fd, error_response(503, "The request could not be served."))) finish(fd);
+            else ::close(fd);
         }
     }
 
@@ -640,6 +652,11 @@ struct CommandServer::Impl {
             const int fd = ::accept(listener, reinterpret_cast<sockaddr*>(&peer), &len);
             if (fd < 0) continue;
             ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+            const int flags = ::fcntl(fd, F_GETFL);
+            if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+                ::close(fd);
+                continue;
+            }
             if (active() >= options.max_connections) {
                 // Answered here, quickly; the client may retry.
                 Response busy = error_response(503, "Too many connections; try again.");
@@ -653,7 +670,7 @@ struct CommandServer::Impl {
                 int one = 1;
                 ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
-                write_all(fd, text, 1000);
+                write_all(fd, text, options.write_timeout_ms);
                 ::shutdown(fd, SHUT_RDWR);
                 ::close(fd);
                 served.fetch_add(1);

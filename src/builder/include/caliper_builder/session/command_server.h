@@ -26,7 +26,7 @@
 //     WWW-Authenticate: Bearer);
 //   - a GET has no body (413); a POST has a Content-Length (411) of at most
 //     1 MiB (413) and the type application/json (415); the body is read
-//     within its time limit (408) and must be JSON (400).
+//     with at most 60 s between reads (408) and must be JSON (400).
 // A body that is JSON but not an object, or nests deeper than 64 levels, is
 // answered 200 with command.invalid_args, and a name that is not a command
 // with command.unknown, so that a 404 always means "no command layer".
@@ -46,6 +46,9 @@
 // Cache-Control: no-store and X-Content-Type-Options: nosniff, and errors are
 // {"error": "..."}. At most `max_connections` connections are served at once;
 // beyond that a connection gets 503. The token is never logged or echoed.
+// The complete head has 60 s to arrive. Response writes allow 60 s between
+// byte transfers. Before close, unread input drains for at most 30 s, with
+// at most 5 s between reads. These defaults follow nginx 1.28.0.
 //
 // POSIX only for now: on Windows start() fails with server.unsupported. No
 // function here throws.
@@ -69,9 +72,9 @@ struct CommandServerOptions {
     std::size_t max_connections = 32;
     std::size_t max_head_bytes = 16 * 1024;
     std::size_t max_body_bytes = std::size_t(1) << 20;
-    int head_timeout_ms = 5000;
-    int body_timeout_ms = 10000;
-    int write_timeout_ms = 10000;
+    int head_timeout_ms = 60000;   // the complete request head
+    int body_timeout_ms = 60000;   // between reads that transfer bytes
+    int write_timeout_ms = 60000;  // between writes that transfer bytes
     std::chrono::milliseconds approval_wait{120000};
     // How long a request waits for its command once it is queued; then 504.
     std::chrono::milliseconds max_command_wait{600000};

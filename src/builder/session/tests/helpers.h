@@ -130,8 +130,9 @@ struct HttpReply {
 };
 
 // Sends raw bytes to 127.0.0.1:<port> and reads until the server closes.
+// The default poll waits for socket data or close without a test time limit.
 // With `close_write` false the client keeps its side open, as a slow client does.
-inline HttpReply http_raw(int port, const std::string& request, int timeout_ms = 20000, bool close_write = true) {
+inline HttpReply http_raw(int port, const std::string& request, int timeout_ms = -1, bool close_write = true) {
     HttpReply reply;
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return reply;
@@ -178,7 +179,7 @@ inline HttpReply http_raw(int port, const std::string& request, int timeout_ms =
 
 inline HttpReply http(int port, const std::string& method, const std::string& path, const std::string& token,
                       const std::string& body = {}, const std::vector<std::string>& extra = {},
-                      int timeout_ms = 20000) {
+                      int timeout_ms = -1) {
     std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(port) + "\r\n";
     if (!token.empty()) req += "Authorization: Bearer " + token + "\r\n";
     for (const auto& h : extra) req += h + "\r\n";

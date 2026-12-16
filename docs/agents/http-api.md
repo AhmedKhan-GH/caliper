@@ -396,6 +396,12 @@ Requests that read or change app state wait for the app frame thread, which proc
 
 Stream bounds match hub bounds ([Hub Setup](../python/stream-links.md#hub-setup)). When the app exits, pending requests receive 503.
 
+The development stand-in uses `CommandServer`. Its HTTP limits follow [nginx 1.28.0](https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c).
+The complete request head must arrive within 60 seconds. Each body read and response write allows 60 seconds between byte transfers.
+Input expiry answers with HTTP 408. Output expiry closes the connection.
+Before close, unread input drains for at most 30 seconds, with at most 5 seconds between reads.
+The [nginx HTTP core documentation](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout) describes these intervals.
+
 ## Errors
 
 The HTTP interface answers errors with a JSON object `{"error": "<what went wrong>"}`.

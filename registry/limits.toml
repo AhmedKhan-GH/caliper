@@ -622,43 +622,68 @@ copies = [
 ]
 
 [limit.command_server_head_timeout_ms]
+# nginx 1.28.0 default: "client_header_timeout 60s;". This covers the complete head.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#client_header_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
 summary = "Maximum wait in milliseconds for CommandServer to read an HTTP request head."
 source = "Rejects stalled local HTTP request headers with HTTP 408 in CommandServerOptions."
 status = "active"
 class = "wait"
-value = 5000
+value = 60000
 copies = [
     { file = "src/builder/include/caliper_builder/session/command_server.h", pattern = 'int head_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.command_server_body_timeout_ms]
-summary = "Maximum wait in milliseconds for CommandServer to read an HTTP request body."
+# nginx 1.28.0 default: "client_body_timeout 60s;". Reset only after bytes arrive.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+summary = "Maximum interval in milliseconds between HTTP body reads that transfer bytes in CommandServer."
 source = "Rejects stalled local HTTP request bodies with HTTP 408 in CommandServerOptions."
 status = "active"
 class = "wait"
-value = 10000
+value = 60000
 copies = [
     { file = "src/builder/include/caliper_builder/session/command_server.h", pattern = 'int body_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.command_server_write_timeout_ms]
-summary = "Maximum wait in milliseconds for CommandServer to write an HTTP response."
+# nginx 1.28.0 default: "send_timeout 60s;". Reset only after bytes leave.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+summary = "Maximum interval in milliseconds between HTTP response writes that transfer bytes in CommandServer."
 source = "Stops a stalled local client from a long hold on a CommandServer worker slot."
 status = "active"
 class = "wait"
-value = 10000
+value = 60000
 copies = [
     { file = "src/builder/include/caliper_builder/session/command_server.h", pattern = 'int write_timeout_ms = (?P<value>\d+);' },
 ]
 
 [limit.command_server_drain_timeout_ms]
+# nginx 1.28.0 default: "lingering_time 30s;". Progress cannot extend the total drain.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#lingering_time
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
 summary = "Maximum wait in milliseconds to drain unread request bytes before CommandServer closes."
 source = "Bounds error-response socket drain in src/builder/session/command_server.cpp."
 status = "active"
 class = "wait"
-value = 2000
+value = 30000
 copies = [
     { file = "src/builder/session/command_server.cpp", pattern = 'constexpr int kDrainMs = (?P<value>\d+);' },
+]
+
+[limit.command_server_drain_idle_timeout_ms]
+# nginx 1.28.0 default: "lingering_timeout 5s;". Reset only after unread bytes arrive.
+# https://nginx.org/en/docs/http/ngx_http_core_module.html#lingering_timeout
+# https://github.com/nginx/nginx/blob/release-1.28.0/src/http/ngx_http_core_module.c
+summary = "Maximum interval in milliseconds between reads of unread request bytes before CommandServer closes."
+source = "Bounds each wait for unread input during the final CommandServer socket drain."
+status = "active"
+class = "wait"
+value = 5000
+copies = [
+    { file = "src/builder/session/command_server.cpp", pattern = 'constexpr int kDrainIdleMs = (?P<value>\d+);' },
 ]
 
 [limit.events_wait_default_s]
