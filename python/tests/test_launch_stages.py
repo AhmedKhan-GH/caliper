@@ -743,5 +743,3 @@ def test_linear_device_warmup_records_finish_and_uncaught_failure(tmp_path: Path
         "launch.device_warmup.failed",
     ]
     assert fail_rows[1]["item"] == "cuda:MemoryError"
-
-

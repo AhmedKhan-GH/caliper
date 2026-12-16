@@ -68,7 +68,10 @@ std::string launch_backend_label(const caliper_host::DeviceInfo* device, std::st
 bool is_loopback_endpoint(std::string_view url) {
     const std::string hp = to_lower_ascii(extract_endpoint_host_port(url));
     if (hp.empty()) return true;
-    return starts_with_sv(hp, "127.0.0.1") || starts_with_sv(hp, "localhost") || starts_with_sv(hp, "[::1]");
+    return hp == "127.0.0.1" || starts_with_sv(hp, "127.0.0.1:") ||
+           hp == "localhost" || starts_with_sv(hp, "localhost:") ||
+           hp == "[::1]" || starts_with_sv(hp, "[::1]:") ||
+           hp == "::1";
 }
 
 bool is_ended_run_state(std::string_view state) {
@@ -381,8 +384,10 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         }
     }
 
+    bool run_state_from_managed = false;
     if ((run_state.empty() || run_state == "none") && !in.managed_run_state.empty()) {
         run_state = in.managed_run_state;
+        run_state_from_managed = true;
     }
 
     // Collect live view telemetry either from CaliperCore or from headless test input.
@@ -477,7 +482,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
 
     const bool is_network = !in.live_url.empty();
     const bool is_local_managed =
-        (!eff_managed_id.empty() || in.app_launch_inflight) &&
+        (!in.managed_run_id.empty() || in.app_launch_inflight) &&
         (in.live_url.empty() || is_loopback_endpoint(in.live_url));
     const bool is_remote_stream = is_network && !is_local_managed;
 
@@ -492,13 +497,16 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         eff_managed_id.clear();
         eff_managed_state.clear();
         eff_load_log_path.clear();
+        if (run_state_from_managed) {
+            run_state.clear();
+        }
         if (leaving_local_run && !producer_alive) {
             saw_producer_alive_in_session_ = false;
             disconnected_in_session_ = false;
         }
     }
 
-    if (!is_remote_stream && launching_new_run && !producer_alive) {
+    if (!is_remote_stream && (launching_new_run || eff_managed_state == "starting") && !producer_alive) {
         has_step = false;
         step = 0;
         if (is_ended_run_state(run_state)) {
@@ -630,7 +638,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         in.net_problem.empty();
     const bool initial_launch_in_progress =
         !saw_producer_alive_in_session_ && !problem_mentions_reconnect &&
-        (in.app_launch_inflight || managed_starting || initial_remote_connect ||
+        ((!is_remote_stream && in.app_launch_inflight) || managed_starting || initial_remote_connect ||
          (launch_log_.has_launch() && !launch_log_.first_step_arrived()));
     const bool net_reconnecting =
         is_network && attached && !producer_alive && !managed_ended && !is_ended_run_state(run_state) &&
@@ -641,7 +649,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         launch_log_.has_launch() && !launch_log_.first_step_arrived() && !managed_ended && !net_reconnecting;
     const bool launch_active =
         !has_step && !managed_ended && !net_reconnecting &&
-        (in.app_launch_inflight || managed_starting || awaiting_first_step_launch ||
+        ((!is_remote_stream && in.app_launch_inflight) || managed_starting || awaiting_first_step_launch ||
          (attached && (live_pending || in.net_pending) && !producer_alive));
 
     HeartbeatInput hb;
@@ -1135,7 +1143,6 @@ void AliveHost::draw_tab_marks(const ImRect& tab_rect,
     if (!has_synced_) return;
     const TabMark mark = tab_mark(tab_id, is_selected);
     draw_tab_activity_marks_after_label(ImGui::GetWindowDrawList(), tab_rect, label_end_x, mark, 0.0f);
-    draw_tab_loss_tooltip(tab_id, is_selected);
 }
 
 void AliveHost::draw_tab_loss_tooltip(std::string_view tab_id, bool is_selected) const {

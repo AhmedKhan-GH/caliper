@@ -3451,32 +3451,60 @@ private:
                 (demo_open_inflight_ && !demo_without_run_);
             in.app_launch_inflight = run_launch_inflight;
 
-            // Prefer the attached managed run when not launching a new run; otherwise prefer the
-            // newest active or attached managed run at the back of demo_runs_cache_.
+            auto is_ended_state = [](const std::string& state) {
+                return state == "finished" || state == "exited" || state == "failed" || state == "stopped";
+            };
+            auto is_active_managed_run = [&](const caliper_builder::RunEntry& entry) {
+                if (!entry.managed) return false;
+                return entry.state == "starting" || entry.state == "running" ||
+                       entry.state == "paused" || entry.state == "pausing" ||
+                       entry.state == "stepping" ||
+                       (entry.attached && !is_ended_state(entry.state));
+            };
+
+            // Prefer a newer starting managed run or an active attached managed run over an ended
+            // live_managed_run_; otherwise select the newest active managed run, then fall back
+            // to live_managed_run_ or the newest managed run when no launch is in flight.
             const caliper_builder::RunEntry* chosen_run = nullptr;
             if (!live_managed_run_.empty() && !run_launch_inflight) {
                 for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
-                    if (it->managed && it->id == live_managed_run_) {
+                    if (it->managed && it->state == "starting" && it->id != live_managed_run_) {
                         chosen_run = &*it;
                         break;
+                    }
+                }
+                if (!chosen_run) {
+                    for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+                        if (it->id == live_managed_run_ && is_active_managed_run(*it)) {
+                            chosen_run = &*it;
+                            break;
+                        }
                     }
                 }
             }
             if (!chosen_run) {
                 for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
-                    if (!it->managed) continue;
-                    if (it->attached || it->state == "starting" || it->state == "running" ||
-                        it->state == "paused" || it->state == "pausing" || it->state == "stepping") {
+                    if (is_active_managed_run(*it)) {
                         chosen_run = &*it;
                         break;
                     }
                 }
             }
             if (!chosen_run && !run_launch_inflight) {
-                for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
-                    if (it->managed) {
-                        chosen_run = &*it;
-                        break;
+                if (!live_managed_run_.empty()) {
+                    for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+                        if (it->managed && it->id == live_managed_run_) {
+                            chosen_run = &*it;
+                            break;
+                        }
+                    }
+                }
+                if (!chosen_run) {
+                    for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+                        if (it->managed) {
+                            chosen_run = &*it;
+                            break;
+                        }
                     }
                 }
             }

@@ -2733,9 +2733,10 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     in.steady_now_ns = 16 * kNsPerSec;
     in.wall_now_ns += 1 * kNsPerSec;
     in.app_launch_inflight = true;
-    // Even if demo_runs_cache_ still carries finished mnist-1 and its old launch.tsv, AliveHost
-    // must keep the new launch active and unpoisoned until mnist-2 arrives.
+    // Frame N: even if demo_runs_cache_ still carries finished mnist-1 and its old launch.tsv,
+    // AliveHost must keep the new launch active and unpoisoned until mnist-2 arrives.
     host.sync(in);
+    const std::int64_t rerun_launch_start_ns = host.launch_log().launch_start_ns();
     CHECK(host.launch_log().has_launch());
     CHECK_FALSE(host.launch_log().first_step_arrived());
     CHECK(host.launch_log().should_show_content_bar());
@@ -2743,12 +2744,47 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     CHECK(host.connection().state == ConnectionRouteState::starting);
     CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 starting");
 
-    // Second frame while Run Again is still in flight preserves local launch state and label.
+    // Frame N+1: app_launch_inflight clears after start_demo_run while managed_run_id is still
+    // stale ended mnist-1 and live_url still holds the loopback URL. Launch state must persist.
     in.steady_now_ns = 17 * kNsPerSec;
+    in.wall_now_ns += 1 * kNsPerSec;
+    in.app_launch_inflight = false;
+    host.sync(in);
+    CHECK(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().first_step_arrived());
+    CHECK(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().launch_start_ns() == rerun_launch_start_ns);
+    CHECK(host.heartbeat().run_state == "starting");
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 starting");
+
+    // Frame N+2: mnist-2 enters starting and is adopted into the active launch log without reset.
+    const fs::path mnist2_launch_tsv = tmp / "mnist2_launch.tsv";
+    write_bytes(mnist2_launch_tsv, "launch.python\tready\t17500000000\t17800000000\t-1\t100\t1\n");
+    in.steady_now_ns = 18 * kNsPerSec;
+    in.wall_now_ns += 1 * kNsPerSec;
+    in.managed_run_id = "mnist-2";
+    in.managed_run_state = "starting";
+    in.load_log_path = mnist2_launch_tsv.string();
+    host.sync(in);
+    CHECK(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().first_step_arrived());
+    CHECK(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().launch_start_ns() == rerun_launch_start_ns);
+    CHECK(host.launch_log().stage(LaunchStageKey::python).state == LaunchStageState::done);
+    CHECK(host.heartbeat().run_state == "starting");
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 starting");
+
+    // Frame N+3: mnist-2 remains starting after adoption while the old dead mnist-1 stream is still
+    // attached; stale step/finished state from mnist-1 must not flip the pill back to ended.
+    in.steady_now_ns = 19 * kNsPerSec;
     in.wall_now_ns += 1 * kNsPerSec;
     host.sync(in);
     CHECK(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().first_step_arrived());
     CHECK(host.launch_log().should_show_content_bar());
+    CHECK(host.heartbeat().run_state == "starting");
     CHECK(host.connection().state == ConnectionRouteState::starting);
     CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 starting");
 
@@ -2774,7 +2810,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
 
     REQUIRE(host.launch_log().has_launch());
     AliveHostFrameInput ssh_remote;
-    ssh_remote.steady_now_ns = 18 * kNsPerSec;
+    ssh_remote.steady_now_ns = 20 * kNsPerSec;
     ssh_remote.wall_now_ns = in.wall_now_ns + 1 * kNsPerSec;
     ssh_remote.renderer_name = "metal";
     ssh_remote.device = &mac_dev;
@@ -2795,7 +2831,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     CHECK(host.connection().tooltip == "starting remote stream");
     check_remote_pill_clean(host.connection());
 
-    ssh_remote.steady_now_ns = 19 * kNsPerSec;
+    ssh_remote.steady_now_ns = 21 * kNsPerSec;
     ssh_remote.wall_now_ns += 1 * kNsPerSec;
     ssh_remote.net_pending = false;
     ssh_remote.producer_alive = true;
@@ -2812,7 +2848,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     check_remote_pill_clean(host.connection());
 
     AliveHostFrameInput remote;
-    remote.steady_now_ns = 20 * kNsPerSec;
+    remote.steady_now_ns = 22 * kNsPerSec;
     remote.wall_now_ns = ssh_remote.wall_now_ns + 4 * kNsPerSec;
     remote.renderer_name = "metal";
     remote.device = &mac_dev;
@@ -2834,7 +2870,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     check_remote_pill_clean(host.connection());
     CHECK(host.freshness().evaluate("live:loss", remote.wall_now_ns).has_data);
 
-    remote.steady_now_ns = 21 * kNsPerSec;
+    remote.steady_now_ns = 23 * kNsPerSec;
     remote.wall_now_ns += 1 * kNsPerSec;
     remote.producer_alive = false;
     remote.net_pending = true;
@@ -2847,7 +2883,7 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     CHECK(host.connection().tooltip == "Reconnecting to gb10-spark:8765");
     check_remote_pill_clean(host.connection());
 
-    remote.steady_now_ns = 22 * kNsPerSec;
+    remote.steady_now_ns = 24 * kNsPerSec;
     remote.wall_now_ns += 1 * kNsPerSec;
     remote.producer_alive = true;
     remote.net_pending = false;
@@ -2863,11 +2899,56 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     check_remote_pill_clean(host.connection());
     CHECK_FALSE(host.freshness().evaluate("live:loss", remote.wall_now_ns).has_data);
 
+    // Loopback host-boundary and direct-caller isolation: hosts starting with "localhost" or
+    // "127.0.0.1" (such as localhost.example.com or 127.0.0.10) are remote streams even when a
+    // direct caller still passes stale managed_run_id/managed_run_state/app_launch_inflight.
+    AliveHostFrameInput lookalike_remote;
+    lookalike_remote.steady_now_ns = 25 * kNsPerSec;
+    lookalike_remote.wall_now_ns = remote.wall_now_ns + 1 * kNsPerSec;
+    lookalike_remote.renderer_name = "metal";
+    lookalike_remote.device = &mac_dev;
+    lookalike_remote.live_url = "ws://localhost.example.com:8765/v3/stream";
+    lookalike_remote.live_session = "lookalike-remote-sess-1";
+    lookalike_remote.attached = true;
+    lookalike_remote.producer_alive = true;
+    lookalike_remote.managed_run_id = "stale-local";
+    lookalike_remote.managed_run_state = "finished";
+    lookalike_remote.app_launch_inflight = true;
+    lookalike_remote.load_log_path = stale_launch_tsv.string();
+    host.sync(lookalike_remote);
+
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK(host.heartbeat().run_state == "idle");
+    CHECK(host.connection().state == ConnectionRouteState::live);
+    CHECK(host.connection().text == "live");
+    CHECK(host.connection().tooltip == "remote live stream");
+    check_remote_pill_clean(host.connection());
+
+    AliveHostFrameInput lookalike_ip_ended;
+    lookalike_ip_ended.steady_now_ns = 26 * kNsPerSec;
+    lookalike_ip_ended.wall_now_ns = lookalike_remote.wall_now_ns + 1 * kNsPerSec;
+    lookalike_ip_ended.renderer_name = "metal";
+    lookalike_ip_ended.device = &mac_dev;
+    lookalike_ip_ended.live_url = "ws://127.0.0.10:8765/v3/stream";
+    lookalike_ip_ended.live_session = "lookalike-ip-sess-1";
+    lookalike_ip_ended.attached = true;
+    lookalike_ip_ended.producer_alive = false;
+    lookalike_ip_ended.managed_run_id = "stale-local";
+    lookalike_ip_ended.managed_run_state = "starting";
+    lookalike_ip_ended.app_launch_inflight = true;
+    host.sync(lookalike_ip_ended);
+
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK(host.heartbeat().run_state == "disconnected");
+    CHECK(host.connection().state == ConnectionRouteState::ended);
+    CHECK(host.connection().text == "ended");
+    check_remote_pill_clean(host.connection());
+
     // 4. Static non-run workspace open never enters phantom starting state.
     host.reset();
     AliveHostFrameInput static_open;
     static_open.steady_now_ns = 30 * kNsPerSec;
-    static_open.wall_now_ns = remote.wall_now_ns + 8 * kNsPerSec;
+    static_open.wall_now_ns = lookalike_ip_ended.wall_now_ns + 8 * kNsPerSec;
     static_open.renderer_name = "metal";
     static_open.device = &mac_dev;
     static_open.app_launch_inflight = false;

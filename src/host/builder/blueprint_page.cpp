@@ -290,6 +290,7 @@ struct BlueprintPage::Impl {
     bool restore_loading = false;
     bool live_sources = false;
     ProjectLoading load;
+    ImRect launch_overlay_area;
     std::optional<LoadSurface> run_status;
     std::string opening_instrument;
     std::optional<LoadProgress> opening_progress;
@@ -1027,6 +1028,7 @@ struct BlueprintPage::Impl {
 
     void draw_blueprint() {
         ImRect area = work_area();
+        launch_overlay_area = area;
         if (area.GetWidth() < 1.0f || area.GetHeight() < 1.0f) return;
         ImGui::SetNextWindowPos(area.Min);
         ImGui::SetNextWindowSize(area.GetSize());
@@ -1094,6 +1096,7 @@ struct BlueprintPage::Impl {
                 // The runtime still owns the previous run's panels and controls until the stream changes.
                 run_status.reset();
                 load.strip(area, nullptr, readout);
+                launch_overlay_area = area;
                 const auto wait = load.report({caliper::LoadStageId::python, "Waiting for the new run to connect"},
                                               nullptr, nullptr);
                 load.cover(area, wait, guide);
@@ -1111,6 +1114,7 @@ struct BlueprintPage::Impl {
             const char* hint = guide && !page_cover && !building() && instrument_id == "stroke_evidence"
                 ? "Draw a digit in Digit Canvas or select a stamp." : nullptr;
             load.strip(area, status ? &*status : nullptr, readout, hint);
+            launch_overlay_area = area;
             ViewLoading loading(!building(), page_cover);
             ImGui::BeginDisabled(recovering);
             if (ses && !from_file) note_piece_commands(*ses, true);
@@ -1513,7 +1517,11 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         im.new_instrument();
     im.draw_blueprint();
-    caliper_alive::draw_host_launch_log_overlay(work_area(), &im.items);
+    const ImRect overlay_area =
+        (im.launch_overlay_area.GetWidth() > 0.0f && im.launch_overlay_area.GetHeight() > 0.0f)
+            ? im.launch_overlay_area
+            : work_area();
+    caliper_alive::draw_host_launch_log_overlay(overlay_area, &im.items);
     im.apply_pending_ollama(session);
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
