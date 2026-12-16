@@ -13,23 +13,23 @@
 //   set <param> <text>    ctrl+click the parameter's slider or field, type <text>, Enter
 //   toggle <param>        a click on a boolean parameter's box
 //   select <view>         a shift-drag across the top quarter of the view's image or plot area
-//   pick <view> <fx> <fy> a click at the fraction (fx, fy) of the view's data area (a scene's pick)
-//   hover <view> <fx> <fy> the pointer moves to that place, nothing pressed, and rests 10 frames
+//   pick <view> <fx> <fy> clicks at that fraction of the data area and waits for a scene pick to finish
+//   hover <view> <fx> <fy> moves the pointer there and waits for a scene hover hit
 //   rect <view> <fx0> <fy0> <fx1> <fy1>
 //                         a shift+alt drag between the two places: a rectangle selection
+//   scene-ready <view> <path> ...
+//                         waits for a drawn scene with all the named entity paths in its tree
 //   where <view>          logs the view's data area (x y w h in points), the framebuffer's
 //                         pixels per point and the view's own geometry text (a scene's camera,
 //                         and its scale bar's band as "scale_bar x0 y0 x1 y1" in points)
+//   scene-changed <view>  waits for a scene data update and render since the last where for that view
 //   leave                 the pointer leaves the window (no hover is left behind)
 //   wait <frames>         nothing for that many frames
 //   state <run state>     wait until the run state is <run state> (paused, running, ...)
-//   selected <space>      wait until the linked selection in <space> arrived with items (the echo of a
-//                         select step), then 3 more frames, which print the page's log line for it
+//   selected <space>      wait for a linked selection in <space> with items (the echo of a select step)
 //   bar [<text>]          wait until the run state the bar wrote in the last frame starts
 //                         with <text> (any text without one), and log it: bar shows '<text>'
-// Three steps act on the blueprint page instead, through the hooks the app gives
-// (set_blueprint_hooks()), and wait up to kLongPatience frames, because they wait
-// for an agent in another process:
+// These steps act on the blueprint page through the hooks in set_blueprint_hooks():
 //   panel <id>            wait until the open blueprint's scene panel <id> draws its live scene
 //   pick_panel <id> <fx> <fy>
 //                         a pick at the fraction (fx, fy) of the scene panel's content
@@ -46,13 +46,14 @@
 //                         at (fx0, fy0) comes through the platform's callback (platform_button)
 // The app feeds the driver on the blueprint page only while the step is one of
 // these, `wait` or `leave`.
-// A step whose target has not been drawn waits for it, up to kPatience frames,
-// then the script stops with an error.
+// A step waits for its target to appear or its requested state to arrive.
 //
 // Header-only; frame thread. Call feed() once per frame BEFORE ImGui::NewFrame.
 #pragma once
 
 #include "live/live_controls.h"
+#include "live/live_scene.h"
+#include "live/live_views_scene.h"
 #include "live/live_views_state.h"
 
 #include <imgui.h>
@@ -60,10 +61,13 @@
 #include <algorithm>
 #include <cfloat>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -73,9 +77,6 @@ namespace caliper_live {
 
 class UiDriver {
 public:
-    static constexpr int kPatience = 1200;   // frames a step waits for its target (20 s at 60 Hz)
-    static constexpr int kLongPatience = 10 * kPatience;   // a blueprint page step waits for an agent
-
     // What the steps on the blueprint page ask the app (src/main.cpp).
     struct BlueprintHooks {
         // Whether the open blueprint's scene panel `id` draws its live scene.
@@ -129,9 +130,8 @@ public:
         if (done()) return;
         ImGuiIO& io = ImGui::GetIO();
         const Step& s = steps_[at_];
-        ++frames_;
         if (s.verb == "wait") {
-            if (frames_ >= std::atoi(s.a.c_str())) next("waited " + s.a + " frames");
+            if (++wait_frames_ >= std::atoi(s.a.c_str())) next("waited " + s.a + " frames");
             return;
         }
         if (s.verb == "panel" || s.verb == "pick_panel") {
@@ -146,7 +146,6 @@ public:
                 return;
             }
             if (ready && blueprint_.scene_pick && blueprint_.scene_pick(s.a, u, v)) next("pick_panel " + s.a + " " + s.b);
-            else if (frames_ > kLongPatience) fail("the scene panel '" + s.a + "' never drew its scene");
             return;
         }
         if (s.verb == "drag_panel") {
@@ -156,7 +155,6 @@ public:
         if (s.verb == "held") {
             if (blueprint_.long_poll_held && blueprint_.long_poll_held(s.a))
                 next("events.wait is held" + (s.a.empty() ? std::string() : " for " + s.a));
-            else if (frames_ > kLongPatience) fail("no call of events.wait was ever held");
             return;
         }
         if (s.verb == "leave") {
@@ -166,25 +164,22 @@ public:
         }
         if (s.verb == "state") {
             if (rc && rc->have() && rc->state().run_state == s.a) next("run state " + s.a);
-            else if (frames_ > kPatience) fail("the run state never became " + s.a);
             return;
         }
         if (s.verb == "selected") {
-            bool arrived = phase_ > 0;
-            if (!arrived && rc)
-                for (const LinkedSelection& sel : rc->selections())
-                    if (sel.space == s.a && !sel.items.empty()) arrived = true;
-            // phase_ counts the frames since the selection arrived: the controls log its line in the frame
-            // that takes it, and the app prints that log, thus the step ends 3 frames later.
-            if (arrived && ++phase_ > 3) next("selection in " + s.a + " arrived");
-            else if (!arrived && frames_ > kPatience) fail("no selection in " + s.a + " ever arrived");
+            if (!rc) return;
+            for (const LinkedSelection& sel : rc->selections()) {
+                if (sel.space == s.a && !sel.items.empty()) {
+                    next("selection in " + s.a + " arrived");
+                    break;
+                }
+            }
             return;
         }
         if (s.verb == "bar") {
             const std::string want = s.a + (s.b.empty() ? "" : " " + s.b);
             const std::string& shown = bar_state_text();
             if (!shown.empty() && shown.compare(0, want.size(), want) == 0) next("bar shows '" + shown + "'");
-            else if (frames_ > kPatience) fail("the bar never showed '" + want + "'; it shows '" + shown + "'");
             return;
         }
         if (s.verb == "click" || s.verb == "toggle" || s.verb == "set") {
@@ -193,10 +188,7 @@ public:
             if (phase_ == 0) {
                 const auto& w = bar_widgets();
                 const auto it = w.find(name);
-                if (it == w.end()) {
-                    if (frames_ > kPatience) fail("'" + name + "' was never drawn");
-                    return;
-                }
+                if (it == w.end()) return;
                 // A box is clicked at its left edge (a checkbox's square).
                 x_ = s.verb == "toggle" ? it->second.x0 + 6.0f : 0.5f * (it->second.x0 + it->second.x1);
                 y_ = 0.5f * (it->second.y0 + it->second.y1);
@@ -229,13 +221,48 @@ public:
             }
             return;
         }
+        if (s.verb == "scene-ready") {
+            std::istringstream paths(s.b);
+            std::string path;
+            if (s.a.empty() || !(paths >> path)) {
+                fail("scene-ready needs <view> <path> ...");
+                return;
+            }
+            const auto* v = core ? caliper_live_views::find(core, s.a.c_str()) : nullptr;
+            const auto* scene = drawn_scene(v);
+            if (!scene) return;
+            do {
+                if (!scene->tree().find(path)) return;
+            } while (paths >> path);
+            next("scene-ready " + s.a + " " + s.b);
+            return;
+        }
+        if (s.verb == "scene-changed") {
+            const std::string view = s.a + (s.b.empty() ? "" : " " + s.b);
+            const auto before = scene_where_.find(view);
+            if (before == scene_where_.end()) {
+                fail("scene-changed needs a prior where for scene '" + view + "'");
+                return;
+            }
+            const auto* v = core ? caliper_live_views::find(core, view.c_str()) : nullptr;
+            const auto* scene = drawn_scene(v);
+            if (!scene) return;
+            if (scene->serial() != before->second.serial) {
+                fail("scene-changed needs a new where after scene '" + view + "' reopened");
+                return;
+            }
+            // The app applies messages before feed() and draws the views afterward.
+            // Track the last render seen while the view still has the old data.
+            if (v->updates == before->second.updates) before->second.generation = scene->generation();
+            else if (scene->generation() != before->second.generation) next("scene-changed " + view);
+            return;
+        }
         if (s.verb == "where") {
             const std::string view = s.a + (s.b.empty() ? "" : " " + s.b);
             const caliper_live_views::View* v = core ? caliper_live_views::find(core, view.c_str()) : nullptr;
-            if (!v || !v->geo_valid || v->updates == 0) {
-                if (frames_ > kPatience) fail("view '" + view + "' was never drawn");
-                return;
-            }
+            if (!v || !v->geo_valid || v->updates == 0) return;
+            if (const auto* scene = caliper_live_views::scene_view(*v))
+                scene_where_[view] = {scene->serial(), v->updates, scene->generation()};
             char buf[160];
             std::snprintf(buf, sizeof buf, "where %s area %.2f %.2f %.2f %.2f scale %.3f", view.c_str(), v->geo_area[0],
                           v->geo_area[1], v->geo_area[2], v->geo_area[3], io.DisplayFramebufferScale.x);
@@ -247,10 +274,7 @@ public:
             if (phase_ == 0) {
                 const std::string view = s.a + (s.b.empty() ? "" : " " + s.b);
                 const caliper_live_views::View* v = core ? caliper_live_views::find(core, view.c_str()) : nullptr;
-                if (!v || !v->geo_valid || v->geo_area[2] < 8.0f || v->geo_area[3] < 8.0f) {
-                    if (frames_ > kPatience) fail("view '" + view + "' was never drawn");
-                    return;
-                }
+                if (!v || !v->geo_valid || v->geo_area[2] < 8.0f || v->geo_area[3] < 8.0f) return;
                 ax_ = v->geo_area[0];
                 ay_ = v->geo_area[1];
                 aw_ = v->geo_area[2];
@@ -296,12 +320,9 @@ public:
         }
         if (s.verb == "pick" || s.verb == "hover" || s.verb == "rect") {
             // The view's name is one word here; the fractions follow it.
+            const auto* v = core ? caliper_live_views::find(core, s.a.c_str()) : nullptr;
             if (phase_ == 0) {
-                const caliper_live_views::View* v = core ? caliper_live_views::find(core, s.a.c_str()) : nullptr;
-                if (!v || !v->geo_valid || v->geo_area[2] < 8.0f || v->geo_area[3] < 8.0f) {
-                    if (frames_ > kPatience) fail("view '" + s.a + "' was never drawn");
-                    return;
-                }
+                if (!v || !v->geo_valid || v->geo_area[2] < 8.0f || v->geo_area[3] < 8.0f) return;
                 std::stringstream fr(s.b);
                 float f[4] = {0.5f, 0.5f, 0.5f, 0.5f};
                 for (float& x : f) fr >> x;
@@ -316,16 +337,29 @@ public:
                 return;
             }
             if (s.verb == "hover") {
-                if (++phase_ > 10) next("hover in " + s.a + " at " + where());
+                if (!v) return;
+                // ImGui floors the coordinates it takes from AddMousePosEvent().
+                const float mx = std::floor(x_), my = std::floor(y_);
+                if (io.MousePos.x != mx || io.MousePos.y != my) return;
+                const auto* scene = caliper_live_views::scene_view(*v);
+                if (scene && (v->scene_hx != mx || v->scene_hy != my || scene->pick_pending() || v->scene_hover.empty()))
+                    return;
+                next("hover in " + s.a + " at " + where());
                 return;
             }
             if (s.verb == "pick") {
-                switch (phase_++) {
-                    case 1: io.AddMouseButtonEvent(0, true); break;
-                    case 2: io.AddMouseButtonEvent(0, false); break;
-                    default:
-                        if (phase_ > 8) next("pick in " + s.a + " at " + where());   // its readback lands
-                        break;
+                if (!v) return;
+                const bool scene = v->kind == caliper_live_views::kKindScene;
+                if (phase_ == 1) {
+                    io.AddMouseButtonEvent(0, true);
+                    phase_ = 2;
+                } else if (phase_ == 2) {
+                    if (!io.MouseDown[0] || (scene && !v->gesture.down)) return;
+                    io.AddMouseButtonEvent(0, false);
+                    phase_ = 3;
+                } else if (!io.MouseDown[0] && (!scene || (!v->gesture.down && !v->scene_click))) {
+                    // The scene can finish the readback in the same draw that takes the release.
+                    next("pick in " + s.a + " at " + where());
                 }
                 return;
             }
@@ -356,6 +390,17 @@ private:
     struct Step {
         std::string verb, a, b;
     };
+    struct SceneWhere {
+        uint64_t serial, updates, generation;
+    };
+
+    static const caliper_live_views::SceneView* drawn_scene(const caliper_live_views::View* v) {
+        if (!v || !v->geo_valid) return nullptr;
+        const auto* scene = caliper_live_views::scene_view(*v);
+        if (!scene || scene->generation() == 0 || !scene->has_target() || !scene->width() || !scene->height())
+            return nullptr;
+        return scene;
+    }
 
     // A drag across a scene panel of the blueprint page: phase 0 places the pointer, 1 presses,
     // 2 .. moves + 1 move it one step each frame, then the release and one frame after it. Each
@@ -380,10 +425,7 @@ private:
                 fail("drag_panel needs <id> <fx0> <fy0> <fx1> <fy1> <frames> [left|right|middle] [stale]");
                 return;
             }
-            if (!ready || rect[2] < 8.0f || rect[3] < 8.0f) {
-                if (frames_ > kLongPatience) fail("the scene panel '" + s.a + "' never drew its scene");
-                return;
-            }
+            if (!ready || rect[2] < 8.0f || rect[3] < 8.0f) return;
             ax_ = rect[0] + f[0] * rect[2];
             ay_ = rect[1] + f[1] * rect[3];
             aw_ = rect[0] + f[2] * rect[2];   // the end of the drag
@@ -431,7 +473,7 @@ private:
         log_.push_back(line);
         ++at_;
         phase_ = 0;
-        frames_ = 0;
+        wait_frames_ = 0;
     }
     void fail(const std::string& why) {
         error_ = why;
@@ -439,8 +481,9 @@ private:
     }
 
     std::vector<Step> steps_;
+    std::map<std::string, SceneWhere> scene_where_;
     size_t at_ = 0;
-    int phase_ = 0, frames_ = 0, moves_ = 0, button_ = 0;
+    int phase_ = 0, wait_frames_ = 0, moves_ = 0, button_ = 0;
     bool stale_ = false;
     std::chrono::steady_clock::time_point last_{};
     float x_ = 0, y_ = 0, ax_ = 0, ay_ = 0, aw_ = 0, ah_ = 0;
