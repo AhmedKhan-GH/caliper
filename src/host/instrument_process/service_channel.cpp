@@ -10,6 +10,22 @@
 
 namespace caliper_surface::service {
 namespace {
+#ifdef SO_NOSIGPIPE
+constexpr int kSendFlags = 0;  // SO_NOSIGPIPE on each socket instead
+#else
+// Linux has no SO_NOSIGPIPE. Each send uses MSG_NOSIGNAL, as in src/host/net/ws.cpp.
+constexpr int kSendFlags = MSG_NOSIGNAL;
+#endif
+#ifdef __linux__
+// Linux has no POSIX_SPAWN_CLOEXEC_DEFAULT. A spawn on another thread must not
+// receive a lane before its close-on-exec flag is set.
+constexpr int kLaneType = SOCK_STREAM | SOCK_CLOEXEC;
+constexpr int kReceiveFlags = MSG_CMSG_CLOEXEC;
+#else
+constexpr int kLaneType = SOCK_STREAM;
+constexpr int kReceiveFlags = 0;
+#endif
+
 struct Header {
     uint64_t id;
     int64_t step;
@@ -33,7 +49,7 @@ bool transfer(int fd, void* data, size_t size, bool write, Deadline until) {
         const int ready = poll(&p, 1, ms);
         if (ready < 0 && errno == EINTR) continue;
         if (ready <= 0) return false;
-        const auto n = write ? send(fd, pos, size, 0) : recv(fd, pos, size, 0);
+        const auto n = write ? send(fd, pos, size, kSendFlags) : recv(fd, pos, size, 0);
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return false;
         pos += n;
@@ -43,11 +59,15 @@ bool transfer(int fd, void* data, size_t size, bool write, Deadline until) {
 }
 
 bool setup(int fd) {
-    const int one = 1;
     const int flags = fcntl(fd, F_GETFL);
-    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
-           fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 &&
-           setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) == 0;
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0)
+        return false;
+#ifdef SO_NOSIGPIPE
+    const int one = 1;
+    return setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) == 0;
+#else
+    return true;
+#endif
 }
 
 int pass_fd(int frame_fd, int to_send) {
@@ -65,9 +85,9 @@ int pass_fd(int frame_fd, int to_send) {
         header->cmsg_type = SCM_RIGHTS;
         header->cmsg_len = CMSG_LEN(sizeof(int));
         std::memcpy(CMSG_DATA(header), &to_send, sizeof(to_send));
-        return sendmsg(frame_fd, &msg, 0) == 1 ? to_send : -1;
+        return sendmsg(frame_fd, &msg, kSendFlags) == 1 ? to_send : -1;
     }
-    if (recvmsg(frame_fd, &msg, 0) != 1) return -1;
+    if (recvmsg(frame_fd, &msg, kReceiveFlags) != 1) return -1;
     auto* header = CMSG_FIRSTHDR(&msg);
     if (!header || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
         header->cmsg_len != CMSG_LEN(sizeof(int))) return -1;
@@ -81,7 +101,7 @@ int pass_fd(int frame_fd, int to_send) {
 
 int open_lane(int frame_fd, int& peer_fd) {
     int pair[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return -1;
+    if (socketpair(AF_UNIX, kLaneType, 0, pair)) return -1;
     const bool ok = setup(pair[0]) && setup(pair[1]) && pass_fd(frame_fd, pair[1]) >= 0;
     if (ok) {
         peer_fd = pair[1];
