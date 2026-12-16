@@ -160,6 +160,16 @@ SetupEnvironmentState resolve_setup_state(const std::string& override_runtime_di
         }
     }
 #endif
+#ifdef __linux__
+    // scripts/install_linux_package.sh puts install.sh in <prefix>/share/caliper and the app, which
+    // is also the CLI, in <prefix>/bin. The running package found its installer there.
+    if (!state.installer_script.empty()) {
+        const fs::path resources = fs::path(state.installer_script).parent_path();
+        if (resources.filename() == "caliper" && resources.parent_path().filename() == "share") {
+            state.cli_link_path = (resources.parent_path().parent_path() / "bin" / "caliper").string();
+        }
+    }
+#endif
     if (state.cli_link_path.empty() && !state.home_dir.empty()) {
         state.cli_link_path = (fs::path(state.home_dir) / ".local" / "bin" / "caliper").string();
     }
