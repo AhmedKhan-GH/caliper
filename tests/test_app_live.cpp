@@ -517,7 +517,7 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     const std::string link = start_producer(first, env);
     const std::string ended_shot = shot_name(env, "home-ended");
     const std::string script = "page live;click page:home;page landing;wait-file " + t.str("second-ready") +
-                               ";click section:sessions;item session:attach present;click session:attach;page live;"
+                               ";key f4;item session:attach present;key enter;page live;"
                                "click page:home;page landing;touch " +
                                t.str("home") + ";wait-file " + t.str("ended") + ";shot " + ended_shot +
                                ";touch " + t.str("shot");
@@ -539,8 +539,8 @@ TEST_CASE("app live: a second stream replaces the first; a stream that ends whil
     REQUIRE(token.size() >= 22);
     REQUIRE(app_says(app, "[live] attached: attention_train.py (pid " + std::to_string(first.pid) + ")"));
 
-    // The producer writes its stream file before it reports readiness. Sessions
-    // selects that row, and Attach replaces the first stream with the second.
+    // Only the second producer writes a stream file. F4 refreshes the list,
+    // and Enter replaces the first stream with the selected second stream.
     Proc second;
     start_producer(second, env, t.str("data"));
     const pid_t second_pid = second.pid;   // Proc::wait() forgets it
