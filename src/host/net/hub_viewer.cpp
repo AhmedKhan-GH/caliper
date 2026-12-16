@@ -130,6 +130,9 @@ void Hub::Impl::detach_all(Peer& p) {
     p.sending_scene.clear();
     // The views, controls, state, selections and draw halves of the session it leaves are not sent.
     p.pending_views = false;
+    p.sent_views_revision = 0;
+    p.controls_waiting -= p.evaluation_replies.size();
+    p.evaluation_replies.clear();
     p.pending_controls.reset();
     p.sent_points_rev = 0;
     p.pending_controls_rev = 0;
@@ -141,7 +144,18 @@ void Hub::Impl::detach_all(Peer& p) {
     stop_sending_resource(p);
     drop_held_controls(p);
     auto it = sessions.find(p.attached);
-    if (it != sessions.end()) it->second.viewers.erase(p.conn);
+    if (it != sessions.end()) {
+        it->second.viewers.erase(p.conn);
+        auto& routes = it->second.routes;
+        for (auto rt = routes.begin(); rt != routes.end();) {
+            if (rt->second.viewer == p.conn && !rt->second.evaluation_view.empty()) {
+                rt = routes.erase(rt);
+                --p.controls_waiting;
+            } else {
+                ++rt;
+            }
+        }
+    }
     p.attached.clear();
 }
 
@@ -654,9 +668,10 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         send(p.conn, e);
         return;
     }
+    const bool full_occlusion = wire::is_full_occlusion_request(ctl.interpretation);
     auto refuse = [&](const char* code, const std::string& text) {
         ++c.controls_refused;
-        control_error(p, ctl.request_id, ctl.op, ctl.name, code, text);
+        control_error(p, ctl.request_id, ctl.op, ctl.name, code, text, full_occlusion);
     };
     const auto* method = ctl.interpretation.find("method");
     const bool read = ctl.op == CALIPER_NET_OP_INTERPRET && method && method->is_string() &&
@@ -683,7 +698,6 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
         refuse(caliper_codes::kInterpretUnsupported, "Both peers must announce interpretation.");
         return;
     }
-    const bool full_occlusion = wire::is_full_occlusion_request(ctl.interpretation);
     if (full_occlusion && !(p.cap_eval_full_occlude && s->eval_full_occlude_cap)) {
         refuse(caliper_codes::kInterpretUnsupported, "Both peers must announce eval_full_occlude.");
         return;
@@ -721,7 +735,10 @@ void Hub::Impl::viewer_control(Peer& p, const wire::Control& ctl) {
     route.op = ctl.op;
     route.name = ctl.name;
     route.deadline_ms = monotonic_ms() + kReplyWaitMs;
-    route.full_occlusion = full_occlusion;
+    if (full_occlusion) {
+        const auto& key = ctl.interpretation.find("params")->find("key")->as_string();
+        route.evaluation_view = kOwnedSingleEvalPrefix + key;
+    }
     wire::Control fwd = ctl;   // only the keys of its op; never `args`
     fwd.request_id = up;
     std::vector<uint8_t> b;
@@ -824,11 +841,12 @@ void Hub::Impl::answer_route(const ControlRoute& r, const char* code, const std:
     if (pt == peers.end()) return;
     if (pt->second.controls_waiting) --pt->second.controls_waiting;
     if (pt->second.closing) return;
-    control_error(pt->second, r.request_id, r.op, r.name, code, text);
+    control_error(pt->second, r.request_id, r.op, r.name, code, text, !r.evaluation_view.empty());
 }
 
 void Hub::Impl::control_error(Peer& p, uint32_t request_id, const std::string& op,
-                              const std::optional<std::string>& name, const char* code, const std::string& text) {
+                              const std::optional<std::string>& name, const char* code, const std::string& text,
+                              bool required) {
     wire::ControlReply r;
     r.request_id = request_id;
     r.op = op;
@@ -838,7 +856,8 @@ void Hub::Impl::control_error(Peer& p, uint32_t request_id, const std::string& o
     e.set("code", code);
     e.set("message", text.substr(0, CALIPER_NET_TEXT_MAX));
     r.error = e;
-    send(p.conn, r);
+    if (required) send_required(p.conn, r);
+    else send(p.conn, r);
 }
 
 void Hub::Impl::on_viewer_message(Peer& p, const wire::DecodeResult& r, wire::Message& m) {

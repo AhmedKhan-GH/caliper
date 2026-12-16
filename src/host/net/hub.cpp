@@ -166,6 +166,15 @@ bool Hub::Impl::send(ConnId conn, const wire::Message& m) {
     return send_bytes(conn, std::move(b));
 }
 
+// A paired delivery outcome must reach the peer or end its connection.
+bool Hub::Impl::send_required(ConnId conn, const wire::Message& m) {
+    if (send(conn, m)) return true;
+    auto it = peers.find(conn);
+    if (it != peers.end() && !it->second.closing)
+        close(conn, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "could not send evaluation outcome");
+    return false;
+}
+
 // A send queue past max_queued_bytes: input-safety close when a peer floods
 // requests or pings without reading its replies.
 void Hub::Impl::overflow(ConnId conn) {
@@ -327,7 +336,7 @@ void Hub::Impl::on_message(ConnId conn, Bytes&& data, bool binary) {
                 e.message = r.message;
                 e.in_reply_to = r.type;
                 e.request_id = id;
-                send(conn, e);
+                send_required(conn, e);
                 return;
             }
         }

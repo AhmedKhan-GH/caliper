@@ -162,6 +162,7 @@ void Hub::Impl::drop_upstream(Session& s) {
     s.by_up_sub.clear();
     s.by_up_request.clear();
     s.producer = 0;
+    retire_paired_views(s);
     std::map<uint32_t, ControlRoute> routes;
     routes.swap(s.routes);
     for (auto& kv : routes)
@@ -172,6 +173,34 @@ void Hub::Impl::drop_upstream(Session& s) {
     for (auto& kv : programs)
         answer_program_route(kv.second, CALIPER_NET_ERR_UNSUPPORTED,
                              "the session's producer disconnected before it answered");
+}
+
+// The viewer socket survives an upstream replacement. Give paired offers
+// an explicit end before a new producer can reuse the same descriptor.
+void Hub::Impl::retire_paired_views(Session& s) {
+    if (s.paired_views.empty()) return;
+    std::vector<uint64_t> channels;
+    for (const auto& entry : s.channels)
+        if (s.paired_views.count(entry.second.view)) channels.push_back(entry.first);
+    for (uint64_t id : channels) destroy_channel(s, id);
+    for (const auto& view : s.paired_views) s.view_index.erase(view);
+    Json list = Json::array();
+    for (const Json& entry : s.views.items())
+        if (!s.paired_views.count(entry.find("name")->as_string())) list.push(entry);
+    s.paired_views.clear();
+    s.views = std::move(list);
+    s.views_plain = strip_items(s.views);
+    ++s.views_revision;
+    for (ConnId conn : s.viewers) {
+        auto it = peers.find(conn);
+        if (it == peers.end() || it->second.closing) continue;
+        Peer& viewer = it->second;
+        if (send_required(conn, views_msg(&s, viewer.cap_selection, viewer.cap_scenes,
+                                          viewer.cap_timelines, viewer.cap_audio))) {
+            viewer.pending_views = false;
+            viewer.sent_views_revision = s.views_revision;
+        }
+    }
 }
 
 void Hub::Impl::end_session(Session& s) {
@@ -439,11 +468,28 @@ void Hub::Impl::producer_control_reply(Session& s, const wire::ControlReply& m) 
     auto pt = peers.find(route.viewer);
     if (pt == peers.end()) return;
     Peer& v = pt->second;
-    if (!queued && v.controls_waiting) --v.controls_waiting;
-    if (v.closing) return;
     wire::ControlReply r = m;
     r.request_id = route.request_id;
-    send(v.conn, r);
+    if (!route.evaluation_view.empty() && m.status == CALIPER_NET_STATUS_OK) {
+        const auto offer = s.view_index.find(route.evaluation_view);
+        if (s.resubscribe || offer == s.view_index.end() || offer->second.kind != CALIPER_NET_KIND_HEATMAP) {
+            answer_route(route, CALIPER_NET_ERR_UNKNOWN_VIEW, "the producer did not offer the evaluation view");
+            return;
+        }
+        s.paired_views.insert(route.evaluation_view);
+        if (!v.closing) {
+            if (v.sent_views_revision != s.views_revision) v.pending_views = true;
+            v.evaluation_replies.push_back({std::move(route), std::move(r), s.producer, offer->second.id});
+            v.dirty = true;
+        } else {
+            --v.controls_waiting;
+        }
+        return;
+    }
+    if (!queued && v.controls_waiting) --v.controls_waiting;
+    if (v.closing) return;
+    if (!queued && !route.evaluation_view.empty()) send_required(v.conn, r);
+    else send(v.conn, r);
     ++c.control_replies;
 }
 
@@ -578,8 +624,17 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
             ++it;
         }
     }
+    for (auto it = s.paired_views.begin(); it != s.paired_views.end();) {
+        const auto vi = index.find(*it);
+        if (vi == index.end() || vi->second.id != s.view_index.at(*it).id ||
+            vi->second.kind != CALIPER_NET_KIND_HEATMAP)
+            it = s.paired_views.erase(it);
+        else
+            ++it;
+    }
     s.views = list;
     s.views_plain = strip_items(list);
+    ++s.views_revision;
     s.timelines = m.timelines;
     s.view_index = index;
     s.have_views = true;
@@ -627,7 +682,7 @@ void Hub::Impl::producer_views(Session& s, const wire::Views& m) {
                             pt->second.cap_scenes != with_scenes || pt->second.cap_timelines != with_timelines ||
                             pt->second.cap_audio != with_audio)
                             continue;
-                        offer_views(pt->second, shared);
+                        offer_views(pt->second, shared, s.views_revision);
                     }
                 }
     if (s.views.size() != before) broadcast_sessions();
@@ -944,7 +999,7 @@ void Hub::Impl::on_producer_message(Peer& p, wire::DecodeResult& r, wire::Messag
             close(p.conn, CALIPER_NET_CLOSE_NORMAL, "peer error");
         } else if (er->in_reply_to == CALIPER_NET_MSG_CONTROL && er->request_id) {
             const auto it = s.routes.find(*er->request_id);
-            if (it != s.routes.end() && it->second.full_occlusion) {
+            if (it != s.routes.end() && !it->second.evaluation_view.empty()) {
                 const auto route = it->second;
                 s.routes.erase(it);
                 answer_route(route, er->code.c_str(), er->message);

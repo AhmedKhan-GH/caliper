@@ -49,6 +49,12 @@ constexpr uint16_t kCloseOverflow = 1008;                        // RFC 6455 pol
 
 enum class SendStatus { Sent, Backpressured, Failed };
 
+inline constexpr char kOwnedSingleEvalPrefix[] = "eval.own1.";
+
+inline bool is_owned_single_eval(const std::string& view) {
+    return view.rfind(kOwnedSingleEvalPrefix, 0) == 0;
+}
+
 inline std::string canon(const Json& j) { return j.is_object() ? j.dump() : std::string("{}"); }
 
 // The latest snapshot of a channel: the producer's frame, shared by every
@@ -191,7 +197,14 @@ struct ControlRoute {
     std::string op;
     std::optional<std::string> name;
     uint64_t deadline_ms = 0;        // dropped with `timeout` after this
-    bool full_occlusion = false;
+    std::string evaluation_view;    // the offer promised by a paired terminal success
+};
+
+struct EvaluationReply {
+    ControlRoute route;
+    wire::ControlReply reply;
+    ConnId producer = 0;
+    uint64_t view_id = 0;
 };
 
 // A PROGRAM forwarded to a producer, waiting for its PROGRAM_STATE (3.2 draft).
@@ -228,7 +241,9 @@ struct Session {
     bool have_views = false;
     bool resubscribe = false;        // after a resume: subscribe again on the next VIEWS
     Json views = Json::array();
+    uint64_t views_revision = 0;
     std::map<std::string, ViewInfo> view_index;
+    std::set<std::string> paired_views;   // current offers promised on this producer connection
     std::map<uint64_t, Channel> channels;
     std::map<uint32_t, uint64_t> by_up_sub, by_up_request;
     std::map<std::string, History> series;   // by view name
@@ -369,6 +384,8 @@ struct Peer {
     bool sent_part = false;
     bool pending_sessions = false;
     bool pending_views = false;
+    uint64_t sent_views_revision = 0;
+    std::deque<EvaluationReply> evaluation_replies;   // counted in controls_waiting
     SharedBytes pending_controls;
     uint64_t sent_points_rev = 0;
     uint64_t pending_controls_rev = 0;
@@ -458,6 +475,7 @@ struct Hub::Impl {
     bool can_queue(ConnId conn, size_t frame_bytes) const;
     bool send_bytes(ConnId conn, std::vector<uint8_t>&& b);
     bool send(ConnId conn, const wire::Message& m);
+    bool send_required(ConnId conn, const wire::Message& m);
     void overflow(ConnId conn);
     void close(ConnId conn, uint16_t code, const std::string& reason);
     void bye(ConnId conn, const char* reason, uint16_t code, const std::string& text);
@@ -519,7 +537,8 @@ struct Hub::Impl {
     void answer_program_route(const hub_detail::ProgramRoute& r, const char* code, const std::string& text);
     void answer_route(const hub_detail::ControlRoute& r, const char* code, const std::string& text);
     void control_error(hub_detail::Peer& p, uint32_t request_id, const std::string& op,
-                       const std::optional<std::string>& name, const char* code, const std::string& text);
+                       const std::optional<std::string>& name, const char* code, const std::string& text,
+                       bool required = false);
     void on_viewer_message(hub_detail::Peer& p, const wire::DecodeResult& r, wire::Message& m);
 
     // ---- flow control & delivery (hub_flow.cpp) ------------------------------------
@@ -534,13 +553,14 @@ struct Hub::Impl {
 
     static bool has_pending_meta(const hub_detail::Peer& p);
     void offer_sessions(hub_detail::Peer& p, const SharedBytes& frame);
-    void offer_views(hub_detail::Peer& p, const SharedBytes& frame);
+    void offer_views(hub_detail::Peer& p, const SharedBytes& frame, uint64_t revision);
     void offer_views(hub_detail::Peer& p, const hub_detail::Session* s);
     void offer_controls(hub_detail::Peer& p, const SharedBytes& frame, uint64_t points_rev = 0);
     void offer_program_state(hub_detail::Peer& p, const SharedBytes& frame);
     void offer_selection(hub_detail::Peer& p, const std::string& space, const SharedBytes& frame);
     void offer_draw_half(hub_detail::Peer& p, const std::string& id, const SharedBytes& frame);
     void flush_meta(hub_detail::Peer& p);
+    bool flush_evaluation_replies(hub_detail::Peer& p);
     void deliver_controls(hub_detail::Peer& p, const SharedBytes& frame, uint64_t points_rev = 0);
     void release_controls(hub_detail::Peer& p, uint64_t now);
     void drop_held_controls(hub_detail::Peer& p);
@@ -560,6 +580,7 @@ struct Hub::Impl {
     static void set_producer_caps(hub_detail::Session& s, const std::vector<std::string>& caps);
     void welcome_producer(hub_detail::Peer& p, hub_detail::Session& s);
     void drop_upstream(hub_detail::Session& s);
+    void retire_paired_views(hub_detail::Session& s);
     void end_session(hub_detail::Session& s);
     size_t ended_count() const;
     void evict_oldest_ended();
