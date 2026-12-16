@@ -238,14 +238,14 @@ def test_killed_script_is_reclaimed_by_the_lister(root):
                               device=torch.device("cpu"))
         t.alloc("w", spec, 0, "payload", (4, 4), torch.float32)
         print(t.session, t.session_file, t.segment("w").info()["segment"], flush=True)
-        time.sleep(60)
+        sys.stdin.read()
     """)
-    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=os.environ.copy())
+    p = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=os.environ.copy())
     try:
         token, path, seg = p.stdout.readline().split()
         assert [s["session"] for s in live.list_sessions()] == [token]
         p.send_signal(signal.SIGKILL)
-        p.wait(10)
+        p.wait()
     finally:
         if p.poll() is None:
             p.kill()
@@ -286,10 +286,13 @@ def flush_all():
 def await_message(conn, process):
     """Wait for a message from ``process`` on ``conn``. A producer that exited first fails the test."""
     while not conn.poll(0.01):
-        if not process.is_alive():
-            # A message sent just before the exit stays in the pipe.
-            assert conn.poll(), "the producer exited before it sent a message"
-            return
+        # A message sent just before the exit stays in the pipe.
+        if not process.is_alive() and not conn.poll():
+            pytest.fail(f"the producer exited before it sent a message, exit code {process.exitcode}")
+    try:
+        return conn.recv()
+    except EOFError:
+        pytest.fail(f"the producer exited before it sent a message, exit code {process.exitcode}")
 
 
 def dumped(d: Path, name: str, seq: int):
@@ -404,7 +407,7 @@ def _hold_cuda_writer(stream, posix_exe):
     launch.argtypes = (ctypes.c_void_p, host_function, ctypes.POINTER(WriterHold))
     read_fd, write_fd = os.pipe()
     with os.fdopen(read_fd, "rb"), os.fdopen(write_fd, "wb") as release:
-        hold = WriterHold(read_fd, 10_000)  # Same 10 s hang guard as the worker.
+        hold = WriterHold(read_fd, 10_000)  # The compiled helper limits the hold to 10 s.
         result = launch(stream.cuda_stream, callback, ctypes.byref(hold))
         assert result == 0
         try:
@@ -485,11 +488,8 @@ def cpu_reader(cuda_session, posix_exe):
         yield read
     finally:
         try:
-            proc.stdin.close()
-        except BrokenPipeError:
-            pass
-        try:
-            assert proc.wait() == 0
+            proc.communicate()
+            assert proc.returncode == 0
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -697,13 +697,11 @@ def test_cuda_reader_survives_producer_death(root, cuda_device, posix_exe):
     producer.start()
     child.close()
     try:
-        await_message(parent, producer)
-        token, path = parent.recv()
+        token, path = await_message(parent, producer)
         with cuda_reader(posix_exe, token, path, cuda_device) as reader:
             _, request = reader
             parent.send("publish")
-            await_message(parent, producer)
-            frame = parent.recv()
+            frame = await_message(parent, producer)
             held = _hold(reader, frame)
             producer.kill()
             producer.join()
@@ -781,7 +779,7 @@ def test_cuda_snapshot_waits_for_writer_stream_and_cpu_claim(cuda_session, cuda_
     assert (seq, dims, classes, total, copied) == (2, 2, 0, 0, 0)
     assert t.segment("points").claims()[0] == idx
     # The reader releases the previous claim after it flushes the reply.
-    assert wait_for(lambda: t.claimed_slots("points") == (idx,))
+    assert wait_for(lambda: t.claimed_slots("points") == (idx,), dead=lambda: cpu_reader.proc.poll() is not None)
     np.testing.assert_array_equal(payload.reshape(4, 3), [[10, 11, 0], [12, 13, 0], [14, 15, 0], [16, 17, 0]])
     np.testing.assert_array_equal(aux, [0, 1, 2, 3])
     np.testing.assert_array_equal(stats, [0, 3, 10, 16, 11, 17, 0, 0])

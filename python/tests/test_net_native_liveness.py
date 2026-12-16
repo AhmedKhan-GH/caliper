@@ -56,8 +56,8 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
         assert not sections
         rid = meta["request_id"]
         if rid == 1:
-            acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
             entered.set()
+            acknowledge(w.ControlReply(rid, "interpret", "queued").to_meta())
             release.wait()
             port.reply(link, w.ControlReply(rid, "interpret", "ok", result={}).to_meta())
             return None
@@ -98,7 +98,7 @@ def test_native_heartbeats_and_replies_survive_blocked_control_handler(monkeypat
                 else:
                     raise
 
-        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+        async with serve(hub, "127.0.0.1", 0, ping_interval=None, open_timeout=None) as server:
             producer.connect_hub(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream")
             try:
                 await done
@@ -141,7 +141,7 @@ def test_native_reconnect_after_close_or_idle_timeout(local):
                 reconnected.set()
                 await receive(ws, w.Bye)
 
-        async with serve(hub, "127.0.0.1", 0, ping_interval=None) as server:
+        async with serve(hub, "127.0.0.1", 0, ping_interval=None, open_timeout=None) as server:
             nio.connect_upstream(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/stream",
                                  json.dumps(IDENTITY))
             try:
@@ -179,13 +179,13 @@ async def gil_probe_hub():
             if not done.done():
                 done.set_exception(exc)
 
-    async with serve(hub, "127.0.0.1", 0, ping_interval=None, close_timeout=1) as server:
+    async with serve(hub, "127.0.0.1", 0, ping_interval=None, close_timeout=1, open_timeout=None) as server:
         print(server.sockets[0].getsockname()[1], flush=True)
         await done
 
 
 async def gil_probe_viewer(url):
-    async with connect(url, ping_interval=None, close_timeout=1) as ws:
+    async with connect(url, ping_interval=None, close_timeout=1, open_timeout=None) as ws:
         await ws.send(w.encode(w.Hello("viewer", CAPS)))
         await receive(ws, w.Views)
         print("ready", flush=True)
@@ -205,7 +205,10 @@ def test_native_heartbeats_do_not_need_the_gil(upstream):
                              stderr=subprocess.PIPE, text=True)
     try:
         port = child.stdout.readline().strip()
-        assert (port.isdecimal() if upstream else port == "ready"), child.stderr.read()
+        if not (port.isdecimal() if upstream else port == "ready"):
+            child.terminate()
+            err = child.communicate()[1]
+            pytest.fail(err.decode() if isinstance(err, bytes) else err)
         waitpid = ctypes.PyDLL(None).waitpid
         waitpid.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
         waitpid.restype = ctypes.c_int
