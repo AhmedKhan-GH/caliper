@@ -77,6 +77,7 @@ else()
 endif()
 
 option(BUILD_TESTS "Build tests" OFF)
+option(CALIPER_WITH_LINUX_PORTALS "Build Linux desktop portal support" ON)
 
 # ---- Python-entry-point spike (caliper-python) ------------------------------
 # libcaliper (core + Metal renderer + embed ABI) never includes a torch header:
@@ -858,11 +859,12 @@ target_link_libraries(caliper PRIVATE libcaliper caliper::sdk caliper_api calipe
 if(APPLE)
     # Launch Services opens Open in browser's link in the process (src/host/open_url.cpp).
     target_link_libraries(caliper PRIVATE "-framework CoreServices")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CALIPER_WITH_LINUX_PORTALS)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(CALIPER_GIO REQUIRED IMPORTED_TARGET gio-2.0)
     add_library(caliper_folder_picker_linux STATIC src/host/folder_picker_linux.cpp)
     target_include_directories(caliper_folder_picker_linux PUBLIC ${CMAKE_SOURCE_DIR}/src)
+    target_compile_definitions(caliper_folder_picker_linux PUBLIC CALIPER_HAVE_LINUX_PORTALS=1)
     target_link_libraries(caliper_folder_picker_linux PUBLIC PkgConfig::CALIPER_GIO PRIVATE glfw)
     if(GLFW_BUILD_X11)
         find_package(X11 REQUIRED)
