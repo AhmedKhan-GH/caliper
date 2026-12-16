@@ -326,6 +326,8 @@ else()
         # powrprof backs CallNtPowerInformation (sys.power.battery). PUBLIC so
         # consumers of the static lib (the exe, the test binary) link it too.
         target_link_libraries(caliper_host_lib PUBLIC powrprof)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(caliper_host_lib PRIVATE src/host/feed_provider_linux.cpp)
     endif()
 endif()
 set_target_properties(caliper_host_lib PROPERTIES

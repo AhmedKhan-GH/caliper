@@ -21,7 +21,7 @@ The `caliper-embed` package installs all service headers under `include/caliper-
 | `caliper.data.v1` | `services/data_v1.h` (`CaliperDataV1`) | Any thread | Run SQL over `data.duckdb`, register CSV or Parquet datasets, and stream Arrow results. |
 | `caliper.device.v1` | `services/device_v1.h` (`CaliperDeviceV1`) | Any thread | Query the negotiated compute device kind, ordinal, name, and free-memory hint. |
 | `caliper.log.v1` | `services/log_v1.h` (`CaliperLogV1`) | Any thread | Emit reentrant log lines (routed to `CaliperCoreDesc.log_fn` with `[instrument] ` prefix). |
-| `caliper.feed.v1` | `services/feed_v1.h` (`CaliperFeedV1`) | Any thread | Read platform hardware telemetry channels sampled at 10 Hz on macOS and Windows. |
+| `caliper.feed.v1` | `services/feed_v1.h` (`CaliperFeedV1`) | Any thread | Read hardware telemetry at a nominal 10 Hz on macOS, Windows, and Linux. The available channels depend on the host. |
 | `caliper.tensor_bridge.v1`, `v1_1`, `v1_2` | `services/tensor_bridge_v1*.h` | Frame thread only | Upload tensors to GPU textures or import `MTLBuffer` and Vulkan allocations. |
 | `caliper.ui.v1`, `v1_1` | `services/ui_v1*.h` | Frame thread only | Expose ImGui and ImPlot contexts for instruments. |
 

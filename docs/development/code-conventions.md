@@ -48,7 +48,7 @@ Two repository scripts enforce host hygiene across builds:
 
 ### `FeedStore` and `DrawFeed`
 
-Keep `caliper_host::FeedStore` and `caliper_draw::DrawFeed` distinct despite their similar names. `FeedStore` (`src/host/feed_store.h`) is a thread-safe per-channel ring buffer behind `caliper.feed.v1`. OS sensor threads (`src/host/feed_provider_mac.mm` and `src/host/feed_provider_win.cpp`) push `f32` samples into `FeedStore`. Each channel guards its ring with its own mutex, and `FeedCatalog` (`src/host/catalog_providers/feed_catalog.h`) exposes channels to blueprints.
+Keep `caliper_host::FeedStore` and `caliper_draw::DrawFeed` distinct despite their similar names. `FeedStore` (`src/host/feed_store.h`) is a thread-safe per-channel ring buffer behind `caliper.feed.v1`. The macOS, Windows, and Linux providers push `f32` samples into `FeedStore`. The Linux provider in `src/host/feed_provider_linux.cpp` reads procfs, sysfs, and NVML. Each channel guards its ring with its own mutex, and `FeedCatalog` (`src/host/catalog_providers/feed_catalog.h`) exposes channels to blueprints.
 
 `DrawFeed` (`src/host/draw/draw_host.h`) is a frame-thread interface for `SceneView` (`src/host/live/live_scene.h`). It supplies `PanelProgram` instances, cursor resource versions, packed parameters, and selection entries for each frame. `DrawHost` (`src/host/draw/draw_host.cpp`) implements `DrawFeed` for blueprint programs, and `ScenePieces` (`src/host/draw/scene_pieces.h`) implements it for built-in scene shapes and marks.
 

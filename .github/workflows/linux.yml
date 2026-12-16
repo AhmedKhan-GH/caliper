@@ -127,6 +127,7 @@ jobs:
           export CALIPER_AGENT_OFFLINE=1 CALIPER_HIDDEN=1 CALIPER_TEST_NO_WINDOW=1
           "$BUILD_DIR/tests/caliper_tests" '--test-case=cli: --api-token-file*,cli: --api and --api-port*,cli: wrong --api*,cli: the usage names --url*'
           "$BUILD_DIR/tests/caliper_tests" '--test-case=metrics*'
+          "$BUILD_DIR/tests/caliper_tests" '--test-case=feed provider: Linux*'
           "$BUILD_DIR/src/builder/acp/caliper_builder_acp_tests" '--source-file=*test_subprocess.cpp'
           "$BUILD_DIR/cpp/tests/caliper_cpp_wire_tests" '--test-case=wire golden fixtures*,wire golden invalid fixtures*,program rate*'
           ctest --test-dir "$BUILD_DIR" --no-tests=error --output-on-failure -R '^caliper_cpp_controls_tests$'
