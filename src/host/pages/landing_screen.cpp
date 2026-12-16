@@ -2590,6 +2590,11 @@ void LandingScreen::draw_folder_dialog(FolderFor what) {
         }
     }
     if (!closed) return;
+    // The file dialog uses Title##key for its modal. close() only clears the
+    // file dialog state. Remove its popup and restore focus to the parent.
+    const char* popup = what == FolderFor::open_project ? "Open Project##open_project" : "Location##location";
+    if (ImGui::IsPopupOpen(popup))
+        ImGui::ClosePopupToLevel(ImGui::GetCurrentContext()->BeginPopupStack.Size, true);
     dialog->close();
     folder_for_ = FolderFor::none;
     chosen_folder_.clear();

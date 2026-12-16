@@ -601,52 +601,62 @@ TEST_CASE("Landing Screen Folder Chooser Fallback") {
     FakeChooser chooser;
     f.ctx.choose_folder = chooser.chooser();
     auto draw = [&] { f.draw(); };
-    for (int i = 0; i < 3; ++i) ui.frame(draw);
+    ui.frame(draw);   // measure the Projects buttons
+    ui.frame(draw);   // place the buttons with the measured width
     float r[4] = {};
-    bool browse = false;
-    std::string start = f.t.path.string();
+
+    auto choose_fallback = [&](const char* key, const std::string& start) {
+        REQUIRE(chooser.requests.size() == 1);
+        CHECK(chooser.requests[0].start == start);
+        REQUIRE(chooser.requests[0].unavailable);
+        const auto* parent_modal = ImGui::GetTopMostPopupModal();
+        auto* dialog = ImGuiFileDialog::Instance();
+        chooser.requests[0].unavailable();
+        CHECK_FALSE(dialog->isOpened(key));
+        ui.frame(draw);
+        REQUIRE(f.rect("folder-dialog", r));
+        REQUIRE(dialog->isOpened(key));
+        const auto* folder_modal = ImGui::GetTopMostPopupModal();
+        REQUIRE(folder_modal != nullptr);
+        REQUIRE(folder_modal != parent_modal);
+        std::error_code ec;
+        CHECK(fs::equivalent(dialog->getCurrentPath(), start, ec));
+
+        REQUIRE(f.landing.choose_folder(f.t.str("beta")));
+        ui.frame(draw);
+        CHECK_FALSE(dialog->isOpened(key));
+        REQUIRE_MESSAGE(ImGui::GetTopMostPopupModal() == parent_modal,
+                        "The folder chooser popup must close after folder selection.");
+    };
 
     SUBCASE("Open Project") {
         REQUIRE(f.rect("button:open-project", r));
+        ui.click_center(r, draw);
+        ui.frame(draw);   // submit the Open Project request after the button click
+        choose_fallback("open_project", f.t.path.string());
+        CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
     }
     SUBCASE("New Project Location") {
-        browse = true;
         REQUIRE(f.rect("button:new-project", r));
         ui.click_center(r, draw);
-        ui.frame(draw);
+        ui.frame(draw);   // place the New Project popup after ImGui measures it
         REQUIRE(f.rect("new-project:location", r));
         ui.click_center(r, draw);
-        start = f.t.str("alpha");
+        const std::string start = f.t.str("alpha");
         ui.type(start.c_str(), draw);
         REQUIRE(f.rect("new-project:browse", r));
-    }
-    ui.click_center(r, draw);
-    ui.frame(draw);
-    REQUIRE(chooser.requests.size() == 1);
-    CHECK(chooser.requests[0].start == start);
-    REQUIRE(chooser.requests[0].unavailable);
-    chooser.requests[0].unavailable();
-    auto* dialog = ImGuiFileDialog::Instance();
-    const char* key = browse ? "location" : "open_project";
-    CHECK_FALSE(dialog->isOpened(key));
-    ui.frame(draw);
-    REQUIRE(f.rect("folder-dialog", r));
-    REQUIRE(dialog->isOpened(key));
-    std::error_code ec;
-    CHECK(fs::equivalent(dialog->getCurrentPath(), start, ec));
-    REQUIRE(f.landing.choose_folder(f.t.str("beta")));
-    ui.frame(draw);
-    CHECK_FALSE(dialog->isOpened(key));
-    if (browse) {
+        ui.click_center(r, draw);
+        choose_fallback("location", start);
+
         REQUIRE(f.rect("new-project:name", r));
         ui.click_center(r, draw);
         ui.type("Gamma", draw);
         REQUIRE(f.rect("new-project:create", r));
         ui.click_center(r, draw);
-        CHECK(f.created == decltype(f.created){{"Gamma", f.t.str("beta")}});
+        REQUIRE(f.created.size() == 1);
+        CHECK(f.created.front().first == "Gamma");
+        CHECK(f.created.front().second == f.t.str("beta"));
         CHECK(f.opened.empty());
-    } else {
-        CHECK(f.opened == std::vector<std::string>{f.t.str("beta")});
     }
 }
 
