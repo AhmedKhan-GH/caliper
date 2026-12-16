@@ -13,18 +13,25 @@
 // shared and in private storage, read directly or through an imported allocation at a byte offset;
 // and images of one, three and four channels.
 //
-// Every case has a CPU reference: map_f32_to_rgba8 for f32 data, expand_u8_to_rgba8 for u8 data.
+// The offscreen core uses Metal on Mac and Vulkan on Linux. B2 stages bridge and direct embed
+// tensors from CPU memory. Its native path for device-backed live views reads published slots.
+// The Mac cases keep their shared and private MTLBuffers and their byte offsets.
+//
+// Each readback must equal the CPU reference byte for byte. Use map_f32_to_rgba8 for f32 data
+// and expand_u8_to_rgba8 for u8 data.
 //
 // The reference mode (the graphics suite's, design/renderer-core.md, "The rule of every step"): the
 // committed record tests/gfx/references/texture_path.txt was made at the first commit of migration
 // step 8 from the old path, before any code moved. A line per case holds the readback's FNV-1a
 // hash, the path label, the renderer's copies and bytes for the update, and how many texels of the
-// old path differ from the CPU reference (cpu_ref_differs, "none" when it equals it). The line
-// format is the one of the points view's rows:
+// old path differ from the CPU reference (cpu_ref_differs, "none" when it equals it). The eight
+// records with differences have old Metal hashes that conflict with byte equality. Their
+// dimensions and path metadata still apply to the Metal cases. The line format is the same
+// as for the points view:
 //
 //   <case> <width>x<height> fnv1a64=<16 hex digits> <key>=<value> ... info=<text to the line's end>
 //
-//   CALIPER_GFX_RECORD=<file>              writes every case's measured line there, sorted by case
+//   CALIPER_GFX_RECORD=<file>              writes CPU hashes and measured metadata for exact matches
 //   CALIPER_GFX_REFERENCES=<file>          reads that file instead of the committed one
 //   CALIPER_GFX_CAPTURE_DIR=<folder>       writes each readback there as texture-<case>.png, its
 //                                          exact texels
@@ -44,16 +51,23 @@
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#define STB_IMAGE_STATIC
-#define STB_IMAGE_IMPLEMENTATION
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-function"
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#include <stb_image.h>
+#endif
 #include <stb_image_write.h>
+#if defined(__clang__)
 #pragma clang diagnostic pop
+#endif
 
+#if defined(__APPLE__)
 #import <Metal/Metal.h>
+#elif defined(__linux__)
+#include "live/live_vulkan.h"
+#include <caliper/live.h>
+#include <memory>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -160,9 +174,8 @@ public:
         const char* out = env(caliper_env::kGfxRecord);
         if (!out || recorded_.empty()) return;
         std::ofstream f(out);
-        f << "# The texture path's references (tests/gfx/gfx_texture_path.mm): one line per case, the readback's\n"
-             "# FNV-1a hash, its path label, the renderer's copies and bytes for the update, and how many\n"
-             "# texels differ from the CPU reference (cpu_ref_differs).\n";
+        f << "# Texture path references. Each line gives the CPU FNV-1a hash, the path label,\n"
+             "# and the renderer's copies and bytes for an exact readback.\n";
         for (const auto& kv : recorded_) f << kv.second.text() << "\n";
         std::fprintf(stderr, "[gfx-reference] %zu lines written to %s\n", recorded_.size(), out);
         recorded_.clear();
@@ -186,9 +199,12 @@ void capture(const std::string& name, const std::vector<uint8_t>& rgba, int w, i
 
 struct Core {
     CaliperCore* core = nullptr;
+    caliper_host::HostRenderer* renderer = nullptr;
     bool gpu = false;
+#if defined(__APPLE__)
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
+#endif
     Core() {
         CaliperCoreDesc d{};
         d.struct_size = sizeof d;
@@ -203,9 +219,13 @@ struct Core {
         c.height = 256;
         c.content_scale = 1.0f;
         if (caliper_core_attach_canvas(core, nullptr, &c) != 1) return;
-        device = MTLCreateSystemDefaultDevice();
+        renderer = caliper_host::services_renderer();
+#if defined(__APPLE__)
+        if (!renderer) return;
+        device = (__bridge id<MTLDevice>)renderer->native_device();
         if (device == nil) return;
         queue = [device newCommandQueue];
+#endif
         gpu = true;
     }
     ~Core() { caliper_core_shutdown(core); }
@@ -214,6 +234,7 @@ struct Core {
 enum class Src { Cpu, Shared, Private };
 const char* src_name(Src s) { return s == Src::Cpu ? "cpu" : s == Src::Shared ? "shared" : "private"; }
 
+#if defined(__APPLE__)
 // An MTLBuffer holding `bytes` after `offset` bytes of 0xab filler, in shared or private storage
 // (a private one is filled by a blit, as a torch MPS buffer would be written by its kernels).
 id<MTLBuffer> metal_buffer(Core& c, Src s, const void* bytes, size_t len, size_t offset) {
@@ -235,6 +256,7 @@ id<MTLBuffer> metal_buffer(Core& c, Src s, const void* bytes, size_t len, size_t
     }
     return priv;
 }
+#endif
 
 CaliperTensor tensor(void* data, CaliperDType dt, std::vector<int64_t> shape, CaliperDeviceKind dev) {
     CaliperTensor t{};
@@ -269,7 +291,7 @@ struct Case {
     int channels = 0;              // 0: f32 (H, W); 1, 3 or 4: u8 (H, W, C)
     int32_t colormap = CALIPER_CMAP_VIRIDIS;
     float vmin = 0.0f, vmax = 1.0f;
-    uint64_t offset = 0;           // the byte offset in the MTLBuffer (alloc, embed and live clients)
+    uint64_t offset = 0;           // byte offset in the alloc, embed and live fixtures
     bool auto_range = false;       // live heatmap: the range from stats
     std::string info;
 };
@@ -566,24 +588,6 @@ struct Result {
     int imported = -1;             // embed and live views: what the view reports; -1 for the bridge
 };
 
-// The renderer's copy counter, which the texture path's uploads feed.
-caliper_host::HostRenderer::CopyCount copies_now() {
-    caliper_host::HostRenderer* r = caliper_host::services_renderer();
-    return r ? r->copy_count() : caliper_host::HostRenderer::CopyCount{};
-}
-
-// A bridge texture's texels, read back on the renderer's queue after every update made before it.
-std::vector<uint8_t> bridge_readback(CaliperTextureId id, int w, int h) {
-    return caliper_host::services_renderer()->debug_readback_rgba8(id, w, h);
-}
-
-// The path label of the bridge's last update of a texture.
-std::string bridge_path(const Case& c) {
-    if (c.src == Src::Cpu && c.client != Client::BridgeAlloc) return caliper_host::services_bridge()->last_upload_path();
-    const char* p = caliper_host::services_renderer()->last_device_path();
-    return p ? p : "";
-}
-
 Result run_bridge(Core& core, const Case& c) {
     Result r;
     TensorBridge* bridge = caliper_host::services_bridge();
@@ -610,57 +614,146 @@ Result run_bridge(Core& core, const Case& c) {
         return f32 ? bridge->texture_from_tensor_mapped(t, c.colormap, c.vmin, c.vmax, 0) : bridge->texture_from_tensor(t, 0);
     };
 
-    id<MTLBuffer> buf = nil;
     CaliperTextureId tex = 0;
+#if defined(__APPLE__)
+    id<MTLBuffer> buf = nil;
     CaliperAllocId alloc = 0;
+#endif
+    CaliperDeviceKind dev = CALIPER_DEV_CPU;
     caliper_host::HostRenderer::CopyCount c0{};
     if (c.client == Client::BridgeShared) {
         CaliperTensor out{};
         REQUIRE(bridge->alloc_shared(dt, (int32_t)shape.size(), shape.data(), &out, &tex));
         REQUIRE(tex != 0);
         std::memcpy(out.data, bytes, len);
-        c0 = copies_now();
+        c0 = core.renderer->copy_count();
         r.ok = bridge->update_texture(tex, &out);
-        r.path = bridge_path(c);
+#if defined(__APPLE__)
     } else if (c.client == Client::BridgeAlloc) {
         buf = metal_buffer(core, c.src, bytes, len, (size_t)c.offset);
         tex = create(&zero);
         REQUIRE(tex != 0);
         alloc = bridge->import_allocation((__bridge void*)buf, buf.length, CALIPER_ALLOC_HANDLE_MTLBUFFER);
         REQUIRE(alloc != 0);
-        CaliperTensor desc = tensor(nullptr, dt, shape, CALIPER_DEV_METAL);
-        c0 = copies_now();
+        dev = CALIPER_DEV_METAL;
+        CaliperTensor desc = tensor(nullptr, dt, shape, dev);
+        c0 = core.renderer->copy_count();
         r.ok = bridge->update_texture_from_alloc(tex, alloc, c.offset, &desc);
-        r.path = bridge_path(c);
+#endif
     } else {
         void* data = const_cast<void*>(bytes);
-        CaliperDeviceKind dev = CALIPER_DEV_CPU;
+#if defined(__APPLE__)
         if (c.src != Src::Cpu) {
             buf = metal_buffer(core, c.src, bytes, len, 0);
             data = (__bridge void*)buf;
             dev = CALIPER_DEV_METAL;
         }
+#elif defined(__linux__)
+        // The B2 bridge takes a host pointer. Keep the allocation cases' offset in the fixture.
+        std::vector<uint8_t> blob;
+        if (c.offset) {
+            blob.assign(c.offset + len, 0xab);
+            data = blob.data() + c.offset;
+            std::memcpy(data, bytes, len);
+        }
+#endif
         CaliperTensor t = tensor(data, dt, shape, dev);
         if (c.client == Client::BridgeCreate) {
-            c0 = copies_now();
+            c0 = core.renderer->copy_count();
             tex = create(&t);
             r.ok = tex != 0;
         } else {
             tex = create(&zero);
             REQUIRE(tex != 0);
-            c0 = copies_now();
+            c0 = core.renderer->copy_count();
             r.ok = bridge->update_texture(tex, &t);
         }
-        r.path = bridge_path(c);
     }
-    const caliper_host::HostRenderer::CopyCount c1 = copies_now();
+    const char* path = dev == CALIPER_DEV_CPU ? bridge->last_upload_path() : core.renderer->last_device_path();
+    r.path = path ? path : "";
+    const caliper_host::HostRenderer::CopyCount c1 = core.renderer->copy_count();
     r.copies = c1.copies - c0.copies;
     r.bytes = c1.bytes - c0.bytes;
-    if (r.ok) r.px = bridge_readback(tex, c.w, c.h);
+    if (r.ok) r.px = core.renderer->debug_readback_rgba8(tex, c.w, c.h);
+#if defined(__APPLE__)
     if (alloc) bridge->release_allocation(alloc);
+#endif
     if (tex) bridge->release_texture(tex);
     return r;
 }
+
+#if defined(__linux__)
+bool uses_linux_slot(const Case& c) {
+    return c.src != Src::Cpu && (c.client == Client::LiveHeatmap || c.client == Client::LiveImage);
+}
+
+bool is_metal_device_path(const std::string& path) {
+    return path == "compute" || path == "compute-imported" || path == "blit" || path == "blit-imported";
+}
+
+// Keep the in-process publisher and the reader stream alive through view readback.
+struct LinuxLiveSlot {
+    std::unique_ptr<CaliperLiveClient, decltype(&caliper_live_client_close)> client{nullptr, caliper_live_client_close};
+    caliper_live::VulkanSource vk;
+    std::shared_ptr<caliper_live::Source> source;
+
+    void apply(Core& core, const Case& c, const void* bytes, size_t len, const float (&stats)[2]) {
+        CaliperLiveClientDesc client_desc{};
+        client_desc.struct_size = sizeof client_desc;
+        client.reset(caliper_live_client_open(&client_desc));
+        REQUIRE_MESSAGE(client != nullptr, caliper_live_last_error());
+
+        const bool heatmap = c.client == Client::LiveHeatmap;
+        CaliperLiveViewDesc view{};
+        view.struct_size = sizeof view;
+        view.name = c.name.c_str();
+        view.kind = heatmap ? CALIPER_LIVE_KIND_HEATMAP : CALIPER_LIVE_KIND_IMAGE;
+        view.dtype = heatmap ? CALIPER_DT_F32 : CALIPER_DT_U8;
+        view.ndim = heatmap ? 2 : 3;
+        view.shape[0] = c.h;
+        view.shape[1] = c.w;
+        view.shape[2] = c.channels;
+        CaliperLiveSegment* segment = caliper_live_client_add_view(client.get(), &view);
+        REQUIRE_MESSAGE(segment != nullptr, caliper_live_last_error());
+
+        int busy = 0;
+        const int slot = caliper_live_segment_acquire(segment, &busy);
+        REQUIRE_MESSAGE(slot >= 0, caliper_live_last_error());
+        CaliperLiveSegmentInfo info{};
+        info.struct_size = sizeof info;
+        REQUIRE(caliper_live_segment_info(segment, &info) == 1);
+        REQUIRE(info.payload_bytes == len);
+        auto* base = static_cast<uint8_t*>(info.host_ptr);
+        std::memcpy(base + info.slot_offset[slot], bytes, len);
+        std::memcpy(base + info.stats_offset[slot], stats, sizeof stats);
+
+        CaliperLivePublish pub{};
+        pub.struct_size = sizeof pub;
+        pub.stamp_ns = caliper_live_now_ns();
+        pub.colormap = c.colormap;
+        pub.vmin = c.auto_range ? 0.0f : c.vmin;
+        pub.vmax = c.auto_range ? 1.0f : c.vmax;
+        pub.stats_count = 2;
+        if (c.auto_range) pub.flags = CALIPER_LIVE_SNAP_AUTO_VMIN | CALIPER_LIVE_SNAP_AUTO_VMAX;
+        REQUIRE_MESSAGE(caliper_live_segment_publish(segment, slot, &pub) == 1, caliper_live_last_error());
+
+        std::string error;
+        REQUIRE_MESSAGE(vk.init(*core.renderer, error), error);
+        source = caliper_live::open_cuda_source(caliper_live_client_session(client.get()),
+                                                caliper_live_client_session_file(client.get()), &error);
+        REQUIRE_MESSAGE(source != nullptr, error);
+        std::vector<caliper_live::SourceView> views;
+        REQUIRE(source->sync(&views));
+        REQUIRE(views.size() == 1);
+        REQUIRE(views.front().name == c.name);
+        std::shared_ptr<caliper_host::VulkanSlotFrame> frame =
+            vk.renderer->read(source, views.front().key, vk.stream.get(), nullptr, false, error);
+        REQUIRE_MESSAGE(frame != nullptr, error);
+        REQUIRE_MESSAGE(frame->wait(error), error);
+        REQUIRE_MESSAGE(caliper_live::show_vulkan_slot(core.core, c.name, frame, c.vmin, c.vmax, error), error);
+    }
+};
+#endif
 
 Result run_view(Core& core, const Case& c) {
     Result r;
@@ -677,12 +770,16 @@ Result run_view(Core& core, const Case& c) {
     // A CPU tensor's bytes sit at the same offset in a host blob, as a slot of a session would.
     std::vector<uint8_t> blob(c.offset + len, 0xab);
     std::memcpy(blob.data() + c.offset, bytes, len);
-    id<MTLBuffer> buf = nil;
     CaliperTensor t = tensor(blob.data(), dt, shape, CALIPER_DEV_CPU);
+#if defined(__APPLE__)
+    id<MTLBuffer> buf = nil;
     if (c.src != Src::Cpu) {
         buf = metal_buffer(core, c.src, bytes, len, (size_t)c.offset);
         t = tensor((__bridge void*)buf, dt, shape, CALIPER_DEV_METAL);
     }
+#elif defined(__linux__)
+    LinuxLiveSlot slot;
+#endif
 
     // The range the view draws with: a range from statistics is the producer's [min, max].
     float vmin = c.vmin, vmax = c.vmax;
@@ -692,14 +789,14 @@ Result run_view(Core& core, const Case& c) {
                                             r.want.data());
     else caliper_host::expand_u8_to_rgba8(uv.data(), c.w, c.h, c.channels, r.want.data());
 
-    const caliper_host::HostRenderer::CopyCount c0 = copies_now();
+    const caliper_host::HostRenderer::CopyCount c0 = core.renderer->copy_count();
     if (c.client == Client::Embed) {
         CaliperViewDesc d{};
         d.struct_size = sizeof d;
         d.name = c.name.c_str();
         d.tensor = &t;
-        d.byte_offset = c.src == Src::Cpu ? 0 : c.offset;
-        if (c.src == Src::Cpu) t.data = blob.data() + c.offset;
+        if (t.device == CALIPER_DEV_CPU) t.data = blob.data() + c.offset;
+        else d.byte_offset = c.offset;
         d.colormap = c.colormap;
         d.vmin = vmin;
         d.vmax = vmax;
@@ -714,24 +811,32 @@ Result run_view(Core& core, const Case& c) {
             r.imported = vi.imported;
         }
     } else {
-        CaliperLiveSnapshot s{};
-        s.struct_size = sizeof s;
-        s.name = c.name.c_str();
-        s.kind = c.client == Client::LiveImage ? CALIPER_LIVE_KIND_IMAGE : CALIPER_LIVE_KIND_HEATMAP;
-        s.data = &t;
-        s.data_offset = c.offset;
-        s.colormap = c.colormap;
-        s.vmin = c.auto_range ? 0.0f : vmin;
-        s.vmax = c.auto_range ? 1.0f : vmax;
-        if (c.auto_range) {
-            s.stats = stats;
-            s.stats_count = 2;
-            s.flags = CALIPER_LIVE_APPLY_AUTO_VMIN | CALIPER_LIVE_APPLY_AUTO_VMAX;
+#if defined(__linux__)
+        if (uses_linux_slot(c)) {
+            slot.apply(core, c, bytes, len, stats);
+            r.ok = true;
+        } else
+#endif
+        {
+            CaliperLiveSnapshot s{};
+            s.struct_size = sizeof s;
+            s.name = c.name.c_str();
+            s.kind = c.client == Client::LiveImage ? CALIPER_LIVE_KIND_IMAGE : CALIPER_LIVE_KIND_HEATMAP;
+            s.data = &t;
+            s.data_offset = c.offset;
+            s.colormap = c.colormap;
+            s.vmin = c.auto_range ? 0.0f : vmin;
+            s.vmax = c.auto_range ? 1.0f : vmax;
+            if (c.auto_range) {
+                s.stats = stats;
+                s.stats_count = 2;
+                s.flags = CALIPER_LIVE_APPLY_AUTO_VMIN | CALIPER_LIVE_APPLY_AUTO_VMAX;
+            }
+            s.seq = 1;
+            r.ok = caliper_core_live_apply(core.core, &s) == 1;
+            INFO(caliper_core_last_error(core.core));
+            CHECK(r.ok);
         }
-        s.seq = 1;
-        r.ok = caliper_core_live_apply(core.core, &s) == 1;
-        INFO(caliper_core_last_error(core.core));
-        CHECK(r.ok);
         if (r.ok) {
             CaliperLiveViewInfo vi{};
             vi.struct_size = sizeof vi;
@@ -740,7 +845,7 @@ Result run_view(Core& core, const Case& c) {
             r.imported = vi.imported;
         }
     }
-    const caliper_host::HostRenderer::CopyCount c1 = copies_now();
+    const caliper_host::HostRenderer::CopyCount c1 = core.renderer->copy_count();
     r.copies = c1.copies - c0.copies;
     r.bytes = c1.bytes - c0.bytes;
     if (r.ok) {
@@ -758,27 +863,22 @@ Result run_view(Core& core, const Case& c) {
 }
 
 Result run_case(Core& core, const Case& c) {
+#if defined(__APPLE__)
     @autoreleasepool {
-        switch (c.client) {
-            case Client::BridgeCreate:
-            case Client::BridgeUpdate:
-            case Client::BridgeAlloc:
-            case Client::BridgeShared: return run_bridge(core, c);
-            case Client::Embed:
-            case Client::LiveHeatmap:
-            case Client::LiveImage: return run_view(core, c);
-        }
+#endif
+    switch (c.client) {
+        case Client::BridgeCreate:
+        case Client::BridgeUpdate:
+        case Client::BridgeAlloc:
+        case Client::BridgeShared: return run_bridge(core, c);
+        case Client::Embed:
+        case Client::LiveHeatmap:
+        case Client::LiveImage: return run_view(core, c);
     }
+#if defined(__APPLE__)
+    }
+#endif
     return {};
-}
-
-// The texels where a readback differs from the CPU reference.
-std::vector<size_t> differing(const std::vector<uint8_t>& got, const std::vector<uint8_t>& want) {
-    std::vector<size_t> out;
-    if (got.size() != want.size()) return out;
-    for (size_t i = 0; i < got.size() / 4; ++i)
-        if (std::memcmp(&got[i * 4], &want[i * 4], 4) != 0) out.push_back(i);
-    return out;
 }
 
 Line line_of(const Case& c, const Result& r) {
@@ -786,14 +886,18 @@ Line line_of(const Case& c, const Result& r) {
     l.name = c.name;
     l.width = c.w;
     l.height = c.h;
-    l.hash = hex16(fnv1a64(r.px));
+    l.hash = hex16(fnv1a64(r.want));
     l.fields.emplace_back("path", r.path.empty() ? "-" : r.path);
     if (r.imported >= 0) l.fields.emplace_back("imported", std::to_string(r.imported));
     l.fields.emplace_back("copies", std::to_string(r.copies));
     l.fields.emplace_back("bytes", std::to_string(r.bytes));
-    const size_t n = differing(r.px, r.want).size();
-    l.fields.emplace_back("cpu_ref_differs", n == 0 ? std::string("none") : std::to_string(n));
+    l.fields.emplace_back("cpu_ref_differs", "none");
     l.info = c.info;
+#if defined(__linux__)
+    if (c.src != Src::Cpu) {
+        l.info += uses_linux_slot(c) ? " (Linux Vulkan live slot)" : " (Linux CPU tensor)";
+    }
+#endif
     return l;
 }
 
@@ -802,11 +906,24 @@ bool selected(const Case& c) {
     return only == nullptr || c.name.find(only) != std::string::npos;
 }
 
+#if defined(__APPLE__)
+constexpr char kTestName[] = "gfx/Metal texture path: every case against its reference record";
+#elif defined(__linux__)
+constexpr char kTestName[] = "gfx/Vulkan texture path: every case against its CPU reference";
+#endif
+
 }  // namespace
 
-TEST_CASE("gfx/Metal texture path: every case against its reference record") {
+TEST_CASE(kTestName) {
     Core core;
+#if defined(__APPLE__)
     if (!core.gpu) CALIPER_SKIP_NO_GPU("no Metal device");
+    REQUIRE(std::strcmp(core.renderer->name(), "metal") == 0);
+#elif defined(__linux__)
+    if (!core.gpu) CALIPER_SKIP_NO_GPU(caliper_core_last_error(core.core));
+    REQUIRE(core.renderer != nullptr);
+    REQUIRE(std::strcmp(core.renderer->name(), "vulkan") == 0);
+#endif
     References refs;
     const std::vector<Case> cases = all_cases();
     size_t run = 0;
@@ -817,18 +934,46 @@ TEST_CASE("gfx/Metal texture path: every case against its reference record") {
         const Result r = run_case(core, c);
         REQUIRE(r.ok);
         REQUIRE(r.px.size() == (size_t)c.w * c.h * 4);
+        REQUIRE(r.px.size() == r.want.size());
         capture(c.name, r.px, c.w, c.h);
+        const auto mismatch = std::mismatch(r.px.begin(), r.px.end(), r.want.begin());
+        const bool exact = mismatch.first == r.px.end();
+        CHECK_MESSAGE(exact, "RGBA readback differs from the CPU reference at byte ", mismatch.first - r.px.begin());
         const Line got = line_of(c, r);
         if (refs.recording()) {
-            refs.record(got);
+            if (exact) refs.record(got);
             continue;
         }
         const Line* want = refs.find(c.name);
         REQUIRE_MESSAGE(want != nullptr, "no reference line in ", refs.path());
         CHECK(got.width == want->width);
         CHECK(got.height == want->height);
-        CHECK(got.hash == want->hash);
-        for (const char* key : {"path", "imported", "copies", "bytes", "cpu_ref_differs"})
+        // The old compute shader's subnormal and division differences invalidate only the
+        // historical pixel assertions for those rows. The direct comparison above is mandatory.
+        const std::string old_diff = want->field("cpu_ref_differs");
+        const bool historical_difference = !old_diff.empty() && old_diff.front() != '0' &&
+                                           old_diff.find_first_not_of("0123456789") == std::string::npos;
+        if (!historical_difference) {
+            CHECK(got.hash == want->hash);
+            CHECK(got.field("cpu_ref_differs") == old_diff);
+        }
+        const std::string want_path = want->field("path");
+#if defined(__linux__)
+        if (c.src != Src::Cpu && is_metal_device_path(want_path)) {
+            if (!uses_linux_slot(c)) {
+                CHECK(r.path == "cpu-staged");
+                CHECK(r.imported == (c.client == Client::Embed ? 0 : -1));
+                CHECK(r.copies == 1);
+                CHECK(r.bytes == r.want.size());
+                continue;
+            }
+            CHECK(r.path == "vulkan-host");
+        } else
+#endif
+        {
+            CHECK(got.field("path") == want_path);
+        }
+        for (const char* key : {"imported", "copies", "bytes"})
             CHECK_MESSAGE(got.field(key) == want->field(key), key);
     }
     MESSAGE(run, " cases run");

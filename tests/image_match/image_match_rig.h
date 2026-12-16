@@ -1,12 +1,12 @@
 // image_match_rig.h: what the match tests of the library pieces image@1, depth@1 and
 // segmentation@1 share (tests/image_match, tests/depth_match, tests/segmentation_match).
 //
-// A case draws one image twice on Metal, offscreen and without a window. The built-in draw is the
+// A case draws one image twice on the graphics backend of an offscreen canvas. The built-in draw is the
 // scene view of the app (live/live_scene.cpp) after the protocol 3.2 messages of the case, which
 // convert the pixels and draw them as the app does. The piece's draw runs the derive half of the
 // piece in the producer runtime over the case's tensors, as a training script runs it, and gives
 // the published versions to a draw runtime, with the camera matrices that the scene view gives its
-// programs. Because both draws run live on the same Metal device in the same process, the
+// programs. Because both draws run live on the same graphics backend in the same process, the
 // comparison requires every unmasked pixel (interior and edge) to match the built-in within the
 // case's interior tolerance (0 in all cases). Pixels that the built-in draws
 // without the image (a camera's frustum, the box that gives a 3-D scene its bounds) stay out. The
@@ -19,33 +19,44 @@
 
 #include "../gpu_skip.h"
 
-#import <Metal/Metal.h>
-#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
-
 #include "../draw_parity/parity_draw.h"
 #include "../scene/primitive_fixtures.h"
 #include "draw/draw_runtime.h"
-#include "gfx/metal_backend.h"
-#include "gfx/shaders/generated/programs_metal.h"
 #include "live/live_scene.h"
 #include "net/wire.h"
 #include "producer/caliper_producer.h"
 #include "producer/caliper_producer_derive.h"
+#include "renderer/host_renderer.h"
 #include "scene/camera.h"
 #include "scene/pick.h"
+
+#if defined(__APPLE__)
+#import <Metal/Metal.h>
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
+#include "gfx/shaders/generated/programs_metal.h"
+#else
+#include "gfx/shaders/generated/programs_vulkan.h"
+#include "gfx/vulkan_device.h"
+#include "producer/producer_linux.h"
+#endif
 
 #include <caliper_builder/programs/pieces.h>
 #include <caliper_builder/session/piece_commands.h>
 #include <caliper_builder/blueprint/blueprint.h>
+#include <imgui.h>
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wmissing-field-initializers"
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #pragma clang diagnostic ignored "-Wunused-function"
+#endif
 #include <stb_image_write.h>
+#if defined(__clang__)
 #pragma clang diagnostic pop
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -77,27 +88,79 @@ constexpr std::uint32_t kSize = 256;   // the target, square
 constexpr std::uint32_t kPiecePick = 1u << 24;
 constexpr std::uint32_t kClear = dp::kBackground;
 
-// The device and the backend of the graphics layer on it, or nothing without a usable device.
-struct Metal {
-    id<MTLDevice> device = nil;
-    id<MTLCommandQueue> queue = nil;
-    std::unique_ptr<gfx::Backend> backend;
+#if defined(__APPLE__)
+using ProducerDevice = id<MTLDevice>;
+inline constexpr const gfx::ProgramDesc* kScenePrograms = sh::kMetalPrograms;
+inline constexpr char kBackendName[] = "Metal";
+#else
+namespace linux_producer = caliper_producer_linux;
+struct ProducerDevice {
+    std::shared_ptr<linux_producer::CudaStorage> storage;
+    std::shared_ptr<gfx::VulkanDevice> vulkan;
+};
+inline constexpr const gfx::ProgramDesc* kScenePrograms = sh::kVulkanPrograms;
+inline constexpr char kBackendName[] = "Vulkan";
+#endif
+
+// Both draws borrow the same graphics backend from the canvas.
+struct Canvas {
+    ProducerDevice device{};
+    gfx::Backend* backend = nullptr;
     std::string why;
 
-    Metal() {
-        device = MTLCreateSystemDefaultDevice();
-        if (device == nil) {
-            why = "no Metal device";
+    Canvas() {
+        if (caliper_test::force_no_gpu()) {
+            why = std::string(caliper_env::kTestForceNoGpu) + "=1";
             return;
         }
+#if defined(__APPLE__)
+        renderer = caliper_host::make_metal_renderer();
+#else
+        renderer = caliper_host::make_vulkan_renderer();
+#endif
+        context.reset(ImGui::CreateContext());
+        ImGui::SetCurrentContext(context.get());
+        if (!renderer->canvas_init(nullptr, caliper_host::HostRenderer::CANVAS_OFFSCREEN, kSize, kSize)) {
+            why = renderer->start_error();
+            return;
+        }
+#if defined(__APPLE__)
+        device = (__bridge id<MTLDevice>)renderer->native_device();
         if (!MPSSupportsMTLDevice(device)) {
             why = "no Metal device that MPS supports";
             return;
         }
-        queue = [device newCommandQueue];
-        backend = gfx::make_metal_backend((__bridge void*)device, (__bridge void*)queue);
-        if (!backend) why = "the graphics layer made no Metal backend";
+#else
+        // The B2 producer opens its own Vulkan device on the same CUDA ordinal as the canvas.
+        device.storage = linux_producer::CudaStorage::create(0, &why);
+        if (!device.storage) return;
+        device.vulkan = gfx::make_vulkan_device(device.storage->uuid(), &why);
+        if (!device.vulkan) return;
+#endif
+        backend = renderer->gfx();
+        if (!backend) why = std::string("the graphics layer made no ") + kBackendName + " backend";
     }
+
+    ~Canvas() {
+#if !defined(__APPLE__)
+        if (device.storage) {
+            std::string error;
+            CHECK_MESSAGE(device.storage->close(&error), error);
+        }
+        device.vulkan.reset();
+#endif
+        if (context) {
+            ImGui::SetCurrentContext(context.get());
+            renderer->canvas_shutdown();
+            context.reset();
+            ImGui::SetCurrentContext(previous_context);
+        }
+    }
+
+private:
+    ImGuiContext* previous_context = ImGui::GetCurrentContext();
+    std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context{nullptr, ImGui::DestroyContext};
+    std::unique_ptr<caliper_host::HostRenderer> renderer;
 };
 
 // ---- Pieces ---------------------------------------------------------------------------------------
@@ -210,7 +273,7 @@ struct Version {
 // Runs the derive half of the piece once in the producer runtime over the tensors, with the
 // manifest's layouts, and gives each published resource. Texture capacity matches the small
 // test input. Separate descriptor checks validate the full image capacity without allocation.
-inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::vector<Tensor>& tensors,
+inline bool run_derive(const ProducerDevice& device, const cs::Piece& piece, const std::vector<Tensor>& tensors,
                        const std::map<std::string, double>& values, std::vector<Version>* out, std::string* why) {
     out->clear();
     if (!piece.derive) return (*why = piece.name + " has no derive half", false);
@@ -222,9 +285,12 @@ inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::
         if (rt) caliper_producer_destroy(rt);
         return false;
     };
+#if defined(__APPLE__)
     if (caliper_producer_create((__bridge void*)device, &rt, &e) != CALIPER_PRODUCER_OK) return failed("create");
-
     std::vector<id<MTLBuffer>> buffers;
+#else
+    if (linux_producer::create(device.storage, device.vulkan, &rt, &e) != CALIPER_PRODUCER_OK) return failed("create");
+#endif
     std::vector<std::string> live;
     live.reserve(piece.inputs.size());
     std::vector<caliper_producer_input> inputs;
@@ -242,11 +308,13 @@ inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::
         }
         if (t == nullptr) return failed("no tensor for the input " + in.name);
         unbound.push_back(0);
+        live.push_back("tensors." + in.name);
+        std::uint32_t handle = 0;
+#if defined(__APPLE__)
         id<MTLBuffer> b = [device newBufferWithLength:std::max<std::size_t>(16, (t->bytes.size() + 15) / 16 * 16)
                                               options:MTLResourceStorageModeShared];
         if (!t->bytes.empty()) std::memcpy([b contents], t->bytes.data(), t->bytes.size());
         buffers.push_back(b);
-        live.push_back("tensors." + in.name);
         caliper_producer_tensor ct{};
         ct.name = live.back().c_str();
         ct.buffer = (__bridge void*)b;
@@ -255,8 +323,25 @@ inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::
         ct.dtype = t->dtype;
         ct.ndim = std::uint32_t(t->shape.size());
         for (std::size_t k = 0; k < t->shape.size(); ++k) ct.shape[k] = t->shape[k];
-        std::uint32_t handle = 0;
         if (caliper_producer_import(rt, &ct, &handle, &e) != CALIPER_PRODUCER_OK) return failed("import " + in.name);
+#else
+        std::string error;
+        // An empty view still has backing storage, so the producer checks its shape.
+        auto allocation = device.storage->allocate(std::max<std::size_t>(1, t->bytes.size()),
+                                                    device.vulkan->host_alignment, &error);
+        if (!allocation) return failed("allocate " + in.name + ": " + error);
+        if (!device.storage->copy_from_host(allocation, 0, t->bytes.data(), t->bytes.size(), &error))
+            return failed("copy " + in.name + ": " + error);
+        linux_producer::CudaTensorView view;
+        view.cuda_data = allocation->info().cuda_base;
+        view.generation = allocation->info().generation;
+        view.device_ordinal = device.storage->device_ordinal();
+        view.byte_size = t->bytes.size();
+        view.dtype = t->dtype;
+        view.shape = t->shape;
+        if (linux_producer::import_tensor(rt, live.back().c_str(), view, allocation, &handle, &e) != CALIPER_PRODUCER_OK)
+            return failed("import " + in.name);
+#endif
         inputs.push_back({in.name.c_str(), handle});
         input_types.push_back(in.dtype.c_str());
     }
@@ -346,14 +431,19 @@ inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::
     if (caliper_producer_compile_derive(rt, &d, &program, &e) != CALIPER_PRODUCER_OK) return failed("compile_derive");
     caliper_producer_frame frame{1, 0.0, 1};
     caliper_producer_pass pass{};
-    // This harness checks pixels. Allow cold CI drivers to complete the pass
-    // within a bounded wait while retaining the piece's execution-time limit.
     if (caliper_producer_run(rt, &program, 1, &frame, &pass, &e) != CALIPER_PRODUCER_OK) return failed("run");
     for (const cs::Resource& r : piece.resources) {
         if (!r.publish) continue;
+#if defined(__APPLE__)
         caliper_producer_output o{};
         if (caliper_producer_read_resource(rt, program, r.id.c_str(), &o, &e) != CALIPER_PRODUCER_OK)
             return failed("read " + r.id);
+#else
+        linux_producer::Resource resource;
+        if (linux_producer::read_resource(rt, program, r.id.c_str(), &resource, &e) != CALIPER_PRODUCER_OK)
+            return failed("read " + r.id);
+        const caliper_producer_output& o = resource.metadata;
+#endif
         Version v;
         v.resource = r.id;
         v.count = o.count;
@@ -361,10 +451,14 @@ inline bool run_derive(id<MTLDevice> device, const cs::Piece& piece, const std::
         v.height = o.height;
         if (r.kind == cs::ResourceKind::texture && r.format && *r.format != "rgba8unorm") v.format = *r.format;
         if (o.narrow) v.elements = o.elements;
+#if defined(__APPLE__)
         if (o.byte_size) {
             const auto* base = static_cast<const std::uint8_t*>([(__bridge id<MTLBuffer>)o.buffer contents]);
             v.bytes.assign(base + o.byte_offset, base + o.byte_offset + o.byte_size);
         }
+#else
+        v.bytes = std::move(resource.bytes);
+#endif
         out->push_back(std::move(v));
     }
     caliper_producer_error_free(&e);
@@ -392,7 +486,7 @@ struct Builtin {
     ~Builtin() { view.reset(); }
 
     bool draw(const pf::Fixture& f, std::string* why) {
-        view = std::make_unique<caliper_live_views::SceneView>(g, sh::kMetalPrograms);
+        view = std::make_unique<caliper_live_views::SceneView>(g, kScenePrograms);
         if (!view->init(why)) return false;
         view->describe(f.info);
         for (const wire::Message& m : f.messages) {
@@ -462,13 +556,10 @@ struct Builtin {
         sc::Hit hit;
         std::string why;
         REQUIRE_MESSAGE(view->request_pick(float(x) + 0.5f, float(y) + 0.5f, &why), why);
-        sc::PickResult r = sc::PickResult::Pending;
-        for (int tries = 0; tries < 100 && r == sc::PickResult::Pending; ++tries) {
-            g.wait(g.last_use(view->id_target()));
-            if (view->depth_target()) g.wait(g.last_use(view->depth_target()));
-            g.poll();
-            r = view->poll_pick(&hit);
-        }
+        REQUIRE_MESSAGE(g.wait(g.last_use(view->id_target())), g.last_error());
+        if (view->depth_target()) REQUIRE_MESSAGE(g.wait(g.last_use(view->depth_target())), g.last_error());
+        const sc::PickResult r = view->poll_pick(&hit);
+        REQUIRE(r != sc::PickResult::Pending);
         if (r != sc::PickResult::Hit) return std::nullopt;
         return hit;
     }
@@ -490,7 +581,7 @@ inline pf::Fixture room(const std::string& name) {
 
 // The pose of a camera between the room and the eye of the view of the room, turned a little,
 // so that its image plane faces the view at a slant and its frustum's apex lies beside the plane.
-inline std::vector<float> facing_pose(Metal& m) {
+inline std::vector<float> facing_pose(Canvas& m) {
     Builtin b(*m.backend);
     std::string why;
     REQUIRE_MESSAGE(b.draw(room("probe"), &why), why);
@@ -653,7 +744,7 @@ inline Comparison compare(const std::vector<std::uint8_t>& piece_color, const st
             } else {
                 ++c.edge;
             }
-            // Built-in and piece both render live on the same Metal device in the same process,
+            // Built-in and piece both render live on the same graphics backend in the same process,
             // so every unmasked pixel (interior and edge) must match within interior_tolerance.
             const bool ok = gap <= interior_tolerance;
             if (!ok) {
@@ -711,7 +802,7 @@ struct Outcome {
 };
 
 // Draws the case both ways, compares the pictures and the picks, and writes the captures.
-inline Outcome run_case(Metal& m, const cs::Piece& piece, const Case& k) {
+inline Outcome run_case(Canvas& m, const cs::Piece& piece, const Case& k) {
     Outcome o;
     gfx::Backend& g = *m.backend;
     std::string why;
@@ -806,7 +897,7 @@ inline Outcome run_case(Metal& m, const cs::Piece& piece, const Case& k) {
 inline std::string case_name(const std::string& piece, const std::string& what) { return piece + "-" + what; }
 
 // The pixels, color or ID, that the piece draws from these versions in an empty 2-D view.
-inline std::size_t drawn_pixels(Metal& m, const cs::Piece& piece, const std::vector<Version>& versions,
+inline std::size_t drawn_pixels(Canvas& m, const cs::Piece& piece, const std::vector<Version>& versions,
                                 const std::map<std::string, double>& values) {
     Builtin b(*m.backend);
     pf::Fixture none;
@@ -833,7 +924,7 @@ inline std::size_t drawn_pixels(Metal& m, const cs::Piece& piece, const std::vec
 // image above the limit publishes no pixels and a size of 0, and the piece then draws nothing. The
 // producer refuses to import an empty tensor, as the built-in refuses an empty image, and a piece
 // without a version, or with a size that its pixels do not fill, draws nothing.
-inline void check_refusals(Metal& m, const cs::Piece& piece, const std::vector<Tensor>& too_large,
+inline void check_refusals(Canvas& m, const cs::Piece& piece, const std::vector<Tensor>& too_large,
                            const std::vector<Tensor>& empty, std::size_t info_bytes,
                            const std::map<std::string, double>& values) {
     std::string why;

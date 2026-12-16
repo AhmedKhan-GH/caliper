@@ -4,7 +4,7 @@
 // with NaN, zero, negative and infinite values through a fixed range, u16 depths in hundredths
 // through the range of the data in another colormap, a range from the data with one fixed end, a
 // flat one and an empty one, the image plane of a camera in 3-D with the back-projected cloud,
-// one pixel, a minified map, invalid dimensions and an empty map. Without a Metal device the test skips (exit 77).
+// one pixel, a minified map, invalid dimensions and an empty map. Without a GPU the test skips (exit 77).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
@@ -94,7 +94,7 @@ pf::Fixture camera_scene(const std::vector<float>& pose, const std::vector<float
 }
 
 struct Fixture {
-    Metal m;
+    Canvas m;
     cs::Piece piece;
     bool ready = false;
     Fixture() {

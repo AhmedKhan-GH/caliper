@@ -6,7 +6,7 @@
 // at a slant in each convention, a wide pinhole off its centre with a far plane, and a camera that
 // looks away, whose frustum crosses the near plane. The pixels of the room that gives the scene its
 // bounds are masked; every other pixel follows the rules of the match tests, and a pick at a pixel
-// of the piece's frustum gives the camera's frustum in the built-in. Without a Metal device the test
+// of the piece's frustum gives the camera's frustum in the built-in. Without a desktop GPU the test
 // skips (exit 77).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
@@ -60,7 +60,7 @@ struct Outcome {
     std::size_t lit = 0, probes = 0, agree = 0;
 };
 
-Outcome run_case(Metal& m, const cs::Piece& piece, const std::string& name, const std::vector<float>& pose,
+Outcome run_case(Canvas& m, const cs::Piece& piece, const std::string& name, const std::vector<float>& pose,
                  const Pinhole& p, bool rub) {
     Outcome o;
     gfx::Backend& g = *m.backend;
@@ -134,7 +134,7 @@ TEST_CASE("frustum match: piece.check accepts frustum@1" * doctest::test_suite("
 }
 
 TEST_CASE("frustum match: frustum@1 draws the frustum of a camera entity as the built-in does") {
-    Metal m;
+    Canvas m;
     if (!m.backend) CALIPER_SKIP_NO_GPU(m.why);
     cs::Piece piece;
     std::string why;

@@ -2,7 +2,7 @@
 // scene view (design/programmable-graphics.md, Library Pieces), through image_match_rig.h. The
 // cases cover each form and option of a color image: RGBA with translucent pixels flat in 2-D at
 // an offset, grey at an opacity, RGB on a camera's image plane in 3-D in both camera conventions,
-// one pixel, a minified image, invalid dimensions and an empty image. Without a Metal device the test skips (exit 77).
+// one pixel, a minified image, invalid dimensions and an empty image. GPU rows skip if the canvas has no usable GPU.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
@@ -75,7 +75,7 @@ pf::Fixture camera_scene(const std::vector<float>& pose, const char* convention,
 }
 
 struct Fixture {
-    Metal m;
+    Canvas m;
     cs::Piece piece;
     bool ready = false;
     Fixture() {

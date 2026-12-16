@@ -5,8 +5,7 @@
 // OFFSCREEN core, then reads textures (live_view_readback), values (live_view_values),
 // telemetry (live_view_info) and the slot-claim probe (live_view_read_done) back.
 // Heatmaps are byte-exact against the SAME CPU reference the v1.2 views use
-// (map_f32_to_rgba8 + colormap_lut). Compiled as ObjC++ with ARC, so the cases make
-// real MTLBuffers directly.
+// (map_f32_to_rgba8 + colormap_lut). The Apple cases also make real MTLBuffers.
 //
 // GPU SKIP: every GPU case starts with exactly one CALIPER_SKIP_NO_GPU line right
 // after building its core: counted and reported as Skipped, a failure under
@@ -17,6 +16,7 @@
 #include "gpu_skip.h"
 
 #include <caliper/embed.h>
+#include <caliper/live.h>
 #include <caliper/live_views.h>
 
 #include "live/live_clock.h"         // StampClock (network stamps into the viewer's clock)
@@ -29,7 +29,9 @@
 #include "embed/render_stats.h"      // copy counters (white-box)
 
 #include <imgui.h>
-#include <imgui_internal.h>          // ImGui::FindWindowByName: where a view's window is
+#include <imgui_internal.h>          // InputEventsQueue and live view windows
+#include <implot.h>
+#include <implot_internal.h>         // Axis ranges after EndPlot
 
 // The PNG writer for the screenshots of CALIPER_TEST_SHOTS, private to this file.
 #define STB_IMAGE_WRITE_STATIC
@@ -39,13 +41,12 @@
 #include "../third_party/stb/stb_image_write.h"
 #pragma clang diagnostic pop
 
+#ifdef __APPLE__
 #import <Metal/Metal.h>
-
-#include <time.h>
+#endif
 
 #include <algorithm>
 #include <cfloat>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -59,8 +60,6 @@
 #include <vector>
 
 namespace {
-
-uint64_t now_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 // One offscreen core per case (one core per process); shutdown in the dtor.
 struct Core {
@@ -79,11 +78,18 @@ struct Core {
             c.width = w;
             c.height = h;
             c.content_scale = 1.0f;
-            gpu = caliper_core_attach_canvas(core, nullptr, &c) == 1 && MTLCreateSystemDefaultDevice() != nil;
+            gpu = caliper_core_attach_canvas(core, nullptr, &c) == 1;
+#ifdef __APPLE__
+            gpu = gpu && MTLCreateSystemDefaultDevice() != nil;
+#endif
         }
     }
     ~Core() { if (core) caliper_core_shutdown(core); }
-    void frames(int n) { for (int i = 0; i < n; ++i) caliper_core_frame(core); }
+    void draw() { caliper_core_frame(core); }
+    void process_input() {
+        draw();
+        REQUIRE(ImGui::GetCurrentContext()->InputEventsQueue.empty());
+    }
     const char* err() const { return caliper_core_last_error(core); }
 };
 
@@ -150,6 +156,16 @@ std::vector<uint8_t> readback(CaliperCore* core, const char* name, int W, int H)
     return px;
 }
 
+caliper_live_views::View* draw_points(Core& c, const char* name) {
+    auto* v = caliper_live_views::find(c.core, name);
+    REQUIRE(v != nullptr);
+    const auto previous = v->cur.last_draw;
+    c.draw();
+    REQUIRE(v->cur.last_draw > previous);
+    return v;
+}
+
+#ifdef __APPLE__
 // Shared-storage MTLBuffer: `junk` bytes of 0xAB, then `bytes` of payload.
 id<MTLBuffer> shared_buffer(id<MTLDevice> dev, size_t junk, const void* data, size_t bytes) {
     std::vector<uint8_t> b(junk + bytes, 0xAB);
@@ -159,15 +175,12 @@ id<MTLBuffer> shared_buffer(id<MTLDevice> dev, size_t junk, const void* data, si
 
 void* ptr(id<MTLBuffer> b) { return (__bridge void*)b; }
 
-// Poll read_done with frames in between (bounded); never blocks the GPU.
-bool wait_read_done(Core& c, const char* name, int max_frames = 240) {
-    for (int i = 0; i < max_frames; ++i) {
-        if (caliper_core_live_view_read_done(c.core, name)) return true;
-        c.frames(1);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    return caliper_core_live_view_read_done(c.core, name) == 1;
+// Wait for the submitted texture update before checking the transport probe.
+void wait_texture_update(Core& c, const char* name) {
+    c.core->renderer->device_update_wait();
+    CHECK(caliper_core_live_view_read_done(c.core, name) == 1);
 }
+#endif
 
 bool has(const std::string& s, const char* sub) { return s.find(sub) != std::string::npos; }
 
@@ -234,7 +247,7 @@ TEST_CASE("live_views/heatmap: CPU payload at an offset is byte-exact; telemetry
           "view_info/readback/count keep working") {
     const int W = 64, H = 48;
     Core c(W, H);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
 
     std::vector<float> r = ramp(W, H);
     std::vector<uint8_t> blob(16 + r.size() * 4, 0xAB);
@@ -242,15 +255,19 @@ TEST_CASE("live_views/heatmap: CPU payload at an offset is byte-exact; telemetry
     CaliperTensor t = tensor(blob.data(), CALIPER_DT_F32, {H, W}, CALIPER_DEV_CPU);
     CaliperLiveSnapshot s = snap("act", CALIPER_LIVE_KIND_HEATMAP, &t, 16, CALIPER_LIVE_APPLY_RAW);
     s.seq = 7;
+#ifdef __APPLE__
     const uint64_t ago_ns = 2000000;
-    s.stamp_ns = now_ns() - ago_ns;   // 2 ms ago
+    s.stamp_ns = caliper_live_now_ns() - ago_ns;   // 2 ms ago
+#endif
     REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &s) == 1, c.err());
 
     CHECK(caliper_core_live_view_count(c.core) == 1);
     CHECK(caliper_core_view_count(c.core) == 1);   // it IS a v1.2 view of the same name
     int ok = 0;
     CaliperLiveViewInfo vi = info(c.core, "act", &ok);
-    const double since_stamp_ms = (double)(now_ns() - s.stamp_ns) * 1e-6;
+#ifdef __APPLE__
+    const double since_stamp_ms = (double)(caliper_live_now_ns() - s.stamp_ns) * 1e-6;
+#endif
     REQUIRE(ok == 1);
     CHECK(vi.kind == CALIPER_LIVE_KIND_HEATMAP);
     CHECK(std::string(vi.path) == "cpu-staged");
@@ -262,11 +279,13 @@ TEST_CASE("live_views/heatmap: CPU payload at an offset is byte-exact; telemetry
     CHECK(vi.seq == 7);
     CHECK(vi.imported == 0);
     CHECK(vi.read_done == 1);
+#ifdef __APPLE__
     // The latency runs from the stamp to the apply on the same clock
     // (CLOCK_UPTIME_RAW), thus it is at least the age of the stamp and at most
     // the time from the stamp to the read of the info.
     CHECK(vi.latency_ms >= (double)ago_ns * 1e-6);
     CHECK(vi.latency_ms <= since_stamp_ms);
+#endif
     CHECK(caliper_core_live_view_read_done(c.core, "act") == 1);
 
     const std::vector<uint8_t> ref = map_ref(r, W, H, 0, 0.0f, 1.0f);
@@ -280,7 +299,7 @@ TEST_CASE("live_views/heatmap: CPU payload at an offset is byte-exact; telemetry
     REQUIRE(caliper_core_view_readback(c.core, "act", px.data(), px.size()) == 1);
     CHECK(px == ref);
     // RAW composites 1:1 at the canvas origin.
-    c.frames(2);
+    c.draw();
     std::vector<uint8_t> canvas((size_t)W * H * 4);
     REQUIRE(caliper_core_read_pixels(c.core, canvas.data(), W * 4) == 1);
     CHECK(canvas == ref);
@@ -305,11 +324,12 @@ TEST_CASE("live_views/heatmap: CPU payload at an offset is byte-exact; telemetry
     CHECK(caliper_core_live_view_read_done(c.core, "act") == 1);   // unknown view
 }
 
+#ifdef __APPLE__
 TEST_CASE("live_views/heatmap: METAL shared MTLBuffer at a nonzero offset is zero-copy; "
           "read_done polls the GPU read; in-place rewrite") {
     const int W = 64, H = 48;
     Core c(W, H);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
 
     std::vector<float> r = ramp(W, H);
@@ -318,16 +338,16 @@ TEST_CASE("live_views/heatmap: METAL shared MTLBuffer at a nonzero offset is zer
     CaliperTensor t = tensor(ptr(buf), CALIPER_DT_F32, {H, W}, CALIPER_DEV_METAL);
     CaliperLiveSnapshot s = snap("m", CALIPER_LIVE_KIND_HEATMAP, &t, 256, CALIPER_LIVE_APPLY_RAW);
     s.seq = 1;
-    s.stamp_ns = now_ns();
+    s.stamp_ns = caliper_live_now_ns();
     REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &s) == 1, c.err());
     CaliperLiveViewInfo vi = info(c.core, "m");
     CHECK(std::string(vi.path) == "compute-imported");
     CHECK(vi.imported == 1);
     CHECK(vi.seq == 1);
-    // Never waited on: the probe turns 1 once the colormap kernel retired.
-    CHECK(wait_read_done(c, "m"));
+    // The default apply submits the kernel asynchronously. Its completion frees the slot.
+    wait_texture_update(c, "m");
     CHECK(readback(c.core, "m", W, H) == map_ref(r, W, H, 0, 0.0f, 1.0f));
-    c.frames(1);
+    c.draw();
     std::vector<uint8_t> canvas((size_t)W * H * 4);
     REQUIRE(caliper_core_read_pixels(c.core, canvas.data(), W * 4) == 1);
     CHECK(canvas == map_ref(r, W, H, 0, 0.0f, 1.0f));
@@ -337,7 +357,7 @@ TEST_CASE("live_views/heatmap: METAL shared MTLBuffer at a nonzero offset is zer
     std::memcpy((uint8_t*)buf.contents + 256, r2.data(), r2.size() * 4);
     s.seq = 2;
     REQUIRE(caliper_core_live_apply(c.core, &s) == 1);
-    CHECK(wait_read_done(c, "m"));
+    wait_texture_update(c, "m");
     CHECK(readback(c.core, "m", W, H) == map_ref(r2, W, H, 0, 0.0f, 1.0f));
     CHECK(info(c.core, "m").creates == 1);   // same shape: the texture is reused
 
@@ -348,11 +368,12 @@ TEST_CASE("live_views/heatmap: METAL shared MTLBuffer at a nonzero offset is zer
     CHECK(caliper_core_live_view_read_done(c.core, "m") == 1);
     CHECK(info(c.core, "m").updates == 3);
 }
+#endif
 
 TEST_CASE("live_views/heatmap: AUTO flags take vmin/vmax from stats") {
     const int W = 32, H = 16;
     Core c(W, H);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> r = ramp(W, H, -2.0f, 3.0f);
     CaliperTensor t = tensor(r.data(), CALIPER_DT_F32, {H, W}, CALIPER_DEV_CPU);
     const float stats[2] = {-2.0f, 3.0f};
@@ -391,7 +412,7 @@ TEST_CASE("live_views/heatmap: AUTO flags take vmin/vmax from stats") {
 TEST_CASE("live_views/image: u8 RGBA from CPU and from a METAL buffer (blit-imported)") {
     const int W = 20, H = 10;
     Core c(W, H);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<uint8_t> rgba((size_t)W * H * 4);
     for (size_t i = 0; i < rgba.size(); ++i) rgba[i] = (uint8_t)(i * 7 + 3);
     CaliperTensor t = tensor(rgba.data(), CALIPER_DT_U8, {H, W, 4}, CALIPER_DEV_CPU);
@@ -400,6 +421,7 @@ TEST_CASE("live_views/image: u8 RGBA from CPU and from a METAL buffer (blit-impo
     CHECK(readback(c.core, "img", W, H) == rgba);
     CHECK(std::string(info(c.core, "img").path) == "cpu-staged");
 
+#ifdef __APPLE__
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     id<MTLBuffer> buf = shared_buffer(dev, 512, rgba.data(), rgba.size());
     CaliperTensor tm = tensor(ptr(buf), CALIPER_DT_U8, {H, W, 4}, CALIPER_DEV_METAL);
@@ -408,14 +430,25 @@ TEST_CASE("live_views/image: u8 RGBA from CPU and from a METAL buffer (blit-impo
     CaliperLiveViewInfo vi = info(c.core, "img");
     CHECK(std::string(vi.path) == "blit-imported");
     CHECK(vi.imported == 1);
-    CHECK(wait_read_done(c, "img"));
+    wait_texture_update(c, "img");
     CHECK(readback(c.core, "img", W, H) == rgba);
+#endif
+
+    // Texture readback verifies all alpha values above. The canvas composites
+    // over a background, so make this input opaque for the pixel comparison.
+    for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;
+    REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &s) == 1, c.err());
+    c.draw();
+    std::vector<uint8_t> canvas(rgba.size());
+    REQUIRE(caliper_core_read_pixels(c.core, canvas.data(), W * 4) == 1);
+    CHECK(canvas == rgba);
 }
 
+#ifdef __APPLE__
 TEST_CASE("live_views/points: categorical labels draw exact palette colours; the "
-          "superseded payload's slot is released after frames") {
+          "superseded payload's slot is released after its last draw") {
     Core c(480, 360);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
 
     const int N = 8;
@@ -448,7 +481,8 @@ TEST_CASE("live_views/points: categorical labels draw exact palette colours; the
     CHECK(vi.read_done == 1);           // nothing superseded yet
     CHECK(caliper_core_view_count(c.core) == 0);   // not a v1.2 view
 
-    c.frames(3);
+    auto* pv = draw_points(c, "emb");
+    const auto first_draw = pv->cur.last_draw;
     vi = info(c.core, "emb");
     REQUIRE(vi.width > 0);
     REQUIRE(vi.height > 0);
@@ -472,7 +506,7 @@ TEST_CASE("live_views/points: categorical labels draw exact palette colours; the
     CHECK(palette_hits == N);
 
     // A new payload in another buffer: the previous one stays claimed until the
-    // last frame that drew it retired, then read_done turns 1 (no wait).
+    // last draw that used it retires, then read_done turns 1.
     std::vector<float> pos2 = pos;
     for (float& f : pos2) f *= 0.5f;
     id<MTLBuffer> pbuf2 = shared_buffer(dev, 0, pos2.data(), pos2.size() * 4);
@@ -482,12 +516,12 @@ TEST_CASE("live_views/points: categorical labels draw exact palette colours; the
     s.seq = 2;
     REQUIRE(caliper_core_live_apply(c.core, &s) == 1);
     CHECK(info(c.core, "emb").seq == 2);
-    CHECK(wait_read_done(c, "emb"));
-    c.frames(2);
+    REQUIRE(pv->points->scene->gfx().wait(first_draw));
+    CHECK(caliper_core_live_view_read_done(c.core, "emb") == 1);
+    draw_points(c, "emb");
     CHECK(caliper_core_live_view_read_done(c.core, "emb") == 1);   // the current payload alone is not "previous"
 
     // WAIT_GPU (tests): return only once the superseded payload's last frame retired.
-    c.frames(1);
     s.data = &tp;
     s.data_offset = 64;
     s.flags = CALIPER_LIVE_APPLY_WAIT_GPU;
@@ -496,10 +530,11 @@ TEST_CASE("live_views/points: categorical labels draw exact palette colours; the
     CHECK(caliper_core_live_view_read_done(c.core, "emb") == 1);
     CHECK(info(c.core, "emb").updates == 3);
 }
+#endif
 
 TEST_CASE("live_views/points: 3-D continuous colormap and CPU-staged payloads draw") {
     Core c(400, 320);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     const int N = 500;
     std::vector<float> pos(N * 3), val(N);
     for (int i = 0; i < N; ++i) {
@@ -524,7 +559,7 @@ TEST_CASE("live_views/points: 3-D continuous colormap and CPU-staged payloads dr
     CHECK(vi.imported == 0);
     // The CPU bytes were copied: scribbling them now changes nothing drawn.
     std::fill(pos.begin(), pos.end(), 1e9f);
-    c.frames(3);
+    draw_points(c, "cloud");
     vi = info(c.core, "cloud");
     std::vector<uint8_t> px = readback(c.core, "cloud", vi.width, vi.height);
     REQUIRE(!px.empty());
@@ -555,7 +590,7 @@ TEST_CASE("live_views/points: 3-D continuous colormap and CPU-staged payloads dr
     CHECK(in_lut + dimmed == fg);   // opaque points: no other colour
     // The depth cues off: every lit pixel is an exact LUT colour.
     REQUIRE(caliper_live_views::set_toggle(c.core, "cloud", "depth", false));
-    c.frames(2);
+    draw_points(c, "cloud");
     px = readback(c.core, "cloud", vi.width, vi.height);
     fg = in_lut = 0;
     for (size_t i = 0; i < px.size(); i += 4) {
@@ -582,7 +617,7 @@ static const caliper_scene::Orbit& orbit_of(caliper_live_views::View* pv) {
 TEST_CASE("live_views/points: 3-D points draw a box with ticks, nearer points larger and farther ones "
           "dimmer with their hue kept, and turn with the rotate toggle until a drag") {
     Core c(640, 480);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     // Eight anchors at the box's corners (label 2), one point in front of the
     // centre as the default camera sees it (label 1) and one behind it (label 3).
     std::vector<float> pos, lab;
@@ -604,9 +639,7 @@ TEST_CASE("live_views/points: 3-D points draw a box with ticks, nearer points la
     s.stats = stats;
     s.stats_count = 8;
     REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &s) == 1, c.err());
-    c.frames(4);
-    caliper_live_views::View* pv = caliper_live_views::find(c.core, "box3");
-    REQUIRE(pv != nullptr);
+    caliper_live_views::View* pv = draw_points(c, "box3");
     // The default three-quarter camera, as every renderer's.
     CHECK(orbit_of(pv).azimuth == doctest::Approx(caliper_live_views::kCamAz));
     CHECK(orbit_of(pv).elevation == doctest::Approx(caliper_live_views::kCamEl));
@@ -642,7 +675,7 @@ TEST_CASE("live_views/points: 3-D points draw a box with ticks, nearer points la
     CHECK(near > far_dim);           // and nearer is larger
     // The depth cues off: the far point in its exact colour, the two the same size.
     REQUIRE(caliper_live_views::set_toggle(c.core, "box3", "depth", false));
-    c.frames(2);
+    draw_points(c, "box3");
     px = readback(c.core, "box3", vi.width, vi.height);
     int near2 = 0, far2 = 0;
     for (size_t i = 0; i < px.size(); i += 4) {
@@ -658,10 +691,7 @@ TEST_CASE("live_views/points: 3-D points draw a box with ticks, nearer points la
     // The rotate toggle turns the view until a drag in it.
     REQUIRE(caliper_live_views::set_toggle(c.core, "box3", "rotate", true));
     const double az0 = orbit_of(pv).azimuth;
-    for (int i = 0; i < 6; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        c.frames(1);
-    }
+    draw_points(c, "box3");
     CHECK(orbit_of(pv).azimuth > az0);
     auto send = [&](CaliperEventType type, float x, float y, int down) {
         CaliperInputEvent e{};
@@ -675,16 +705,16 @@ TEST_CASE("live_views/points: 3-D points draw a box with ticks, nearer points la
     };
     const float cx = pv->geo_area[0] + pv->geo_area[2] * 0.5f, cy = pv->geo_area[1] + pv->geo_area[3] * 0.5f;
     send(CALIPER_EVENT_MOUSE_MOVE, cx, cy, 0);
-    c.frames(1);
+    c.process_input();
     send(CALIPER_EVENT_MOUSE_BUTTON, cx, cy, 1);
-    c.frames(1);
+    c.process_input();
     send(CALIPER_EVENT_MOUSE_MOVE, cx + 30.0f, cy, 0);
-    c.frames(1);
+    c.process_input();
     send(CALIPER_EVENT_MOUSE_BUTTON, cx + 30.0f, cy, 0);
-    c.frames(2);
+    c.process_input();
     CHECK_FALSE(pv->auto_rotate);
     const double az1 = orbit_of(pv).azimuth;
-    c.frames(4);
+    c.draw();   // A redraw after release leaves the orbit fixed.
     CHECK(orbit_of(pv).azimuth == az1);
 }
 
@@ -692,7 +722,7 @@ TEST_CASE("live_views/points: screenshots of a 3-D cluster scene from three angl
     const char* dir = std::getenv(caliper_env::kTestShots);
     if (!dir || !*dir) return;
     Core c(900, 640);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> pos, lab;
     cluster_scene(3000, &pos, &lab);
     CaliperTensor tp = tensor(pos.data(), CALIPER_DT_F32, {3000, 3}, CALIPER_DEV_CPU);
@@ -703,14 +733,12 @@ TEST_CASE("live_views/points: screenshots of a 3-D cluster scene from three angl
     s.vmin = 0.0f;
     s.vmax = 7.0f;
     REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &s) == 1, c.err());
-    c.frames(4);
-    caliper_live_views::View* pv = caliper_live_views::find(c.core, "clusters");
-    REQUIRE(pv != nullptr);
+    caliper_live_views::View* pv = draw_points(c, "clusters");
     const struct { const char* name; float daz, del; } angles[] = {{"a", 0.0f, 0.0f}, {"b", 1.6f, 0.0f}, {"c", -0.9f, 0.55f}};
     for (const auto& a : angles) {
         pv->points->scene->set_angles(caliper_live_views::kCamAz + a.daz, caliper_live_views::kCamEl + a.del);
         pv->dirty = true;
-        c.frames(3);
+        draw_points(c, "clusters");
         std::vector<uint8_t> canvas(900 * 640 * 4);
         REQUIRE(caliper_core_read_pixels(c.core, canvas.data(), 900 * 4) == 1);
         const std::string file = std::string(dir) + "/native-" + a.name + ".png";
@@ -735,7 +763,7 @@ static std::vector<float> edge_values(float lo, float hi) {
 TEST_CASE("live_views/points: value-coloured points have map_f32_to_rgba8's colour for every edge case, over "
           "increasing, decreasing and very wide ranges") {
     Core c(900, 700);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     const uint32_t* lut = caliper_host::colormap_lut(1);
     const float ranges[][2] = {{-3.0f, 5.0f}, {1.0f, -1.0f}, {-3e38f, 3e38f}, {0.0f, 3e38f}};
     for (const auto& r : ranges) {
@@ -763,9 +791,7 @@ TEST_CASE("live_views/points: value-coloured points have map_f32_to_rgba8's colo
         s.stats = stats;
         s.stats_count = 8;
         REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &s) == 1, c.err());
-        c.frames(3);
-        caliper_live_views::View* pv = caliper_live_views::find(c.core, "edge_points");
-        REQUIRE(pv != nullptr);
+        caliper_live_views::View* pv = draw_points(c, "edge_points");
         CaliperLiveViewInfo vi = info(c.core, "edge_points");
         std::vector<uint8_t> px = readback(c.core, "edge_points", vi.width, vi.height);
         REQUIRE(px.size() == (size_t)vi.width * vi.height * 4);
@@ -798,7 +824,7 @@ TEST_CASE("live_views/points: value-coloured points have map_f32_to_rgba8's colo
 
 TEST_CASE("live_views/series: ring wrap copies the window oldest first") {
     Core c(320, 240);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     const int M = 8;
     std::vector<float> ring(M);
     for (int i = 0; i < 13; ++i) ring[i % M] = (float)i;   // values 5..12 survive
@@ -824,6 +850,7 @@ TEST_CASE("live_views/series: ring wrap copies the window oldest first") {
     CHECK(two[0] == 5.0f);
     CHECK(two[1] == 6.0f);
 
+#ifdef __APPLE__
     // Not yet wrapped (total < M), from a shared METAL buffer at an offset.
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     const float first3[M] = {0.5f, 1.5f, 2.5f, 0, 0, 0, 0, 0};
@@ -836,13 +863,14 @@ TEST_CASE("live_views/series: ring wrap copies the window oldest first") {
     REQUIRE(n == 3);
     CHECK(out[0] == 0.5f);
     CHECK(out[2] == 2.5f);
-    c.frames(3);   // ImPlot windows draw
+    c.draw();   // Submit both ImPlot windows.
     CHECK(caliper_core_live_view_count(c.core) == 2);
+#endif
 }
 
 TEST_CASE("live_views/histogram: bin counts round-trip; range from stats") {
     Core c(320, 240);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     const int B = 16;
     std::vector<float> bins(B);
     for (int i = 0; i < B; ++i) bins[i] = (float)(i * i);
@@ -860,13 +888,13 @@ TEST_CASE("live_views/histogram: bin counts round-trip; range from stats") {
     for (int i = 0; i < B; ++i) CHECK(out[i] == (float)(i * i));
     CHECK(info(c.core, "grad").count == B);
     CHECK(caliper_core_live_view_read_done(c.core, "grad") == 1);
-    c.frames(3);
+    c.draw();
 }
 
 TEST_CASE("live_views/pause: applies are accepted and dropped; the display is frozen") {
     const int W = 16, H = 8;
     Core c(W, H);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> a = ramp(W, H), b = ramp(W, H, 0.0f, 1.0f, true);
     CaliperTensor ta = tensor(a.data(), CALIPER_DT_F32, {H, W}, CALIPER_DEV_CPU);
     CaliperTensor tb = tensor(b.data(), CALIPER_DT_F32, {H, W}, CALIPER_DEV_CPU);
@@ -916,13 +944,13 @@ TEST_CASE("live_views/pause: applies are accepted and dropped; the display is fr
 
 TEST_CASE("live_views/kinds: a name may change kind; heatmap <-> points <-> series") {
     Core c(320, 240);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> h(16, 0.5f);
     CaliperTensor th = tensor(h.data(), CALIPER_DT_F32, {4, 4}, CALIPER_DEV_CPU);
     CaliperLiveSnapshot s = snap("x", CALIPER_LIVE_KIND_HEATMAP, &th);
     REQUIRE(caliper_core_live_apply(c.core, &s) == 1);
     CHECK(caliper_core_view_count(c.core) == 1);
-    c.frames(2);
+    c.draw();
 
     std::vector<float> pos = {0, 0, 0, 1, 1, 1};
     CaliperTensor tp = tensor(pos.data(), CALIPER_DT_F32, {2, 3}, CALIPER_DEV_CPU);
@@ -931,7 +959,7 @@ TEST_CASE("live_views/kinds: a name may change kind; heatmap <-> points <-> seri
     CHECK(caliper_core_view_count(c.core) == 0);   // the heatmap's v1.2 view went with it
     CHECK(info(c.core, "x").kind == CALIPER_LIVE_KIND_POINTS);
     CHECK(info(c.core, "x").updates == 1);
-    c.frames(2);
+    draw_points(c, "x");
 
     // A failed kind change keeps the current view.
     CaliperLiveSnapshot bad = snap("x", CALIPER_LIVE_KIND_SERIES, &th);   // 2-D: refused
@@ -945,7 +973,7 @@ TEST_CASE("live_views/kinds: a name may change kind; heatmap <-> points <-> seri
     REQUIRE(caliper_core_live_apply(c.core, &ss) == 1);
     CHECK(info(c.core, "x").kind == CALIPER_LIVE_KIND_SERIES);
     CHECK(caliper_core_live_view_count(c.core) == 1);
-    c.frames(2);
+    c.draw();
 
     REQUIRE(caliper_core_live_apply(c.core, &s) == 1);   // back to a heatmap
     CHECK(caliper_core_view_count(c.core) == 1);
@@ -954,21 +982,25 @@ TEST_CASE("live_views/kinds: a name may change kind; heatmap <-> points <-> seri
 
 TEST_CASE("live_views/windows: every kind draws windowed with hover and drag input") {
     Core c(960, 720);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     auto count_bright = [](const std::vector<uint8_t>& px) {
         int n = 0;
         for (size_t i = 0; i < px.size(); i += 4)
             if (std::max(px[i], std::max(px[i + 1], px[i + 2])) > 80) ++n;
         return n;
     };
-    c.frames(1);
+    c.draw();
     std::vector<uint8_t> clear_canvas((size_t)960 * 720 * 4);
     REQUIRE(caliper_core_read_pixels(c.core, clear_canvas.data(), 960 * 4) == 1);
     CHECK(count_bright(clear_canvas) == 0);
-    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     std::vector<float> hm = ramp(32, 24);
+#ifdef __APPLE__
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     id<MTLBuffer> hb = shared_buffer(dev, 0, hm.data(), hm.size() * 4);
     CaliperTensor th = tensor(ptr(hb), CALIPER_DT_F32, {24, 32}, CALIPER_DEV_METAL);
+#else
+    CaliperTensor th = tensor(hm.data(), CALIPER_DT_F32, {24, 32}, CALIPER_DEV_CPU);
+#endif
     CaliperLiveSnapshot sh = snap("heat", CALIPER_LIVE_KIND_HEATMAP, &th);
     REQUIRE(caliper_core_live_apply(c.core, &sh) == 1);
 
@@ -980,10 +1012,15 @@ TEST_CASE("live_views/windows: every kind draws windowed with hover and drag inp
         pos[3 * i + 2] = std::sin(i * 0.05f);
         lab[i] = (float)(i % 5);
     }
+#ifdef __APPLE__
     id<MTLBuffer> pb = shared_buffer(dev, 0, pos.data(), pos.size() * 4);
     id<MTLBuffer> lb = shared_buffer(dev, 0, lab.data(), lab.size() * 4);
     CaliperTensor tp = tensor(ptr(pb), CALIPER_DT_F32, {N, 3}, CALIPER_DEV_METAL);
     CaliperTensor tl = tensor(ptr(lb), CALIPER_DT_F32, {N}, CALIPER_DEV_METAL);
+#else
+    CaliperTensor tp = tensor(pos.data(), CALIPER_DT_F32, {N, 3}, CALIPER_DEV_CPU);
+    CaliperTensor tl = tensor(lab.data(), CALIPER_DT_F32, {N}, CALIPER_DEV_CPU);
+#endif
     CaliperLiveSnapshot sp = snap("pts", CALIPER_LIVE_KIND_POINTS, &tp);
     sp.aux = &tl;
     sp.label_count = 5;
@@ -1001,7 +1038,7 @@ TEST_CASE("live_views/windows: every kind draws windowed with hover and drag inp
     CaliperLiveSnapshot sb = snap("hist", CALIPER_LIVE_KIND_HISTOGRAM, &tb);
     REQUIRE(caliper_core_live_apply(c.core, &sb) == 1);
 
-    c.frames(3);
+    draw_points(c, "pts");
     // Sweep the mouse over the canvas and drag (orbit) everywhere: exercises
     // hover picking, ImPlot tooltips and the camera paths.
     auto ev_move = [&](float x, float y) {
@@ -1030,19 +1067,20 @@ TEST_CASE("live_views/windows: every kind draws windowed with hover and drag inp
     for (float y = 60; y < 700; y += 90)
         for (float x = 40; x < 940; x += 110) {
             ev_move(x, y);
-            c.frames(1);
+            c.process_input();
         }
     for (float y = 80; y < 700; y += 160)
         for (float x = 60; x < 940; x += 200) {
             ev_move(x, y);
-            c.frames(1);
+            c.process_input();
             ev_button(1, true);
-            c.frames(1);
+            c.process_input();
             ev_move(x + 30, y + 10);
-            c.frames(1);
+            c.process_input();
             ev_button(1, false);
+            c.process_input();
             ev_wheel(1.0f);
-            c.frames(1);
+            c.process_input();
         }
     std::vector<uint8_t> canvas((size_t)960 * 720 * 4);
     REQUIRE(caliper_core_read_pixels(c.core, canvas.data(), 960 * 4) == 1);
@@ -1058,7 +1096,7 @@ TEST_CASE("live_views/windows: every kind draws windowed with hover and drag inp
 TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves its window; "
           "the title bar moves the window; the wheel zooms; a double click fits and follows") {
     Core c(960, 720);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> hm = ramp(32, 24);
     CaliperTensor th = tensor(hm.data(), CALIPER_DT_F32, {24, 32}, CALIPER_DEV_CPU);
     CaliperLiveSnapshot sh = snap("heat", CALIPER_LIVE_KIND_HEATMAP, &th);
@@ -1069,7 +1107,13 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
     CaliperLiveSnapshot sr = snap("loss", CALIPER_LIVE_KIND_SERIES, &tr);
     sr.series_total = 500;
     REQUIRE(caliper_core_live_apply(c.core, &sr) == 1);
-    c.frames(4);
+
+    // Use synthetic input time so GPU work between presses cannot change a double click.
+    ImGuiContextHook clock{};
+    clock.Type = ImGuiContextHookType_NewFramePre;
+    clock.Callback = [](ImGuiContext* ctx, ImGuiContextHook*) { ctx->IO.DeltaTime = 1.0f / 60.0f; };
+    ImGui::AddContextHook(ImGui::GetCurrentContext(), &clock);
+    c.draw();
 
     auto move = [&](float x, float y) {
         CaliperInputEvent e{};
@@ -1078,7 +1122,7 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
         e.x = x;
         e.y = y;
         caliper_core_event(c.core, &e);
-        c.frames(1);
+        c.process_input();
     };
     auto button = [&](bool down) {
         CaliperInputEvent e{};
@@ -1087,7 +1131,7 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
         e.button = 0;
         e.down = down ? 1 : 0;
         caliper_core_event(c.core, &e);
-        c.frames(1);
+        c.process_input();
     };
     auto wheel = [&](float dy) {
         CaliperInputEvent e{};
@@ -1095,12 +1139,19 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
         e.type = CALIPER_EVENT_MOUSE_SCROLL;
         e.dy = dy;
         caliper_core_event(c.core, &e);
-        c.frames(1);
+        c.process_input();
     };
     auto drag = [&](float x, float y, float dx, float dy) {
         move(x, y);
         button(true);
         for (int k = 1; k <= 4; ++k) move(x + dx * k / 4, y + dy * k / 4);
+        button(false);
+    };
+    auto double_click = [&] {
+        button(true);
+        button(false);
+        button(true);
+        REQUIRE(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
         button(false);
     };
     auto window = [](const char* label) { return ImGui::FindWindowByName(label); };
@@ -1127,10 +1178,8 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
     const double span = hv->geo_window[1] - hv->geo_window[0];
     wheel(2.0f);
     CHECK(hv->geo_window[1] - hv->geo_window[0] < span * 0.9);
-    button(true);
-    button(false);
-    button(true);
-    button(false);
+    move(cx + hv->geo_area[2] * 0.25f, cy);
+    double_click();
     CHECK(window_of(hv) == fit);
     CHECK(hw->Pos.x == hpos.x);
     // A drag on the title bar still moves the window by the exact integer delta.
@@ -1147,11 +1196,19 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
     CHECK(lv->follow);
     ImGuiWindow* lw = window("loss###caliper.view.loss");
     REQUIRE(lw != nullptr);
+    ImPlotPlot* plot = ImPlot::GetCurrentContext()->Plots.GetByKey(lw->GetID("##caliper.series"));
+    REQUIRE(plot != nullptr);
+    auto publish_plot_range = [&] {
+        // EndPlot commits the fit after the view publishes its geometry. Draw that range once.
+        const ImPlotRange x = plot->Axes[ImAxis_X1].Range, y = plot->Axes[ImAxis_Y1].Range;
+        if (window_of(lv) != std::vector<double>{x.Min, x.Max, y.Min, y.Max}) c.draw();
+    };
+    publish_plot_range();
     const ImVec2 lpos = lw->Pos;
     const std::vector<double> lfit = window_of(lv);
     const float lx = lv->geo_area[0] + lv->geo_area[2] * 0.5f, ly = lv->geo_area[1] + lv->geo_area[3] * 0.5f;
     drag(lx, ly, -80.0f, 0.0f);
-    c.frames(2);
+    if (lv->pan_pending) c.draw();
     CHECK_FALSE(lv->follow);
     CHECK(lv->geo_window[0] > lfit[0]);           // panned toward later steps
     CHECK(lw->Pos.x == lpos.x);
@@ -1159,27 +1216,25 @@ TEST_CASE("live_views/interaction: a drag in the plot pans the view and leaves i
     const std::vector<double> held = window_of(lv);
     sr.series_total = 1500;                       // more values: the held view does not move
     REQUIRE(caliper_core_live_apply(c.core, &sr) == 1);
-    c.frames(3);
+    c.draw();
+    publish_plot_range();
     CHECK(window_of(lv) == held);
-    move(lx, ly);
-    button(true);
-    button(false);
-    button(true);
-    button(false);
-    c.frames(2);
+    move(lv->geo_area[0] + lv->geo_area[2] * 0.75f, lv->geo_area[1] + lv->geo_area[3] * 0.5f);
+    double_click();
+    publish_plot_range();
     CHECK(lv->follow);
     CHECK(lv->geo_window[1] > held[1] + 500.0);   // following again: the window reaches step 1499
 }
 
 TEST_CASE("live_views/points: a drag whose movement and release land in one frame still pans") {
     Core c(800, 600);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> pts = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0};
     CaliperTensor tp = tensor(pts.data(), CALIPER_DT_F32, {4, 3}, CALIPER_DEV_CPU);
     CaliperLiveSnapshot sp = snap("pts2", CALIPER_LIVE_KIND_POINTS, &tp);
     sp.points_dims = 2;
     REQUIRE(caliper_core_live_apply(c.core, &sp) == 1);
-    c.frames(4);
+    caliper_live_views::View* pv = draw_points(c, "pts2");
     auto send = [&](CaliperEventType type, float x, float y, int down) {
         CaliperInputEvent e{};
         e.struct_size = sizeof e;
@@ -1190,19 +1245,17 @@ TEST_CASE("live_views/points: a drag whose movement and release land in one fram
         e.down = down;
         caliper_core_event(c.core, &e);
     };
-    caliper_live_views::View* pv = caliper_live_views::find(c.core, "pts2");
-    REQUIRE(pv != nullptr);
     REQUIRE(pv->geo_valid);
     const double x0 = pv->geo_window[0], y_span = pv->geo_window[3] - pv->geo_window[2];
     const float cx = pv->geo_area[0] + pv->geo_area[2] * 0.5f, cy = pv->geo_area[1] + pv->geo_area[3] * 0.5f;
     send(CALIPER_EVENT_MOUSE_MOVE, cx, cy, 0);
-    c.frames(1);
+    c.process_input();
     send(CALIPER_EVENT_MOUSE_BUTTON, cx, cy, 1);
-    c.frames(1);
+    c.process_input();
     // The whole movement and the release in one frame.
     send(CALIPER_EVENT_MOUSE_MOVE, cx + 80.0f, cy, 0);
     send(CALIPER_EVENT_MOUSE_BUTTON, cx + 80.0f, cy, 0);
-    c.frames(3);
+    c.process_input();
     // PointsScene::pan shifts center.x by -dx * (2 * half_height / avail.y), where
     // y_span == 2 * half_height and pv->geo_area[3] == avail.y (float64 round-off).
     const double want_x0 = x0 - y_span * 80.0 / double(pv->geo_area[3]);
@@ -1214,13 +1267,13 @@ TEST_CASE("live_views/points: a drag whose movement and release land in one fram
 // as far as the pointer went, and a click that wobbles a point puts the camera back exactly.
 TEST_CASE("live_views/points: slow and batched drags move the camera immediately and a click restores it") {
     Core c(800, 600);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> pts = {0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1};
     CaliperTensor tp = tensor(pts.data(), CALIPER_DT_F32, {8, 3}, CALIPER_DEV_CPU);
     CaliperLiveSnapshot sp = snap("pts3", CALIPER_LIVE_KIND_POINTS, &tp);
     sp.points_dims = 3;
     REQUIRE(caliper_core_live_apply(c.core, &sp) == 1);
-    c.frames(4);
+    caliper_live_views::View* pv = draw_points(c, "pts3");
     auto send = [&](CaliperEventType type, float x, float y, int button, int down, bool advance = true) {
         CaliperInputEvent e{};
         e.struct_size = sizeof e;
@@ -1230,10 +1283,8 @@ TEST_CASE("live_views/points: slow and batched drags move the camera immediately
         e.button = button;
         e.down = down;
         caliper_core_event(c.core, &e);
-        if (advance) c.frames(1);
+        if (advance) c.process_input();
     };
-    caliper_live_views::View* pv = caliper_live_views::find(c.core, "pts3");
-    REQUIRE(pv != nullptr);
     REQUIRE(pv->geo_valid);
     caliper_live_views::PointsScene* sc = caliper_live_views::points_scene(c.core, *pv, nullptr);
     REQUIRE(sc != nullptr);
@@ -1264,9 +1315,7 @@ TEST_CASE("live_views/points: slow and batched drags move the camera immediately
         MESSAGE("button " << button << ": the camera first moved " << first - 1 << " frames after the first move");
         CHECK(first == 1);
         CHECK(moved == 30);
-        // A click with a point of wobble, 20 points from the drag's press so that it is no second
-        // click of a double click (the frames here are quicker than the double-click time): the
-        // camera of its press comes back.
+        // The click starts 20 points from the drag's press. Its wobble ends with the press camera.
         send(CALIPER_EVENT_MOUSE_MOVE, cx - 20.0f, cy, button, 0);
         const std::vector<double> press = numbers();
         send(CALIPER_EVENT_MOUSE_BUTTON, cx - 20.0f, cy, button, 1);
@@ -1278,10 +1327,10 @@ TEST_CASE("live_views/points: slow and batched drags move the camera immediately
         const auto batched_press = numbers();
         send(CALIPER_EVENT_MOUSE_BUTTON, cx - 40.0f, cy, button, 1, false);
         send(CALIPER_EVENT_MOUSE_MOVE, cx - 39.0f, cy, button, 0, false);
-        c.frames(1);
+        c.process_input();
         CHECK(numbers() != batched_press);
         const auto batched_motion = numbers();
-        c.frames(1);
+        c.draw();   // An idle draw must not apply the batched motion again.
         CHECK(numbers() == batched_motion);
         send(CALIPER_EVENT_MOUSE_BUTTON, cx - 39.0f, cy, button, 0);
         CHECK(numbers() == batched_press);
@@ -1306,9 +1355,7 @@ TEST_CASE("live_views/gates: every refusal is specific; nothing is created") {
     cd.content_scale = 1.0f;
     c.gpu = !caliper_test::force_no_gpu() &&
             caliper_core_attach_canvas(c.core, nullptr, &cd) == 1;
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
-    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     auto refuse = [&](CaliperLiveSnapshot x, const char* sub) {
         const int r = caliper_core_live_apply(c.core, &x);
         CHECK_MESSAGE(r == 0, sub);
@@ -1370,20 +1417,23 @@ TEST_CASE("live_views/gates: every refusal is specific; nothing is created") {
         nc.strides[0] = 8;
         refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &nc), "row-major contiguous");
     }
-    // misaligned offsets (METAL and CPU f32)
+    refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &th, 6), "data_offset must be a multiple of 4");
+    {
+        CaliperTensor cuda = th;
+        cuda.device = CALIPER_DEV_CUDA;
+        refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &cuda), "device must be CPU or METAL");
+    }
+#ifdef __APPLE__
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     std::vector<float> padded = h;
     padded.resize(h.size() + 16);
     id<MTLBuffer> mb = shared_buffer(dev, 0, padded.data(), padded.size() * 4);
     CaliperTensor tm = tensor(ptr(mb), CALIPER_DT_F32, {4, 4}, CALIPER_DEV_METAL);
     refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &tm, 2), "data_offset must be a multiple of 4");
-    refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &th, 6), "data_offset must be a multiple of 4");
     {
         CaliperTensor nullbuf = tm;
         nullbuf.data = nullptr;
         refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &nullbuf), "null MTLBuffer");
-        CaliperTensor cuda = th;
-        cuda.device = CALIPER_DEV_CUDA;
-        refuse(snap("g", CALIPER_LIVE_KIND_HEATMAP, &cuda), "device must be CPU or METAL");
     }
     // METAL window beyond the buffer (the layer's import refuses it for points; series check it up front)
     {
@@ -1420,6 +1470,7 @@ TEST_CASE("live_views/gates: every refusal is specific; nothing is created") {
         x.aux = &a4;
         refuse(x, "same device as data");
     }
+#endif
     // a name owned by a plain v1.2 view (caliper.show) is not taken over by points
     {
         CaliperViewDesc vd{};
@@ -1464,10 +1515,11 @@ TEST_CASE("live_views/gates: every refusal is specific; nothing is created") {
     CHECK(has(c.err(), "no render target yet"));
 }
 
+#ifdef __APPLE__
 TEST_CASE("live_views/shutdown: live views of every kind tear down clean; a fresh core works") {
     {
         Core c(320, 240);
-        if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+        if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         std::vector<float> h = ramp(8, 8);
         id<MTLBuffer> hb = shared_buffer(dev, 0, h.data(), h.size() * 4);
@@ -1479,7 +1531,7 @@ TEST_CASE("live_views/shutdown: live views of every kind tear down clean; a fres
         CaliperTensor tp = tensor(ptr(pb), CALIPER_DT_F32, {3, 3}, CALIPER_DEV_METAL);
         CaliperLiveSnapshot sp = snap("p", CALIPER_LIVE_KIND_POINTS, &tp);
         REQUIRE(caliper_core_live_apply(c.core, &sp) == 1);
-        c.frames(1);
+        draw_points(c, "p");
         sp.data_offset = 12;   // same buffer, another "slot": shares the import
         CaliperTensor tp2 = tensor(ptr(pb), CALIPER_DT_F32, {2, 3}, CALIPER_DEV_METAL);
         sp.data = &tp2;
@@ -1492,25 +1544,26 @@ TEST_CASE("live_views/shutdown: live views of every kind tear down clean; a fres
         CaliperLiveSnapshot sg = snap("hg", CALIPER_LIVE_KIND_HISTOGRAM, &tr);
         REQUIRE(caliper_core_live_apply(c.core, &sg) == 1);
         caliper_core_live_set_paused(c.core, 1);
-        c.frames(2);
+        draw_points(c, "p");
         CHECK(caliper_core_live_view_count(c.core) == 4);
     }   // shutdown with everything live
     Core c2(32, 32);
-    if (!c2.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c2.err());
+    if (!c2.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c2.err());
     CHECK(caliper_core_live_view_count(c2.core) == 0);
     CHECK(caliper_core_live_paused(c2.core) == 0);   // pause is per core
     std::vector<float> h(16, 0.25f);
     CaliperTensor th = tensor(h.data(), CALIPER_DT_F32, {4, 4}, CALIPER_DEV_CPU);
     CaliperLiveSnapshot s = snap("again", CALIPER_LIVE_KIND_HEATMAP, &th);
     CHECK(caliper_core_live_apply(c2.core, &s) == 1);
-    c2.frames(1);
+    c2.draw();
 }
+#endif
 
 TEST_CASE("live_views/hover: a CPU payload is copied at apply, so hover reads values the "
           "caller may already have freed") {
     const int W = 8, H = 4;
     Core c(32, 32);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::vector<float> r = ramp(W, H, -1.0f, 1.0f);
     std::vector<float> caller = r;
     CaliperTensor t = tensor(caller.data(), CALIPER_DT_F32, {H, W}, CALIPER_DEV_CPU);
@@ -1549,6 +1602,7 @@ TEST_CASE("live_views/hover: a CPU payload is copied at apply, so hover reads va
 // payload is read in place (0, also while a points view redraws it every
 // frame); a CPU heatmap or image is uploaded once per update; CPU points are
 // staged once per buffer; series and histogram values are copied at apply.
+#ifdef __APPLE__
 namespace {
 caliper_stats::ViewCopies copies_of(CaliperCore* core, const char* name) {
     caliper_stats::ViewCopies v{};
@@ -1560,19 +1614,19 @@ caliper_stats::ViewCopies copies_of(CaliperCore* core, const char* name) {
 TEST_CASE("live_views/copies: each route counts its known copies; METAL payloads read 0") {
     const int W = 32, H = 16;
     Core c(320, 240);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     caliper_stats::FrameCopies fc{};
     caliper_stats::frame_copies(c.core, &fc, true);   // a fresh window
 
-    // METAL heatmap (what an MPS tensor is): in place, twice, with frames.
+    // METAL heatmap (what an MPS tensor is): two in-place updates.
     std::vector<float> r = ramp(W, H);
     id<MTLBuffer> hb = shared_buffer(dev, 0, r.data(), r.size() * 4);
     CaliperTensor th = tensor(ptr(hb), CALIPER_DT_F32, {H, W}, CALIPER_DEV_METAL);
     CaliperLiveSnapshot sh = snap("hm_gpu", CALIPER_LIVE_KIND_HEATMAP, &th);
     for (int i = 0; i < 2; ++i) {
         REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &sh) == 1, c.err());
-        CHECK(wait_read_done(c, "hm_gpu"));
+        wait_texture_update(c, "hm_gpu");
     }
     CHECK(std::string(info(c.core, "hm_gpu").path) == "compute-imported");
     CHECK(copies_of(c.core, "hm_gpu").total.copies == 0);
@@ -1605,16 +1659,15 @@ TEST_CASE("live_views/copies: each route counts its known copies; METAL payloads
     sp.vmin = 0.0f;
     sp.vmax = (float)(N - 1);
     REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &sp) == 1, c.err());
-    c.frames(3);
+    draw_points(c, "pts_gpu");
     CHECK(std::string(info(c.core, "pts_gpu").path) == "points-imported");
     CHECK(copies_of(c.core, "pts_gpu").total.copies == 0);
 
-    // Every view so far is zero-copy, and so is every frame that drew them.
-    c.frames(2);
+    // Submit another points draw with the same payload and check both frames.
+    REQUIRE(caliper_live_views::set_toggle(c.core, "pts_gpu", "depth", false));
+    draw_points(c, "pts_gpu");
     REQUIRE(caliper_stats::frame_copies(c.core, &fc, true));
-    // The test drew five frames itself (three and two) in the fresh window, and
-    // wait_read_done draws one more for each check that found the read not done.
-    CHECK(fc.window_frames >= 5);
+    CHECK(fc.window_frames == 2);
     CHECK(fc.window.copies == 0);
     CHECK(fc.window.bytes == 0);
     CHECK(fc.last_frame.copies == 0);
@@ -1630,12 +1683,12 @@ TEST_CASE("live_views/copies: each route counts its known copies; METAL payloads
     CHECK(copies_of(c.core, "hm_cpu").last.copies == 1);
     CHECK(copies_of(c.core, "hm_cpu").total.copies == 2);
     CHECK(copies_of(c.core, "hm_cpu").total.bytes == 2ull * W * H * 4);
-    c.frames(1);
+    c.draw();
     REQUIRE(caliper_stats::frame_copies(c.core, &fc, true));
     CHECK(fc.window_frames == 1);
     CHECK(fc.window.copies == 2);   // both updates land in the frame that follows them
     CHECK(fc.last_frame.copies == 2);
-    c.frames(1);
+    c.draw();
     REQUIRE(caliper_stats::frame_copies(c.core, &fc, true));
     CHECK(fc.window.copies == 0);   // a frame with no update copies nothing
     CHECK(fc.last_frame.copies == 0);
@@ -1655,7 +1708,7 @@ TEST_CASE("live_views/copies: each route counts its known copies; METAL payloads
     spc.vmin = 0.0f;
     spc.vmax = (float)(N - 1);
     REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &spc) == 1, c.err());
-    c.frames(3);
+    draw_points(c, "pts_cpu");
     CHECK(std::string(info(c.core, "pts_cpu").path) == "points-cpu-staged");
     CHECK(copies_of(c.core, "pts_cpu").total.copies == 2);
     CHECK(copies_of(c.core, "pts_cpu").total.bytes == (uint64_t)N * 12 + (uint64_t)N * 4);
@@ -1686,7 +1739,7 @@ TEST_CASE("live_views/copies: each route counts its known copies; METAL payloads
 TEST_CASE("live_views/frame stats: CALIPER_METAL_STATS records frame and GPU times by path") {
     {
         Core off(64, 48);
-        if (!off.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << off.err());
+        if (!off.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << off.err());
         caliper_host::HostRenderer::FrameStats fs;
         CHECK_FALSE(caliper_stats::frame_stats(off.core, &fs, false));   // off by default
     }
@@ -1707,35 +1760,29 @@ TEST_CASE("live_views/frame stats: CALIPER_METAL_STATS records frame and GPU tim
         CaliperLiveSnapshot sp = snap("pts", CALIPER_LIVE_KIND_POINTS, &tp);
         caliper_host::HostRenderer::FrameStats fs;
         REQUIRE(caliper_stats::frame_stats(c.core, &fs, true));   // a fresh window
-        for (int i = 0; i < 5; ++i) {
-            REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &sh) == 1, c.err());
-            REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &sp) == 1, c.err());
-            c.frames(1);
-        }
-        CHECK(wait_read_done(c, "hm"));
-        // GPU times arrive on Metal completion threads. This 10 s hang guard stops a stuck test, and only a failure reaches it.
-        for (int i = 0; i < 2000; ++i) {
-            REQUIRE(caliper_stats::frame_stats(c.core, &fs, false));
-            if (fs.update_gpu_n >= 5 && fs.draw_gpu_n >= 1 && fs.frame_gpu_n >= 4) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
+        REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &sh) == 1, c.err());
+        REQUIRE_MESSAGE(caliper_core_live_apply(c.core, &sp) == 1, c.err());
+        auto* pv = draw_points(c, "pts");
+        wait_texture_update(c, "hm");
+        // The offscreen draw joins its own Metal completion handlers. The points timing
+        // arrives separately. Wait for that submit's timing result, then collect it in the view.
+        auto& gfx = pv->points->scene->gfx();
+        const auto serial = pv->cur.last_draw;
+        while (!gfx.submit_gpu_ms(serial, nullptr)) std::this_thread::yield();
+        c.draw();
         REQUIRE(caliper_stats::frame_stats(c.core, &fs, true));
-        // The loop drew five frames, and wait_read_done draws one more for each
-        // check that found the read not done.
-        CHECK(fs.frames >= 5);
         CHECK(fs.frame_ms_p50 > 0.0);
         CHECK(fs.frame_ms_p99 >= fs.frame_ms_p50);
         CHECK(fs.frame_ms_max >= fs.frame_ms_p99);
-        // The loop above waits for several samples, but a slow machine can end it with fewer, and the
-        // renderer drops a sample that is not above 0 ms. One sample of each kind proves the path.
+        // The renderer drops samples without a positive duration.
         CHECK(fs.update_gpu_n >= 1);
         CHECK(fs.update_gpu_ms_p50 > 0.0);
         CHECK(fs.draw_gpu_n >= 1);
         CHECK(fs.frame_gpu_n >= 1);
         std::map<std::string, uint64_t> upd(fs.updates.begin(), fs.updates.end());
-        // Each of the five applies of the METAL heatmap encodes its one update
+        // Each apply of the METAL heatmap encodes its one update
         // at once (MetalRenderer::stats_update), thus the count is exact.
-        CHECK(upd["compute-imported"] == 5);
+        CHECK(upd["compute-imported"] == 1);
         // The points draw through the graphics layer, not as a renderer update: their GPU time
         // reaches the view-draw series above (HostRenderer::note_draw_gpu_ms), and no update by path.
         CHECK(upd.count("primitives-imported") == 0);
@@ -1746,6 +1793,7 @@ TEST_CASE("live_views/frame stats: CALIPER_METAL_STATS records frame and GPU tim
     }
     unsetenv(caliper_env::kMetalStats);
 }
+#endif
 
 TEST_CASE("live_clock: producer stamps map into the viewer's clock from the fastest message") {
     caliper_live::StampClock clk;
@@ -1819,19 +1867,18 @@ caliper_live_views::SceneView* open_scene(CaliperCore* core, const char* up) {
 TEST_CASE("live_views/scene: the up mode and the scale bar option survive a close and a reopen; a reset returns "
           "to the scene's up") {
     Core c(640, 480);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     caliper_live_views::SceneView* sv = open_scene(c.core, "+y");
-    c.frames(3);
+    c.draw();
     CHECK(sv->up_mode() == cs::Axis::PosY);
     CHECK(sv->scale_bar_on());
     REQUIRE(sv->switch_up(cs::Axis::PosZ));
     sv->set_scale_bar(false);
-    c.frames(2);
     REQUIRE(caliper_core_live_view_remove(c.core, "world") == 1);
     CHECK(caliper_live_views::scene_view(c.core, "world") == nullptr);
     // Opened again, now with the scene's up at -y: the remembered mode wins, and the option stays off.
     sv = open_scene(c.core, "-y");
-    c.frames(3);
+    c.draw();
     CHECK(sv->up_mode() == cs::Axis::PosZ);
     CHECK(sv->up_chosen());
     CHECK_FALSE(sv->scale_bar_on());
@@ -1839,7 +1886,7 @@ TEST_CASE("live_views/scene: the up mode and the scale bar option survive a clos
     CHECK(sv->up_choices() == std::vector<cs::Axis>{cs::Axis::PosY, cs::Axis::PosZ, cs::Axis::NegY});
     // A reset returns to the scene's up and its default angles; the option is a display option and stays.
     sv->reset();
-    c.frames(2);
+    c.draw();
     CHECK(sv->up_mode() == cs::Axis::NegY);
     CHECK_FALSE(sv->up_chosen());
     CHECK(std::get<cs::Orbit>(sv->camera()).up == cs::Axis::NegY);
@@ -1847,16 +1894,16 @@ TEST_CASE("live_views/scene: the up mode and the scale bar option survive a clos
     // Closed after the reset, it opens about the scene's up again.
     REQUIRE(caliper_core_live_view_remove(c.core, "world") == 1);
     sv = open_scene(c.core, "+z");
-    c.frames(2);
+    c.draw();
     CHECK(sv->up_mode() == cs::Axis::PosZ);
     CHECK_FALSE(sv->up_chosen());
 }
 
 TEST_CASE("live_views/scene: the key U switches the mode, and the scale bar is drawn in the picture's corner") {
     Core c(900, 640);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     caliper_live_views::SceneView* sv = open_scene(c.core, "+y");
-    c.frames(4);
+    c.draw();
     caliper_live_views::View* v = caliper_live_views::find(c.core, "world");
     REQUIRE(v != nullptr);
     REQUIRE(v->geo_valid);
@@ -1909,11 +1956,16 @@ TEST_CASE("live_views/scene: the key U switches the mode, and the scale bar is d
         caliper_core_event(c.core, &e);
     };
     event(CALIPER_EVENT_MOUSE_MOVE, 0, 0, x + w * 0.5f, y + h * 0.5f);
-    c.frames(2);
-    event(CALIPER_EVENT_KEY, ImGuiKey_U, 1);
-    c.frames(1);
-    event(CALIPER_EVENT_KEY, ImGuiKey_U, 0);
-    c.frames(3);
+    c.process_input();
+    auto press_u = [&] {
+        event(CALIPER_EVENT_KEY, ImGuiKey_U, 1);
+        c.process_input();
+        REQUIRE(ImGui::IsKeyPressed(ImGuiKey_U, false));
+        event(CALIPER_EVENT_KEY, ImGuiKey_U, 0);
+        c.process_input();
+        REQUIRE(ImGui::IsKeyReleased(ImGuiKey_U));
+    };
+    press_u();
     CHECK(sv->up_mode() == cs::Axis::PosZ);
     CHECK(sv->up_chosen());
     const std::vector<uint8_t> z_up = canvas();
@@ -1923,19 +1975,16 @@ TEST_CASE("live_views/scene: the key U switches the mode, and the scale bar is d
     CHECK(bar_z.label == bar.label);
     CHECK(bar_row(z_up).first == span);
     // U again steps back to Y up; with the option off no bar is drawn.
-    event(CALIPER_EVENT_KEY, ImGuiKey_U, 1);
-    c.frames(1);
-    event(CALIPER_EVENT_KEY, ImGuiKey_U, 0);
-    c.frames(2);
+    press_u();
     CHECK(sv->up_mode() == cs::Axis::PosY);
     sv->set_scale_bar(false);
-    c.frames(2);
+    c.draw();
     CHECK(bar_row(canvas()).first == 0);
 }
 
 TEST_CASE("live_views/scene: a 2-D scene has no up-axis segments and an exact scale bar without \"at target\"") {
     Core c(900, 640);
-    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable Metal GPU: " << c.err());
+    if (!c.gpu) CALIPER_SKIP_NO_GPU("no embeddable GPU: " << c.err());
     std::string why;
     REQUIRE_MESSAGE(caliper_live_views::scene_open(c.core, "image", wire::SceneView{CALIPER_NET_SPACE_2D, "-y", "px"}, &why),
                     why);
@@ -1950,7 +1999,7 @@ TEST_CASE("live_views/scene: a 2-D scene has no up-axis segments and an exact sc
     u.part = CALIPER_NET_PART_POINTS;
     u.arrays.push_back(wire::Section::make("positions", CALIPER_NET_DTYPE_F32, {3, 2}, xy, sizeof xy));
     REQUIRE_MESSAGE(caliper_live_views::scene_apply(c.core, "image", u, &why), why);
-    c.frames(4);
+    c.draw();
     CHECK(sv->up_choices().empty());
     caliper_live_views::View* v = caliper_live_views::find(c.core, "image");
     REQUIRE(v != nullptr);
