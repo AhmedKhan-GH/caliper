@@ -53,6 +53,11 @@ class Skip(Exception):
     pass
 
 
+def require_compiler(code):
+    if code == "program.compiler_unavailable":
+        raise Skip("the build has no WGSL compiler library (CALIPER_WGSL_FROM_SOURCE=ON builds it)")
+
+
 class Lines:
     """Keep process output and wake the reader for each line or EOF."""
 
@@ -108,6 +113,12 @@ def app_ready(app, work):
     return output
 
 
+def wait_scene(output, panel):
+    return output.wait_for(rf"^\[ui\] panel {re.escape(panel)} draws its scene$",
+                           f"panel {panel} drew its scene",
+                           refused=("[ui] stopped", "[live] session ended:"))
+
+
 class Mcp:
     def __init__(self, argv, env):
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -136,8 +147,22 @@ class Mcp:
     def body(self, tool, arguments):
         r = self.call(tool, arguments)
         if r.get("isError"):
+            self.check_compiler(r)
             raise Fail(f"{tool} answered an error: {json.dumps(r)[:800]}")
         return r.get("structuredContent", {})
+
+    @staticmethod
+    def check_compiler(reply):
+        if not reply.get("isError"):
+            return
+        for block in reply.get("content", []):
+            if block.get("type") == "text":
+                try:
+                    error = json.loads(block["text"])["error"]
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if isinstance(error, dict):
+                    require_compiler(error.get("code"))
 
 
 def stop(p):
@@ -230,6 +255,12 @@ def decode_png(data):
     return out.reshape(h, w, bpp)
 
 
+def changed_pixels(before, after, tolerance=24):
+    import numpy as np
+    delta = before[..., :3].astype(int) - after[..., :3].astype(int)
+    return int((np.abs(delta).max(axis=2) > tolerance).sum())
+
+
 class Check:
     """One run of the transcript: the connection, the event cursor, the captures and the pids seen."""
 
@@ -281,6 +312,7 @@ class Check:
             if e.get("change") == "stopped" or (
                 e.get("change") == "refused" and code != "program.resources_unavailable"
             ):
+                require_compiler(code)
                 raise Fail(f"{program} {e.get('half', '')} {e['change']}: {code} {e.get('message')}")
 
     def event(self, what, match, *, after=0):
@@ -371,14 +403,37 @@ class Check:
 
     def differs(self, a, b, min_pixels, tolerance=24):
         """The count of pixels whose color differs between two captures by more than `tolerance` in a channel."""
-        import numpy as np
-        x, y = self.images[a][..., :3].astype(int), self.images[b][..., :3].astype(int)
-        if x.shape != y.shape:
+        before, after = self.images[a], self.images[b]
+        if before.shape[:2] != after.shape[:2]:
             raise Fail(f"the captures {a} and {b} differ in size")
-        n = int((np.abs(x - y).max(axis=2) > tolerance).sum())
+        n = changed_pixels(before, after, tolerance)
         if n < min_pixels:
             raise Fail(f"only {n} pixels differ between the captures {a} and {b}, fewer than {min_pixels}")
         return n
+
+    def capture_scene_change(self, a, b, min_pixels, program):
+        before = self.images[a]
+        h, w = before.shape[:2]
+        # The world panel fills the page here. Compare its interior without the app chrome.
+        scene = (slice(h // 5, 4 * h // 5), slice(w // 10, 9 * w // 10))
+        base_rgb = before[scene][..., :3]
+
+        def drawn():
+            self.capture(b)
+            after = self.images[b]
+            if before.shape[:2] != after.shape[:2]:
+                raise Fail(f"the captures {a} and {b} differ in size")
+            rgb = after[scene][..., :3]
+            # RdBu points add light blue pixels. The Viridis colors of the model boxes
+            # in _watch_run.py have a blue channel of at most 141 in RGB8.
+            red, green, blue = rgb.transpose(2, 0, 1)
+            points = (blue > 141) & (blue > green) & (green > red)
+            if (points & (rgb != base_rgb).any(axis=2)).any():
+                count = changed_pixels(base_rgb, rgb)
+                return count if count >= min_pixels else None
+            return None
+
+        return self.until(f"the geometry from {program} appears in the scene", drawn, program=program)
 
     def yellow(self, name):
         """The count of pixels in the yellow and orange range that the material piece draws, in the lower left
@@ -442,7 +497,7 @@ class Check:
             args["piece"] = piece
         return args
 
-    def step(self, s):
+    def step(self, s, app_output):
         name = s["step"]
         m = self.mcp
         if "hash" in s:
@@ -517,6 +572,9 @@ class Check:
                        lambda: not m.call("catalog_describe", {"id": s["wait_catalog"]}).get("isError"),
                        program=s.get("program"))
             return
+        if "wait_scene" in s:
+            wait_scene(app_output, s["wait_scene"]["panel"])
+            return
         if "wait_panel_data" in s:
             panel = s["wait_panel_data"]["panel"]
 
@@ -532,6 +590,10 @@ class Check:
             w = s["differs"]
             self.result[name] = self.differs(w["a"], w["b"], w["min_pixels"])
             return
+        if "capture_scene_change" in s:
+            w = s["capture_scene_change"]
+            self.result[name] = self.capture_scene_change(w["a"], w["b"], w["min_pixels"], w["program"])
+            return
         if "yellow_gain" in s:
             w = s["yellow_gain"]
             before, after = self.yellow(w["before"]), self.yellow(w["after"])
@@ -545,7 +607,7 @@ class Check:
             r = m.call(w["tool"], self.with_wgsl(w, dict(w["arguments"])))
             text = json.dumps(r)
             if not r.get("isError") or w["code"] not in text:
-                self.compiler_check(r)
+                m.check_compiler(r)
                 raise Fail(f"{name}: expected the error {w['code']}, got {text[:600]}")
             for word in w.get("names", []):
                 if word not in text:
@@ -584,7 +646,7 @@ class Check:
             args["args"] = [*args.get("args", []), "--device", GPU]
         r = m.call(s["tool"], args)
         if r.get("isError"):
-            self.compiler_check(r)
+            m.check_compiler(r)
             raise Fail(f"{name}: {s['tool']} answered an error: {json.dumps(r)[:800]}")
         body = r.get("structuredContent", {})
         if "expect_run" in s:
@@ -593,12 +655,24 @@ class Check:
                 if run.get(k) != v:
                     raise Fail(f"{name}: run {k} is {run.get(k)!r}, expected {v!r}")
 
-    def compiler_check(self, r):
-        if "program.compiler_unavailable" in json.dumps(r):
-            raise Skip("the build has no WGSL compiler library (CALIPER_WGSL_FROM_SOURCE=ON builds it)")
+
+def read_transcript(path):
+    steps = []
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        step = json.loads(line)
+        obsolete = {"passes", "slow_pass", "wait_state"}.intersection(step)
+        if obsolete:
+            raise Fail(f"{path}:{number}: obsolete transcript fields {', '.join(sorted(obsolete))}. "
+                       "Use the current gpu_programs/transcript.jsonl as the migration example. "
+                       "Wait for program output, training progress, and run exit.")
+        steps.append(step)
+    return steps
 
 
 def run(a):
+    steps = read_transcript(Path(a.transcript))
     work = Path(a.work).resolve()
     for exe in (a.app, a.mcp):
         if not exe or not Path(exe).exists():
@@ -629,16 +703,18 @@ def run(a):
                 "CALIPER_MNIST_DATA_DIR": str(mnist_data)})
     decisions = work / "approvals.txt"
     decisions.write_text("\n".join(APPROVALS) + "\n")
-    steps = [json.loads(l) for l in Path(a.transcript).read_text().splitlines() if l.strip()]
     procs = []
     own = set()
     check = None
     try:
         app_env = dict(env, CALIPER_TEST_APPROVALS=str(decisions))
+        scene_steps = [f"panel {s['wait_scene']['panel']}" for s in steps if "wait_scene" in s]
+        if scene_steps:
+            app_env["CALIPER_TEST_UI"] = "; ".join(scene_steps)
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"], env=app_env,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         procs.append(app)
-        app_ready(app, work)
+        output = app_ready(app, work)
         mcp = Mcp([a.mcp, "--api-file", str(work / "data" / "api.json")], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
@@ -648,7 +724,7 @@ def run(a):
         own.update(p.pid for p in procs)   # the app and caliper-mcp end too
         check.result["processes"] = sorted(own)
         for s in steps:
-            check.step(s)
+            check.step(s, output)
         return check.result
     finally:
         for p in reversed(procs):

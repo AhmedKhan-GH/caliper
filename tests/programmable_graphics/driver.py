@@ -143,6 +143,7 @@ class Run:
         r = self.m.call(tool, args)
         self.transcript.write(json.dumps({"tool": tool, "args": args, "error": bool(r.get("isError"))}) + "\n")
         if r.get("isError") and not kw.get("allow_error"):
+            self.m.check_compiler(r)
             raise Fail(f"{tool} answered an error: {json.dumps(r)[:700]}")
         return r.get("structuredContent", {}) if not r.get("isError") else r
 
@@ -415,8 +416,20 @@ def steps(r):
     shown = c.wait_draw("digit_bars")
     _, cur_els, cur_accs = r.metrics(shown["resource_step"])
     best = max(range(10), key=lambda i: cur_accs[i])
-    r.call("state_set", {"id": "digit", "value": (best + 1) % 10})
-    cap("pick-before")
+    c.wait_draw("confusion_view")
+    baseline_digit = (best + 1) % 10
+    r.call("state_set", {"id": "digit", "value": baseline_digit})
+
+    def matrix_shows(name, digit):
+        cap(name)
+        grid = matrix_grid(c.images[name])
+        if grid is not None and matrix_highlights(grid, digit):
+            return grid
+        return None
+
+    c.until("the confusion matrix highlights the baseline digit",
+            lambda: matrix_shows("pick-before", baseline_digit) is not None, program="confusion_view")
+    before = matrix_grid(c.images["pick-before"])
     picked_resp = r.call("selection_set", {"panel": "digits", "program": "digit_bars", "item": best})
     fields = picked_resp["fields"]
     ev = c.event("the pick event", {"kind": "pick", "program": "digit_bars"})
@@ -430,9 +443,11 @@ def steps(r):
     state = {s["id"]: s["value"] for s in r.call("state_get", {})["states"]}
     if state.get("digit") != best:
         raise Fail(f"the state digit is {state.get('digit')}, not {best}")
+
     def matrix_changed():
-        cap("pick-after")
-        return _differs(c, "pick-before", "pick-after", 1000)
+        after = matrix_shows("pick-after", best)
+        return after is not None and after.shape == before.shape and gp.changed_pixels(before, after) >= 1000
+
     c.until("the confusion matrix follows the pick", matrix_changed, program="confusion_view")
     r.result["pick"] = {"item": best, "digit": best, "accuracy": round(cur_accs[best], 4)}
     cap("digits-parent")
@@ -527,12 +542,23 @@ fn overlay_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
         raise Fail(f"a file of the app, caliper-mcp or the package changed: {changed}")
 
 
-def _differs(c, a, b, n):
-    try:
-        c.differs(a, b, n)
-        return True
-    except Fail:
-        return False
+def matrix_grid(image):
+    """Find the grid in the right panel by the gold cross in confusion_grid/draw.wgsl."""
+    import numpy as np
+    right = image[:, image.shape[1] // 2:, :3]
+    gold = (np.abs(right.astype(int) - (245, 204, 77)) <= 1).all(axis=2)
+    y, x = gold.nonzero()
+    if not x.size:
+        return None
+    return right[y.min():y.max() + 1, x.min():x.max() + 1]
+
+
+def matrix_highlights(grid, digit):
+    # The shader mixes 32 percent teal into the selected row. Magma has red above green
+    # at this brightness, and the row has a low-valued cell because its values sum to one.
+    row = grid[(2 * digit + 1) * grid.shape[0] // 20]
+    red, green, _ = row.T
+    return ((green >= round(0.32 * 0.86 * 255)) & (green > red)).any()
 
 
 def run(a):
