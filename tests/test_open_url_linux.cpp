@@ -140,7 +140,7 @@ struct Portal {
         return result.get();
     }
 
-    void check_file(const fs::path& path, const std::string& escaped_url) {
+    void check_file(const fs::path& path, const std::string& escaped_url, mode_t directory_mode = 0700) {
         REQUIRE(request);
         CHECK(g_strcmp0(g_dbus_message_get_path(request.get()), kPath) == 0);
         CHECK(g_strcmp0(g_dbus_message_get_interface(request.get()), kInterface) == 0);
@@ -169,7 +169,7 @@ struct Portal {
         CHECK(received.st_ino == named.st_ino);
         CHECK(S_ISREG(received.st_mode));
         CHECK((received.st_mode & 0777) == 0600);
-        CHECK((dir.st_mode & 0777) == 0700);
+        CHECK((dir.st_mode & 0777) == directory_mode);
         CHECK(received.st_uid == geteuid());
         CHECK(dir.st_uid == geteuid());
         REQUIRE(received.st_size > 0);
@@ -217,7 +217,7 @@ TEST_CASE("Linux Browser Redirect Uses the Desktop Portal") {
     CHECK(portal.calls == 3);
     portal.refuse = false;
 
-    REQUIRE(chmod(runtime.c_str(), 0755) == 0);
+    REQUIRE(chmod(runtime.c_str(), 0775) == 0);
     CHECK_FALSE(portal.open(first));
     CHECK(fs::is_empty(runtime));
     REQUIRE(chmod(runtime.c_str(), 0700) == 0);
@@ -239,7 +239,8 @@ TEST_CASE("Linux Browser Redirect Uses the Desktop Portal") {
     CHECK(portal.calls == 4);
     fs::remove(redirect);
 
+    REQUIRE(chmod(runtime.c_str(), 0755) == 0);
     REQUIRE(portal.open(second));
-    portal.check_file(redirect, second);
+    portal.check_file(redirect, second, 0755);
     files.clean_on_exit = runtime;
 }

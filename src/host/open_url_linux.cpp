@@ -138,8 +138,8 @@ bool open_browser_redirect(const std::string& url, std::string* why) {
     const int dir = next->directory.fd;
     struct stat directory_info;
     if (dir < 0 || fstat(dir, &directory_info) != 0 || directory_info.st_uid != geteuid() ||
-        (directory_info.st_mode & 0777) != 0700)
-        return fail("the browser runtime directory must be private");
+        (directory_info.st_mode & (S_IWGRP | S_IWOTH)) != 0)
+        return fail("the browser runtime directory must permit writes only by its owner");
 
     const std::unique_ptr<char, decltype(&g_free)> uuid(g_uuid_string_random(), g_free);
     next->name = std::string(".browser-open-") + uuid.get();
