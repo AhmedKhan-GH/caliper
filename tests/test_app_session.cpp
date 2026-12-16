@@ -223,10 +223,12 @@ struct FrameLoop {
     }
 
     // Waits until the open ends: the session is adopted, the open failed, or it was closed.
+    // wait_open asks for the open first, so the state has left idle before the loop reads it.
     cb::Session* open_wait() {
-        while (!session.session() && session.open_error().empty() && session.opening())
-            session.wait_open(std::chrono::milliseconds(1));
-        return session.session();
+        cb::Session* s = session.wait_open(std::chrono::milliseconds(1));
+        while (!s && session.open_error().empty() && session.opening())
+            s = session.wait_open(std::chrono::milliseconds(1));
+        return s;
     }
 
     cb::Session& open() {
