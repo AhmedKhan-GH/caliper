@@ -228,7 +228,9 @@ struct FrameLoop {
         cb::Session* s = session.wait_open(std::chrono::milliseconds(1));
         while (!s && session.open_error().empty() && session.opening())
             s = session.wait_open(std::chrono::milliseconds(1));
-        return s;
+        // The open can end between wait_open and the reads of the state. The last
+        // call reads the end state without a wait.
+        return s ? s : session.wait_open(std::chrono::milliseconds(0));
     }
 
     cb::Session& open() {
