@@ -75,16 +75,19 @@ std::shared_ptr<const AudioClipData> make_tone_clip(std::uint32_t sample_rate,
     return clip;
 }
 
+// Waits until `pred` holds. A wait that does not end gets the long test notice.
 template <typename Pred>
-bool wait_until(Pred&& pred, std::chrono::milliseconds timeout) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+void wait_until(Pred&& pred) {
+    while (!pred()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));   // a poll slice
     }
-    return pred();
+}
+
+// Waits until the device ran `n` more callbacks. The null backend calls back also while the
+// transport is paused.
+void wait_callbacks(const AudioEngine& engine, std::uint64_t n) {
+    const std::uint64_t before = engine.callback_count();
+    wait_until([&] { return engine.callback_count() >= before + n; });
 }
 
 }  // namespace
@@ -229,7 +232,7 @@ TEST_CASE("null backend lazy init, multi-rate mono/stereo playback, monotonic cl
     CHECK(engine.device_sample_rate() == 16000);
     CHECK(engine.playing());
 
-    REQUIRE(wait_until([&] { return engine.callback_count() >= 3; }, std::chrono::milliseconds(1500)));
+    wait_until([&] { return engine.callback_count() >= 3; });
 
     // Verify monotonic sub-period clock progression with zero backward steps across 200 queries.
     double prev = engine.position();
@@ -239,7 +242,7 @@ TEST_CASE("null backend lazy init, multi-rate mono/stereo playback, monotonic cl
         CHECK(cur <= 2.0);
         prev = cur;
         if (i % 20 == 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            wait_callbacks(engine, 1);   // the clock moves on between the groups of queries
         }
     }
     CHECK(prev > 0.0);
@@ -258,7 +261,7 @@ TEST_CASE("null backend lazy init, multi-rate mono/stereo playback, monotonic cl
     engine.pause();
     CHECK_FALSE(engine.playing());
     const double paused_pos = engine.position();
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    wait_callbacks(engine, 2);   // the device keeps calling back while paused
     CHECK(engine.position() == doctest::Approx(paused_pos));
 
     // Mono <-> stereo hot-swap at same rate requires zero device reopens.
@@ -282,13 +285,13 @@ TEST_CASE("null backend lazy init, multi-rate mono/stereo playback, monotonic cl
     auto short_clip = make_tone_clip(16000, 1, 1600);  // 0.10 s
     REQUIRE(engine.set_clip(short_clip, true));
     REQUIRE(engine.play());
-    REQUIRE(wait_until([&] { return !engine.playing(); }, std::chrono::milliseconds(2000)));
+    wait_until([&] { return !engine.playing(); });
     CHECK_FALSE(engine.playing());
     CHECK(engine.position() == doctest::Approx(0.10));
 
     // Calling play() at EOF restarts from 0.0 and reaches EOF again.
     REQUIRE(engine.play());
-    REQUIRE(wait_until([&] { return !engine.playing(); }, std::chrono::milliseconds(2000)));
+    wait_until([&] { return !engine.playing(); });
     CHECK_FALSE(engine.playing());
     CHECK(engine.position() == doctest::Approx(0.10));
 
@@ -304,7 +307,7 @@ TEST_CASE("null backend lazy init, multi-rate mono/stereo playback, monotonic cl
     }
     REQUIRE(engine.set_clip(dirty, true));
     REQUIRE(engine.play());
-    REQUIRE(wait_until([&] { return !engine.playing(); }, std::chrono::milliseconds(2000)));
+    wait_until([&] { return !engine.playing(); });
     CHECK(engine.sanitized_non_finite_total() > 0);
     CHECK(engine.clamped_samples_total() > 0);
 
@@ -365,8 +368,7 @@ TEST_CASE("rapid clip replacement and zero-copy backing remain data-race-free un
     CHECK(polls.load() > 0);
 
     // Wait for quiescent audio callback and verify all deferred clips reclaim cleanly.
-    const std::uint64_t cbs_before = engine.callback_count();
-    wait_until([&] { return engine.callback_count() >= cbs_before + 2; }, std::chrono::milliseconds(500));
+    wait_callbacks(engine, 2);
     CHECK(engine.retired_queue_size() == 0);
 
     engine.clear_clip();

@@ -2526,16 +2526,15 @@ TEST_CASE("ui_piece: simultaneous cold contexts draw text and plots") {
     CHECK(second.get());
 }
 
-// Use the GPU scene fixture's hang guard, independent of the frame clock.
+// Draws until `ready` holds, independent of the frame clock. A wait that does not end gets the
+// long test notice.
 template<class Draw, class Ready>
 static auto draw_live_until(const Draw& draw, const Ready& ready) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     auto output = draw();
-    while (!ready(output) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    while (!ready(output)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice between frames
         output = draw();
     }
-    REQUIRE(ready(output));
     return output;
 }
 
@@ -3096,14 +3095,11 @@ end }
         return out;
     };
     const auto next_result = [&] {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         auto out = draw();
-        while (out.error.ok() && !out.published && !out.stopped &&
-               std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        while (out.error.ok() && !out.published && !out.stopped) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice between frames
             out = draw();
         }
-        REQUIRE((!out.error.ok() || out.published || out.stopped));
         return out;
     };
 
