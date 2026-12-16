@@ -515,7 +515,8 @@ public:
     // ---- the ImGui side (frame thread; builder_pane_draw.cpp)
     // The page bar puts secondary builder actions under More when space is short.
     static float compact_bar_width();
-    void page_bar(float max_width);
+    void clear_page_bar_items();
+    void page_bar(float max_width, bool in_popup = false);
 
     // Editing keys and Escape for the current builder interaction.
     bool keys(bool escape);

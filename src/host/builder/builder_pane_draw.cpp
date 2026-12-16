@@ -386,13 +386,18 @@ float BuilderPane::compact_bar_width() {
     return sternbild::key_button_width("Build") + kBarGap + sternbild::key_button_width("More");
 }
 
-void BuilderPane::page_bar(float max_width) {
-    if (!draw_) draw_ = std::make_unique<Draw>();
-    update();
+void BuilderPane::clear_page_bar_items() {
+    if (!draw_) return;
     for (auto it = draw_->items.begin(); it != draw_->items.end();) {
         if (it->first.rfind("bar:", 0) == 0) it = draw_->items.erase(it);
         else ++it;
     }
+}
+
+void BuilderPane::page_bar(float max_width, bool in_popup) {
+    if (!draw_) draw_ = std::make_unique<Draw>();
+    update();
+    clear_page_bar_items();
     const auto items = bar_items(build_);
     float width = kBarGap * static_cast<float>(items.size() - 1);
     for (const auto& item : items) width += sternbild::key_button_width(item.label);
@@ -424,10 +429,15 @@ void BuilderPane::page_bar(float max_width) {
         else if (name == "bar:redo") redo();
         else if (name == "bar:save") save();
     };
+    if (in_popup) {
+        for (const auto& item : items) draw_item(item, true);
+        return;
+    }
     draw_item(items.front(), false);
     if (compact) {
         ImGui::SameLine(0.0f, kBarGap);
         if (sternbild::key_button("", "More")) ImGui::OpenPopup("Builder actions");
+        draw_->item("bar:more", ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
         if (ImGui::BeginPopup("Builder actions")) {
             for (size_t i = 1; i < items.size(); ++i) draw_item(items[i], true);
             ImGui::EndPopup();

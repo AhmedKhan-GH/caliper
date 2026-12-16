@@ -71,6 +71,17 @@ namespace {
 // open blueprint has unsaved changes.
 constexpr const char* kBrowserLabel = "Open in browser";
 constexpr const char* kNewInstrumentLabel = "New Instrument";
+#ifdef __APPLE__
+constexpr const char* kNewInstrumentKey = "F3";
+#else
+constexpr const char* kNewInstrumentKey = "";
+#endif
+constexpr const char* kCommandPrompt = "\xe2\x80\xba";
+constexpr float kCommandWidth = 240.0f;
+
+bool any_popup_open() {
+    return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
 constexpr const char* kRunAgainLabel = "Run Again";
 constexpr const char* kBrowserNote = "the browser shows the saved instrument";
 
@@ -887,20 +898,32 @@ struct BlueprintPage::Impl {
                 + (make ? sternbild::key_button_width(kNewInstrumentLabel) + gap : 0.0f)
                 + (show_run_again ? sternbild::solid_button_size(kRunAgainLabel).x + gap : 0.0f);
             const float builder_width = show_builder ? BuilderPane::compact_bar_width() + 2.0f * gap : 0.0f;
-            const bool compact = end - ImGui::GetCursorPosX() < actions_width + builder_width;
-            const float right = end - (compact ? sternbild::key_button_width("Actions") : actions_width);
+            const float overflow_width = sternbild::key_button_width("Actions");
+            float command_prefix = 0.0f;
+            if (command_open) {
+                ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::mono);
+                command_prefix = ImGui::CalcTextSize(kCommandPrompt).x + 2.0f * gap + 1.0f;
+                ImGui::PopFont();
+            }
+            const float room = end - ImGui::GetCursorPosX();
+            const float command_space = command_open ? command_prefix + kCommandWidth + gap : 0.0f;
+            const bool compact = room < actions_width + builder_width + command_space;
+            const bool merge_builder = show_builder && compact &&
+                room < overflow_width + builder_width + command_space;
+            const float builder_space = merge_builder ? 0.0f : builder_width;
+            const float right = end - (compact ? overflow_width : actions_width);
             const char* name = has_blueprint ? title.c_str() : project_name.c_str();
-            if (!command_open && ImGui::GetCursorPosX() + ImGui::CalcTextSize(name).x + 3.0f * gap < right - builder_width) {
+            if (!command_open && ImGui::GetCursorPosX() + ImGui::CalcTextSize(name).x + 3.0f * gap < right - builder_space) {
                 ImGui::Separator();
                 ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::secondary);
                 ImGui::TextUnformatted(name);
                 ImGui::PopStyleColor();
             }
             if (command_open) {
-                const float room = right - builder_width - ImGui::GetCursorPosX() - 3.0f * gap;
-                draw_command_input(std::clamp(room, 1.0f, 240.0f));
+                const float width = right - builder_space - ImGui::GetCursorPosX() - command_prefix - gap;
+                draw_command_input(std::clamp(width, 1.0f, kCommandWidth));
             }
-            if (show_builder) {
+            if (show_builder && !merge_builder) {
                 ImGui::Separator();
                 builder->page_bar(right - ImGui::GetCursorPosX() - gap);
             }
@@ -916,7 +939,7 @@ struct BlueprintPage::Impl {
                     items["page:run-again"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                 }
                 if (make) {
-                    if (sternbild::key_button("F3", kNewInstrumentLabel)) {
+                    if (sternbild::key_button(kNewInstrumentKey, kNewInstrumentLabel)) {
                         if (in_popup) ImGui::CloseCurrentPopup();
                         new_instrument();
                     }
@@ -937,23 +960,33 @@ struct BlueprintPage::Impl {
                     browser_rect[2] = b.x - a.x;
                     browser_rect[3] = b.y - a.y;
                 }
-                if (chat && chat->draw_toggle() && in_popup) ImGui::CloseCurrentPopup();
+                if (chat) {
+                    if (chat->draw_toggle() && in_popup) ImGui::CloseCurrentPopup();
+                    items["page:chat"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                }
                 if (sternbild::key_button(key, "Command")) {
                     if (in_popup) ImGui::CloseCurrentPopup();
                     *command_key = true;
                 }
+                items["page:command"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
             };
 
             if (compact) {
                 browser_rect[2] = browser_rect[3] = 0.0f;
                 if (sternbild::key_button("", "Actions")) ImGui::OpenPopup("Page actions");
+                items["page:actions"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
                 if (ImGui::BeginPopup("Page actions")) {
+                    if (merge_builder) {
+                        builder->page_bar(0.0f, true);
+                        ImGui::Separator();
+                    }
                     draw_actions(true);
                     ImGui::EndPopup();
                 }
             } else {
                 draw_actions(false);
             }
+            if (merge_builder && !ImGui::IsPopupOpen("Page actions")) builder->clear_page_bar_items();
             ImGui::EndMainMenuBar();
         }
         // The status bar: the machine, then the page's facts.
@@ -993,7 +1026,7 @@ struct BlueprintPage::Impl {
         ImGui::Separator();
         ImGui::PushFont(sternbild::fonts().mono, sternbild::font_size::mono);
         ImGui::PushStyleColor(ImGuiCol_Text, sternbild::col::bronze);
-        ImGui::TextUnformatted("\xe2\x80\xba");   // ›
+        ImGui::TextUnformatted(kCommandPrompt);
         ImGui::PopStyleColor();
         ImGui::PopFont();
         ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32_BLACK_TRANS);
@@ -1018,6 +1051,7 @@ struct BlueprintPage::Impl {
             command_focus = false;
         }
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        items["page:command-input"] = ImRect(a, b);
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, b.y - 1.0f), b,
                                                   ImGui::IsItemActive() ? sternbild::accent().focus
                                                                         : sternbild::col::rule);
@@ -1046,6 +1080,7 @@ struct BlueprintPage::Impl {
         ImGui::SetCursorScreenPos(ImVec2(std::floor(area.Min.x + (area.GetWidth() - button.x) * 0.5f),
                                          top + text.y + sternbild::metric::gap));
         if (sternbild::solid_button(kNewInstrumentLabel)) new_instrument();
+        sternbild::item_help(kNewInstrumentKey);
         items["empty:new-instrument"] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
         ImGui::PopFont();
     }
@@ -1508,7 +1543,9 @@ bool BlueprintPage::enter_file(AppSession& session, const std::string& blueprint
     return true;
 }
 
-BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape, SavePrompt* prompt) {
+BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape,
+                                          SavePrompt* prompt, bool popup_open_prev) {
+    const bool popup_at_start = popup_open_prev || any_popup_open();
     Impl& im = *impl_;
     im.bind(session);
     im.apply_pending_ollama(session);
@@ -1532,25 +1569,29 @@ BlueprintPage::Result BlueprintPage::draw(AppSession& session, const char* rende
         if (tabs.action) prompt->instruments.act(*tabs.action, tabs.action_id, *prompt);
         if (tabs.new_instrument && im.new_instrument) im.new_instrument();
     }
-    // F3 New Instrument, unless a text field has the keyboard or a popup is open.
-    if (im.new_instrument && !im.from_file && ImGui::IsKeyPressed(ImGuiKey_F3, false) &&
-        !ImGui::GetIO().WantTextInput &&
-        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
-        im.new_instrument();
     im.draw_blueprint();
     im.apply_pending_ollama(session);
+    const bool popup_takes_keys = popup_at_start || any_popup_open();
+#ifdef __APPLE__
+    // F3 also invokes the macOS File menu's New Instrument command.
+    if (!popup_takes_keys && im.new_instrument && !im.from_file &&
+        !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F3, false))
+        im.new_instrument();
+#endif
     // ⌘K and Escape (blueprint_key_action). ImGuiMod_Ctrl is the Command key on
     // macOS, as on the landing screen; the page bar's ⌘K Command is the same
     // key. An open inline prompt, and then the page's command input, take
     // Escape first, also while their input has the keyboard. Then the page
     // clears the panel selection or focus.
-    const bool command_key = clicked_command || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K);
-    if (!im.widget_open() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) &&
+    const bool command_key = clicked_command ||
+        (!popup_takes_keys && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K));
+    if (!im.widget_open() && !popup_takes_keys &&
         ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F)) {
         im.command_open = true;
         im.command_focus = true;
     }
-    const bool esc_key = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    escape = escape && !popup_takes_keys;
+    const bool esc_key = !popup_takes_keys && ImGui::IsKeyPressed(ImGuiKey_Escape, false);
     if (im.widget_open() && esc_key) {
         im.widget->surface().escape();
         escape = false;
@@ -1930,7 +1971,7 @@ std::string BlueprintPage::open_title(AppSession&) { return {}; }
 bool BlueprintPage::has_unsaved_blueprint(AppSession&) { return false; }
 bool BlueprintPage::importing() const { return false; }
 void BlueprintPage::enter(AppSession&) {}
-BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool, SavePrompt*) { return {}; }
+BlueprintPage::Result BlueprintPage::draw(AppSession&, const char*, JobsTray*, bool, SavePrompt*, bool) { return {}; }
 void BlueprintPage::set_seams(Seams) {}
 bool BlueprintPage::build_mode() const { return false; }
 void BlueprintPage::set_build_mode(bool) {}

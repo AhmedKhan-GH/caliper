@@ -165,7 +165,9 @@ public:
     bool enter_file(AppSession& session, const std::string& blueprint_path, std::string* error);
     // One frame of the page, inside an ImGui frame the caller opened.
     // `escape`: Escape was pressed and nothing else of the app takes it.
-    Result draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape = false, SavePrompt* prompt = nullptr);
+    // ImGui can close a popup before draw(), so include the previous frame's state.
+    Result draw(AppSession& session, const char* renderer_name, JobsTray* tray, bool escape = false,
+                SavePrompt* prompt = nullptr, bool popup_open_prev = false);
 
     // After all page and overlay inputs have taken focus, apply a tab click.
     void finish_tab_input(AppSession& session, SavePrompt& prompt);

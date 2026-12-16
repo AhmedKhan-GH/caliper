@@ -641,8 +641,8 @@ public:
 
         // CALIPER_CHROMELESS=1, for recordings: the instrument page draws
         // neither its page bar nor its status bar, so the dock space and the
-        // instrument's windows fill the whole window. The landing and the live
-        // page keep their bars.
+        // instrument's windows fill the whole window. Esc goes Home from
+        // this mode. The landing and live pages keep their bars.
         if (const char* c = std::getenv(caliper_env::kChromeless))
             chromeless_ = std::strcmp(c, "1") == 0;
 
@@ -1048,10 +1048,14 @@ public:
                     if (page_t0 < 0) page_t0 = glfwGetTime();
                     if (!fired && glfwGetTime() - page_t0 >= std::atof(ha)) go_back = fired = true;
                 }
-                if (blueprint_page_->draw(*session_, renderer_->name(), &jobs_tray_, blueprint_escape_pressed(), &save_prompt_).home || go_back)
+                if (blueprint_page_->draw(*session_, renderer_->name(), &jobs_tray_, blueprint_escape_pressed(),
+                                          &save_prompt_, popup_open_prev_).home || go_back)
                     pending_blueprint_home_ = true;
             } else if (page_ == AppPage::Instrument) {
-                bool go_back = false;
+                // The chromeless page has no Home button. A running instrument
+                // can still reserve Escape for its own interaction.
+                const auto* process = loader_->at(active_instrument_).process.get();
+                bool go_back = chromeless_ && (!process || !process->captures_escape()) && blueprint_escape_pressed();
 
                 // Dev hook: CALIPER_HOME_AFTER=<sec> forces Home once, N sec
                 // after the instrument page opened — reproduces "click Home
@@ -3530,10 +3534,12 @@ private:
                     if (!compact && end - chat_width > ImGui::GetCursorPosX())
                         ImGui::SetCursorPosX(end - chat_width);
                     if (chat_->draw_toggle() && in_popup) ImGui::CloseCurrentPopup();
+                    if (blueprint_ui_) blueprint_ui_->remember_page_item("page:chat");
                 }
             };
             if (compact && ImGui::GetCursorPosX() + chat_width + demo_width > end) {
                 if (sternbild::key_button("", "Actions")) ImGui::OpenPopup("Live actions");
+                if (blueprint_ui_) blueprint_ui_->remember_page_item("page:actions");
                 if (ImGui::BeginPopup("Live actions")) {
                     draw_actions(true);
                     ImGui::EndPopup();
