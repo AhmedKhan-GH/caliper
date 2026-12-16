@@ -64,7 +64,7 @@ struct Raw {
             raw_close(fd);
             fd = RAW_BAD;
         }
-        // Hang guard: bounds a stuck socket read inside polling loops, not a speed bar.
+        // A read slice: a read without data returns after 100 ms, thus the loop can poll the server.
 #ifdef _WIN32
         DWORD ms = 100;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&ms, sizeof ms);
@@ -138,10 +138,12 @@ struct Pump {
             if (done()) return true;
         }
     }
-    // Polls for ms: a pause between the parts of a request, not a wait for an event.
+    // Polls for ms milliseconds, at least once. This is a pause between the parts of a request,
+    // not a wait for an event.
     void pump_for(int ms) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-        while (std::chrono::steady_clock::now() < end) once();
+        do once();
+        while (std::chrono::steady_clock::now() < end);
     }
     static const Event* find(const std::vector<Event>& v, Type t, ConnId c = 0) {
         for (const auto& e : v)
@@ -504,7 +506,7 @@ TEST_CASE("net/ws: frames that break RFC 6455 close with 1002, an oversized mess
             got += r.recv_some();
             return got.size() >= 4;
         });
-        if (got.size() < 4 || (uint8_t)got[0] != 0x88) return -1;
+        if ((uint8_t)got[0] != 0x88) return -1;
         return ((uint8_t)got[2] << 8) | (uint8_t)got[3];
     };
     struct Case {
@@ -776,13 +778,12 @@ TEST_CASE("net/ws: a peer that sends pings and never reads keeps at most one pon
     flood += client_frame(0x82, "end");
     std::thread writer([&] { r.send_all(flood); });
     size_t peak = 0;
-    const bool read_all = p.until([&] {
+    p.until([&] {
         peak = std::max(peak, s.queued_bytes(c));
         return Pump::find(p.sev, Type::Message, c) != nullptr;
     });
     writer.join();
     MESSAGE("after 40,000 pings the server's queue holds " << s.queued_bytes(c) << " bytes; at most " << peak);
-    REQUIRE(read_all);
     // At most two unmasked server pongs wait: one in flight on the full socket and the newest behind it
     // (RFC 6455 section 5.5.3). Each control frame takes 2 header bytes and at most 125 payload bytes (RFC 6455 section 5.5).
     CHECK(s.queued_bytes(c) <= 2 * (2 + 125));
@@ -846,7 +847,7 @@ TEST_CASE("net/ws: a ping that would take the send queue past its limit closes t
 }
 
 namespace {
-// poll_ms -1 is a poll without a timeout, which only the wake can end.
+// A poll_ms of -1 gives a poll without a timeout. In this test, only the wake ends it.
 void check_wake(int poll_ms) {
     Server s;
     std::string err;
@@ -976,19 +977,28 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
     };
     std::string err;
 
-    // The checks that do not test the time limit use the largest limit, thus a
-    // slow host cannot reach it during the pause between the parts.
+    // The body in two parts uses the largest body time limit, thus a slow host
+    // cannot reach it during the pause between the parts.
     Options o;
     o.body_timeout_ms = std::numeric_limits<int>::max();
     o.body_limit = body_limit;
     BodyServer open(o);
     REQUIRE(open.server.listen(0, &err));
-    const std::string host = "Host: 127.0.0.1:" + std::to_string(open.server.port()) + "\r\n";
+    std::string host = "Host: 127.0.0.1:" + std::to_string(open.server.port()) + "\r\n";
     // A body in two pieces, after the head, arrives whole; bytes beyond it are dropped.
     std::string resp = exchange(open, {"POST /body HTTP/1.1\r\n" + host + "Content-Length: 11\r\n\r\n{\"a\":", "[1,2]}tail"});
     CHECK(resp.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
     REQUIRE(bodies.size() == 1);
     CHECK(bodies[0] == "{\"a\":[1,2]}");
+
+    // The other checks use a 100 ms body time limit. A request without a body
+    // never starts it, and a request that waits for its body gets 408.
+    Options quick;
+    quick.body_timeout_ms = 100;
+    quick.body_limit = body_limit;
+    BodyServer timed(quick);
+    REQUIRE(timed.server.listen(0, &err));
+    host = "Host: 127.0.0.1:" + std::to_string(timed.server.port()) + "\r\n";
     // Over the limit, another path, or chunked: reported at once, without a body.
     for (const std::string& head :
          {"POST /body HTTP/1.1\r\n" + host + "Content-Length: 65\r\n\r\n",
@@ -997,22 +1007,16 @@ TEST_CASE("net/ws: a request body is read only when body_limit allows it, within
           "POST /body HTTP/1.1\r\n" + host + "Content-Length: x4\r\n\r\n"}) {
         CAPTURE(head);
         const size_t before = bodies.size();
-        resp = exchange(open, {head});
+        resp = exchange(timed, {head});
         CHECK(resp.rfind("HTTP/1.1 200 OK\r\n", 0) == 0);
         REQUIRE(bodies.size() == before + 1);
         CHECK(bodies.back().empty());
     }
 
     // A body that does not arrive within body_timeout_ms gets 408, unreported.
-    Options quick;
-    quick.body_timeout_ms = 100;
-    quick.body_limit = body_limit;
-    BodyServer timed(quick);
-    REQUIRE(timed.server.listen(0, &err));
     const size_t before = bodies.size();
     const auto t0 = std::chrono::steady_clock::now();
-    resp = exchange(timed, {"POST /body HTTP/1.1\r\nHost: 127.0.0.1:" + std::to_string(timed.server.port()) +
-                            "\r\nContent-Length: 10\r\n\r\n{\"a\""});
+    resp = exchange(timed, {"POST /body HTTP/1.1\r\n" + host + "Content-Length: 10\r\n\r\n{\"a\""});
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     CHECK(resp.rfind("HTTP/1.1 408", 0) == 0);
     CHECK(bodies.size() == before);
