@@ -1185,6 +1185,7 @@ def test_viewer_resets_in_the_middle_of_a_frame(server, monkeypatch):
             signal.sendall(b"J")
 
         viewer.send(w.Hello("viewer"))
+        assert isinstance(viewer.next(), w.Welcome)
         viewer.expect(lambda m: isinstance(m, w.Views) and m.session == server.session, "attached VIEWS")
         caliper.show(tensor, name=name, rate=0)  # The first call registers the offer.
         viewer.expect(lambda m: isinstance(m, w.Views) and any(
