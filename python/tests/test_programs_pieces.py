@@ -819,10 +819,14 @@ CAPS = [w.CAP_CONTROLS, w.CAP_SELECTION, w.CAP_PROGRAMS]
 
 @asynccontextmanager
 async def _viewer(server, caps):
-    async with connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
-                       open_timeout=None, close_timeout=None) as ws:
+    ws = await connect(server.stream_url, max_size=None, compression=None, ping_interval=None,
+                       open_timeout=None, close_timeout=None)
+    try:
         await ws.send(w.encode(w.Hello("viewer", caps, {"name": "test", "version": "0"})))
         yield ws
+    finally:
+        ws.transport.abort()
+        await ws.wait_closed()
 
 
 async def _collect(ws, frames, until):

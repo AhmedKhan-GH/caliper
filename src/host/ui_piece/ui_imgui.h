@@ -336,6 +336,7 @@ public:
 
 private:
     friend class UiPieceContextScope;
+    friend class UiLivePanel;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
