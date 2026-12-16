@@ -37,7 +37,7 @@ Caliper App includes MNIST. The app starts a PyTorch run and shows the output of
 
 You can also select **Launch MNIST** under **Projects**. If **Install Examples** appears in place of **Launch**, select it and wait for the installation to finish.
 
-Use the tabs in the MNIST workspace to switch instruments. Each tab uses the same run. For a CUDA run on another computer, see [Desktop MNIST Demo Over SSH](../python/stream-links.md#desktop-mnist-demo-over-ssh).
+Use the tabs in the MNIST workspace to switch instruments. Each tab uses the same run. The [Linux desktop candidate](../introduction/installation.md#linux-desktop-candidate) uses these tabs for a local CUDA run. For a CUDA run on another computer, see [Desktop MNIST Demo Over SSH](../python/stream-links.md#desktop-mnist-demo-over-ssh).
 
 Home shows one question for each instrument. The instrument shows its question and a short instruction while it waits for data.
 

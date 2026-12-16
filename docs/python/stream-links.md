@@ -75,11 +75,11 @@ The viewer subscribes to every view with its default data view. If the script st
 
 ## Desktop MNIST Demo Over SSH
 
-The Mac displays the bundled MNIST project. The Spark trains the model on CUDA and uses Vulkan for the instrument programs. The instruments send evaluation requests to the same model, even after the last step.
+Caliper App on the Mac displays the bundled MNIST project. The NVIDIA DGX Spark trains the model on CUDA and uses Vulkan for GPU programs. The same GPU must support both. The instruments can request results from the model after the last training step.
 
-Use the same Caliper version on both computers. Install [the Linux CUDA producer](../introduction/installation.md#linux-cuda-producer) without `--demos mnist`. The wheel must include `caliper._producer`. CUDA and Vulkan must use the same GPU.
+Use the same Caliper version on both computers. Install Caliper App and the **caliper Command** on the Mac. See [First-Launch Setup](../introduction/installation.md#first-launch-setup). On the Spark, install the [Linux CUDA producer](../introduction/installation.md#linux-cuda-producer) without `--demos mnist`. The producer wheel must include `caliper._producer`.
 
-In a private terminal on the Spark, start the producer with the desktop demo settings. The private run directory holds the checkpoints and stream link. The pace gives you time to use the controls during the run.
+Start the producer in a private terminal on the Spark. The run directory holds the checkpoints and stream link. Keep the link and the terminal output private.
 
 ```sh
 (
@@ -115,7 +115,7 @@ On the Live page, select **Open MNIST Demo**. The button appears when the stream
 
 Select **Home**, then **Projects**. While the run is active, **Current Run** shows the remote status, checkpoint, and available batch metrics. Select **Reopen Instrument** or **Reopen Workspace** to return to the same instrument.
 
-Select **Decision Boundary** to inspect a transition between digits. Start a scan in **Digit Occlusion** and **Spatial Robustness**. In **Stroke Evidence**, draw a digit or select a sample. The Spark evaluates your input at the current model step.
+Use the [MNIST instrument tabs](../examples/mnist.md#built-in-demo) to inspect the remote model. For example, select **Decision Boundary**. Change **Blend alpha** to request class scores for a different input. The Spark evaluates the input, and Caliper App shows the reply.
 
 The producer holds the model at step 400 for further evaluation. Close the app, then press Control-C in the producer and tunnel terminals. Remove the private run directory when you no longer need its checkpoints.
 

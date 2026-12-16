@@ -4,7 +4,9 @@ kind: procedure
 
 # Installation
 
-This page covers packaged installation on Apple Silicon macOS and the CUDA producer on Linux aarch64. It also covers optional Python features, demo setup, removal, and source builds. Caliper includes two main parts:
+Caliper App has a package for Apple Silicon macOS. Linux aarch64 can run a CUDA training producer. The [Linux desktop package](#linux-desktop-candidate) is pending.
+
+Caliper includes two main parts:
 
 1. **Caliper App** provides the native desktop application and **Caliper CLI**, which also serves **Caliper Web** through `caliper serve`.
 2. User scripts import **Caliper Py** (`caliper`) to publish live tensors. When Caliper Py prepares a CUDA snapshot, the training thread can wait for copies to the CPU.
@@ -76,6 +78,32 @@ sh /Applications/Caliper.app/Contents/Resources/install.sh --runtime-only --demo
 | **Caliper CLI** | `~/.local/bin/caliper` | `<prefix>/bin/caliper` | Symlink to `Caliper.app/Contents/MacOS/caliper`, plus an idempotent `PATH` block in `~/.zprofile` when needed. |
 | **Private Python Environment** | `~/Library/Application Support/Caliper/venv/` | `<prefix>/share/caliper/venv/` | Managed virtual environment for Python 3.12 built with `uv` (`~/Library/Application Support/Caliper/bin/uv`). Holds Caliper Py (with native extensions and WebAssembly views) and pinned dependencies for Caliper AI. |
 
+## Linux Desktop Candidate
+
+The Linux desktop installer and local MNIST path are pending [PR #487](https://github.com/sternbild-org/caliper/pull/487). The steps below apply to the candidate package.
+
+Use Linux aarch64 on an NVIDIA GB10 with an Xorg desktop session. The NVIDIA driver must support CUDA 13.2 and Vulkan. The Vulkan device must support host memory import and Xorg presentation.
+
+1. Extract the candidate archive (`Caliper-<version>-linux-aarch64.tar.gz`).
+2. Open a terminal in the extracted folder. Use a writable prefix and run the installer.
+
+    ```sh
+    sh install.sh --prefix "$HOME/.local" --demos mnist
+    ```
+
+3. Start Caliper from the Xorg session.
+
+    ```sh
+    "$HOME/.local/bin/caliper"
+    ```
+
+4. On **Home**, select **Demos**, then **MNIST**. Select **Launch** in the inspector.
+5. Check the model output in [Class Separation](../examples/mnist.md#class-separation). Use the other instrument tabs to inspect the same run.
+
+The installer puts the app and command tools in the `bin` folder of the prefix. The private Python 3.12 environment is in `share/caliper/venv` under that prefix. The `--demos mnist` option installs CUDA builds of PyTorch and TorchVision. The first run downloads MNIST if the local data is absent.
+
+To upgrade, close Caliper. Extract the new archive into a separate folder. Run the installer from that folder with the same prefix.
+
 ## Linux CUDA Producer
 
 On an NVIDIA DGX Spark, use DGX OS with its CUDA toolkit and driver. Install `uv`, Rust, and the build packages in [Linux Training Build](../development/setup-and-build.md#linux-training-build). Use a Caliper source checkout that contains this installer. On a fresh checkout, run `./init-submodules.sh` to prepare the submodules. The installer needs access to the build sources, Python package indexes, and the `uv` Python downloads.
@@ -88,7 +116,7 @@ sh scripts/install.sh --linux-producer --prefix "$HOME/.local/caliper-producer" 
 
 The installer builds the Caliper Py wheel with `caliper._netio`. It installs the wheel and the CUDA 13.2 builds of Torch 2.15.0 and TorchVision 0.29.1 in a private Python 3.12 environment. On Linux, `--demos mnist` starts the producer only after installation succeeds. For installation alone, omit `--demos mnist`.
 
-The example uses Caliper Py to send views to the Mac. Caliper C++ and a Linux viewer are unnecessary. The wheel includes Caliper Web's JavaScript bundles. Caliper Web uses its TypeScript views when the optional WebAssembly files are absent.
+The producer streams views to the Mac without the Linux desktop package. For all five instrument tabs, follow [Desktop MNIST Demo Over SSH](../python/stream-links.md#desktop-mnist-demo-over-ssh). The steps below connect to the stream from the installer.
 
 ### CUDA MNIST Producer
 
