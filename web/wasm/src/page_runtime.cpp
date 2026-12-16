@@ -287,13 +287,12 @@ void draw_close_button(Page& p, const caliper_host::BlueprintPanelFrame& frame) 
 
 // The runtime's notices follow the app's: a refusal shows as the panel's notice, and a notice that
 // the app cleared is cleared with a success.
-void sync_notices(Page& p) {
+void sync_notices(Page& p, const std::map<std::string, cb::SnapshotNotice>& now) {
     const std::uint64_t gen = p.runtime.blueprint_generation();
-    const auto& now = p.mirror.notices();
     for (const auto& [panel, n] : now) {
         const auto it = p.notices.find(panel);
         if (it != p.notices.end() && it->second.command == n.command && it->second.error.code == n.error.code &&
-            it->second.error.message == n.error.message)
+            it->second.error.message == n.error.message && it->second.error.where == n.error.where)
             continue;
         p.runtime.note_command_result(panel, n.command, cb::CommandResult::failure("", n.error), gen);
     }
@@ -491,6 +490,8 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
     }
     const bool had_blueprint = p.mirror.blueprint().has_value();
     const bool was_open = p.mirror.open_in_app();
+    const bool notice_scope_changed = p.mirror.instrument() != decoded.snapshot.instrument ||
+        was_open != decoded.snapshot.open_in_app || (decoded.snapshot.frame && decoded.snapshot.frame->run != p.mirror.history().run());
     auto audio = decoded.snapshot.frame ? std::move(decoded.snapshot.frame->audio_sources)
                                         : std::map<std::string, cb::PanelAudioSources>{};
     const caliper_host::BlueprintMirror::Applied applied = p.mirror.apply(std::move(decoded.snapshot));
@@ -500,6 +501,8 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
     }
     p.answer = "ok";
     p.connection = Connection::connected;
+    // Retire the old notices before replay, even when the next frame has the same refusal.
+    if (notice_scope_changed || applied.blueprint || applied.reload_pieces) sync_notices(p, {});
     if (applied.reload_pieces) p.runtime.clear_blueprint();
     if (applied.blueprint) {
         ++p.blueprints;
@@ -514,7 +517,6 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         p.runtime.clear_layout_override();
     }
     if (applied.blueprint || applied.reload_pieces) {
-        p.notices.clear();
         const auto& blueprint = p.mirror.blueprint();
         if (blueprint) p.runtime.set_blueprint(*blueprint);
         else p.runtime.clear_blueprint();
@@ -524,7 +526,7 @@ bool page_runtime_apply(const std::string& envelope_json, std::string* why) {
         p.runtime.reset_data_scope();
     }
     if (applied.frame) ++p.frames_applied;
-    if (applied.frame || applied.reload_pieces) sync_notices(p);
+    if (applied.frame || applied.reload_pieces) sync_notices(p, p.mirror.notices());
     if (caliper_audio::enabled() && (applied.frame || was_open != p.mirror.open_in_app()))
         p.audio.bind(audio);
     p.last_decode_ms = t1 - t0;
