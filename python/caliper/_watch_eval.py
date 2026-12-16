@@ -7,9 +7,11 @@ import itertools
 import struct
 import sys
 import threading
+from time import monotonic_ns
 from typing import Any
 
 from . import _interpret_protocol as protocol
+from . import _load_log
 from ._codes_gen import (
     INTERPRET_BAD_REQUEST,
     INTERPRET_BUSY,
@@ -97,10 +99,10 @@ def _first_float_tensor(obj):
     return None
 
 
-def _compute_probs_and_prediction(out_f32):
+def _compute_probs_and_prediction(out_f32, trace_id=None):
     import torch
     if out_f32.ndim >= 1 and out_f32.shape[-1] > 1:
-        is_prob = _is_probability(out_f32)
+        is_prob = _is_probability(out_f32, trace_id, "pen.sync.full")
         probs = (out_f32.clamp(0.0, 1.0) if is_prob else torch.softmax(out_f32, dim=-1)).contiguous()
         if not bool(torch.isfinite(probs).all()):
             return probs, None
@@ -118,16 +120,25 @@ def _compute_probs_and_prediction(out_f32):
     return None, None
 
 
-def _is_probability(out_f32) -> bool:
+def _is_probability(out_f32, trace_id, stage) -> bool:
     """The probability test of ``_compute_probs_and_prediction``: non-negative rows that sum to 1."""
-    return bool((out_f32 >= 0).all() and (out_f32.sum(dim=-1) - 1.0).abs().max() < 1e-3)
+    check = (out_f32 >= 0).all()
+    if trace_id and out_f32.device.type == "mps":
+        # The existing first scalar read waits for the forward and reduction.
+        # Measure its host wait without inserting a device barrier.
+        start = monotonic_ns()
+        nonnegative = bool(check)
+        _load_log.record(stage, trace_id, start)
+    else:
+        nonnegative = check
+    return bool((out_f32.sum(dim=-1) - 1.0).abs().max() < 1e-3 if nonnegative else check)
 
 
-def _log_probabilities(out_f32):
+def _log_probabilities(out_f32, trace_id=None):
     """Log-probabilities of a ``[rows, classes]`` output: ``log_softmax`` of scores, or the log of
     probabilities floored at the smallest normal float32."""
     import torch
-    if out_f32.shape[-1] > 1 and _is_probability(out_f32):
+    if out_f32.shape[-1] > 1 and _is_probability(out_f32, trace_id, "pen.sync.occlusion"):
         return torch.log(out_f32.clamp_min(FLOAT32_MIN_NORMAL))
     return torch.log_softmax(out_f32, dim=-1)
 
@@ -397,9 +408,12 @@ class WatchEvalService:
 
     def submit(self, metadata, reply, *, acknowledge=None, section=None):
         """Accept one ``run.eval`` request, coalescing to the newest input payload of its key."""
+        received = monotonic_ns() if _load_log.enabled else None
         if not protocol.request(metadata, section=section) or metadata["method"] != protocol.EVAL_METHOD:
             raise Refused(INTERPRET_BAD_REQUEST, "Invalid model evaluation request.")
         params = deepcopy(metadata["params"])
+        if received is not None and protocol.is_full_occlusion_request(metadata):
+            _load_log.record("pen.receive", params["eval_id"], received)
         key = params.get("key", "")
         scoped = "eval_id" in params
         lane = (scoped, key)
@@ -591,7 +605,11 @@ class WatchEvalService:
                 if views:
                     self._check_view_room(views[0], coming + list(views[1:]))
                     coming.extend(views)
+                start = monotonic_ns() if _load_log.enabled else None
                 result, publication = self._evaluate(item.params, step_num, section=item.section)
+                if (start is not None and "expand" in item.params
+                        and item.params.get("reply") == protocol.EVAL_REPLY_FULL):
+                    _load_log.record("pen.checkpoint", result["eval_id"], start, result["step"])
                 if not protocol.bounded(result):
                     raise Refused(
                         INTERPRET_RESULT_LIMIT,
@@ -741,17 +759,21 @@ class WatchEvalService:
             return self._evaluate_scores(x, options, step_num)
         return self._evaluate_full(x, options, step_num)
 
-    def _score_forward(self, x, expansion):
+    def _score_forward(self, x, expansion, trace_id=None):
         from . import _eval_expand
 
         batch = _eval_expand.expand(x, expansion)
+        if trace_id:
+            start = monotonic_ns()
         out = _first_float_tensor(self._model(batch))
+        if trace_id:
+            _load_log.record("pen.occlusion", trace_id, start)
         if out is None or out.ndim != 2 or out.shape[0] != batch.shape[0] or out.shape[1] < 1:
             raise Refused(
                 INTERPRET_BAD_REQUEST,
                 "A scores reply needs a model output of shape [rows, classes].",
             )
-        return batch, out, _log_probabilities(out.detach().float())
+        return batch, out, _log_probabilities(out.detach().float(), trace_id)
 
     def _evaluate_scores(self, x, options: dict, step_num) -> tuple[dict, tuple]:
         """The scores reply publishes one table in ``eval.reply`` or ``eval.reply.<key>``."""
@@ -781,11 +803,15 @@ class WatchEvalService:
 
         eval_id = options["eval_id"]
         view = protocol.reply_view(options["key"], owned=True)
+        # Include header construction, allocation and the device-to-CPU copies.
+        start = monotonic_ns() if _load_log.enabled and single and options["expand"] is not None else None
         try:
             frame = pack_evaluation(eval_id, result["step"], tensors, single=single,
                                     parent=options.get("parent_eval_id"))
         except ValueError as error:
             raise Refused(INTERPRET_RESULT_LIMIT, str(error)) from error
+        if start is not None:
+            _load_log.record("pen.copy", eval_id, start, result["step"])
         views = [view]
         if single:
             views.append(f"{protocol.EVAL_OWNED_SINGLE_VIEW}.{options['key']}")
@@ -798,8 +824,9 @@ class WatchEvalService:
         if out.ndim != 2 or out.shape[0] != 1:
             raise Refused(INTERPRET_BAD_REQUEST, "Full occlusion needs one row of class scores.")
         original = _log_probabilities(out)
+        trace_id = options["eval_id"] if _load_log.enabled else None
         with _isolated(self._model, x.device):
-            _, _, expanded = self._score_forward(x, options["expand"])
+            _, _, expanded = self._score_forward(x, options["expand"], trace_id)
         if expanded.shape[1] != original.shape[1]:
             raise Refused(INTERPRET_BAD_REQUEST, "The occlusion batch changed the class count.")
         # Use the original forward for row zero, as for the full classification.
@@ -813,6 +840,7 @@ class WatchEvalService:
         from . import _publish
 
         occlusion_input = x.clone() if options["expand"] is not None else None
+        trace_id = options["eval_id"] if _load_log.enabled and occlusion_input is not None else None
         captured: dict[str, Any] = {}
         temp_handles = []
 
@@ -827,7 +855,11 @@ class WatchEvalService:
             with _isolated(self._model, x.device):
                 for label, mod, _ in self._modules:
                     temp_handles.append(mod.register_forward_hook(_make_hook(label)))
+                if trace_id:
+                    start = monotonic_ns()
                 raw_out = self._model(x)
+                if trace_id:
+                    _load_log.record("pen.full", trace_id, start, step_num)
         finally:
             for handle in temp_handles:
                 handle.remove()
@@ -841,7 +873,7 @@ class WatchEvalService:
 
         x_f32 = x.detach().float().contiguous()
         out_f32 = out.detach().float().contiguous()
-        probs_f32, prediction = _compute_probs_and_prediction(out_f32)
+        probs_f32, prediction = _compute_probs_and_prediction(out_f32, trace_id)
         step_val = self._step_value(step_num)
 
         show_items: list[tuple[str, Any, dict]] = []
