@@ -117,9 +117,15 @@ if(APPLE)
 endif()
 install(TARGETS _netio LIBRARY DESTINATION caliper COMPONENT python)
 
-# The viewer process ships inside the wheel as caliper/bin/caliper-viewer.
+# Install the viewer as caliper/bin/caliper-viewer when available.
 if(TARGET caliper-viewer)
     install(TARGETS caliper-viewer RUNTIME DESTINATION caliper/bin COMPONENT python)
+elseif(SKBUILD AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CALIPER_VIEWER_EXECUTABLE "" CACHE FILEPATH "Path to the native Linux caliper-viewer executable for the wheel")
+    if(CALIPER_VIEWER_EXECUTABLE)
+        install(PROGRAMS "${CALIPER_VIEWER_EXECUTABLE}"
+            DESTINATION caliper/bin RENAME caliper-viewer COMPONENT python)
+    endif()
 endif()
 
 # The widget agent sidecar (caliper[agent]) ships the command table and widget scope

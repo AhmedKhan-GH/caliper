@@ -11,7 +11,13 @@ Caliper App and Caliper Viewer (`caliper-viewer`) attach to a live session or a 
 
 The native Linux desktop build includes `caliper-viewer` when it has the Vulkan desktop backend. The viewer uses a CUDA device and the Vulkan device that matches it. Run `caliper-viewer` on a desktop to open the session list. Pass `--session` or `--url` to attach at startup. Use `--headless` with either attach option to run the offscreen canvas without a display server.
 
-The Python install component of a desktop build puts the viewer in `caliper/bin/caliper-viewer`.
+The Python install component of a desktop build puts the viewer in `caliper/bin/caliper-viewer`. The Linux desktop wheel uses the same path. After the native build, run this command from the repository root. Adjust the executable path to match your native build directory. The desktop wheel uses a separate build directory because CMake keeps the executable path in its cache.
+
+```sh
+uv build --wheel --python 3.12 \
+  --config-setting 'build-dir=build/desktop/{wheel_tag}' \
+  --config-setting cmake.define.CALIPER_VIEWER_EXECUTABLE="$PWD/build/linux/caliper-viewer"
+```
 
 ## Options
 
