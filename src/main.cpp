@@ -1239,6 +1239,13 @@ public:
 
     void log_frame() {
         if (!frame_log_.on()) return;
+        // Unattended training can outlast the frame log. For a pen script,
+        // count every draw but spend the log's rows only on labeled frames.
+        ++frame_no_;
+        if (!pen_dir_.empty() && frame_times_.phase.empty()) {
+            last_frame_top_ = frame_times_.top;
+            return;
+        }
         const double end = frame_log_.now_ms();
         const caliper_host::HostRenderer::FrameWaits w = renderer_->frame_waits();
         int moves = 0, buttons = 0, wheel = 0, other = 0;
@@ -1257,7 +1264,7 @@ public:
         char head[512];
         std::snprintf(head, sizeof head,
                       "%llu\t%.3f\t%.3f\t%.3f\t%.3f\t%s\t%.3f\t%.3f\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%.1f\t%.1f\t%u\t%d",
-                      (unsigned long long)++frame_no_, frame_times_.top,
+                      frame_no_, frame_times_.top,
                       last_frame_top_ < 0 ? 0.0 : frame_times_.top - last_frame_top_, end - frame_times_.top,
                       frame_times_.wait_ms, frame_times_.wait, frame_times_.poll_ms, w.drawable_ms,
                       w.drawable ? 1 : 0, page, glfwGetWindowAttrib(window_, GLFW_FOCUSED), w.occluded, moves, buttons,
@@ -1285,7 +1292,7 @@ public:
         line += "\t" + (page_ == AppPage::Blueprint ? blueprint_page_->source_frame_json() : "{}");
         line += '\t';
         line += p.rect[3] > 0.0f ? std::to_string(p.rect[3]) : "-";
-        if (!pen_dir_.empty()) line += frame_times_.pen.empty() ? "\t{}" : "\t" + frame_times_.pen;
+        if (!pen_dir_.empty()) line += "\t" + frame_times_.pen;
         frame_log_.line(line, !frame_times_.pen.empty());
     }
 
