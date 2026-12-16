@@ -1020,12 +1020,14 @@ TEST_CASE("net/hub 3.2: PROGRAM and PROGRAM_STATE are forwarded with the viewers
     auto a2 = scene_viewer(w, h, kProgramCaps);
 
     a->send(program_remove(7));
+    REQUIRE(w.until([&] { return p->programs.size() == 1; }));
+    const uint32_t up_a = p->programs[0].request_id;
     a2->send(program_remove(7));   // the same id from another viewer must not collide
     REQUIRE(w.until([&] { return p->programs.size() == 2; }));
     CHECK(p->programs[0].op == CALIPER_NET_PROGRAM_REMOVE);
     CHECK(p->programs[0].request_id != 0);
     CHECK(p->programs[0].request_id != p->programs[1].request_id);
-    const uint32_t up_a = p->programs[0].request_id, up_a2 = p->programs[1].request_id;
+    const uint32_t up_a2 = p->programs[1].request_id;
 
     // The answer goes to the viewer that asked, under its own id, and to no one else.
     p->send(program_state(up_a2));
@@ -1036,9 +1038,14 @@ TEST_CASE("net/hub 3.2: PROGRAM and PROGRAM_STATE are forwarded with the viewers
     CHECK(a->last<wire::ProgramState>()->request_id.value_or(0) == 7);
     p->send(program_state(up_a));   // the route is gone: dropped
     p->send(program_state(std::nullopt));
-    REQUIRE(w.until([&] { return a->all<wire::ProgramState>().size() == 2; }));
+    REQUIRE(w.until([&] {
+        return a->all<wire::ProgramState>().size() >= 2 && a2->all<wire::ProgramState>().size() >= 2;
+    }));
+    CHECK(a->all<wire::ProgramState>().size() == 2);
     CHECK(!a->all<wire::ProgramState>()[1]->request_id.has_value());
     CHECK(a2->all<wire::ProgramState>().size() == 2);
+    CHECK(!a2->all<wire::ProgramState>()[1]->request_id.has_value());
+    sync(w, *b);   // Both deliveries prove the hub handled the broadcast before this PONG.
     CHECK(b->all<wire::ProgramState>().empty());
     CHECK(h.hub->stats().programs_forwarded == 2);
 

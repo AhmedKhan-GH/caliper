@@ -82,11 +82,13 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `command_server_drain_idle_timeout_ms` | `5000` | None | Maximum interval in milliseconds between reads of unread request bytes before CommandServer closes. | Bounds each wait for unread input during the final CommandServer socket drain. |
 | `events_wait_default_s` | `10` | None | Default long-poll wait in seconds for the events.wait command. | Default timeout when a caller omits timeout_s in src/builder/session/event_ring.cpp. |
 | `events_wait_max_s` | `60` | None | Maximum long-poll wait in seconds for the events.wait command. | Bounds how long one events.wait request holds a command slot in Caliper API. |
-| `ws_body_timeout_ms` | `10000` | None | Maximum wait in milliseconds for the WebSocket server to read an HTTP request body. | Matches the 10 s handshake timeout in src/host/net/ws.h. |
-| `ws_close_timeout_ms` | `2000` | None | Maximum wait in milliseconds for a peer WebSocket close frame before socket drop. | Bounded RFC 6455 close handshake timeout in src/host/net/ws.h. |
-| `ws_shutdown_timeout_ms` | `1000` | None | Maximum wait in milliseconds for ws::Server::shutdown to flush open connections on close. | Bounded server teardown wait in src/host/net/ws.h. |
-| `ws_connect_timeout_ms` | `5000` | None | Default TCP connect timeout in milliseconds for the C++ WebSocket client. | Bounded client connection timeout in caliper_net::Client::connect. |
-| `hub_shutdown_timeout_ms` | `2000` | None | Maximum wait in milliseconds for peers to answer close frames during hub shutdown. | Bounded teardown wait in HubOptions. |
+| `ws_header_timeout_ms` | `60000` | None | Maximum wait in milliseconds for a complete HTTP head on the shared HTTP and WebSocket listener. | nginx 1.28.0 client_header_timeout defaults to 60 s for the complete request head. |
+| `ws_body_timeout_ms` | `60000` | None | Idle interval in milliseconds between HTTP body reads on the shared listener. | nginx 1.28.0 client_body_timeout defaults to 60 s between reads, with HTTP 408 on expiry. |
+| `ws_write_timeout_ms` | `60000` | None | Idle interval in milliseconds for HTTP response writes and blocked WebSocket writes. | nginx 1.28.0 send_timeout defaults to 60 s between writes. Only socket backpressure starts the WebSocket interval. |
+| `ws_close_timeout_ms` | `10000` | None | Maximum wait in milliseconds for a peer WebSocket close frame before socket drop. | websockets 15.0.1 close_timeout defaults to 10 s. The interval starts after the local close frame leaves the queue. |
+| `ws_shutdown_timeout_ms` | `10000` | None | Default peer close wait in milliseconds during WebSocket server shutdown. | websockets 15.0.1 close_timeout defaults to 10 s. Shutdown drains local output before the peer interval starts. |
+| `ws_connect_timeout_ms` | `10000` | None | Default opening timeout in milliseconds for the C++ WebSocket client, including TCP connect and HTTP upgrade. | websockets 15.0.1 open_timeout defaults to 10 s for the complete opening exchange. |
+| `hub_shutdown_timeout_ms` | `10000` | None | Maximum wait in milliseconds for peers to answer close frames during hub shutdown. | websockets 15.0.1 close_timeout defaults to 10 s. Hub shutdown drains local output before the peer interval starts. |
 | `hub_ended_session_ttl_ms` | `86400000` | None | Retention period in milliseconds for an ended session inside the hub. | 24-hour ended-session TTL documented in docs/python/stream-links.md. |
 | `job_shutdown_deadline_ms` | `5000` | None | Maximum wait in milliseconds for background jobs to stop before JobSystem detaches workers. | Trust-model 5 s shutdown rule documented in docs/instruments/trust-model.md. |
 | `frame_watchdog_budget_ms` | `250` | None | Frame time threshold in milliseconds above which FrameWatchdog counts a slow instrument frame. | Trust-model 250 ms budget (15 times a 16.7 ms frame) documented in docs/instruments/trust-model.md. |
@@ -119,7 +121,6 @@ Waits and silence watchdogs bound stalled peers, reconnect backoff, and frame ca
 | `py_pause_copy_wait_s` | `1.0` | None | Maximum wait in seconds for device copies to finish at a run pause. | Hang guard in `python/caliper/_net_controls.py` before the paused control state broadcasts. |
 | `py_net_close_final_s` | `0.5` | None | Maximum drain wait in seconds for final control frames during server shutdown. | Chosen teardown grace in `python/caliper/_net.py` so final replies leave before close. |
 | `py_net_shutdown_wait_s` | `2.0` | None | Maximum shutdown join wait in seconds for network sender threads in Caliper Py. | Hang guard in `python/caliper/_net_native.py` and `python/caliper/_net.py` so a stuck peer cannot block process exit. |
-| `py_netio_close_flush_ms` | `1000` | None | Maximum wait in milliseconds for outbound close frames on native hub teardown. | Hang guard in `python/src/_netio.cpp` so the goodbye and close frames flush briefly on shutdown. |
 | `py_net_wait_connected_s` | `10.0` | None | Default wait timeout in seconds for viewer attachment and hub connection helpers. | Default caller hang guard on `wait_connected` in `python/caliper/_net_native.py` and `wait_attached` in `python/caliper/live.py`. |
 | `py_managed_flush_s` | `2.0` | None | Maximum flush wait in seconds when a managed run stops. | Teardown hang guard in `python/caliper/_managed.py` before a stopped run exits. |
 | `py_programs_linger_s` | `5.0` | None | Seconds that installed GPU programs stay active after the last viewer disconnects. | Matches `docs/reference/wire-protocol-3-2.md` and `docs/agents/gpu-programs.md` so a viewer reload keeps active programs. |
@@ -721,6 +722,7 @@ Retired limits record former fixed caps and name the active rule that replaces e
 
 | Limit | Class | Replacement | Summary | Source |
 |---|---|---|---|---|
+| `py_netio_close_flush_ms` | `wait` | `ws_close_timeout_ms` | Former total close flush limit for the native producer hub link. | The sender drains local output without a queue-age limit. Only blocked socket writes and the peer close exchange have limits. |
 | `retired_query_max_rows` | `result_cap` | `workspace_query_paging` | Former fixed 100,000-row ceiling on workspace SQL queries. | Replaced by zero-based cursor paging and total_rows in Db::query and data.query. |
 | `retired_interp_fixed_40gb_cap` | `memory_budget` | `py_interp_memory_budget` | Former fixed 40 GB ceiling, 8 GB reserve, and 20 percent free stop in MemoryGuard. | Replaced by GPU working-set queries, physical RAM share, and the OS memory-pressure monitor. |
 | `retired_program_tensor_shape_cap` | `memory_budget` | `py_program_input_device_bound` | Former 4-axis and 1,000,000-element cap on GPU program tensor outputs in Caliper Py. | Replaced by positive integer shapes bounded by GPU adapter storage limits and declared memory. |

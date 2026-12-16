@@ -126,7 +126,8 @@ public:
 
     FakeProducer() {
         std::string err;
-        REQUIRE(server_.listen(0, &err));
+        REQUIRE(server_->listen(0, &err));
+        port_ = server_->port();
         add_view(1, "heat", CALIPER_NET_KIND_HEATMAP, {{"rows", 4}, {"cols", 8}});
         add_view(2, "img", CALIPER_NET_KIND_IMAGE, {{"h", 4}, {"w", 4}});
         add_view(3, "pts", CALIPER_NET_KIND_POINTS, {{"point", 6}});
@@ -136,11 +137,11 @@ public:
     void start() { thread_ = std::thread([this] { loop(); }); }
     ~FakeProducer() {
         stop_ = true;
-        server_.wake();
+        if (!drop_on_hello) server_->wake();
         if (thread_.joinable()) thread_.join();
     }
 
-    uint16_t port() const { return server_.port(); }
+    uint16_t port() const { return port_; }
     std::string url() const {
         return "ws://127.0.0.1:" + std::to_string(port()) + "/v3/stream?token=" + token;
     }
@@ -154,7 +155,7 @@ public:
             std::lock_guard<std::mutex> g(mu_);
             tasks_.push_back([task] { (*task)(); });
         }
-        server_.wake();
+        server_->wake();
         return fut.get();
     }
 
@@ -178,13 +179,13 @@ public:
     void send(const wire::Message& m) {
         std::vector<uint8_t> b;
         REQUIRE(wire::encode(m, &b, nullptr, minor));
-        if (conn) server_.send(conn, b.data(), b.size());
+        if (conn) server_->send(conn, b.data(), b.size());
     }
     void send_raw(const std::vector<uint8_t>& b, bool binary = true) {
-        if (conn) server_.send(conn, b.data(), b.size(), binary);
+        if (conn) server_->send(conn, b.data(), b.size(), binary);
     }
     void close(uint16_t code) {
-        if (conn) server_.close(conn, code, "test");
+        if (conn) server_->close(conn, code, "test");
     }
 
     wire::Snapshot snap(const std::string& view, int64_t kind) {
@@ -479,11 +480,12 @@ private:
             ++hellos;
             hello_caps = hh->capabilities;
             if (drop_on_hello) {
-                server_.shutdown(caliper_net::kCloseGoingAway, 0);   // Drop the socket before the close frame goes out.
+                server_.reset();   // Destroy the transport without a WebSocket close frame.
+                conn = 0;
                 return;
             }
             if (!close_on_hello.empty()) {
-                server_.close(conn, caliper_net::kClosePolicy, close_on_hello);
+                server_->close(conn, caliper_net::kClosePolicy, close_on_hello);
                 return;
             }
             wire::Welcome w;
@@ -565,18 +567,19 @@ private:
 
     void loop() {
         while (!stop_) {
-            for (auto& e : server_.poll(5)) {
+            for (auto& e : server_->poll(5)) {
                 using T = caliper_net::Event::Type;
                 if (e.type == T::Request) {
                     const int st = wire::upgrade_status(e.request, token, port());
-                    if (st) server_.reject(e.conn, st);
-                    else if (malformed_upgrade) server_.accept(e.conn, {{"bad header", "test"}});
-                    else server_.accept(e.conn);
+                    if (st) server_->reject(e.conn, st);
+                    else if (malformed_upgrade) server_->accept(e.conn, {{"bad header", "test"}});
+                    else server_->accept(e.conn);
                 } else if (e.type == T::Open) {
                     conn = e.conn;
                     sub_of.clear();
                 } else if (e.type == T::Message && e.conn == conn) {
                     on_message(e.data);
+                    if (!server_) return;
                 } else if (e.type == T::Closed) {
                     closes.push_back(e.code);
                     if (e.conn == conn) conn = 0;
@@ -591,7 +594,8 @@ private:
         }
     }
 
-    caliper_net::Server server_;
+    std::unique_ptr<caliper_net::Server> server_ = std::make_unique<caliper_net::Server>();
+    uint16_t port_ = 0;
     std::thread thread_;
     std::atomic<bool> stop_{false};
     std::mutex mu_;
@@ -2221,6 +2225,8 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
         const std::string why = caliper_core_last_error(core);
         CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find("the server closed") != std::string::npos);
+        CHECK(why.find("without a close frame") == std::string::npos);
         CHECK(why.find(p.token) == std::string::npos);
         CHECK(log.has(why));
     }
@@ -2230,6 +2236,8 @@ TEST_CASE("live/net: stream diagnostics keep private link data out of the core l
         REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 0);
         const std::string why = caliper_core_last_error(core);
         CHECK(why.find("code 1008") != std::string::npos);
+        CHECK(why.find("the server closed") != std::string::npos);
+        CHECK(why.find("without a close frame") == std::string::npos);
         CHECK(why.find("synthetic peer text") == std::string::npos);
         CHECK_FALSE(log.has("synthetic peer text"));
     }
