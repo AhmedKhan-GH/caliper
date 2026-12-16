@@ -656,12 +656,18 @@ def drive(a) -> dict:
                           ["--workspace", str(ws)], "first")
         first.wait_ready()
 
-        first.log.wait_for(lambda line: "[session] script done:" in line,
-                           lambda: first.check("the command script"))
+        read_error = "[session] cannot read the command script "
+        terminal = first.log.wait_for(
+            lambda line: line.strip() if line.startswith(("[session] script done:", read_error)) else None,
+            lambda: first.check("the command script"),
+        )
+        if terminal.startswith(read_error):
+            # The app logs this error before it writes the result.
+            raise Fail(f"command script failed: {terminal}")
         lines = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines() if line.strip()]
         if not lines or not lines[-1].get("done"):
             raise Fail(f"command script has no completion result: {lines}")
-        if lines[-1].get("failed"):
+        if "error" in lines[-1] or lines[-1].get("failed"):
             raise Fail(f"command script failed: {lines}")
         copied_blueprint = first.command("blueprint.get")
         check_blueprint_state(copied_blueprint, copy_id, hand_titles, "after hand edit")

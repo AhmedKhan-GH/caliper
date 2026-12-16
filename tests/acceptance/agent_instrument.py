@@ -158,6 +158,7 @@ class AppLog:
         self.lines: list[str] = []
         self.api_error = ""
         self.ui_error = ""
+        self.ui_quit = False
         self.closed = False
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
@@ -175,6 +176,8 @@ class AppLog:
                             self.api_error = line.strip()
                         if "[ui] stopped:" in line:
                             self.ui_error = line.strip()
+                        elif line.strip() == "[ui] quit":
+                            self.ui_quit = True
                         self.changed.notify_all()
         finally:
             with self.changed:
@@ -192,6 +195,12 @@ class AppLog:
                         return result
                 offset = len(self.lines)
                 self.changed.wait()
+
+    def wait_for_ui_quit(self, what: str) -> None:
+        with self.changed:
+            self.changed.wait_for(lambda: self.ui_quit or self.ui_error or self.closed)
+            if self.ui_error or not self.ui_quit:
+                raise Fail(f"{what}: {self.ui_error or self.tail()}")
 
     def tail(self) -> str:
         with self.changed:

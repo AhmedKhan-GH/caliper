@@ -945,17 +945,21 @@ def main(args) -> dict:
                 mcp.p.wait()
         finally:
             try:
-                if app is not None and log is not None and (work / "finished").is_file():
-                    (work / "end").touch()
-                    app.wait()
-                    log.reader.join()
-                    if log.ui_error or app.returncode != 0:
+                if app is not None:
+                    quit_seen = False
+                    try:
+                        if log is not None and (work / "finished").is_file():
+                            (work / "end").touch()
+                            log.wait_for_ui_quit("stock app did not quit cleanly")
+                            quit_seen = True
+                    finally:
+                        if not quit_seen:
+                            app.terminate()
+                        app.wait()
+                        if log is not None:
+                            log.reader.join()
+                    if quit_seen and (log.ui_error or app.returncode != 0):
                         raise Fail(f"stock app did not quit cleanly: {log.tail()}")
-                elif app is not None:
-                    app.terminate()
-                    app.wait()
-                    if log is not None:
-                        log.reader.join()
             finally:
                 transcript.close()
 
