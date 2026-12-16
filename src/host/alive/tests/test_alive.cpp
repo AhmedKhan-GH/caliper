@@ -2965,3 +2965,166 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     std::error_code ec;
     fs::remove_all(tmp, ec);
 }
+
+TEST_CASE("AliveHost: static GPU programs, build-mode overlay suppression, and workspace switch") {
+    AliveHost& host = alive_host();
+    host.reset();
+
+    caliper_host::DeviceInfo mac_dev;
+    mac_dev.kind = CALIPER_DEV_METAL;
+    mac_dev.name = "Apple M4 Max";
+
+    caliper_builder::ProgramStatus p_wait;
+    p_wait.id = "glow_wait";
+    p_wait.state = "waiting";
+
+    caliper_builder::ProgramStatus p_comp;
+    p_comp.id = "glow_comp";
+    p_comp.state = "compiled";
+
+    caliper_builder::ProgramStatus p_run;
+    p_run.id = "glow_run";
+    p_run.state = "running";
+
+    // 1. Offline/static workspace with WGSL programs never starts a launch log.
+    AliveHostFrameInput static_in;
+    static_in.steady_now_ns = 10 * kNsPerSec;
+    static_in.wall_now_ns = 1'765'000'000LL * kNsPerSec;
+    static_in.renderer_name = "metal";
+    static_in.device = &mac_dev;
+    static_in.workspace_dir = "/tmp/ws-static-initial";
+    static_in.app_launch_inflight = false;
+    static_in.attached = false;
+    static_in.program_statuses = {p_wait, p_comp, p_run};
+    host.sync(static_in);
+
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    CHECK(host.heartbeat().run_state == "idle");
+    CHECK(host.connection().state == ConnectionRouteState::disconnected);
+    CHECK(host.connection().route_short == "offline");
+
+    // 2. Active local launch: build_mode=true suppresses draw_launch_log_overlay completely;
+    // build_mode=false renders the launch bar and registers alive:launch-details.
+    HeadlessImGuiHarness ui;
+    const ImRect work_area(ImVec2(0.0f, 48.0f), ImVec2(1280.0f, 770.0f));
+
+    AliveHostFrameInput run_in;
+    run_in.steady_now_ns = 20 * kNsPerSec;
+    run_in.wall_now_ns = static_in.wall_now_ns + 10 * kNsPerSec;
+    run_in.renderer_name = "metal";
+    run_in.device = &mac_dev;
+    run_in.workspace_dir = "/tmp/ws-launched";
+    run_in.build_mode = true;
+    run_in.app_launch_inflight = true;
+    run_in.managed_run_id = "run-static-gpu-1";
+    run_in.managed_run_state = "starting";
+    run_in.attached = true;
+    run_in.live_pending = true;
+    run_in.producer_alive = false;
+    run_in.program_statuses = {p_comp};
+    host.sync(run_in);
+
+    REQUIRE(host.launch_log().has_launch());
+    REQUIRE(host.launch_log().should_show_content_bar());
+    CHECK(host.launch_log().stage(LaunchStageKey::gpu_programs).state == LaunchStageState::done);
+    CHECK(host.launch_log().stage(LaunchStageKey::gpu_programs).detail == "1 program");
+
+    std::map<std::string, ImRect> build_items;
+    ui.frame([&]() {
+        host.draw_launch_log_overlay(work_area, &build_items);
+    });
+    CHECK(build_items.empty());
+    CHECK(build_items.count("alive:launch-details") == 0);
+    REQUIRE(ImGui::GetDrawData() != nullptr);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount == 0);
+
+    run_in.steady_now_ns = 21 * kNsPerSec;
+    run_in.wall_now_ns += 1 * kNsPerSec;
+    run_in.build_mode = false;
+    host.sync(run_in);
+
+    std::map<std::string, ImRect> live_items;
+    ui.frame([&]() {
+        host.draw_launch_log_overlay(work_area, &live_items);
+    });
+    REQUIRE(live_items.count("alive:launch-details") == 1);
+    const ImRect& details_bb = live_items.at("alive:launch-details");
+    CHECK(details_bb.GetWidth() > 0.0f);
+    CHECK(details_bb.GetHeight() > 0.0f);
+    REQUIRE(ImGui::GetDrawData() != nullptr);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+
+    run_in.steady_now_ns = 22 * kNsPerSec;
+    run_in.wall_now_ns += 1 * kNsPerSec;
+    run_in.build_mode = true;
+    host.sync(run_in);
+
+    std::map<std::string, ImRect> build_items_again;
+    ui.frame([&]() {
+        host.draw_launch_log_overlay(work_area, &build_items_again);
+    });
+    CHECK(build_items_again.empty());
+    CHECK(build_items_again.count("alive:launch-details") == 0);
+    REQUIRE(ImGui::GetDrawData() != nullptr);
+    CHECK(ImGui::GetDrawData()->TotalVtxCount == 0);
+
+    // 3. After first step completes the launch log, adding a "waiting" WGSL program does not
+    // mutate the finished gpu_programs stage or make complete() false.
+    run_in.steady_now_ns = 23 * kNsPerSec;
+    run_in.wall_now_ns += 1 * kNsPerSec;
+    run_in.build_mode = false;
+    run_in.app_launch_inflight = false;
+    run_in.managed_run_state = "running";
+    run_in.live_pending = false;
+    run_in.producer_alive = true;
+    run_in.live_run_state = "running";
+    run_in.live_step = 1;
+    run_in.live_views = {ObservedLiveView{"loss", 1, 1, 0, std::nullopt}};
+    host.sync(run_in);
+
+    REQUIRE(host.launch_log().first_step_arrived());
+    REQUIRE(host.launch_log().complete());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    const LaunchStageEntry finished_gpu_stage = host.launch_log().stage(LaunchStageKey::gpu_programs);
+    CHECK(finished_gpu_stage.state == LaunchStageState::done);
+    CHECK(finished_gpu_stage.detail == "1 program");
+
+    run_in.steady_now_ns = 25 * kNsPerSec;
+    run_in.wall_now_ns += 2 * kNsPerSec;
+    run_in.live_step = 2;
+    run_in.live_views = {ObservedLiveView{"loss", 2, 2, 0, std::nullopt}};
+    run_in.program_statuses = {p_comp, p_wait};
+    host.sync(run_in);
+
+    CHECK(host.launch_log().first_step_arrived());
+    CHECK(host.launch_log().complete());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    const LaunchStageEntry post_gpu_stage = host.launch_log().stage(LaunchStageKey::gpu_programs);
+    CHECK(post_gpu_stage.state == finished_gpu_stage.state);
+    CHECK(post_gpu_stage.detail == finished_gpu_stage.detail);
+    CHECK(post_gpu_stage.start_ns == finished_gpu_stage.start_ns);
+    CHECK(post_gpu_stage.end_ns == finished_gpu_stage.end_ns);
+
+    // 4. Switching workspace_dir from "/tmp/ws-launched" (completed launch) to "/tmp/ws-static"
+    // (unattached, no launch, non-empty program_statuses) resets launch_log().has_launch().
+    AliveHostFrameInput switch_in;
+    switch_in.steady_now_ns = 30 * kNsPerSec;
+    switch_in.wall_now_ns = run_in.wall_now_ns + 5 * kNsPerSec;
+    switch_in.renderer_name = "metal";
+    switch_in.device = &mac_dev;
+    switch_in.workspace_dir = "/tmp/ws-static";
+    switch_in.app_launch_inflight = false;
+    switch_in.attached = false;
+    switch_in.program_statuses = {p_wait, p_comp};
+    host.sync(switch_in);
+
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    CHECK(host.heartbeat().run_state == "idle");
+    CHECK(host.connection().state == ConnectionRouteState::disconnected);
+    CHECK(host.connection().route_short == "offline");
+
+    CHECK(ui.errors.empty());
+    host.reset();
+}

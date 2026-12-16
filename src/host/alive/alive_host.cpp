@@ -267,6 +267,7 @@ void AliveHost::reset() {
         set_panel_header_freshness_fn(nullptr);
     }
     has_synced_ = false;
+    build_mode_ = false;
     prev_app_launch_inflight_ = false;
     pending_launch_started_ = false;
     saw_producer_alive_in_session_ = false;
@@ -275,6 +276,7 @@ void AliveHost::reset() {
     baseline_history_epoch_ = 0;
     last_steady_now_ns_ = 0;
     last_wall_now_ns_ = 0;
+    last_workspace_dir_.clear();
     last_managed_run_id_.clear();
     last_live_session_.clear();
     last_sparkline_tag_.clear();
@@ -340,6 +342,7 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
     last_steady_now_ns_ = steady_now;
     last_wall_now_ns_ = wall_now;
     has_synced_ = true;
+    build_mode_ = in.build_mode;
 
     const std::string backend_label = launch_backend_label(in.device, in.renderer_name);
 
@@ -516,6 +519,32 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
         run_state.clear();
     }
 
+    if (!last_workspace_dir_.empty() && !in.workspace_dir.empty() &&
+        in.workspace_dir != last_workspace_dir_) {
+        if (!in.app_launch_inflight && !pending_launch_started_ &&
+            eff_managed_id.empty() && !attached) {
+            launch_log_.reset(backend_label);
+            last_managed_run_id_.clear();
+            saw_producer_alive_in_session_ = false;
+            disconnected_in_session_ = false;
+            freshness_.clear();
+            tabs_.clear();
+            bound_tab_sources_.clear();
+            view_stamps_.clear();
+            series_history_updates_.clear();
+            eval_watches_.clear();
+            last_bound_panel_ids_.clear();
+            sparkline_ = {};
+            last_sparkline_tag_.clear();
+            last_sparkline_updates_ = 0;
+            last_sparkline_count_ = 0;
+            last_store_sparkline_run_id_.clear();
+        }
+    }
+    if (!in.workspace_dir.empty()) {
+        last_workspace_dir_ = in.workspace_dir;
+    }
+
     const bool managed_starting_or_live = is_active_run_state(eff_managed_state);
     if (!is_remote_stream && in.app_launch_inflight && !prev_app_launch_inflight_) {
         if (!launch_log_.has_launch() || launch_log_.complete()) {
@@ -618,7 +647,8 @@ void AliveHost::sync(const AliveHostFrameInput& in) {
             }
         }
     }
-    if (!is_remote_stream && gpu_total > 0) {
+    if (!is_remote_stream && gpu_total > 0 &&
+        launch_log_.has_launch() && !launch_log_.first_step_arrived()) {
         launch_log_.set_gpu_program_counts(gpu_installed, gpu_total, steady_now);
     }
 
@@ -1119,7 +1149,7 @@ void AliveHost::draw_status_items(std::map<std::string, ImRect>* items) {
 }
 
 void AliveHost::draw_launch_log_overlay(const ImRect& work_area, std::map<std::string, ImRect>* items) {
-    if (!has_synced_ || !launch_log_.has_launch()) return;
+    if (build_mode_ || !has_synced_ || !launch_log_.has_launch()) return;
     if (!launch_log_.should_show_content_bar() && !launch_log_.should_show_details_dropdown()) return;
 
     ImRect details_btn;

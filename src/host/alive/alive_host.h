@@ -62,6 +62,7 @@ struct AliveHostFrameInput {
     std::string renderer_name;
     const caliper_host::DeviceInfo* device = nullptr;
     std::string workspace_dir;
+    bool build_mode = false;
 
     // Launch and managed run state.
     bool app_launch_inflight = false;
@@ -150,6 +151,7 @@ private:
     std::vector<std::string> cached_live_sources_for_blueprint(const std::string& blueprint_path);
 
     bool has_synced_ = false;
+    bool build_mode_ = false;
     bool prev_app_launch_inflight_ = false;
     bool pending_launch_started_ = false;
     bool saw_producer_alive_in_session_ = false;
@@ -158,6 +160,7 @@ private:
     std::uint64_t baseline_history_epoch_ = 0;
     std::int64_t last_steady_now_ns_ = 0;
     std::int64_t last_wall_now_ns_ = 0;
+    std::string last_workspace_dir_;
     std::string last_managed_run_id_;
     std::string last_live_session_;
     std::string last_sparkline_tag_;

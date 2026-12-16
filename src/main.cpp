@@ -3440,6 +3440,7 @@ private:
         in.renderer_name = renderer_ ? renderer_->name() : "";
         in.device = &caliper_host::device_info();
         in.workspace_dir = workspace_dir_;
+        in.build_mode = (page_ == AppPage::Blueprint && blueprint_page_ && blueprint_page_->build_mode());
         // A remote producer is already up. No local launch or log belongs to this session.
         const bool external_stream =
             stream_demo_ ||
