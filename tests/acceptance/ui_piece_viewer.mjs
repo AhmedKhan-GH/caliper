@@ -52,29 +52,28 @@ try {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
 
   // The pieces can publish on different draws. Check each published output.
-  await Promise.all([
-    page.waitForFunction(() => {
+  await Promise.all(['mnist_ctrl', 'digit_samples'].map(async (panel) => {
+    const ready = await page.waitForFunction((panel) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
       const s = window.caliperBlueprint?.debugState?.();
-      const ctrl = s?.page.uiPieces?.mnist_ctrl;
-      if (s?.notOpen || !ctrl?.published || ctrl.frames < 4 || ctrl.errorCard ||
-          !s.page.panels?.mnist_ctrl?.contentRect) return false;
-      const widgets = ctrl.widgets;
+      if (s?.state && document.querySelector('#status')?.hidden) throw new Error(s.state);
+      const piece = s?.page.uiPieces?.[panel];
+      if (piece?.errorCard || piece?.stopped) throw new Error(`${panel}: ${piece.message || piece.state}`);
+      if (s?.notOpen || !piece?.published || piece.frames < 4 || !s.page.panels?.[panel]?.contentRect) return false;
+      const widgets = piece.widgets;
+      if (panel === 'digit_samples') return widgets.some((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'));
       return widgets.some((w) => w.kind === 'plot' && w.label === 'Probe Confusion Matrix (512)') &&
         widgets.some((w) => w.kind === 'plot' && w.label === 'Per-Class Probe Accuracy (%)') &&
         !widgets.some((w) => w.label?.startsWith('Pick Digit '));
-    }, null, { timeout: 90000, polling: 'raf' }),
-    page.waitForFunction(() => {
-      const s = window.caliperBlueprint?.debugState?.();
-      const dig = s?.page.uiPieces?.digit_samples;
-      return !s?.notOpen && dig?.published && dig.frames >= 4 && !dig.errorCard &&
-        s.page.panels?.digit_samples?.contentRect &&
-        dig.widgets.some((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'));
-    }, null, { timeout: 90000, polling: 'raf' }),
-  ]);
+    }, panel, { timeout: 0 });
+    await ready.dispose();
+  }));
 
   const widgetPt = async (panelId, label, fx, fy) => {
     const result = await page.waitForFunction(({ pid, lbl, rx, ry }) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
       const piece = window.caliperBlueprint.debugState().page.uiPieces?.[pid];
+      if (piece?.errorCard || piece?.stopped) throw new Error(`${pid}: ${piece.message || piece.state}`);
       const canvas = document.querySelector('#canvas');
       if (!piece?.published || !canvas) return false;
       const w = piece.widgets.find((widget) => widget.label === lbl);
@@ -87,74 +86,106 @@ try {
           rect: w.rect,
         },
       };
-    }, { pid: panelId, lbl: label, rx: fx, ry: fy }, { timeout: 30000, polling: 'raf' });
-    return (await result.jsonValue()).point;
+    }, { pid: panelId, lbl: label, rx: fx, ry: fy }, { timeout: 0 });
+    const { point } = await result.jsonValue();
+    await result.dispose();
+    return point;
   };
 
   const waitForGallery = async (entity, matrix) => {
     const selection = await page.waitForFunction(({ entity, matrix }) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
       const facts = window.caliperBlueprint?.debugState?.().page;
       const pick = facts?.picks?.mnist_ctrl;
       const state = facts?.states;
       const gallery = facts?.uiPieces?.digit_samples;
+      const control = facts?.uiPieces?.mnist_ctrl;
+      if (control?.errorCard || control?.stopped || gallery?.errorCard || gallery?.stopped) {
+        throw new Error('A UI piece stopped or showed an error card');
+      }
       if (pick?.entity !== entity || typeof pick.row !== 'number' || !gallery) return false;
       if (matrix ? typeof pick.column !== 'number' || pick.column < 0 : pick.row < 5) return false;
       if (state?.selected_true !== pick.row || state?.selected_pred !== (matrix ? pick.column : -1)) return false;
       return { pick, frame: gallery.frames };
-    }, { entity, matrix }, { timeout: 30000, polling: 100 });
+    }, { entity, matrix }, { timeout: 0 });
     const { pick, frame } = await selection.jsonValue();
+    await selection.dispose();
     // The state is common to the page. Wait for the gallery to draw with the selection.
-    await page.waitForFunction(({ frame, row, column, matrix }) => {
+    const published = await page.waitForFunction(({ frame, row, column, matrix }) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
       const facts = window.caliperBlueprint?.debugState?.().page;
       const gallery = facts?.uiPieces?.digit_samples;
-      if (!gallery?.published || gallery.frames <= frame || gallery.errorCard) return false;
+      if (gallery?.errorCard || gallery?.stopped) throw new Error(`digit_samples: ${gallery.message || gallery.state}`);
+      if (!gallery?.published || gallery.frames <= frame) return false;
       if (facts.states?.selected_true !== row || facts.states?.selected_pred !== column) return false;
       return !matrix || gallery.widgets.some((w) => w.kind === 'image' && w.label?.startsWith('probe_tile_'));
-    }, { frame, row: pick.row, column: matrix ? pick.column : -1, matrix }, { timeout: 30000, polling: 'raf' });
+    }, { frame, row: pick.row, column: matrix ? pick.column : -1, matrix }, { timeout: 0 });
+    await published.dispose();
     return pick;
+  };
+
+  const waitForControlDraw = async () => {
+    const before = await page.evaluate(() => window.caliperBlueprint.debugState().page.uiPieces?.mnist_ctrl?.frames ?? 0);
+    const drawn = await page.waitForFunction((before) => {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const control = window.caliperBlueprint.debugState().page.uiPieces?.mnist_ctrl;
+      if (control?.errorCard || control?.stopped) throw new Error(`mnist_ctrl: ${control.message || control.state}`);
+      return control?.published && control.frames > before;
+    }, before, { timeout: 0 });
+    await drawn.dispose();
+  };
+
+  const clickWidget = async ({ x, y }) => {
+    await page.mouse.move(x, y);
+    await waitForControlDraw();
+    await page.mouse.down();
+    await waitForControlDraw();
+    await page.mouse.up();
   };
 
   // 1. Click a bar in "Per-Class Probe Accuracy (%)" (digit 7 sits near fx=0.79, fy=0.52).
   const barPt = await widgetPt('mnist_ctrl', 'Per-Class Probe Accuracy (%)', 0.79, 0.52);
   if (!barPt) throw new Error('Per-Class Probe Accuracy (%) plot not found in mnist_ctrl widgets');
-  await page.mouse.move(barPt.x, barPt.y);
-  await page.waitForTimeout(80);
-  await page.mouse.click(barPt.x, barPt.y, { delay: 35 });
+  await clickWidget(barPt);
 
   const barPick = await waitForGallery('class_accuracy', false);
 
   // 2. Click a diagonal cell in "Probe Confusion Matrix (512)" (around cell (4, 4) near fx=0.55, fy=0.47).
   const cmPt = await widgetPt('mnist_ctrl', 'Probe Confusion Matrix (512)', 0.55, 0.47);
   if (!cmPt) throw new Error('Probe Confusion Matrix (512) plot not found in mnist_ctrl widgets');
-  await page.mouse.move(cmPt.x, cmPt.y);
-  await page.waitForTimeout(80);
-  await page.mouse.click(cmPt.x, cmPt.y, { delay: 35 });
+  await clickWidget(cmPt);
 
   await waitForGallery('confusion_matrix', true);
 
   // Also click Pause in viewer mode to prove cmd.run stays suppressed, then return pointer to hover a matrix cell!
   const pausePt = await widgetPt('mnist_ctrl', 'Pause', 0.5, 0.5);
   if (pausePt) {
-    await page.mouse.click(pausePt.x, pausePt.y, { delay: 35 });
+    await clickWidget(pausePt);
+    await waitForControlDraw();
   }
   const hoverPt = await widgetPt('mnist_ctrl', 'Probe Confusion Matrix (512)', 0.64, 0.56);
   if (hoverPt) {
     await page.mouse.move(hoverPt.x, hoverPt.y);
-    await page.waitForTimeout(120);
+    await waitForControlDraw();
   }
 
   const uiNonBg = await page.evaluate(() => window.__panelPixels.measure(8, ['mnist_ctrl', 'digit_samples']));
   const { ctrl, dig, pick, states } = await page.evaluate(async (capture) => {
     let ctrl, gallery;
-    const end = performance.now() + 30000;
-    while (performance.now() < end) {
-      const error = await window.__panelPixels.afterDraw((canvas) => {
+    const before = window.caliperBlueprint.debugState().page.uiPieces ?? {};
+    while (!ctrl || !gallery) {
+      if (window.caliperStats?.error) throw new Error(window.caliperStats.error);
+      const error = await window.__panelPixels.afterDraw((canvas, panels) => {
         const facts = window.caliperBlueprint.debugState().page;
         const currentCtrl = facts.uiPieces?.mnist_ctrl;
         const dig = facts.uiPieces?.digit_samples;
-        if (currentCtrl?.errorCard || dig?.errorCard) return 'A UI piece showed an error card';
-        if (currentCtrl?.published) ctrl = currentCtrl;
-        if (!dig?.published || gallery) return;
+        if (currentCtrl?.errorCard || currentCtrl?.stopped || dig?.errorCard || dig?.stopped) {
+          return 'A UI piece stopped or showed an error card';
+        }
+        if (panels?.mnist_ctrl?.contentRect && currentCtrl?.published && currentCtrl.frames > (before.mnist_ctrl?.frames ?? 0)) {
+          ctrl = currentCtrl;
+        }
+        if (!panels?.digit_samples?.contentRect || !dig?.published || dig.frames <= (before.digit_samples?.frames ?? 0) || gallery) return;
         gallery = { dig, pick: facts.picks?.mnist_ctrl ?? null, states: facts.states ?? null };
         if (!capture) return;
 
@@ -173,13 +204,16 @@ try {
           pointerEvents: 'none',
           zIndex: '5',
         });
-        mirror.getContext('2d').drawImage(canvas, 0, 0);
-        document.body.appendChild(mirror);
+        try {
+          mirror.getContext('2d').drawImage(canvas, 0, 0);
+          document.body.appendChild(mirror);
+        } catch (error) {
+          return String(error);
+        }
       });
       if (error) throw new Error(error);
-      if (ctrl && gallery) return { ctrl, ...gallery };
     }
-    throw new Error('The control and gallery did not both publish after the interaction');
+    return { ctrl, ...gallery };
   }, Boolean(shot));
 
   if (shot) {
