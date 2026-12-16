@@ -140,6 +140,9 @@ public:
     bool send_after_views(ConnId c, std::string frame);
     bool send_after_views_bytes(ConnId c, const uint8_t* data, size_t size);
     bool send_after_views_message(ConnId c, const wire::Message& m);
+    bool send_required(ConnId c, std::string frame, std::string view, uint64_t view_id,
+                       uint32_t request_id);
+    void close_link(ConnId c);
     void broadcast_bytes(const uint8_t* data, size_t size, const std::string& required_cap = "",
                          bool after_views = false, bool scene = false);
     void broadcast_message(const wire::Message& m, const std::string& required_cap = "",
@@ -161,9 +164,11 @@ public:
     void enable_audio(bool enabled);
 
     bool sub_open(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
-                  std::string data_view_json, double max_rate, int64_t backfill, const Snapshot* initial = nullptr);
+                  std::string data_view_json, double max_rate, int64_t backfill, const Snapshot* initial = nullptr,
+                  std::string confirmation = {});
     bool sub_open_json(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
-                       Json data_view, double max_rate, int64_t backfill, Snapshot initial = {});
+                       Json data_view, double max_rate, int64_t backfill, Snapshot initial = {},
+                       std::string confirmation = {});
     void sub_close(ConnId c, uint32_t sub);
     void series_drop(const std::string& view);
 
@@ -186,7 +191,7 @@ public:
                                   std::vector<int64_t> shape, uint64_t data_ptr, size_t data_nbytes,
                                   uint64_t aux_ptr, size_t aux_n, std::string cadence_json,
                                   bool has_stamp, int64_t stamp_step, int64_t stamp_wall_ns, uint32_t sample_rate);
-    void publish_snap(int64_t group, Snapshot snap);
+    void publish_snap(int64_t group, Snapshot snap, bool full_occlusion = false);
 
     void series_append(const std::string& view, uint64_t ptr, size_t n, uint64_t stamp_ns, uint64_t stamps_ptr = 0);
     void series_append_values(const std::string& view, const float* values, size_t n, uint64_t stamp_ns,
@@ -221,6 +226,7 @@ private:
         uint64_t interval_ns = 16666667;
         uint64_t last_sent_ns = 0;
         std::shared_ptr<const Snap> snap;
+        bool full_occlusion = false;
         uint64_t next = 0;
     };
 
@@ -239,9 +245,13 @@ private:
             bool scene = false;
             std::string coalesce_key;
             bool terminal = false;
+            std::string view;
+            uint64_t view_id = 0;
+            uint32_t request_id = 0;
         };
         std::deque<QueuedFrame> control;
         bool views_pending = false;
+        bool views_sent = false;
         bool cap_controls = false;
         bool cap_finished_runs = false;
         bool cap_selection = false;
@@ -296,7 +306,8 @@ private:
     void set_attached(Link& l, bool on);
     void queue(Link& l, const wire::Message& m, bool terminal = false);
     bool push_control(Link& l, SharedBytes b, bool after_views = false, bool scene_hint = false,
-                      bool terminal = false);
+                      bool terminal = false, std::string view = {}, uint64_t view_id = 0,
+                      uint32_t request_id = 0);
     void fatal(Link& l, const std::string& code, const std::string& msg, uint16_t close_code);
     void drop_sub(Link& l, uint32_t sub);
     void respond_static(ConnId c, const HttpRequest& r);
@@ -307,7 +318,7 @@ private:
     void timers();
     void timer(Link& l, uint64_t now);
     void pump(Link& l, bool final = false);
-    SharedBytes next_data(Link& l, uint64_t now, bool final);
+    SharedBytes next_data(Link& l, uint64_t now, bool final, bool& required);
 
     Options opt_;
     std::unique_ptr<Client> client_;

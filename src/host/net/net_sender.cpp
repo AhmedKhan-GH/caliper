@@ -308,6 +308,42 @@ bool NetSender::send_after_views_message(ConnId c, const wire::Message& m) {
     return ok;
 }
 
+static bool offers_view(const Json& views, const std::string& view, uint64_t view_id) {
+    for (const Json& entry : views.items()) {
+        const Json* name = entry.find("name");
+        const Json* id = entry.find("id");
+        uint64_t found = 0;
+        if (name && name->is_string() && name->as_string() == view &&
+            id && id->get_u64(&found) && found == view_id) return true;
+    }
+    return false;
+}
+
+bool NetSender::send_required(ConnId c, std::string frame, std::string view, uint64_t view_id,
+                              uint32_t request_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = links_.find(c);
+    if (it == links_.end()) return false;
+    Link& l = it->second;
+    const bool ordered = !view.empty();
+    if (ordered && !l.views_sent) l.views_pending = true;
+    if (ordered && !l.views_pending && l.attached && offers_view(views_, view, view_id))
+        view.clear();
+    const bool ok = push_control(l, std::make_shared<Bytes>(frame.begin(), frame.end()),
+                                 ordered && l.views_pending, false, true, std::move(view),
+                                 view_id, request_id);
+    wake_all();
+    return ok;
+}
+
+void NetSender::close_link(ConnId c) {
+    std::lock_guard<std::mutex> g(mu_);
+    auto it = links_.find(c);
+    if (it == links_.end() || it->second.closing || it->second.overflow) return;
+    xclose(it->second, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "cannot deliver evaluation outcome");
+    wake_all();
+}
+
 bool NetSender::link_has_cap(const Link& l, const std::string& cap) {
     if (cap.empty()) return true;
     if (cap == CALIPER_NET_CAP_CONTROLS) return l.cap_controls;
@@ -471,17 +507,19 @@ void NetSender::enable_audio(bool enabled) {
 }
 
 bool NetSender::sub_open(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
-                         std::string data_view_json, double max_rate, int64_t backfill, const Snapshot* initial) {
+                         std::string data_view_json, double max_rate, int64_t backfill, const Snapshot* initial,
+                         std::string confirmation) {
     Json dv;
     std::string err;
     if (!Json::parse(data_view_json.data(), data_view_json.size(), &dv, &err, 32))
         throw std::invalid_argument("data_view: " + err);
     return sub_open_json(c, sub, std::move(view), kind, group, std::move(dv), max_rate, backfill,
-                         initial ? *initial : Snapshot{});
+                         initial ? *initial : Snapshot{}, std::move(confirmation));
 }
 
 bool NetSender::sub_open_json(ConnId c, uint32_t sub, std::string view, int64_t kind, int64_t group,
-                              Json data_view, double max_rate, int64_t backfill, Snapshot initial) {
+                              Json data_view, double max_rate, int64_t backfill, Snapshot initial,
+                              std::string confirmation) {
     std::lock_guard<std::mutex> g(mu_);
     auto it = links_.find(c);
     if (it == links_.end()) return false;
@@ -489,6 +527,11 @@ bool NetSender::sub_open_json(ConnId c, uint32_t sub, std::string view, int64_t 
     if (kind == CALIPER_NET_KIND_AUDIO) {
         if (!(audio_ && l.cap_audio)) return false;
         if (!data_view.is_null() && (!data_view.is_object() || data_view.size() > 0)) return false;
+    }
+    if (!confirmation.empty()) {
+        if (!l.attached || l.closing || l.overflow) return false;
+        if (!push_control(l, std::make_shared<Bytes>(confirmation.begin(), confirmation.end()),
+                          false, false, true)) return false;
     }
     drop_sub(l, sub);
     Sub s;
@@ -593,7 +636,7 @@ NetSender::Snapshot NetSender::copy_snapshot(std::string view, uint64_t seq, uin
     return s;
 }
 
-void NetSender::publish_snap(int64_t group, Snapshot snap) {
+void NetSender::publish_snap(int64_t group, Snapshot snap, bool full_occlusion) {
     std::lock_guard<std::mutex> g(mu_);
     ++published_;
     auto it = groups_.find(group);
@@ -605,6 +648,7 @@ void NetSender::publish_snap(int64_t group, Snapshot snap) {
         if (st == lt->second.subs.end()) continue;
         if (st->second.snap) ++lt->second.superseded;
         st->second.snap = snap;
+        st->second.full_occlusion = full_occlusion;
     }
     wake_all();
 }
@@ -852,7 +896,7 @@ void NetSender::queue(Link& l, const wire::Message& m, bool terminal) {
     if (SharedBytes b = encode_message(m)) {
         push_control(l, std::move(b), false, false, terminal);
     } else if (terminal) {
-        xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "cannot encode CONTROL refusal");
+        xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "cannot encode required outcome");
     }
 }
 
@@ -911,7 +955,8 @@ static SharedBytes merge_controls_points(const SharedBytes& older, const SharedB
     return std::make_shared<const Bytes>(std::move(out));
 }
 
-bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scene_hint, bool terminal) {
+bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scene_hint, bool terminal,
+                             std::string view, uint64_t view_id, uint32_t request_id) {
     if (l.overflow || l.closing) return false;
     const bool scene = scene_hint || scene_frame(*b);
     const std::string key = scene ? std::string() : coalesce_key(*b);
@@ -925,7 +970,7 @@ bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scen
         }
         l.control_bytes += b->size();
         l.coalesced.emplace(key, std::move(b));
-        (after_views ? l.after_views : l.control).push_back({nullptr, false, key});
+        (after_views ? l.after_views : l.control).push_back({nullptr, false, key, false, {}, 0, 0});
         return true;
     }
     size_t& bytes = scene ? l.scene_bytes : l.control_bytes;
@@ -942,7 +987,8 @@ bool NetSender::push_control(Link& l, SharedBytes b, bool after_views, bool scen
         return false;
     }
     bytes += b->size();
-    (after_views ? l.after_views : l.control).push_back({std::move(b), scene, {}, terminal});
+    auto& queue = after_views ? l.after_views : l.control;
+    queue.push_back({std::move(b), scene, {}, terminal, std::move(view), view_id, request_id});
     return true;
 }
 
@@ -1393,7 +1439,7 @@ void NetSender::pump(Link& l, bool final) {
     const uint64_t now = now_ns();
     while (final || xqueued(l) < kRoom) {
         SharedBytes f;
-        bool terminal = false;
+        bool terminal = false, sending_views = false;
         if (l.pong_pending) {
             f = encode_message(wire::Pong{l.pong_nonce});
             l.pong_pending = false;
@@ -1410,6 +1456,13 @@ void NetSender::pump(Link& l, bool final) {
             }
             f = encode_message(v);
             l.views_pending = false;
+            sending_views = true;
+            l.views_sent = false;
+            for (auto& q : l.after_views) {
+                if (q.view.empty()) continue;
+                terminal = true;
+                if (f && offers_view(v.views, q.view, q.view_id)) q.view.clear();
+            }
             l.control.swap(l.after_views);
         } else if (!l.control.empty()) {
             Link::QueuedFrame qf = std::move(l.control.front());
@@ -1425,21 +1478,33 @@ void NetSender::pump(Link& l, bool final) {
                 f = std::move(qf.bytes);
                 size_t& bytes = qf.scene ? l.scene_bytes : l.control_bytes;
                 bytes -= std::min(bytes, f->size());
+                if (!qf.view.empty()) {
+                    wire::Error e;
+                    e.code = CALIPER_NET_ERR_INTERNAL;
+                    e.message = "The evaluation view is unavailable.";
+                    e.in_reply_to = CALIPER_NET_MSG_CONTROL;
+                    e.request_id = qf.request_id;
+                    f = encode_message(e);
+                }
             }
         } else {
-            f = next_data(l, now, final);
+            f = next_data(l, now, final, terminal);
         }
-        if (!f) break;
-        if (!xsend(l, f)) {
-            if (terminal) xclose(l, kCloseOverflow, "cannot send CONTROL refusal");
+        if (!f) {
+            if (terminal) xclose(l, CALIPER_NET_CLOSE_PROTOCOL_ERROR, "cannot encode required outcome");
             break;
         }
+        if (!xsend(l, f)) {
+            if (terminal) xclose(l, kCloseOverflow, "cannot send required outcome");
+            break;
+        }
+        if (sending_views) l.views_sent = true;
         ++l.frames_out;
         l.bytes_out += f->size();
     }
 }
 
-SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final) {
+SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final, bool& required) {
     for (auto& [n, s] : l.subs) {
         if (!s.series) continue;
         auto h = histories_.find(s.view);
@@ -1504,8 +1569,19 @@ SharedBytes NetSender::next_data(Link& l, uint64_t now, bool final) {
         if (l.cap_programs && sn->cadence.is_object()) m.cadence = sn->cadence;
         if (l.cap_timelines && sn->has_stamp)
             m.stamp = wire::Section::make("stamp", CALIPER_NET_DTYPE_I64, {2}, sn->stamp, sizeof sn->stamp);
+        required = l.cap_eval_full_occlude && best->full_occlusion;
         if (SharedBytes f = encode_message(m)) return f;
         --l.snapshots_sent;
+        if (required) {
+            wire::Error e;
+            e.code = CALIPER_NET_ERR_INTERNAL;
+            e.message = "The evaluation snapshot could not be encoded.";
+            e.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+            e.sub = best->sub;
+            e.view = best->view;
+            drop_sub(l, best->sub);
+            return encode_message(e);
+        }
     }
 }
 
