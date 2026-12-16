@@ -26,6 +26,7 @@ from net_helpers import close_viewer, confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
+from websockets.exceptions import ConnectionClosed  # noqa: E402
 
 try:
     from caliper import _netio  # noqa: F401
@@ -95,9 +96,13 @@ class Viewer:
     async def __aenter__(self):
         self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None,
                                 open_timeout=None, close_timeout=None).__aenter__()
-        await self.send(w.Hello("viewer", list(self.caps), {"name": "test", "version": "0"}))
-        self.welcome = await self.expect(w.Welcome)
-        await confirm_attachment(self)
+        try:
+            await self.send(w.Hello("viewer", list(self.caps), {"name": "test", "version": "0"}))
+            self.welcome = await self.expect(w.Welcome)
+            await confirm_attachment(self)
+        except BaseException:
+            self.ws.transport.abort()
+            raise
         return self
 
     async def __aexit__(self, *exc):

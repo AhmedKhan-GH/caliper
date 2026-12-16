@@ -146,14 +146,19 @@ async def close_viewer(ws, failed=False):
         ws.transport.abort()
         await ws.wait_closed()
         return
-    closing = asyncio.create_task(ws.close())
+    closing = asyncio.ensure_future(ws.close())
     try:
-        async for _ in ws:
+        try:
+            async for _ in ws:
+                pass
+        except ConnectionClosed:
             pass
-    except ConnectionClosed:
-        pass
-    finally:
         await closing
+    except BaseException:
+        # A cancellation or a second reader leaves nothing to read the queue, thus the close
+        # cannot complete. The abort ends the connection, and close() then returns.
+        ws.transport.abort()
+        raise
 
 
 async def confirm_attachment(viewer) -> w.Views:

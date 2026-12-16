@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
@@ -56,6 +57,17 @@ struct ScopedEnv {
     ~ScopedEnv() {
         if (had_old) setenv(key.c_str(), old_val.c_str(), 1);
         else unsetenv(key.c_str());
+    }
+};
+
+struct WaitForJobExit {
+    JobSystem& jobs;
+    std::future<void> finished;
+    uint64_t id = 0;
+
+    ~WaitForJobExit() {
+        // A refused job has no worker. A terminal worker has returned from its callback.
+        if (jobs.is_running(id)) finished.wait();
     }
 };
 
@@ -496,25 +508,45 @@ TEST_CASE("memory_pressure: live level query, override env, and synchronous noti
 }
 
 TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs on critical") {
-    ScopedEnv clear_override("CALIPER_MEMORY_PRESSURE_OVERRIDE", nullptr);
+    ScopedEnv normal_pressure("CALIPER_MEMORY_PRESSURE_OVERRIDE", "normal");
 
     JobSystem js;
-    std::atomic<bool> started{false};
-    auto spin_fn = [](void* user, const CaliperJobControl* ctl) {
-        static_cast<std::atomic<bool>*>(user)->store(true);
-        while (!ctl->cancelled(ctl)) {
-            ctl->progress(ctl, 0.5f, "working");
-            std::this_thread::sleep_for(milliseconds(1));
-        }
+    struct RunningJob {
+        std::promise<void> entered, release, exited;
+        std::future<void> released = release.get_future();
+        bool cancelled_on_entry = false;
+        bool cancelled_after_pressure = false;
+    } running;
+    auto work_fn = [](void* user, const CaliperJobControl* ctl) {
+        auto& job = *static_cast<RunningJob*>(user);
+        // The job system publishes its terminal state after this callback returns.
+        job.exited.set_value_at_thread_exit();
+        job.cancelled_on_entry = ctl->cancelled(ctl);
+        ctl->progress(ctl, 0.5f, "working");
+        job.entered.set_value();
+        job.released.wait();
+        job.cancelled_after_pressure = ctl->cancelled(ctl);
     };
 
-    const uint64_t running_id = js.submit("heavy-work", spin_fn, &started);
-    REQUIRE(running_id != 0);
-    REQUIRE(wait_until([&] { return started.load(); }, milliseconds(2000)));
+    auto entered = running.entered.get_future();
+    WaitForJobExit running_exit{js, running.exited.get_future()};
+    uint64_t& running_id = running_exit.id;
+    {
+        struct ReleaseWorker {
+            std::promise<void>& release;
+            ~ReleaseWorker() { release.set_value(); }
+        } release_on_exit{running.release};
+        running_id = js.submit("heavy-work", work_fn, &running);
+        REQUIRE(running_id != 0);
+        REQUIRE(js.is_running(running_id));
+        entered.wait();
+        js.on_memory_pressure(MemoryPressureLevel::kCritical);
+    }
 
-    js.on_memory_pressure(MemoryPressureLevel::kCritical);
-
-    REQUIRE(wait_until([&] { return !js.is_running(running_id); }, milliseconds(2000)));
+    running_exit.finished.wait();
+    REQUIRE_FALSE(js.is_running(running_id));
+    CHECK_FALSE(running.cancelled_on_entry);
+    CHECK(running.cancelled_after_pressure);
     CHECK(js.failed(running_id));
     bool found_stopped = false;
     for (const auto& v : js.views()) {
@@ -529,27 +561,39 @@ TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs 
 
     // Newly submitted jobs (regular and guarded) are refused while pressure remains critical.
     std::atomic<bool> refused_ran{false};
+    struct RefusedJob {
+        std::atomic<bool>& ran;
+        std::promise<void> exited;
+    } refused{refused_ran, {}}, guarded{refused_ran, {}};
     auto mark_fn = [](void* user, const CaliperJobControl*) {
-        static_cast<std::atomic<bool>*>(user)->store(true);
+        auto& job = *static_cast<RefusedJob*>(user);
+        job.exited.set_value_at_thread_exit();
+        job.ran.store(true);
     };
-    const uint64_t refused_id = js.submit("new-work", mark_fn, &refused_ran);
-    const uint64_t refused_guarded = js.submit_guarded("new-guarded", mark_fn, &refused_ran);
+    WaitForJobExit refused_exit{js, refused.exited.get_future()};
+    const uint64_t refused_id = refused_exit.id = js.submit("new-work", mark_fn, &refused);
+    WaitForJobExit guarded_exit{js, guarded.exited.get_future()};
+    const uint64_t refused_guarded = guarded_exit.id = js.submit_guarded("new-guarded", mark_fn, &guarded);
     auto owned_state = std::make_shared<int>(0);
     const std::weak_ptr<int> state_lifetime(owned_state);
-    const auto owned = js.submit("new-owned", [state = std::move(owned_state), &refused_ran] {
+    std::promise<void> owned_exited;
+    WaitForJobExit owned_exit{js, owned_exited.get_future()};
+    const auto owned = js.submit("new-owned", [state = std::move(owned_state), &owned_exited, &refused_ran] {
+        owned_exited.set_value_at_thread_exit();
         refused_ran.store(++*state != 0);
     });
+    owned_exit.id = owned.id;
     REQUIRE(refused_id != 0);
     REQUIRE(refused_guarded != 0);
     REQUIRE(owned.id != 0);
     CHECK_FALSE(owned.refusal.empty());
     CHECK(state_lifetime.expired());
-    CHECK_FALSE(refused_ran.load());
     CHECK_FALSE(js.is_running(refused_id));
     CHECK_FALSE(js.is_running(refused_guarded));
     CHECK(js.failed(refused_id));
     CHECK(js.failed(refused_guarded));
     CHECK(js.failed(owned.id));
+    CHECK_FALSE(refused_ran.load());
     bool found_refused = false;
     for (const auto& v : js.views()) {
         if (v.id == refused_id) {
@@ -562,10 +606,17 @@ TEST_CASE("memory_pressure: JobSystem cancels running jobs and refuses new jobs 
     // Once pressure subsides to normal, new jobs run normally again.
     js.on_memory_pressure(MemoryPressureLevel::kNormal);
     std::atomic<int> resumed_count{0};
-    const auto resumed = js.submit("resumed-work", [&] { ++resumed_count; });
+    std::promise<void> resumed_exited;
+    WaitForJobExit resumed_exit{js, resumed_exited.get_future()};
+    const auto resumed = js.submit("resumed-work", [&] {
+        resumed_exited.set_value_at_thread_exit();
+        ++resumed_count;
+    });
+    resumed_exit.id = resumed.id;
     REQUIRE(resumed.id != 0);
-    CHECK(resumed.refusal.empty());
-    REQUIRE(wait_until([&] { return !js.is_running(resumed.id); }, milliseconds(2000)));
+    REQUIRE(resumed.refusal.empty());
+    resumed_exit.finished.wait();
+    REQUIRE_FALSE(js.is_running(resumed.id));
     CHECK(resumed_count.load() == 1);
     CHECK_FALSE(js.failed(resumed.id));
 }

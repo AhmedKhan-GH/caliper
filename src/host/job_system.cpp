@@ -60,7 +60,8 @@ struct JobSystem::Job {
     std::thread thread;
 };
 
-JobSystem::JobSystem() = default;
+JobSystem::JobSystem() : JobSystem(std::chrono::steady_clock::now) {}
+JobSystem::JobSystem(ShutdownClock now) : shutdown_now_(std::move(now)) {}
 JobSystem::~JobSystem() { cancel_all_and_join(); }
 
 namespace {
@@ -373,7 +374,7 @@ bool JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline, bool kee
     // worker that honors cancel is joined for real (its post-cancel cleanup
     // finishes before we return); one that ignores it only costs us the
     // deadline.
-    const auto until = std::chrono::steady_clock::now() + deadline;
+    const auto until = shutdown_now_() + deadline;
     for (;;) {
         bool any_running = false;
         for (auto& j : taken) {
@@ -383,7 +384,7 @@ bool JobSystem::cancel_all_and_join(std::chrono::milliseconds deadline, bool kee
             if (!keep_finished) j.reset();
         }
         if (!any_running) break;
-        if (std::chrono::steady_clock::now() >= until) break;
+        if (shutdown_now_() >= until) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     // Stragglers: say which, detach, and LEAK their Job on purpose. The
