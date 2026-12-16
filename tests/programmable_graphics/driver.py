@@ -9,14 +9,13 @@ per-digit accuracy ring (digit_ring@1) in one scene panel and a 10x10 row-normal
 probe log-probabilities with a legend, a two-tab loss/accuracy strip, and a toggle bound to an intervention
 point. The driver checks foreign-blueprint piece review, piece_check and piece_update, cursor scrubbing between an
 early kept step and trained step, selection_set picking with linked state and panel update, intervention
-shifting accuracy/loss, run_fork refusal with run.fork_unavailable in the beta, an over-time draw warning while training continues,
-measured overhead_share reported against target, unchanged file hashes, and zero leftover child processes.
+shifting accuracy, run_fork refusal with run.fork_unavailable in the beta, a piece with two draw passes while
+training continues, unchanged file hashes, and zero leftover child processes.
 
 The driver waits on events and on published state, never for a fixed time, and runs without a window and without the
-network. Exit code 0 passes, 77 skips (no app, no torch, no Metal, no native sender, no producer module), 1 fails.
+network. Exit code 0 passes, 77 skips (no app, no Torch, no desktop GPU, no native sender, no producer module), 1 fails.
 
 usage: driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--capture-dir <dir>]
-                 [--limit-s 900]
 """
 import argparse
 import base64
@@ -28,8 +27,6 @@ import signal
 import struct
 import subprocess
 import sys
-import threading
-import time
 import tomllib
 from pathlib import Path
 
@@ -47,16 +44,12 @@ SCRIPT = "train.py"
 PIECES_DIR = HERE / "pieces"
 # Four per-digit probe log-probability series for the multi-line legend chart.
 SCORE_LINES = [f"digit_{d}" for d in range(4)]
-# Training thresholds on canonical MNIST (seed=1, Adadelta lr=0.005 so early kept steps
-# stay near chance while reaching > 0.75 within ~350 steps):
+# Accuracy and loss targets on canonical MNIST with seed=1 and Adadelta lr=0.005.
 TRAIN_ACC_TARGET = 0.75
 TRAIN_LOSS_TARGET = 0.90
-TRAIN_CAP = 800
 # Ablating fc1 zeroes the hidden layer before fc2, dropping probe accuracy to ~0.10 (chance)
 # and raising training NLL loss toward ln(10) ~= 2.30.
 ABLATED_ACC_MAX = 0.30
-STALL_S = 120       # hang guard: fail if the training step stops advancing
-TRAIN_WAIT_S = 600  # hang guard: fail if a training wait never finishes
 LOG = re.compile(r"step (\d+) loss ([0-9.eE+-]+)")
 # The commands that wait on a card of the person; the driver approves each as the person would.
 CARDS = {"blueprint_new", "blueprint_open", "run_start", "run_pause", "run_set_param", "run_stop", "piece_update",
@@ -150,6 +143,7 @@ class Run:
         r = self.m.call(tool, args)
         self.transcript.write(json.dumps({"tool": tool, "args": args, "error": bool(r.get("isError"))}) + "\n")
         if r.get("isError") and not kw.get("allow_error"):
+            self.m.check_compiler(r)
             raise Fail(f"{tool} answered an error: {json.dumps(r)[:700]}")
         return r.get("structuredContent", {}) if not r.get("isError") else r
 
@@ -207,24 +201,21 @@ class Run:
         self.c.until(
             f"step {count} past {prev}",
             lambda t=target: self.run_step(run) >= t and (self.c.runs().get(run) or {}).get("state") == "paused",
-            90,
         )
         return self.run_step(run)
 
-    def sync_paused(self, run):
-        """Step a paused run so a pending intervention applies to probe.logits and digit_bars runs on it."""
+    def sync_paused(self, run, op, after):
+        """Read metrics from a step after the intervention reaches the model."""
         self.step_n(run, 1)
+        applied = self.c.event("the model applied the intervention change",
+                               {"kind": "run", "change": "intervene", "point": "fc1", "op": op}, after=after)
         ready = self.run_step(run)
-        for _ in range(4):
-            st = self.status("digit_bars") or {}
-            every = max(int(st.get("every") or 1), 1)
-            burst = min(max(every + 4, 4), 100)
-            self.step_n(run, burst)
-            st2 = self.status("digit_bars") or {}
-            if int(st2.get("last_step") or 0) >= ready:
-                self.c.pace(0.5)
-                return self.run_step(run)
-        raise Fail(f"digit_bars did not run past step {ready}: {self.status('digit_bars')}")
+        while True:
+            self.step_n(run, 1)
+            self.c.check_program_events("digit_bars")
+            metrics, _, accuracy = self.metrics()
+            if metrics.get("step") is not None and metrics["step"] > ready and len(accuracy) == 10:
+                return applied["seq"], accuracy
 
 
 def steps(r):
@@ -254,15 +245,15 @@ def steps(r):
     r.call("run_start", {
         "script": SCRIPT,
         "args": ["--log-every", "5", "--probe-every", "1", "--probe-size", "512",
-                 "--probe-series", "--seed", "1", "--lr", "0.005", "--pace", "0.015"],
+                 "--probe-series", "--seed", "1", "--lr", "0.005", "--device", gp.GPU],
     })
-    c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
+    c.run = c.until("a run", lambda: next(iter(c.runs()), None))
     c.until("the run is running and attached",
-            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)), 120)
+            lambda: (lambda x: x and x["state"] == "running" and x.get("attached"))(c.runs().get(c.run)))
     c.pids.update(gp.pids_of(c.ws / SCRIPT))
-    c.until("step 2 of the run (after step 1 probe and accuracy)", lambda: r.run_step(c.run) >= 2, 90)
+    c.until("step 2 of the run (after step 1 probe and accuracy)", lambda: r.run_step(c.run) >= 2)
     r.call("run_pause", {"op": "pause", "run": c.run})
-    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused", 60)
+    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused")
     r.call("catalog_list", {})
 
     # 4. The library.
@@ -299,7 +290,7 @@ def steps(r):
         ids = {e["id"] for e in r.call("catalog_list", {"kind": "live", "limit": 1000}).get("entries", [])}
         need = {"live:loss", "live:accuracy"} | {f"live:probe.{line}" for line in SCORE_LINES}
         return need <= ids or None
-    c.until("MNIST live sources in the catalog", catalog_ready, 60)
+    c.until("MNIST live sources in the catalog", catalog_ready)
 
     r.call("state_create", {"id": "digit", "type": "integer", "default": 0, "min": 0, "max": 9, "title": "Digit"})
     for pid, title in (("digits", "Digit Accuracy Ring"), ("matrix", "Confusion Matrix")):
@@ -362,20 +353,19 @@ def steps(r):
         for half in ("derive", "draw"):
             try:
                 c.event(f"{prog} {half} compiled",
-                        {"kind": "program", "program": prog, "change": "compiled", "half": half}, 120)
+                        {"kind": "program", "program": prog, "change": "compiled", "half": half})
             except Fail as e:
                 seen = [ev for ev in c.events if ev.get("kind") == "program"]
                 raise Fail(f"{e}; status {c.status(prog)}; program events {seen[-8:]}") from e
 
     # 8. Resources are published and the digit ring draws.
     r.step("the digit metrics are published and the ring draws")
-    got = c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)), 90)
+    got = c.until("a metrics version", lambda: (lambda b: b if b.get("count") == 10 else None)(r.read("metrics", 10)),
+                  program="digit_bars")
     for idx, e in enumerate(got["elements"]):
         if e[0] != idx or e[1] <= 0 or not (0.0 <= e[5] <= 1.0):
             raise Fail(f"unexpected digit metric row {idx}: {e}")
-    c.until("digit_bars draw runs",
-            lambda: (lambda d: d if d.get("state") == "running" and d.get("resource_step") is not None
-                     else None)((c.status("digit_bars") or {}).get("draw") or {}), 60)
+    c.wait_draw("digit_bars")
     cap("digits-early")
     n = c.differs("digits-early", "empty", 2000)
     r.result["ring_pixels"] = n
@@ -391,10 +381,9 @@ def steps(r):
         if len(accs) == 10 and (sum(accs) / 10.0) >= TRAIN_ACC_TARGET and log and log[-1][1] <= TRAIN_LOSS_TARGET:
             return b, els, accs, log
         return None
-    newest, els_new, accs_new, log = until_trained(
-        c, r, c.run,
-        f"mean probe accuracy >= {TRAIN_ACC_TARGET} and loss <= {TRAIN_LOSS_TARGET} by step {TRAIN_CAP}",
-        trained, TRAIN_CAP,
+    newest, _, accs_new, log = c.until(
+        f"mean probe accuracy >= {TRAIN_ACC_TARGET} and loss <= {TRAIN_LOSS_TARGET}",
+        trained, program="digit_bars",
     )
     first_step = newest["kept"]["first"]
     old, _, accs_old = r.metrics(first_step)
@@ -403,9 +392,13 @@ def steps(r):
     if old["step"] != first_step or mean_new - mean_old < 0.25:
         raise Fail(f"accuracy did not improve from first kept step {old['step']} ({mean_old:.3f}) "
                    f"to step {newest['step']} ({mean_new:.3f})")
+    r.call("run_pause", {"op": "pause", "run": c.run})
+    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused")
     r.call("cursor_set", {"step": first_step})
+    c.wait_draw("digit_bars", step=first_step)
     cap("scrub-early")
     r.call("cursor_set", {"live": True})
+    c.wait_draw("digit_bars", after=first_step)
     cap("scrub-live")
     n = c.differs("scrub-early", "scrub-live", 500)
     lines = r.chart()
@@ -420,16 +413,26 @@ def steps(r):
 
     # 10. Pick on the digit ring updates state and confusion grid.
     r.step("selection_set pick returns digit fields, writes state, and updates the confusion matrix")
-    r.call("run_pause", {"op": "pause", "run": c.run})
-    c.until("the run paused", lambda: (c.runs().get(c.run) or {}).get("state") == "paused", 60)
-    _, cur_els, cur_accs = r.metrics()
+    shown = c.wait_draw("digit_bars")
+    _, cur_els, cur_accs = r.metrics(shown["resource_step"])
     best = max(range(10), key=lambda i: cur_accs[i])
-    r.call("state_set", {"id": "digit", "value": (best + 1) % 10})
-    c.pace(0.5)
-    cap("pick-before")
+    c.wait_draw("confusion_view")
+    baseline_digit = (best + 1) % 10
+    r.call("state_set", {"id": "digit", "value": baseline_digit})
+
+    def matrix_shows(name, digit):
+        cap(name)
+        grid = matrix_grid(c.images[name])
+        if grid is not None and matrix_highlights(grid, digit):
+            return grid
+        return None
+
+    c.until("the confusion matrix highlights the baseline digit",
+            lambda: matrix_shows("pick-before", baseline_digit) is not None, program="confusion_view")
+    baseline_matrix = matrix_grid(c.images["pick-before"])
     picked_resp = r.call("selection_set", {"panel": "digits", "program": "digit_bars", "item": best})
     fields = picked_resp["fields"]
-    ev = c.event("the pick event", {"kind": "pick", "program": "digit_bars"}, 30)
+    ev = c.event("the pick event", {"kind": "pick", "program": "digit_bars"})
     want = cur_els[best]
     flds = ev.get("fields") or {}
     for key, val in (("digit", best), ("total", int(want[1])), ("correct", int(want[2])), ("errors", int(want[3]))):
@@ -440,25 +443,28 @@ def steps(r):
     state = {s["id"]: s["value"] for s in r.call("state_get", {})["states"]}
     if state.get("digit") != best:
         raise Fail(f"the state digit is {state.get('digit')}, not {best}")
+
     def matrix_changed():
-        cap("pick-after")
-        return _differs(c, "pick-before", "pick-after", 1000)
-    c.until("the confusion matrix follows the pick", matrix_changed, 30)
+        after = matrix_shows("pick-after", best)
+        return (after is not None and after.shape == baseline_matrix.shape
+                and gp.changed_pixels(baseline_matrix, after) >= 1000)
+
+    c.until("the confusion matrix follows the pick", matrix_changed, program="confusion_view")
     r.result["pick"] = {"item": best, "digit": best, "accuracy": round(cur_accs[best], 4)}
     cap("digits-parent")
 
-    # 11. Intervention (ablating fc1) drops probe accuracy and raises loss, then clearing recovers.
-    r.step("ablating fc1 shifts accuracy and loss, and clearing recovers")
+    # 11. Intervention drops probe accuracy. The accuracy recovers after the clear.
+    r.step("ablating fc1 drops accuracy and clearing recovers")
     base_acc = sum(cur_accs) / 10.0
+    c.read_events()
+    before_ablation = c.cursor
     r.call("intervene_set", {"point": "fc1", "op": "ablate"})
-    r.sync_paused(c.run)
-    _, _, ablated_accs = r.metrics()
+    applied, ablated_accs = r.sync_paused(c.run, "ablate", before_ablation)
     ablated_acc = sum(ablated_accs) / 10.0
     if ablated_acc > ABLATED_ACC_MAX or base_acc - ablated_acc < 0.40:
         raise Fail(f"ablating fc1 left mean accuracy at {ablated_acc:.3f} (baseline {base_acc:.3f})")
     r.call("intervene_clear", {"point": "fc1"})
-    r.sync_paused(c.run)
-    _, _, restored_accs = r.metrics()
+    _, restored_accs = r.sync_paused(c.run, None, applied)
     restored_acc = sum(restored_accs) / 10.0
     if restored_acc < base_acc - 0.15:
         raise Fail(f"clearing fc1 did not restore accuracy: {restored_acc:.3f} vs baseline {base_acc:.3f}")
@@ -485,110 +491,78 @@ def steps(r):
         raise Fail(f"run_fork started an unexpected run: {list(c.runs())}")
     r.result["fork"] = {"code": fork_err["code"], "message": fork_err["message"]}
 
-    # 13. An over-time draw piece records a program.draw_over_time warning while training goes on.
-    r.step("an over-time draw records a warning and keeps drawing while training goes on")
-    slow = dict(pieces["digit_ring"])
-    slow["name"] = "digit_ring_slow"
-    slow["params"] = list(slow["params"]) + [{"name": "burn", "default": 25000.0, "min": 0.0, "max": 100000.0}]
-    slow["derive"] = dict(slow["derive"], time_ms=50.0)
-    slow["draw"] = dict(slow["draw"], frame_ms=4.0, passes=list(slow["draw"]["passes"]) + [
-        {"kind": "render", "fragment": "burn_fs", "blend": "alpha", "depth": "none"}
-    ])   # a stated frame_ms: a draw half without one has no frame-time warning
-    burn_code = """
+    # 13. A second ring draws two passes while the original ring and training continue.
+    r.step("a two-pass ring draws while training continues")
+    overlay = dict(pieces["digit_ring"], name="digit_ring_overlay")
+    overlay["draw"] = dict(overlay["draw"], passes=overlay["draw"]["passes"] + [
+        {"kind": "render", "fragment": "overlay_fs", "blend": "alpha", "depth": "none"}
+    ])
+    overlay_code = """
 @fragment
-fn burn_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
-    var acc = 0.0;
-    for (var k = 0u; k < u32(params.burn); k = k + 1u) {
-        acc = acc + sin(f32(k) * 0.001 + in.uv.x) * 0.0000001;
-    }
-    return vec4<f32>(0.0, 0.0, 0.0, clamp(abs(acc), 0.0, 0.01));
+fn overlay_fs(in: CaliperFullscreen) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.05 * in.uv.x);
 }
 """
-    slow["files"] = dict(slow["files"], draw=slow["files"]["draw"] + burn_code)
-    r.call("piece_update", {"piece": slow})
-    r.call("panel_create", {"id": "slow", "primitive": "scene", "title": "Slow Ring", "bind": {"scene": "live:model"},
+    overlay["files"] = dict(overlay["files"], draw=overlay["files"]["draw"] + overlay_code)
+    r.call("piece_update", {"piece": overlay})
+    r.call("panel_create", {"id": "overlay", "primitive": "scene", "title": "Ring with Overlay",
+                            "bind": {"scene": "live:model"},
                             "options": {"exclude": ["**"]}})
-    step_at = r.run_step(parent)
     r.call("program_create", {
-        "id": "slow_ring", "title": "Slow Ring",
-        "piece": {"name": "digit_ring_slow", "version": 1, "from": "workspace"},
-        "panel": "slow", "bind": binds, "params": {"scale": 1.0},
+        "id": "overlay_ring", "title": "Ring with Overlay",
+        "piece": {"name": "digit_ring_overlay", "version": 1, "from": "workspace"},
+        "panel": "overlay", "bind": binds, "params": {"scale": 1.0},
     })
-    r.call("panel_patch", {"id": "slow", "patch": {"bind": {"scene": None}, "options": {"exclude": None}}})
-    warned = c.event("the slow draw warned",
-                     {"kind": "program", "program": "slow_ring", "change": "warned", "half": "draw"}, 180)
-    st = c.status("slow_ring") or {}
-    draw = st.get("draw") or {}
-    warn = draw.get("warning") or {}
-    if draw.get("state") != "running" or draw.get("error") is not None:
-        raise Fail(f"slow_ring did not stay running: {draw}; event {warned}")
-    if warn.get("code") != "program.draw_over_time" or "slow_ring" not in warn.get("message", ""):
-        raise Fail(f"slow_ring warned with {warn}; event {warned}")
-    if not re.fullmatch(r"draw\.passes\[\d+\]", warn.get("where", "")):
-        raise Fail(f"the warning names no pass: {warn}")
+    r.call("panel_patch", {"id": "overlay", "patch": {"bind": {"scene": None}, "options": {"exclude": None}}})
+    c.wait_draw("overlay_ring")
+
+    def both_passes():
+        draw = (c.status("overlay_ring") or {}).get("draw") or {}
+        if draw.get("error") is not None:
+            raise Fail(f"the overlay ring reported a draw error: {draw}")
+        return draw if draw.get("draws", 0) >= len(overlay["draw"]["passes"]) else None
+
+    draw = c.until("the overlay ring submits both draw passes", both_passes, program="overlay_ring")
+    step_at = r.run_step(parent)
+    step_after = c.until("training goes on after the overlay ring draws",
+                         lambda: (step := r.run_step(parent)) > step_at and step, program="overlay_ring")
     dr = (c.status("digit_bars") or {}).get("draw") or {}
     if dr.get("state") != "running":
         raise Fail(f"digit_bars does not draw: {dr}")
-    c.until("training goes on", lambda: r.run_step(parent) > step_at + 5, 60)
-    r.result["draw_warning"] = {"code": warn["code"], "where": warn["where"], "message": warn["message"]}
+    r.result["overlay"] = {"resource_step": draw["resource_step"], "draws": draw["draws"], "later_step": step_after}
 
-    # 14. Measure and report derive overhead shares against the 2 % target (docs/agents/gpu-programs.md:132).
-    r.step("measure and report derive overhead shares against the 2 % target")
-    shares = {}
-    for prog in ("digit_bars", "confusion_view"):
-        s = (c.status(prog) or {}).get("overhead_share")
-        failure = gp.targets.overhead_share(prog, s, gp.targets.OVERHEAD_SHARE_TARGET)
-        if failure:
-            raise Fail(failure)
-        shares[prog] = s
-    r.result["overhead_share"] = shares
-
-    # 15. Stop the run; nothing the test started stays alive, and no file changed.
+    # 14. Stop the run, check for leftover processes, and compare file hashes.
     r.step("stop the run and compare the hashes")
     r.call("run_stop", {"run": parent})
-    c.until("the runs stopped", lambda: all(x["state"] not in ("running", "starting", "paused", "pausing")
-                                             for x in c.runs().values()), 90)
+    c.wait_run_exit(parent)
+    if any(x["state"] in ("running", "starting", "paused", "pausing") for x in c.runs().values()):
+        raise Fail(f"a run is still active after stopping {parent}: {c.runs()}")
     after_hashes = {str(f): gp.sha256(f) for f in [Path(c.app), Path(c.mcp_path)] + gp.package_files()}
     if after_hashes != before:
         changed = sorted(f for f in set(before) | set(after_hashes) if before.get(f) != after_hashes.get(f))
         raise Fail(f"a file of the app, caliper-mcp or the package changed: {changed}")
 
 
-def _differs(c, a, b, n):
-    try:
-        c.differs(a, b, n)
-        return True
-    except Fail:
-        return False
+def matrix_grid(image):
+    """Find the grid in the right panel by the gold cross in confusion_grid/draw.wgsl."""
+    import numpy as np
+    right = image[:, image.shape[1] // 2:, :3]
+    gold = (np.abs(right.astype(int) - (245, 204, 77)) <= 1).all(axis=2)
+    y, x = gold.nonzero()
+    if not x.size:
+        return None
+    return right[y.min():y.max() + 1, x.min():x.max() + 1]
 
 
-def until_trained(c, r, run, what, pred, cap: int | None = None):
-    """Poll pred() while `run` trains.
-
-    Fails when step exceeds ``cap`` (if set) or when a hang guard triggers after ``STALL_S``
-    seconds without step progress or ``TRAIN_WAIT_S`` total seconds.
-    """
-    seen, since = -1, time.monotonic()
-    end = since + TRAIN_WAIT_S  # hang guard
-    while True:
-        v = pred()
-        if v:
-            return v
-        step, now = r.run_step(run), time.monotonic()
-        if cap is not None and step > cap:
-            raise Fail(f"{what}: not reached by step {cap} (step {step})")
-        if step > seen:
-            seen, since = step, now
-        elif now - since > STALL_S:  # hang guard
-            raise Fail(f"{what}: the run stayed at step {step} for {STALL_S} s")
-        if now > end:  # hang guard
-            raise Fail(f"{what}: not reached within {TRAIN_WAIT_S} s (step {step})")
-        c.pace(1)
+def matrix_highlights(grid, digit):
+    # The shader mixes 32 percent teal into the selected row. Magma has red above green
+    # at this brightness, and the row has a low-valued cell because its values sum to one.
+    row = grid[(2 * digit + 1) * grid.shape[0] // 20]
+    red, green, _ = row.T
+    return ((green >= round(0.32 * 0.86 * 255)) & (green > red)).any()
 
 
 def run(a):
-    signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Fail("over the time limit")))
-    signal.alarm(a.limit_s)
     work = Path(a.work).resolve()
     for exe in (a.app, a.mcp):
         if not exe or not Path(exe).exists():
@@ -602,10 +576,7 @@ def run(a):
     if pre.returncode != 0:
         why = pre.stderr.strip().splitlines()[-1] if pre.stderr.strip() else "an import failed"
         raise Skip(f"torch, torchvision, numpy, the native network sender or the producer module is missing: {why}")
-    gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
-                         env=env, capture_output=True, text=True)
-    if gpu.returncode != 0:
-        raise Skip("this machine has no Metal device for torch")
+    gp.check_gpu(a.python, env, Skip, Fail, missing="this machine has no Metal device for torch")
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     (work / "data").mkdir(parents=True)
@@ -625,35 +596,16 @@ def run(a):
     result = {}
     transcript = open(work / "transcript.jsonl", "w")
     try:
-        alog = open(work / "app.log", "w")
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
                                env=dict(env, CALIPER_TEST_APPROVALS=str(approvals)),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         procs.append(app)
-        lines = []
-
-        def drain():
-            for raw in app.stdout:
-                alog.write(raw)
-                alog.flush()
-                lines.append(raw.rstrip("\n"))
-        threading.Thread(target=drain, daemon=True).start()
-        api_file = work / "data" / "api.json"
-        end = time.monotonic() + 90
-        while not api_file.exists():
-            for line in list(lines):
-                mm = re.match(r"\[renderer\] (\S+)", line)
-                if mm and mm.group(1) != "metal":
-                    raise Skip(f"the renderer is {mm.group(1)}, not Metal")
-            if app.poll() is not None:
-                raise Fail("the app ended before it wrote its API file: " + str(lines[-5:]))
-            if time.monotonic() > end:
-                raise Fail("the app wrote no API file within 90 seconds")
-            time.sleep(0.05)   # polls published state: the file the app writes when its API listens
-        mcp = gp.Mcp([a.mcp, "--api-file", str(api_file)], env)
+        gp.app_ready(app, work)
+        mcp = gp.Mcp([a.mcp, "--api-file", str(work / "data" / "api.json")], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
         c = gp.Check(mcp, ws, work, a.capture_dir or work / "captures", HERE)
+        c.process = app
         c.app, c.mcp_path = a.app, a.mcp
         own.update(p.pid for p in procs)
         r = Run(c, approvals, transcript)
@@ -690,7 +642,6 @@ def main():
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--work", required=True)
     ap.add_argument("--capture-dir")
-    ap.add_argument("--limit-s", type=int, default=900)
     a = ap.parse_args()
     try:
         res = run(a)

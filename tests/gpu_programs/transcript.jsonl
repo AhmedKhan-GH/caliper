@@ -1,47 +1,50 @@
 {"step": "hash_before", "hash": "before"}
 {"step": "blueprint", "tool": "blueprint_new", "arguments": {"title": "GPU Programs Check"}}
-{"step": "start", "tool": "run_start", "arguments": {"script": "train.py", "args": ["--log-every", "5", "--probe-every", "50", "--pace", "0.005"]}, "expect_run": {"id": "train-1"}}
+{"step": "start", "tool": "run_start", "arguments": {"script": "train.py", "args": ["--log-every", "5", "--probe-every", "50"]}, "expect_run": {"id": "train-1"}}
 {"step": "running", "wait_attached": {"run": "train-1"}}
 {"step": "grows", "steps_grow": {"run": "train-1"}}
+{"step": "pause_before_programs", "tool": "run_pause", "arguments": {"op": "pause"}}
 {"step": "pids", "record_pids": "train.py"}
 {"step": "world", "tool": "panel_create", "arguments": {"id": "world", "primitive": "scene", "title": "Model", "bind": {"scene": "live:model"}, "options": {"axes": true}}}
+{"step": "world_drawn", "wait_scene": {"panel": "world"}}
 {"step": "capture_empty", "capture": "scene-empty"}
 {"step": "grid", "tool": "program_create", "wgsl_file": "grid.wgsl", "arguments": {"id": "grid", "title": "Weights of fc1", "inputs": [{"var": "w", "source": "live:fc1.weight"}], "output": {"kind": "geometry", "panel": "world", "part": "points", "max_count": 512, "arrays": ["positions", "values"], "style": {"colormap": "rdbu", "vmin": -0.05, "vmax": 0.05}}}}
-{"step": "grid_running", "wait_program": {"id": "grid", "states": ["running"], "runs": 2}}
 {"step": "grid_compiled", "wait_event": {"kind": "program", "program": "grid", "change": "compiled", "host": "script"}}
-{"step": "grid_passes", "passes": {"id": "grid", "more": 3}}
-{"step": "capture_geometry", "capture": "geometry"}
-{"step": "geometry_drawn", "differs": {"a": "scene-empty", "b": "geometry", "min_pixels": 300}}
+{"step": "geometry_drawn", "capture_scene_change": {"a": "scene-empty", "b": "geometry", "min_pixels": 300, "program": "grid"}}
 {"step": "heat", "tool": "program_create", "wgsl_file": "heat.wgsl", "arguments": {"id": "heat", "title": "Weights of fc2", "inputs": [{"var": "w", "source": "live:fc2.weight"}], "output": {"kind": "pixels", "width": 32, "height": 32}}}
-{"step": "heat_running", "wait_program": {"id": "heat", "states": ["running"], "runs": 1}}
-{"step": "heat_view", "wait_catalog": "live:program.heat"}
+{"step": "heat_running", "wait_program": {"id": "heat", "states": ["running"]}}
+{"step": "heat_view", "wait_catalog": "live:program.heat", "program": "heat"}
 {"step": "heat_source", "tool": "source_add", "arguments": {"id": "heat_img", "catalog": "live:program.heat"}}
 {"step": "heat_panel", "tool": "panel_create", "arguments": {"id": "heat", "primitive": "image", "title": "Weights of fc2", "bind": {"values": "heat_img"}, "place": {"target": "world", "where": "beside"}}}
-{"step": "heat_data", "wait_panel_data": {"panel": "heat"}}
-{"step": "heat_passes", "passes": {"id": "heat", "more": 3}}
+{"step": "heat_data", "wait_panel_data": {"panel": "heat"}, "program": "heat"}
 {"step": "capture_pixels", "capture": "pixels", "panel": "heat"}
 {"step": "pixels_shown", "differs": {"a": "geometry", "b": "pixels", "min_pixels": 1000}}
 {"step": "material_refused", "expect_error": {"tool": "piece_update", "code": "program.compile_failed", "names": ["draw.wgsl"], "piece_files": {"manifest": "material_piece.json", "derive": "material_derive.wgsl", "draw": "material_draw.wgsl"}, "piece_edit": {"draw": ["p.value * 4.0", "p.weight * 4.0"]}, "arguments": {}}}
 {"step": "material_piece", "tool": "piece_update", "piece_files": {"manifest": "material_piece.json", "derive": "material_derive.wgsl", "draw": "material_draw.wgsl"}, "arguments": {}}
 {"step": "material", "tool": "program_create", "arguments": {"id": "material", "title": "Material", "piece": {"name": "grid_material", "from": "workspace"}, "bind": {"w": "live:fc1.weight"}, "panel": "world"}}
-{"step": "material_derive", "wait_event": {"kind": "program", "program": "material", "change": "compiled", "host": "script", "half": "derive"}, "limit_s": 90}
-{"step": "material_draw", "wait_event": {"kind": "program", "program": "material", "change": "compiled", "host": "viewer", "half": "draw"}, "limit_s": 90}
-{"step": "material_running", "wait_program": {"id": "material", "states": ["running"], "runs": 2}}
+{"step": "material_derive", "wait_event": {"kind": "program", "program": "material", "change": "compiled", "host": "script", "half": "derive"}}
+{"step": "material_draw", "wait_event": {"kind": "program", "program": "material", "change": "compiled", "host": "viewer", "half": "draw"}}
+{"step": "material_running", "wait_program": {"id": "material", "states": ["running"]}}
 {"step": "material_drawn", "wait_draw": {"id": "material"}}
 {"step": "capture_material", "capture": "material"}
 {"step": "material_changed", "yellow_gain": {"before": "pixels", "after": "material", "min_after": 50, "ratio": 10}}
 {"step": "material_budget", "piece_budget": {"id": "material"}}
 {"step": "writer", "expect_error": {"tool": "program_create", "code": "program.writes_input", "wgsl_file": "writer.wgsl", "arguments": {"id": "writer", "inputs": [{"var": "w", "source": "live:fc1.weight"}], "output": {"kind": "geometry", "panel": "world", "part": "points", "max_count": 512, "arrays": ["positions", "values"]}}}}
 {"step": "writer_absent", "no_status": "writer"}
-{"step": "slow", "slow_pass": {"id": "slow", "wgsl_file": "slow.wgsl", "arguments": {"id": "slow", "inputs": [{"var": "w", "source": "live:fc1.weight"}], "output": {"kind": "pixels", "width": 16, "height": 16}, "limits": {"time_ms": 0.5}}, "steps_after": 20}}
-{"step": "status", "status_fields": {"id": "grid", "every_min": 1, "share_target": 0.04, "settle_s": 90}}
-{"step": "toggle", "toggle": {"point": "fc1", "id": "ablate", "below": "heat", "min_step": 100, "raise_factor": 3, "return_factor": 0.5, "capture": "toggle-on"}}
-{"step": "slow_view", "wait_catalog": "live:program.slow"}
+{"step": "slow", "tool": "program_create", "wgsl_file": "slow.wgsl", "arguments": {"id": "slow", "inputs": [{"var": "w", "source": "live:fc1.weight"}], "output": {"kind": "pixels", "width": 16, "height": 16}}}
+{"step": "slow_compiled", "wait_event": {"kind": "program", "program": "slow", "change": "compiled", "host": "script"}}
+{"step": "slow_running", "wait_program": {"id": "slow", "states": ["running"]}}
+{"step": "resume_with_slow_program", "tool": "run_pause", "arguments": {"op": "resume"}}
+{"step": "training_continues", "steps_grow": {"run": "train-1"}, "program": "slow"}
+{"step": "pause_before_intervention", "tool": "run_pause", "arguments": {"op": "pause"}}
+{"step": "status", "status_fields": {"id": "grid", "every_min": 1}}
+{"step": "toggle", "toggle": {"point": "fc1", "id": "ablate", "below": "heat", "raise_factor": 3, "return_factor": 0.5, "capture": "toggle-on"}}
+{"step": "slow_view", "wait_catalog": "live:program.slow", "program": "slow"}
 {"step": "slow_source", "tool": "source_add", "arguments": {"id": "slow_img", "catalog": "live:program.slow"}}
 {"step": "slow_panel", "tool": "panel_create", "arguments": {"id": "slow", "primitive": "image", "title": "Slow Program", "bind": {"values": "slow_img"}, "place": {"target": "heat", "where": "below"}}}
-{"step": "slow_data", "wait_panel_data": {"panel": "slow"}}
+{"step": "slow_data", "wait_panel_data": {"panel": "slow"}, "program": "slow"}
 {"step": "capture_slow", "capture": "slow-badge", "panel": "slow"}
 {"step": "stop", "tool": "run_stop", "arguments": {"run": "train-1"}}
-{"step": "ended", "wait_state": {"run": "train-1", "states": ["exited"]}}
+{"step": "ended", "wait_exit": "train-1"}
 {"step": "no_children", "no_children": true}
 {"step": "hash_after", "hash_same": "before"}

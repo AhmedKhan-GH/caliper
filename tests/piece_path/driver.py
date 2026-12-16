@@ -13,24 +13,20 @@ driver waits on events and on published state, never for a fixed time, and runs 
 network.
 
 Exit code 0 passes, 1 fails, and 77 skips for two reasons only, which the line "caliper_piece_path_acceptance
-skipped: ..." names: the machine has no Metal device (torch has no MPS device, or the app's renderer is not Metal),
+skipped: ..." names: the machine lacks the desktop GPU backend (Metal and MPS, or Vulkan and CUDA),
 or the Python modules caliper._netio and caliper._producer are not built. Anything else that is missing, the app,
 caliper-mcp, torch or numpy, is a failure.
 
 usage: driver.py --app <caliper> --mcp <caliper-mcp> --python <python> --work <dir> [--capture-dir <dir>]
-                 [--limit-s 240]
 """
 import argparse
 import importlib.util
 import json
 import math
 import os
-import re
 import signal
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -127,10 +123,10 @@ def magenta(c, name):
 def steps(c, result):
     m = c.mcp
     m.body("blueprint_new", {"title": "Piece Path"})
-    m.body("run_start", {"script": "train.py", "args": ["--probe-every", "50", "--pace", "0.005"]})
-    c.run = c.until("a run", lambda: next(iter(c.runs()), None), 60)
+    m.body("run_start", {"script": "train.py", "args": ["--device", gp.GPU, "--probe-every", "50"]})
+    c.run = c.until("a run", lambda: next(iter(c.runs()), None))
     c.until("the run is running and attached",
-            lambda: (lambda r: r and r["state"] == "running" and r.get("attached"))(c.runs().get(c.run)), 120)
+            lambda: (lambda r: r and r["state"] == "running" and r.get("attached"))(c.runs().get(c.run)))
     c.pids.update(gp.pids_of(c.ws / "train.py"))
 
     # A scene panel of the run's live scene, captured before any program draws in it.
@@ -139,7 +135,7 @@ def steps(c, result):
     def scene_data():
         r = m.call("panel_data", {"panel": "world"})
         return not r.get("isError") and bool((r.get("structuredContent") or {}).get("data"))
-    c.until("the scene panel has its scene", scene_data, 60)
+    c.until("the scene panel has its scene", scene_data)
     c.capture("empty")
 
     # The piece goes into the workspace; the program pins it with its hash, binds the live weight
@@ -152,29 +148,29 @@ def steps(c, result):
     for half, host in (("derive", "script"), ("draw", "viewer")):
         try:
             c.event(f"the {half} half compiled in the {host}",
-                    {"kind": "program", "program": "norms", "change": "compiled", "host": host, "half": half}, 90)
+                    {"kind": "program", "program": "norms", "change": "compiled", "host": host, "half": half})
         except Fail as e:
             seen = [ev for ev in c.events if ev.get("kind") == "program"]
             raise Fail(f"{e}; status {c.status('norms')}; program events {seen}") from e
     st = c.until("norms runs", lambda: (lambda x: x if x and x.get("state") == "running" and
-                                         (x.get("runs") or 0) >= 2 else None)(c.status("norms")), 90)
+                                         (x.get("runs") or 0) >= 2 else None)(c.status("norms")), program="norms")
     if st.get("kind") != "piece" or st.get("host") != "script":
         raise Fail(f"the status of norms is not a piece in the script: {st}")
     if st.get("sha256") != piece_hash.removeprefix("sha256:"):
         raise Fail(f"the script runs {st.get('sha256')}, and the pin is {piece_hash}")
     if (st.get("piece") or {}).get("hash") != piece_hash:
         raise Fail(f"the status names the pin {st.get('piece')}")
-    result["status"] = {k: st.get(k) for k in ("state", "runs", "every", "overhead_share", "memory_bytes")}
+    result["status"] = {k: st.get(k) for k in ("state", "runs", "every", "memory_bytes")}
 
     # The versions reach the step history: program_read gives the newest one's elements.
     def read():
         r = m.call("program_read", {"id": "norms", "resource": "norms", "count": ROWS})
         b = r.get("structuredContent") or {}
         return b if not r.get("isError") and b.get("count") else None
-    first = c.until("a version of norms in the step history", read, 60)
+    first = c.until("a version of norms in the step history", read, program="norms")
     check_elements(first)
     later = c.until("a later version of norms",
-                    lambda: (lambda b: b if b and b["step"] > first["step"] else None)(read()), 60)
+                    lambda: (lambda b: b if b and b["step"] > first["step"] else None)(read()), program="norms")
     check_elements(later)
     if later["kept"]["versions"] < 2:
         raise Fail(f"the history keeps {later['kept']['versions']} versions of norms")
@@ -187,10 +183,8 @@ def steps(c, result):
         raise Fail(f"program_read at step {first['step']} gave the version of step {old.get('step')}")
 
     # The draw half draws the bars of the newest version in the panel.
-    drawn = c.until("the draw half runs with a resource version",
-                    lambda: (lambda d: d if d.get("state") == "running" and d.get("resource_step") is not None
-                             else None)((c.status("norms") or {}).get("draw") or {}), 60)
-    result["draw"] = {k: drawn.get(k) for k in ("state", "frame_ms", "memory_bytes", "resource_step")}
+    drawn = c.wait_draw("norms")
+    result["draw"] = {k: drawn.get(k) for k in ("state", "memory_bytes", "resource_step")}
     c.capture("drawn")
     bars = blue(c, "drawn") - blue(c, "empty")
     if bars < 2000:
@@ -203,21 +197,21 @@ def steps(c, result):
     picked = m.body("selection_set", {"panel": "world", "program": "norms", "item": 5})["fields"]
     if picked.get("program") != "norms" or picked.get("item") != 5 or picked.get("row") != 5:
         raise Fail(f"selection_set gave the fields {picked}")
-    c.event("the pick event", {"kind": "pick", "program": "norms", "item": 5}, 30)
+    ev = c.event("the pick event", {"kind": "pick", "program": "norms"})
+    if ev.get("item") != 5:
+        raise Fail(f"the pick event did not name row 5: {ev}")
 
     def marked():
         c.capture("picked")
         return magenta(c, "picked") or None
-    result["pick"] = {"fields": picked, "marked_pixels": c.until("the picked bar is marked", marked, 30),
+    result["pick"] = {"fields": picked, "marked_pixels": c.until("the picked bar is marked", marked, program="norms"),
                       "bar_pixels": bars, "captures": c.result.get("captures")}
 
     m.body("run_stop", {"run": c.run})
-    c.until("the run stopped", lambda: (c.runs().get(c.run) or {}).get("state") not in ("running", "starting"), 60)
+    c.wait_run_exit(c.run)
 
 
 def run(a):
-    signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Fail("over the time limit")))
-    signal.alarm(a.limit_s)
     work = Path(a.work).resolve()
     for exe in (a.app, a.mcp):
         if not exe or not Path(exe).exists():
@@ -237,12 +231,7 @@ def run(a):
     why = imports("caliper._netio, caliper._producer")
     if why:
         raise Skip(f"the Python modules are not built: caliper._netio or caliper._producer is missing: {why}")
-    gpu = subprocess.run([a.python, "-c", "import torch; raise SystemExit(0 if torch.backends.mps.is_available() else 3)"],
-                         env=env, capture_output=True, text=True)
-    if gpu.returncode == 3:
-        raise Skip("this machine has no Metal device for torch")
-    if gpu.returncode != 0:
-        raise Fail(f"the check of the MPS device failed: {gpu.stderr.strip()[-200:]}")
+    gp.check_gpu(a.python, env, Skip, Fail, missing="this machine has no Metal device for torch")
     if work.exists():
         subprocess.run(["rm", "-rf", str(work)], check=True)
     (work / "data").mkdir(parents=True)
@@ -264,35 +253,16 @@ def run(a):
     procs, own, c = [], set(), None
     result = {}
     try:
-        alog = open(work / "app.log", "w")
         app = subprocess.Popen([a.app, "--hidden", "--api", "--api-port", "0"],
                                env=dict(env, CALIPER_TEST_APPROVALS=str(decisions)),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         procs.append(app)
-        lines = []
-
-        def drain():
-            for raw in app.stdout:
-                alog.write(raw)
-                alog.flush()
-                lines.append(raw.rstrip("\n"))
-        threading.Thread(target=drain, daemon=True).start()
-        api_file = work / "data" / "api.json"
-        end = time.monotonic() + 90
-        while not api_file.exists():
-            for line in list(lines):
-                mm = re.match(r"\[renderer\] (\S+)", line)
-                if mm and mm.group(1) != "metal":
-                    raise Skip(f"the renderer is {mm.group(1)}, not Metal")
-            if app.poll() is not None:
-                raise Fail("the app ended before it wrote its API file: " + str(lines[-5:]))
-            if time.monotonic() > end:
-                raise Fail("the app wrote no API file within 90 seconds")
-            time.sleep(0.05)   # polls published state: the file the app writes when its API listens
-        mcp = gp.Mcp([a.mcp, "--api-file", str(api_file)], env)
+        gp.app_ready(app, work)
+        mcp = gp.Mcp([a.mcp, "--api-file", str(work / "data" / "api.json")], env)
         procs.append(mcp.p)
         mcp.request("server/discover", {})
         c = gp.Check(mcp, ws, work, a.capture_dir or work / "captures", HERE)
+        c.process = app
         own.update(p.pid for p in procs)
         steps(c, result)
         return result
@@ -323,7 +293,6 @@ def main():
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--work", required=True)
     ap.add_argument("--capture-dir")
-    ap.add_argument("--limit-s", type=int, default=240)
     a = ap.parse_args()
     try:
         res = run(a)
