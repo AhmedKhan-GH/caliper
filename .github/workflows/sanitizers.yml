@@ -34,7 +34,7 @@ concurrency:
 # The ASan (with UBSan) and TSan suites of the merge gate run beside the Build workflow. asan runs as one
 # native job and tsan as two shard jobs in parallel. The jobs asan and tsan report the result of their
 # native jobs. Each native job runs tools/sanitize.sh with its flags, sanitizer options, labels, CPU-capped
-# worker counts, and timeouts: build, then its CPU suites, then its GPU suites on the runner's Metal device.
+# worker counts and job limits. The job builds the tests, then runs the CPU and Metal suites.
 #
 # The rule of each job (scripts/sanitizer_expectations.py):
 #   - Any UBSan, TSan, or unexpected ASan report (including third-party undefined behavior) fails the job

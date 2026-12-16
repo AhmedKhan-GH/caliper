@@ -85,19 +85,25 @@ LOG=$B/sanitize-ctest-$STEP.log
 JUNIT=$W/$B/sanitize-junit-$STEP.xml
 rm -f $JUNIT
 # Each test registration sets TIMEOUT 0. The output size options keep full JUnit output.
+# Write the notice and thread stacks to the job log while the test runs.
+run_ctest() {
+  ctest --test-dir "$B" --parallel "$JOBS" --output-on-failure -V \
+    --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$JUNIT" "$@" 2>&1 | tee -a "$LOG"
+  return ${pipestatus[1]}
+}
+: > "$LOG"
 case $STEP in
-  test-gpu) ctest --test-dir $B --parallel $JOBS --output-on-failure --test-output-size-passed 0 --test-output-size-failed 0 --output-junit $JUNIT -L "$GPU_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
-  test-cpu) ctest --test-dir $B --parallel $JOBS --output-on-failure --test-output-size-passed 0 --test-output-size-failed 0 --output-junit $JUNIT -LE "$SKIP_LABELS|$GPU_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
-  test-gpu-blueprint) ctest --test-dir $B --parallel $JOBS --output-on-failure --test-output-size-passed 0 --test-output-size-failed 0 --output-junit $JUNIT -L "$BLUEPRINT_LABEL" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
-  test-gpu-other) ctest --test-dir $B --parallel $JOBS --output-on-failure --test-output-size-passed 0 --test-output-size-failed 0 --output-junit $JUNIT -L "$GPU_LABELS" -LE "$SKIP_LABELS|$BLUEPRINT_LABEL" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
-  test) ctest --test-dir $B --parallel $JOBS --output-on-failure --test-output-size-passed 0 --test-output-size-failed 0 --output-junit $JUNIT -LE "$SKIP_LABELS" -E "$SKIP_TESTS" > $LOG 2>&1 ;;
+  test-gpu) run_ctest -L "$GPU_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" ;;
+  test-cpu) run_ctest -LE "$SKIP_LABELS|$GPU_LABELS" -E "$SKIP_TESTS" ;;
+  test-gpu-blueprint) run_ctest -L "$BLUEPRINT_LABEL" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" ;;
+  test-gpu-other) run_ctest -L "$GPU_LABELS" -LE "$SKIP_LABELS|$BLUEPRINT_LABEL" -E "$SKIP_TESTS" ;;
+  test) run_ctest -LE "$SKIP_LABELS" -E "$SKIP_TESTS" ;;
   test-stress)
     # One pass after the other until a pass fails or a sanitizer report exists. A new pass starts only while
     # two passes of the longest duration so far still fit in CALIPER_STRESS_SECONDS: one pass and one in reserve,
     # thus a last pass of up to twice that duration ends in time. The JUnit file and the exit status are those
     # of the last pass, and the report folder and the log hold every pass.
     if [ -z "${CALIPER_STRESS_SECONDS:-}" ]; then echo "test-stress needs CALIPER_STRESS_SECONDS" >&2; exit 2; fi
-    : > $LOG
     stress_start=$SECONDS
     longest=0
     passes=0
@@ -106,7 +112,7 @@ case $STEP in
       passes=$(( passes + 1 ))
       echo "== stress pass $passes" >> $LOG
       rm -f $JUNIT
-      ctest --test-dir $B --parallel $JOBS --output-on-failure --test-output-size-passed 0 --test-output-size-failed 0 --output-junit $JUNIT -L "$STRESS_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS" >> $LOG 2>&1
+      run_ctest -L "$STRESS_LABELS" -LE "$SKIP_LABELS" -E "$SKIP_TESTS"
       stress_rc=$?
       took=$(( SECONDS - pass_start ))
       if [ $took -gt $longest ]; then longest=$took; fi

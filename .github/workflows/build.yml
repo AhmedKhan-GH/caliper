@@ -227,10 +227,10 @@ jobs:
           ncpu="$(sysctl -n hw.ncpu)"
           echo "Running CTest with --parallel ${ncpu}"
           if [ "${{ inputs.nightly }}" = true ]; then
-            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure -L '^nightly$' --no-tests=error
+            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure -V -L '^nightly$' --no-tests=error
             exit
           fi
-          ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure -LE '^(nightly|manual)$' \
+          ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$RUNNER_TEMP/ctest-junit/cpp.xml" --parallel "$ncpu" --output-on-failure -V -LE '^(nightly|manual)$' \
             -E '^(builder_agent_py|caliper_(instrument|hosted_runs|gpu_programs|instrument_building|programmable_graphics|dashboard_viewer|piece_path|mnist_agent|mnist_ui_piece|class_separation|demo_run_again|finished_stock|finished_stock_early|m17_demo)_acceptance)$'
       - timeout-minutes: 45
         if: failure()
@@ -263,7 +263,7 @@ jobs:
           cmake -S "$RUNNER_TEMP/starter-check" -B "$RUNNER_TEMP/starter-check-build" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/instruments/caliper-sdk"
           cmake --build "$RUNNER_TEMP/starter-check-build" --parallel
-          ctest --test-dir "$RUNNER_TEMP/starter-check-build" --output-on-failure
+          ctest --test-dir "$RUNNER_TEMP/starter-check-build" --output-on-failure -V
       # What was built against the installed packages carries their minimum
       # macOS too: the instruments above, and the copies of examples/hello_world and
       # examples/embed_host that the install tests built.
@@ -1291,9 +1291,9 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         run: |
           if [ "${{ inputs.nightly }}" = true ]; then
-            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure -L '^nightly$' --no-tests=error
+            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure -V -L '^nightly$' --no-tests=error
           else
-            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure -LE '^(nightly|manual)$'
+            ctest --test-dir cmake-build-release --test-output-size-passed 0 --test-output-size-failed 0 --output-junit "$(cygpath -m "$RUNNER_TEMP")/ctest-junit/windows.xml" --output-on-failure -V -LE '^(nightly|manual)$'
           fi
       - if: ${{ failure() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v7
@@ -1328,7 +1328,7 @@ jobs:
           cmake -S "$starter_dir" -B "$starter_build" \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$sdk_prefix"
           cmake --build "$starter_build" --parallel
-          ctest --test-dir "$starter_build" --output-on-failure
+          ctest --test-dir "$starter_build" --output-on-failure -V
       - if: ${{ always() && runner.os == 'Windows' }}
         name: CTest summary
         run: python scripts/ctest_summary.py "$(cygpath -m "$RUNNER_TEMP")/ctest-junit"
