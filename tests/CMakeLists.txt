@@ -1095,13 +1095,15 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     # The Mac tests use the build outputs and stage the bundle where required.
     if(_linux_desktop)
         set(_mnist_app --app "${CMAKE_INSTALL_PREFIX}/bin/caliper" --mcp "${CMAKE_INSTALL_PREFIX}/bin/caliper-mcp")
+        set(_mnist_driver "${CMAKE_INSTALL_PREFIX}/share/caliper/venv/bin/python")
         set(_mnist_python)
     else()
         set(_mnist_app --app "$<TARGET_FILE:caliper>" --mcp "$<TARGET_FILE:caliper-mcp>")
+        set(_mnist_driver "${_acceptance_python}")
         set(_mnist_python --python "${_acceptance_python}")
     endif()
 
-    add_test(NAME caliper_mnist_ui_piece_acceptance COMMAND "${_acceptance_python}"
+    add_test(NAME caliper_mnist_ui_piece_acceptance COMMAND "${_mnist_driver}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/ui_piece_instrument.py"
         "${CMAKE_CURRENT_BINARY_DIR}/mnist-ui-piece-captures"
         ${_mnist_app} ${_mnist_python}
@@ -1109,7 +1111,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_mnist_ui_piece_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 0
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
-    add_test(NAME caliper_class_separation_acceptance COMMAND "${_acceptance_python}"
+    add_test(NAME caliper_class_separation_acceptance COMMAND "${_mnist_driver}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/class_separation_instrument.py"
         "${CMAKE_CURRENT_BINARY_DIR}/class-separation-captures"
         ${_mnist_app} ${_mnist_python}
@@ -1135,7 +1137,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_demo_run_again_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 300
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
-    add_test(NAME caliper_finished_stock_acceptance COMMAND "${_acceptance_python}"
+    add_test(NAME caliper_finished_stock_acceptance COMMAND "${_mnist_driver}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/finished_stock.py"
         "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-captures"
         ${_mnist_app}
@@ -1143,7 +1145,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     set_tests_properties(caliper_finished_stock_acceptance PROPERTIES LABELS "mnist;ui;acceptance" TIMEOUT 0
         SKIP_RETURN_CODE 77 RESOURCE_LOCK "gpu;mnist")
 
-    add_test(NAME caliper_finished_stock_early_acceptance COMMAND "${_acceptance_python}"
+    add_test(NAME caliper_finished_stock_early_acceptance COMMAND "${_mnist_driver}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/finished_stock.py"
         "${CMAKE_CURRENT_BINARY_DIR}/finished-stock-early-captures"
         ${_mnist_app}
@@ -1154,7 +1156,7 @@ if(NOT WIN32 AND CALIPER_WITH_BUILDER AND _acceptance_python)
     # The M17 demo script (docs/builder/saved-instruments.md): a copy of Class Separation with a hand
     # edit and two agent turns, undo history across a clean SIGTERM restart, save, rename and remove,
     # and the C++ MNIST instrument in its own host process ended from outside.
-    add_test(NAME caliper_m17_demo_acceptance COMMAND "${_acceptance_python}"
+    add_test(NAME caliper_m17_demo_acceptance COMMAND "${_mnist_driver}"
         "${CMAKE_SOURCE_DIR}/tests/acceptance/m17_demo.py"
         ${_mnist_app} ${_mnist_python}
         --work "${CMAKE_CURRENT_BINARY_DIR}/m17-demo-work" --instruments "${CMAKE_BINARY_DIR}/instruments")
