@@ -738,7 +738,6 @@ def drive(args) -> dict:
         if not before_switch:
             raise Fail("the original workspace has no live catalog entries before the switch")
         s.call("instrument_open", {"id": "class_separation"})
-        previous_runs = set(s.runs())
         (work / "switch").touch()
         app.wait_file("the app opened the built-in MNIST workspace", work / "switched")
         s.cursor = 0
@@ -751,7 +750,8 @@ def drive(args) -> dict:
         if not old_sessions:
             raise Fail("the old stream's live entries name no session, so a carried entry cannot be told")
         def new_stream(_):
-            runs = [run for key, run in s.runs().items() if key not in previous_runs and run["managed"]]
+            # Run IDs are local to each workspace and can repeat after the switch.
+            runs = [run for run in s.runs().values() if run["managed"]]
             if any(run["state"] == "failed" for run in runs):
                 raise Fail(f"the built-in MNIST run failed: {runs}")
             entries = s.call("catalog_list", {"kind": "live"})["entries"]
