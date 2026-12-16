@@ -30,7 +30,7 @@ After an instrument passes negotiation, the **loader** finds the binary, calls `
 - **Failed**: The instrument is broken, but Caliper App works normally. Causes are a bad manifest, a missing or unloadable binary, a descriptor that contradicts its manifest, or a lifecycle hook that returned an honest "no". The instrument can launch again after the cause is fixed.
 - **Quarantined**: The instrument faulted, its process exited, or a job that it submitted faulted. A native fault is a signal (SIGSEGV, SIGBUS, SIGFPE or SIGILL, including a stack overflow) or a C++ exception that escapes an entry point. The loader never calls the faulted instance again.
 
-On macOS, the instrument host reports the fault and exits. The Inspector offers `⌘R Restart` after the app reaps the process and both service workers finish. Restart starts a new host and loads the current library from disk. This rule applies after every fault, so a rebuilt dylib needs no app restart.
+On macOS, the instrument host reports the fault and exits. The Inspector offers **Restart** after the app reaps the process and both service workers finish. Press ⌘R to do the same. Restart starts a new host and loads the current library from disk. This rule applies after every fault, so a rebuilt dylib needs no app restart.
 
 What happens next in an in-process host depends on the kind of fault:
 
@@ -103,7 +103,7 @@ These messages describe the instrument host on macOS. The app remains responsive
 | `The previous instrument process is still closing.` | The previous host for this instrument still needs cleanup. The Event Log records a refused launch from the Instruments list. The HTTP API can return this message with status `409`. | If the old host still runs, you can use Stop in the Inspector. Launch again after cleanup. |
 
 !!! note
-    An instrument that is not `Ready` or `Active` keeps its row in the Instruments section, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and `⏎ Launch` is disabled. On macOS, the Inspector offers `⌘R Restart` after process cleanup. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Event Log shows `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
+    An instrument that is not `Ready` or `Active` keeps its row in the Instruments section, with `REFUSED`, `FAILED`, `QUARANTINED` or `SHADOWED` in the Status column. When you select the row, the Inspector's Status field shows the exact `status_text` from the tables above, and **Launch** is disabled. On macOS, the Inspector offers **Restart** after process cleanup. An in-process host offers Restart after an exception or asks for a host restart after a signal. The Event Log shows `launch failed` with the reason, `quarantined`, `restart` and `restart failed`. The landing screen reads the statuses every frame, so a quarantine during a session shows at once.
 
 ## Blueprint-Based Instruments
 

@@ -72,7 +72,9 @@ public:
     // destroy jobs_ (ctor rollback, dtor) needs Job complete — which it is at
     // the .cpp definition point. ~JobSystem cancels + joins all threads
     // (bounded by kShutdownDeadline, see cancel_all_and_join).
+    using ShutdownClock = std::function<std::chrono::steady_clock::time_point()>;
     JobSystem();
+    explicit JobSystem(ShutdownClock now);
     ~JobSystem();
 
     // A nonzero ID can also name an entry that failed before its function ran.
@@ -152,6 +154,7 @@ private:
     Job* find(uint64_t id) const;         // caller holds mutex_
     int  reap_finished_locked();          // caller holds mutex_
     mutable std::mutex mutex_;
+    ShutdownClock shutdown_now_;
     std::vector<std::unique_ptr<Job>> jobs_;
     std::map<uint64_t, RemoteJob> remote_jobs_;
     bool stopped_ = false;

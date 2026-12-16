@@ -1419,6 +1419,25 @@ std::uint64_t UiPieceInput::dismissal() const {
     return state_->dismissal;
 }
 
+bool UiPieceInput::pending_action() const {
+    if (state_->activate_body) return true;
+    for (const auto& batch : state_->batches) {
+        if (batch.blur) return true;
+        for (const auto& event : batch.events)
+            if (event.Type == ImGuiInputEventType_MouseButton || event.Type == ImGuiInputEventType_Key)
+                return true;
+    }
+    return false;
+}
+
+void UiPieceInput::cancel_actions() {
+    // The router may already have sampled a press for the new cursor.
+    auto& batches = state_->batches;
+    while (!batches.empty() && batches.front().frame < ImGui::GetFrameCount()) batches.pop_front();
+    state_->activate_body = false;
+    state_->cancel_input = true;
+}
+
 void UiPieceInput::collect_live(ImGuiContext& host, bool clipped) {
     auto& state = *state_;
     state.live = true;
@@ -1671,7 +1690,7 @@ void UiPieceInput::prepare_body(ImGuiContext& piece, ImGuiWindow& child) {
     child.WasActive = was_active;
 }
 
-void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish) {
+void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish, ImGuiWindow* anchor) {
     piece.PlatformIO.Platform_ClipboardUserData = nullptr;
     if (!publish)
         return;
@@ -1698,8 +1717,9 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
         state.nav_layers = body->DC.NavLayersActiveMaskNext;
         state.nav_scroll_y = body->DC.NavWindowHasScrollY;
     }
-    if (router && host.CurrentWindow && host.CurrentWindow->ID == state.child_id) {
-        state.apply_nav(*host.CurrentWindow);
+    if (!anchor) anchor = host.CurrentWindow;
+    if (router && anchor && anchor->ID == state.child_id) {
+        state.apply_nav(*anchor);
         const int active_button = piece.ActiveIdMouseButton;
         const bool nonleft_activation = active_button > ImGuiMouseButton_Left &&
             piece.ActiveIdIsJustActivated && host.IO.MouseClicked[active_button] &&
@@ -1712,7 +1732,7 @@ void UiPieceInput::finish(ImGuiContext& host, ImGuiContext& piece, bool publish)
             press.state == &state && press.region == Host::Region::body && body && piece.NavWindow &&
             ImGui::IsWindowChildOf(piece.NavWindow, body, false, false)) {
             // A click in a native child also moves the host navigation focus.
-            ImGui::FocusWindow(host.CurrentWindow);
+            ImGui::FocusWindow(anchor);
             router->navigation = &state;
         }
     }
