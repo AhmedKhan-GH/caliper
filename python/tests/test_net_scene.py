@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
 import re
 import time
 import warnings
@@ -31,7 +30,7 @@ import torch
 
 import caliper
 from caliper import _net_scene, _scene, _wire as w
-from net_helpers import confirm_attachment, views_entry
+from net_helpers import RawViewer, confirm_attachment, views_entry
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
@@ -957,76 +956,6 @@ def test_native_pump_waits_until_a_rate_limited_scene_frame_is_due():
 # ---------------------------------------------------------------------------
 # the native sender: scene frames up to the protocol's frame limit
 # ---------------------------------------------------------------------------
-class RawViewer:
-    """A viewer on a bare socket with a small receive buffer, so that it can stop reading and
-    make the sender queue frames for it. It reads the WebSocket frames itself."""
-
-    def __init__(self, server, rcvbuf=64 << 10):
-        import base64
-        import socket
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
-        s.settimeout(20)
-        s.connect(("127.0.0.1", server.port))
-        key = base64.b64encode(os.urandom(16)).decode()
-        s.sendall((f"GET /v3/stream?token={server.token} HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\n"
-                   f"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
-                   "Sec-WebSocket-Version: 13\r\n\r\n").encode())
-        head = b""
-        while b"\r\n\r\n" not in head:
-            head += s.recv(1)
-        assert b" 101 " in head.split(b"\r\n")[0]
-        self.s = s
-        self.close_code = None
-
-    def send(self, msg) -> None:
-        import struct
-        payload = w.encode(msg)
-        n = len(payload)
-        hdr = bytes((0x82, 0x80 | n)) if n < 126 else bytes((0x82, 0x80 | 126)) + struct.pack("!H", n)
-        mask = os.urandom(4)
-        m = np.frombuffer(mask * (n // 4 + 1), np.uint8)[:n]
-        self.s.sendall(hdr + mask + (np.frombuffer(payload, np.uint8) ^ m).tobytes())
-
-    def _read(self, n: int) -> bytes:
-        out = bytearray()
-        while len(out) < n:
-            b = self.s.recv(min(n - len(out), 1 << 20))
-            if not b:
-                raise ConnectionError("the server closed the socket")
-            out += b
-        return bytes(out)
-
-    def next(self):
-        """The next wire message, or None once the server closed the connection (close_code)."""
-        import struct
-        b0, b1 = self._read(2)
-        n = b1 & 0x7F
-        if n == 126:
-            n = struct.unpack("!H", self._read(2))[0]
-        elif n == 127:
-            n = struct.unpack("!Q", self._read(8))[0]
-        payload = self._read(n)
-        op = b0 & 0x0F
-        if op == 0x8:
-            self.close_code = struct.unpack("!H", payload[:2])[0] if n >= 2 else 1005
-            return None
-        if op in (0x9, 0xA):
-            return self.next()
-        assert op == 0x2 and b0 & 0x80, f"opcode {op}"
-        return w.decode(payload)
-
-    def expect(self, pred, what: str):
-        while True:
-            m = self.next()
-            assert m is not None, f"closed with {self.close_code} waiting for {what}"
-            if pred(m):
-                return m
-
-    def close(self) -> None:
-        self.s.close()
-
-
 def _native_scene_frames(server, big_mib: float, waiting_mib: float) -> None:
     """One mesh frame of about ``big_mib`` MiB reaches a viewer that reads; then, with the viewer
     not reading, three of about ``waiting_mib`` MiB each, the first in the socket and two waiting
