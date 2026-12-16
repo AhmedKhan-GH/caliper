@@ -8,7 +8,7 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
-#include "../test_long_notice.h"
+#include "../test_notice.h"
 
 #include "caliper/wgsl.h"
 

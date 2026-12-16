@@ -1,6 +1,7 @@
 // The long-test notice of every doctest binary. Include it in one source file of each
-// test binary, next to its doctest main. tests/gpu_skip.h includes it for the GPU mains. After 60 seconds in one test case, the
-// listener prints the name of the case and the stacks of its threads. The test continues.
+// test binary, next to its doctest main. tests/gpu_skip.h includes it for the GPU mains.
+// After 60 seconds in one test case, the listener prints the name of the case and the
+// stacks of its threads. The test continues.
 #pragma once
 
 #include <doctest/doctest.h>
@@ -85,4 +86,4 @@ private:
 
 DOCTEST_REGISTER_LISTENER("long_test_notice", 0, LongTestNotice);
 
-}  // namespace
+} // namespace

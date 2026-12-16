@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -66,6 +67,17 @@ struct ItemSpaceImpl {
     std::function<void(const std::vector<int64_t>&)> on_select;
     std::function<std::string(const std::vector<int64_t>&)> details_json;
 };
+
+// The result of a script's selection details callback, which runs on its own thread.
+struct SelectionDetailsOutcome {
+    bool ok = true;
+    std::string payload;
+};
+
+// Waits for a selection details callback for at most CALIPER_NET_DETAILS_TIMEOUT_MS and returns whether its
+// outcome is ready. selection_details_wait.cpp defines it for the library. A test that compiles ControlsState from
+// source supplies its own definition.
+bool await_selection_details(std::future<SelectionDetailsOutcome>& outcome);
 
 // Callbacks connecting ControlsState to the active network transport.
 struct ControlsTransportHooks {
