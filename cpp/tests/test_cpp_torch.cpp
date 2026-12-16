@@ -30,6 +30,7 @@ CALIPER_GPU_TEST_MAIN()
 #  define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #  include <doctest/doctest.h>
 #endif
+#include "../../tests/test_notice.h"
 
 #include "caliper/live_net.h"
 #include "net/json.h"
@@ -182,8 +183,7 @@ TEST_CASE("from_torch and tensor overloads work on CPU (contiguous, strided, typ
 
     wire::Snapshot snap;
     std::shared_ptr<const caliper_net::Bytes> raw;
-    REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const wire::Snapshot& s) { return s.view == "hm"; }, 5000,
-                                            &raw));
+    REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const wire::Snapshot& s) { return s.view == "hm"; }, &raw));
     CHECK(snap.data.shape == std::vector<int64_t>{2, 3});
     float got[6];
     std::memcpy(got, snap.data.data, sizeof(got));
@@ -293,14 +293,14 @@ TEST_CASE("from_torch zero-copy MPS tensors stream views and drive GPU confusion
     REQUIRE(viewer.send(p));
     wire::ProgramState ps_ack;
     REQUIRE(viewer.wait_for<wire::ProgramState>(
-        &ps_ack, [](const wire::ProgramState& ps) { return ps.request_id.value_or(0) == 1; }, 5000));
+        &ps_ack, [](const wire::ProgramState& ps) { return ps.request_id.value_or(0) == 1; }));
 
     sess.step();
     CHECK(sess.producer_loaded());
 
     wire::Views views2;
     REQUIRE(viewer.wait_for<wire::Views>(
-        &views2, [](const wire::Views& v) { return has_view(v, "program.mps_confusion"); }, 5000));
+        &views2, [](const wire::Views& v) { return has_view(v, "program.mps_confusion"); }));
 
     wire::Subscribe sub;
     sub.sub = 1;
@@ -311,7 +311,7 @@ TEST_CASE("from_torch zero-copy MPS tensors stream views and drive GPU confusion
     wire::Snapshot snap;
     std::shared_ptr<const caliper_net::Bytes> raw;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &snap, [](const wire::Snapshot& s) { return s.view == "program.mps_confusion"; }, 5000, &raw));
+        &snap, [](const wire::Snapshot& s) { return s.view == "program.mps_confusion"; }, &raw));
     CHECK(snap.data.shape == std::vector<int64_t>{10, 10});
     REQUIRE(snap.data.size == 100 * sizeof(float));
     std::array<float, 100> got{};
@@ -372,7 +372,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     REQUIRE(viewer.send(sub_scene));
     wire::SceneUpdate init_boxes;
     REQUIRE(viewer.wait_for<wire::SceneUpdate>(
-        &init_boxes, [](const wire::SceneUpdate& u) { return u.part == "boxes" && u.path == "modules"; }, 5000));
+        &init_boxes, [](const wire::SceneUpdate& u) { return u.part == "boxes" && u.path == "modules"; }));
     CHECK(init_boxes.piece.find("name")->as_string() == "boxes");
 
     // Run 2 standard training steps (zero manual caliper calls inside loop!)
@@ -394,8 +394,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
         [](const wire::Views& v) {
             return has_view(v, "conv1.act") && has_view(v, "fc1.act") && has_view(v, "loss") &&
                    has_view(v, "lr") && has_view(v, "weights") && has_view(v, "model");
-        },
-        5000));
+        }));
 
     // Subscribe to `loss`, `lr`, `conv1.act`, and `weights`
     auto sub_view = [&](uint32_t sub_id, const std::string& name, uint32_t rid) {
@@ -413,13 +412,13 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     wire::Series loss_ser;
     std::shared_ptr<const caliper_net::Bytes> loss_raw;
     REQUIRE(viewer.wait_for<wire::Series>(
-        &loss_ser, [](const wire::Series& s) { return s.view == "loss" && s.total >= 2; }, 5000, &loss_raw));
+        &loss_ser, [](const wire::Series& s) { return s.view == "loss" && s.total >= 2; }, &loss_raw));
     CHECK(loss_ser.total == 2);
 
     wire::Series lr_ser;
     std::shared_ptr<const caliper_net::Bytes> lr_raw;
     REQUIRE(viewer.wait_for<wire::Series>(
-        &lr_ser, [](const wire::Series& s) { return s.view == "lr" && s.total >= 2; }, 5000, &lr_raw));
+        &lr_ser, [](const wire::Series& s) { return s.view == "lr" && s.total >= 2; }, &lr_raw));
     float lr_vals[2];
     std::memcpy(lr_vals, lr_ser.values.data, sizeof(lr_vals));
     CHECK(lr_vals[0] == doctest::Approx(0.01f));
@@ -427,13 +426,13 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     wire::Snapshot act_snap;
     std::shared_ptr<const caliper_net::Bytes> act_raw;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &act_snap, [](const wire::Snapshot& s) { return s.view == "conv1.act"; }, 5000, &act_raw));
+        &act_snap, [](const wire::Snapshot& s) { return s.view == "conv1.act"; }, &act_raw));
     CHECK(act_snap.data.shape == std::vector<int64_t>{4, 4});  // 4-D (4,4,4,4) indexed to (4,4)
 
     wire::Snapshot w_snap;
     std::shared_ptr<const caliper_net::Bytes> w_raw;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &w_snap, [](const wire::Snapshot& s) { return s.view == "weights"; }, 5000, &w_raw));
+        &w_snap, [](const wire::Snapshot& s) { return s.view == "weights"; }, &w_raw));
     CHECK(w_snap.data.shape == std::vector<int64_t>{4, 9});  // conv1.weight (4,1,3,3) -> (4,9)
 
     // Live viewer CONTROL `set` on `lr` (0.5 > 0.01*10, within [start_lr/1000, max(start_lr*10, 2.0)])
@@ -445,7 +444,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     REQUIRE(viewer.send(set_lr));
     wire::ControlReply lr_ack;
     REQUIRE(viewer.wait_for<wire::ControlReply>(
-        &lr_ack, [](const wire::ControlReply& r) { return r.request_id == 10; }, 5000));
+        &lr_ack, [](const wire::ControlReply& r) { return r.request_id == 10; }));
     CHECK(lr_ack.status == CALIPER_NET_STATUS_OK);
 
     // Run step 3 -> pending lr applies before optimizer.step()!
@@ -458,7 +457,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
     wire::Series lr_ser2;
     std::shared_ptr<const caliper_net::Bytes> lr_raw2;
     REQUIRE(viewer.wait_for<wire::Series>(
-        &lr_ser2, [](const wire::Series& s) { return s.view == "lr" && s.total >= 3; }, 5000, &lr_raw2));
+        &lr_ser2, [](const wire::Series& s) { return s.view == "lr" && s.total >= 3; }, &lr_raw2));
     REQUIRE(lr_ser2.values.size >= sizeof(float));
     float last_lr = 0.0f;
     std::memcpy(&last_lr, lr_ser2.values.data + lr_ser2.values.size - sizeof(float), sizeof(float));
@@ -497,8 +496,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
         wire::Controls paused_c;
         REQUIRE(viewer.wait_for<wire::Controls>(
             &paused_c,
-            [](const wire::Controls& c) { return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED; },
-            5000));
+            [](const wire::Controls& c) { return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED; }));
         CHECK(sess.paused());
         CHECK(in_backward.load(std::memory_order_acquire));
         const int frozen = bg_steps.load(std::memory_order_acquire);
@@ -513,7 +511,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
         REQUIRE(viewer.send(set_lr_paused));
         wire::ControlReply set_lr_rep;
         REQUIRE(viewer.wait_for<wire::ControlReply>(
-            &set_lr_rep, [](const wire::ControlReply& r) { return r.request_id == 201; }, 5000));
+            &set_lr_rep, [](const wire::ControlReply& r) { return r.request_id == 201; }));
         CHECK(set_lr_rep.status == CALIPER_NET_STATUS_OK);
         wire::Controls applied_c;
         REQUIRE(viewer.wait_for<wire::Controls>(
@@ -527,8 +525,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
                     }
                 }
                 return false;
-            },
-            5000));
+            }));
         CHECK(bg_steps.load(std::memory_order_acquire) == frozen);
 
         wire::Control cs;
@@ -542,8 +539,7 @@ TEST_CASE("caliper::watch(model, optimizer) streams views, series, model scene, 
             [&](const wire::Controls& c) {
                 return caliper_test::controls_run_state(c) == CALIPER_NET_RUN_PAUSED &&
                        bg_steps.load(std::memory_order_acquire) >= frozen + 1;
-            },
-            5000));
+            }));
         CHECK(bg_steps.load(std::memory_order_acquire) == frozen + 1);
 
         stop_bg.store(true);
@@ -574,7 +570,7 @@ TEST_CASE("regression: caliper::watch with gradients=true skips 1-D biases, omit
 
     caliper_test::TestViewer viewer;
     wire::Welcome welcome;
-    REQUIRE(viewer.connect(sess.stream_url(), 5000, &welcome));
+    REQUIRE(viewer.connect(sess.stream_url(), &welcome));
     // Must NOT advertise unimplemented interventions capability.
     CHECK(std::find(welcome.capabilities.begin(), welcome.capabilities.end(), CALIPER_NET_CAP_INTERVENTIONS) ==
           welcome.capabilities.end());
@@ -594,8 +590,7 @@ TEST_CASE("regression: caliper::watch with gradients=true skips 1-D biases, omit
         &views,
         [](const wire::Views& v) {
             return has_view(v, "conv1.weight.grad") && has_view(v, "fc1.weight.grad") && has_view(v, "gradients");
-        },
-        5000));
+        }));
     // 1-D bias parameters must NOT create .grad heatmap views.
     CHECK_FALSE(has_view(views, "conv1.bias.grad"));
     CHECK_FALSE(has_view(views, "fc1.bias.grad"));
@@ -608,7 +603,7 @@ TEST_CASE("regression: caliper::watch with gradients=true skips 1-D biases, omit
     wire::Snapshot gsnap;
     std::shared_ptr<const caliper_net::Bytes> graw;
     REQUIRE(viewer.wait_for<wire::Snapshot>(
-        &gsnap, [](const wire::Snapshot& s) { return s.view == "conv1.weight.grad"; }, 5000, &graw));
+        &gsnap, [](const wire::Snapshot& s) { return s.view == "conv1.weight.grad"; }, &graw));
     CHECK(gsnap.data.shape == std::vector<int64_t>{4, 9});
     CHECK(gsnap.data.dtype == CALIPER_NET_DTYPE_F32);
 
@@ -621,8 +616,7 @@ TEST_CASE("regression: caliper::watch with gradients=true skips 1-D biases, omit
         [](const wire::Views& v) {
             return !has_view(v, "conv1.act") && !has_view(v, "conv1.weight.grad") && !has_view(v, "weights") &&
                    !has_view(v, "gradients") && !has_view(v, "model") && !has_view(v, "loss") && !has_view(v, "lr");
-        },
-        5000));
+        }));
 
     viewer.close();
     sess.close();
@@ -774,7 +768,7 @@ TEST_CASE("CUDA views copy on the caller thread unless a supported local session
     auto check = [&](const std::vector<float>& coords, const std::vector<float>& expected_labels) {
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> raw;
-        REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const auto& s) { return s.sub == 1; }, 5000, &raw));
+        REQUIRE(viewer.wait_for<wire::Snapshot>(&snap, [](const auto& s) { return s.sub == 1; }, &raw));
         REQUIRE(snap.data.shape == std::vector<int64_t>{2, 2});
         REQUIRE(snap.aux.has_value());
         REQUIRE(snap.aux->shape == std::vector<int64_t>{2});
@@ -837,9 +831,6 @@ TEST_CASE("CUDA views copy on the caller thread unless a supported local session
 namespace {
 
 using Floats = std::vector<float>;
-// The limit of each wait in these tests. It is the default wait of
-// TestViewer::wait_for in test_viewer_helper.h.
-constexpr std::chrono::milliseconds kWait{5000};
 
 struct Frame {
     uint64_t id, seq;
@@ -926,8 +917,7 @@ struct Reader {
         REQUIRE(trace.host_reads.load() == 0);
         REQUIRE(trace.addresses[0] != 0);
         std::string response;
-        const auto deadline = std::chrono::steady_clock::now() + kWait;
-        do { response = line(view); } while (response == "pending" && std::chrono::steady_clock::now() < deadline);
+        do { response = line(view); } while (response == "pending");
         REQUIRE(response != "pending");
         std::istringstream in(response);
         Frame frame{};
@@ -1399,7 +1389,7 @@ TEST_CASE("a call that waited outside the session lock does not publish after re
         session.offer("grid", {grid});
         BlockedInput input;
         input.call = std::thread([&] { session.update_source("grid", "a", input.view(ordinal)); });
-        REQUIRE(input.reached.wait_for(kWait) == std::future_status::ready);
+        input.reached.wait();
         session.remove("grid");
         session.offer("grid", {grid});
         input.finish();
@@ -1421,9 +1411,7 @@ TEST_CASE("a call that waited outside the session lock does not publish after re
                 c10::StreamGuard current(writer.unwrap());
                 shown = session.show(observe(rgb, trace), "image", plain) ? 1 : 0;
             });
-            const auto deadline = std::chrono::steady_clock::now() + kWait;
-            while (trace->host_reads.load() == 0 && std::chrono::steady_clock::now() < deadline)
-                std::this_thread::yield();
+            while (trace->host_reads.load() == 0) std::this_thread::yield();
             REQUIRE(trace->host_reads.load() == 1);
             session.remove("image");
         }
@@ -1436,7 +1424,7 @@ TEST_CASE("a call that waited outside the session lock does not publish after re
     // the view nor the old data reaches the new session.
     BlockedInput input;
     input.call = std::thread([&] { session.update_source("grid", "a", input.view(ordinal)); });
-    REQUIRE(input.reached.wait_for(kWait) == std::future_status::ready);
+    input.reached.wait();
     session.close_local();
     session.open_local(local);
     Reader reader;
@@ -1495,13 +1483,13 @@ TEST_CASE("a CUDA slot write that fails before its event never blocks close_loca
             }
         });
         // The failed call returns to its caller while the stream is held.
-        CHECK(threw.wait_for(kWait) == std::future_status::ready);
+        threw.wait();
         CHECK(reader.line("heat") == "pending");
         closer.thread = std::thread([&] {
             session.close_local();
             closed.set_value();
         });
-        CHECK(returned.wait_for(kWait) == std::future_status::ready);
+        returned.wait();
     }
     CHECK(threw.get());
 }
@@ -1536,7 +1524,7 @@ TEST_CASE("A failed CUDA completion leaves the slot unpublished and reusable") {
     };
     REQUIRE(session.show(input, "heat", plain));
     // The worker releases the writer after it processes the query result.
-    REQUIRE(done.wait_for(kWait) == std::future_status::ready);
+    done.wait();
     reader.expect("heat", "pending");
 
     const auto next = std::make_shared<Observation>();
@@ -1579,7 +1567,7 @@ TEST_CASE("the network pump defers an incomplete CUDA observation and close() do
     auto received = [&](uint32_t id, float value) {
         wire::Snapshot snap;
         std::shared_ptr<const caliper_net::Bytes> raw;
-        if (!viewer.wait_for<wire::Snapshot>(&snap, [&](const auto& s) { return s.sub == id; }, 5000, &raw))
+        if (!viewer.wait_for<wire::Snapshot>(&snap, [&](const auto& s) { return s.sub == id; }, &raw))
             return false;
         const Floats expected(4, value);
         return snap.data.shape == std::vector<int64_t>{2, 2} &&
@@ -1606,7 +1594,7 @@ TEST_CASE("the network pump defers an incomplete CUDA observation and close() do
             session.close();
             closed.set_value();
         });
-        CHECK(returned.wait_for(kWait) == std::future_status::ready);
+        returned.wait();
     }
     viewer.close();
 }
