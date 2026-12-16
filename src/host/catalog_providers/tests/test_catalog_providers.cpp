@@ -14,7 +14,6 @@
 // a hand computation.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
-#include "../../../../tests/test_long_notice.h"
 #include "gpu_skip.h"
 #include "test_temp.h"
 

@@ -1,7 +1,6 @@
 // The live session protocol through the real client and reader, without an app.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "gpu_skip.h"
-#include "test_long_notice.h"
 
 #include "live/live_metal.h"
 #include "live/live_shm.h"

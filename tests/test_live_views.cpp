@@ -13,7 +13,6 @@
 // CALIPER_REQUIRE_GPU=1 (gpu_skip.h).
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
-#include "test_long_notice.h"
 #include "../src/host/env_gen.h"
 #include "gpu_skip.h"
 

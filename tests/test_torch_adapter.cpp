@@ -10,7 +10,6 @@
 // GPU but a platform that never has one: not-applicable, never a failure.
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
-#include "test_long_notice.h"
 #include "gpu_skip.h"
 
 #include <caliper/adapters/torch.hpp>
