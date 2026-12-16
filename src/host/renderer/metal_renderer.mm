@@ -412,9 +412,9 @@ public:
                 MTLClearColorMake(0.05, 0.05, 0.08, 1.0);   // == GL glClearColor
 
             if (drawable_ != nil) {
-                // A frame with an armed read-back asks its command buffer for each encoder's state on
-                // an error, so that a failed read-back names the pass that failed.
-                const bool capture = cap_->state.load() == kCapArmed || !trace_path_.empty();
+                // A one-shot readback requests encoder diagnostics. Keep the
+                // ordinary command buffer for continuous gesture recording.
+                const bool capture = cap_->state.load() == kCapArmed;
                 if (capture) {
                     MTLCommandBufferDescriptor* d = [MTLCommandBufferDescriptor new];
                     d.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
