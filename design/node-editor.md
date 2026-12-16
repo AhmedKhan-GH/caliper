@@ -1,6 +1,6 @@
 # Node Editor
 
-This proposal specifies Milestone M19, a node graph editor in Caliper App for Version 4 blueprints (`caliper_blueprint = 4`). It complements the Builder Canvas (`docs/builder/builder-pane.md`) and Side Chat (`docs/agents/side-chat.md`) and edits the same open blueprint. The Beta enables the Node Editor by default.
+This proposal specifies Milestone M19, a node graph editor in Caliper App for Version 4 blueprints (`caliper_blueprint = 4`). It complements the Builder Canvas (`docs/builder/builder-pane.md`) and Side Chat (`docs/agents/side-chat.md`) and edits the same open blueprint.
 
 ## Purpose and Production Reference
 
@@ -40,7 +40,7 @@ Each `BuilderPane::Draw` owns one `ImNodesContext*` and one `ImNodesEditorContex
 
 ## Feature Gate and Access
 
-The environment variable `CALIPER_NODE_EDITOR` defaults to `1`. Set it to `0` to restrict Build mode to the Canvas view. The option `BuilderPane::Options::node_editor` takes precedence over the environment variable.
+In the Beta, `CALIPER_NODE_EDITOR` defaults to `1`. Set it to `0` to restrict Build mode to the Canvas view. The option `BuilderPane::Options::node_editor` takes precedence over the environment variable.
 
 The registry entry is `entries.CALIPER_NODE_EDITOR` in `registry/env.toml`. The command `python3 scripts/registry.py --write env` updates the environment constants and the generated reference.
 
@@ -125,7 +125,7 @@ When a person rewires a live instrument such as MNIST, `Session` applies the edi
 
 ## Build Plan
 
-M19 ships in four pull requests. Each keeps `CALIPER_NODE_EDITOR=0` by default, passes one independent review, and merges through the merge queue.
+The original M19 rollout plan kept the Node Editor off by default. The plan specified four pull requests and required an independent review and a merge queue entry for each.
 
 | Step | Scope | Key Files | Verification Suites |
 |---|---|---|---|

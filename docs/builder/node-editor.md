@@ -46,7 +46,7 @@ Edit nodes, wires, and camera pan with direct controls:
 
 ## Node Positions and Auto Layout
 
-When you open a blueprint with no saved coordinates, the editor computes a deterministic Sugiyama layout in memory. The layout uses pure standard C++17. As a result, native Caliper App and Caliper Web produce identical graphs. Isolated state bands with more than six variables sit in a compact grid below the main flow. The algorithm uses four phases:
+When you open a blueprint with no saved coordinates, Caliper App computes a deterministic Sugiyama layout in memory. The layout uses standard C++17. Isolated state bands with more than six variables sit in a compact grid below the main flow. The algorithm uses four phases:
 
 - **Cycle removal:** Panel pick wires to upstream nodes act as feedback arcs, and states stay left of their panels. The layout reverses any other cycle arcs deterministically.
 - **Layer rank assignment:** Nodes follow left-to-right dataflow ranks with panels on the right edge. Edge-span reduction pulls upstream nodes toward their targets, and multi-rank wires use virtual dummy corridors.
