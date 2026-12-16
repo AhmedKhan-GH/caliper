@@ -101,7 +101,10 @@ std::string normalize_backend(std::string_view raw_backend,
     if (starts_with_icase(raw_device, "apple ") || to_lower_ascii(raw_device) == "apple") {
         return "Metal";
     }
-    if (on_apple_host && !is_remote) {
+    if (is_remote) {
+        return {};
+    }
+    if (on_apple_host) {
         return "Metal";
     }
     return "CPU";
@@ -161,9 +164,22 @@ std::string shorten_device(std::string_view raw_device,
     }
 
     if (trimmed.empty()) {
-        return "Host";
+        return is_remote ? std::string() : std::string("Host");
     }
     return trimmed;
+}
+
+std::string join_dot_parts(std::string_view a, std::string_view b, std::string_view c) {
+    std::string out;
+    auto append_part = [&](std::string_view part) {
+        if (part.empty()) return;
+        if (!out.empty()) out += kDotSep;
+        out.append(part.data(), part.size());
+    };
+    append_part(a);
+    append_part(b);
+    append_part(c);
+    return out;
 }
 
 const char* backend_from_device_kind(CaliperDeviceKind kind) {
@@ -286,9 +302,10 @@ ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in) {
     if (in.starting && !in.producer_alive && !in.ended) {
         out.state = ConnectionRouteState::starting;
         out.route_short = "starting";
-        out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
-        out.tooltip = tooltip_device + kDotSep + out.backend_short + kDotSep +
-                      (is_remote ? "starting remote stream" : "starting local process");
+        out.text = join_dot_parts(out.device_short, out.backend_short, out.route_short);
+        out.tooltip = join_dot_parts(tooltip_device,
+                                     out.backend_short,
+                                     is_remote ? "starting remote stream" : "starting local process");
         return out;
     }
 
@@ -299,7 +316,7 @@ ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in) {
     if (is_reconnecting) {
         out.state = ConnectionRouteState::reconnecting;
         out.route_short = kReconnectingLabel;
-        out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
+        out.text = join_dot_parts(out.device_short, out.backend_short, out.route_short);
 
         std::string host_port = extract_endpoint_host_port(in.endpoint);
         if (host_port.empty() && !problem.empty()) {
@@ -316,9 +333,10 @@ ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in) {
     if (in.ended && !in.producer_alive) {
         out.state = ConnectionRouteState::ended;
         out.route_short = "ended";
-        out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
-        out.tooltip = tooltip_device + kDotSep + out.backend_short + kDotSep +
-                      (is_remote ? "remote stream ended" : "local process ended");
+        out.text = join_dot_parts(out.device_short, out.backend_short, out.route_short);
+        out.tooltip = join_dot_parts(tooltip_device,
+                                     out.backend_short,
+                                     is_remote ? "remote stream ended" : "local process ended");
         if (!problem.empty()) {
             out.tooltip += ": " + problem;
         }
@@ -329,21 +347,21 @@ ConnectionPillModel evaluate_connection_pill(const ConnectionInput& in) {
         if (!in.is_network_stream || in.is_local_managed_run) {
             out.state = ConnectionRouteState::local;
             out.route_short = "local";
-            out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
-            out.tooltip = tooltip_device + kDotSep + out.backend_short + kDotSep + "local process";
+            out.text = join_dot_parts(out.device_short, out.backend_short, out.route_short);
+            out.tooltip = join_dot_parts(tooltip_device, out.backend_short, "local process");
         } else {
             out.state = ConnectionRouteState::live;
             out.route_short = "live";
-            out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
-            out.tooltip = tooltip_device + kDotSep + out.backend_short + kDotSep + "remote live stream";
+            out.text = join_dot_parts(out.device_short, out.backend_short, out.route_short);
+            out.tooltip = join_dot_parts(tooltip_device, out.backend_short, "remote live stream");
         }
         return out;
     }
 
     out.state = ConnectionRouteState::disconnected;
     out.route_short = "offline";
-    out.text = out.device_short + kDotSep + out.backend_short + kDotSep + out.route_short;
-    out.tooltip = tooltip_device + kDotSep + out.backend_short + kDotSep + "disconnected";
+    out.text = join_dot_parts(out.device_short, out.backend_short, out.route_short);
+    out.tooltip = join_dot_parts(tooltip_device, out.backend_short, "disconnected");
     if (!problem.empty()) {
         out.tooltip += ": " + problem;
     }

@@ -1875,6 +1875,104 @@ TEST_CASE("alive connection pill: starting state, GB10 live/reconnecting with ho
     CHECK(pill.state == ConnectionRouteState::disconnected);
     CHECK(pill.route_short == "offline");
     CHECK(pill.text == "Mac \xC2\xB7 Metal \xC2\xB7 offline");
+
+    // Remote stream with unknown producer hardware omits device/backend without substituting
+    // local viewer hardware or fabricating Remote / Stream / Host / CPU labels.
+    auto check_remote_unknown_clean = [](const ConnectionPillModel& model) {
+        CHECK(model.device_short.empty());
+        CHECK(model.backend_short.empty());
+        for (const std::string* field : {&model.text, &model.tooltip}) {
+            CHECK(field->find("Mac") == std::string::npos);
+            CHECK(field->find("Metal") == std::string::npos);
+            CHECK(field->find("Host") == std::string::npos);
+            CHECK(field->find("CPU") == std::string::npos);
+            CHECK(field->find("Remote") == std::string::npos);
+            CHECK(field->find("Stream") == std::string::npos);
+            CHECK(field->find("token") == std::string::npos);
+        }
+    };
+
+    ConnectionInput remote_unknown;
+    remote_unknown.attached = true;
+    remote_unknown.is_network_stream = true;
+    remote_unknown.is_local_managed_run = false;
+    remote_unknown.starting = true;
+    remote_unknown.pending = true;
+    remote_unknown.producer_alive = false;
+    remote_unknown.endpoint = "ws://100.64.0.12:8765/v3/stream?token=secret_remote_tok";
+    remote_unknown.on_apple_host = true;
+    pill = evaluate_connection_pill(remote_unknown);
+    CHECK(pill.state == ConnectionRouteState::starting);
+    CHECK(pill.text == "starting");
+    CHECK(pill.tooltip == "starting remote stream");
+    check_remote_unknown_clean(pill);
+
+    remote_unknown.starting = false;
+    remote_unknown.pending = false;
+    remote_unknown.producer_alive = true;
+    pill = evaluate_connection_pill(remote_unknown);
+    CHECK(pill.state == ConnectionRouteState::live);
+    CHECK(pill.text == "live");
+    CHECK(pill.tooltip == "remote live stream");
+    check_remote_unknown_clean(pill);
+
+    remote_unknown.producer_alive = false;
+    remote_unknown.pending = true;
+    pill = evaluate_connection_pill(remote_unknown);
+    CHECK(pill.state == ConnectionRouteState::reconnecting);
+    CHECK(pill.text == "reconnecting\xE2\x80\xA6");
+    CHECK(pill.tooltip == "Reconnecting to 100.64.0.12:8765");
+    check_remote_unknown_clean(pill);
+
+    ConnectionInput remote_reconn_no_endpoint = remote_unknown;
+    remote_reconn_no_endpoint.endpoint.clear();
+    pill = evaluate_connection_pill(remote_reconn_no_endpoint);
+    CHECK(pill.state == ConnectionRouteState::reconnecting);
+    CHECK(pill.text == "reconnecting\xE2\x80\xA6");
+    CHECK(pill.tooltip == "Reconnecting");
+    check_remote_unknown_clean(pill);
+
+    remote_unknown.pending = false;
+    remote_unknown.ended = true;
+    pill = evaluate_connection_pill(remote_unknown);
+    CHECK(pill.state == ConnectionRouteState::ended);
+    CHECK(pill.text == "ended");
+    CHECK(pill.tooltip == "remote stream ended");
+    check_remote_unknown_clean(pill);
+
+    remote_unknown.problem = "closed by peer";
+    pill = evaluate_connection_pill(remote_unknown);
+    CHECK(pill.state == ConnectionRouteState::ended);
+    CHECK(pill.text == "ended");
+    CHECK(pill.tooltip == "remote stream ended: closed by peer");
+    check_remote_unknown_clean(pill);
+
+    remote_unknown.attached = false;
+    remote_unknown.ended = false;
+    remote_unknown.problem.clear();
+    pill = evaluate_connection_pill(remote_unknown);
+    CHECK(pill.state == ConnectionRouteState::disconnected);
+    CHECK(pill.text == "offline");
+    CHECK(pill.tooltip == "disconnected");
+    check_remote_unknown_clean(pill);
+
+    remote_unknown.problem = "connection refused";
+    pill = evaluate_connection_pill(remote_unknown);
+    CHECK(pill.state == ConnectionRouteState::disconnected);
+    CHECK(pill.text == "offline");
+    CHECK(pill.tooltip == "disconnected: connection refused");
+    check_remote_unknown_clean(pill);
+
+    ConnectionInput remote_unknown_non_apple = remote_unknown;
+    remote_unknown_non_apple.on_apple_host = false;
+    remote_unknown_non_apple.attached = true;
+    remote_unknown_non_apple.producer_alive = true;
+    remote_unknown_non_apple.problem.clear();
+    pill = evaluate_connection_pill(remote_unknown_non_apple);
+    CHECK(pill.state == ConnectionRouteState::live);
+    CHECK(pill.text == "live");
+    CHECK(pill.tooltip == "remote live stream");
+    check_remote_unknown_clean(pill);
 }
 
 // ---- 7. Launch Log + Real Python Subprocess Integration ---------------------
@@ -2643,18 +2741,82 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     CHECK(host.launch_log().should_show_content_bar());
     CHECK(host.heartbeat().run_state == "starting");
     CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 starting");
 
-    // 3. Remote GB10 reconnect keeps device, puts host:port in tooltip without token, and clears
-    // prior-disconnect view stamps upon reconnect.
-    caliper_host::DeviceInfo gb10_dev;
-    gb10_dev.kind = CALIPER_DEV_CUDA;
-    gb10_dev.name = "NVIDIA GB10";
+    // Second frame while Run Again is still in flight preserves local launch state and label.
+    in.steady_now_ns = 17 * kNsPerSec;
+    in.wall_now_ns += 1 * kNsPerSec;
+    host.sync(in);
+    CHECK(host.launch_log().has_launch());
+    CHECK(host.launch_log().should_show_content_bar());
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK(host.connection().text == "Mac \xC2\xB7 Metal \xC2\xB7 starting");
+
+    // 3. Unmanaged remote streams (SSH loopback tunnel and direct host) clear stale local
+    // launch records, omit local viewer hardware without renaming the label, put host:port
+    // in the reconnect tooltip without token, and clear prior-disconnect view stamps on reconnect.
+    auto check_remote_pill_clean = [](const ConnectionPillModel& pill) {
+        CHECK(pill.device_short.empty());
+        CHECK(pill.backend_short.empty());
+        for (const std::string* field : {&pill.text, &pill.tooltip}) {
+            CHECK(field->find("Mac") == std::string::npos);
+            CHECK(field->find("Metal") == std::string::npos);
+            CHECK(field->find("Host") == std::string::npos);
+            CHECK(field->find("CPU") == std::string::npos);
+            CHECK(field->find("Remote") == std::string::npos);
+            CHECK(field->find("Stream") == std::string::npos);
+            CHECK(field->find("token") == std::string::npos);
+        }
+    };
+
+    const fs::path stale_launch_tsv = tmp / "stale_local_launch.tsv";
+    write_bytes(stale_launch_tsv, "launch.python\tready\t10000000000\t10150000000\t-1\t100\t1\n");
+
+    REQUIRE(host.launch_log().has_launch());
+    AliveHostFrameInput ssh_remote;
+    ssh_remote.steady_now_ns = 18 * kNsPerSec;
+    ssh_remote.wall_now_ns = in.wall_now_ns + 1 * kNsPerSec;
+    ssh_remote.renderer_name = "metal";
+    ssh_remote.device = &mac_dev;
+    ssh_remote.load_log_path = stale_launch_tsv.string();
+    ssh_remote.live_url = "ws://127.0.0.1:8765/v3/stream?token=secret1";
+    ssh_remote.live_session = "ssh-remote-sess-1";
+    ssh_remote.attached = true;
+    ssh_remote.net_pending = true;
+    ssh_remote.producer_alive = false;
+    ssh_remote.program_statuses = in.program_statuses;
+    host.sync(ssh_remote);
+
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK_FALSE(host.launch_log().should_show_content_bar());
+    CHECK(host.heartbeat().run_state == "starting");
+    CHECK(host.connection().state == ConnectionRouteState::starting);
+    CHECK(host.connection().text == "starting");
+    CHECK(host.connection().tooltip == "starting remote stream");
+    check_remote_pill_clean(host.connection());
+
+    ssh_remote.steady_now_ns = 19 * kNsPerSec;
+    ssh_remote.wall_now_ns += 1 * kNsPerSec;
+    ssh_remote.net_pending = false;
+    ssh_remote.producer_alive = true;
+    ssh_remote.live_run_state = "running";
+    ssh_remote.live_step = 5;
+    ssh_remote.live_views = {ObservedLiveView{"loss", 5, 5, 0, std::nullopt}};
+    host.sync(ssh_remote);
+
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK(host.heartbeat().run_state == "running");
+    CHECK(host.connection().state == ConnectionRouteState::live);
+    CHECK(host.connection().text == "live");
+    CHECK(host.connection().tooltip == "remote live stream");
+    check_remote_pill_clean(host.connection());
 
     AliveHostFrameInput remote;
     remote.steady_now_ns = 20 * kNsPerSec;
-    remote.wall_now_ns = in.wall_now_ns + 6 * kNsPerSec;
-    remote.renderer_name = "cuda";
-    remote.device = &gb10_dev;
+    remote.wall_now_ns = ssh_remote.wall_now_ns + 4 * kNsPerSec;
+    remote.renderer_name = "metal";
+    remote.device = &mac_dev;
+    remote.load_log_path = stale_launch_tsv.string();
     remote.live_url = "ws://gb10-spark:8765/v3/stream?token=super_secret_token_999999";
     remote.live_session = "remote-sess-1";
     remote.attached = true;
@@ -2662,9 +2824,14 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     remote.live_run_state = "running";
     remote.live_step = 20;
     remote.live_views = {ObservedLiveView{"loss", 10, 20, 0, std::nullopt}};
+    remote.program_statuses = in.program_statuses;
     host.sync(remote);
+
+    CHECK_FALSE(host.launch_log().has_launch());
     CHECK(host.connection().state == ConnectionRouteState::live);
-    CHECK(host.connection().text == "GB10 \xC2\xB7 CUDA \xC2\xB7 live");
+    CHECK(host.connection().text == "live");
+    CHECK(host.connection().tooltip == "remote live stream");
+    check_remote_pill_clean(host.connection());
     CHECK(host.freshness().evaluate("live:loss", remote.wall_now_ns).has_data);
 
     remote.steady_now_ns = 21 * kNsPerSec;
@@ -2673,10 +2840,12 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     remote.net_pending = true;
     remote.net_problem = "reconnecting to server";
     host.sync(remote);
+
+    CHECK_FALSE(host.launch_log().has_launch());
     CHECK(host.connection().state == ConnectionRouteState::reconnecting);
-    CHECK(host.connection().text == "GB10 \xC2\xB7 CUDA \xC2\xB7 reconnecting\xE2\x80\xA6");
+    CHECK(host.connection().text == "reconnecting\xE2\x80\xA6");
     CHECK(host.connection().tooltip == "Reconnecting to gb10-spark:8765");
-    CHECK(host.connection().tooltip.find("token") == std::string::npos);
+    check_remote_pill_clean(host.connection());
 
     remote.steady_now_ns = 22 * kNsPerSec;
     remote.wall_now_ns += 1 * kNsPerSec;
@@ -2686,6 +2855,12 @@ TEST_CASE("AliveHost: launch lifecycle, reconnect endpoint, tab marks, and reset
     remote.live_step = std::nullopt;
     remote.live_views.clear();
     host.sync(remote);
+
+    CHECK_FALSE(host.launch_log().has_launch());
+    CHECK(host.connection().state == ConnectionRouteState::live);
+    CHECK(host.connection().text == "live");
+    CHECK(host.connection().tooltip == "remote live stream");
+    check_remote_pill_clean(host.connection());
     CHECK_FALSE(host.freshness().evaluate("live:loss", remote.wall_now_ns).has_data);
 
     // 4. Static non-run workspace open never enters phantom starting state.

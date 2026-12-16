@@ -3440,40 +3440,58 @@ private:
         in.renderer_name = renderer_ ? renderer_->name() : "";
         in.device = &caliper_host::device_info();
         in.workspace_dir = workspace_dir_;
-        const bool run_launch_inflight =
-            !pending_demo_launch_id_.empty() || !pending_demo_run_.empty() ||
-            (demo_open_inflight_ && !demo_without_run_);
-        in.app_launch_inflight = run_launch_inflight;
+        // A remote producer is already up. No local launch or log belongs to this session.
+        const bool external_stream =
+            stream_demo_ ||
+            (live_.attached() && !live_url_.empty() && live_managed_run_.empty() &&
+             pending_demo_launch_id_.empty() && pending_demo_run_.empty() && !demo_open_inflight_);
+        if (!external_stream) {
+            const bool run_launch_inflight =
+                !pending_demo_launch_id_.empty() || !pending_demo_run_.empty() ||
+                (demo_open_inflight_ && !demo_without_run_);
+            in.app_launch_inflight = run_launch_inflight;
 
-        // Newest managed runs sit at the back of demo_runs_cache_; prefer an active or attached managed run.
-        const caliper_builder::RunEntry* chosen_run = nullptr;
-        for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
-            if (!it->managed) continue;
-            if (it->attached || it->state == "starting" || it->state == "running" ||
-                it->state == "paused" || it->state == "pausing" || it->state == "stepping") {
-                chosen_run = &*it;
-                break;
-            }
-        }
-        if (!chosen_run && !run_launch_inflight) {
-            for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
-                if (it->managed) {
-                    chosen_run = &*it;
-                    break;
+            // Prefer the attached managed run when not launching a new run; otherwise prefer the
+            // newest active or attached managed run at the back of demo_runs_cache_.
+            const caliper_builder::RunEntry* chosen_run = nullptr;
+            if (!live_managed_run_.empty() && !run_launch_inflight) {
+                for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+                    if (it->managed && it->id == live_managed_run_) {
+                        chosen_run = &*it;
+                        break;
+                    }
                 }
             }
-        }
-        if (chosen_run) {
-            in.managed_run_id = chosen_run->id;
-            in.managed_run_state = chosen_run->state;
-            if (!workspace_dir_.empty() && !chosen_run->id.empty()) {
-                in.load_log_path =
-                    (std::filesystem::path(workspace_dir_) / "runs" / chosen_run->id / "launch.tsv").string();
+            if (!chosen_run) {
+                for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+                    if (!it->managed) continue;
+                    if (it->attached || it->state == "starting" || it->state == "running" ||
+                        it->state == "paused" || it->state == "pausing" || it->state == "stepping") {
+                        chosen_run = &*it;
+                        break;
+                    }
+                }
             }
-        }
-        if (in.load_log_path.empty()) {
-            if (const char* env_log = std::getenv(caliper_env::kLoadLog); env_log && *env_log) {
-                in.load_log_path = env_log;
+            if (!chosen_run && !run_launch_inflight) {
+                for (auto it = demo_runs_cache_.rbegin(); it != demo_runs_cache_.rend(); ++it) {
+                    if (it->managed) {
+                        chosen_run = &*it;
+                        break;
+                    }
+                }
+            }
+            if (chosen_run) {
+                in.managed_run_id = chosen_run->id;
+                in.managed_run_state = chosen_run->state;
+                if (!workspace_dir_.empty() && !chosen_run->id.empty()) {
+                    in.load_log_path =
+                        (std::filesystem::path(workspace_dir_) / "runs" / chosen_run->id / "launch.tsv").string();
+                }
+            }
+            if (in.load_log_path.empty()) {
+                if (const char* env_log = std::getenv(caliper_env::kLoadLog); env_log && *env_log) {
+                    in.load_log_path = env_log;
+                }
             }
         }
 
