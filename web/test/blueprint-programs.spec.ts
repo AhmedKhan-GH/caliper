@@ -143,21 +143,43 @@ interface PixelCapture {
 
 // Read the content rectangle and copy its pixels in the same animation frame.
 async function pixels(page: Page, panel: string, scene?: string, requireProgram = true): Promise<JSHandle<PixelCapture>> {
-  const capture = await page.evaluateHandle(({ panel, scene }) => new Promise<PixelCapture>((resolve, reject) => {
-    const deadline = performance.now() + 10_000;
+  const capture = await page.evaluateHandle(({ panel, scene, requireProgram }) => new Promise<PixelCapture>((resolve, reject) => {
+    const browser = window as any;
+    let lastFrame: number | undefined;
+    let lastPieceFrame: number | undefined;
     function captureFrame() {
       try {
-        const state = (window as any).caliperBlueprint.debugState().page;
-        const canvas = document.querySelector('canvas')!;
-        const bounds = canvas.getBoundingClientRect();
-        const rect = scene
-          ? state.uiPieces[panel]?.widgets.find((widget: Json) => widget.kind === 'scene' && widget.label === scene)?.rect
-          : state.panels[panel]?.contentRect;
-        // A held UI draw reports its host controls while it replays the prior image.
-        if (!rect && scene && performance.now() < deadline) {
+        if (browser.caliperStats?.error) throw new Error(browser.caliperStats.error);
+        const state = browser.caliperBlueprint.debugState().page;
+        const ui = state.uiPieces?.[panel];
+        const previousFrame = lastFrame;
+        const previousPieceFrame = lastPieceFrame;
+        lastFrame = state.frames;
+        lastPieceFrame = ui?.frames;
+        // Start after the module's current animation turn and require a new draw.
+        if (previousFrame === undefined || state.frames === previousFrame) {
           requestAnimationFrame(captureFrame);
           return;
         }
+        const content = state.panels?.[panel]?.contentRect;
+        const programs = state.programs.filter((program: Json) => program.panel === panel);
+        if (scene) {
+          if (ui?.errorCard || ui?.stopped) throw new Error(`${panel}: ${ui.message || ui.state}`);
+          const failed = requireProgram && programs.find((program: Json) =>
+            program.error || program.draw?.error || ['stopped', 'refused'].includes(program.draw?.state));
+          if (failed) throw new Error(`${panel}: ${JSON.stringify(failed)}`);
+          // A held draw can replay the scene without publishing its widget rectangle.
+          const pending = content && ui && !ui.emptyState && (!ui.published || ui.frames === previousPieceFrame);
+          if (state.covered || pending) {
+            requestAnimationFrame(captureFrame);
+            return;
+          }
+        }
+        const canvas = document.querySelector('canvas')!;
+        const bounds = canvas.getBoundingClientRect();
+        const rect = scene
+          ? content && ui?.widgets.find((widget: Json) => widget.kind === 'scene' && widget.label === scene)?.rect
+          : content;
         if (!rect) throw new Error(`no content rectangle for ${panel}/${scene ?? ''}`);
         const [x, y, width, height] = Array.isArray(rect) ? rect : [rect.x, rect.y, rect.w, rect.h];
         const scaleX = canvas.width / bounds.width;
@@ -174,14 +196,14 @@ async function pixels(page: Page, panel: string, scene?: string, requireProgram 
         resolve({
           w, h, left: bounds.left + x0 / scaleX, top: bounds.top + y0 / scaleY, scaleX, scaleY,
           px: context.getImageData(0, 0, w, h).data,
-          programs: state.programs.filter((program: Json) => program.panel === panel),
+          programs,
         });
       } catch (error) {
         reject(error);
       }
     }
-    requestAnimationFrame(() => requestAnimationFrame(captureFrame));
-  }), { panel, scene });
+    requestAnimationFrame(captureFrame);
+  }), { panel, scene, requireProgram });
   try {
     if (requireProgram) {
       const programs = await capture.evaluate((image) => image.programs);
