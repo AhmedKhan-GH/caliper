@@ -8,6 +8,7 @@
 
 #include <caliper_builder/commands/command_table.h>
 #include <caliper_builder/commands/queue.h>
+#include <caliper_builder/session/page_snapshot.h>
 #include <caliper_builder/session/values.h>
 
 #include <algorithm>
@@ -26,9 +27,13 @@ using nlohmann::json;
 
 std::string id(char c) { return std::string(32, c); }
 
+std::string instrument_text() {
+    return exemplar_test::read_text_file(
+        CALIPER_EXAMPLES_DIR "/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml");
+}
+
 cb::blueprint::Blueprint instrument(bool live = false) {
-    std::ifstream file(CALIPER_EXAMPLES_DIR "/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml");
-    auto bp = blueprint_test::parse(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()));
+    auto bp = blueprint_test::parse(instrument_text());
     if (!live) {
         // Keep the published Part 3 programs and two-lane bindings in the
         // original fixtures even when the demo selects the new pieces.
@@ -519,29 +524,33 @@ struct Pen {
     }
 
     void edit(char name, float value, const char* action = "ink", int gesture = 1) {
-        auto frame = input(group.pad);
+        edit(*control, input(group.pad), name, value, action, gesture);
+    }
+
+    static void edit(Controller& pen, const UiFrameInput& frame, char name, float value,
+                     const char* action = "ink", int gesture = 1) {
+        const auto& stroke = frame.props.at("stroke");
         UiCommandCall local;
         local.name = "stroke.edit";
-        local.args = {{"revision", frame.props["stroke"]["revision"].get<int>() + 1},
+        local.args = {{"revision", stroke.at("revision").get<int>() + 1},
                       {"action", action}, {"gesture", gesture}};
         local.buffers["raw"] = buffer(value);
-        if (group.combined)
-            local.buffers["backup"] = buffer(frame.props["stroke"].contains("backup") ?
-                frame.props["stroke"]["backup"][0].get<float>() : control->pixels().front());
+        if (pen.bindings.combined)
+            local.buffers["backup"] = buffer(stroke.contains("backup") ?
+                stroke.at("backup")[0].get<float>() : pen.pixels().front());
         UiPanelDrawOutput out;
         out.commands.push_back(local);
         if (frame.cursor.live) {
             out.commands.push_back(request(name));
             out.commands.back().evaluation_run = frame.run;
-            if (group.combined) {
+            if (pen.bindings.combined) {
                 auto& args = out.commands.back().args;
                 args["reply"] = "full";
                 args["tag"] = 1;
-                args["expand"] = {{"occlude", {{"size", frame.props["stroke"]["square"]},
-                                               {"stride", 1}, {"fill", 0}}}};
+                args["expand"] = {{"occlude", {{"size", stroke.at("square")}, {"stride", 1}, {"fill", 0}}}};
             }
         } else out.cursor_writes.emplace_back().live = true;
-        control->intake(frame, out, -1);
+        pen.intake(frame, out, -1);
         CHECK(out.commands.empty());
         CHECK(out.cursor_writes.empty());
     }
@@ -1440,6 +1449,131 @@ struct Surface {
         return false;
     }
 };
+
+TEST_CASE("Live Stroke Evidence shares the watch refusal and recovery with the viewer snapshot") {
+    auto opened = exemplar_test::open_test_session(blueprint_test::fresh_dir("stroke-watch-notice"), true);
+    auto& session = *opened;
+    exemplar_test::invoke_ok(session, "blueprint.new");
+    exemplar_test::invoke_ok(session, "blueprint.set_text", {{"text", instrument_text()}});
+    auto document = session.displayed_open_blueprint();
+    REQUIRE(document);
+    auto& history = session.history();
+    history.select_run("run");
+    auto& sources = session.data_sources();
+    caliper_host::LiveCatalog::Options catalog_options;
+    catalog_options.history = &history;
+    auto catalog = std::make_shared<caliper_host::LiveCatalog>(catalog_options);
+    REQUIRE(sources.set(cb::CatalogKind::live, catalog));
+    caliper_live::Retention sink;
+    catalog->connect_evaluations(sink, history.run());
+    using Signal = RoutedPen::Signal;
+    sink.evaluation({Signal::Connection, 9, {}, 0, 0, true});
+
+    Surface surface;
+    ImGui::GetIO().DisplaySize = {2400, 1300};
+    caliper_host::SessionPanelSource source(session);
+    caliper_host::BlueprintTextures textures;
+    caliper_host::BlueprintRuntime runtime(textures, true);
+    runtime.set_isolated(CALIPER_EXAMPLES_DIR "/mnist", true);
+    runtime.set_instrument_state(&session.values(), &history);
+    runtime.set_source(&source);
+    runtime.set_blueprint(document->blueprint);
+    auto draw = [&] {
+        surface.frame([&] {
+            runtime.draw(ImRect({0, 0}, ImGui::GetIO().DisplaySize), {});
+            return true;
+        });
+    };
+    draw();
+    auto* pen = runtime.stroke_controller();
+    REQUIRE(pen);
+    REQUIRE(pen->bindings.combined);
+    const auto& pad = pen->bindings.pad;
+    auto edit = [&](char evaluation, float ink) {
+        UiFrameInput frame;
+        frame.panel_id = pad;
+        frame.run = history.run();
+        frame.cursor.live = history.cursor().live;
+        frame.can_evaluate = true;
+        pen->prepare(frame, false);
+        Pen::edit(*pen, frame, evaluation, ink);
+        pen->accept_input(false);
+    };
+    edit('a', .25f);
+    auto request = pen->submit(pad);
+    REQUIRE(request);
+    cb::CommandInvocation inv;
+    inv.name = request->command.name;
+    inv.args = request->command.args;
+    inv.source_panel = pad;
+    inv.evaluation_run = request->command.evaluation_run;
+    inv.evaluation_owner = document->blueprint.evaluation_owner;
+    inv.evaluation_id = request->command.evaluation_id;
+    inv.evaluation_attachment = "session/9";
+    const auto lane = "eval.own1." + cb::evaluation_lane(inv.evaluation_owner, "", false);
+    auto watch = cb::watch_evaluation(&sources, inv);
+    REQUIRE(watch);
+    pen->admitted(watch);
+    auto wire = sink.evaluation_control(lane, inv.evaluation_id);
+    REQUIRE(wire);
+    REQUIRE(wire->issue(9, 42, [] { return true; }));
+    sink.evaluation({Signal::Pending, 9, lane, 1, 4});
+    sink.evaluation({Signal::Open, 9, lane, 1, 4});
+    wire->finish(true, {});
+    CHECK_FALSE(advance_evaluation(inv, request->receipt, cb::CommandResult::success("", json::object())));
+    sink.evaluation({Signal::Removed, 9, lane, 1, 4});
+
+    const std::string sibling = "conv_layers";
+    const std::string sibling_problem = "No script is attached.";
+    runtime.note_command_result(sibling, "run.set_param", cb::CommandResult::failure(
+        "", cb::Error("run.not_attached", sibling_problem, sibling)), runtime.blueprint_generation());
+    session.set_page_notices([&runtime] {
+        std::map<std::string, cb::SnapshotNotice> notices;
+        for (const auto& [panel, refusal] : runtime.command_refusals()) notices[panel] = {refusal.first, refusal.second};
+        return notices;
+    });
+    auto snapshot = [&] {
+        cb::CommandInvocation get;
+        get.name = "page.snapshot";
+        get.origin = cb::CommandOrigin::viewer;
+        const auto result = session.invoke(std::move(get));
+        REQUIRE_MESSAGE(result.ok, result.error.message);
+        auto decoded = cb::page_snapshot_from_json(cb::command_result_value(result));
+        REQUIRE_MESSAGE(decoded.ok(), decoded.why);
+        REQUIRE(decoded.snapshot.frame);
+        return std::move(decoded.snapshot);
+    };
+
+    draw();
+    const auto refused = snapshot();
+    REQUIRE(refused.frame->notices.count(pad) == 1);
+    CHECK(refused.frame->notices.at(pad).command == "run.eval");
+    const std::string problem = "The evaluation subscription ended.";
+    CHECK(refused.frame->notices.at(pad).error.message == problem);
+    CHECK(runtime.panel_notice(pad) == "run.eval was refused  " + problem);
+
+    SUBCASE("A snapshot precedes the first draw of another run") {
+        history.select_run("replacement");
+        CHECK(snapshot().frame->notices.empty());
+        session.set_page_notices(nullptr);
+        return;
+    }
+    SUBCASE("A new edit clears the refusal") {
+        edit('b', .5f);
+    }
+    SUBCASE("A replacement subscription clears the refusal") {
+        sink.evaluation({Signal::Pending, 9, lane, 2, 5});
+        sink.evaluation({Signal::Open, 9, lane, 2, 5});
+    }
+    draw();
+    const auto cleared = snapshot();
+    CHECK(cleared.frame_version != refused.frame_version);
+    CHECK(cleared.frame->notices.count(pad) == 0);
+    CHECK(runtime.panel_notice(pad).empty());
+    REQUIRE(cleared.frame->notices.count(sibling) == 1);
+    CHECK(cleared.frame->notices.at(sibling).error.message == sibling_problem);
+    session.set_page_notices(nullptr);
+}
 
 TEST_CASE("Stroke Evidence drains a pending scores refresh across Stamp and a catalog revision") {
     using Runtime = caliper_host::BlueprintRuntime;

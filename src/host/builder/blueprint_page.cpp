@@ -278,7 +278,8 @@ struct BlueprintPage::Impl {
                 ++it;
                 continue;
             }
-            if (state == stroke::CommandState::current)
+            // The combined watch owns its notice. The terminal poll still updates its receipt.
+            if (state == stroke::CommandState::current && !it->combined)
                 runtime->note_command_result(it->panel, it->name, result, it->generation);
             it = piece_commands.erase(it);
         }
@@ -1221,9 +1222,6 @@ struct BlueprintPage::Impl {
                             }
                             if (!watch) {
                                 pen->deferred(route);
-                                auto failure = cb::CommandResult::failure({}, cb::Error(
-                                    caliper_codes::kProgramResourcesUnavailable, pen->problem(), pending.panel));
-                                runtime->note_command_result(pending.panel, pending.name, failure, pending.generation);
                                 continue;
                             }
                         }
