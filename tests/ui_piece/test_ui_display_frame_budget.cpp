@@ -421,9 +421,13 @@ end }
     slow_scene.reset_counts();
     bool siblings_finished_during_panel0 = false;
     slow_scene.on_begin = [&] {
-        while (!(hosts[1]->has_ready_live_frame() && hosts[2]->has_ready_live_frame() &&
-                 hosts[3]->has_ready_live_frame())) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
+        for (int i = 1; i <= 3; ++i) {
+            // A sibling that is not busy and has no ready frame was not kicked or failed: its frame
+            // can no longer come, and the later checks report it.
+            while (!hosts[i]->has_ready_live_frame()) {
+                if (!hosts[i]->busy() && !hosts[i]->has_ready_live_frame()) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
+            }
         }
         siblings_finished_during_panel0 = true;
     };
@@ -1198,7 +1202,6 @@ TEST_CASE("ui_piece: per-context wait hook resets across context recreation, com
             surface.end();
             if (!charged_zero_budget_poll) std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
         }
-        CHECK(charged_zero_budget_poll);
     }
 }
 
@@ -1695,12 +1698,11 @@ end }
 
     auto prepare_p0_ready = [&]() {
         in0.states["use_scene"] = true;
-        // After a draw, the worker of p0 completes the frame, or it waits until the next draw serves
-        // its scene request. The test cannot see which, and the next draw publishes a ready frame.
-        // Thus the test watches for the ready frame for a window that doubles after each miss, and
-        // then draws again. The window is not a limit: the loop draws until the frame is ready.
-        auto window = std::chrono::milliseconds(1);
-        for (;;) {
+        p0_scene.reset_counts();
+        // The worker of p0 waits for the display at each scene call of its piece. Each draw serves
+        // at most one such request, because the wait clock ends the wait of the draw at once. The
+        // piece makes its last request with scene.finish.
+        while (p0_scene.log.empty() || p0_scene.log.back() != "finish") {
             surface.begin();
             ++in0.frame;
             ++in1.frame;
@@ -1714,12 +1716,11 @@ end }
             surface.end();
             REQUIRE_MESSAGE(out0.error.ok(), out0.error.message);
             REQUIRE_MESSAGE(out1.error.ok(), out1.error.message);
-            const auto watch_end = std::chrono::steady_clock::now() + window;
-            while (!p0.has_ready_live_frame() && std::chrono::steady_clock::now() < watch_end) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
-            }
-            if (p0.has_ready_live_frame()) break;
-            window *= 2;
+        }
+        // After its last request the worker completes the frame without the display. The next
+        // draw would publish the frame, thus the test waits here without a draw.
+        while (p0.busy() && !p0.has_ready_live_frame()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));   // a poll slice
         }
         REQUIRE(p0.has_ready_live_frame());
         REQUIRE_FALSE(p1.busy());

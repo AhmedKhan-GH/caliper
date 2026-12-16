@@ -2936,7 +2936,7 @@ end }
 
     input.states.erase("loop_with_popup");
     pointer = widget_point(stopped, "Restart");
-    CHECK_FALSE(draw(true).stopped);
+    REQUIRE_FALSE(draw(true).stopped);   // a panel that stays stopped never publishes the fresh frame
     draw();
     const auto fresh = draw_live_until(draw, [](const auto& out) { return out.published; });
     CHECK(wrote(fresh, "fresh"));

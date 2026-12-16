@@ -367,7 +367,10 @@ TEST_CASE("rapid clip replacement and zero-copy backing remain data-race-free un
     reader.join();
     CHECK(polls.load() > 0);
 
-    // Wait for quiescent audio callback and verify all deferred clips reclaim cleanly.
+    // Wait for quiescent audio callback and verify all deferred clips reclaim cleanly. A short
+    // clip can reach its end during the swaps, and a change of the sample rate then leaves the
+    // device stopped. play() starts the device again, or it fails.
+    REQUIRE(engine.play());
     wait_callbacks(engine, 2);
     CHECK(engine.retired_queue_size() == 0);
 

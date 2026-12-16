@@ -416,6 +416,8 @@ return {
         surface.begin();
         const caliper_ui::UiPanelDrawOutput out = host.draw({0, 0}, {400, 240}, input, look);
         surface.end();
+        // A failed load or draw shows the error card on every frame: the frame can no longer come.
+        REQUIRE_MESSAGE(!out.error_card, out.error.message);
         if (out.published) {
             published_out = out;
             got_published = true;
@@ -423,7 +425,6 @@ return {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));   // a poll slice between frames
         }
     }
-    CHECK(published_out.error.ok());
     REQUIRE(published_out.audio_actions.size() == 2);
     CHECK(published_out.audio_actions[0].kind == caliper_ui::UiAudioAction::Kind::play);
     CHECK(published_out.audio_actions[0].source == "speech_audio");
@@ -456,6 +457,7 @@ return {
         surface.begin();
         const caliper_ui::UiPanelDrawOutput out = stop_host.draw({0, 0}, {400, 240}, stop_in, look);
         surface.end();
+        REQUIRE_MESSAGE(!out.error_card, out.error.message);
         if (stop_host.busy() || out.running) {
             stop_host.stop();
             break;
