@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import copy
+from itertools import chain
+import math
 import unittest
 
 from stroke_evidence_proof import (
-    DRAG_POINTS, DRAG_STEPS, RELEASE_POINT, SLOTS, ProofError, centered_ink,
-    check_lane, check_release_ink, expected_pointer, motion_pair, stroke_events,
+    DRAG_POINTS, DRAG_STEPS, LUT, RELEASE_POINT, SERIES, SLOTS, THEME, Marks, ProofError, centered_ink,
+    check_display, check_lane, check_release_ink, expected_pointer, motion_pair, stroke_events,
 )
 
 
@@ -39,10 +41,120 @@ def lane():
 
 
 def motion_sample(frame, edit, tail, value, pixels):
-    return frame, edit, tail, ((value,),) * 6, tuple((pixel,) for pixel in pixels)
+    return frame, edit, tail, ((value,),) * len(pixels), tuple((pixel,) for pixel in pixels)
+
+
+class Readback:
+    """Independent RGB fixture with one bright cell per activation and one winning class."""
+
+    regions = {
+        "digit_pad": ("draw_pad", 280, 280), "probs_bars": ("draw_pad", 216, 133),
+        "conv1_mosaic": ("conv_layers", 416, 52), "conv2_mosaic": ("conv_layers", 384, 96),
+        "pool1_mosaic": ("pool_inspector", 192, 192), "zoom_channel": ("pool_inspector", 104, 104),
+        "fc2_logits": ("dense_layers", 212, 109), "evidence": ("evidence", 280, 280),
+        "scale": ("evidence", 84, 280),
+    }
+    width, height = 500 * len(regions), 280
+
+    def __init__(self, result, stale=(), held=False):
+        self.result, self.stale, self.held = result, stale, held
+
+    def getpixel(self, point):
+        x, y = point
+        index, x = divmod(x, 500)
+        name = list(self.regions)[index]
+        k = 2 if name in self.stale else self.result
+        if name == "digit_pad" and not self.held:
+            return (255,) * 3 if y < 10 and x < k * 10 else (0,) * 3
+        if name in ("digit_pad", "scale"):
+            col, row = (x // 10, y // 10) if name == "digit_pad" else (x // 3, (y - 196) // 3)
+            return (255,) * 3 if row == 14 and col in ((14,), (13, 14), (13, 14, 15))[k - 1] else (0,) * 3
+        if name == "probs_bars":
+            digit = (x - 8) // 20
+            if y < (53 if digit == k else 103):
+                return THEME["plate"]
+            return THEME["bronze"] if digit == k else SERIES[digit]
+        if name == "fc2_logits":
+            if (x - 6) // 20 == k:
+                return THEME["bronze"] if 8 <= y < 48 else THEME["deep"]
+            return (61, 101, 145) if 48 <= y < 88 else THEME["deep"]
+        if name == "evidence":
+            hot = ((x - 25) // 10, (y - 25) // 10) == (2 + k, 4)
+            return LUT["viridis"][255 if hot else 0]
+        if name == "zoom_channel":
+            hot = (x // 4, y // 4) == (5 + 2 * k, 9)
+        else:
+            hot = (x // 2, y // 2) == (2 + k, 4)
+        return LUT["magma"][255 if hot else 0]
+
+
+def result_frame(number, k, image, verified, *, held=False, background=0.0):
+    identity = "ABC"[k - 1]
+    frame = display(number, k, k, shown=identity)
+    frame["scale"] = (1, 1)
+    req = dict(request(identity, k), step=400)
+    probs = tuple(0.55 if i == k else 0.05 for i in range(10))
+    logits = tuple(math.log(11) * (0.5 if i == k else -0.5) for i in range(10))
+    baseline = (1, 400, *map(math.log, probs))
+    other = (1, 400, *map(math.log, (0.55,) + (0.05,) * 9))
+    rows = [other] * 23**2
+    rows[4 * 23 + 2 + k] = baseline
+    data = {
+        "eval_result": ([1, 795], (400, *req["input"], *probs)), "eval_input": ([28, 28], req["input"]),
+        "eval_probs": ([1, 10], probs), "eval_fc2": ([1, 10], logits),
+        "eval_fc1": ([1, 128], (0,) * 128), "eval_fc1_pre": ([1, 128], (0,) * 128),
+        "eval_reply": ([530, 12], baseline + tuple(chain.from_iterable(rows))),
+    }
+    for role, channels, side in (("eval_conv1", 32, 26), ("eval_conv2", 64, 24), ("eval_pool1", 64, 12)):
+        values = [background] * (channels * side**2)
+        values[4 * side + 2 + k if side == 12 else 9 * side + 5 + 2 * k] = 1
+        data[role] = [channels, side, side], tuple(values)
+    for panel in frame["panels"].values():
+        panel["states"] = dict(selected_layer="conv1", selected_channel=0, act_mode="relu",
+                               sort_mode="index", colormap="magma", target_class=-1, square_size=6)
+        panel["canvases"] = {}
+        for role, entry in panel["slots"].items():
+            entry.update(shape=data[role][0], offset=role)
+    for i, (name, (panel, w, h)) in enumerate(Readback.regions.items()):
+        frame["panels"][panel]["canvases"][name] = (i * 500, 0, w, h)
+    return check_display(image, frame, req, lambda entry: data[entry["offset"]][1], verified, held=held)
 
 
 class MotionProofTests(unittest.TestCase):
+    def test_stale_b_under_c_after_real_early_change(self):
+        verified = {}
+        early = result_frame(5, 1, Readback(1), verified)
+        middle = result_frame(8, 2, Readback(2), verified)
+        # B differs from A in every mark. The old early-to-tail test alone
+        # could credit those changes to C, even with the right tensors.
+        with self.assertRaisesRegex(ProofError, "frame 15: probs_bars"):
+            result_frame(15, 3, Readback(3, Readback.regions.keys() - {"digit_pad"}), verified)
+        tail = result_frame(15, 3, Readback(3), verified)
+        samples = [(5, 2, False, *early), (8, 6, False, *middle), (15, 12, True, *tail)]
+        self.assertEqual(motion_pair(samples, 10, 18, 1), (5, 15))
+        for region in Readback.regions:
+            label = {"digit_pad": "Digit Canvas", "scale": "thumbnail"}.get(region, region)
+            with self.subTest(region=region), self.assertRaisesRegex(ProofError, f"frame 16: {label}"):
+                result_frame(16, 3, Readback(3, {region}), verified)
+        self.assertEqual(result_frame(17, 3, Readback(3), verified), tail)
+
+    def test_scrub_checks_centered_ink_and_the_held_result(self):
+        verified = {}
+        result_frame(5, 1, Readback(1), verified)
+        result_frame(20, 1, Readback(1, held=True), verified, held=True)
+        with self.assertRaisesRegex(ProofError, "Digit Canvas"):
+            result_frame(21, 1, Readback(1), verified, held=True)
+        with self.assertRaisesRegex(ProofError, "evidence"):
+            result_frame(22, 1, Readback(1, {"evidence"}, held=True), verified, held=True)
+
+    def test_distinct_activations_can_quantize_to_the_same_colors(self):
+        before = result_frame(5, 1, Readback(1), {})
+        after = result_frame(15, 1, Readback(1), {}, background=0.25 / 255)
+        self.assertNotEqual(before[0].conv1, after[0].conv1)
+        self.assertEqual(before[1], after[1])
+        with self.assertRaisesRegex(ProofError, "no online tail result"):
+            motion_pair([(5, 2, False, *before), (15, 12, True, *after)], 10, 18, 1)
+
     def test_submitted_order_and_newest_reserve(self):
         _, submitted, shown = check_lane(lane(), 0)
         self.assertEqual(list(submitted), ["zeta", "alpha"])
@@ -100,11 +212,12 @@ class MotionProofTests(unittest.TestCase):
             check_lane(frames, 0)
 
     def test_tail_values_and_pixels_must_change_together(self):
-        early = motion_sample(5, 2, False, 0, [0] * 6)
-        tail = motion_sample(15, 12, True, 1, [1] * 6)
+        count = len(Marks._fields)
+        early = motion_sample(5, 2, False, 0, [0] * count)
+        tail = motion_sample(15, 12, True, 1, [1] * count)
         self.assertEqual(motion_pair([early, tail], 10, 18, 1), (5, 15))
-        for region in range(6):
-            pixels = [1] * 6
+        for region in range(count):
+            pixels = [1] * count
             pixels[region] = 0
             stale = motion_sample(15, 12, True, 1, pixels)
             with self.subTest(region=region), self.assertRaisesRegex(ProofError, "values and pixels"):
