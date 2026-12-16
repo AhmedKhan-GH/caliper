@@ -62,9 +62,11 @@
 // them to every viewer of the session that announced the capability, and
 // sends them to a viewer right after the VIEWS of an attachment; a newer one
 // replaces one still waiting for a slow viewer. A CONTROLS reaches a viewer
-// after the data the hub received before it, or after 2 s
-// (CALIPER_NET_ORDER_WAIT_MS), so that a paused view shows the step the run
-// stopped at. VIEWS reach a viewer without
+// after the snapshots and series values the hub received before it for
+// that viewer. A newer snapshot replaces a pending snapshot. The run
+// state follows the replacement without a time limit. A snapshot too
+// large for a custom queue stays pending until replacement or cancellation.
+// VIEWS reach a viewer without
 // `selection` with the item spaces removed, and a select event reaches a
 // producer without `selection` without them. A viewer's CONTROL goes to the
 // producer of its own session only with allow_control (--allow-control, off
@@ -198,7 +200,6 @@ struct HubStats {
     // 3.2 draft: PROGRAMs forwarded and refused, PROGRAM_STATEs sent to viewers
     uint64_t programs_forwarded = 0, programs_refused = 0, program_states_out = 0;
     uint64_t controls_held = 0;             // CONTROLS that waited for the data before them
-    uint64_t controls_hold_expired = 0;     // of which went after 2 s with that data still unsent
     // 3.2 draft: scene messages in, out and replaced by a newer batch of the
     // same entity part while waiting, and the bytes of the batches kept
     uint64_t scenes_in = 0, scenes_out = 0, scenes_superseded = 0;
