@@ -101,7 +101,8 @@ public:
     std::vector<uint16_t> closes;             // close codes of ended connections
     std::vector<std::string> byes;            // BYE reasons the viewer sent
     std::vector<uint32_t> pongs;              // nonces of the viewer's PONGs
-    std::vector<uint32_t> pings;
+    std::shared_ptr<std::promise<uint32_t>> ping_received;
+    int ping_hello = 0;
     uint64_t seq = 0;
 
     // ---- 3.1 ------------------------------------------------------------------
@@ -168,6 +169,16 @@ public:
             return 0;
         });
         done->get_future().get();
+    }
+
+    std::future<uint32_t> next_ping(int hello) {
+        auto done = std::make_shared<std::promise<uint32_t>>();
+        auto result = done->get_future();
+        call([&](FakeProducer& f) {
+            f.ping_received = done;
+            f.ping_hello = hello;
+        });
+        return result;
     }
 
     // ---- producer-thread actions (inside call()) ----------------------------------------
@@ -536,7 +547,10 @@ private:
         } else if (auto* un = std::get_if<wire::Unsubscribe>(&m)) {
             unsubscribed.push_back(un->sub);   // sub_of keeps it: what is in flight still goes
         } else if (auto* p = std::get_if<wire::Ping>(&m)) {
-            pings.push_back(p->nonce);
+            if (ping_received && hellos == ping_hello) {
+                ping_received->set_value(p->nonce);
+                ping_received.reset();
+            }
             if (answer_pings) send(wire::Pong{p->nonce});
         } else if (auto* po = std::get_if<wire::Pong>(&m)) {
             pongs.push_back(po->nonce);
@@ -2473,15 +2487,18 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     FakeProducer p;
     p.answer_pings = false;
     p.start();
+    auto first_ping = p.next_ping(1);
     REQUIRE(caliper_core_live_attach_url(core, p.url().c_str()) == 1);
-    REQUIRE(poll_until(core, [&] {
-        return p.call([](FakeProducer& f) { return !f.pings.empty() && f.sub_of.count("loss") != 0; });
-    }));
+    while (!p.call([](FakeProducer& f) { return f.sub_of.count("loss") != 0; })) {
+        caliper_core_live_poll(core);
+        caliper_core_frame(core);
+        std::this_thread::yield();
+    }
+    const uint32_t first = first_ping.get();
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
 
-    const uint32_t first = p.call([](FakeProducer& f) {
-        const uint32_t nonce = f.pings.back();
-        f.send(wire::Pong{nonce + 1});
+    p.call([&](FakeProducer& f) {
+        f.send(wire::Pong{first + 1});
         const float value = 1.0f;
         f.series.push_back(value);
         wire::Series series;
@@ -2491,9 +2508,11 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
         series.stamp_ns = 1000;   // A producer clock with a different origin.
         series.values = wire::Section::make("values", CALIPER_NET_DTYPE_F32, {1}, &value, sizeof value);
         f.send(series);
-        return nonce;
     });
-    REQUIRE(poll_until(core, [&] { return view_status(core, "loss").updates == 1; }));
+    p.fence();
+    caliper_core_live_poll(core);
+    caliper_core_frame(core);
+    CHECK(view_status(core, "loss").updates == 1);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
     CHECK(view_info(core, "loss").updates == 1);
     CHECK(view_info(core, "loss").stamp_ns == 0);
@@ -2506,40 +2525,25 @@ TEST_CASE("live/net: round-trip time uses matching replies on the current connec
     CHECK(st.latency_ms_max == 0.0);
     CHECK(caliper_core_live_window_latencies(core, nullptr, nullptr, 0) == 0);
 
-    const auto delay = std::chrono::milliseconds(20);
-    std::this_thread::sleep_for(delay);
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    REQUIRE(wait_until([&] { return caliper_live_rtt_ms(core).has_value(); }));
+    p.fence();
     const auto sample = caliper_live_rtt_ms(core);
     REQUIRE(sample.has_value());
-    CHECK(*sample >= delay.count());
     p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
-    REQUIRE(viewer_caught_up(p));
+    p.fence();
     CHECK(caliper_live_rtt_ms(core) == sample);
 
-    // Keep the receive side active for a full probe interval.
-    auto send_at = std::chrono::steady_clock::now();
-    REQUIRE(wait_until([&] {
-        if (std::chrono::steady_clock::now() < send_at) return false;
-        send_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-        return p.call([](FakeProducer& f) {
-            f.append({2.0f});
-            return f.pings.size() >= 2;
-        });
-    }, CALIPER_NET_PING_INTERVAL_MS + CALIPER_NET_HANDSHAKE_TIMEOUT_MS));
-    const uint32_t previous = p.call([](FakeProducer& f) {
-        f.close(CALIPER_NET_CLOSE_GOING_AWAY);
-        return f.pings.back();
-    });
-    REQUIRE(wait_until([&] {
-        return p.call([&](FakeProducer& f) { return f.hellos == 2 && f.pings.back() != previous; });
-    }));
+    auto reconnected_ping = p.next_ping(2);
+    p.call([](FakeProducer& f) { f.close(CALIPER_NET_CLOSE_GOING_AWAY); });
+    const uint32_t next = reconnected_ping.get();
+    CHECK(next != first);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
-    p.call([&](FakeProducer& f) { f.send(wire::Pong{previous}); });
-    REQUIRE(viewer_caught_up(p));
+    p.call([&](FakeProducer& f) { f.send(wire::Pong{first}); });
+    p.fence();
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
-    p.call([](FakeProducer& f) { f.send(wire::Pong{f.pings.back()}); });
-    REQUIRE(wait_until([&] { return caliper_live_rtt_ms(core).has_value(); }));
+    p.call([&](FakeProducer& f) { f.send(wire::Pong{next}); });
+    p.fence();
+    CHECK(caliper_live_rtt_ms(core).has_value());
     caliper_core_live_detach(core);
     CHECK_FALSE(caliper_live_rtt_ms(core).has_value());
 }

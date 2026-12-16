@@ -15,9 +15,8 @@
 #include "../../caliper_codes.gen.h"
 #include "../../caliper_versions.gen.h"
 #include "audio/audio_gate.h"
-#include "live/live_shm.h"   // now_ns
-#include "net/wire.h"
 #include "net/peer_heartbeat.h"
+#include "net/wire.h"
 #include "net/ws.h"
 
 #include <algorithm>
@@ -1035,7 +1034,7 @@ private:
         std::string err;
         welcomed_ = false;
         attach_sent_ = false;
-        heartbeat_ = {};
+        heartbeat_.discard_ping();
         session_id_.clear();
         sessions_.clear();
         sessions_json_ = Json::array();
