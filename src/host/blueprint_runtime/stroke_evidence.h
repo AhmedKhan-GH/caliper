@@ -20,6 +20,7 @@ namespace caliper_host::stroke {
 struct Bindings {
     using Lane = caliper_builder::AcceptedEvaluations::Lane;
     Lane full, scores;
+    bool combined = false;
     std::string pad, evidence;
     std::map<std::string, std::string> programs;
 
@@ -39,11 +40,12 @@ struct Pair {
     caliper_builder::EvaluationTensor scores;
     caliper_builder::TensorData frame;
     int square;
+    bool combined() const { return full->id == scores.id; }
     std::int64_t position() const;
 };
 using Selection = std::shared_ptr<const Pair>;
 
-Parent read_full(const caliper_builder::TensorData& frame);
+Parent read_full(const caliper_builder::TensorData& frame, bool allow_unstamped = false);
 Selection match(Parent full, const caliper_builder::TensorData& frame);
 
 // Before the first local request, discover saved pairs from the raw rings.

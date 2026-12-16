@@ -568,7 +568,8 @@ struct StepHistory::Impl {
             before += ring.displaced;
             ring.displaced = 0;
         }
-        for (auto& [id, scores] : rings) {
+        for (auto& entry : rings) {
+            auto& scores = entry.second;
             if (!scores.accepted) continue;
             auto& list = *scores.accepted;
             auto parent = rings.find(list.full.catalog);
@@ -587,14 +588,14 @@ struct StepHistory::Impl {
             auto expired = [&](const AcceptedEvaluations::Record& pair) {
                 const auto a = full.values.find(pair.full_step);
                 const auto b = scores.values.find(pair.scores_step);
-                if (a == full.values.end() || b == scores.values.end() ||
-                    a->first < first_full->first || b->first < first_scores->first) return true;
+                if (a == full.values.end() || a->first < first_full->first) return true;
+                if (!pair.combined() && (b == scores.values.end() || b->first < first_scores->first)) return true;
                 if (a->second.data() != pair.full.data() && counted.insert(pair.full.data()).second) {
                     full.displaced += pair.full.nbytes();
                     parents[a->first] += pair.full.nbytes();
                     full.step_bytes = std::max(full.step_bytes, a->second.nbytes() + parents[a->first]);
                 }
-                if (b->second.data() != pair.scores.data()) {
+                if (!pair.combined() && b->second.data() != pair.scores.data()) {
                     scores.displaced += pair.scores.nbytes();
                     scores.step_bytes = std::max(scores.step_bytes, b->second.nbytes() + pair.scores.nbytes());
                 }
@@ -982,7 +983,7 @@ const AcceptedEvaluations::Record* AcceptedEvaluations::at(std::int64_t cursor) 
 
 void AcceptedEvaluations::replace(Record record) {
     auto previous = std::find_if(records.begin(), records.end(),
-        [&](const Record& r) { return r.scores_step == record.scores_step; });
+        [&](const Record& r) { return r.combined() == record.combined() && r.scores_step == record.scores_step; });
     if (previous != records.end()) {
         if (previous->scores_id == record.scores_id) return;
         records.erase(previous);
@@ -1010,7 +1011,8 @@ void AcceptedEvaluations::accept(StepHistorySource& history, const std::string& 
     if (!source) return;
     auto& h = *source->impl_;
     std::lock_guard<std::mutex> lock(h.mutex);
-    if (h.run != run || !h.retains(full, record.full_step) || !h.retains(scores, record.scores_step)) return;
+    if (h.run != run || !h.retains(full, record.full_step) ||
+        (!record.combined() && !h.retains(scores, record.scores_step))) return;
     auto& list = h.rings.at(scores.catalog).accepted;
     if (!list || list->full.catalog != full.catalog) return;
     list->replace(std::move(record));

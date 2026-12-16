@@ -24,9 +24,31 @@ using nlohmann::json;
 
 std::string id(char c) { return std::string(32, c); }
 
-cb::blueprint::Blueprint instrument() {
+cb::blueprint::Blueprint instrument(bool live = false) {
     std::ifstream file(CALIPER_EXAMPLES_DIR "/mnist/instruments/stroke_evidence/stroke_evidence.blueprint.toml");
     auto bp = blueprint_test::parse(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()));
+    if (!live) {
+        // Keep the published Part 3 programs and two-lane bindings in the
+        // original fixtures even when the demo selects the new pieces.
+        const std::map<std::string, std::pair<std::uint32_t, std::string>> pins{
+            {"digit_draw_pad", {5, "sha256:9c2b24b220feba39acf6761d71fd44afe48fa52076b2ddf47d2f7e626afc5261"}},
+            {"conv_layer_maps", {3, "sha256:520527993219fdfe2f8db824f7860acda8e012c37bcae48fa1cf759732d95e25"}},
+            {"pool_and_channel_detail", {3, "sha256:0e1bd2297855f9c96f8976d4a6efa9ff316be29fcbed89a88e41ab8342f9abee"}},
+            {"dense_layer_response", {3, "sha256:1c5d9dcbe6d55a45fa1c98000850963951e2fe41b0ad8092a193334d64a95f4c"}},
+            {"stroke_evidence", {2, "sha256:062b79a098aaad40b090795ffb196d64407b48fbafc0469e7e3e5f665fbf2631"}}};
+        for (auto& program : bp.programs) {
+            auto& piece = *program.piece;
+            const auto& pin = pins.at(piece.name);
+            piece.version = pin.first;
+            piece.hash = pin.second;
+        }
+        for (auto& panel : bp.panels) panel.bind.erase("eval_reply_legacy");
+        bp.sources.erase(std::remove_if(bp.sources.begin(), bp.sources.end(), [](const auto& source) {
+            return source.id == "eval_reply_legacy";
+        }), bp.sources.end());
+        for (auto& source : bp.sources)
+            if (source.id == "eval_reply") source.catalog = "live:eval.reply.evidence";
+    }
     cb::scope_evaluation_sources(bp, "workspace", "stroke_evidence", 1);
     return bp;
 }
@@ -41,7 +63,7 @@ cb::TensorData packed(json header, const std::vector<float>& values) {
 }
 
 cb::TensorData full(const std::string& name, int step, float activation, const std::vector<float>& input,
-                    bool bad_shape = false) {
+                    bool bad_shape = false, int square = 0, bool bad_probability = false) {
     json views = json::array({
         {"input", {28, 28}}, {"classification", {1, 795}}, {"probs", {1, 10}},
         {"conv1.act", {32, 26, 26}}, {"conv2.act", {64, 24, 24}}, {"dropout1.act", {64, 12, 12}},
@@ -56,6 +78,16 @@ cb::TensorData full(const std::string& name, int step, float activation, const s
     }
     values[784] = static_cast<float>(step);
     std::fill_n(values.begin() + 784 + 785, 20, 0.1f);
+    if (square) {
+        const int rows = 1 + (29 - square) * (29 - square);
+        views.push_back({"occlusion", {rows, 12}});
+        for (int r = 0; r < rows; ++r) {
+            values.push_back(1);
+            values.push_back(static_cast<float>(step));
+            values.insert(values.end(), 10, -2.302585f);
+        }
+        if (bad_probability) values.back() = 0;
+    }
     return packed({{"single", true}, {"id", name}, {"step", step}, {"views", views}}, values);
 }
 
@@ -96,6 +128,64 @@ TEST_CASE("Stroke Evidence requires the versioned group and all its activation b
     CHECK_FALSE(Bindings::from(bp));
     CHECK_FALSE(read_full(full('a', 0, true)));
     CHECK_FALSE(match(read_full(full('a', 0)), scores('e', 'a', 1, true)));
+}
+
+TEST_CASE("Live Stroke Evidence selects one complete publication or an older legacy pair") {
+    auto bp = instrument(true);
+    const auto group = Bindings::from(bp).value();
+    REQUIRE(group.combined);
+    CHECK_FALSE(Bindings::from(instrument())->combined);
+    auto mixed = bp;
+    --mixed.programs.back().piece->version;
+    CHECK_FALSE(Bindings::from(mixed));
+    for (auto& panel : mixed.panels) panel.bind.erase("eval_reply_legacy");
+    ++mixed.programs.back().piece->version;
+    CHECK_FALSE(Bindings::from(mixed));
+    cb::StepHistory raw;
+    raw.configure(bp);
+    History saved(group, raw);
+    auto first = full(id('a'), 0, 0, {}, false, 1);
+    auto middle = full(id('b'), 12, 1, {}, false, 3);
+    auto last = full(id('c'), 14, 2, {}, false, 5);
+    auto bad = full(id('d'), 14, 3, {}, false, 6, true);
+    CHECK_FALSE(match(read_full(bad), bad));
+    CHECK_FALSE(match(read_full(first), middle));
+    raw.append_view(group.full.catalog, 0, first);
+    raw.append_view(group.full.catalog, 10, full('e', 10));
+    raw.append_view(group.full.catalog, 12, middle);
+    raw.append_view(group.scores.catalog, 14, scores('f', 'e', 14));
+    saved.refresh(group);
+    REQUIRE(saved.at(0));
+    CHECK(saved.at(0)->square == 1);
+    REQUIRE(saved.at(13));
+    CHECK(saved.at(13)->scores.id == id('b'));
+    CHECK(saved.at(13)->scores.parent_id.empty());
+    REQUIRE(saved.at(14));
+    CHECK(saved.at(14)->scores.id == id('f'));
+    REQUIRE(saved.claim(raw.run()));
+    raw.append_view(group.full.catalog, 14, last);
+    CHECK(saved.at(14)->scores.id == id('f'));
+    auto valid = match(read_full(last), last);
+    REQUIRE(valid);
+    saved.publish(raw.run(), *valid);
+    CHECK(saved.at(14)->scores.id == id('c'));
+    auto bytes = raw.retained_bytes();
+    raw.append_view(group.full.catalog, 14, bad);
+    History reopened(group, raw);
+    reopened.refresh(group);
+    REQUIRE(reopened.at(14));
+    CHECK(reopened.at(14)->square == 5);
+    CHECK(raw.retained_bytes() == bytes + bad.nbytes());
+    for (auto& source : bp.sources) {
+        if (source.id == "eval_reply_legacy") source.history = 1;
+        if (source.id == "eval_reply") source.history = 2;
+    }
+    raw.configure(bp);
+    raw.append_view(group.scores.catalog, 15, scores('a', 'f', 15));
+    CHECK_FALSE(reopened.at(11));
+    REQUIRE(reopened.at(12));
+    CHECK(reopened.at(12)->square == 3);
+    CHECK(reopened.at(15)->square == 5);
 }
 
 TEST_CASE("Stroke Evidence uses both original steps and both retained depths") {

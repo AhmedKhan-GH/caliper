@@ -15,6 +15,8 @@ struct AcceptedEvaluations {
         std::int64_t full_step, scores_step;
         std::string full_id, scores_id;
         TensorData full, scores;
+        // Combined roles share one publication and one raw retention limit.
+        bool combined() const { return full_id == scores_id; }
     };
     Lane full, scores;
     std::vector<Record> records;

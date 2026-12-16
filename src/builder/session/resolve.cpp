@@ -852,7 +852,8 @@ private:
                 if (!pair) return Error(caliper_codes::kResolveWaiting,
                                         "No kept evaluation at or before this cursor.", bound);
                 if (chain.catalog == held_.selected->full) kept.emplace(pair->full_step, pair->full);
-                else kept.emplace(pair->scores_step, pair->scores);
+                else if (!pair->combined()) kept.emplace(pair->scores_step, pair->scores);
+                else return Error(caliper_codes::kResolveWaiting, "This result has no separate scores.", bound);
             } else if (!chain.evaluation_role.empty()) {
                 auto retained = sources_->read_evaluation(*chain_.history, chain.catalog, chain_.cursor_step);
                 if (retained) {

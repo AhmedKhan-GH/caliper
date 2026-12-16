@@ -58,6 +58,13 @@ std::optional<Bindings> Bindings::from(const cb::blueprint::Blueprint& bp) {
                                       "eval_fc1_pre", "eval_fc1", "eval_fc2"}}},
     };
     Bindings result;
+    result.combined = std::any_of(bp.programs.begin(), bp.programs.end(), [](const auto& program) {
+        return program.piece && program.piece->name == "digit_draw_pad" && program.piece->version == 6;
+    });
+    if (result.combined) {
+        for (auto& item : pieces) ++item.second.version;
+        pieces.at("stroke_evidence").slots.push_back("eval_reply_legacy");
+    }
     for (const auto& program : bp.programs) {
         if (!program.piece || !program.panel) continue;
         const auto& ref = *program.piece;
@@ -75,9 +82,10 @@ std::optional<Bindings> Bindings::from(const cb::blueprint::Blueprint& bp) {
             if (binding == panel->bind.end() || binding->second.bindings.size() != 1) return {};
             const auto* source = bp.find_source(binding->second.bindings.front());
             if (!source || !source->transforms.empty() || source->evaluation_catalog.empty()) return {};
-            const bool scores = slot == "eval_reply";
-            if (source->evaluation_role != (scores ? "reply" : roles.at(slot).name) ||
-                (scores && source->catalog != "live:eval.reply.evidence")) return {};
+            const bool scores = slot == (result.combined ? "eval_reply_legacy" : "eval_reply");
+            const auto role = scores ? "reply" : slot == "eval_reply" ? "single.occlusion" : roles.at(slot).name;
+            if (source->evaluation_role != role || (scores && source->catalog != "live:eval.reply.evidence"))
+                return {};
             auto& lane = scores ? result.scores : result.full;
             const auto depth = cb::history_depth(bp, *source);
             if (depth <= 0 || (!lane.catalog.empty() && lane.catalog != source->evaluation_catalog)) return {};
@@ -91,11 +99,11 @@ std::optional<Bindings> Bindings::from(const cb::blueprint::Blueprint& bp) {
     return result;
 }
 
-Parent read_full(const cb::TensorData& frame) {
+Parent read_full(const cb::TensorData& frame, bool allow_unstamped) {
     auto full = std::make_shared<Full>();
     for (const auto& [slot, role] : roles) {
         auto value = cb::read_evaluation_tensor(frame, role.name);
-        if (!value.step || *value.step < 0 || !value.parent_id.empty() ||
+        if (!value.step || *value.step < (allow_unstamped ? -1 : 0) || !value.parent_id.empty() ||
             value.tensor.shape() != role.shape || !finite(value.tensor)) return {};
         full->id = value.id;
         full->step = *value.step;
@@ -115,10 +123,15 @@ Parent read_full(const cb::TensorData& frame) {
 
 Selection match(Parent full, const cb::TensorData& frame) {
     if (!full) return {};
-    auto scores = cb::read_evaluation_tensor(frame, "reply");
+    // A combined result is one immutable publication. An equal ID on a
+    // second packet cannot establish that the activations and table agree.
+    const bool combined = full->frame.data() == frame.data();
+    auto scores = cb::read_evaluation_tensor(frame, combined ? "single.occlusion" : "reply");
     const auto& table = scores.tensor;
-    if (!scores.step || *scores.step < 0 || scores.parent_id != full->id || scores.id == full->id ||
-        table.rank() != 2 || table.shape()[1] != 12) return {};
+    if (!scores.step || table.rank() != 2 || table.shape()[1] != 12) return {};
+    if (combined) {
+        if (scores.id != full->id || !scores.parent_id.empty() || *scores.step != full->step) return {};
+    } else if (*scores.step < 0 || scores.parent_id != full->id || scores.id == full->id) return {};
     for (int square : {1, 3, 5, 6}) {
         const int rows = 1 + (29 - square) * (29 - square);
         if (table.shape()[0] != rows) continue;
@@ -127,6 +140,17 @@ Selection match(Parent full, const cb::TensorData& frame) {
         for (int i = 0; i < rows; ++i) {
             if (table.element(i * 12) != table.element(0) ||
                 table.element(i * 12 + 1) != static_cast<float>(*scores.step)) return {};
+            if (combined) {
+                // Use the Finished Stock tolerances for probability rows and
+                // the original prediction. Legacy scores can use later weights.
+                double sum = 0;
+                for (int j = 0; j < 10; ++j) {
+                    const auto p = std::exp(table.element(i * 12 + 2 + j));
+                    if (!i && std::abs(p - full->slots.at("eval_probs").element(j)) > 1e-6) return {};
+                    sum += p;
+                }
+                if (std::abs(sum - 1) > 1e-5) return {};
+            }
         }
         return std::make_shared<Pair>(Pair{std::move(full), std::move(scores), frame, square});
     }
@@ -154,7 +178,7 @@ void History::publish(const std::string& run, const Pair& pair) {
 }
 
 void History::accept(Selection pair) {
-    if (!parents_.count(pair->full->step) || !children_.count(*pair->scores.step)) return;
+    if (!parents_.count(pair->full->step) || (!pair->combined() && !children_.count(*pair->scores.step))) return;
     baseline_.replace(record(*pair));
 }
 
@@ -192,13 +216,19 @@ void History::refresh(const Bindings& bindings, cb::DataSources* sources) {
     if (!full_changed && !scores_changed) return;
     auto& saved = baseline_.records;
     saved.erase(std::remove_if(saved.begin(), saved.end(), [&](const auto& r) {
-        return !parents_.count(r.full_step) || !children_.count(r.scores_step);
+        return !parents_.count(r.full_step) || (!r.combined() && !children_.count(r.scores_step));
     }), saved.end());
     // On open and in read-only views, reconstruct the pairs from the two rings.
     std::map<std::string, const cb::TensorData*> by_id;
     for (const auto& [step, frame] : parents_) {
         auto row = cb::read_evaluation_tensor(frame, "single.classification");
-        if (row.step == step) by_id.emplace(row.id, &frame);
+        if (row.step != step) continue;
+        by_id.emplace(row.id, &frame);
+        if (bindings.combined && std::none_of(saved.begin(), saved.end(),
+                [&](const auto& r) { return r.combined() && r.full_id == row.id; }) &&
+            cb::read_evaluation_tensor(frame, "single.occlusion").tensor.valid()) {
+            if (auto pair = match(read_full(frame), frame)) accept(std::move(pair));
+        }
     }
     std::map<std::string, Parent> decoded;
     for (const auto& [step, frame] : children_) {
@@ -259,6 +289,8 @@ void bind_pair(UiFrameInput& input, const Selection& pair) {
     input.source_resolver = {};
     input.raw_sources.clear();
     input.bound_sources.clear();
+    input.slot_to_source.erase("eval_reply_legacy");
+    input.tensors.erase("eval_reply_legacy");
     for (const auto& [slot, source] : input.slot_to_source) {
         if (slot == "conv1_filters") continue;
         if (!roles.count(slot) && slot != "eval_reply") continue;
@@ -268,13 +300,14 @@ void bind_pair(UiFrameInput& input, const Selection& pair) {
             const bool child = slot == "eval_reply";
             const auto& t = child ? pair->scores.tensor : pair->full->slots.at(slot);
             bound.state = caliper::SourceState::ready;
-            bound.step = child ? *pair->scores.step : pair->full->step;
+            const auto step = child ? *pair->scores.step : pair->full->step;
+            if (step >= 0) bound.step = step;
             bound.evaluation_id = child ? pair->scores.id : pair->full->id;
-            if (child) bound.parent_evaluation = pair->full->id;
+            if (child) bound.parent_evaluation = pair->scores.parent_id;
             auto& raw = input.raw_sources[slot];
             raw.source_id = source;
             raw.serial = input.source_revision;
-            raw.step = *bound.step;
+            raw.step = step;
             raw.dtype = UiRawDType::f32;
             raw.shape = t.shape();
             raw.data = t.data();
