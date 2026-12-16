@@ -262,7 +262,7 @@ for name in sys.argv[1:]:
         # because a new Open in Browser action ends the previous session.
         projects = projects[1:] + projects[:1]
         gates = [work / f"open-browser-{i}" for i in range(len(projects))]
-        steps = ["patience 900", "setup dismiss"]
+        steps = ["patience event", "setup dismiss"]
         for gate in gates:
             steps.extend((f"wait-file {gate}", "page blueprint", "click page:browser", "leave"))
         app_env.update(CALIPER_TEST_OPEN_URL=str(link_file), CALIPER_TEST_BLUEPRINT_UI="; ".join(steps))
