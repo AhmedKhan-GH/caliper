@@ -22,6 +22,8 @@
 #if defined(__APPLE__)
 #include "gfx/metal_backend.h"
 #include "gfx/shaders/generated/programs_metal.h"
+#elif defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+#include "gfx/shaders/generated/programs_vulkan.h"
 #endif
 
 #include <caliper_builder/blueprint/control.h>
@@ -43,6 +45,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -117,9 +120,7 @@ std::unique_ptr<BlueprintOffscreen> BlueprintOffscreen::create(int width, int he
     sternbild::apply_style();
     c->look_ = house_blueprint_look(text_scale);
 
-    // The renderer's offscreen canvas: Metal on macOS, Vulkan on Windows. There
-    // is no fallback renderer, so a renderer that is not there or cannot start
-    // is refused with its reason, as in `caliper shot`.
+    // Use the same renderer selection and startup diagnostics as `caliper shot`.
     std::string refusal;
     c->renderer_ = core_select_renderer(&refusal);
     if (!c->renderer_) {
@@ -135,27 +136,11 @@ std::unique_ptr<BlueprintOffscreen> BlueprintOffscreen::create(int width, int he
     c->canvas_ = true;
     c->textures_ = std::make_unique<BlueprintTextures>();
     c->scene_holder_ = std::make_unique<SceneHostHolder>();
-    void* dev = c->renderer_->native_device();
-    void* q = c->renderer_->native_queue();
     SceneHostHolder* holder = c->scene_holder_.get();
-    auto opener = [dev, q](std::unique_ptr<caliper_gfx::Backend>* owned,
-                           caliper_gfx::Backend** out_gfx,
-                           const caliper_gfx::ProgramDesc** out_programs) -> bool {
-#if defined(__APPLE__)
-        if (!dev || !q || !owned || !out_gfx || !out_programs) return false;
-        if (!*owned) *owned = caliper_gfx::make_metal_backend(dev, q);
-        if (!*owned) return false;
-        *out_gfx = owned->get();
-        *out_programs = caliper_gfx::shaders::kMetalPrograms;
-        return true;
-#else
-        (void)dev;
-        (void)q;
-        (void)owned;
-        (void)out_gfx;
-        (void)out_programs;
-        return false;
-#endif
+    auto opener = [layer = c->scene_layer()](
+                      std::unique_ptr<caliper_gfx::Backend>* owned, caliper_gfx::Backend** out_gfx,
+                      const caliper_gfx::ProgramDesc** out_programs) {
+        return layer && owned && out_gfx && out_programs && layer(owned, out_gfx, out_programs, nullptr);
     };
     holder->host.set_backend_opener(
         [holder, opener](caliper_gfx::Backend** out_gfx, const caliper_gfx::ProgramDesc** out_programs) {
@@ -198,6 +183,38 @@ const char* BlueprintOffscreen::renderer_name() const { return renderer_ ? rende
 void* BlueprintOffscreen::native_device() const { return renderer_ ? renderer_->native_device() : nullptr; }
 
 void* BlueprintOffscreen::native_queue() const { return renderer_ ? renderer_->native_queue() : nullptr; }
+
+BlueprintRuntime::SceneLayer BlueprintOffscreen::scene_layer() const {
+#if defined(__APPLE__)
+    void* dev = native_device();
+    void* queue = native_queue();
+    if (!dev || !queue) return {};
+    return [dev, queue](std::unique_ptr<caliper_gfx::Backend>* owned, caliper_gfx::Backend** gfx,
+                        const caliper_gfx::ProgramDesc** programs, std::string* why) {
+        if (!*owned) *owned = caliper_gfx::make_metal_backend(dev, queue);
+        if (!*owned) {
+            if (why) *why = "no Metal backend";
+            return false;
+        }
+        *gfx = owned->get();
+        *programs = caliper_gfx::shaders::kMetalPrograms;
+        return true;
+    };
+#elif defined(__linux__) && defined(CALIPER_HAVE_VULKAN)
+    return [backend = renderer_->gfx()](std::unique_ptr<caliper_gfx::Backend>*, caliper_gfx::Backend** gfx,
+                                       const caliper_gfx::ProgramDesc** programs, std::string* why) {
+        if (!backend || std::strcmp(backend->caps().backend, "vulkan") != 0) {
+            if (why) *why = "no Vulkan backend";
+            return false;
+        }
+        *gfx = backend;
+        *programs = caliper_gfx::shaders::kVulkanPrograms;
+        return true;
+    };
+#else
+    return {};
+#endif
+}
 
 bool BlueprintOffscreen::resize(int width, int height) {
     if (width <= 0 || height <= 0 || width > 16384 || height > 16384 || !canvas_) return false;
@@ -1208,6 +1225,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         out.error = "The blueprint cannot be checked off screen: " + why + ".";
         return out;
     }
+    const auto open_scene_layer = canvas_->scene_layer();
 
     // Compute exact panel and control layout rectangles inside target_w x target_h.
     struct PlacedRect {
@@ -1347,18 +1365,17 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         pr.shown_step = pr.source_gate.complete() ? pr.source_gate.step : std::nullopt;
         std::vector<uint8_t> rgba;
         BlueprintPanelFrame last_frame;
-        bool handled_entities = false;
-
-#if defined(__APPLE__)
-        if (panel.primitive == blueprint::Primitive::scene && !panel.entities.empty() &&
-            pr.source_gate.complete() && canvas_->native_device()) {
-            handled_entities = true;
-            auto gfx = caliper_gfx::make_metal_backend(canvas_->native_device(), canvas_->native_queue());
-            if (!gfx) {
-                out.error = "The scene panel '" + panel.id + "' cannot be drawn off screen: no Metal backend.";
+        const bool handled_entities = open_scene_layer && panel.primitive == blueprint::Primitive::scene &&
+                                      !panel.entities.empty() && pr.source_gate.complete();
+        if (handled_entities) {
+            std::unique_ptr<caliper_gfx::Backend> owned;
+            caliper_gfx::Backend* gfx = nullptr;
+            const caliper_gfx::ProgramDesc* programs = nullptr;
+            if (!open_scene_layer(&owned, &gfx, &programs, &why)) {
+                out.error = "The scene panel '" + panel.id + "' cannot be drawn off screen: " + why + ".";
                 return out;
             }
-            caliper_live_views::SceneView scene_view(*gfx, caliper_gfx::shaders::kMetalPrograms);
+            caliper_live_views::SceneView scene_view(*gfx, programs);
             if (!scene_view.init(&why)) {
                 out.error = "The scene panel '" + panel.id + "' cannot be drawn off screen: " + why + ".";
                 return out;
@@ -1388,7 +1405,6 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
             pr.frame_ms = last_ms;
             last_frame.content = ImRect(ImVec2(0.0f, 0.0f), ImVec2(static_cast<float>(pr.width), static_cast<float>(pr.height)));
         }
-#endif
 
         if (!handled_entities) {
             if (!canvas_->resize(pr.width, pr.height)) {
@@ -1799,25 +1815,7 @@ BlueprintCheckResult OffscreenPanelRenderer::check_blueprint_once(
         rt->set_instruments(&replay_events, nullptr);
         rt->set_instrument_state(rv, rh);
         rt->set_source(&replay_src);
-#if defined(__APPLE__)
-        if (canvas_->native_device()) {
-            void* dev = canvas_->native_device();
-            void* q = canvas_->native_queue();
-            rt->set_scene_layer([dev, q](std::unique_ptr<caliper_gfx::Backend>* owned,
-                                         caliper_gfx::Backend** gfx,
-                                         const caliper_gfx::ProgramDesc** programs,
-                                         std::string* why_err) -> bool {
-                *owned = caliper_gfx::make_metal_backend(dev, q);
-                if (!*owned) {
-                    if (why_err) *why_err = "no Metal backend";
-                    return false;
-                }
-                *gfx = owned->get();
-                *programs = caliper_gfx::shaders::kMetalPrograms;
-                return true;
-            });
-        }
-#endif
+        if (open_scene_layer) rt->set_scene_layer(open_scene_layer);
         rt->set_blueprint(bp_replay);
 
         auto teardown_rt = [&] {
