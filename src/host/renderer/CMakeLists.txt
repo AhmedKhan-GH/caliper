@@ -52,6 +52,9 @@ if(BUILD_TESTS AND CALIPER_TEST_VULKAN_CUDA AND TARGET caliper::wgsl)
     add_executable(caliper_vulkan_graphics_tests ${CMAKE_SOURCE_DIR}/tests/gfx/vulkan_graphics.cpp)
     target_link_libraries(caliper_vulkan_graphics_tests PRIVATE
         caliper_gfx caliper_cuda_storage caliper::wgsl volk::volk)
+    if(TARGET caliper_draw_host)
+        target_link_libraries(caliper_vulkan_graphics_tests PRIVATE caliper_draw_host)
+    endif()
     add_test(NAME caliper_vulkan_graphics_tests COMMAND caliper_vulkan_graphics_tests)
     set_tests_properties(caliper_vulkan_graphics_tests PROPERTIES
         LABELS gfx RESOURCE_LOCK gpu ENVIRONMENT "VK_LAYER_VALIDATE_SYNC=1")

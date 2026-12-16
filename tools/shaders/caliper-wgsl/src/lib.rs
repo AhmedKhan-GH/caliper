@@ -613,27 +613,6 @@ fn sizes_layout(text: String, resources: &[Resource]) -> Result<String, Failure>
     Ok(format!("{}{}{}", &text[..body], layout, &text[end..]))
 }
 
-// Naga 30 cannot emit a conditional indexed atomic for SPIR-V. Only the
-// generated pick@2 region pass writes the selection mask. Its kernel rejects
-// keys outside the capacity before the atomic OR. KeyMasks::ensure allocates
-// the header and all capacity words. Restrict adds a bounds check without a
-// conditional store. Never use it for the output buffers of a piece.
-fn spirv_policies(m: &Module, name: &str, stage: ShaderStage) -> BoundsCheckPolicies {
-    let mut checks = policies(m.options.bounds_checks);
-    if m.options.bounds_checks == BOUNDS_CHECKED && stage == ShaderStage::Compute && name == "caliper_pick_region" {
-        let mut outputs = m.resources.iter().filter(|r| r.access & ACCESS_WRITE != 0);
-        // kBindingKeyMask in caliper_builder/programs/pieces.h.
-        if let Some(mask) = outputs.next() {
-            if outputs.next().is_none() && mask.kind == KIND_STORAGE_BUFFER &&
-                (mask.group, mask.binding) == (0, 6) && mask.name.to_bytes() == b"caliper_key_mask"
-            {
-                checks.buffer = BoundsCheckPolicy::Restrict;
-            }
-        }
-    }
-    checks
-}
-
 fn spirv_of(m: &Module, name: *const c_char, stage: i32) -> Result<Vec<u8>, Failure> {
     let (stage, name) = find_entry(m, name, stage)?;
     // Groups and bindings become descriptor sets and bindings unchanged, stated explicitly.
@@ -650,7 +629,7 @@ fn spirv_of(m: &Module, name: *const c_char, stage: i32) -> Result<Vec<u8>, Fail
         // default only for vertex entries that do not already write it.
         flags: spv::WriterFlags::LABEL_VARYINGS | spv::WriterFlags::CLAMP_FRAG_DEPTH | spv::WriterFlags::FORCE_POINT_SIZE,
         fake_missing_bindings: false,
-        bounds_check_policies: spirv_policies(m, &name, stage),
+        bounds_check_policies: policies(m.options.bounds_checks),
         ..Default::default()
     };
     let pipeline = spv::PipelineOptions { shader_stage: stage, entry_point: name };
@@ -1089,28 +1068,6 @@ fn run(@builtin(global_invocation_id) id: vec3<u32>) { b[id.x] = a[id.x]; }
         let (naga_text, _) = msl::write_string(&m.module, &m.info, &options, &pipeline).unwrap();
         let ours = String::from_utf8(msl_of(&m, name.as_ptr(), 2).unwrap_or_else(|f| panic!("{}", f.message))).unwrap();
         assert_eq!(ours, naga_text);
-    }
-
-    #[test]
-    fn checked_spirv_region_mask_atomics() {
-        let source = "@group(0) @binding(6) var<storage, read_write> caliper_key_mask: array<atomic<u32>>;
-@compute @workgroup_size(64)
-fn caliper_pick_region(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let key = gid.x;
-    if (key >= atomicLoad(&caliper_key_mask[2])) { return; }
-    let bit = 1u << (key & 31u);
-    let previous = atomicOr(&caliper_key_mask[4u + (key >> 5u)], bit);
-    if ((previous & bit) == 0u) { atomicAdd(&caliper_key_mask[1], 1u); }
-}";
-        let m = module_of(source, BOUNDS_CHECKED);
-        let name = CString::new("caliper_pick_region").unwrap();
-        let bytes = spirv_of(&m, name.as_ptr(), 2).unwrap_or_else(|f| panic!("{}", f.message));
-        assert!(!bytes.is_empty());
-        let other = module_of(&source.replace("caliper_key_mask", "values"), BOUNDS_CHECKED);
-        for (module, entry) in [(&other, "caliper_pick_region"), (&m, "run")] {
-            assert!(matches!(spirv_policies(module, entry, ShaderStage::Compute).buffer,
-                              BoundsCheckPolicy::ReadZeroSkipWrite));
-        }
     }
 
     #[test]

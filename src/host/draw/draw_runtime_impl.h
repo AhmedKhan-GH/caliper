@@ -124,6 +124,9 @@ struct DrawRuntime::Impl {
     bool uses_key_mask = false;
     std::size_t user_pass_count = 0;
     std::optional<std::size_t> region_pass;
+    std::optional<std::size_t> region_mask_pass;
+    caliper_gfx::Buffer region_keys;
+    std::uint64_t region_key_bytes = 0;
     caliper_gfx::Buffer pick_uniform, pick_polygon, pick_keys;
     std::vector<std::uint32_t> pick_key_values;
     std::vector<std::uint32_t> pick_secondary_keys;

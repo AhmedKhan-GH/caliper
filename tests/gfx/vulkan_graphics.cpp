@@ -1,4 +1,9 @@
 #include "gfx/vulkan_graphics.h"
+#include "gfx/vulkan_surface.h"
+#if defined(CALIPER_HAVE_DRAW)
+#include "draw/draw_runtime.h"
+#include "draw/library_pieces.h"
+#endif
 #include "producer/cuda_storage.h"
 
 #include <caliper/wgsl.h>
@@ -166,17 +171,82 @@ void check_render(gfx::Backend& backend) {
     backend.release(target.color);
 }
 
+#if defined(CALIPER_HAVE_DRAW)
+void check_region(gfx::Backend& backend) {
+    // The region pass calls the piece's position function. Here it reads the point after
+    // the only point, outside the buffer. A checked read gives zero, the origin, which lies
+    // in the rectangle. A clamped read gives the point at (2, 0, 0), outside the rectangle.
+    const auto* builtin = caliper_draw::library_piece("points");
+    require(builtin != nullptr, "Missing points piece");
+    auto piece = *builtin;
+    piece.hash.clear();
+    auto& source = piece.files.at("draw.wgsl");
+    const std::string access = "points[item].position.xyz";
+    const auto at = source.find(access);
+    require(at != std::string::npos, "The points piece has no item_position read");
+    source.replace(at, access.size(), "points[item + 1u].position.xyz");
+    caliper_draw::DrawRuntime runtime(backend, false);
+    const auto installed = runtime.install(piece, {"region_probe"}, 1);
+    require(installed.ok(), installed.message);
+
+    const float point[8] = {2, 0, 0, 1};
+    caliper_draw::ResourceVersion resource;
+    resource.resource = "points";
+    resource.count = 1;
+    resource.step = 1;
+    resource.bytes = reinterpret_cast<const uint8_t*>(point);
+    resource.size = sizeof(point);
+    const auto set = runtime.set_resource(resource);
+    require(set.ok(), set.message);
+
+    caliper_draw::HostTarget target;
+    target.width = kWidth;
+    target.height = kHeight;
+    target.color = backend.create_texture({kWidth, kHeight, gfx::Format::RGBA8Unorm, gfx::kRenderTarget});
+    target.id = backend.create_texture({kWidth, kHeight, gfx::Format::RG32Uint, gfx::kRenderTarget});
+    target.depth = backend.create_texture({kWidth, kHeight, gfx::Format::Depth32Float, gfx::kRenderTarget});
+    require(target.color && target.id && target.depth, backend.last_error());
+    caliper_draw::FrameInputs input;
+    input.clip_from_world = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    input.viewport = {0, 0, kWidth, kHeight};
+    // Header from pick@2 and one word for key zero.
+    const uint32_t empty[] = {0xffffffffu, 0, 1, 0, 0};
+    input.key_mask = backend.create_buffer({sizeof(empty), gfx::kStorage | gfx::kCopyDst, true});
+    require(backend.write_buffer(input.key_mask, 0, empty, sizeof(empty)), backend.last_error());
+    std::vector<gfx::Frame> frames;
+    require(runtime.encode(&frames, input, target), "Region probe could not encode its points");
+    for (auto& frame : frames) require(backend.submit(std::move(frame)) != 0, backend.last_error());
+    gfx::Frame region;
+    require(runtime.encode_region(&region, 1, {0, 0, kWidth, kHeight}, {}), "Cannot select the point");
+    const auto serial = backend.submit(std::move(region));
+    require(serial && backend.wait(serial), backend.last_error());
+    const auto* mask = static_cast<const uint32_t*>(backend.mapped(input.key_mask));
+    require(mask && mask[1] == 1 && mask[4] == 1, "A region input outside the buffer did not read zero");
+    backend.release(input.key_mask);
+    backend.release(target.depth);
+    backend.release(target.id);
+    backend.release(target.color);
+}
+#endif
+
 void run() {
     std::string error;
     auto storage = caliper_producer_linux::CudaStorage::create(0, &error);
     require(bool(storage), "CUDA storage unavailable " + error);
-    auto device = gfx::make_vulkan_device(storage->uuid(), &error, true);
+    // The device of the desktop renderer (renderer/vulkan_display.cpp) without a window: a
+    // graphics queue with its blend and storage features. A points pipeline needs independentBlend.
+    gfx::VulkanSurface offscreen;
+    auto device = gfx::make_vulkan_device(storage->uuid(), &error, true, &offscreen);
     require(bool(device), "Vulkan device unavailable " + error);
     const auto validation = device->validation_messages;
     HeadlessSink sink;
     auto backend = gfx::make_vulkan_graphics(device, sink, &error);
     require(bool(backend), "Vulkan graphics unavailable " + error);
     check_render(*backend);
+#if defined(CALIPER_HAVE_DRAW)
+    check_region(*backend);
+    std::cout << "Vulkan region selection read zero outside the point buffer\n";
+#endif
     backend.reset();
     device.reset();
     require(validation->load() == 0, "Vulkan validation reported a warning or error");
