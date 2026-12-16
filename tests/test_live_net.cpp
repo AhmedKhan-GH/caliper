@@ -114,6 +114,9 @@ public:
     // that space's SELECTION, with details.
     bool script31 = false;
     bool defer_controls = false;
+    std::string refuse_subscription;
+    std::shared_ptr<std::promise<void>> control_received;
+    std::shared_ptr<std::promise<void>> pong_received;
     std::string run_state = CALIPER_NET_RUN_RUNNING;
     double lr = 0.001;
     int saves = 0;
@@ -153,6 +156,17 @@ public:
         }
         server_.wake();
         return fut.get();
+    }
+
+    // Wait for a protocol event, independent of display and device speed.
+    void fence() {
+        auto done = std::make_shared<std::promise<void>>();
+        call([&](FakeProducer& f) {
+            f.pong_received = done;
+            f.send(wire::Ping{1});
+            return 0;
+        });
+        done->get_future().get();
     }
 
     // ---- producer-thread actions (inside call()) ----------------------------------------
@@ -384,6 +398,10 @@ public:
 private:
     void on_control(const wire::Control& c) {
         controls_in.push_back(c);
+        if (control_received) {
+            control_received->set_value();
+            control_received.reset();
+        }
         if (defer_controls) return;
         wire::ControlReply r;
         r.request_id = c.request_id;
@@ -502,6 +520,15 @@ private:
             rep.view = s->view;
             rep.data_view = Json::object();
             if (s->view == "attn") rep.data_view = attn_default();
+            if (s->view == refuse_subscription) {
+                // This answer to a different request must not open the route.
+                auto other = rep;
+                ++other.request_id;
+                send(other);
+                rep.data_view = Json();
+                rep.error = Json::object();
+                rep.error.set("code", CALIPER_NET_ERR_BAD_REQUEST);
+            }
             send(rep);
             if (s->view == "loss" && !series.empty()) send_series(0, series);   // the backfill
         } else if (auto* un = std::get_if<wire::Unsubscribe>(&m)) {
@@ -511,6 +538,10 @@ private:
             if (answer_pings) send(wire::Pong{p->nonce});
         } else if (auto* po = std::get_if<wire::Pong>(&m)) {
             pongs.push_back(po->nonce);
+            if (pong_received && po->nonce == 1) {
+                pong_received->set_value();
+                pong_received.reset();
+            }
         } else if (auto* vr = std::get_if<wire::ViewRequest>(&m)) {
             // Resolved as asked, the source named or the first.
             view_requests.push_back(*vr);
@@ -5141,6 +5172,190 @@ TEST_CASE("live/controls: run.eval keeps one request in flight and one waiting f
     // Each key is free again: its next request goes on the wire at once.
     request_of(controls.interpret("run.eval", eval_of(6, "scores", "b"), 0));
     CHECK(source.sent.size() == 5);
+}
+
+TEST_CASE("live/net: owned delivery follows the subscription and reserves the terminal control") {
+    using Signal = caliper_live::EvaluationEvent;
+    FailSecondMetalAllocation device;
+    if (!device.has_gpu()) CALIPER_SKIP_NO_GPU("no Metal device for the receiver's snapshot slots");
+    REQUIRE(device.get());
+    const std::string name = "eval.own1.stroke";
+    FakeProducer producer;
+    auto offer = producer.views.at(0);
+    offer.set("name", name);
+    producer.views = Json::array();
+    producer.views.push(offer);
+    producer.welcome_caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERPRETATION,
+                             CALIPER_NET_CAP_EVAL_FULL_OCCLUDE};
+    producer.refuse_subscription = name;
+    producer.defer_controls = true;
+    producer.start();
+
+    auto sink = std::make_shared<caliper_live::Retention>();
+    auto watch = std::make_shared<EvaluationProbe>();
+    std::condition_variable changed;
+    std::deque<Signal::Kind> routes;
+    std::vector<std::pair<uint64_t, bool>> packets;
+    sink->evaluation = [&](const Signal& event) {
+        if (event.kind == Signal::Packet)
+            packets.emplace_back(event.seq, event.snapshot != nullptr);
+        else if (event.kind != Signal::Connection) {
+            routes.push_back(event.kind);
+            changed.notify_all();
+        }
+        return true;
+    };
+    sink->evaluation_control = [&](const std::string& view, const std::string& id) {
+        return view == name && id == "0123456789abcdef0123456789abcdef" ? watch : nullptr;
+    };
+    std::string why;
+    auto source = caliper_live::open_net_source(producer.url(), device.get(), &why, sink);
+    REQUIRE_MESSAGE(source, why);
+    const auto expect = [&](Signal::Kind expected) {
+        std::unique_lock<std::mutex> lock(sink->mutex);
+        changed.wait(lock, [&] { return !routes.empty(); });
+        REQUIRE(routes.front() == expected);
+        routes.pop_front();
+    };
+    expect(Signal::Pending);
+    expect(Signal::Refused);
+    REQUIRE(source->supports_full_occlusion());
+    const auto first = producer.call([&](FakeProducer& f) {
+        f.replace_views(f.views);
+        return f.sub_of.at(name);
+    });
+    producer.fence();
+    producer.call([&](FakeProducer& f) {
+        CHECK(f.subscribes.at(name) == 1);
+        CHECK(std::count(f.hello_caps.begin(), f.hello_caps.end(), CALIPER_NET_CAP_EVAL_FULL_OCCLUDE) == 1);
+        f.refuse_subscription.clear();
+        offer.set("id", 2);
+        Json next = Json::array();
+        next.push(offer);
+        f.replace_views(next);
+        return 0;
+    });
+    expect(Signal::Removed);
+    expect(Signal::Pending);
+    expect(Signal::Open);
+    const auto second = producer.call([&](FakeProducer& f) {
+        auto snap = f.snap(name, CALIPER_NET_KIND_HEATMAP);
+        float values[] = {1, 2, 3, 4};
+        snap.data = wire::Section::make("data", CALIPER_NET_DTYPE_F32, {2, 2}, values, sizeof(values));
+        const auto sub = snap.sub;
+        snap.sub = first;
+        f.send(snap);
+        snap.sub = sub;
+        for (uint64_t seq : {1, 2, 3}) {
+            snap.seq = seq;
+            f.send(snap);
+        }
+        // The codec rejects this rank. The receiver still has the raw section and route.
+        Json meta = Json::object();
+        meta.set("sub", sub);
+        meta.set("view", name);
+        meta.set("seq", 4);
+        meta.set("stamp_ns", 1);
+        meta.set("kind", CALIPER_NET_KIND_HEATMAP);
+        meta.set("data_view", Json::object());
+        snap.data.shape = {4};
+        std::vector<uint8_t> bytes;
+        REQUIRE(wire::encode_frame(CALIPER_NET_MSG_SNAPSHOT, meta, {snap.data}, &bytes));
+        f.send_raw(bytes);
+        wire::Error loss;
+        loss.in_reply_to = CALIPER_NET_MSG_SNAPSHOT;
+        loss.code = CALIPER_NET_ERR_INTERNAL;
+        loss.sub = sub;
+        loss.view = "eval.own1.foreign";
+        f.send(loss);
+        loss.view = name;
+        f.send(loss);
+        return sub;
+    });
+    REQUIRE(second != first);
+    expect(Signal::Broken);
+    {
+        std::lock_guard<std::mutex> lock(sink->mutex);
+        CHECK(packets == std::vector<std::pair<uint64_t, bool>>{{1, true}, {2, false}, {3, true}, {4, false}});
+    }
+
+    // Only new demand repairs the subscription. Exercise both transport forms.
+    auto sent = std::make_shared<std::promise<void>>();
+    producer.call([&](FakeProducer& f) {
+        f.control_received = sent;
+        return 0;
+    });
+    caliper_live::RunControls controls;
+    controls.update(source.get(), 0);
+    auto params = full_request();
+    bool section = false;
+    SUBCASE("inline control with an identified error") {}
+    SUBCASE("binary control with a successful result") { section = true; }
+    if (section) {
+        params.erase("data_b64");
+        params.set("section", "input");
+    }
+    const auto queued = section
+        ? controls.interpret("run.eval", params, 0, {1, 1, 2, 2}, std::make_shared<std::vector<uint8_t>>(16))
+        : controls.interpret("run.eval", params, 0);
+    const auto request = request_of(queued);
+    sent->get_future().get();
+    expect(Signal::Pending);
+    expect(Signal::Open);
+    REQUIRE(watch->request.load() == request);
+    producer.call([&](FakeProducer& f) {
+        REQUIRE(f.controls_in.size() == 1);
+        CHECK(f.controls_in.front().request_id == request);
+        CHECK(f.controls_in.front().eval_section.has_value() == section);
+        CHECK(f.sub_of.at(name) != second);
+        CHECK(std::count(f.unsubscribed.begin(), f.unsubscribed.end(), second) == 1);
+        wire::ControlReply reply;
+        reply.op = CALIPER_NET_OP_INTERPRET;
+        reply.request_id = request;
+        reply.status = CALIPER_NET_STATUS_QUEUED;
+        f.send(reply);
+        wire::Error refused;
+        refused.code = CALIPER_NET_ERR_BAD_REQUEST;
+        refused.in_reply_to = CALIPER_NET_MSG_CONTROL;
+        refused.request_id = request;
+        if (section) {
+            reply.status = CALIPER_NET_STATUS_OK;
+            reply.result = Json::object();
+            reply.result.set("eval_id", "0123456789abcdef0123456789abcdef");
+            f.send(reply);
+        }
+        f.send(refused);
+        // Fill the receiver's ordinary kMaxReplies queue before its first drain.
+        reply.status = CALIPER_NET_STATUS_QUEUED;
+        reply.result = Json();
+        for (uint32_t i = 1; i <= 256; ++i) {
+            reply.request_id = request + i;
+            f.send(reply);
+        }
+        return 0;
+    });
+    producer.fence();
+    CHECK(watch->terminal.load() == (section ? 1 : -1));
+    controls.update(source.get(), 1);
+    const auto done = controls.interpret("run.eval", Json::object(), request);
+    if (section) {
+        REQUIRE(done.find("pending"));
+        CHECK_FALSE(done.find("pending")->as_bool());
+        CHECK(*done.find("result")->find("eval_id") == *params.find("eval_id"));
+    } else {
+        REQUIRE(done.find("error"));
+        CHECK(done.find("error")->find("code")->as_string() == CALIPER_NET_ERR_BAD_REQUEST);
+    }
+    CHECK(source->take_control_replies().empty());
+    const auto connection = source->control_connection();
+    producer.call([&](FakeProducer& f) {
+        f.send(wire::Views{});
+        f.replace_views(f.views);
+        return 0;
+    });
+    expect(Signal::Pending);
+    expect(Signal::Open);
+    CHECK(source->control_connection() != connection);
 }
 
 TEST_CASE("live/controls: full occlusion checks support and the deferred watch at dispatch") {
