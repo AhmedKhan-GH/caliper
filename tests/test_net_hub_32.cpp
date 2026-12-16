@@ -1608,14 +1608,15 @@ TEST_CASE("net/hub 3.2: compact CONTROLS after a held off-frame sends empty poin
     CHECK(got->interventions.find("points")->size() == 0);
 }
 
-TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale pending CONTROLS and delivers points") {
+TEST_CASE("net/hub 3.2: same-session re-attach sends no stale CONTROLS after its VIEWS and delivers points") {
     const std::vector<std::string> caps = {CALIPER_NET_CAP_CONTROLS, CALIPER_NET_CAP_INTERVENTIONS,
                                            CALIPER_NET_CAP_PROGRAMS, CALIPER_NET_CAP_RESOURCES};
     Runner h(size_t(4) << 20, true, 32 * 1024);
     World32 w;
     auto p = iv_heat_producer(w, h, caps);
     // Connect v before obs so v's ConnId is smaller and hub updates v before obs on every broadcast.
-    // Give v a 512-byte read budget so a single poll() flushes ATTACH without draining the backpressured queue.
+    // Give v a 512-byte read budget so that one poll() writes the ATTACH and reads little. That read
+    // can still let v's socket take the hub's send queue before the hub handles the ATTACH.
     caliper_net::Options vopt;
     vopt.read_budget_bytes = 512;
     auto v = std::make_unique<Client>(vopt);
@@ -1707,7 +1708,8 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     }
     REQUIRE(pending_queued);
 
-    // Queue a rate-limited snapshot on v, then send same-session ATTACH while v stays backpressured.
+    // Queue a rate-limited snapshot on v, then send a same-session ATTACH while a compact CONTROLS
+    // waits for v.
     p->snapshot(3.0f);
     REQUIRE(w.until([&] { return obs->all<wire::Snapshot>().size() == 3; }));
     const size_t views_before = v->all<wire::Views>().size();
@@ -1716,9 +1718,12 @@ TEST_CASE("net/hub 3.2: same-session re-attach under backpressure clears stale p
     v->send(reattach);
     v->poll();   // flush ATTACH to the hub while reading at most 512 bytes
     REQUIRE(w.until([&] { return h.hub->stats().controls_held == 1; }));
-    CHECK(h.hub->stats().queued_bytes > 0);
+    // The read in v's poll can let the socket take the hub's send queue before the hub handles the
+    // ATTACH, and thread scheduling decides this order. The hub can then send the pending CONTROLS
+    // before the re-attach. Thus the checks below look only at the CONTROLS after the re-attach
+    // VIEWS, and this test does not check the order of a held VIEWS and the CONTROLS behind it.
 
-    // Resume reading on v so its send queue drains and flush_meta delivers the re-attach VIEWS.
+    // Resume reading on v so that its send queue drains and the re-attach VIEWS arrives.
     REQUIRE(w.until([&] {
         drain_v();
         return v->all<wire::Views>().size() == views_before + 1 && h.hub->stats().queued_bytes == 0;
