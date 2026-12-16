@@ -238,14 +238,14 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--api-token-file", t.str("api-token"), "--workspace", ws},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=800x500"}));
-    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
-    REQUIRE_MESSAGE(p.read_until("[api] Instruments in a browser", 10000), p.text);   // after the start line
+    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on "), p.text);
+    REQUIRE_MESSAGE(p.read_until("[api] Instruments in a browser"), p.text);   // after the start line
     if (p.text.find("[renderer] metal") == std::string::npos) {
         const char* require = std::getenv("CALIPER_REQUIRE_GPU");
         REQUIRE_MESSAGE(!(require && std::string(require) == "1"), p.text);
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
         ::kill(p.pid, SIGTERM);
-        p.wait(30000);
+        p.wait();
         return;
     }
     const json api = json::parse(std::ifstream(data + "/api.json"), nullptr, false);
@@ -364,7 +364,7 @@ TEST_CASE("app route: an agent builds, opens, renders and captures a dashboard i
     // SIGTERM closes the hidden window; the session closes and the API file
     // goes.
     ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(30000) == 0, p.text);
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find("[session] command instrument.open (api)") != std::string::npos);
     CHECK(p.text.find("[session] workspace " + ws + " closed") != std::string::npos);
     CHECK_FALSE(fs::exists(data + "/api.json"));
@@ -394,12 +394,12 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     REQUIRE(p.start(exe, {"--hidden", "--api", "--api-port", "0", "--api-token-file", t.str("api-token"), "--workspace", ws},
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_TEST_APPROVALS=" + t.str("decisions.txt")}));
-    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on ", 60000), p.text);
-    REQUIRE_MESSAGE(p.read_until("[api] Instruments in a browser", 10000), p.text);   // after the start line
+    REQUIRE_MESSAGE(p.read_until("[api] Caliper API on "), p.text);
+    REQUIRE_MESSAGE(p.read_until("[api] Instruments in a browser"), p.text);   // after the start line
     if (p.text.find("[renderer] metal") == std::string::npos) {
         MESSAGE("caliper --hidden --api: run skipped: no GPU (no Metal device)");
         ::kill(p.pid, SIGTERM);
-        p.wait(30000);
+        p.wait();
         return;
     }
     const json api = json::parse(std::ifstream(data + "/api.json"), nullptr, false);
@@ -432,7 +432,7 @@ TEST_CASE("app route: the API file's token is an outside agent's, mcp, so its bl
     // The person's own token: the same edit runs at once.
     CHECK(command(port, person, "panel.create", note)["ok"] == true);
     ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(30000) == 0, p.text);
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(count_in(p.text, "panel.create (mcp) denied") == 2);
     CHECK(p.text.find("[session] command panel.create (api)") != std::string::npos);
     CHECK(p.text.find(person) == std::string::npos);   // nor in its whole output, to the exit
@@ -474,7 +474,7 @@ TEST_CASE("app route: caliper shot draws a workspace's blueprint-based instrumen
     REQUIRE(p.start(exe, {"shot", "--workspace", ws, "--launch", "temps-board", "--size", "640x400", "--frames", "5",
                           "--out", t.str("board.png")},
                     env1));
-    const int rc = p.wait(120000);
+    const int rc = p.wait();
     if (p.text.find("cannot draw offscreen") != std::string::npos) {
         MESSAGE("caliper shot: run skipped: no GPU");
         return;
@@ -501,7 +501,7 @@ TEST_CASE("app route: caliper shot draws a workspace's blueprint-based instrumen
     REQUIRE(again.start(exe, {"shot", "--workspace", ws, "--launch", "local.temps-board", "--size", "320x200",
                               "--frames", "3", "--out", t.str("again.png")},
                         env));
-    REQUIRE_MESSAGE(again.wait(120000) == 0, again.text);
+    REQUIRE_MESSAGE(again.wait() == 0, again.text);
     CHECK(again.text.find(": Temperatures at 320x200 after ") != std::string::npos);
     CHECK(fs::is_regular_file(t.str("again.png")));
 
@@ -510,7 +510,7 @@ TEST_CASE("app route: caliper shot draws a workspace's blueprint-based instrumen
     REQUIRE(q.start(exe, {"shot", "--workspace", ws, "--launch", "nowhere", "--size", "320x200", "--out",
                           t.str("none.png")},
                     env));
-    CHECK(q.wait(120000) == 1);
+    CHECK(q.wait() == 1);
     CHECK_MESSAGE(q.text.find("caliper: no instrument with the id nowhere in the search folders or the workspace") !=
                       std::string::npos,
                   q.text);

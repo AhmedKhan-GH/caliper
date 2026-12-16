@@ -2291,7 +2291,7 @@ AppRun run_hidden_app(const char* exe, bool allow_control, const std::string& ui
     out.ran = app.text.find("[renderer] metal") != std::string::npos;
     if (app.pid > 0) {
         ::kill(app.pid, SIGTERM);
-        const int code = app.wait(20000);   // hang guard
+        const int code = app.wait();
         CHECK_MESSAGE(code == 0, "exit " << code << ", signal " << (WIFSIGNALED(app.status) ? WTERMSIG(app.status) : 0)
                                          << "\n" << app.text);
     }

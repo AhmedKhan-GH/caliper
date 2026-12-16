@@ -1958,7 +1958,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
                     {"CALIPER_DATA_DIR=" + data, "CALIPER_USER_INSTRUMENTS_DIR=" + t.str("user-instruments"),
                      "CALIPER_WINDOW_SIZE=640x400", "CALIPER_COMMAND_SCRIPT=" + t.str("script.jsonl"),
                      "CALIPER_COMMAND_RESULTS=" + t.str("results.jsonl")}));
-    REQUIRE_MESSAGE(p.read_until("[session] script done:", 90000), p.text);
+    REQUIRE_MESSAGE(p.read_until("[session] script done:"), p.text);
     const bool metal = p.text.find("[renderer] metal") != std::string::npos;
 
     std::vector<json> results;
@@ -2033,7 +2033,7 @@ TEST_CASE("app session: the hidden app runs a command script on its workspace an
     // its journal and its database before the process ends.
     REQUIRE(p.pid > 0);
     ::kill(p.pid, SIGTERM);
-    CHECK_MESSAGE(p.wait(30000) == 0, p.text);
+    CHECK_MESSAGE(p.wait() == 0, p.text);
     CHECK(p.text.find("[session] workspace " + ws + " (--workspace) opened in ") != std::string::npos);
     CHECK(p.text.find("[session] command loader.run (ui)") != std::string::npos);
     CHECK(p.text.find("[session] command instrument.save (ui)") != std::string::npos);

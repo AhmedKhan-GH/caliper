@@ -4,7 +4,6 @@
 // pipe and optional standard input from a second pipe. The child is killed
 // if it is still running when the test ends. POSIX only.
 #ifndef _WIN32
-#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,7 +14,6 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include "test_wait.h"
 extern char** environ;
 
 struct Proc {
@@ -25,6 +23,7 @@ struct Proc {
     int input_reader = -1;
     int input_writer = -1;
     std::string text;
+    bool eof = false;   // the child and every process that inherited the pipe closed it
     int status = -1;
 
     bool start(const std::string& exe, const std::vector<std::string>& args, const std::vector<std::string>& env_add,
@@ -88,35 +87,51 @@ struct Proc {
         ::fcntl(out, F_SETFL, ::fcntl(out, F_GETFL) | O_NONBLOCK);
         return rc == 0;
     }
+    // Reads what the child wrote, waiting up to `ms` for the first byte: a poll slice of the
+    // waits below. Sets `eof` when every writer of the pipe closed it.
     void read_some(int ms) {
+        if (out < 0 || eof) return;
         pollfd p{out, POLLIN, 0};
         if (::poll(&p, 1, ms) <= 0) return;
         char buf[4096];
         for (;;) {
             const ssize_t r = ::read(out, buf, sizeof buf);
-            if (r <= 0) break;
-            text.append(buf, (size_t)r);
-        }
-    }
-    // Hang guard: stops a stuck test, not a speed bar.
-    bool read_until(const std::string& needle, int ms) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (text.find(needle) == std::string::npos && std::chrono::steady_clock::now() < end) read_some(20);
-        return text.find(needle) != std::string::npos;
-    }
-    // Hang guard: stops a stuck test, not a speed bar.
-    // The exit code, or -1 when it did not exit within `ms` (then it is killed).
-    int wait(int ms) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(caliper_test::scaled_wait(ms));
-        while (std::chrono::steady_clock::now() < end) {
-            read_some(10);
-            if (::waitpid(pid, &status, WNOHANG) == pid) {
-                pid = -1;
-                read_some(0);
-                return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            if (r > 0) {
+                text.append(buf, (size_t)r);
+                continue;
             }
+            if (r == 0) eof = true;
+            break;   // no more data now, or an error
         }
-        return -1;
+    }
+    // True once the child exited. Reaps it without waiting; `status` then holds its wait status.
+    bool exited() {
+        if (pid > 0 && ::waitpid(pid, &status, WNOHANG) == pid) pid = -1;
+        return pid <= 0;
+    }
+    // Reads until the output holds `needle`. False when the child closed its output or exited
+    // first: then the needle can no longer come. A wait that does not end gets the test notice.
+    bool read_until(const std::string& needle) {
+        while (text.find(needle) == std::string::npos) {
+            if (eof || exited()) {
+                read_some(0);
+                return text.find(needle) != std::string::npos;
+            }
+            read_some(20);
+        }
+        return true;
+    }
+    // Waits until the child exits and returns its exit code, or -1 when a signal ended it.
+    int wait() {
+        while (!exited()) {
+            if (eof) {   // no more output: wait for the exit itself
+                if (::waitpid(pid, &status, 0) == pid) pid = -1;
+                continue;
+            }
+            read_some(10);
+        }
+        read_some(0);
+        return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     }
     ~Proc() {
         if (pid > 0) {
