@@ -24,6 +24,7 @@
 // sets the window's size in points: the capture script uses both.
 #include <doctest/doctest.h>
 
+#include "../src/builder/workspace_files.h"
 #include "../src/host/env_gen.h"
 #include "test_proc.h"
 #include "test_temp.h"
@@ -489,11 +490,12 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
     // Only the second stream has a row in F4. Enter queues its URL while
     // the workspace is busy. F5 returns to the first stream for Detach.
     start_producer(second, env, t.str("data"));
+    REQUIRE(fs::exists(t.str("data/streams/" + std::to_string(second.pid) + ".json")));
     const std::string script =
-        "page live;click page:home;page landing;key f4;item session:attach present;touch " + t.str("listed") +
-        ";wait-file " + t.str("queue") +
-        ";worker busy;key enter;page landing;key f5;page live;worker busy;click page:detach;page landing;"
-        "worker busy;worker idle;page landing;touch " + t.str("idle");
+        "page live;wait-file " + t.str("held") +
+        ";click page:home;page landing;key f4;item session:attach present;worker busy;key enter;page landing;"
+        "key f5;page live;worker busy;click page:detach;page landing;worker busy;touch " + t.str("detached") +
+        ";worker idle;page landing;touch " + t.str("idle");
     Proc app;
     REQUIRE(app.start(env.exe,
                       {"--hidden", "--instruments", env.instruments, "--url", link, "--api", "--api-port", "0",
@@ -501,23 +503,25 @@ TEST_CASE("app live: the stream stays attached while a second request waits and 
                       app_env(env, t, script, t.str(""))));
     REQUIRE(has_metal(app));
     REQUIRE_MESSAGE(app.read_until("[api] Instruments in a browser"), app.text);
+    REQUIRE_MESSAGE(app_says(app, "[ui] page live"), app.text);
     const uint16_t port = json::parse(std::ifstream(t.str("data/api.json")), nullptr, false)["port"].get<uint16_t>();
     const auto token = start_token(app);
-    script_touches(app, t.str("listed"));
     REQUIRE(eventually(app, [&] { return live_entries(port, token).count("live:attn.entropy") == 1; }));
-    // Use the same bounded worker command as the close-during-save case.
-    auto query = std::async(std::launch::async, [&] {
-        return http(port, "POST", "/v0/commands/data.query", token,
-                    json{{"sql", "SELECT count(*) FROM range(100000000000) t(i) WHERE i % 7 = 3"},
-                         {"timeout_ms", 6000}}.dump());
-    });
-    std::ofstream(t.str("queue")).put('\n');
+    // The first Home visit starts instrument.list. Hold that scan until the
+    // Detach button release takes effect and cancels the queued URL.
+    {
+        std::error_code ec;
+        caliper_workspace::WorkspaceLock edit(t.str("ws"), ec);
+        REQUIRE_MESSAGE(!ec, ec.message());
+        REQUIRE(std::ofstream(t.str("held")).good());
+        script_touches(app, t.str("detached"));
+    }
     script_touches(app, t.str("idle"));
-    CHECK(query.get().status == 200);
-    CHECK(app_says(app, "[live] detached: attention_train.py"));
     CHECK(live_entries(port, token).empty());
     REQUIRE(script_ended(app));
     CHECK_MESSAGE(app.text.find("[ui] done") != std::string::npos, app.text);
+    CHECK(app.text.find("[live] detached: attention_train.py (pid " + std::to_string(first.pid) + ")") !=
+          std::string::npos);
     app.stop();
     CHECK_MESSAGE(app.wait() == 0, app.text);
     CHECK(app.text.find("[live] attached: attention_train.py (pid " + std::to_string(second.pid) + ")") ==
