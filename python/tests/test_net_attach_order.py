@@ -60,15 +60,13 @@ class Viewer:
         self._pending = deque()
 
     async def __aenter__(self):
-        self._conn = connect(self.url, max_size=None, compression=None, ping_interval=None,
-                             open_timeout=None, close_timeout=None)
-        self.ws = await self._conn.__aenter__()
+        self.ws = await connect(self.url, max_size=None, compression=None, ping_interval=None,
+                                open_timeout=None, close_timeout=None)
         try:
             await self.send(w.Hello("viewer", capabilities=self.capabilities,
                                     software={"name": "test", "version": "0"}))
         except BaseException:
-            self.ws.transport.abort()
-            await self.ws.wait_closed()
+            await close_viewer(self.ws, failed=True)
             raise
         return self
 
