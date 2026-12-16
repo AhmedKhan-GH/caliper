@@ -870,12 +870,13 @@ public:
                 return mnist_project && run.managed && run.script == active_demo_->run_script &&
                        run.args == active_demo_->run_args;
             };
-            const bool mnist_attachment = mnist_project && live_.attached() && !live_managed_run_.empty() &&
+            const bool managed_mnist = !live_managed_run_.empty() &&
                 std::any_of(demo_runs_cache_.begin(), demo_runs_cache_.end(), [&](const auto& run) {
                     return run.id == live_managed_run_ && demo_run(run);
                 });
+            const bool mnist_attachment = mnist_project && live_.attached() && (stream_demo_ || managed_mnist);
             const auto latest_demo_run = std::find_if(demo_runs_cache_.rbegin(), demo_runs_cache_.rend(), demo_run);
-            const bool starting_demo = latest_demo_run != demo_runs_cache_.rend() &&
+            const bool starting_demo = !stream_demo_ && latest_demo_run != demo_runs_cache_.rend() &&
                 latest_demo_run->state == "starting" && latest_demo_run->id != live_managed_run_;
             caliper_host::LoadingRun run_frame(session_->run_control(), live_, mnist_project, mnist_attachment, starting_demo);
 #endif
@@ -954,6 +955,11 @@ public:
                         }
                     } else {
                         run_preview.script = live_.status().script;
+                        if (mnist_attachment && stream_demo_) {
+                            run_preview.workspace = project_name();
+                            run_preview.instrument = home_instrument_title_;
+                            ctx.reopen_run_workspace = [this] { show_open_workspace(); };
+                        }
                     }
                     if (const auto* current = caliper_host::LoadingRun::readout()) {
                         if (!terminal || current->state != "exited")
