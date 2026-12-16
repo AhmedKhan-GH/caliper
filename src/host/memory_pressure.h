@@ -326,6 +326,8 @@ struct LinuxPsiObservation {
     LinuxPsiSample sample;
     bool critical = false;  // Sustained system-wide full PSI.
     MemoryPressureLevel trigger_level = MemoryPressureLevel::kNormal;
+    uint64_t warnings = 0;
+    uint64_t critical_events = 0;
 
     MemoryPressureLevel level() const {
         return critical ? MemoryPressureLevel::kCritical : trigger_level;
@@ -337,6 +339,7 @@ struct LinuxPsiEvents {
     bool medium = false;
     bool critical = false;
     std::optional<double> free_ram_ratio = std::nullopt;
+    bool source_changed = false;
 };
 
 // Direct reads and the monitor share the trigger window and the sustained PSI
@@ -357,6 +360,8 @@ public:
         LinuxPsiObservation observed{parse_linux_psi_sample(reader_())};
         const double now = clock_();
         observed.trigger_level = sample_triggers(now);
+        observed.warnings = warnings_;
+        observed.critical_events = critical_events_;
         if (!std::isfinite(now) || now < 0.0 || (last_ && now < *last_) ||
             observed.sample.full_avg10.value_or(0.0) <= kLinuxPsiLimit) {
             since_.reset();
@@ -393,12 +398,24 @@ private:
         last_trigger_sample_ = now;
 
         const LinuxPsiEvents events = events_();
+        if (events.source_changed) {
+            warning_until_.reset();
+            critical_until_.reset();
+        }
         // GLib checks the ratio from sysinfo at the time of each PSI event.
         // https://raw.githubusercontent.com/GNOME/glib/2.86.0/gio/gmemorymonitorbase.c
         if (events.free_ram_ratio && *events.free_ram_ratio >= 0.0 && *events.free_ram_ratio <= 0.5) {
             const double until = now + std::chrono::duration<double>(kLinuxPsiTriggerWindow).count();
-            if (events.low || events.medium) warning_until_ = until;
-            if (events.critical) critical_until_ = until;
+            // A direct read consumes POLLPRI. Each monitor also needs to see
+            // that event if its next sample comes after the report window.
+            if (events.low || events.medium) {
+                ++warnings_;
+                warning_until_ = until;
+            }
+            if (events.critical) {
+                ++critical_events_;
+                critical_until_ = until;
+            }
         }
         if (critical_until_ && now < *critical_until_) return MemoryPressureLevel::kCritical;
         if (warning_until_ && now < *warning_until_) return MemoryPressureLevel::kWarning;
@@ -409,6 +426,8 @@ private:
     Clock clock_;
     EventReader events_;
     std::mutex mu_;
+    uint64_t warnings_ = 0;
+    uint64_t critical_events_ = 0;
     std::optional<double> last_trigger_sample_;
     std::optional<double> warning_until_;
     std::optional<double> critical_until_;
@@ -428,22 +447,35 @@ inline constexpr char kLinuxSystemPsiPath[] = "/proc/pressure/memory";
 
 class LinuxPsiTriggers {
 public:
-    LinuxPsiTriggers() {
-        const std::string dir = linux_cgroup_v2_directory();
-        // low-memory-monitor 2.1 uses the system-wide PSI file.
-        // https://sources.debian.org/src/low-memory-monitor/2.1-1/src/memory-pressure-monitor.c/
-        if (dir.empty() || !open_all((dir + "/memory.pressure").c_str())) {
-            open_all(kLinuxSystemPsiPath);
-        }
-    }
-
+    LinuxPsiTriggers() = default;
     ~LinuxPsiTriggers() { close_all(); }
     LinuxPsiTriggers(const LinuxPsiTriggers&) = delete;
     LinuxPsiTriggers& operator=(const LinuxPsiTriggers&) = delete;
 
     LinuxPsiEvents read_events() {
-        if (::poll(fds_.data(), fds_.size(), 0) <= 0) return {};
-        LinuxPsiEvents events{pending(fds_[0]), pending(fds_[1]), pending(fds_[2])};
+        LinuxPsiEvents events;
+        const auto dir = linux_cgroup_v2_directory();
+        if (!dir_ || dir != *dir_) {
+            close_all();
+            dir_ = dir;
+            events.source_changed = true;
+            // low-memory-monitor 2.1 uses the system-wide PSI file.
+            // https://sources.debian.org/src/low-memory-monitor/2.1-1/src/memory-pressure-monitor.c/
+            if (dir.empty() || !open_all((dir + "/memory.pressure").c_str())) {
+                open_all(kLinuxSystemPsiPath);
+            }
+        }
+        if (::poll(fds_.data(), fds_.size(), 0) <= 0) return events;
+        events.low = (fds_[0].revents & POLLPRI) != 0;
+        events.medium = (fds_[1].revents & POLLPRI) != 0;
+        events.critical = (fds_[2].revents & POLLPRI) != 0;
+        for (const auto& fd : fds_) {
+            if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                close_all();
+                open_all(kLinuxSystemPsiPath);
+                break;
+            }
+        }
         if (events.low || events.medium || events.critical) {
             struct sysinfo info{};
             if (::sysinfo(&info) == 0 && info.totalram != 0) {
@@ -480,23 +512,14 @@ private:
         return written == static_cast<ssize_t>(size);
     }
 
-    static void close_fd(pollfd& fd) {
-        if (fd.fd >= 0) ::close(fd.fd);
-        fd.fd = -1;
-    }
-
-    static bool pending(pollfd& fd) {
-        if (fd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-            close_fd(fd);
-            return false;
-        }
-        return (fd.revents & POLLPRI) != 0;
-    }
-
     void close_all() {
-        for (auto& fd : fds_) close_fd(fd);
+        for (auto& fd : fds_) {
+            if (fd.fd >= 0) ::close(fd.fd);
+            fd.fd = -1;
+        }
     }
 
+    std::optional<std::string> dir_;
     std::array<pollfd, 3> fds_{{{-1, POLLPRI, 0}, {-1, POLLPRI, 0}, {-1, POLLPRI, 0}}};
 };
 
@@ -520,17 +543,21 @@ public:
         if (events_source != events_source_) {
             events_source_ = events_source;
             prev_events_ = {};
+            prev_warnings_.reset();
+            prev_critical_events_.reset();
         }
         const auto ev = parse_linux_cgroup_memory_events(events_text);
         const bool max_grew = advance(ev.max, prev_events_.max);
         const bool oom_grew = advance(ev.oom, prev_events_.oom);
         const bool kill_grew = advance(ev.oom_kill, prev_events_.oom_kill);
         const bool high_grew = advance(ev.high, prev_events_.high);
+        const bool warning = advance(psi.warnings, prev_warnings_);
+        const bool critical = advance(psi.critical_events, prev_critical_events_);
         const auto level = psi.level();
-        if (level == MemoryPressureLevel::kCritical || max_grew || oom_grew || kill_grew) {
+        if (level == MemoryPressureLevel::kCritical || critical || max_grew || oom_grew || kill_grew) {
             return MemoryPressureLevel::kCritical;
         }
-        if (high_grew) return MemoryPressureLevel::kWarning;
+        if (high_grew || warning) return MemoryPressureLevel::kWarning;
         return level;
     }
 
@@ -542,6 +569,8 @@ private:
         return grew;
     }
 
+    std::optional<uint64_t> prev_warnings_;
+    std::optional<uint64_t> prev_critical_events_;
     LinuxCgroupMemoryEvents prev_events_;
     std::string events_source_;
 };
@@ -632,11 +661,7 @@ public:
             std::lock_guard<std::mutex> lk(state_->mu);
             state_->callbacks.clear();
         }
-#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
-        stop_mac_source();
-#elif (defined(__linux__) || defined(_WIN32)) && !defined(__EMSCRIPTEN__)
-        stop_poller();
-#endif
+        stop_platform_source();
     }
 
     MemoryPressureMonitor(const MemoryPressureMonitor&) = delete;
@@ -700,14 +725,23 @@ public:
         return current_level();
     }
 
-    // Updates stored level and fires registered callbacks synchronously so
-    // unit tests can deterministically drive warning and critical reactions.
+    // Stops background pressure events before it sets the level and notifies
+    // subscribers synchronously.
     void notify_for_test(MemoryPressureLevel level) {
+        stop_platform_source();
         state_->level.store(static_cast<int>(level), std::memory_order_release);
         state_->invoke_callbacks(level);
     }
 
 private:
+    void stop_platform_source() {
+#if defined(__APPLE__) && !defined(__EMSCRIPTEN__)
+        stop_mac_source();
+#elif (defined(__linux__) || defined(_WIN32)) && !defined(__EMSCRIPTEN__)
+        stop_poller();
+#endif
+    }
+
     struct SharedState {
         std::atomic<int> level{static_cast<int>(MemoryPressureLevel::kNormal)};
         std::atomic<bool> alive{true};

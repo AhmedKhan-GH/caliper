@@ -6,6 +6,7 @@ add_library(caliper_cpp SHARED
     src/local_shm.cpp
     src/scene_packer.cpp
     src/controls_state.cpp
+    src/selection_details_wait.cpp
     src/program_runtime.cpp
     src/session_impl.cpp
     ${CMAKE_SOURCE_DIR}/src/host/sha256.cpp

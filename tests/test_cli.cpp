@@ -1311,7 +1311,7 @@ TEST_CASE("cli: --url stdin keeps the input out of startup errors") {
         Proc p;
         REQUIRE(p.start(exe, args, {"CALIPER_DATA_DIR=" + data, "CALIPER_HIDDEN=1",
                                    "CALIPER_TEST_RENDERER_FAIL=1"}, input, keep_input_open));
-        REQUIRE_MESSAGE(p.wait(5000) == code, p.text);
+        REQUIRE_MESSAGE(p.wait() == code, p.text);
         CHECK_MESSAGE(p.text.find(message) != std::string::npos, p.text);
         CHECK(p.text.find(marker) == std::string::npos);
         CHECK(p.text.find("=== ") == std::string::npos);
@@ -1341,7 +1341,7 @@ TEST_CASE("cli: --url stdin keeps the input out of startup errors") {
         Proc p;
         REQUIRE(p.start(exe, args, {"CALIPER_DATA_DIR=" + data, "CALIPER_HIDDEN=1", "CALIPER_RENDERER=gl"},
                         link + "&session=" + session + "\n"));
-        REQUIRE_MESSAGE(p.wait(5000) == 1, p.text);
+        REQUIRE_MESSAGE(p.wait() == 1, p.text);
         CHECK_MESSAGE(p.text.find("CALIPER_RENDERER=gl") != std::string::npos, p.text);
         CHECK(p.text.find(invalid) == std::string::npos);
         CHECK(p.text.find(marker) == std::string::npos);
@@ -1372,7 +1372,7 @@ TEST_CASE("cli: caliper serve runs as a process, serves, stops on SIGTERM and le
 
     Proc p;
     REQUIRE(p.start(exe, {"serve", "--port", "0", "--token-file", t.str("token")}, {"CALIPER_HUB_FILE=" + hub_file}));
-    REQUIRE_MESSAGE(p.read_until("stop with Ctrl-C", 10000), p.text);
+    REQUIRE_MESSAGE(p.read_until("stop with Ctrl-C"), p.text);
     // viewers   http://127.0.0.1:<port>/?token=<token>
     const std::string tag = "viewers   http://127.0.0.1:";
     const size_t at = p.text.find(tag);
@@ -1410,9 +1410,9 @@ TEST_CASE("cli: caliper serve runs as a process, serves, stops on SIGTERM and le
         return s && s->list.size() == 1 && viewer.find<wire::Views>();
     }));
     CHECK(viewer.find<wire::Sessions>()->list[0].identity.id == "cli-session");
-    REQUIRE(p.read_until("session cli-session started", 5000));
+    REQUIRE(p.read_until("session cli-session started"));
 
-    ::kill(p.pid, SIGTERM);
+    p.stop();
     REQUIRE(viewer.until([&] { return viewer.closed; }));
     REQUIRE(producer.until([&] { return producer.closed; }));
     REQUIRE(viewer.find<wire::Bye>());
@@ -1420,7 +1420,7 @@ TEST_CASE("cli: caliper serve runs as a process, serves, stops on SIGTERM and le
     CHECK(viewer.code == CALIPER_NET_CLOSE_GOING_AWAY);
     REQUIRE(producer.find<wire::Bye>());
     CHECK(producer.code == CALIPER_NET_CLOSE_GOING_AWAY);
-    CHECK(p.wait(5000) == 0);
+    CHECK(p.wait() == 0);
     CHECK(p.text.find("hub stopped") != std::string::npos);
     CHECK(p.text.find(token, p.text.find("producers")) == std::string::npos);   // the log never repeats it
 
@@ -1440,7 +1440,7 @@ TEST_CASE("cli: caliper serve runs as a process, serves, stops on SIGTERM and le
     fs::permissions(t.str("token"), fs::perms::owner_read | fs::perms::owner_write | fs::perms::others_read);
     Proc q;
     REQUIRE(q.start(exe, {"serve", "--port", "0", "--token-file", t.str("token")}, {"CALIPER_HUB_FILE=" + hub_file}));
-    CHECK(q.wait(5000) == 1);
+    CHECK(q.wait() == 1);
     CHECK(q.text.find("chmod 600") != std::string::npos);
     CHECK_FALSE(fs::exists(hub_file));
 }

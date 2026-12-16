@@ -17,7 +17,8 @@ import torch
 
 import caliper
 from caliper import _scene, _scene_pieces, _wire as w
-from test_net_scene import Viewer as ArrayViewer, close_viewer, recv_message, run
+from net_helpers import close_viewer
+from test_net_scene import Viewer as ArrayViewer, recv_message, run
 
 websockets = pytest.importorskip("websockets")
 from websockets.asyncio.client import connect  # noqa: E402
