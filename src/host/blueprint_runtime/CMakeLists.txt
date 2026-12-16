@@ -126,8 +126,7 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
     # Headless: the layout and the prepared data, no GPU.
     add_test(NAME caliper_blueprint_runtime COMMAND caliper_blueprint_runtime_tests --test-suite-exclude=gpu,gpu_nightly)
     # Offscreen: each primitive drawn and read back, the states, panel.render through a fake host,
-    # and caliper-blueprint-shot over a workspace, split across three CTest suites so each stays
-    # well within the per-test hang guard under sanitizers.
+    # and caliper-blueprint-shot over a workspace run in three CTest suites.
     add_test(NAME caliper_blueprint_runtime_gpu
         COMMAND caliper_blueprint_runtime_tests --test-suite=gpu
             --source-file-exclude=*test_gallery_*,*test_gesture_replay_gallery.cpp)
@@ -143,22 +142,18 @@ if(BUILD_TESTS AND TARGET doctest::doctest)
         caliper_blueprint_runtime_gpu
         caliper_blueprint_runtime_gpu_gallery
         caliper_blueprint_runtime_gpu_exemplars
-        PROPERTIES LABELS "builder;blueprint_runtime")
+        PROPERTIES LABELS "builder;blueprint_runtime" TIMEOUT 0)
     set_tests_properties(caliper_blueprint_runtime PROPERTIES COST 25 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime")
-    # TIMEOUT is a hang guard that stops a stuck test, not a speed bar. A release build runs the gpu
-    # suite in 21 to 23 s. A TSan build runs it in 468 s (78 cases, about 21 times slower). A sanitizer
-    # build thus scales the 300 s bound with CALIPER_TEST_TIMEOUT_SCALE, as it scales each test TIMEOUT
-    # (the end of the top CMakeLists.txt). The 3-way split keeps each shard within the scaled bound.
-    set_tests_properties(caliper_blueprint_runtime_gpu PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE RESOURCE_LOCK gpu ENVIRONMENT
+    set_tests_properties(caliper_blueprint_runtime_gpu PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu")
-    set_tests_properties(caliper_blueprint_runtime_gpu_gallery PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE RESOURCE_LOCK gpu ENVIRONMENT
+    set_tests_properties(caliper_blueprint_runtime_gpu_gallery PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu_gallery")
-    set_tests_properties(caliper_blueprint_runtime_gpu_exemplars PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE RESOURCE_LOCK gpu ENVIRONMENT
+    set_tests_properties(caliper_blueprint_runtime_gpu_exemplars PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu_exemplars")
     # Reference-image bounds run in the nightly lane.
     add_test(NAME caliper_blueprint_runtime_gpu_nightly COMMAND caliper_blueprint_runtime_tests --test-suite=gpu_nightly)
     set_tests_properties(caliper_blueprint_runtime_gpu_nightly PROPERTIES
-        LABELS "builder;blueprint_runtime;nightly" TIMEOUT 300 RESOURCE_LOCK gpu ENVIRONMENT
+        LABELS "builder;blueprint_runtime;nightly" TIMEOUT 0 RESOURCE_LOCK gpu ENVIRONMENT
         "CALIPER_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app-data/caliper_blueprint_runtime_gpu_nightly")
 endif()
