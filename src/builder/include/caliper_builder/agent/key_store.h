@@ -31,12 +31,14 @@
 //                            id as the account, readable only while the device
 //                            is unlocked and never synchronised to other
 //                            devices. On Linux, the freedesktop Secret Service
-//                            through libsecret, which the store loads at run
-//                            time: an item of the default collection with the
-//                            same service, account and label; without libsecret
-//                            or a Secret Service that answers, every call fails
-//                            with keystore.unsupported. On Windows (Credential
-//                            Manager is planned) and other systems, a store
+//                            through libsecret 0.19 or later, which the store
+//                            loads at run time: an item of the default
+//                            collection with the same service, account and
+//                            label; without libsecret or a Secret Service that
+//                            answers, every call fails with
+//                            keystore.unsupported. A Linux build with
+//                            CALIPER_WITH_SECRET_SERVICE=OFF, Windows (Credential
+//                            Manager is planned) and other systems get a store
 //                            whose every call fails with keystore.unsupported.
 //
 // The offline switch of the tests, CALIPER_AGENT_OFFLINE: with it the sidecar

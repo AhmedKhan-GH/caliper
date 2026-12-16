@@ -359,7 +359,7 @@ TEST_CASE("the system store exists on every platform") {
     // keystore.unsupported.
     std::unique_ptr<KeyStore> store = make_system_key_store();
     REQUIRE(store != nullptr);
-#if !defined(__APPLE__) && !defined(__linux__)
+#if !defined(__APPLE__) && !defined(CALIPER_WITH_SECRET_SERVICE)
     CHECK(store->has(kAnthropicProvider).error.code == "keystore.unsupported");
     CHECK(store->set(kAnthropicProvider, kKey).code == "keystore.unsupported");
 #endif

@@ -74,7 +74,7 @@ Error check_key(const std::string& key) {
     return {};
 }
 
-#if !defined(__APPLE__) && !defined(__linux__)
+#if !defined(__APPLE__) && !defined(CALIPER_WITH_SECRET_SERVICE)
 class UnsupportedKeyStore final : public KeyStore {
 protected:
     static Error unsupported() {
@@ -291,7 +291,7 @@ Error MemoryKeyStore::do_read(const std::string& provider, std::string* out) {
     return {};
 }
 
-#if !defined(__APPLE__) && !defined(__linux__)
+#if !defined(__APPLE__) && !defined(CALIPER_WITH_SECRET_SERVICE)
 std::unique_ptr<KeyStore> make_system_key_store() {
     return std::make_unique<UnsupportedKeyStore>();
 }

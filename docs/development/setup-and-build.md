@@ -160,7 +160,7 @@ Use `scripts/build_netio.py` to build `caliper._netio` on its own during work on
 .venv/bin/python scripts/build_netio.py
 ```
 
-`pyproject.toml` builds wheels through `scikit-build-core` in a persistent `build/{wheel_tag}` directory. It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`. The Linux build also needs `CALIPER_WITH_VULKAN=ON` and the WGSL compiler. Both are on by default for this wheel. On macOS, the build also compiles DuckDB and the dependencies of the Metal extensions.
+`pyproject.toml` builds wheels through `scikit-build-core` in a persistent `build/{wheel_tag}` directory. It configures with `CALIPER_WITH_BUILDER=ON`, `CALIPER_WITH_TORCH=OFF`, and `BUILD_TESTS=OFF`. The Linux wheel also sets `CALIPER_WITH_SECRET_SERVICE=OFF`. Its modules have no key store, thus the wheel needs no libsecret headers. The Linux build also needs `CALIPER_WITH_VULKAN=ON` and the WGSL compiler. Both are on by default for this wheel. On macOS, the build also compiles DuckDB and the dependencies of the Metal extensions.
 
 On macOS, run `scripts/py_stage.sh` to stage the extensions and `caliper-viewer` from a CMake build directory. The script creates symlinks to `python/caliper/*.py` and the binaries inside `<build-dir>/py/caliper`.
 
@@ -182,10 +182,10 @@ sudo apt-get install build-essential cmake ninja-build git pkg-config \
   python3-dev zlib1g-dev libcurl4-openssl-dev libssl-dev libgl-dev \
   libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
   libwayland-dev wayland-protocols libxkbcommon-dev \
-  libsecret-1-dev gnome-keyring
+  libsecret-1-dev
 ```
 
-The agent key store uses the libsecret headers from `libsecret-1-dev`, and the app loads libsecret at run time when the system has it. The key store tests start `gnome-keyring` on a private D-Bus session bus.
+The agent key store uses the headers of libsecret 0.19 or later from `libsecret-1-dev`. The app loads libsecret at run time when the system has it. Configure with `-DCALIPER_WITH_SECRET_SERVICE=OFF` to build without libsecret, and the app then keeps no key. The key store tests also need `gnome-keyring` and `dbus-daemon`, and CTest skips them without these packages.
 
 Install Rust and `uv` and make both tools available on your path. Create a Python 3.12 environment after you initialize the submodules on a fresh checkout.
 

@@ -3,8 +3,8 @@
 #                          provider preset: an interface, an in-memory store for
 #                          tests, the macOS Keychain store (compiled on macOS,
 #                          never called by a test) and the Linux Secret Service
-#                          store (tested on a private session bus); other
-#                          systems get a stub
+#                          store (CALIPER_WITH_SECRET_SERVICE, tested on a
+#                          private session bus); other builds get a stub
 #   python/caliper/agent/  the Python sidecar caliper-agent (caliper[agent] in root pyproject.toml)
 #
 # The sidecar's pytest suite runs as the ctest builder_agent_py when
@@ -19,10 +19,21 @@
 #     "pytest>=8" "agent-client-protocol>=1.0,<2" numpy pyarrow
 #   cmake ... -DCALIPER_BUILDER_TEST_PYTHON=src/builder/agent/.venv/bin/python
 # Without it the test reports that it was skipped.
+
+# The Linux Secret Service store needs the libsecret headers to build, and it
+# loads the library at run time. With the option OFF, Linux gets the stub, as
+# QtKeychain's LIBSECRET_SUPPORT option does. The Linux wheel builds no key
+# store and sets it OFF (pyproject.toml).
+set(_agent_secret_service OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(CALIPER_WITH_SECRET_SERVICE "Keep agent keys in the Secret Service (needs the libsecret headers)" ON)
+    set(_agent_secret_service ${CALIPER_WITH_SECRET_SERVICE})
+endif()
+
 set(_agent_sources key_store.cpp)
 if(APPLE)
     list(APPEND _agent_sources keychain_store_macos.cpp)
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+elseif(_agent_secret_service)
     list(APPEND _agent_sources secret_service_store_linux.cpp)
 endif()
 
@@ -43,14 +54,17 @@ target_include_directories(caliper_builder_agent PRIVATE "${CMAKE_CURRENT_BINARY
 target_link_libraries(caliper_builder_agent PRIVATE caliper_builder_commands nlohmann_json::nlohmann_json)
 if(APPLE)
     target_link_libraries(caliper_builder_agent PRIVATE "-framework Security" "-framework CoreFoundation")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+elseif(_agent_secret_service)
     # The libsecret headers only: the store loads libsecret-1.so.0 at run time
     # (secret_service_store_linux.cpp), thus no target links libsecret or GLib.
+    # 0.19 added secret_password_search_sync().
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(CALIPER_LIBSECRET REQUIRED libsecret-1)
+    pkg_check_modules(CALIPER_LIBSECRET REQUIRED libsecret-1>=0.19)
     target_include_directories(caliper_builder_agent SYSTEM PRIVATE ${CALIPER_LIBSECRET_INCLUDE_DIRS})
     target_compile_options(caliper_builder_agent PRIVATE ${CALIPER_LIBSECRET_CFLAGS_OTHER})
     target_link_libraries(caliper_builder_agent PRIVATE ${CMAKE_DL_LIBS})
+    # Without it, key_store.cpp builds the stub and test_key_store.cpp tests it.
+    target_compile_definitions(caliper_builder_agent PUBLIC CALIPER_WITH_SECRET_SERVICE=1)
 endif()
 
 caliper_builder_add_tests(agent SOURCES tests/test_key_store.cpp LIBS caliper_builder_agent)
@@ -59,7 +73,7 @@ caliper_builder_add_tests(agent SOURCES tests/test_key_store.cpp LIBS caliper_bu
 # private D-Bus session bus (GLib's GTestDBus), with private folders
 # (tests/test_secret_service_store.cpp). It needs dbus-daemon and gnome-keyring,
 # and says it is skipped without them.
-if(BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(BUILD_TESTS AND _agent_secret_service)
     find_program(CALIPER_DBUS_DAEMON dbus-daemon)
     find_program(CALIPER_GNOME_KEYRING_DAEMON gnome-keyring-daemon)
     if(CALIPER_DBUS_DAEMON AND CALIPER_GNOME_KEYRING_DAEMON)
